@@ -1,0 +1,275 @@
+"""One device owner coordinates crop deadlines, friends and error recovery."""
+import threading
+import time
+
+from farm import FarmStopped, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
+
+
+class GardenControl:
+    def __init__(self, stop_all):
+        self.stop_all = stop_all
+        self.farm_enabled = threading.Event()
+        self.friend_enabled = threading.Event()
+        self.wake = threading.Event()
+        self.lock = threading.Lock()
+        self.farm_config = None
+        self.farm_generation = 0
+        self.friend_count = 16
+        self.auto_recover = True
+        self.closing = False
+
+    def start_farm(self, config):
+        with self.lock:
+            if self.closing: raise RuntimeError('任务正在停止，请稍后再启动。')
+            if config.get('close_star_after_planting') and (config.get('friend_harvest') or self.friend_enabled.is_set()):
+                raise RuntimeError('关闭元服务不能与好友采集同时运行，请先暂停好友采集。')
+            self.farm_config = dict(config)
+            self.farm_generation += 1
+            self.auto_recover = bool(config.get('auto_recover', True))
+            self.farm_enabled.set()
+            if config.get('friend_harvest'):
+                self.friend_count = config['friend_clicks']
+                self.friend_enabled.set()
+        self.wake.set()
+
+    def start_friends(self, count, auto_recover=True):
+        with self.lock:
+            if self.closing: raise RuntimeError('任务正在停止，请稍后再启动。')
+            if self.farm_enabled.is_set() and (self.farm_config or {}).get('close_star_after_planting'):
+                raise RuntimeError('种植已启用播种后关闭元服务，请先暂停种植。')
+            self.friend_count = count
+            self.auto_recover = auto_recover
+            self.friend_enabled.set()
+        self.wake.set()
+
+    def pause_farm(self):
+        with self.lock: self.farm_enabled.clear()
+        self.wake.set()
+
+    def pause_friends(self):
+        with self.lock: self.friend_enabled.clear()
+        self.wake.set()
+
+    def finish_if_idle(self):
+        with self.lock:
+            if self.farm_enabled.is_set() or self.friend_enabled.is_set(): return False
+            self.closing = True
+            return True
+
+    def wait(self, seconds):
+        if self.stop_all.is_set(): return
+        self.wake.wait(max(0, min(seconds, 1)))
+        self.wake.clear()
+
+
+class FarmStop:
+    """Stop a farm step when either the user pauses it or the app closes."""
+    def __init__(self, control): self.control = control
+    def is_set(self): return self.control.stop_all.is_set() or not self.control.farm_enabled.is_set()
+    def wait(self, seconds):
+        end = time.monotonic() + seconds
+        while not self.is_set():
+            remaining = end - time.monotonic()
+            if remaining <= 0: return False
+            self.control.stop_all.wait(min(.2, remaining))
+        return True
+
+
+class GardenCoordinator:
+    def __init__(self, device, control, make_farm, make_friend, log):
+        self.device, self.control = device, control
+        self.make_farm, self.make_friend, self.log = make_farm, make_friend, log
+        self.farm = None
+        self.friend = None
+        self.generation = -1
+        self.farm_due = None
+        self.friend_due = 0
+        self.expected_device = getattr(device, 'device', None)
+        self.failures = {'种植': 0, '好友采集': 0}
+        self.recovery_attempts = {'种植': 0, '好友采集': 0}
+
+    def set_farm(self):
+        with self.control.lock:
+            generation = self.control.farm_generation
+            config = dict(self.control.farm_config or {})
+        if generation != self.generation:
+            self.farm = self.make_farm(config, FarmStop(self.control))
+            self.generation = generation
+            self.farm_due = None
+
+    def recover(self, failed, error):
+        c = self.control
+        self.log(f'{failed}异常：{error}')
+        failed_runner = self.farm if failed == '种植' else self.friend
+        if failed_runner is not None:
+            failed_runner.diagnostic(str(error))
+        self.failures[failed] += 1
+        if self.failures[failed] > 3:
+            self.log(f'{failed}连续恢复后仍失败，已暂停，请检查手机。')
+            if failed == '种植': c.pause_farm()
+            else: c.pause_friends()
+            return
+        if not c.auto_recover:
+            if failed == '种植': c.pause_farm()
+            else: c.pause_friends()
+            return
+        for attempt in range(1, 4):
+            recovery_at = time.monotonic() + 60
+            self.log(f'异常恢复将在 60 秒后尝试（{attempt}/3）；种植到期时优先恢复。')
+            while not c.stop_all.is_set() and (c.farm_enabled.is_set() or c.friend_enabled.is_set()):
+                now = time.monotonic()
+                if failed == '好友采集' and not c.friend_enabled.is_set():
+                    self.log('用户已暂停好友采集，取消该任务的自动重启。')
+                    return
+                if failed == '种植' and not c.farm_enabled.is_set():
+                    self.log('用户已暂停种植，取消该任务的自动重启。')
+                    return
+                if now >= recovery_at or (failed == '好友采集' and c.farm_enabled.is_set() and self.farm_due is not None and now + 25 >= self.farm_due):
+                    break
+                c.wait(recovery_at - now)
+            if c.stop_all.is_set() or not (c.farm_enabled.is_set() or c.friend_enabled.is_set()): return
+            if self.recovery_attempts[failed] >= 3:
+                self.log(f'{failed}自动恢复已尝试 3 次，已暂停，请检查手机。')
+                if failed == '种植': c.pause_farm()
+                else: c.pause_friends()
+                return
+            self.recovery_attempts[failed] += 1
+            try:
+                if self.expected_device and hasattr(self.device, 'reconnect_expected'):
+                    self.device.reconnect_expected(self.expected_device)
+                # A user or a transient condition may have restored the page
+                # while the recovery timer was running. Check before restarting.
+                if failed == '好友采集' and self.friend is not None:
+                    try:
+                        from friend_harvest import FriendHarvester
+                        helper = FriendHarvester(self.friend, c.friend_count)
+                        if helper.match(helper.frame(), 'friends_button')[0] >= .78:
+                            self.log('恢复计时期间已回到自己的花园，继续检查，不重启元服务。')
+                            self.friend_due = time.monotonic()
+                            self.friend = None
+                            return
+                    except Exception:
+                        pass
+                self.log('正在退出并重新打开手机上的鸿蒙星空。')
+                self.device.command('shell', 'aa', 'force-stop', STAR_BUNDLE)
+                if c.stop_all.wait(1): return
+                if (c.farm_config or {}).get('overlay_when_star_closed'):
+                    try:
+                        self.device.set_overlay_windows(False)
+                        self.log('异常恢复：已发送关闭全部悬浮窗命令。')
+                    except Exception as overlay_exc:
+                        self.log(f'异常恢复：关闭全部悬浮窗失败：{overlay_exc}；继续重新打开星空。')
+                self.device.start_star_service()
+                # A fresh runner checks the screen before any crop or friend action.
+                checker = self.farm if self.farm is not None and c.farm_enabled.is_set() else self.make_friend(c.friend_count)
+                old_auto = checker.auto_open
+                try:
+                    checker.auto_open = True
+                    checker.prepare_garden()
+                finally:
+                    checker.auto_open = old_auto
+                self.log('已重新打开鸿蒙星空并确认花园；将重新检查实际状态。')
+                if c.farm_enabled.is_set() and failed == '种植': self.farm_due = time.monotonic()
+                self.friend_due = time.monotonic()
+                return
+            except Exception as exc:
+                self.log(f'第 {attempt} 次自动恢复失败：{exc}')
+        self.log(f'{failed}自动恢复连续失败 3 次，已暂停该任务，请检查手机与连接。')
+        if failed == '种植': c.pause_farm()
+        else: c.pause_friends()
+
+    def run(self):
+        from friend_harvest import FriendHarvester
+        c = self.control
+        while not c.stop_all.is_set():
+            if c.finish_if_idle():
+                return
+            if c.farm_enabled.is_set():
+                self.set_farm()
+                if self.farm_due is None or time.monotonic() >= self.farm_due:
+                    try:
+                        if self.friend is not None:
+                            FriendHarvester(self.friend, c.friend_count).ensure_home()
+                            self.friend = None
+                        _, planted = self.farm.run_cycle()
+                        self.failures['种植'] = 0
+                        self.recovery_attempts['种植'] = 0
+                        if not c.farm_enabled.is_set(): continue
+                        if self.farm.retry_soon:
+                            seconds = 2
+                        else:
+                            seconds = runner_next_check_seconds(self.farm, planted)
+                        with c.lock:
+                            if (planted and not self.farm.retry_soon and
+                                (c.farm_config or {}).get('close_star_after_planting') and
+                                c.farm_generation == self.generation and c.farm_enabled.is_set() and
+                                not c.friend_enabled.is_set() and not c.stop_all.is_set()):
+                                close_star_after_planting(self.device, self.log,
+                                    (c.farm_config or {}).get('overlay_when_star_closed', False))
+                        self.farm_due = time.monotonic() + seconds
+                        self.log(f'等待 {seconds:g} 秒后再次检查；好友采集暂停不会影响此倒计时。')
+                    except Exception as exc:
+                        if c.stop_all.is_set(): break
+                        if not c.farm_enabled.is_set():
+                            self.log('自动种植已由用户暂停。'); continue
+                        self.recover('种植', exc)
+                    continue
+            if c.friend_enabled.is_set() and time.monotonic() >= self.friend_due:
+                deadline = self.farm_due if c.farm_enabled.is_set() and self.farm_due is not None else float('inf')
+                if deadline - time.monotonic() < 30:
+                    c.wait(max(0, deadline - time.monotonic())); continue
+                try:
+                    self.friend = self.make_friend(c.friend_count)
+                    FriendHarvester(self.friend, c.friend_count).run(deadline, should_stop=lambda: not c.friend_enabled.is_set() or (c.farm_enabled.is_set() and (self.farm_due is None or c.farm_generation != self.generation)))
+                    self.failures['好友采集'] = 0
+                    self.recovery_attempts['好友采集'] = 0
+                    farm_request_pending = c.farm_enabled.is_set() and (self.farm_due is None or c.farm_generation != self.generation)
+                    if c.friend_enabled.is_set() and not farm_request_pending and deadline - time.monotonic() > 30:
+                        self.friend_due = time.monotonic() + 120
+                        self.log('好友列表本轮检查结束，2 分钟后重查；种植倒计时继续。')
+                    else:
+                        self.friend_due = time.monotonic()
+                except Exception as exc:
+                    if c.stop_all.is_set(): break
+                    if not c.friend_enabled.is_set():
+                        self.log('好友采集已由用户暂停。')
+                        try:
+                            FriendHarvester(self.friend, c.friend_count).ensure_home()
+                            self.friend = None
+                        except Exception as home_exc:
+                            self.log(f'暂停后暂未确认回家：{home_exc}；种植检查时会再确认。')
+                        continue
+                    self.recover('好友采集', exc)
+                continue
+            c.wait(1)
+
+
+def close_star_after_planting(device, log, overlay_when_star_closed=False):
+    device.command('shell', 'aa', 'force-stop', STAR_BUNDLE)
+    log('已发送关闭鸿蒙星空命令；下次种植检查时将自动检测并打开。')
+    if overlay_when_star_closed:
+        try:
+            device.set_overlay_windows(True)
+            log('已发送开启全部悬浮窗命令。')
+        except Exception as exc:
+            log(f'开启全部悬浮窗失败：{exc}；种植任务仍会继续。')
+
+
+def run_scheduled_with_recovery(runner, enabled):
+    """Run one scheduled crop cycle, checking state after each recovery."""
+    if not enabled:
+        return run_scheduled_cycle(runner)
+    control = GardenControl(runner.stop)
+    control.start_farm({'auto_recover': True,
+                        'overlay_when_star_closed': bool(getattr(runner, 'overlay_when_star_closed', False))})
+    coordinator = GardenCoordinator(runner.device, control, lambda *args: runner,
+                                    lambda count: runner, runner.log)
+    coordinator.farm = runner
+    while control.farm_enabled.is_set() and not control.stop_all.is_set():
+        try:
+            return run_scheduled_cycle(runner)
+        except Exception as exc:
+            coordinator.recover('种植', exc)
+            if not control.farm_enabled.is_set() or control.stop_all.is_set():
+                raise
+    raise FarmStopped('定时种植已暂停。')

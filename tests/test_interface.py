@@ -1,0 +1,472 @@
+import tempfile
+import threading
+import time
+import tkinter as tk
+import unittest
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+
+import app
+
+
+class InterfaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name)
+        self.data_patch = patch.object(app, 'DATA', self.folder)
+        self.data_patch.start()
+        (self.folder / 'accounts.txt').write_text('4444444444', encoding='utf-8')
+        app.write_result(self.folder / 'results.csv', '1111111111', '异常跳过：识别不一致')
+        app.write_result(self.folder / 'results.csv', '2222222222', '异常跳过：识别不一致')
+        self.root = tk.Tk()
+        self.ui = app.App(self.root)
+        self.root.update()
+
+    def tearDown(self):
+        for timer in self.root.tk.call('after', 'info'):
+            self.root.after_cancel(timer)
+        self.root.destroy()
+        self.data_patch.stop()
+        self.temp.cleanup()
+
+    def test_manual_completion_and_correction_are_recorded(self):
+        self.ui.error_list.selection_set('1111111111')
+        self.ui.resolve_error()
+        self.assertFalse(self.ui.error_list.exists('1111111111'))
+        self.assertTrue(self.ui.history_list.exists('1111111111'))
+        self.ui.error_list.selection_set('2222222222')
+        with patch('app.simpledialog.askstring', return_value='3333333333'):
+            self.ui.correct_error()
+        self.assertFalse(self.ui.error_list.exists('2222222222'))
+        self.assertIn('3333333333', self.ui.ids.get('1.0', 'end'))
+        self.assertEqual(app.load_history(self.folder / 'results.csv')['2222222222'], '人工修正为 3333333333')
+
+    def test_successful_retry_moves_to_history(self):
+        class Device:
+            def add_one(self, account):
+                return '已发出申请'
+        with patch('app.time.sleep'):
+            app.process_batch(Device(), ['1111111111'], app.load_history(self.folder / 'results.csv'), True,
+                              threading.Event(), lambda _: None, self.folder / 'results.csv',
+                              lambda account, result: self.ui.events.put(('result', (account, result))))
+        self.ui.pump()
+        self.assertFalse(self.ui.error_list.exists('1111111111'))
+        self.assertEqual(self.ui.history_list.item('1111111111', 'values')[1], '已发出申请')
+
+    def test_farm_interval_is_saved_and_restored(self):
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        self.ui.farm_interval_ms.set('850')
+        with patch.object(self.ui, 'launch') as launch:
+            self.ui.start_farm()
+        launch.assert_called_once()
+        settings = json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(settings['click_interval_ms'], 850)
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertEqual(restored.farm_interval_ms.get(), '850')
+        window.destroy()
+
+    def test_screen_awake_settings_are_saved_and_restored(self):
+        self.ui.awake_enabled.set(True)
+        self.ui.awake_interval.set('15')
+        self.assertTrue(self.ui.update_screen_awake())
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertTrue(restored.awake_enabled.get())
+        self.assertEqual(restored.awake_interval.get(), '15')
+        window.destroy()
+
+    def test_invalid_screen_awake_interval_disables_sending(self):
+        self.ui.awake_enabled.set(True)
+        self.ui.awake_interval.set('0')
+        with patch('app.messagebox.showerror'):
+            self.assertFalse(self.ui.update_screen_awake())
+        self.assertFalse(self.ui.screen_awake.settings()[0])
+
+    def test_added_crop_defaults_and_restoration(self):
+        for name, expected in [('白色初心蕊', '15'), ('粉色筑梦花', '30'),
+                               ('蓝色听海铃', '60'), ('彩色星云球', '120')]:
+            self.ui.farm_crop.set(name); self.ui.farm_crop_changed()
+            self.assertEqual(self.ui.farm_minutes.get(), expected)
+        (self.folder / 'farm_settings.json').write_text(json.dumps({'crop': '白色初心蕊', 'minutes': 15}), encoding='utf-8')
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertEqual(restored.farm_crop.get(), '白色初心蕊')
+        self.assertEqual(restored.farm_minutes.get(), '15')
+        window.destroy()
+
+    def test_batch_default_and_legacy_configuration_are_safe(self):
+        self.assertTrue(self.ui.farm_device_batch.get())
+        settings = {'crop': '黄色向日葵', 'minutes': 1, 'fast_click': True}
+        (self.folder / 'farm_settings.json').write_text(json.dumps(settings), encoding='utf-8')
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertFalse(restored.farm_device_batch.get())
+        window.destroy()
+
+    def test_invalid_interval_does_not_start_or_save(self):
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        self.ui.farm_interval_ms.set('49')
+        with patch.object(self.ui, 'launch') as launch, patch('app.messagebox.showerror'):
+            self.ui.start_farm()
+        launch.assert_not_called()
+        self.assertFalse((self.folder / 'farm_settings.json').exists())
+
+    def test_friend_settings_persist_and_scheduled_mode_is_rejected(self):
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        self.assertFalse(self.ui.farm_friend_harvest.get())
+        self.assertEqual(self.ui.farm_friend_clicks.get(), '16')
+        self.ui.farm_friend_harvest.set(True)
+        self.ui.farm_friend_clicks.set('12')
+        self.ui.farm_friend_batch.set('6')
+        self.ui.farm_friend_interval_ms.set('80')
+        self.ui.farm_schedule.set(True)
+        with patch.object(self.ui, 'launch') as launch, patch('app.messagebox.showerror'):
+            self.ui.start_farm()
+        launch.assert_not_called()
+        self.ui.farm_schedule.set(False)
+        with patch.object(self.ui, 'launch') as launch:
+            self.ui.start_farm()
+        launch.assert_called_once()
+        settings = json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))
+        self.assertTrue(settings['friend_harvest'])
+        self.assertEqual(settings['friend_clicks'], 12)
+        self.assertEqual(settings['friend_batch_size'], 6)
+        self.assertEqual(settings['friend_interval_ms'], 80)
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertTrue(restored.farm_friend_harvest.get())
+        self.assertEqual(restored.farm_friend_clicks.get(), '12')
+        self.assertEqual(restored.farm_friend_batch.get(), '6')
+        self.assertEqual(restored.farm_friend_interval_ms.get(), '80')
+        window.destroy()
+
+    def test_close_star_option_is_exclusive_and_restored(self):
+        self.assertFalse(self.ui.farm_close_star.get())
+        self.ui.farm_close_star.set(True)
+        self.ui.farm_friend_harvest.set(True)
+        self.assertFalse(self.ui.farm_close_star.get())
+        self.assertIn('disabled', self.ui.close_star_check.state())
+        self.ui.farm_friend_harvest.set(False)
+        self.assertNotIn('disabled', self.ui.close_star_check.state())
+        self.ui.farm_close_star.set(True)
+        self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
+        with patch.object(self.ui, 'launch'):
+            self.ui.start_farm()
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertTrue(restored.farm_close_star.get())
+        window.destroy()
+
+    def test_overlay_option_requires_close_star_and_persists(self):
+        self.assertIn('disabled', self.ui.overlay_check.state())
+        self.ui.farm_close_star.set(True)
+        self.assertNotIn('disabled', self.ui.overlay_check.state())
+        self.ui.farm_overlay_when_closed.set(True)
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        with patch.object(self.ui, 'launch'):
+            self.ui.start_farm()
+        saved = json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))
+        self.assertTrue(saved['overlay_when_star_closed'])
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertTrue(restored.farm_overlay_when_closed.get())
+        self.assertNotIn('disabled', restored.overlay_check.state())
+        window.destroy()
+        self.ui.farm_friend_harvest.set(True)
+        self.assertFalse(self.ui.farm_close_star.get())
+        self.assertIn('disabled', self.ui.overlay_check.state())
+
+    def test_tcp_success_history_is_deduplicated_and_reloaded(self):
+        history = self.folder / 'tcp_history.json'
+        address = '192.168.1.5:15555'
+        for candidate in [address, '127.0.0.1:12345', address]:
+            app.remember_tcp_address(history, candidate)
+        self.assertEqual(app.load_tcp_history(history), [address, '127.0.0.1:12345'])
+        self.assertEqual(app.remember_tcp_address(history, 'invalid'), app.load_tcp_history(history))
+        for port in range(11000, 11014):
+            app.remember_tcp_address(history, f'127.0.0.1:{port}')
+        self.assertEqual(len(app.load_tcp_history(history)), 10)
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertEqual(tuple(restored.tcp_box['values']), tuple(app.load_tcp_history(history)))
+        window.destroy()
+        history.write_text('{broken json', encoding='utf-8')
+        self.assertEqual(app.load_tcp_history(history), [])
+
+    def test_tcp_history_records_only_verified_connection(self):
+        address = '192.168.1.5:15555'
+        device = app.Device('hdc.exe', 'ocr.exe', address,
+                            on_connected=lambda value: self.ui.events.put(('tcp_connected', value)))
+        with patch.object(device, 'command', side_effect=['connected', address]), \
+             patch.object(device, 'screenshot', return_value=Image.new('RGB', app.PHONE_SIZE)):
+            self.assertEqual(device.connect(), address)
+        self.ui.pump()
+        self.assertEqual(tuple(self.ui.tcp_box['values']), (address,))
+        self.assertEqual(app.load_tcp_history(self.folder / 'tcp_history.json'), [address])
+        failed = app.Device('hdc.exe', 'ocr.exe', '192.168.1.99:15555',
+                            on_connected=lambda value: self.ui.events.put(('tcp_connected', value)))
+        with patch.object(failed, 'command', side_effect=['connected', address]):
+            with self.assertRaisesRegex(RuntimeError, '未连接'):
+                failed.connect()
+        self.ui.pump()
+        self.assertEqual(app.load_tcp_history(self.folder / 'tcp_history.json'), [address])
+
+    def test_overlay_hdc_command_uses_burn_in_all_parameter(self):
+        device = app.Device('hdc.exe', 'ocr.exe')
+        with patch.object(device, 'command') as command:
+            device.set_overlay_windows(True)
+            device.set_overlay_windows(False)
+        self.assertEqual(command.call_args_list[0].args,
+                         ('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', 'com.weiv.wol', '--pb', 'burnInAll', 'true'))
+        self.assertEqual(command.call_args_list[1].args[-1], 'false')
+
+    def test_manual_friend_loop_does_not_require_crop(self):
+        class FakeDevice:
+            def connect(self): return 'device'
+        self.ui.farm_friend_clicks.set('12')
+        self.ui.farm_friend_batch.set('4')
+        self.ui.farm_friend_interval_ms.set('100')
+        with patch.object(self.ui, 'launch') as launch, \
+             patch('app.GardenCoordinator') as coordinator:
+            self.ui.start_friend_loop()
+            launch.assert_called_once()
+            launch.call_args.args[0](FakeDevice())
+        coordinator.assert_called_once()
+        self.assertEqual(coordinator.call_args.args[1].friend_count, 12)
+        friend_runner = coordinator.call_args.args[3](12)
+        self.assertEqual((friend_runner.friend_batch_size, friend_runner.friend_interval_ms), (4, 100))
+        self.assertEqual(json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))['friend_clicks'], 12)
+        window = tk.Toplevel(self.root)
+        restored = app.App(window)
+        self.assertEqual(restored.farm_friend_clicks.get(), '12')
+        window.destroy()
+
+    def test_farm_and_friends_can_be_enabled_and_paused_independently(self):
+        self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
+        with patch.object(self.ui, 'launch') as launch:
+            self.ui.start_friend_loop()
+            launch.assert_called_once()
+            self.ui.running = True
+            self.ui.start_farm()
+        control = self.ui.garden_control
+        self.assertTrue(control.farm_enabled.is_set())
+        self.assertTrue(control.friend_enabled.is_set())
+        self.ui.pause()
+        self.assertFalse(self.ui.stop.is_set())
+        self.assertTrue(control.farm_enabled.is_set())
+        self.assertTrue(control.friend_enabled.is_set())
+        self.ui.pause_friends()
+        self.assertTrue(control.farm_enabled.is_set())
+        self.assertFalse(control.friend_enabled.is_set())
+        self.ui.start_friend_loop()
+        self.ui.pause_farm()
+        self.assertFalse(control.farm_enabled.is_set())
+        self.assertTrue(control.friend_enabled.is_set())
+
+    def test_friend_collection_cannot_conflict_with_armed_windows_task(self):
+        job = {'task_name': 'StarGarden_' + 'a' * 24, 'status': 'armed'}
+        (self.folder / 'scheduled_job.json').write_text(json.dumps(job), encoding='utf-8')
+        with patch.object(self.ui, 'launch') as launch, patch('app.messagebox.showinfo') as info:
+            self.ui.start_friend_loop()
+        launch.assert_not_called()
+        info.assert_called_once()
+
+    def test_scheduled_farm_and_comment_pause_controls_are_separate(self):
+        self.ui.running = True
+        self.ui.scheduled_farm_running = True
+        self.ui.pause()
+        self.assertFalse(self.ui.stop.is_set())
+        self.ui.pause_farm()
+        self.assertTrue(self.ui.stop.is_set())
+        self.ui.stop.clear()
+        self.ui.scheduled_farm_running = False
+        self.ui.pause_farm()
+        self.assertFalse(self.ui.stop.is_set())
+
+    def test_timestamped_log_is_visible_and_saved(self):
+        self.ui.log('测试恢复流程')
+        self.ui.pump()
+        visible = self.ui.logbox.get('1.0', 'end')
+        self.assertRegex(visible, r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}  测试恢复流程')
+        contents = (self.folder / 'logs' / 'assistant.log').read_text(encoding='utf-8')
+        self.assertIn('测试恢复流程', contents)
+
+    def test_foreground_extraction_uses_focused_root(self):
+        import json
+        device = app.Device('hdc', 'ocr')
+        tree = {'children': [{'attributes': {'type': 'root', 'focused': 'true', 'visible': 'true',
+                                            'bundleName': app.STAR_BUNDLE}, 'children': []},
+                             {'attributes': {'type': 'root', 'focused': 'false',
+                                             'bundleName': 'unrelated'}, 'children': []}]}
+        with patch.object(device, 'command', side_effect=['DumpLayout saved to:/data/local/tmp/layout.json', json.dumps(tree)]):
+            self.assertEqual(device.foreground_bundles(), {app.STAR_BUNDLE})
+
+    def test_hdc_command_accepts_missing_captured_streams(self):
+        device = app.Device('hdc.exe', 'ocr.exe')
+        with patch('app.subprocess.run', return_value=subprocess.CompletedProcess(
+                ['hdc.exe'], 0, stdout='DumpLayout saved to:/data/local/tmp/layout.json', stderr=None)):
+            self.assertIn('DumpLayout saved to:', device.command('shell', 'uitest', 'dumpLayout'))
+        with patch('app.subprocess.run', return_value=subprocess.CompletedProcess(
+                ['hdc.exe'], 1, stdout=None, stderr='device not connected')):
+            with self.assertRaisesRegex(RuntimeError, 'device not connected'):
+                device.command('shell', 'uitest', 'dumpLayout')
+        with patch('app.subprocess.run', return_value=subprocess.CompletedProcess(
+                ['hdc.exe'], 0, stdout=None, stderr=None)):
+            with self.assertRaisesRegex(RuntimeError, '无法获取前台窗口信息'):
+                device.window_layout()
+
+    def test_window_layout_rejects_non_object_json(self):
+        device = app.Device('hdc.exe', 'ocr.exe')
+        with patch.object(device, 'command', side_effect=['DumpLayout saved to:/data/local/tmp/layout.json', 'null']):
+            with self.assertRaisesRegex(RuntimeError, '信息格式不正确'):
+                device.foreground_bundles()
+
+    def test_focused_desktop_is_recognized_without_accepting_unknown_sceneboard(self):
+        import json
+        device = app.Device('hdc', 'ocr')
+        desktop = {'attributes': {'type': 'WindowScene', 'bundleName': 'com.ohos.sceneboard',
+                                  'focused': 'true', 'visible': 'true'},
+                   'children': [{'attributes': {'id': 'SCBDesktop_Flex_Desktop'}, 'children': []}]}
+        with patch.object(device, 'window_layout', return_value={'children': [desktop]}):
+            self.assertEqual(device.foreground_bundles(), {'com.ohos.sceneboard.desktop'})
+        desktop['children'] = []
+        with patch.object(device, 'window_layout', return_value={'children': [desktop]}):
+            with self.assertRaisesRegex(RuntimeError, '未能确认前台'):
+                device.foreground_bundles()
+
+    def test_desktop_card_uses_exact_bundle_and_visible_valid_bounds(self):
+        device = app.Device('hdc', 'ocr')
+        desktop = {'attributes': {'type': 'WindowScene', 'bundleName': 'com.ohos.sceneboard',
+                                  'focused': 'true', 'visible': 'true'},
+                   'children': [{'attributes': {'id': 'SCBDesktop_Flex_Desktop'}, 'children': []},
+                                {'attributes': {'id': 'FormStackView_' + app.STAR_BUNDLE + '_123',
+                                                'bounds': '[71,1463][591,1983]', 'visible': 'true'}, 'children': []}]}
+        with patch.object(device, 'window_layout', return_value={'children': [desktop]}):
+            self.assertEqual(device.desktop_star_card(), (331, 1723))
+        desktop['attributes']['focused'] = 'false'
+        with patch.object(device, 'window_layout', return_value={'children': [desktop]}):
+            with self.assertRaisesRegex(RuntimeError, '不是可确认的手机桌面'):
+                device.desktop_star_card()
+
+    def test_schedule_mode_arms_next_cycle_and_closes_after_success(self):
+        class FakeDevice:
+            hdc = 'hdc'; ocr = 'ocr'; address = '127.0.0.1:15555'; device = '127.0.0.1:15555'
+            def connect(self): return self.device
+        self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
+        self.ui.farm_interval_ms.set('600'); self.ui.farm_auto_open.set(True); self.ui.farm_schedule.set(True)
+        self.ui.farm_device_batch.set(True)
+        with patch.object(self.ui, 'launch') as launch, patch('app.FarmRunner') as runner, \
+             patch('app.arm_job') as arm:
+            runner.return_value.run_cycle.return_value = (10, 10)
+            runner.return_value.retry_soon = False
+            runner.return_value.observed_maturity_at = None
+            runner.return_value.data = self.folder
+            runner.return_value.crop_name = '黄色向日葵'
+            runner.return_value.minutes = 1
+            runner.return_value.stop = self.ui.stop
+            arm.side_effect = lambda data, root, job, due: dict(job, task_name='StarGarden_'+'a'*24, next_run_at=due)
+            self.ui.start_farm()
+            launch.call_args.args[0](FakeDevice())
+            self.assertEqual(arm.call_args.args[2]['expected_device'], '127.0.0.1:15555')
+            self.assertTrue(arm.call_args.args[2]['device_batch'])
+            self.assertTrue(any(item[0] == 'scheduled_close' for item in list(self.ui.events.queue)))
+
+    def test_scheduled_legacy_fast_setting_does_not_enable_batch(self):
+        job = {'crop': '黄色向日葵', 'name': '黄色向日葵', 'minutes': 1, 'interval_ms': 600,
+               'hdc': 'hdc', 'ocr': 'ocr', 'address': '', 'expected_device': 'test', 'fast_click': True}
+        with patch('app.Device') as device, patch('app.FarmRunner') as runner, \
+             patch('app.execute_scheduled') as execute:
+            device.return_value.connect.return_value = 'test'
+            execute.side_effect = lambda data, root, make_runner, log, awake_context: bool(make_runner(job))
+            self.assertTrue(app.scheduled_main())
+            self.assertFalse(runner.call_args.kwargs['device_batch'])
+            self.assertNotIn('fast_click', runner.call_args.kwargs)
+
+    def test_scheduled_tcp_success_is_saved_without_undefined_callback(self):
+        job = {'crop': '黄色向日葵', 'name': '黄色向日葵', 'minutes': 1, 'interval_ms': 600,
+               'hdc': 'hdc', 'ocr': 'ocr', 'address': '192.168.1.5:15555',
+               'expected_device': '192.168.1.5:15555'}
+        def simulate(data, root, make_runner, log, awake_context):
+            runner = make_runner(job)
+            self.assertTrue(runner)
+            return True
+        with patch('app.Device') as device, patch('app.FarmRunner'), \
+             patch('app.execute_scheduled', side_effect=simulate):
+            device.return_value.connect.side_effect = lambda: (
+                device.call_args.kwargs['on_connected'](job['address']) or job['address'])
+            self.assertTrue(app.scheduled_main())
+        self.assertEqual(app.load_tcp_history(self.folder / 'tcp_history.json'), [job['address']])
+
+    def test_scheduled_preset_uses_its_own_template(self):
+        job = {'crop': '粉色筑梦花', 'name': '粉色筑梦花', 'minutes': 30, 'interval_ms': 600,
+               'hdc': 'hdc', 'ocr': 'ocr', 'address': '', 'expected_device': 'test', 'device_batch': True}
+        with patch('app.Device') as device, patch('app.FarmRunner') as runner, \
+             patch('app.execute_scheduled') as execute:
+            device.return_value.connect.return_value = 'test'
+            execute.side_effect = lambda data, root, make_runner, log, awake_context: bool(make_runner(job))
+            self.assertTrue(app.scheduled_main())
+            self.assertEqual(runner.call_args.args[5].name, 'pink_zhumeng.png')
+            self.assertEqual(runner.call_args.args[4], 30)
+
+    def test_scheduled_locked_preset_without_template_stops_before_connection(self):
+        job = {'crop': '紫色听海铃', 'name': '紫色听海铃', 'minutes': 60, 'interval_ms': 600,
+               'hdc': 'hdc', 'ocr': 'ocr', 'address': '', 'expected_device': 'test'}
+        with patch('app.Device') as device, patch('app.execute_scheduled') as execute:
+            def run(data, root, make_runner, log, awake_context):
+                with self.assertRaisesRegex(app.ScheduleError, '图标不存在'):
+                    make_runner(job)
+                return False
+            execute.side_effect = run
+            self.assertFalse(app.scheduled_main())
+            device.assert_not_called()
+
+    def test_details_support_source_search_and_missing_images(self):
+        sources = self.folder / 'sources'
+        sources.mkdir()
+        Image.new('RGB', (1260, 2844), 'white').save(sources / '1111111111.jpg')
+        Image.new('RGB', (1260, 2844), 'blue').save(self.folder / 'before_1111111111.jpg')
+        self.ui.error_list.selection_set('1111111111')
+        self.ui.show_detail(self.ui.error_list)
+        detail = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+        self.assertIn('1111111111', detail.title())
+        detail.update()
+        detail.destroy()
+        self.ui.error_list.selection_set('2222222222')
+        self.ui.show_detail(self.ui.error_list)
+        detail = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+        detail.update()
+        detail.destroy()
+
+    def test_collection_preserves_sources_for_new_and_historical_ids(self):
+        folder = self.folder
+        app.write_result(folder / 'results.csv', '5555555555', '已发出申请')
+        class Device:
+            def __init__(self, *args, **kwargs): pass
+            def connect(self): pass
+            def screenshot(self, label):
+                image = Image.new('RGB', (1260, 2844), 'white')
+                image.save(folder / (label + '.jpg'))
+                return image
+            def recognize(self, *args): return '5555555555 6666666666'
+            def swipe(self): pass
+        with patch('app.Device', Device), patch('app.time.sleep'):
+            self.ui.collect()
+            deadline = time.monotonic() + 5
+            while self.ui.running and time.monotonic() < deadline:
+                self.root.update()
+            self.assertFalse(self.ui.running)
+        self.assertTrue((folder / 'sources' / '5555555555.jpg').exists())
+        self.assertTrue((folder / 'sources' / '6666666666.jpg').exists())
+        self.assertIn('6666666666', self.ui.ids.get('1.0', 'end'))
+        self.assertNotIn('5555555555', self.ui.ids.get('1.0', 'end'))
+
+if __name__ == '__main__':
+    unittest.main()

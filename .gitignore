@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Local runtime state, logs, screenshots and exported Windows packages.
+data/
+release/
+build/
+dist/
+*.spec
+*.log
+*.tmp
+
+# IDE and OS generated files.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1250 @@
+import csv
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+import numpy as np
+from PIL import Image, ImageChops, ImageStat, ImageTk
+from farm import FarmRunner, FarmStopped, FarmVision, STAR_BUNDLE, VIRTUAL, next_check_seconds, runner_next_check_seconds, run_scheduled_cycle
+from diagnostics import AuditLog
+from crops import PRESETS, CHOICES, CUSTOM, template_path, save_template
+from scheduling import FarmRunLock, ScheduleError, arm_job, cancel_job, read_job
+from scheduled_run import execute_scheduled
+from version import __version__
+from garden_control import close_star_after_planting, GardenControl, GardenCoordinator, run_scheduled_with_recovery
+from screen_awake import ScreenAwake
+
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+DATA = ROOT / 'data'
+DATA.mkdir(exist_ok=True)
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+PHONE_SIZE = (1260, 2844)
+BUNDLED_HDC = ROOT / 'tools' / 'hdc' / 'hdc.exe'
+BUNDLED_OCR = ROOT / 'tools' / 'tesseract' / 'tesseract.exe'
+HDC_DEFAULT = BUNDLED_HDC if BUNDLED_HDC.exists() else Path.home() / 'AppData/Local/OpenHarmony/Sdk/23/toolchains/hdc.exe'
+OCR_DEFAULT = BUNDLED_OCR if BUNDLED_OCR.exists() else Path(r'D:\Program Files\Tesseract-OCR\tesseract.exe')
+
+class AccountProblem(Exception):
+    """The current account can be skipped; next account will re-check the page."""
+
+class ConfirmationUncertain(AccountProblem):
+    """An add click may have been sent; do not retry automatically."""
+
+def load_history(path):
+    history = {}
+    if not path.exists():
+        return history
+    with path.open('r', encoding='utf-8-sig', newline='') as file:
+        for row in csv.reader(file):
+            if len(row) >= 3 and re.fullmatch(r'\d{10}', row[1]):
+                history[row[1]] = row[2]
+    return history
+
+
+def load_tcp_history(path):
+    """Keep only validated host:port strings; old or damaged data is ignored."""
+    try:
+        addresses = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(addresses, list):
+        return []
+    unique = []
+    for address in addresses:
+        if (isinstance(address, str) and re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', address)
+                and address not in unique):
+            unique.append(address)
+        if len(unique) == 10:
+            break
+    return unique
+
+
+def remember_tcp_address(path, address):
+    if not isinstance(address, str) or not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', address):
+        return load_tcp_history(path)
+    history = [address] + [item for item in load_tcp_history(path) if item != address]
+    history = history[:10]
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporary.replace(path)
+    return history
+
+def should_skip(status, retry_errors=False):
+    if status is None:
+        return False
+    return not (retry_errors and status.startswith('异常跳过：'))
+
+def write_result(path, account, result):
+    with path.open('a', newline='', encoding='utf-8-sig') as file:
+        csv.writer(file).writerow([time.strftime('%Y-%m-%d %H:%M:%S'), account, result])
+
+def process_batch(device, accounts, history, retry_errors, stop, log, results_path, on_result=None):
+    counts = {'已完成': 0, '异常': 0, '待确认': 0, '历史跳过': 0}
+    for index, account in enumerate(accounts, 1):
+        if stop.is_set():
+            log('已暂停。')
+            return
+        if should_skip(history.get(account), retry_errors):
+            counts['历史跳过'] += 1
+            log(f'{account}：历史中已处理，跳过。')
+            if on_result:
+                on_result(account, history[account])
+            continue
+        log(f'正在处理 {index}/{len(accounts)}：{account}')
+        try:
+            result = device.add_one(account)
+        except ConfirmationUncertain as exc:
+            result = '结果待确认：' + str(exc)
+        except AccountProblem as exc:
+            result = '异常跳过：' + str(exc)
+        if result.startswith('结果待确认：'):
+            counts['待确认'] += 1
+        elif result.startswith('异常跳过：'):
+            counts['异常'] += 1
+        else:
+            counts['已完成'] += 1
+        write_result(results_path, account, result)
+        history[account] = result
+        if on_result:
+            on_result(account, result)
+        log(f'{account}：{result}')
+        time.sleep(1)
+    log(f"本次结束：已完成 {counts['已完成']}，异常 {counts['异常']}，待确认 {counts['待确认']}，历史跳过 {counts['历史跳过']}。已发出的申请需要对方接受。")
+
+def wake_selected_device(device, target):
+    if not target: raise RuntimeError('未确认目标设备')
+    pinned = Device(device.hdc, device.ocr)
+    pinned.device = target
+    result = pinned.command('shell', 'power-shell', 'wakeup', timeout=5)
+    if re.search(r'need connect.key|\[Empty\]|not connected', result, re.I):
+        raise RuntimeError(result)
+
+
+class Device:
+    def __init__(self, hdc, ocr, address='', on_connected=None):
+        self.hdc, self.ocr = hdc, ocr
+        self.address = address.strip()
+        self.device = None
+        self.on_connected = on_connected
+
+    def command(self, *args, timeout=25, check_output=True):
+        cmd = [self.hdc]
+        if self.device:
+            cmd += ['-t', self.device]
+        p = subprocess.run(cmd + list(args), capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=timeout, creationflags=NO_WINDOW)
+        # On some Windows/PyInstaller setups a captured stream may be None.
+        output = '\n'.join(part for part in (p.stdout, p.stderr) if part).strip()
+        if p.returncode or (check_output and re.search(r'\b(fail(?:ed)?|error)\b', re.sub('No Error', '', output, flags=re.I), re.I)):
+            raise RuntimeError(output or 'HDC 命令失败')
+        return output
+
+    def connect(self):
+        self.device = None
+        if self.address:
+            if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', self.address):
+                raise RuntimeError('TCP 地址格式应为主机:端口，例如 127.0.0.1:15555。')
+            self.command('tconn', self.address)
+        targets = [x.strip() for x in self.command('list', 'targets').splitlines() if x.strip() and '[Empty]' not in x]
+        if self.address:
+            if self.address not in targets:
+                raise RuntimeError(f'TCP 目标 {self.address} 未连接，未切换到其他设备。')
+            targets = [self.address]
+        if len(targets) != 1:
+            raise RuntimeError(f'需要恰好连接一台已授权手机，当前检测到 {len(targets)} 台。请检查 USB 调试和手机授权。')
+        self.device = targets[0]
+        image = self.screenshot('connection')
+        if image.size != PHONE_SIZE:
+            raise RuntimeError(f'当前屏幕分辨率 {image.size}，本版本仅适配 {PHONE_SIZE}。请保持 Pura 70 Pro 竖屏。')
+        if self.address and self.on_connected:
+            self.on_connected(self.address)
+        return self.device
+
+    def click(self, x, y):
+        self.command('shell', 'uitest', 'uiInput', 'click', str(x), str(y))
+
+    def reconnect_expected(self, expected):
+        actual = self.connect()
+        if actual != expected:
+            raise RuntimeError(f'设备已变化：原设备 {expected}，当前设备 {actual}；停止以避免误操作。')
+        return actual
+
+    def window_layout(self):
+        result = self.command('shell', 'uitest', 'dumpLayout')
+        match = re.search(r'DumpLayout saved to:\s*(/[^\s]+\.json)', result)
+        if not match:
+            raise RuntimeError('无法获取前台窗口信息。')
+        raw = self.command('shell', 'cat', match.group(1), check_output=False)
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError('前台窗口信息无法解析。') from exc
+        if not isinstance(data, dict):
+            raise RuntimeError('前台窗口信息格式不正确。')
+        return data
+
+    @staticmethod
+    def layout_nodes(node):
+        if not isinstance(node, dict): return
+        yield node
+        for child in node.get('children') or []:
+            yield from Device.layout_nodes(child)
+
+    @staticmethod
+    def focused_desktop_roots(data):
+        roots = []
+        for node in data.get('children') or []:
+            attrs = node.get('attributes') or {}
+            if (attrs.get('type') != 'WindowScene' or attrs.get('bundleName') != 'com.ohos.sceneboard'
+                or str(attrs.get('focused', '')).lower() != 'true'
+                or str(attrs.get('visible', 'true')).lower() == 'false'):
+                continue
+            if any((n.get('attributes') or {}).get('id') == 'SCBDesktop_Flex_Desktop'
+                   for n in Device.layout_nodes(node)):
+                roots.append(node)
+        return roots
+
+    def foreground_bundles(self):
+        data = self.window_layout()
+        found = set()
+        def visit(node):
+            if not isinstance(node, dict): return
+            attrs = node.get('attributes') or {}
+            if (str(attrs.get('type', '')).lower() == 'root' and
+                str(attrs.get('focused', '')).lower() == 'true' and
+                str(attrs.get('visible', 'true')).lower() != 'false' and attrs.get('bundleName')):
+                found.add(str(attrs['bundleName']))
+            for child in node.get('children') or []: visit(child)
+        visit(data)
+        if self.focused_desktop_roots(data):
+            found.add('com.ohos.sceneboard.desktop')
+        if not found:
+            raise RuntimeError('未能确认前台应用，可能处于锁屏或系统弹窗。')
+        return found
+
+    def start_star_service(self):
+        return self.command('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', STAR_BUNDLE)
+
+    def set_overlay_windows(self, enabled):
+        return self.command('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', 'com.weiv.wol',
+                            '--pb', 'burnInAll', 'true' if enabled else 'false')
+
+    def desktop_star_card(self):
+        data = self.window_layout()
+        roots = self.focused_desktop_roots(data)
+        if len(roots) != 1:
+            raise RuntimeError('当前不是可确认的手机桌面，不能点击星空卡片。')
+        cards = []
+        for node in self.layout_nodes(roots[0]):
+            attrs = node.get('attributes') or {}
+            if (not str(attrs.get('id', '')).startswith('FormStackView_' + STAR_BUNDLE + '_') or
+                    str(attrs.get('visible', 'true')).lower() == 'false'):
+                continue
+            bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', str(attrs.get('bounds', '')))
+            if not bounds: continue
+            x1, y1, x2, y2 = map(int, bounds.groups())
+            if 0 <= x1 < x2 <= PHONE_SIZE[0] and 0 <= y1 < y2 <= PHONE_SIZE[1] and x2-x1 >= 100 and y2-y1 >= 100:
+                cards.append(((x1+x2)//2, (y1+y2)//2))
+        if len(cards) > 1:
+            raise RuntimeError('桌面发现多个星空卡片，无法安全选择。')
+        return cards[0] if cards else None
+
+    def swipe(self):
+        self.command('shell', 'uitest', 'uiInput', 'swipe', '600', '2150', '600', '1300', '600')
+
+    def screenshot(self, label):
+        remote = '/data/local/tmp/star_friend_assistant.jpeg'
+        local = DATA / (label + '.jpg')
+        self.command('shell', 'snapshot_display', '-f', remote)
+        self.command('file', 'recv', remote, str(local))
+        with Image.open(local) as im:
+            return im.convert('RGB')
+
+    def recognize(self, im, name, language='eng', psm='6', whitelist=None):
+        path = DATA / (name + '.png')
+        im.save(path)
+        args = [self.ocr, str(path), 'stdout', '-l', language, '--psm', psm]
+        if whitelist:
+            args += ['-c', 'tessedit_char_whitelist=' + whitelist]
+        environment = os.environ.copy()
+        tessdata = Path(self.ocr).resolve().parent / 'tessdata'
+        if tessdata.is_dir():
+            environment['TESSDATA_PREFIX'] = str(tessdata)
+        p = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30, creationflags=NO_WINDOW, env=environment)
+        if p.returncode:
+            raise RuntimeError('OCR 失败：' + (p.stderr or p.stdout or '没有错误详情'))
+        return p.stdout or ''
+
+    def id_on_screen(self, im):
+        region = im.crop((175, 780, 600, 880)).convert('L')
+        binary = region.point(lambda pixel: 0 if pixel < 150 else 255).resize((1275, 300))
+        line = region.resize((1275, 300))
+        first = re.sub(r'\D', '', self.recognize(binary, 'input_binary', psm='7', whitelist='0123456789'))
+        second = re.sub(r'\D', '', self.recognize(line, 'input_line', psm='13', whitelist='0123456789'))
+        if first == second:
+            return first
+        # When the system input panel is visible it mirrors the field in black text.
+        # Accept a complete value only if both reads of that separate region agree
+        # with one read of the original field. Never select a value just because it
+        # matches the account we intended to type.
+        mirror = im.crop((170, 1550, 650, 1665)).convert('L')
+        mirror_binary = mirror.point(lambda pixel: 0 if pixel < 150 else 255)
+        size = (mirror.width * 3, mirror.height * 3)
+        third = re.sub(r'\D', '', self.recognize(mirror_binary.resize(size), 'input_mirror_binary', psm='7', whitelist='0123456789'))
+        fourth = re.sub(r'\D', '', self.recognize(mirror.resize(size), 'input_mirror_line', psm='13', whitelist='0123456789'))
+        if len(third) == 10 and third == fourth and third in (first, second):
+            return third
+        raise AccountProblem(f'输入框识别结果不一致（{first or "空"} / {second or "空"}；输入法 {third or "空"} / {fourth or "空"}）')
+
+    @staticmethod
+    def result_color(im):
+        r, g, b = np.asarray(im)[1130:1190, 930:1100].mean(axis=(0, 1))
+        if b > 190 and g > 150 and b - r > 80:
+            return 'blue'
+        if r > 180 and r - b > 30 and r > g:
+            return 'orange'
+        return 'unknown'
+
+    def result_text(self, im):
+        region = im.crop((845, 1080, 1150, 1220)).resize((915, 420))
+        return re.sub(r'\s+', '', self.recognize(region, 'result_ocr', 'chi_sim+eng', '6'))
+
+    def blue_button_text(self, im):
+        a = np.asarray(im)[1115:1195, 900:1110]
+        spread = a.max(axis=2).astype(int) - a.min(axis=2).astype(int)
+        white = (a[:, :, 0] > 175) & (a[:, :, 1] > 210) & (a[:, :, 2] > 210) & (spread < 45)
+        region = Image.fromarray(np.where(white, 0, 255).astype('uint8')).resize((1050, 400))
+        return re.sub(r'\s+', '', self.recognize(region, 'blue_ocr', 'chi_sim', '7'))
+
+    @staticmethod
+    def is_friend_page(im):
+        with Image.open(ROOT / 'assets' / 'title_reference.png') as ref:
+            diff = ImageChops.difference(ref.convert('RGB'), im.crop((385, 490, 875, 620)))
+            return sum(ImageStat.Stat(diff).mean) / 3 < 15
+
+    @staticmethod
+    def input_icon_state(im):
+        icon = im.crop((990, 790, 1085, 890))
+        distances = {}
+        for state, file in [('filled', 'clear_icon.png'), ('empty', 'search_icon.png')]:
+            with Image.open(ROOT / 'assets' / file) as reference:
+                diff = ImageChops.difference(icon, reference.convert('RGB'))
+                distances[state] = sum(ImageStat.Stat(diff).mean) / 3
+        state = min(distances, key=distances.get)
+        other = 'empty' if state == 'filled' else 'filled'
+        if distances[state] < 6 and distances[other] - distances[state] > 6:
+            return state
+        return 'unknown'
+
+    def add_one(self, account):
+        # The clear cross is present on a filled search field. A blank field needs no clearing.
+        initial = self.screenshot('current')
+        if not self.is_friend_page(initial):
+            raise RuntimeError('未识别到“星空寻友”页面，请打开页面并保持竖屏。')
+        icon = self.input_icon_state(initial)
+        if icon == 'unknown':
+            raise RuntimeError('无法识别输入框的清除或搜索图标，已停止。')
+        if icon == 'filled':
+            self.click(1037, 840)
+            time.sleep(0.6)
+            cleared = self.screenshot('cleared')
+            if self.input_icon_state(cleared) != 'empty':
+                raise RuntimeError('无法确认输入框已清空，已停止。')
+            if self.result_color(cleared) != 'unknown':
+                raise RuntimeError('清空后仍显示搜索结果，无法确认页面已刷新，已停止。')
+        self.command('shell', 'uitest', 'uiInput', 'inputText', '360', '840', account)
+        time.sleep(2.5)
+        before = self.screenshot('before_' + account)
+        seen = self.id_on_screen(before)
+        if seen != account:
+            raise AccountProblem(f'输入校验失败：期望 {account}，识别到 {seen or "空"}。')
+        color = self.result_color(before)
+        result = self.blue_button_text(before) if color == 'blue' else self.result_text(before)
+        if color == 'orange' and ('添加' in result or '申请' in result):
+            return '已添加或已申请'
+        if color != 'blue' or '添加' not in result:
+            raise AccountProblem(f'搜索结果不明确（{result or "未识别"}），请查看手机页面。')
+        try:
+            self.click(1003, 1152)
+            time.sleep(1.8)
+            after = self.screenshot('after_' + account)
+            result = self.result_text(after)
+            if self.result_color(after) == 'orange' and '申请' in result:
+                return '已发出申请'
+            raise ConfirmationUncertain(f'点击添加后无法确认结果（{result or "未识别"}）')
+        except ConfirmationUncertain:
+            raise
+        except Exception as exc:
+            raise ConfirmationUncertain(f'点击添加后检查失败：{exc}') from exc
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        root.title(f'星空好友助手 v{__version__} - Pura 70 Pro')
+        root.geometry('940x800')
+        self.events = queue.Queue()
+        self.stop = threading.Event()
+        self.running = False
+        self.garden_control = None
+        self.scheduled_farm_running = False
+        self.close_when_done = False
+        self.screen_awake = ScreenAwake(self.log)
+        self.hdc = tk.StringVar(value=str(HDC_DEFAULT) if HDC_DEFAULT.exists() else (shutil.which('hdc') or ''))
+        self.ocr = tk.StringVar(value=str(OCR_DEFAULT) if OCR_DEFAULT.exists() else (shutil.which('tesseract') or ''))
+        self.tcp_address = tk.StringVar(value='')
+        self.tcp_history_path = DATA / 'tcp_history.json'
+        self.status = tk.StringVar(value='请先连接手机并检查连接')
+        self.audit = AuditLog(DATA / 'logs')
+        root.protocol('WM_DELETE_WINDOW', self.on_close)
+        root.bind('<Destroy>', lambda event: self.audit.close() if event.widget == root else None, add='+')
+        top = ttk.Frame(root, padding=12); top.pack(fill='both', expand=True)
+        for label, var in [('HDC', self.hdc), ('OCR', self.ocr)]:
+            row = ttk.Frame(top); row.pack(fill='x', pady=3)
+            ttk.Label(row, text=label, width=7).pack(side='left')
+            ttk.Entry(row, textvariable=var).pack(side='left', fill='x', expand=True)
+            ttk.Button(row, text='选择', command=lambda v=var: self.choose(v)).pack(side='left', padx=4)
+        tcp = ttk.Frame(top); tcp.pack(fill='x', pady=3)
+        ttk.Label(tcp, text='TCP', width=7).pack(side='left')
+        self.tcp_box = ttk.Combobox(tcp, textvariable=self.tcp_address, width=24,
+                                    values=load_tcp_history(self.tcp_history_path))
+        self.tcp_box.pack(side='left')
+        ttk.Label(tcp, text='可输入地址或选已成功连接的历史；USB 留空').pack(side='left', padx=8)
+        buttons = ttk.Frame(top); buttons.pack(fill='x', pady=8)
+        for label, cmd in [('检查连接', self.check), ('采集评论', self.collect), ('开始添加', self.start_add), ('暂停评论/添加', self.pause)]:
+            ttk.Button(buttons, text=label, command=cmd).pack(side='left', padx=(0, 8))
+        ttk.Label(top, textvariable=self.status).pack(anchor='w')
+        self.tabs = ttk.Notebook(top); self.tabs.pack(fill='both', expand=True, pady=(8, 3))
+        pending = ttk.Frame(self.tabs, padding=6); self.tabs.add(pending, text='待处理')
+        ttk.Label(pending, text='每行一个十位 ID；采集后请核对，可编辑。已处理账号会自动移出此列表。').pack(anchor='w')
+        self.ids = tk.Text(pending, height=10, wrap='none'); self.ids.pack(fill='both', expand=True)
+        self.ids.bind('<KeyRelease>', lambda event: self.refresh_lists())
+        errors = ttk.Frame(self.tabs, padding=6); self.tabs.add(errors, text='异常待重试')
+        ttk.Label(errors, text='选中账号后重试，也可重试全部异常账号。').pack(anchor='w')
+        self.error_list = self.make_status_list(errors)
+        row = ttk.Frame(errors); row.pack(fill='x', pady=5)
+        ttk.Button(row, text='重试选中账号', command=lambda: self.retry_failed(False)).pack(side='left', padx=(0, 6))
+        ttk.Button(row, text='重试全部异常', command=lambda: self.retry_failed(True)).pack(side='left', padx=(0, 6))
+        ttk.Button(row, text='人工确认已处理', command=self.resolve_error).pack(side='left', padx=(0, 6))
+        ttk.Button(row, text='修正账号', command=self.correct_error).pack(side='left', padx=(0, 6))
+        ttk.Button(row, text='查看原因', command=lambda: self.show_detail(self.error_list)).pack(side='left')
+        uncertain = ttk.Frame(self.tabs, padding=6); self.tabs.add(uncertain, text='结果待确认')
+        ttk.Label(uncertain, text='可能已发出申请，请先在手机上检查结果，再选择相应操作。').pack(anchor='w')
+        self.uncertain_list = self.make_status_list(uncertain)
+        row = ttk.Frame(uncertain); row.pack(fill='x', pady=5)
+        ttk.Button(row, text='已确认处理完成', command=lambda: self.resolve_uncertain(True)).pack(side='left', padx=(0, 6))
+        ttk.Button(row, text='确认未发送，转为可重试', command=lambda: self.resolve_uncertain(False)).pack(side='left')
+        ttk.Button(row, text='查看原因和截图', command=lambda: self.show_detail(self.uncertain_list)).pack(side='left', padx=6)
+        completed = ttk.Frame(self.tabs, padding=6); self.tabs.add(completed, text='处理历史')
+        ttk.Label(completed, text='已处理账号与修正记录；显示每个账号的最新状态。').pack(anchor='w')
+        self.history_list = self.make_status_list(completed)
+        ttk.Button(completed, text='查看详情', command=lambda: self.show_detail(self.history_list)).pack(anchor='w', pady=5)
+        farm = ttk.Frame(self.tabs, padding=10); self.tabs.add(farm, text='自动种植')
+        ttk.Label(farm, text='适配当前 Pura 70 Pro 的 10 块土地；每次启动固定一种作物，运行中更改在下次启动生效。').pack(anchor='w')
+        crop_row = ttk.Frame(farm); crop_row.pack(fill='x', pady=8)
+        ttk.Label(crop_row, text='循环作物：').pack(side='left')
+        self.farm_crop = tk.StringVar(value='请选择作物')
+        crop_box = ttk.Combobox(crop_row, textvariable=self.farm_crop, state='readonly', width=20,
+                                values=CHOICES)
+        crop_box.pack(side='left'); crop_box.bind('<<ComboboxSelected>>', self.farm_crop_changed)
+        ttk.Label(crop_row, text='成熟时间（分钟）：').pack(side='left', padx=(14, 0))
+        self.farm_minutes = tk.StringVar(value='')
+        ttk.Entry(crop_row, textvariable=self.farm_minutes, width=8).pack(side='left')
+        speed_row = ttk.Frame(farm); speed_row.pack(fill='x', pady=4)
+        ttk.Label(speed_row, text='点击间隔（毫秒）：').pack(side='left')
+        self.farm_interval_ms = tk.StringVar(value='600')
+        ttk.Entry(speed_row, textvariable=self.farm_interval_ms, width=8).pack(side='left')
+        ttk.Label(speed_row, text='可设 50～3000；低于 200 毫秒请先观察手机是否漏点。').pack(side='left', padx=8)
+        self.farm_device_batch = tk.BooleanVar(value=True)
+        self.farm_auto_open = tk.BooleanVar(value=True)
+        self.farm_schedule = tk.BooleanVar(value=False)
+        self.farm_friend_harvest = tk.BooleanVar(value=False)
+        self.farm_close_star = tk.BooleanVar(value=False)
+        self.farm_overlay_when_closed = tk.BooleanVar(value=False)
+        self.farm_friend_clicks = tk.StringVar(value='16')
+        self.farm_friend_batch = tk.StringVar(value='4')
+        self.farm_friend_interval_ms = tk.StringVar(value='100')
+        self.farm_auto_recover = tk.BooleanVar(value=True)
+        ttk.Checkbutton(farm, text='设备端批量点击（推荐：一条命令最多 24 次；暂停在本组结束后生效）', variable=self.farm_device_batch).pack(anchor='w')
+        ttk.Checkbutton(farm, text='检查前台并尝试自动打开鸿蒙星空（需要手机解锁）', variable=self.farm_auto_open).pack(anchor='w')
+        ttk.Checkbutton(farm, text='本轮后关闭窗口，并由 Windows 到时启动下一轮（需已登录）', variable=self.farm_schedule).pack(anchor='w')
+        ttk.Checkbutton(farm, text='异常后自动恢复（60 秒后重启鸿蒙星空，最多尝试 3 次；启动任务时生效）', variable=self.farm_auto_recover).pack(anchor='w')
+        friend_row = ttk.Frame(farm); friend_row.pack(fill='x', pady=4)
+        ttk.Checkbutton(friend_row, text='种植等待时自动采集好友', variable=self.farm_friend_harvest).pack(side='left')
+        self.close_star_check = ttk.Checkbutton(farm, text='自动种植完成后关闭鸿蒙星空元服务（下次检查时自动打开）', variable=self.farm_close_star)
+        self.close_star_check.pack(anchor='w')
+        self.overlay_check = ttk.Checkbutton(farm, text='关闭星空后开启全部悬浮窗，重新打开星空前关闭全部悬浮窗',
+                                             variable=self.farm_overlay_when_closed)
+        self.overlay_check.pack(anchor='w', padx=(22, 0))
+        def sync_close_star(*_):
+            if self.farm_friend_harvest.get():
+                if self.farm_close_star.get():
+                    self.farm_close_star.set(False)
+                self.close_star_check.state(['disabled'])
+            else:
+                self.close_star_check.state(['!disabled'])
+            self.overlay_check.state(['!disabled'] if self.farm_close_star.get() else ['disabled'])
+        self.farm_friend_harvest.trace_add('write', sync_close_star)
+        self.farm_close_star.trace_add('write', sync_close_star)
+        ttk.Label(friend_row, text='每位好友大剪刀点击次数：').pack(side='left', padx=(12, 0))
+        ttk.Entry(friend_row, textvariable=self.farm_friend_clicks, width=5).pack(side='left')
+        ttk.Label(friend_row, text='每条 HDC 连点：').pack(side='left', padx=(12, 0))
+        ttk.Entry(friend_row, textvariable=self.farm_friend_batch, width=4).pack(side='left')
+        ttk.Label(friend_row, text='好友间隔（毫秒）：').pack(side='left', padx=(12, 0))
+        ttk.Entry(friend_row, textvariable=self.farm_friend_interval_ms, width=6).pack(side='left')
+        ttk.Label(farm, text='好友最多点击 1～24 次；每组 1～8 次、组内间隔 50～3000 毫秒（默认 4 次/100 毫秒）。先单点探测，后续一条 HDC 命令多次点击，每组截图一次；剪刀提前消失时立即停止下一组。组内仍可能误触，请先观察实机。好友设置与种植点击间隔独立。', wraplength=850).pack(anchor='w')
+        custom_row = ttk.Frame(farm); custom_row.pack(fill='x', pady=4)
+        ttk.Label(custom_row, text='自定义名称：').pack(side='left')
+        self.farm_custom_name = tk.StringVar(value='')
+        ttk.Entry(custom_row, textvariable=self.farm_custom_name, width=18).pack(side='left')
+        ttk.Button(custom_row, text='从手机作物栏采集图标', command=self.capture_farm_crop).pack(side='left', padx=8)
+        ttk.Label(farm, text='如作物图标未配置或需要校准，先选择作物，再在手机打开作物栏并滑动到图标可见，点击“采集图标”。', wraplength=850).pack(anchor='w', pady=5)
+        self.farm_icon_status = tk.StringVar(value='自定义作物图标：已保存' if (DATA / 'farm_custom_seed.png').exists() else '自定义作物图标：未设置')
+        ttk.Label(farm, textvariable=self.farm_icon_status).pack(anchor='w')
+        settings_path = DATA / 'farm_settings.json'
+        settings = {}
+        if settings_path.is_file():
+            try:
+                settings = json.loads(settings_path.read_text(encoding='utf-8'))
+                if not isinstance(settings, dict): settings = {}
+                if settings.get('crop') in CHOICES:
+                    self.farm_crop.set(settings['crop'])
+                    self.farm_minutes.set(str(settings.get('minutes', '')))
+                    self.farm_custom_name.set(settings.get('custom_name', ''))
+                    self.farm_interval_ms.set(str(settings.get('click_interval_ms', 600)))
+                    self.farm_device_batch.set(bool(settings.get('device_batch', False)))
+                    self.farm_auto_open.set(bool(settings.get('auto_open', True)))
+                    self.farm_schedule.set(bool(settings.get('scheduled', False)))
+                self.farm_friend_harvest.set(bool(settings.get('friend_harvest', False)))
+                self.farm_friend_clicks.set(str(settings.get('friend_clicks', 16)))
+                self.farm_friend_batch.set(str(settings.get('friend_batch_size', 4)))
+                self.farm_friend_interval_ms.set(str(settings.get('friend_interval_ms', 100)))
+                self.farm_close_star.set(bool(settings.get('close_star_after_planting', False)) and not self.farm_friend_harvest.get())
+                self.farm_overlay_when_closed.set(bool(settings.get('overlay_when_star_closed', False)))
+                self.farm_auto_recover.set(bool(settings.get('auto_recover', True)))
+            except (OSError, ValueError, TypeError):
+                pass
+        sync_close_star()
+        self.update_farm_icon_status()
+        row = ttk.Frame(farm); row.pack(anchor='w', pady=12)
+        ttk.Button(row, text='开始循环收获与播种', command=self.start_farm).pack(side='left', padx=(0, 8))
+        ttk.Button(row, text='暂停种植', command=self.pause_farm).pack(side='left')
+        ttk.Button(row, text='重新检测地块', command=self.redetect_farm_grid).pack(side='left', padx=8)
+        ttk.Button(row, text='取消定时任务', command=self.cancel_farm_schedule).pack(side='left', padx=8)
+        ttk.Button(row, text='打开日志目录', command=lambda: os.startfile(str(DATA / 'logs'))).pack(side='left')
+        awake_row = ttk.Frame(farm); awake_row.pack(anchor='w', pady=(0, 6))
+        awake_settings = settings
+        self.awake_enabled = tk.BooleanVar(value=bool(awake_settings.get('keep_screen_on', False)))
+        self.awake_interval = tk.StringVar(value=str(awake_settings.get('wake_interval_seconds', 10)))
+        self.awake_save_timer = None
+        ttk.Checkbutton(awake_row, text='运行时保持屏幕常亮', variable=self.awake_enabled, command=self.update_screen_awake).pack(side='left')
+        ttk.Label(awake_row, text='间隔（秒，1～3600）：').pack(side='left', padx=(12, 0))
+        awake_entry = ttk.Entry(awake_row, textvariable=self.awake_interval, width=7)
+        awake_entry.pack(side='left')
+        awake_entry.bind('<FocusOut>', lambda event: self.update_screen_awake())
+        awake_entry.bind('<Return>', lambda event: self.update_screen_awake())
+        self.awake_interval.trace_add('write', self.screen_awake_interval_changed)
+        self.update_screen_awake(save=False)
+        friend_actions = ttk.Frame(farm); friend_actions.pack(anchor='w', pady=(0, 6))
+        ttk.Button(friend_actions, text='开始循环采集好友', command=self.start_friend_loop).pack(side='left')
+        ttk.Button(friend_actions, text='暂停好友采集', command=self.pause_friends).pack(side='left', padx=8)
+        ttk.Label(friend_actions, text='可与种植同时启用；连续无可采集好友时等待 2 分钟。').pack(side='left', padx=8)
+        self.schedule_status = tk.StringVar(value='')
+        ttk.Label(farm, textvariable=self.schedule_status, wraplength=850).pack(anchor='w')
+        self.update_schedule_status()
+        ttk.Label(farm, text='运行中请保持手机解锁、画面不被遮挡，并避免同时手动操作。').pack(anchor='w')
+        self.accounts_file = DATA / 'accounts.txt'
+        recovered = DATA / 'accounts_recovered.txt'
+        source = self.accounts_file if self.accounts_file.exists() else recovered
+        if source.exists():
+            self.ids.insert('1.0', source.read_text(encoding='utf-8-sig'))
+        self.last_saved = None
+        ttk.Label(top, text='处理记录').pack(anchor='w', pady=(10, 3))
+        self.logbox = tk.Text(top, height=11, state='disabled', wrap='word'); self.logbox.pack(fill='both', expand=True)
+        self.refresh_lists(prune=True)
+        root.after(150, self.pump)
+        root.after(1000, self.save_accounts)
+
+    @staticmethod
+    def make_status_list(parent):
+        tree = ttk.Treeview(parent, columns=('account', 'reason'), show='headings', selectmode='extended', height=8)
+        tree.heading('account', text='账号'); tree.column('account', width=145, stretch=False)
+        tree.heading('reason', text='原因'); tree.column('reason', width=600)
+        tree.pack(fill='both', expand=True)
+        return tree
+
+    def refresh_lists(self, prune=False):
+        history = load_history(DATA / 'results.csv')
+        for tree, prefix, tab, title in [(self.error_list, '异常跳过：', 1, '异常待重试'), (self.uncertain_list, '结果待确认：', 2, '结果待确认')]:
+            selected = set(tree.selection())
+            tree.delete(*tree.get_children())
+            items = [(account, status[len(prefix):]) for account, status in history.items() if status.startswith(prefix)]
+            for account, reason in items:
+                tree.insert('', 'end', iid=account, values=(account, reason))
+            for account in selected:
+                if tree.exists(account): tree.selection_add(account)
+            self.tabs.tab(tab, text=f'{title} ({len(items)})')
+        selected = set(self.history_list.selection())
+        self.history_list.delete(*self.history_list.get_children())
+        finished = [(account, status) for account, status in history.items() if not status.startswith(('异常跳过：', '结果待确认：'))]
+        for account, status in reversed(finished):
+            self.history_list.insert('', 'end', iid=account, values=(account, status))
+        for account in selected:
+            if self.history_list.exists(account): self.history_list.selection_add(account)
+        self.tabs.tab(3, text=f'处理历史 ({len(finished)})')
+        if prune:
+            original = self.ids.get('1.0', 'end-1c')
+            lines = [line for line in original.splitlines() if not (re.fullmatch(r'\d{10}', line.strip()) and line.strip() in history)]
+            updated = '\n'.join(lines)
+            if updated != original.rstrip('\n'):
+                self.ids.delete('1.0', 'end'); self.ids.insert('1.0', updated)
+        count = sum(1 for line in self.ids.get('1.0', 'end').splitlines() if re.fullmatch(r'\d{10}', line.strip()))
+        self.tabs.tab(0, text=f'待处理 ({count})')
+
+    def retry_failed(self, all_accounts):
+        accounts = list(self.error_list.get_children() if all_accounts else self.error_list.selection())
+        if not accounts:
+            messagebox.showinfo('提示', '没有选择可重试的异常账号。'); return
+        self.run_accounts(accounts, True)
+
+    def farm_crop_changed(self, event=None):
+        crop = self.farm_crop.get()
+        self.farm_minutes.set(str(PRESETS[crop][0]) if crop in PRESETS else '')
+        self.update_farm_icon_status()
+
+    def update_farm_icon_status(self):
+        crop = self.farm_crop.get()
+        if crop not in CHOICES:
+            self.farm_icon_status.set('请选择作物。'); return
+        available = template_path(ROOT, DATA, crop).is_file()
+        self.farm_icon_status.set(f'{crop} 图标：' + ('可用' if available else '未配置；解锁后请采集图标'))
+
+    def capture_farm_crop(self):
+        crop = self.farm_crop.get()
+        if crop not in CHOICES:
+            messagebox.showinfo('请选择作物', '请先选择需要采集图标的作物。'); return
+        def work(device):
+            device.connect()
+            image = device.screenshot('farm_crop_picker')
+            if not FarmVision(ROOT / 'assets' / 'farm').seedbar_visible(image):
+                raise FarmStopped('请先在手机点击空地，打开作物栏，再采集图标。')
+            self.events.put(('crop_picker', (image, crop)))
+        self.launch(work)
+
+    def redetect_farm_grid(self):
+        auto_open = self.farm_auto_open.get()
+        def work(device):
+            with FarmRunLock(DATA):
+                device.connect()
+                runner = FarmRunner(device, ROOT / 'assets' / 'farm', DATA, '检测', 1,
+                                    ROOT / 'assets' / 'farm' / 'yellow.png', self.stop, self.log,
+                                    auto_open=auto_open)
+                try:
+                    image = runner.prepare_garden()
+                    runner.detect_daily_grid(image, force=True)
+                except Exception as exc:
+                    runner.diagnostic(str(exc))
+                    raise
+        self.launch(work)
+
+    def show_farm_crop_picker(self, image, crop):
+        window = tk.Toplevel(self.root); window.title('点击要循环种植的作物图标')
+        window.geometry('760x240')
+        ttk.Label(window, text=f'请点击“{crop}”图标的中心；自定义作物还需填写名称与成熟时间。').pack(pady=8)
+        virtual = image.resize(VIRTUAL, Image.Resampling.LANCZOS)
+        bar = virtual.crop((80, 1620, 790, 1750))
+        photo = ImageTk.PhotoImage(bar, master=window)
+        label = ttk.Label(window, image=photo); label.image = photo; label.pack()
+        def choose(event):
+            x, y = event.x + 80, event.y + 1620
+            if not (120 <= x <= 750 and 1665 <= y <= 1710):
+                messagebox.showinfo('提示', '请点击作物图片的中心，不要点击数量。', parent=window); return
+            try:
+                save_template(virtual, DATA, crop, x, y)
+            except ValueError as exc:
+                messagebox.showerror('无法采集图标', str(exc), parent=window); return
+            self.farm_crop.set(crop)
+            self.update_farm_icon_status()
+            self.log(f'已保存 {crop} 图标；请返回花园主页。')
+            window.destroy()
+        label.bind('<Button-1>', choose)
+
+    def screen_awake_interval_changed(self, *_):
+        if self.awake_save_timer is not None:
+            self.root.after_cancel(self.awake_save_timer)
+        self.awake_save_timer = self.root.after(600, lambda: self.update_screen_awake(quiet=True))
+
+    def update_screen_awake(self, save=True, quiet=False):
+        if self.awake_save_timer is not None:
+            self.root.after_cancel(self.awake_save_timer)
+            self.awake_save_timer = None
+        try:
+            interval = int(self.awake_interval.get().strip())
+            if not 1 <= interval <= 3600: raise ValueError()
+        except ValueError:
+            self.screen_awake.configure(False, 10)
+            if not quiet: messagebox.showerror('常亮间隔无效', '请输入 1 至 3600 之间的整数（秒）。')
+            return False
+        enabled = self.awake_enabled.get()
+        self.screen_awake.configure(enabled, interval)
+        if save:
+            path = DATA / 'farm_settings.json'
+            try:
+                settings = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+                if not isinstance(settings, dict): settings = {}
+                settings.update(keep_screen_on=enabled, wake_interval_seconds=interval)
+                path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
+            except (OSError, ValueError) as exc:
+                if not quiet: messagebox.showerror('保存设置失败', str(exc))
+                else: self.log('常亮设置保存失败：' + str(exc))
+                return False
+        return True
+
+    def start_screen_awake(self, device, target):
+        self.screen_awake.start(lambda: wake_selected_device(device, target))
+
+    def start_friend_loop(self):
+        if not self.update_screen_awake(): return
+        if self.running and self.garden_control is None:
+            messagebox.showinfo('提示', '当前任务仍在运行，请先暂停。'); return
+        try:
+            prior = read_job(DATA)
+        except ScheduleError as exc:
+            messagebox.showerror('计划任务', str(exc)); return
+        if prior and prior.get('status') in ('armed', 'arming', 'running'):
+            messagebox.showinfo('计划任务仍启用', 'Windows 定时种植已启用；请先取消定时任务，再启动好友采集。'); return
+        try:
+            count, batch, interval = self.friend_click_settings()
+        except ValueError:
+            messagebox.showerror('好友采集设置无效', '每位好友 1～24 次、每条 HDC 1～8 次、间隔 50～3000 毫秒，均须为整数。'); return
+        path = DATA / 'farm_settings.json'
+        try:
+            settings = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+            if not isinstance(settings, dict): settings = {}
+            settings['friend_clicks'] = count
+            settings['friend_batch_size'] = batch
+            settings['friend_interval_ms'] = interval
+            path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('保存设置失败', str(exc)); return
+        already_running = self.running
+        self.active_friend_settings = (batch, interval)
+        control = self.garden_control if already_running else GardenControl(self.stop)
+        try:
+            control.start_friends(count, self.farm_auto_recover.get())
+        except RuntimeError as exc:
+            messagebox.showinfo('任务正在停止', str(exc)); return
+        self.log(f'已启用好友采集：每位好友最多 {count} 次，每条 HDC 最多 {batch} 次，间隔 {interval} 毫秒。')
+        if not already_running:
+            self.garden_control = control
+            self.launch_garden(control)
+
+    def launch_garden(self, control):
+        def work(device):
+            with FarmRunLock(DATA):
+                for attempt in range(1, 4):
+                    try:
+                        target = device.connect()
+                        break
+                    except Exception as exc:
+                        self.log(f'手机连接失败（{attempt}/3）：{exc}')
+                        if not control.auto_recover or attempt == 3:
+                            self.log('手机未连接，任务已暂停，请检查连接与授权。')
+                            return
+                        self.log('60 秒后重新检查手机连接；可随时暂停。')
+                        retry_at = time.monotonic() + 60
+                        while (time.monotonic() < retry_at and not self.stop.is_set() and
+                               (control.farm_enabled.is_set() or control.friend_enabled.is_set())):
+                            control.wait(retry_at - time.monotonic())
+                        if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
+                            return
+                def make_farm(config, stop):
+                    return FarmRunner(device, ROOT / 'assets' / 'farm', DATA, config['name'],
+                                      config['minutes'], Path(config['template']), stop, self.log,
+                                      click_interval=config['click_interval_ms'] / 1000,
+                                      auto_open=config['auto_open'], device_batch=config['device_batch'],
+                                      overlay_when_star_closed=config.get('overlay_when_star_closed', False))
+                def make_friend(count):
+                    batch, interval = getattr(self, 'active_friend_settings', (4, 100))
+                    return FarmRunner(device, ROOT / 'assets' / 'farm', DATA, '好友采集', 1,
+                                      ROOT / 'assets' / 'farm' / 'yellow.png', self.stop, self.log,
+                                      friend_batch_size=batch, friend_interval_ms=interval)
+                self.start_screen_awake(device, target)
+                try:
+                    GardenCoordinator(device, control, make_farm, make_friend, self.log).run()
+                finally:
+                    self.screen_awake.stop()
+        if self.launch(work) is False:
+            self.garden_control = None
+
+    def pause_farm(self):
+        if self.garden_control is not None:
+            self.garden_control.pause_farm()
+            self.log('已请求暂停种植；好友采集状态不变。')
+        elif self.scheduled_farm_running:
+            self.stop.set(); self.log('已请求暂停种植，当前步骤结束后停止。')
+        else:
+            self.log('种植当前未运行。')
+
+    def pause_friends(self):
+        if self.garden_control is not None:
+            self.garden_control.pause_friends()
+            self.log('已请求暂停好友采集；种植倒计时继续。')
+        else:
+            self.log('好友采集当前未运行。')
+
+    def friend_click_settings(self):
+        count = int(self.farm_friend_clicks.get().strip())
+        batch = int(self.farm_friend_batch.get().strip())
+        interval = int(self.farm_friend_interval_ms.get().strip())
+        if not (1 <= count <= 24 and 1 <= batch <= 8 and 50 <= interval <= 3000):
+            raise ValueError('好友点击设置超出范围')
+        return count, batch, interval
+
+    def start_farm(self):
+        if not self.update_screen_awake(save=False): return
+        if self.running and self.garden_control is None:
+            messagebox.showinfo('提示', '当前任务仍在运行，请先暂停。'); return
+        crop = self.farm_crop.get()
+        if crop not in CHOICES:
+            messagebox.showerror('请选择作物', '请先选择本次循环要种植的作物。'); return
+        name = self.farm_custom_name.get().strip() if crop == CUSTOM else crop
+        template = template_path(ROOT, DATA, crop)
+        if not name or not template.is_file():
+            messagebox.showerror('请设置作物', '作物图标尚未配置；请确认作物已在游戏中解锁，再打开手机作物栏并点击“从手机作物栏采集图标”。'); return
+        try:
+            minutes = float(self.farm_minutes.get())
+            if not .1 <= minutes <= 1440: raise ValueError()
+        except ValueError:
+            messagebox.showerror('成熟时间无效', '请输入 0.1 至 1440 分钟之间的成熟时间。'); return
+        try:
+            interval_ms = int(self.farm_interval_ms.get().strip())
+            if not 50 <= interval_ms <= 3000: raise ValueError()
+        except ValueError:
+            messagebox.showerror('点击间隔无效', '请输入 50 至 3000 之间的整数（毫秒）。'); return
+        device_batch = self.farm_device_batch.get()
+        auto_open, scheduled = self.farm_auto_open.get(), self.farm_schedule.get()
+        friend_harvest = self.farm_friend_harvest.get()
+        try:
+            friend_clicks, friend_batch, friend_interval = self.friend_click_settings()
+        except ValueError:
+            messagebox.showerror('好友采集设置无效', '每位好友 1～24 次、每条 HDC 1～8 次、间隔 50～3000 毫秒，均须为整数。'); return
+        if scheduled and friend_harvest:
+            messagebox.showerror('模式不兼容', '定时模式会关闭程序，等待期间无法采集好友；请取消其中一个选项。'); return
+        if self.farm_close_star.get() and (friend_harvest or not auto_open):
+            messagebox.showerror('模式不兼容', '播种后关闭元服务需要开启自动打开，且不能同时自动采集好友。'); return
+        if scheduled and not auto_open:
+            messagebox.showerror('需要自动打开', '定时启动模式需要勾选“检查前台并尝试自动打开鸿蒙星空”。'); return
+        if scheduled and self.running:
+            messagebox.showerror('当前任务仍在运行', '定时关闭模式需要先暂停当前好友采集。'); return
+        try:
+            prior = read_job(DATA)
+        except ScheduleError as exc:
+            messagebox.showerror('计划任务', str(exc)); return
+        if not scheduled and prior and prior.get('status') in ('armed', 'arming', 'running'):
+            messagebox.showinfo('计划任务仍启用', '请先点击“取消定时任务”，再启动普通循环。'); return
+        settings = {'crop': crop, 'minutes': minutes, 'custom_name': self.farm_custom_name.get().strip(),
+                    'click_interval_ms': interval_ms, 'device_batch': device_batch, 'auto_open': auto_open,
+                    'scheduled': scheduled, 'friend_harvest': friend_harvest, 'friend_clicks': friend_clicks,
+                    'friend_batch_size': friend_batch, 'friend_interval_ms': friend_interval,
+                    'auto_recover': self.farm_auto_recover.get(),
+                    'close_star_after_planting': self.farm_close_star.get(),
+                    'overlay_when_star_closed': self.farm_close_star.get() and self.farm_overlay_when_closed.get(),
+                    'keep_screen_on': self.screen_awake.settings()[0],
+                    'wake_interval_seconds': self.screen_awake.settings()[1]}
+        (DATA / 'farm_settings.json').write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
+        if not scheduled:
+            self.active_friend_settings = (friend_batch, friend_interval)
+            already_running = self.running
+            control = self.garden_control if already_running else GardenControl(self.stop)
+            config = dict(settings, name=name, template=str(template))
+            try:
+                control.start_farm(config)
+            except RuntimeError as exc:
+                messagebox.showinfo('任务正在停止', str(exc)); return
+            self.log(f'已启用自动种植：{name}，成熟时间 {minutes:g} 分钟。')
+            if not already_running:
+                self.garden_control = control
+                self.launch_garden(control)
+            return
+        def work(device):
+            with FarmRunLock(DATA):
+                target = device.connect()
+                self.log(f'开始自动种植：{name}，成熟时间 {minutes:g} 分钟，目标点击间隔 {interval_ms} 毫秒。')
+                runner = FarmRunner(device, ROOT / 'assets' / 'farm', DATA, name, minutes, template, self.stop,
+                                    self.log, click_interval=interval_ms / 1000,
+                                    auto_open=auto_open, device_batch=device_batch,
+                                    friend_harvest=friend_harvest, friend_clicks=friend_clicks,
+                                    overlay_when_star_closed=settings['overlay_when_star_closed'])
+                self.start_screen_awake(device, target)
+                try:
+                    if not scheduled:
+                        runner.run(); return
+                    _, planted = run_scheduled_with_recovery(runner, settings['auto_recover'])
+                    if self.stop.is_set(): raise FarmStopped('已暂停。')
+                    wait = runner_next_check_seconds(runner, planted)
+                    if planted and settings['close_star_after_planting']:
+                        close_star_after_planting(device, self.log, settings['overlay_when_star_closed'])
+                    old = read_job(DATA) or {}
+                    job = {'task_name': old.get('task_name', ''), 'crop': crop, 'name': name,
+                           'minutes': minutes, 'interval_ms': interval_ms, 'device_batch': device_batch,
+                           'auto_recover': settings['auto_recover'],
+                           'close_star_after_planting': settings['close_star_after_planting'],
+                           'overlay_when_star_closed': settings['overlay_when_star_closed'],
+                           'keep_screen_on': self.screen_awake.settings()[0],
+                           'wake_interval_seconds': self.screen_awake.settings()[1],
+                           'hdc': device.hdc, 'ocr': device.ocr, 'address': device.address,
+                           'expected_device': device.device}
+                    job = arm_job(DATA, ROOT, job, time.time() + wait)
+                    if self.stop.is_set():
+                        cancel_job(DATA); raise FarmStopped('已暂停并取消定时任务。')
+                    self.log(f'定时任务已创建：{datetime.fromtimestamp(job["next_run_at"]).strftime("%Y-%m-%d %H:%M:%S")}；程序即将退出。')
+                    self.events.put(('scheduled_close', None))
+                except FarmStopped as exc:
+                    if scheduled and not self.stop.is_set(): runner.diagnostic(str(exc))
+                    self.log('自动种植已暂停：' + str(exc))
+                except Exception as exc:
+                    if scheduled: runner.diagnostic(str(exc))
+                    raise
+                finally:
+                    self.screen_awake.stop()
+        self.scheduled_farm_running = True
+        if self.launch(work) is False:
+            self.scheduled_farm_running = False
+
+    def cancel_farm_schedule(self):
+        if self.running:
+            messagebox.showinfo('提示', '请先暂停并等待当前任务结束。'); return
+        try:
+            with FarmRunLock(DATA):
+                removed = cancel_job(DATA)
+            self.farm_schedule.set(False)
+            settings_path = DATA / 'farm_settings.json'
+            if settings_path.is_file():
+                settings = json.loads(settings_path.read_text(encoding='utf-8'))
+                settings['scheduled'] = False
+                settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
+            self.log('定时任务已取消。' if removed else '没有已保存的定时任务。')
+            self.update_schedule_status()
+        except Exception as exc:
+            messagebox.showerror('取消定时任务失败', str(exc))
+
+    def update_schedule_status(self):
+        try:
+            job = read_job(DATA)
+            if not job:
+                self.schedule_status.set('定时任务：未设置'); return
+            state = job.get('status', 'unknown')
+            names = {'armed': '已启用', 'arming': '设置中', 'running': '执行中',
+                     'cancelled': '已取消', 'needs_attention': '需要人工检查'}
+            detail = names.get(state, state)
+            if state == 'armed' and job.get('next_run_at'):
+                detail += '，下次：' + datetime.fromtimestamp(job['next_run_at']).strftime('%Y-%m-%d %H:%M:%S')
+            if state == 'needs_attention': detail += '：' + str(job.get('last_error', '请查看日志'))
+            self.schedule_status.set('定时任务：' + detail)
+        except (ScheduleError, ValueError, OSError) as exc:
+            self.schedule_status.set('定时任务：读取失败 ' + str(exc))
+
+    def on_close(self):
+        self.update_screen_awake(quiet=True)
+        if self.running:
+            self.close_when_done = True
+            self.stop.set()
+            self.log('正在停止当前操作，结束后关闭窗口。')
+        else:
+            self.root.destroy()
+
+    def show_detail(self, tree):
+        selected = tree.selection()
+        if len(selected) != 1:
+            messagebox.showinfo('提示', '请选择一条记录查看详情。'); return
+        account, reason = tree.item(selected[0], 'values')
+        window = tk.Toplevel(self.root)
+        window.title(f'账号详情 - {account}')
+        window.geometry('880x760')
+        frame = ttk.Frame(window, padding=10); frame.pack(fill='both', expand=True)
+        ttk.Label(frame, text=f'账号：{account}', font=('', 12, 'bold')).pack(anchor='w')
+        ttk.Label(frame, text=f'状态或原因：{reason}', wraplength=840, justify='left').pack(anchor='w', pady=(6, 8))
+        notebook = ttk.Notebook(frame); notebook.pack(fill='both', expand=True)
+        source = DATA / 'sources' / f'{account}.jpg'
+        before = DATA / f'before_{account}.jpg'
+        after = DATA / f'after_{account}.jpg'
+        screenshots = [
+            ('采集来源', source, '采集时 OCR 对应的原始屏幕；数字可能误识，请人工核对。', '旧记录可能没有保存来源图；可回到原页面重新采集。'),
+            ('搜索截图', before, '最近一次搜索时的截图，可能来自较早一次尝试。', '没有找到该账号的搜索截图。'),
+        ]
+        # Older after-images can belong to a previous successful attempt.
+        if after.exists() and (not before.exists() or after.stat().st_mtime >= before.stat().st_mtime):
+            screenshots.append(('添加后截图', after, '最近保存的点击添加后截图，请核对实际状态。', '没有找到添加后截图。'))
+        for title, path, description, missing in screenshots:
+            page = ttk.Frame(notebook, padding=8); notebook.add(page, text=title)
+            ttk.Label(page, text=description, wraplength=820).pack(anchor='w')
+            if not path.is_file():
+                ttk.Label(page, text=missing, foreground='#777777').pack(pady=30)
+                continue
+            try:
+                with Image.open(path) as original:
+                    preview = original.convert('RGB')
+                    preview.thumbnail((780, 580), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(preview, master=window)
+                label = ttk.Label(page, image=photo); label.image = photo; label.pack(expand=True)
+                ttk.Button(page, text='打开原图放大查看', command=lambda p=path: os.startfile(str(p))).pack(pady=5)
+            except (OSError, ValueError) as exc:
+                ttk.Label(page, text=f'截图无法读取：{exc}').pack(pady=30)
+
+    def resolve_error(self):
+        if self.running:
+            messagebox.showinfo('提示', '请先暂停或等待当前任务完成。'); return
+        accounts = self.error_list.selection()
+        if not accounts:
+            messagebox.showinfo('提示', '请先选择已在手机上确认处理完成的账号。'); return
+        for account in accounts:
+            write_result(DATA / 'results.csv', account, '人工确认已处理')
+        self.refresh_lists(prune=True)
+        self.log(f'已人工确认 {len(accounts)} 个账号处理完成，详情可在处理历史中查看。')
+
+    def correct_error(self):
+        if self.running:
+            messagebox.showinfo('提示', '请先暂停或等待当前任务完成。'); return
+        selected = self.error_list.selection()
+        if len(selected) != 1:
+            messagebox.showinfo('提示', '请选择一条异常账号进行修正。'); return
+        original = selected[0]
+        corrected = simpledialog.askstring('修正账号', f'原账号：{original}\n请输入核对后的十位账号：', initialvalue=original, parent=self.root)
+        if corrected is None: return
+        corrected = corrected.strip()
+        if not re.fullmatch(r'\d{10}', corrected) or corrected == original:
+            messagebox.showerror('账号无效', '请输入与原账号不同的十位数字。'); return
+        history = load_history(DATA / 'results.csv')
+        current = self.ids.get('1.0', 'end-1c')
+        if corrected not in history and corrected not in current.split():
+            self.ids.insert('end', ('\n' if current else '') + corrected)
+        write_result(DATA / 'results.csv', original, f'人工修正为 {corrected}')
+        self.refresh_lists(prune=True)
+        if corrected in history:
+            self.log(f'{original} 已修正为 {corrected}；新账号已有历史状态：{history[corrected]}。')
+        else:
+            self.log(f'{original} 已修正为 {corrected}；新账号已加入待处理。')
+
+    def resolve_uncertain(self, completed):
+        if self.running:
+            messagebox.showinfo('提示', '请先暂停或等待当前任务完成。'); return
+        accounts = self.uncertain_list.selection()
+        if not accounts:
+            messagebox.showinfo('提示', '请先选择已检查的账号。'); return
+        result = '人工确认已处理' if completed else '异常跳过：人工确认未发送，可重试'
+        for account in accounts:
+            write_result(DATA / 'results.csv', account, result)
+        self.refresh_lists(prune=True)
+        self.log(f'已更新 {len(accounts)} 个账号的确认状态。')
+
+    def save_accounts(self):
+        try:
+            current = self.ids.get('1.0', 'end-1c')
+            if current != self.last_saved:
+                temp = DATA / 'accounts.tmp'
+                temp.write_text(current, encoding='utf-8')
+                temp.replace(self.accounts_file)
+                self.last_saved = current
+        except OSError as exc:
+            self.status.set('账号列表保存失败：' + str(exc))
+        self.root.after(1000, self.save_accounts)
+
+    def choose(self, var):
+        p = filedialog.askopenfilename(filetypes=[('程序', '*.exe'), ('所有文件', '*.*')])
+        if p: var.set(p)
+
+    def log(self, text):
+        stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        try: self.audit.write(text)
+        except OSError: pass
+        self.events.put(('log', f'{stamp}  {text}'))
+    def pump(self):
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == 'log':
+                    self.logbox.configure(state='normal'); self.logbox.insert('end', value+'\n'); self.logbox.see('end'); self.logbox.configure(state='disabled')
+                    self.status.set(value)
+                elif kind == 'ids':
+                    self.ids.delete('1.0', 'end'); self.ids.insert('1.0', '\n'.join(value)); self.refresh_lists()
+                elif kind == 'result': self.refresh_lists(prune=True)
+                elif kind == 'tcp_connected':
+                    try:
+                        self.tcp_box['values'] = remember_tcp_address(self.tcp_history_path, value)
+                    except OSError as exc:
+                        self.log('TCP 历史保存失败：' + str(exc))
+                elif kind == 'crop_picker': self.show_farm_crop_picker(*value)
+                elif kind == 'scheduled_close': self.close_when_done = True
+                elif kind == 'done':
+                    self.running = False; self.garden_control = None; self.scheduled_farm_running = False; self.refresh_lists(prune=True); self.update_schedule_status()
+                    if self.close_when_done:
+                        self.root.destroy(); return
+        except queue.Empty: pass
+        self.root.after(150, self.pump)
+
+    def launch(self, fn):
+        if self.running:
+            messagebox.showinfo('提示', '当前任务仍在运行。'); return False
+        if not Path(self.hdc.get()).is_file() or not Path(self.ocr.get()).is_file():
+            messagebox.showerror('缺少工具', '请选择有效的 hdc.exe 和 tesseract.exe。'); return False
+        self.running = True; self.stop.clear()
+        device = Device(self.hdc.get(), self.ocr.get(), self.tcp_address.get(),
+                        on_connected=lambda address: self.events.put(('tcp_connected', address)))
+        def worker():
+            try: fn(device)
+            except Exception as e: self.log('已停止：' + str(e))
+            finally: self.events.put(('done', None))
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def check(self): self.launch(lambda d: self.log('手机已连接：' + d.connect()))
+    def pause(self):
+        if self.garden_control is not None or self.scheduled_farm_running:
+            self.log('种植与好友采集请使用各自的暂停按钮。'); return
+        self.stop.set(); self.log('已请求暂停，当前步骤结束后停止。')
+
+    def collect(self):
+        initial = self.ids.get('1.0', 'end')
+        def work(d):
+            d.connect(); history = load_history(DATA / 'results.csv')
+            found = [a for a in dict.fromkeys(re.findall(r'(?<!\d)\d{10}(?!\d)', initial)) if not should_skip(history.get(a))]
+            historical = set()
+            saved_sources = set()
+            previous = None
+            for page in range(1, 31):
+                if self.stop.is_set(): break
+                im = d.screenshot('comments_%02d' % page)
+                # Ignore the clock and bottom gesture bar only for motion comparison.
+                # OCR itself runs on the entire screen, including video and message text.
+                region = im.crop((0, 200, 1260, 2700))
+                if previous is not None and sum(ImageStat.Stat(ImageChops.difference(previous, region)).mean)/3 < 1.5:
+                    self.log('评论区已停止滚动，采集结束。'); break
+                previous = region.copy()
+                text = d.recognize(im, 'comment_ocr', 'chi_sim+eng', '6')
+                for account in re.findall(r'(?<!\d)\d{10}(?!\d)', text):
+                    if should_skip(history.get(account)): historical.add(account)
+                    else:
+                        if account not in found: found.append(account)
+                    if account not in saved_sources:
+                        source_dir = DATA / 'sources'; source_dir.mkdir(exist_ok=True)
+                        shutil.copyfile(DATA / f'comments_{page:02d}.jpg', source_dir / f'{account}.jpg')
+                        saved_sources.add(account)
+                self.events.put(('ids', found.copy()))
+                self.log(f'第 {page} 屏：待处理 {len(found)} 个，跳过历史 {len(historical)} 个，请核对。')
+                if self.stop.is_set(): break
+                d.swipe(); time.sleep(1.2)
+            self.log(f'采集结束：待处理 {len(found)} 个，跳过历史 {len(historical)} 个；请核对整屏识别结果。')
+        self.launch(work)
+
+    def start_add(self):
+        lines = [x.strip() for x in self.ids.get('1.0', 'end').splitlines() if x.strip()]
+        invalid = [x for x in lines if not re.fullmatch(r'\d{10}', x)]
+        if invalid or not lines:
+            messagebox.showerror('账号列表', '请填写账号，每行必须是一个十位数字。'); return
+        accounts = list(dict.fromkeys(lines))
+        self.run_accounts(accounts, False)
+
+    def run_accounts(self, accounts, retry_errors):
+        def work(d):
+            d.connect(); history = load_history(DATA / 'results.csv')
+            process_batch(d, accounts, history, retry_errors, self.stop, self.log, DATA / 'results.csv',
+                          lambda account, result: self.events.put(('result', (account, result))))
+        self.launch(work)
+
+def self_test(output_path):
+    """Verify packaged components without connecting to or controlling a phone."""
+    report = {'success': False, 'root': str(ROOT)}
+    try:
+        for file in (BUNDLED_HDC, BUNDLED_OCR, ROOT / 'assets' / 'title_reference.png',
+                     ROOT / 'assets' / 'clear_icon.png', ROOT / 'assets' / 'search_icon.png',
+                     ROOT / 'assets' / 'farm' / 'white_sprout.png', ROOT / 'assets' / 'farm' / 'white_bud.png', ROOT / 'assets' / 'farm' / 'white_mature.png',
+                     ROOT / 'assets' / 'farm' / 'seedbar_top.png',
+                     *(ROOT / 'assets' / 'farm' / PRESETS[crop][1] for crop in
+                       ('黄色向日葵', '彩色向日葵', '白色初心蕊', '粉色初心蕊', '粉色筑梦花', '蓝色筑梦花'))):
+            if not file.is_file():
+                raise RuntimeError(f'缺少文件：{file}')
+        from friend_harvest import FriendHarvester
+        from types import SimpleNamespace
+        friend = FriendHarvester(SimpleNamespace(vision=SimpleNamespace(assets=ROOT / 'assets' / 'farm')), 16)
+        report['friend_templates'] = sorted(friend.templates)
+        d = Device(str(BUNDLED_HDC), str(BUNDLED_OCR))
+        report['hdc'] = d.command('-v')
+        env = os.environ.copy()
+        env['TESSDATA_PREFIX'] = str(BUNDLED_OCR.parent / 'tessdata')
+        result = subprocess.run([str(BUNDLED_OCR), '--list-langs'], capture_output=True,
+                                text=True, timeout=30, creationflags=NO_WINDOW, env=env)
+        languages = (result.stdout or '').splitlines()
+        if result.returncode or not all(lang in languages for lang in ('chi_sim', 'eng')):
+            raise RuntimeError('OCR 语言包不可用：' + (result.stdout or '') + (result.stderr or ''))
+        report['ocr_languages'] = languages
+        root = tk.Tk(); root.withdraw(); App(root); root.update(); root.destroy()
+        report['success'] = True
+    except Exception as exc:
+        report['error'] = str(exc)
+    Path(output_path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    return report['success']
+
+def scheduled_main():
+    audit = AuditLog(DATA / 'logs')
+    def log(message):
+        try: audit.write(message)
+        except OSError: pass
+    def save_scheduled_tcp_history(address):
+        try:
+            remember_tcp_address(DATA / 'tcp_history.json', address)
+        except OSError as exc:
+            log('TCP 历史保存失败：' + str(exc))
+    def make_runner(job):
+        crop = job.get('crop')
+        if crop not in CHOICES or not template_path(ROOT, DATA, crop).is_file():
+            raise ScheduleError('定时作物图标不存在，请重新配置。')
+        minutes = float(job['minutes']); interval = int(job['interval_ms'])
+        if not .1 <= minutes <= 1440 or not 50 <= interval <= 3000:
+            raise ScheduleError('定时任务的成熟时间或点击间隔无效。')
+        device = Device(job['hdc'], job['ocr'], job.get('address', ''),
+                        on_connected=save_scheduled_tcp_history)
+        actual = device.connect()
+        if actual != job.get('expected_device'):
+            raise ScheduleError(f'设备不一致：原设备 {job.get("expected_device")}，当前设备 {actual}。')
+        return FarmRunner(device, ROOT / 'assets' / 'farm', DATA, str(job.get('name') or crop),
+                          minutes, template_path(ROOT, DATA, crop), threading.Event(), log, click_interval=interval/1000,
+                           auto_open=True, device_batch=bool(job.get('device_batch', False)),
+                           overlay_when_star_closed=bool(job.get('overlay_when_star_closed', False)))
+    @contextmanager
+    def awake_context(runner, job):
+        awake = ScreenAwake(log)
+        try:
+            interval = int(job.get('wake_interval_seconds', 10))
+            if not 1 <= interval <= 3600: raise ValueError()
+        except (TypeError, ValueError):
+            raise ScheduleError('定时任务的屏幕常亮间隔无效。')
+        awake.configure(bool(job.get('keep_screen_on', False)), interval)
+        device = runner.device
+        target = device.device
+        awake.start(lambda: wake_selected_device(device, target))
+        try:
+            yield
+        finally:
+            awake.stop()
+    try:
+        return execute_scheduled(DATA, ROOT, make_runner, log, awake_context)
+    finally:
+        audit.close()
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--self-test':
+        sys.exit(0 if self_test(sys.argv[2]) else 1)
+    if len(sys.argv) == 2 and sys.argv[1] == '--scheduled-run':
+        sys.exit(0 if scheduled_main() else 1)
+    root = tk.Tk(); App(root); root.mainloop()
