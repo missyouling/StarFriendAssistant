@@ -19,7 +19,7 @@ class FriendHarvestTests(unittest.TestCase):
     def setUp(self):
         self.runner = FarmRunner(MagicMock(), ROOT / 'assets/farm', ROOT / 'data',
             'test', 1, ROOT / 'assets/farm/yellow.png', threading.Event(), lambda _: None)
-        self.harvester = FriendHarvester(self.runner, 16)
+        self.harvester = FriendHarvester(self.runner)
 
     @staticmethod
     def screenshot_with_return_area(filename):
@@ -58,17 +58,16 @@ class FriendHarvestTests(unittest.TestCase):
         self.assertGreaterEqual(score, .84)
         self.assertEqual(pos, (520+w//2, 1035+h//2))
 
-    def test_markers_detect_progress_without_requiring_plot_count(self):
+    def test_markers_count_decreases_after_removal(self):
         image = np.zeros((1422, 630, 3), dtype=np.uint8)
         marker = self.harvester.templates['small_scissors']
         h, w = marker.shape[:2]
         image[700:700+h, 300:300+w] = marker
         image[800:800+h, 450:450+w] = marker
         before = self.harvester.markers(image)
-        self.assertTrue(before)
-        self.assertFalse(self.harvester.made_progress(image, before))
+        self.assertEqual(len(before), 2)
         image[700:700+h, 300:300+w] = 0
-        self.assertTrue(self.harvester.made_progress(image, before))
+        self.assertEqual(len(self.harvester.markers(image)), 1)
 
     def test_unchanged_scissors_stops_after_requested_touches_without_replay(self):
         f = self.harvester
@@ -81,15 +80,14 @@ class FriendHarvestTests(unittest.TestCase):
         f.open_list = MagicMock(return_value=f.frame())
         f.visit_marked_from_list = MagicMock(return_value=f.frame())
         f.tap = MagicMock(side_effect=lambda x, y: overlay.__setitem__(0, (x, y) != (550, 250)))
-        f.markers = MagicMock(return_value=[(300,700)])
-        f.made_progress = MagicMock(return_value=False)
+        f.markers = MagicMock(return_value=[(300 + i*25, 700) for i in range(12)])
         self.runner.click_batch_on_device = MagicMock()
         self.runner.wait = MagicMock()
         with patch('friend_harvest.save_diagnostic', return_value='before.jpg'):
             with self.assertRaisesRegex(FarmStopped, '未确认任何标记变化'):
                 f.run(time.monotonic() + 90)
         self.assertEqual([call.args[1] for call in self.runner.click_batch_on_device.call_args_list],
-                         [1, 4, 4, 4, 3])
+                         [1, 11])
         self.assertTrue(all(call.kwargs['interval_ms'] == 100
                             for call in self.runner.click_batch_on_device.call_args_list))
 
@@ -121,15 +119,14 @@ class FriendHarvestTests(unittest.TestCase):
         following_overlay = overlay.copy()
         following_overlay[145:220, 25:290] = 10
         finished = reference.copy()
-        f.frame = MagicMock(side_effect=[following_overlay, finished])
+        f.frame = MagicMock(side_effect=[following_overlay, finished, finished])
         f.match = MagicMock(side_effect=lambda frame, name, region=None:
                             (1., (315, 1281)) if (frame is overlay or frame is following_overlay) and name == 'large_scissors'
                             else (0., (0, 0)) if name in ('large_scissors', 'small_scissors')
                             else (1., (560, 1092)))
-        f.made_progress = MagicMock(return_value=True)
         self.runner.click_batch_on_device = MagicMock()
         self.runner.wait = MagicMock()
-        frame, sent = f.harvest_current_friend(overlay, [(300, 700)], time.monotonic() + 90,
+        frame, sent = f.harvest_current_friend(overlay, [(300 + i*25, 700) for i in range(5)], time.monotonic() + 90,
                                                identity_reference=reference)
         self.assertIs(frame, finished)
         self.assertEqual(sent, 5)
@@ -145,7 +142,6 @@ class FriendHarvestTests(unittest.TestCase):
                             (1., (315, 1281)) if frame is original and name == 'large_scissors'
                             else (0., (0, 0)) if name in ('large_scissors', 'small_scissors')
                             else (1., (560, 1092)))
-        f.made_progress = MagicMock(return_value=True)
         self.runner.click_batch_on_device = MagicMock()
         self.runner.wait = MagicMock()
         result, count = f.harvest_current_friend(original, [(300, 700)], time.monotonic() + 90)
@@ -162,10 +158,10 @@ class FriendHarvestTests(unittest.TestCase):
                             (1., (315, 1281)) if frame is original and name == 'large_scissors'
                             else (0., (0, 0)) if name == 'large_scissors'
                             else (1., (560, 1092)))
-        f.made_progress = MagicMock(return_value=False)
         self.runner.click_batch_on_device = MagicMock()
         self.runner.wait = MagicMock()
-        with self.assertRaisesRegex(FarmStopped, '大剪刀已消失，但未确认采集标记变化'):
+        f.markers = MagicMock(return_value=[(300, 700)])
+        with patch('friend_harvest.save_diagnostic', return_value='before.jpg'), self.assertRaisesRegex(FarmStopped, '未确认任何标记变化'):
             f.harvest_current_friend(original, [(300, 700)], time.monotonic() + 90)
         self.runner.click_batch_on_device.assert_called_once()
 
@@ -174,45 +170,102 @@ class FriendHarvestTests(unittest.TestCase):
         original = np.random.default_rng(8).integers(0, 256, (1422, 630, 3), dtype=np.uint8)
         after_one = original.copy()
         after_two = original.copy()
-        f.frame = MagicMock(side_effect=[after_one, after_two])
+        f.frame = MagicMock(side_effect=[after_one, after_two, after_two])
         f.match = MagicMock(side_effect=lambda frame, name, region=None:
                             (1., (315, 1281)) if frame is original and name == 'large_scissors'
                             else (0., (0, 0)) if name == 'large_scissors'
                             else (1., (300, 700)) if name == 'small_scissors' and frame is after_one
                             else (0., (0, 0)) if name == 'small_scissors'
                             else (1., (560, 1092)))
-        f.made_progress = MagicMock(return_value=True)
         f.tap = MagicMock()
         f.await_screen = MagicMock(return_value=original)
+        f.markers = MagicMock(side_effect=lambda frame: [(325, 700), (350, 700)] if frame is after_one else [])
         self.runner.click_batch_on_device = MagicMock()
         self.runner.wait = MagicMock()
-        result, count = f.harvest_current_friend(original, [(300, 700)], time.monotonic() + 90)
+        result, count = f.harvest_current_friend(original, [(300 + i*25, 700) for i in range(5)], time.monotonic() + 90)
         self.assertIs(result, after_two)
-        self.assertEqual(count, 5)
-        f.tap.assert_called_once_with(300, 752)
+        self.assertEqual(count, 2)
+        f.tap.assert_called_once_with(339, 766)
         self.assertEqual(self.runner.click_batch_on_device.call_count, 2)
+        self.assertEqual([call.args[1] for call in self.runner.click_batch_on_device.call_args_list], [1, 1])
 
-    def test_short_batch_setting_and_one_touch_count(self):
-        self.runner.friend_batch_size = 2
-        self.runner.friend_interval_ms = 80
-        f = FriendHarvester(self.runner, 6)
+    def test_detected_count_over_eight_and_live_interval(self):
+        interval = [80]
+        self.runner.settings_provider = lambda: {'friend_interval_ms': interval[0]}
+        f = FriendHarvester(self.runner)
         original = np.zeros((1422, 630, 3), dtype=np.uint8)
         after = np.ones_like(original)
-        f.frame = MagicMock(side_effect=[original] * 3 + [after])
+        def next_frame():
+            interval[0] = 120
+            return original if self.runner.click_batch_on_device.call_count == 1 else after
+        f.frame = MagicMock(side_effect=next_frame)
         f.match = MagicMock(side_effect=lambda frame, name, region=None:
                             (1., (315, 1281)) if name == 'large_scissors' and frame is original
                             else (0., (0, 0)) if name in ('large_scissors', 'small_scissors')
                             else (1., (560, 1092)))
-        f.made_progress = MagicMock(return_value=True)
         f.tap = MagicMock()
         self.runner.click_batch_on_device = MagicMock()
         self.runner.wait = MagicMock()
-        _, count = f.harvest_current_friend(original, [(300, 700)], time.monotonic() + 90)
-        self.assertEqual(count, 6)
+        _, count = f.harvest_current_friend(original, [(150 + i*25, 700) for i in range(15)], time.monotonic() + 90)
+        self.assertEqual(count, 15)
         self.assertEqual([call.args[1] for call in self.runner.click_batch_on_device.call_args_list],
-                         [1, 2, 2, 1])
-        self.assertTrue(all(call.kwargs['interval_ms'] == 80
-                            for call in self.runner.click_batch_on_device.call_args_list))
+                         [1, 14])
+        self.assertEqual([call.kwargs['interval_ms'] for call in self.runner.click_batch_on_device.call_args_list], [80, 120])
+
+    def test_actual_diagnostic_recognizes_all_nine_markers_including_three_over_flowers(self):
+        area = np.asarray(Image.open(ROOT / 'tests/fixtures/friend_scissors_over_flowers.png').convert('RGB'))
+        frame = np.zeros((1422, 630, 3), dtype=np.uint8)
+        frame[620:975, 100:630] = cv2.cvtColor(area, cv2.COLOR_RGB2BGR)
+        points = self.harvester.markers(frame)
+        self.assertEqual(len(points), 9)
+        expected = [(317, 722), (517, 754), (451, 723), (384, 691),
+                    (249, 752), (587, 784), (384, 754), (450, 785), (519, 814)]
+        for x, y in expected:
+            self.assertTrue(any(abs(px + 14 - x) <= 3 and abs(py + 14 - y) <= 3
+                                for px, py in points), (x, y, points))
+
+    def test_residual_markers_are_collected_before_switching_friend(self):
+        f = self.harvester
+        reference = np.zeros((1422, 630, 3), dtype=np.uint8)
+        overlay = reference.copy()
+        residual = reference.copy()
+        finished = reference.copy()
+        f.refresh_for_target = MagicMock(side_effect=[reference, None])
+        f.frame = MagicMock(side_effect=[overlay, residual, overlay, finished, finished])
+        f.match = MagicMock(side_effect=lambda frame, name, region=None:
+                            (1., (315, 1281)) if frame is overlay and name == 'large_scissors'
+                            else (0., (0, 0)) if name == 'large_scissors'
+                            else (1., (560, 1092)))
+        f.friend_similarity = MagicMock(return_value=1.)
+        f.markers = MagicMock(side_effect=lambda frame:
+                              [(150 + i*30, 700) for i in range(7)] if frame is reference
+                              else [(150 + i*30, 700) for i in range(3)] if frame is residual
+                              else [])
+        f.open_scissors = MagicMock(return_value=overlay)
+        f.next_friend = MagicMock(return_value=None)
+        f.go_home = MagicMock()
+        self.runner.click_batch_on_device = MagicMock()
+        self.runner.wait = MagicMock()
+        f.run(time.monotonic() + 90)
+        self.assertEqual([call.args[1] for call in self.runner.click_batch_on_device.call_args_list],
+                         [1, 6, 1, 2])
+        self.assertEqual(f.open_scissors.call_count, 2)
+        self.assertIs(f.next_friend.call_args.args[0], finished)
+        f.next_friend.assert_called_once()
+
+    def test_interrupted_with_residual_markers_does_not_switch_friend(self):
+        f = self.harvester
+        reference = np.zeros((1422, 630, 3), dtype=np.uint8)
+        residual = reference.copy()
+        f.refresh_for_target = MagicMock(return_value=reference)
+        f.markers = MagicMock(return_value=[(150, 700)])
+        f.open_scissors = MagicMock(return_value=reference)
+        f.harvest_current_friend = MagicMock(return_value=(residual, 0))
+        f.next_friend = MagicMock()
+        f.go_home = MagicMock()
+        f.run(time.monotonic() + 90)
+        f.next_friend.assert_not_called()
+        f.go_home.assert_called_once()
 
     def test_short_wait_does_not_open_friends(self):
         self.harvester.frame = MagicMock()
@@ -290,10 +343,6 @@ class FriendHarvestTests(unittest.TestCase):
             f.visit_marked_from_list(frame, time.monotonic() + 90, [])
         f.tap.assert_called_once()
 
-    def test_invalid_count_rejected(self):
-        for value in (0, 25):
-            with self.assertRaises(ValueError): FriendHarvester(self.runner, value)
-
     def test_switch_waits_for_changed_header_without_repeat_tap(self):
         f = self.harvester
         previous = np.random.default_rng(1).integers(0, 256, (1422, 630, 3), dtype=np.uint8)
@@ -329,10 +378,10 @@ class FriendHarvestTests(unittest.TestCase):
             assets = Path(folder) / '中文路径😀' / 'assets'
             shutil.copytree(ROOT / 'assets' / 'friend', assets / 'friend')
             self.runner.vision.assets = assets / 'farm'
-            f = FriendHarvester(self.runner, 16)
+            f = FriendHarvester(self.runner)
             self.assertIn('friends_button', f.templates)
             (assets / 'friend' / 'friends_button.png').unlink()
             with self.assertRaisesRegex(FarmStopped, 'friends_button.png'):
-                FriendHarvester(self.runner, 16)
+                FriendHarvester(self.runner)
 
 if __name__ == '__main__': unittest.main()

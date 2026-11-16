@@ -34,6 +34,27 @@ class Vision:
     def visibly_inconsistent_plants(self, image, plots): return []
 
 class FarmTests(unittest.TestCase):
+    def test_countdown_clock_locates_moving_popup_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner([], folder)
+            runner.vision = farm.FarmVision(ASSETS)
+            with Image.open(Path(__file__).parent / 'fixtures' / 'countdown_popup.png') as image:
+                popup = image.convert('RGB').resize((220, 135), Image.Resampling.LANCZOS)
+            for position in ((260, 920), (460, 1030)):
+                screen = Image.new('RGB', farm.VIRTUAL, 'black')
+                screen.paste(popup, position)
+                device.recognize = MagicMock(return_value='00:09:45')
+                self.assertEqual(runner.popup_countdown_text(screen), '00:09:45')
+                args = device.recognize.call_args.args
+                self.assertEqual(args[1:], ('farm_countdown_digits', 'eng', '7'))
+                self.assertLess(args[0].width, 250)
+            device.recognize = MagicMock(side_effect=['unclear', 'fallback'])
+            self.assertEqual(runner.popup_countdown_text(screen), 'fallback')
+            self.assertEqual(device.recognize.call_count, 2)
+            device.recognize = MagicMock(return_value='fallback')
+            self.assertEqual(runner.popup_countdown_text(Image.new('RGB', farm.VIRTUAL)), 'fallback')
+            self.assertEqual(device.recognize.call_args.args[1], 'farm_countdown')
+
     def test_prepare_garden_disables_overlay_before_screen_check(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner([], folder)
@@ -73,6 +94,27 @@ class FarmTests(unittest.TestCase):
             with patch('farm.time.time', return_value=1000):
                 self.assertEqual(runner.run_cycle(), (0, 0))
             self.assertEqual(runner.observed_maturity_at, 1032)
+
+    def test_time_without_label_prevents_harvest_and_sets_due_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(['home', 'selected', 'home', 'home'], folder)
+            runner.popup_text = lambda image: '杂字 00:06:44 可收获'
+            runner.click_batch = MagicMock()
+            with patch('farm.time.time', return_value=1000):
+                self.assertEqual(runner.run_cycle(), (0, 0))
+                self.assertEqual(farm.runner_next_check_seconds(runner, 0), 406)
+            self.assertFalse(runner.retry_soon)
+            runner.click_batch.assert_not_called()
+
+    def test_supplementary_ocr_finds_time_without_initial_time_or_label(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(['home', 'selected', 'home', 'home'], folder)
+            runner.vision.basket_position = lambda image: None
+            runner.popup_text = lambda image: '无法识别'
+            runner.popup_countdown_text = lambda image: '杂字 00:06:44'
+            with patch('farm.time.time', return_value=1000):
+                self.assertEqual(runner.run_cycle(), (0, 0))
+            self.assertEqual(runner.observed_maturity_at, 1406)
 
     def test_countdown_rechecks_growth_label_when_crop_name_is_missed(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -200,6 +242,54 @@ class FarmTests(unittest.TestCase):
                 self.assertEqual([s for s, _ in vision.plots(image)], [state] * 12)
                 self.assertEqual(vision.visibly_inconsistent_plants(image, vision.plots(image)), [])
 
+    def test_pink_mature_flowers_and_leaf_covered_plot_edges(self):
+        vision = farm.FarmVision(ASSETS)
+        with Image.open(Path(__file__).parent / 'fixtures' / 'grid_pink_mature.jpg') as image:
+            vision.grid = vision.detect_grid(image)
+            self.assertEqual(vision.grid, [(row, col) for row in range(4) for col in range(4)])
+            plots = vision.plots(image)
+            self.assertEqual([state for state, _ in plots], ['plant'] * 16)
+            self.assertEqual(vision.visibly_inconsistent_plants(image, plots), [])
+
+    def test_pink_mature_animation_at_both_garden_positions(self):
+        for number in range(1, 5):
+            with self.subTest(frame=number), Image.open(Path(__file__).parent / 'fixtures' / f'grid_pink_animation_{number}.jpg') as image:
+                vision = farm.FarmVision(ASSETS)
+                vision.grid = vision.detect_grid(image)
+                self.assertEqual(len(vision.grid), 16)
+                self.assertEqual([state for state, _ in vision.plots(image)], ['plant'] * 16)
+
+    def test_evening_pink_animation_matches_with_small_shifts(self):
+        for number in range(1, 7):
+            with self.subTest(frame=number), Image.open(Path(__file__).parent / 'fixtures' / f'grid_pink_evening_{number}.jpg') as image:
+                vision = farm.FarmVision(ASSETS)
+                vision.grid = vision.detect_grid(image)
+                self.assertEqual(len(vision.grid), 16)
+                self.assertEqual([state for state, _ in vision.plots(image)], ['plant'] * 16)
+
+    def test_one_obscured_crop_remains_unknown_among_recognized_plants(self):
+        with Image.open(Path(__file__).parent / 'fixtures' / 'grid_pink_animation_1.jpg') as source:
+            image = source.convert('RGB')
+        vision = farm.FarmVision(ASSETS)
+        vision.grid = vision.detect_grid(image)
+        x, y = vision.plots(image)[3][1]
+        sx, sy = image.width / farm.VIRTUAL[0], image.height / farm.VIRTUAL[1]
+        ImageDraw.Draw(image).rectangle(((x-23)*sx, (y-56)*sy, (x+23)*sx, (y-9)*sy), fill='black')
+        self.assertEqual(vision.plots(image)[3][0], 'unknown')
+
+    def test_obscured_plot_still_stops_grid_detection(self):
+        vision = farm.FarmVision(ASSETS)
+        with Image.open(Path(__file__).parent / 'fixtures' / 'grid_pink_mature.jpg') as source:
+            image = source.convert('RGB')
+        hx, hy = vision.house_position(image)
+        x, y = hx + 379, hy + 337
+        draw = ImageDraw.Draw(image)
+        # The source image is larger than the vision's virtual coordinates.
+        sx, sy = image.width / farm.VIRTUAL[0], image.height / farm.VIRTUAL[1]
+        draw.rectangle((int((x-50)*sx), int((y-5)*sy), int((x+50)*sx), int((y+20)*sy)), fill='black')
+        with self.assertRaisesRegex(farm.FarmStopped, '识别不清'):
+            vision.detect_grid(image)
+
     def test_changed_grid_requires_manual_redetection(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, _ = self.make_runner([], folder)
@@ -252,6 +342,28 @@ class FarmTests(unittest.TestCase):
             self.assertEqual(runner.run_cycle(), (1, 1))
             self.assertEqual(len(device.clicks), 4)
             self.assertTrue((Path(folder) / 'farm_state.json').is_file())
+
+    def test_unknown_plot_is_rechecked_before_harvesting(self):
+        class TransientVision(Vision):
+            def plots(self, image):
+                if image == 'uncertain':
+                    return [('unknown', (400, 1050))]
+                return super().plots(image)
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(['uncertain', 'home', 'selected', 'empty', 'seedbar', 'planted'], folder)
+            runner.vision = TransientVision()
+            self.assertEqual(runner.run_cycle(), (1, 1))
+            self.assertEqual(len(device.clicks), 4)
+
+    def test_unknown_plot_after_recheck_does_not_click(self):
+        class UnknownVision(Vision):
+            def plots(self, image): return [('unknown', (400, 1050))]
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(['home', 'home'], folder)
+            runner.vision = UnknownVision()
+            with self.assertRaisesRegex(farm.FarmStopped, '状态无法判断'):
+                runner.run_cycle()
+            self.assertEqual(device.clicks, [])
 
     def test_unconfirmed_harvest_stops_without_planting(self):
         with tempfile.TemporaryDirectory() as folder, patch('farm.PLOTS', [(0, 0)]):

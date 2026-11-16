@@ -46,17 +46,14 @@ def next_check_seconds(data, crop, minutes, planted, now=None):
     return min(300, max(30, total / 10))
 
 def parse_crop_countdown(text, crop, minutes, allow_growth_label=False):
-    """Accept a single plausible countdown only when the selected crop matches."""
+    """Read one unambiguous HH:MM:SS from the selected crop popup."""
     normalized = re.sub(r'\s+', '', text or '')
-    crop_matches = bool(crop and re.sub(r'\s+', '', crop) in normalized)
-    if not crop_matches and not (allow_growth_label and any(label in normalized for label in ('成长', '幼苗期'))):
-        return None
     matches = re.findall(r'(?<!\d)(\d{1,2}):(\d{2}):(\d{2})(?!\d)', normalized)
     if len(matches) != 1:
         return None
     hours, mins, secs = map(int, matches[0])
     remaining = hours * 3600 + mins * 60 + secs
-    if mins >= 60 or secs >= 60 or not 0 <= remaining <= float(minutes) * 60:
+    if mins >= 60 or secs >= 60:
         return None
     return remaining
 
@@ -88,6 +85,7 @@ class FarmVision:
         self.white_bud = self.load('white_bud.png')
         self.white_mature = self.load('white_mature.png')
         self.harvest_label = self.load('harvest_label.png')
+        self.countdown_clock = self.load('countdown_clock.png')
         self.house = self.load('garden_house.png')
         self.go_space = self.load('go_space.png')
         self.return_garden = self.load('return_garden.png')
@@ -143,7 +141,25 @@ class FarmVision:
                 if min(ratios) >= .65:
                     positions.append((row, col))
                 elif min(greens) < .45:
-                    raise FarmStopped(f'地块 ({row+1},{col+1}) 被遮挡或识别不清，请检查画面。')
+                    # A leaf or sparkle can cover a tiny sampling patch. Require
+                    # substantial soil on both sides in a larger independent area.
+                    wider = []
+                    for dx in (-35, 35):
+                        h, s, val = cv2.split(hsv[y-2:y+13, x+dx-8:x+dx+8])
+                        wider.append(float(((h < 28) & (s > 65) & (val > 35) & (val < 210)).mean()))
+                    if min(wider) >= .40 and max(wider) >= .70:
+                        positions.append((row, col))
+                    else:
+                        # Mature plants may cover the upper edge; the lower
+                        # interior of each side still has to show soil.
+                        lower = []
+                        for dx in (-35, 35):
+                            h, s, val = cv2.split(hsv[y+8:y+18, x+dx-8:x+dx+8])
+                            lower.append(float(((h < 28) & (s > 65) & (val > 35) & (val < 210)).mean()))
+                        if min(lower) >= .70:
+                            positions.append((row, col))
+                        else:
+                            raise FarmStopped(f'地块 ({row+1},{col+1}) 被遮挡或识别不清，请检查画面。')
         if not positions:
             raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
         sign_score, (sx, sy) = self.match(frame[600:1550, :], self.sign)
@@ -203,6 +219,41 @@ class FarmVision:
             else:
                 state = 'unknown'
             output.append((state, (x, y)))
+        # Compare unknowns with both recognized and unknown plants: an animated
+        # frame may leave only one plot unresolved after the first pass.
+        candidates = []
+        for index, (state, (x, y)) in enumerate(output):
+            if state == 'empty':
+                continue
+            roi = frame[y-55:y-8, x-22:x+22]
+            if roi.shape[:2] == (47, 44) and float(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY).std()) >= 20:
+                candidates.append((index, roi))
+        for index, roi in candidates:
+            if output[index][0] != 'unknown':
+                continue
+            scores = [self.match(roi, other)[0]
+                      for other_index, other in candidates if other_index != index]
+            if scores and ((max(scores) >= .88 and sum(score >= .68 for score in scores) >= 3) or
+                           (max(scores) >= .79 and sum(score >= .75 for score in scores) >= 3)):
+                output[index] = ('plant', output[index][1])
+                continue
+            # Animation and perspective shift flowers a few pixels within
+            # their plots. Match the center against a small local search area
+            # on several other non-empty plots, never against empty soil.
+            x, y = output[index][1]
+            center = frame[y-50:y-13, x-18:x+18]
+            if center.shape[:2] != (37, 36) or float(cv2.cvtColor(center, cv2.COLOR_BGR2GRAY).std()) < 20:
+                continue
+            shifted_scores = []
+            for other_index, _ in candidates:
+                if other_index == index:
+                    continue
+                ox, oy = output[other_index][1]
+                area = frame[oy-55:oy-8, ox-23:ox+23]
+                if area.shape[:2] == (47, 46):
+                    shifted_scores.append(self.match(area, center)[0])
+            if sum(score >= .88 for score in shifted_scores) >= 3:
+                output[index] = ('plant', (x, y))
         return output
     def basket_position(self, image):
         frame = self.bgr(image)
@@ -262,8 +313,8 @@ class FarmVision:
 class FarmRunner:
     def __init__(self, device, assets, data, crop_name, minutes, seed_template, stop, log,
                  click_interval=BATCH_CLICK_INTERVAL, auto_open=False, device_batch=False,
-                 friend_harvest=False, friend_clicks=16, overlay_when_star_closed=False,
-                 friend_batch_size=4, friend_interval_ms=100):
+                 friend_harvest=False, overlay_when_star_closed=False,
+                 friend_interval_ms=100, settings_provider=None):
         self.device = device
         self.vision = FarmVision(assets)
         self.data = Path(data)
@@ -280,13 +331,10 @@ class FarmRunner:
         self.auto_open = auto_open
         self.overlay_when_star_closed = overlay_when_star_closed
         self.friend_harvest = friend_harvest
-        self.friend_clicks = friend_clicks
-        if not 1 <= friend_batch_size <= 8:
-            raise ValueError('好友采集每组点击次数必须为 1 至 8。')
         if not 50 <= friend_interval_ms <= 3000:
             raise ValueError('好友采集点击间隔必须为 50 至 3000 毫秒。')
-        self.friend_batch_size = friend_batch_size
         self.friend_interval_ms = friend_interval_ms
+        self.settings_provider = settings_provider
         self.last_image = None
         self.retry_soon = False
         self.observed_maturity_at = None
@@ -373,11 +421,9 @@ class FarmRunner:
         if self.stop.wait(seconds):
             raise FarmStopped('已暂停。')
 
-    def phase_wait(self):
-        self.wait(random.uniform(1, 2))
-
     def screenshot(self):
-        self.wait(.1)
+        if self.stop.is_set():
+            raise FarmStopped('已暂停。')
         self.last_image = self.device.screenshot('farm_current')
         return self.last_image
 
@@ -487,9 +533,12 @@ class FarmRunner:
         x, y = pos
         self.device.click(round(x * 1260 / VIRTUAL[0]), round(y * 2844 / VIRTUAL[1]))
 
+    def live_setting(self, key, default):
+        return self.settings_provider().get(key, default) if self.settings_provider else default
+
     def click_batch(self, pos, count, on_attempt=None):
         """Pace click start times; account for time spent in the HDC command."""
-        if self.device_batch:
+        if self.live_setting('device_batch', self.device_batch):
             for offset in range(0, count, MAX_DEVICE_BATCH):
                 if offset:
                     image = self.screenshot()
@@ -512,7 +561,8 @@ class FarmRunner:
                     if on_attempt:
                         on_attempt()
                 if index + 1 < count:
-                    self.wait(max(0, self.click_interval - (time.monotonic() - started)))
+                    interval = self.live_setting('click_interval_ms', self.click_interval * 1000) / 1000
+                    self.wait(max(0, interval - (time.monotonic() - started)))
         finally:
             if durations:
                 average = statistics.mean(durations)*1000
@@ -527,7 +577,7 @@ class FarmRunner:
         x = round(pos[0] * 1260 / VIRTUAL[0]); y = round(pos[1] * 2844 / VIRTUAL[1])
         if not (0 <= x < 1260 and 0 <= y < 2844):
             raise FarmStopped('批量点击坐标超出屏幕。')
-        interval_ms = round(self.click_interval * 1000) if interval_ms is None else interval_ms
+        interval_ms = round(self.live_setting('click_interval_ms', self.click_interval * 1000)) if interval_ms is None else interval_ms
         if not 50 <= interval_ms <= 3000:
             raise FarmStopped('批量点击间隔必须为 50 至 3000 毫秒。')
         down_ms = 40
@@ -565,6 +615,21 @@ class FarmRunner:
     def popup_countdown_text(self, image):
         normalized = image.resize(VIRTUAL, Image.Resampling.LANCZOS)
         region = normalized.crop((80, 800, 790, 1250)).resize((1420, 900))
+        frame = cv2.cvtColor(np.asarray(region.convert('RGB')), cv2.COLOR_RGB2BGR)
+        score, (x, y) = self.vision.match(frame, self.vision.countdown_clock)
+        if score >= .80:
+            # The clock sits immediately before the timer in the moving popup.
+            # Include only the digits, excluding the clock and shovel icons.
+            left, top = x + 48, max(0, y - 12)
+            right, bottom = min(region.width, x + 250), min(region.height, y + 55)
+            if right - left >= 180 and bottom - top >= 55:
+                try:
+                    text = self.device.recognize(region.crop((left, top, right, bottom)),
+                                                 'farm_countdown_digits', 'eng', '7')
+                    if parse_crop_countdown(text, self.crop_name, self.minutes) is not None:
+                        return text
+                except Exception:
+                    pass  # Keep the existing wider OCR as a fallback.
         return self.device.recognize(region, 'farm_countdown', 'chi_sim+eng', '6')
 
     def is_reward_popup(self, image):
@@ -645,6 +710,12 @@ class FarmRunner:
             self.clear_pending()
         unknown = [str(index + 1) for index, (state, _) in enumerate(plots) if state == 'unknown']
         if unknown:
+            self.log(f'地块 {"、".join(unknown)} 状态不明确，等待画面稳定后复查。')
+            self.wait(2)
+            image = self.screenshot()
+            plots = self.plots(image)
+            unknown = [str(index + 1) for index, (state, _) in enumerate(plots) if state == 'unknown']
+        if unknown:
             raise FarmStopped(f'地块 {"、".join(unknown)} 的状态无法判断，请保持花园页面无遮挡。')
         inconsistent = self.vision.visibly_inconsistent_plants(image, plots)
         if inconsistent:
@@ -681,42 +752,46 @@ class FarmRunner:
             basket = self.vision.basket_position(selected)
             label_score = self.vision.harvest_label_score(selected)
             visual_confirmed = basket is not None and label_score >= .93
-            text = '' if visual_confirmed else self.popup_text(selected)
+            text = self.popup_text(selected)
             observed = parse_crop_countdown(text, self.crop_name, self.minutes)
-            if observed is None and basket is None and re.search(r'\d{1,2}:\d{2}:\d{2}', text):
+            if observed is None and not visual_confirmed:
                 try:
                     countdown_text = self.popup_countdown_text(selected)
                     observed = parse_crop_countdown(countdown_text, self.crop_name, self.minutes,
                                                     allow_growth_label=True)
                     if observed is None:
                         countdown_log = ' '.join(countdown_text.split())[:120] or '未识别'
-                        self.log(f'倒计时未采用：补充识别文字={countdown_log}；需匹配作物名称或生长期标记，且仅有一个有效范围内的时间。将使用已有记录或定期复查。')
+                        self.log(f'倒计时未采用：补充识别文字={countdown_log}；需要唯一且格式有效的时间。将使用已有记录或定期复查。')
                 except Exception as exc:
                     self.log(f'倒计时补充识别失败，将使用已有记录或定期复查：{exc}')
-            if observed is not None and basket is None:
+            if observed is not None:
                 self.observed_maturity_at = selected_at + observed + 2
                 self.log(f'已识别游戏剩余成熟时间 {observed} 秒，预计再加 2 秒后检查。')
-            text_log = '图像已确认，未运行 OCR' if visual_confirmed else (" ".join(text.split())[:120] or '未识别')
+            text_log = " ".join(text.split())[:120] or '未识别'
             self.log(f'成熟检查：文字={text_log}；可收获标记相似度={label_score:.3f}；篮子={"存在" if basket else "未识别"}。')
             for attempt in range(2):
-                if not basket or '可收获' in text or label_score >= .93:
+                if observed is not None or not basket or '可收获' in text or label_score >= .93:
                     break
                 self.log(f'篮子已出现但成熟标记不明确，2 秒后复查（{attempt+1}/2）。')
                 self.wait(2)
                 selected = self.screenshot()
+                selected_at = time.time()
                 basket = self.vision.basket_position(selected)
                 if not basket:
                     break
                 label_score = self.vision.harvest_label_score(selected)
                 visual_confirmed = label_score >= .93
-                text = '' if visual_confirmed else self.popup_text(selected)
-                text_log = '图像已确认，未运行 OCR' if visual_confirmed else (" ".join(text.split())[:120] or '未识别')
+                text = self.popup_text(selected)
+                observed = parse_crop_countdown(text, self.crop_name, self.minutes)
+                if observed is not None:
+                    self.observed_maturity_at = selected_at + observed + 2
+                    self.log(f'已识别游戏剩余成熟时间 {observed} 秒，预计再加 2 秒后检查。')
+                text_log = " ".join(text.split())[:120] or '未识别'
                 self.log(f'成熟复查：文字={text_log}；可收获标记相似度={label_score:.3f}；篮子=存在。')
-            if ('可收获' in text or label_score >= .93) and basket is not None:
+            if observed is None and ('可收获' in text or label_score >= .93) and basket is not None:
                 self.log(f'已确认本批可收获，连续点击篮子 {len(plants)} 次。')
                 self.mark_pending('收获')
                 self.click_batch(basket, len(plants))
-                self.phase_wait()
                 read_harvest_plots = self.batch_plot_reader('收获')
                 image = self.screenshot()
                 image, after_plots = read_harvest_plots(image)
@@ -732,12 +807,10 @@ class FarmRunner:
                 self.clear_pending()
                 self.log(f'已确认本批收获 {harvested} 株。')
             else:
-                self.retry_soon = basket is not None
+                self.retry_soon = basket is not None and observed is None
                 self.log('未确认本批成熟，本轮不收获。')
                 image = self.close_overlay(selected, force=True)
-                self.phase_wait()
         else:
-            self.phase_wait()
             image = self.screenshot()
         plots = self.plots(image)
         if any(state == 'unknown' for state, _ in plots):
@@ -760,7 +833,6 @@ class FarmRunner:
             self.mark_pending('播种')
             # Record attempts even if paused or a connection error occurs mid-batch.
             self.click_batch(position, len(empty), lambda: self.record_planting(confirmed=False))
-            self.phase_wait()
             read_plant_plots = self.batch_plot_reader('播种')
             image = self.screenshot()
             image, after_plots = read_plant_plots(image)
@@ -812,7 +884,7 @@ class FarmRunner:
                 self.log(f'等待 {seconds:g} 秒后再次检查；可随时暂停。')
                 if self.friend_harvest and not self.retry_soon:
                     from friend_harvest import FriendHarvester
-                    FriendHarvester(self, self.friend_clicks).run(deadline)
+                    FriendHarvester(self).run(deadline)
                 self.wait(max(0, deadline - time.monotonic()))
             except FarmStopped as exc:
                 if not self.stop.is_set(): self.diagnostic(str(exc))

@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from farm import FarmStopped
+from farm import FarmStopped, MAX_DEVICE_BATCH
 from diagnostics import save_diagnostic
 
 SIZE = (630, 1422)
@@ -14,13 +14,11 @@ SIZE = (630, 1422)
 # Constraining this match prevents another similar astronaut icon from proving a visit.
 RETURN_HOME_REGION = (475, 950, 630, 1210)
 FRIEND_HEADER_REGION = (25, 145, 290, 220)
+SMALL_SCISSORS_REGION = (100, 620, 630, 975)
 
 class FriendHarvester:
-    def __init__(self, runner, count):
+    def __init__(self, runner):
         self.runner = runner
-        self.count = count
-        if not 1 <= count <= 24:
-            raise ValueError('好友采集次数须为 1 至 24。')
         root = Path(runner.vision.assets).parent / 'friend'
         self.templates = {}
         for name in ('friends_button', 'list_title', 'return_home', 'return_home_v2',
@@ -31,6 +29,12 @@ class FriendHarvester:
                     self.templates[name] = cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
             except (OSError, ValueError) as exc:
                 raise FarmStopped(f'无法读取好友采集识别图：{path}；请完整解压整个安装包，不要只复制 exe。原始错误：{exc}') from exc
+        # The bubble is translucent: flowers behind it can change the green
+        # background substantially. Compare the white blade and orange handle
+        # separately, while retaining a minimum whole-template match.
+        hue, sat, value = cv2.split(cv2.cvtColor(self.templates['small_scissors'], cv2.COLOR_BGR2HSV))
+        self.scissors_mask = (((sat < 65) & (value > 135)) |
+                              ((hue < 28) & (sat > 100) & (value > 130))).astype(np.uint8) * 255
 
     def frame(self):
         image = self.runner.screenshot().convert('RGB').resize(SIZE, Image.Resampling.LANCZOS)
@@ -54,14 +58,15 @@ class FriendHarvester:
 
     def await_screen(self, name, threshold=.84, attempts=4):
         best_score, best_pos = -1., (0, 0)
-        for _ in range(attempts):
+        for attempt in range(attempts):
             frame = self.frame()
             score, pos = self.match(frame, name)
             if score >= threshold:
                 return frame
             if score > best_score:
                 best_score, best_pos = score, pos
-            self.runner.wait(.5)
+            if attempt + 1 < attempts:
+                self.runner.wait(.5)
         raise FarmStopped(f'好友采集：未能确认 {name}（最高相似度 {best_score:.3f}，'
                           f'要求 {threshold:.2f}，位置 {best_pos}），请检查手机。')
 
@@ -111,25 +116,27 @@ class FriendHarvester:
 
     def markers(self, frame):
         template = self.templates['small_scissors']
-        scores = cv2.matchTemplate(frame[620:975, 100:630], template, cv2.TM_CCOEFF_NORMED)
+        x1, y1, x2, y2 = SMALL_SCISSORS_REGION
+        region = frame[y1:y2, x1:x2]
+        whole = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
+        foreground = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED,
+                                       mask=self.scissors_mask)
+        foreground = np.nan_to_num(foreground, nan=-1., posinf=-1., neginf=-1.)
+        scores = np.maximum(np.where(whole >= .86, whole, -1.),
+                            np.where((whole >= .60) & (foreground >= .88), foreground, -1.))
         points = []
         while True:
             _, score, _, (x, y) = cv2.minMaxLoc(scores)
             if score < .86:
                 return points
-            points.append((x + 100, y + 620))
+            points.append((x + x1, y + y1))
             scores[max(0, y-20):y+21, max(0, x-20):x+21] = 0
 
-    def made_progress(self, frame, before):
-        template = self.templates['small_scissors']
-        h, w = template.shape[:2]
-        for x, y in before:
-            region = frame[max(0, y-5):y+h+5, max(0, x-5):x+w+5]
-            if region.shape[0] < h or region.shape[1] < w:
-                continue
-            if cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))[1] < .80:
-                return True
-        return False
+    def open_scissors(self, markers):
+        x, y = markers[0]
+        h, w = self.templates['small_scissors'].shape[:2]
+        self.tap(x + w // 2, y + h // 2 + 52)
+        return self.await_screen('large_scissors', threshold=.80, attempts=4)
 
     def friend_similarity(self, original, current):
         """Compare visible name/avatar headers, never two scissors overlays."""
@@ -166,70 +173,94 @@ class FriendHarvester:
 
     def harvest_current_friend(self, original, before, deadline, should_stop=None,
                                identity_reference=None):
-        """Probe once, then verify short device-side batches before continuing.
-
-        The popup can disappear before the configured maximum. A group may
-        overshoot that moment, so bound groups and never replay uncertain ones.
-        """
+        """Harvest in verified rounds until the same garden has no markers."""
         r = self.runner
         frame = original
-        # Capture the identity before opening the popup: its header is hidden
-        # for the entire duration of the harvest overlay.
         reference = identity_reference if identity_reference is not None else original
         sent = 0
-        while sent < self.count:
+        remaining = len(before)
+        round_sent = 0
+        r.log(f'好友采集：识别到 {remaining} 个小剪刀，按实际数量采集。')
+
+        def interrupted(extra=0):
             if r.stop.is_set():
                 raise FarmStopped('已暂停好友采集。')
-            if (should_stop and should_stop()) or time.monotonic() + 18 >= deadline:
+            return ((should_stop and should_stop()) or
+                    time.monotonic() + 18 + extra >= deadline)
+
+        def confirmed_garden(current, close_popup=True):
+            if self.match(current, 'large_scissors')[0] >= .80:
+                if not close_popup:
+                    raise FarmStopped('好友采集：复查标记时弹层重新出现，已停止点击。')
+                self.tap(550, 250)
+                current = self.await_screen('return_home', attempts=5)
+            elif self.match(current, 'return_home')[0] < .84:
+                current = self.await_screen('return_home', attempts=5)
+            current = self.confirm_friend_identity(reference, current)
+            if self.match(current, 'large_scissors')[0] >= .80:
+                raise FarmStopped('好友采集：关闭剪刀弹层后仍有弹层遮挡，未确认好友身份，已停止。')
+            if self.match(current, 'return_home')[0] < .84:
+                raise FarmStopped('好友采集：未确认好友花园，已停止点击。')
+            return current
+
+        while True:
+            if interrupted():
                 r.log('好友采集：中断后续点击，优先返回花园检查种植。')
-                break
+                return confirmed_garden(frame), sent
             score, pos = self.match(frame, 'large_scissors')
-            if score < .80:
-                if self.match(frame, 'return_home')[0] < .84:
-                    frame = self.await_screen('return_home', attempts=4)
-                frame = self.confirm_friend_identity(reference, frame)
-                if self.match(frame, 'large_scissors')[0] >= .80:
-                    continue
-                if not self.made_progress(frame, before):
-                    # The game may still be finishing the harvest animation.
-                    # Recheck without touching the screen before deciding it failed.
-                    for _ in range(2):
-                        r.wait(.5)
-                        frame = self.frame()
-                        if self.match(frame, 'large_scissors')[0] >= .80:
-                            break
-                        frame = self.confirm_friend_identity(reference, frame)
-                        if self.made_progress(frame, before):
-                            break
-                    else:
-                        raise FarmStopped('好友采集：大剪刀已消失，但未确认采集标记变化；已停止后续点击。')
-                    if self.match(frame, 'large_scissors')[0] >= .80:
-                        continue
-                next_score, next_marker = self.match(frame, 'small_scissors', (100, 620, 630, 975))
-                if next_score < .86:
-                    r.log(f'好友采集：可采集标记已消失，提前结束（共发送 {sent} 次）。')
-                    break
-                # Another flower remains. Open its control before touching the
-                # carousel area again; never replay the previous tap blindly.
-                self.tap(next_marker[0], next_marker[1] + 52)
-                frame = self.await_screen('large_scissors', threshold=.80, attempts=4)
+            if score >= .80 and remaining:
+                target = (round(pos[0] * 852 / 630), round(pos[1] * 1920 / 1422))
+                group = min(remaining, 1 if round_sent == 0 else MAX_DEVICE_BATCH)
+                interval = r.live_setting('friend_interval_ms', r.friend_interval_ms)
+                if interrupted((group - 1) * interval / 1000):
+                    r.log('好友采集：剩余连点时间不足，优先返回花园检查种植。')
+                    return confirmed_garden(frame), sent
+                r.click_batch_on_device(target, group, interval_ms=interval)
+                sent += group
+                round_sent += group
+                remaining -= group
+                frame = self.frame()
                 continue
-            target = (round(pos[0] * 852 / 630), round(pos[1] * 1920 / 1422))
-            group = min(self.count - sent, 1 if sent == 0 else r.friend_batch_size)
-            r.click_batch_on_device(target, group, interval_ms=r.friend_interval_ms)
-            sent += group
-            # HDC only confirms delivered input events. Inspect the screen once
-            # after each group, before the next command can hit friend cards.
-            frame = self.frame()
-        if self.match(frame, 'large_scissors')[0] >= .80:
-            self.tap(550, 250)
-            frame = self.await_screen('return_home', attempts=5)
-        elif self.match(frame, 'return_home')[0] < .84:
-            frame = self.await_screen('return_home', attempts=5)
-        frame = self.confirm_friend_identity(reference, frame)
-        if self.match(frame, 'large_scissors')[0] >= .80:
-            raise FarmStopped('好友采集：关闭剪刀弹层后仍有弹层遮挡，未确认好友身份，已停止。')
-        return frame, sent
+
+            # Even if the whole budget was delivered, HDC cannot prove that the
+            # game accepted every tap. Recount on the confirmed friend garden.
+            frame = confirmed_garden(frame)
+            current = self.markers(frame)
+            for retry in range(3):
+                # A closing animation may briefly hide all badges. Verify an
+                # empty garden on a second screenshot before switching friends.
+                if not current:
+                    if interrupted():
+                        return frame, sent
+                    r.wait(.5)
+                    frame = confirmed_garden(self.frame(), close_popup=False)
+                    current = self.markers(frame)
+                if len(current) < len(before):
+                    break
+                if interrupted():
+                    return frame, sent
+                if retry < 2:
+                    r.wait(.5)
+                    frame = confirmed_garden(self.frame(), close_popup=False)
+                    current = self.markers(frame)
+            else:
+                try:
+                    before_image = Image.fromarray(cv2.cvtColor(reference, cv2.COLOR_BGR2RGB))
+                    path = save_diagnostic(before_image, r.data, 'friend_before_batch')
+                    r.log(f'连点前截图：{path}')
+                except Exception as exc:
+                    r.log(f'保存连点前截图失败：{exc}')
+                raise FarmStopped(f'好友采集：多次复查仍未确认任何标记变化（本批 {len(before)} 个，当前 {len(current)} 个），已停止后续点击。')
+            if not current:
+                r.log(f'好友采集：已确认本好友小剪刀全部消失（共发送 {sent} 次触摸）。')
+                return frame, sent
+            r.log(f'好友采集：本轮标记 {len(before)} → {len(current)}，继续采集同一好友剩余标记。')
+            if interrupted():
+                return frame, sent
+            before = current
+            remaining = len(current)
+            round_sent = 0
+            frame = self.open_scissors(current)
 
     def go_home(self):
         frame = self.await_screen('return_home')
@@ -359,34 +390,21 @@ class FriendHarvester:
                 r.log('已请求暂停好友采集，正在返回自己的花园。')
                 break
             visited += 1
-            score, marker = self.match(frame, 'small_scissors', (100, 620, 630, 975))
-            if score >= .86:
+            before = self.markers(frame)
+            if before:
                 empty_streak = 0
                 before_frame = frame.copy()
-                before = self.markers(frame)
-                # Tap the crop below the badge; it opens the large scissors control.
-                self.tap(marker[0], marker[1] + 52)
-                overlay = self.await_screen('large_scissors', threshold=.80, attempts=4)
+                overlay = self.open_scissors(before)
                 frame, sent = self.harvest_current_friend(overlay, before, deadline,
                                                           should_stop, identity_reference=before_frame)
-                for retry in range(3):
-                    if not sent or self.made_progress(frame, before):
-                        break
-                    if retry < 2:
-                        r.wait(1)
-                        frame = self.await_screen('return_home', attempts=4)
-                else:
-                    try:
-                        before_image = Image.fromarray(cv2.cvtColor(before_frame, cv2.COLOR_BGR2RGB))
-                        path = save_diagnostic(before_image, r.data, 'friend_before_batch')
-                        r.log(f'连点前截图：{path}')
-                    except Exception as exc:
-                        r.log(f'保存连点前截图失败：{exc}')
-                    raise FarmStopped('好友采集：多次复查仍未确认任何标记变化，可能没有采集成功；不会自动重试，请检查手机。')
-                score_after, _ = self.match(frame, 'small_scissors', (100, 620, 630, 975))
-                if score_after >= .86:
-                    r.log('本好友连点已发送；仍有标记，可能超过设定次数或游戏反馈尚未刷新。')
-                r.log(f'好友采集：已发送 {sent}/{self.count} 次触摸，逐组复核画面，访问 {visited} 位好友。')
+                if (should_stop and should_stop()) or time.monotonic() + 18 >= deadline:
+                    r.log('好友采集：已中断，返回自己的花园。')
+                    break
+                residual = self.markers(frame)
+                if residual:
+                    r.log(f'好友采集：当前好友仍有 {len(residual)} 个标记，本次中断，返回自己的花园。')
+                    break
+                r.log(f'好友采集：已确认第 {visited} 位好友标记清空，共发送 {sent} 次触摸。')
             else:
                 empty_streak += 1
                 r.log(f'好友采集：访问第 {visited} 位好友，未发现可采集标记，跳过。')

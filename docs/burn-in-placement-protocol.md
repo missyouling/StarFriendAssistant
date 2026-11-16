@@ -1,0 +1,17 @@
+# WOL 防烧屏悬浮窗控制协议（电脑端）
+
+电脑端经 HDC TCP 转发连接手机 WOL，传输与 `protocol: 2` 保持不变。使用临时隐藏前，`ping` 必须同时声明 `setPlacement-v2` 和 `transparent-hide-v1`；缺少任一能力或协议不兼容时提示升级，不发送移动指令，也不回退到旧开关或拉起手机应用。`windowRect-v1` 不是新版临时隐藏的必需能力。
+
+每次 `setPlacement` 写入前通过 `prepare` 获取新的单次短期 lease，仍使用原有 JSON 字段：`placement` 为 `offscreen` 或 `restored`。本地凭证期限、焦点复核、连接超时、并发控制和失败处理保持有效。`setAll` 仍是窗口启用/关闭操作，不用于临时隐藏。
+
+| 请求或条件 | 有效状态 | 说明 |
+| --- | --- | --- |
+| `offscreen`，竖屏 | `transparent` | 临时隐藏；窗口保留正常坐标，内容透明且不可触；`suppressionReasons` 包含 `external`。 |
+| `offscreen`，横屏 | `offscreen` | 窗口实际移出屏幕；原因包含 `external` 和 `landscape`。 |
+| `restored`，无其他原因 | `restored` | 只解除外部隐藏；核验通过后显示已恢复。 |
+| `restored`，仍有 `shake` | `transparent` | 外部隐藏已解除，但摇动隐藏仍生效。 |
+| `restored`，仍有 `landscape` | `offscreen` | 横屏抑制仍生效；竖屏后按剩余隐藏原因处理。 |
+
+成功处理须核对 `requestedPlacement`、`effectivePlacement`、`placementVerified`、`suppressionReasons`、窗口数量及 observations。observations 的 `placement` 可为 `transparent`；透明和屏外状态均应不可触。透明隐藏不要求屏外坐标。`placementVerified` 为 false、目标与原因不一致、观察记录或输入状态不符，均不能报告成功。`restored` 请求若仍受摇动或横屏抑制，可以确认外部隐藏已解除，但只有有效状态为 `restored` 且核验通过时才显示“已恢复”。
+
+手机返回 `PLACEMENT_INCOMPLETE` 时，电脑端保留诊断并短暂只读复核；如仍未完成，仅在焦点和外部目标未变时以新 lease 补偿一次。无已开启窗口、手机断线或冻结、超时及其他失败均按现有流程提示，不自动创建或关闭窗口。

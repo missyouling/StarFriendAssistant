@@ -2,6 +2,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 import unittest
 import json
 import subprocess
@@ -121,10 +122,8 @@ class InterfaceTests(unittest.TestCase):
         self.ui.farm_crop.set('黄色向日葵')
         self.ui.farm_minutes.set('1')
         self.assertFalse(self.ui.farm_friend_harvest.get())
-        self.assertEqual(self.ui.farm_friend_clicks.get(), '16')
+        self.assertEqual(self.ui.farm_friend_interval_ms.get(), '100')
         self.ui.farm_friend_harvest.set(True)
-        self.ui.farm_friend_clicks.set('12')
-        self.ui.farm_friend_batch.set('6')
         self.ui.farm_friend_interval_ms.set('80')
         self.ui.farm_schedule.set(True)
         with patch.object(self.ui, 'launch') as launch, patch('app.messagebox.showerror'):
@@ -136,14 +135,12 @@ class InterfaceTests(unittest.TestCase):
         launch.assert_called_once()
         settings = json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))
         self.assertTrue(settings['friend_harvest'])
-        self.assertEqual(settings['friend_clicks'], 12)
-        self.assertEqual(settings['friend_batch_size'], 6)
+        self.assertNotIn('friend_clicks', settings)
+        self.assertNotIn('friend_batch_size', settings)
         self.assertEqual(settings['friend_interval_ms'], 80)
         window = tk.Toplevel(self.root)
         restored = app.App(window)
         self.assertTrue(restored.farm_friend_harvest.get())
-        self.assertEqual(restored.farm_friend_clicks.get(), '12')
-        self.assertEqual(restored.farm_friend_batch.get(), '6')
         self.assertEqual(restored.farm_friend_interval_ms.get(), '80')
         window.destroy()
 
@@ -228,26 +225,74 @@ class InterfaceTests(unittest.TestCase):
                          ('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', 'com.weiv.wol', '--pb', 'burnInAll', 'true'))
         self.assertEqual(command.call_args_list[1].args[-1], 'false')
 
+    def test_placement_owner_blocks_legacy_farm_command(self):
+        device = app.Device('hdc.exe', 'ocr.exe')
+        with app.WolControlLock(self.folder), patch.object(device, 'command') as command:
+            with self.assertRaisesRegex(RuntimeError, '暂停种植悬浮窗开关'):
+                device.set_overlay_windows(False)
+            command.assert_not_called()
+        with patch.object(device, 'command') as command:
+            device.set_overlay_windows(False)
+            command.assert_called_once()
+
+    def test_monitor_panel_has_separate_user_counts_and_actual_placement(self):
+        self.ui.events.put(('monitor', {'windows': '2/3', 'instances': '2 遮罩 / 1 把手',
+                                        'placement': '等待竖屏恢复'}))
+        self.ui.pump()
+        self.assertEqual(self.ui.monitor_fields['windows'].get(), '2/3')
+        self.assertEqual(self.ui.monitor_fields['placement'].get(), '等待竖屏恢复')
+        self.assertEqual(self.ui.monitor_fields['instances'].get(), '2 遮罩 / 1 把手')
+
     def test_manual_friend_loop_does_not_require_crop(self):
         class FakeDevice:
             def connect(self): return 'device'
-        self.ui.farm_friend_clicks.set('12')
-        self.ui.farm_friend_batch.set('4')
-        self.ui.farm_friend_interval_ms.set('100')
+        self.ui.farm_friend_interval_ms.set('120')
         with patch.object(self.ui, 'launch') as launch, \
              patch('app.GardenCoordinator') as coordinator:
             self.ui.start_friend_loop()
             launch.assert_called_once()
             launch.call_args.args[0](FakeDevice())
         coordinator.assert_called_once()
-        self.assertEqual(coordinator.call_args.args[1].friend_count, 12)
-        friend_runner = coordinator.call_args.args[3](12)
-        self.assertEqual((friend_runner.friend_batch_size, friend_runner.friend_interval_ms), (4, 100))
-        self.assertEqual(json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))['friend_clicks'], 12)
+        control = coordinator.call_args.args[1]
+        self.assertEqual(control.runtime_settings()['friend_interval_ms'], 120)
+        friend_runner = coordinator.call_args.args[3]()
+        self.assertEqual(friend_runner.friend_interval_ms, 120)
+        self.assertEqual(json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))['friend_interval_ms'], 120)
+        self.ui.farm_friend_interval_ms.set('80')
+        self.assertTrue(self.ui.save_farm_preference('friend_interval_ms'))
+        self.assertEqual(friend_runner.live_setting('friend_interval_ms', 120), 80)
+        self.ui.farm_friend_interval_ms.set('49')
+        self.assertFalse(self.ui.save_farm_preference('friend_interval_ms'))
+        self.assertEqual(friend_runner.live_setting('friend_interval_ms', 120), 80)
         window = tk.Toplevel(self.root)
         restored = app.App(window)
-        self.assertEqual(restored.farm_friend_clicks.get(), '12')
+        self.assertEqual(restored.farm_friend_interval_ms.get(), '80')
         window.destroy()
+
+    def test_farm_focus_out_updates_active_settings_without_restart(self):
+        self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
+        with patch.object(self.ui, 'launch') as launch:
+            self.ui.start_farm()
+            control = self.ui.garden_control
+            generation = control.farm_generation
+            self.ui.farm_interval_ms.set('250')
+            def walk(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from walk(child)
+            entry = next(w for w in walk(self.root) if isinstance(w, ttk.Entry)
+                         and str(w.cget('textvariable')) == str(self.ui.farm_interval_ms))
+            entry.event_generate('<FocusOut>')
+            self.root.update()
+            self.assertEqual(control.runtime_settings()['click_interval_ms'], 250)
+            self.assertEqual(control.farm_generation, generation)
+            self.assertTrue(control.farm_enabled.is_set())
+            self.assertEqual(json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))['click_interval_ms'], 250)
+            self.ui.farm_minutes.set('2')
+            self.assertTrue(self.ui.save_farm_preference('minutes'))
+            self.assertEqual(control.farm_config['minutes'], 2)
+            self.assertEqual(control.farm_generation, generation)
+            launch.assert_called_once()
 
     def test_farm_and_friends_can_be_enabled_and_paused_independently(self):
         self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')

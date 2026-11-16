@@ -65,6 +65,8 @@ Copy-Item -LiteralPath (Join-Path $HdcDir 'NOTICE.txt') -Destination (Join-Path 
 Copy-Item -LiteralPath (Join-Path $projectRoot '发布版使用说明.txt') -Destination (Join-Path $bundle '使用说明.txt')
 Copy-Item -LiteralPath (Join-Path $projectRoot '更新说明.md') -Destination (Join-Path $bundle '更新说明.md')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $bundle 'README.md')
+New-Item -ItemType Directory -Path (Join-Path $bundle 'docs') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/burn-in-placement-protocol.md') -Destination (Join-Path $bundle 'docs')
 @'
 @echo off
 cd /d "%~dp0"

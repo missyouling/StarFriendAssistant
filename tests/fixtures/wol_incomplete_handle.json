@@ -1,0 +1,152 @@
+{
+  "ok": false,
+  "op": "setPlacement",
+  "enabled": true,
+  "windowCount": 3,
+  "enabledCount": 3,
+  "placementStatus": {
+    "requestedPlacement": "offscreen",
+    "effectivePlacement": "partial",
+    "suppressionReasons": [
+      "external"
+    ],
+    "liveMaskCount": 3,
+    "liveHandleCount": 3,
+    "expectedHandleCount": 3,
+    "placementVerified": false,
+    "observations": [
+      {
+        "ownerId": "builtin-window-1",
+        "kind": "mask",
+        "normalRect": {
+          "left": 0,
+          "top": 2604,
+          "width": 1260,
+          "height": 240
+        },
+        "placement": "offscreen",
+        "id": 162,
+        "rect": {
+          "left": 1261,
+          "top": 2845,
+          "width": 1260,
+          "height": 240
+        },
+        "showing": true,
+        "touchable": false,
+        "focusable": false
+      },
+      {
+        "ownerId": "builtin-window-1",
+        "kind": "handle",
+        "normalRect": {
+          "left": 829,
+          "top": 2695,
+          "width": 88,
+          "height": 88
+        },
+        "placement": "offscreen",
+        "id": 163,
+        "rect": {
+          "left": 1261,
+          "top": 2845,
+          "width": 88,
+          "height": 88
+        },
+        "showing": true,
+        "touchable": false,
+        "focusable": false
+      },
+      {
+        "ownerId": "builtin-window-2",
+        "kind": "mask",
+        "normalRect": {
+          "left": 1060,
+          "top": 1134,
+          "width": 200,
+          "height": 1310
+        },
+        "placement": "offscreen",
+        "id": 164,
+        "rect": {
+          "left": 1261,
+          "top": 2845,
+          "width": 200,
+          "height": 1310
+        },
+        "showing": true,
+        "touchable": false,
+        "focusable": false
+      },
+      {
+        "ownerId": "builtin-window-2",
+        "kind": "handle",
+        "normalRect": {
+          "left": 1124,
+          "top": 1328,
+          "width": 88,
+          "height": 88
+        },
+        "placement": "offscreen",
+        "id": 165,
+        "rect": {
+          "left": 1261,
+          "top": 2845,
+          "width": 88,
+          "height": 88
+        },
+        "showing": true,
+        "touchable": false,
+        "focusable": false
+      },
+      {
+        "ownerId": "builtin-window-3",
+        "kind": "mask",
+        "normalRect": {
+          "left": 0,
+          "top": 121,
+          "width": 1260,
+          "height": 160
+        },
+        "placement": "offscreen",
+        "id": 166,
+        "rect": {
+          "left": 1261,
+          "top": 2845,
+          "width": 1260,
+          "height": 160
+        },
+        "showing": true,
+        "touchable": false,
+        "focusable": false
+      },
+      {
+        "ownerId": "builtin-window-3",
+        "kind": "handle",
+        "normalRect": {
+          "left": 461,
+          "top": 152,
+          "width": 88,
+          "height": 88
+        },
+        "placement": "restored",
+        "id": 167,
+        "rect": {
+          "left": 461,
+          "top": 152,
+          "width": 88,
+          "height": 88
+        },
+        "showing": true,
+        "touchable": false,
+        "focusable": false,
+        "error": "window geometry, visibility or input state does not match target"
+      }
+    ],
+    "errors": [
+      "handle:builtin-window-3: window geometry, visibility or input state does not match target"
+    ]
+  },
+  "error": "handle:builtin-window-3: window geometry, visibility or input state does not match target",
+  "errorCode": "PLACEMENT_INCOMPLETE"
+}
