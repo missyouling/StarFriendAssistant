@@ -178,10 +178,10 @@ class GardenCoordinator:
                 if c.stop_all.wait(1): return
                 if (c.farm_config or {}).get('overlay_when_star_closed'):
                     try:
-                        self.device.set_overlay_windows(False)
-                        self.log('异常恢复：已发送关闭全部悬浮窗命令。')
+                        state = self.device.set_overlay_visibility(False)
+                        self.log(f'异常恢复：星空打开前悬浮窗：{state}。')
                     except Exception as overlay_exc:
-                        self.log(f'异常恢复：关闭全部悬浮窗失败：{overlay_exc}；继续重新打开星空。')
+                        self.log(f'异常恢复：悬浮窗临时隐藏未确认：{overlay_exc}；继续重新打开星空。')
                 self.device.start_star_service()
                 # A fresh runner checks the screen before any crop or friend action.
                 checker = self.farm if self.farm is not None and c.farm_enabled.is_set() else self.make_friend()
@@ -275,10 +275,10 @@ def close_star_after_planting(device, log, overlay_when_star_closed=False):
     log('已发送关闭鸿蒙星空命令；下次种植检查时将自动检测并打开。')
     if overlay_when_star_closed:
         try:
-            device.set_overlay_windows(True)
-            log('已发送开启全部悬浮窗命令。')
+            state = device.set_overlay_visibility(True)
+            log(f'星空关闭后悬浮窗：{state}。')
         except Exception as exc:
-            log(f'开启全部悬浮窗失败：{exc}；种植任务仍会继续。')
+            log(f'悬浮窗恢复未确认：{exc}；种植任务仍会继续。')
 
 
 def run_scheduled_with_recovery(runner, enabled):

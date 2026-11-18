@@ -15,3 +15,9 @@
 成功处理须核对 `requestedPlacement`、`effectivePlacement`、`placementVerified`、`suppressionReasons`、窗口数量及 observations。observations 的 `placement` 可为 `transparent`；透明和屏外状态均应不可触。透明隐藏不要求屏外坐标。`placementVerified` 为 false、目标与原因不一致、观察记录或输入状态不符，均不能报告成功。`restored` 请求若仍受摇动或横屏抑制，可以确认外部隐藏已解除，但只有有效状态为 `restored` 且核验通过时才显示“已恢复”。
 
 手机返回 `PLACEMENT_INCOMPLETE` 时，电脑端保留诊断并短暂只读复核；如仍未完成，仅在焦点和外部目标未变时以新 lease 补偿一次。无已开启窗口、手机断线或冻结、超时及其他失败均按现有流程提示，不自动创建或关闭窗口。
+
+## 星空种植联动
+
+种植联动也使用上述 TCP 协议：关闭星空后请求 `restored`，重新打开星空前请求 `offscreen`，包括普通循环、Windows 定时任务和异常恢复。先确认原设备及其端口转发，查询 `ping/status` 并核验能力和实际状态；需要写入时申请新 lease，在写前再次核对原设备。成功日志显示核验后的有效状态，不把横屏或摇动抑制误报为已显示。
+
+联动不发送 `burnInAll` 或 `setAll`，不拉起 WOL、不修改窗口用户开关。无用户开启窗口时仅提示手动开启。失败保留应用回执并记录“未确认”，不自动重放写入、不回退旧开关，种植继续。抖音监听持有控制权时，种植联动暂停，避免争用外部隐藏状态。旧设置字段 `overlay_when_star_closed` 保留，语义改为临时隐藏/恢复。

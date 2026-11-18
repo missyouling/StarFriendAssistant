@@ -173,17 +173,17 @@ class FarmTests(unittest.TestCase):
             runner, device = self.make_runner([], folder)
             runner.auto_open = True
             runner.overlay_when_star_closed = True
-            device.set_overlay_windows = MagicMock()
+            device.set_overlay_visibility = MagicMock()
             with self.assertRaises(StopIteration):
                 runner.prepare_garden()
-            device.set_overlay_windows.assert_called_once_with(False)
+            device.set_overlay_visibility.assert_called_once_with(False)
 
     def test_overlay_command_failure_does_not_stop_screen_check(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner([], folder)
             runner.auto_open = True
             runner.overlay_when_star_closed = True
-            device.set_overlay_windows = MagicMock(side_effect=RuntimeError('权限不足'))
+            device.set_overlay_visibility = MagicMock(side_effect=RuntimeError('权限不足'))
             messages = []
             runner.log = messages.append
             with self.assertRaises(StopIteration):

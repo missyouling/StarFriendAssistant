@@ -12,11 +12,11 @@ class GardenControlTests(unittest.TestCase):
         events, messages = [], []
         device = MagicMock()
         device.command.side_effect = lambda *args: events.append(('stop', args))
-        device.set_overlay_windows.side_effect = lambda enabled: events.append(('overlay', enabled))
+        device.set_overlay_visibility.side_effect = lambda enabled: events.append(('overlay', enabled))
         close_star_after_planting(device, messages.append, True)
         self.assertEqual(events[0][0], 'stop')
         self.assertEqual(events[1], ('overlay', True))
-        device.set_overlay_windows.side_effect = RuntimeError('权限不足')
+        device.set_overlay_visibility.side_effect = RuntimeError('权限不足')
         close_star_after_planting(device, messages.append, True)
         self.assertTrue(any('权限不足' in item for item in messages))
 
@@ -28,7 +28,7 @@ class GardenControlTests(unittest.TestCase):
         device = MagicMock(); device.device = 'phone'
         events = []
         device.command.side_effect = lambda *args: events.append('stop')
-        device.set_overlay_windows.side_effect = lambda enabled: events.append(('overlay', enabled))
+        device.set_overlay_visibility.side_effect = lambda enabled: events.append(('overlay', enabled))
         device.start_star_service.side_effect = lambda: events.append('open')
         checker = MagicMock(); checker.auto_open = False
         coordinator = GardenCoordinator(device, control, lambda *a: checker, lambda: checker,

@@ -24,7 +24,9 @@ from scheduled_run import execute_scheduled
 from version import __version__
 from garden_control import close_star_after_planting, GardenControl, GardenCoordinator, run_scheduled_with_recovery
 from screen_awake import ScreenAwake
-from douyin_monitor import DouyinMonitor
+from douyin_monitor import (DouyinMonitor, HdcClient, WolTcp, WolResponseError,
+                            require_placement_capabilities, validate_placement,
+                            placement_matches, placement_label)
 from wol_control import WolControlLock
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
@@ -240,10 +242,46 @@ class Device:
     def start_star_service(self):
         return self.command('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', STAR_BUNDLE)
 
-    def set_overlay_windows(self, enabled):
+    def set_overlay_visibility(self, visible):
+        """Suppress/restore existing WOL windows without changing user switches."""
+        if type(visible) is not bool:
+            raise ValueError('悬浮窗显示目标必须为布尔值')
+        target = self.device
+        if not target:
+            raise RuntimeError('未确认目标设备，不能控制悬浮窗')
         with WolControlLock(DATA):
-            return self.command('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', 'com.weiv.wol',
-                                '--pb', 'burnInAll', 'true' if enabled else 'false')
+            cancel = threading.Event()
+            hdc, tcp = None, None
+            try:
+                hdc = HdcClient(self.hdc, cancel)
+                hdc.target(target)
+                hdc.forward(target)
+                tcp = WolTcp(cancel)
+                require_placement_capabilities(tcp.request('ping'))
+                response = tcp.request('status')
+                validate_placement(response)
+                if not response['enabledCount']:
+                    return placement_label(response)
+                placement = 'restored' if visible else 'offscreen'
+                if not placement_matches(response, placement):
+                    def current():
+                        if self.device != target:
+                            raise InterruptedError('目标设备已变化，取消悬浮窗控制')
+                        hdc.target(target)
+                    response = tcp.request('setPlacement', placement=placement, before_write=current)
+                return placement_label(response)
+            except WolResponseError as exc:
+                # Keep native evidence, including partial completion; never
+                # replay the lease or fall back to setAll/aa start.
+                folder = DATA / 'logs'
+                folder.mkdir(parents=True, exist_ok=True)
+                with (folder / 'wol_control_diagnostics.jsonl').open('a', encoding='utf-8') as stream:
+                    stream.write(json.dumps(dict(event='star_overlay', device=target,
+                                                 visible=visible, response=exc.response), ensure_ascii=False) + '\n')
+                raise
+            finally:
+                if tcp: tcp.close()
+                if hdc: hdc.close()
 
     def desktop_star_card(self):
         data = self.window_layout()
@@ -488,7 +526,7 @@ class App:
         ttk.Checkbutton(friend_row, text='种植等待时自动采集好友', variable=self.farm_friend_harvest, command=lambda: self.save_farm_preference('friend_harvest')).pack(side='left')
         self.close_star_check = ttk.Checkbutton(farm, text='自动种植完成后关闭鸿蒙星空元服务（下次检查时自动打开）', variable=self.farm_close_star, command=lambda: self.save_farm_preference('close_star_after_planting'))
         self.close_star_check.pack(anchor='w')
-        self.overlay_check = ttk.Checkbutton(farm, text='关闭星空后开启全部悬浮窗，重新打开星空前关闭全部悬浮窗',
+        self.overlay_check = ttk.Checkbutton(farm, text='关闭星空后恢复悬浮窗，重新打开星空前临时透明隐藏（保留用户开关）',
                                              variable=self.farm_overlay_when_closed, command=lambda: self.save_farm_preference('overlay_when_star_closed'))
         self.overlay_check.pack(anchor='w', padx=(22, 0))
         def sync_close_star(*_):
@@ -583,9 +621,9 @@ class App:
         monitor_options.pack(fill='x')
         mode_row = ttk.Frame(monitor_options); mode_row.pack(fill='x', pady=3)
         ttk.Label(mode_row, text='悬浮窗控制方式：').pack(side='left')
-        self.monitor_mode = tk.StringVar(value='HDC TCP（移动窗口）' if self.monitor.mode == 'tcp' else 'HDC aa start（旧版开关）')
+        self.monitor_mode = tk.StringVar(value='HDC TCP（临时透明隐藏）' if self.monitor.mode == 'tcp' else 'HDC aa start（旧版开关）')
         mode_box = ttk.Combobox(mode_row, textvariable=self.monitor_mode, state='readonly', width=24,
-                                 values=['HDC TCP（移动窗口）', 'HDC aa start（旧版开关）'])
+                                 values=['HDC TCP（临时透明隐藏）', 'HDC aa start（旧版开关）'])
         mode_box.pack(side='left')
         mode_box.bind('<<ComboboxSelected>>', self.change_monitor_settings)
         ttk.Label(mode_row, text='TCP 不可用不会自动回退兼容模式').pack(side='left', padx=12)
@@ -603,9 +641,9 @@ class App:
         target_box.bind('<FocusOut>', self.change_monitor_settings)
         target_box.bind('<Return>', self.change_monitor_settings)
         ttk.Label(setup_row, text='留空自动选唯一设备，多设备时填写序列号').pack(side='left', padx=8)
-        ttk.Label(monitor_options, text='TCP 移动：需要新版 WOL；保留用户开关和窗口实例。隐藏后仍可能被冻结，无法自动恢复。',
+        ttk.Label(monitor_options, text='TCP 临时隐藏：竖屏透明且不可触，横屏移出屏幕；保留用户开关和窗口实例。',
                   wraplength=840).pack(anchor='w', pady=(7, 2))
-        ttk.Label(monitor_options, text='旧版开关：会创建/销毁窗口，可能拉起 WOL；仅手动选择，不属于移动模式。监听期间暂停种植悬浮窗开关。',
+        ttk.Label(monitor_options, text='旧版开关：会创建/销毁窗口，可能拉起 WOL；仅手动选择，不属于临时隐藏。监听期间暂停种植悬浮窗联动。',
                   wraplength=840).pack(anchor='w')
         controls = ttk.Frame(monitor_tab); controls.pack(fill='x', pady=12)
         ttk.Button(controls, text='开始监听', command=self.start_monitor).pack(side='left', padx=(0, 8))
@@ -1195,16 +1233,16 @@ class App:
         self.events.put(('log', f'{stamp}  {text}'))
 
     def change_monitor_settings(self, event=None):
-        mode = 'tcp' if self.monitor_mode.get() == 'HDC TCP（移动窗口）' else 'aa'
+        mode = 'tcp' if self.monitor_mode.get() == 'HDC TCP（临时透明隐藏）' else 'aa'
         try:
             self.monitor.configure(mode=mode, interval=int(self.monitor_interval.get()),
                                    target=self.monitor_target.get(), hdc=self.hdc.get().strip())
-            self.monitor_fields['mode'].set('HDC TCP（移动窗口）' if mode == 'tcp' else 'HDC aa start（旧版开关）')
+            self.monitor_fields['mode'].set('HDC TCP（临时透明隐藏）' if mode == 'tcp' else 'HDC aa start（旧版开关）')
             self.monitor_fields['tcp'].set('待重连验证' if mode == 'tcp' else '未使用')
             self.monitor_fields['forward'].set('待重连验证' if mode == 'tcp' else '未使用')
             return True
         except (ValueError, OSError) as exc:
-            self.monitor_mode.set('HDC TCP（移动窗口）' if self.monitor.mode == 'tcp' else 'HDC aa start（旧版开关）')
+            self.monitor_mode.set('HDC TCP（临时透明隐藏）' if self.monitor.mode == 'tcp' else 'HDC aa start（旧版开关）')
             self.monitor_target.set(self.monitor.selected)
             messagebox.showerror('监听设置错误', str(exc))
             return False
@@ -1216,7 +1254,7 @@ class App:
             if self.monitor.start():
                 self.monitor_fields['running'].set('正在监听')
                 self.overlay_check.state(['disabled'])
-                self.log('WOL 监听期间，种植的悬浮窗开关命令暂停；种植本身照常运行。')
+                self.log('WOL 监听期间，种植的悬浮窗隐藏/恢复命令暂停；种植本身照常运行。')
         except (OSError, RuntimeError) as exc:
             self.log('无法启动抖音监听：' + str(exc))
             messagebox.showerror('监听启动失败', str(exc))
@@ -1252,7 +1290,7 @@ class App:
                                 val = '正在监听' if val else '已停止'
                                 if not value[field] and not self.monitor.running:
                                     self.overlay_check.state(['!disabled'] if self.farm_close_star.get() else ['disabled'])
-                            if field == 'mode': val = 'HDC TCP（移动窗口）' if val == 'tcp' else 'HDC aa start（旧版开关）'
+                            if field == 'mode': val = 'HDC TCP（临时透明隐藏）' if val == 'tcp' else 'HDC aa start（旧版开关）'
                             if field == 'focus' and val:
                                 val = f'{val} / PID {value.get("pid") or "?"}'
                             self.monitor_fields[field].set(str(val) if val is not None else '未检测')
@@ -1345,6 +1383,10 @@ def self_test(output_path):
                        ('黄色向日葵', '彩色向日葵', '白色初心蕊', '粉色初心蕊', '粉色筑梦花', '蓝色筑梦花'))):
             if not file.is_file():
                 raise RuntimeError(f'缺少文件：{file}')
+        vision = FarmVision(ROOT / 'assets' / 'farm')
+        report['ground_edge_template'] = list(vision.ground_edge.shape[:2])
+        if vision.ground_edge_mask.shape != vision.ground_edge.shape[:2]:
+            raise RuntimeError('地块边界模板与遮罩尺寸不一致')
         from friend_harvest import FriendHarvester
         from types import SimpleNamespace
         friend = FriendHarvester(SimpleNamespace(vision=SimpleNamespace(assets=ROOT / 'assets' / 'farm')))

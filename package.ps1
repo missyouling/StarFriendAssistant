@@ -87,7 +87,7 @@ HDC 及 libusb_shared 来自构建时选择的 OpenHarmony SDK，项目：https:
 '@ | Set-Content -LiteralPath (Join-Path $noticeTarget '组件来源.txt') -Encoding utf8
 $testReport = Join-Path $buildRoot 'component-check.json'
 $appExe = Join-Path $bundle 'StarFriendAssistant.exe'
-$testProcess = Start-Process -FilePath $appExe -ArgumentList @('--self-test', ('"' + $testReport + '"')) -Wait -PassThru
+$testProcess = Start-Process -FilePath $appExe -ArgumentList @('--self-test', ('"' + $testReport + '"')) -WindowStyle Hidden -Wait -PassThru
 if (-not (Test-Path -LiteralPath $testReport)) { throw '打包程序未生成组件自检报告' }
 $testResult = Get-Content -LiteralPath $testReport -Raw -Encoding utf8 | ConvertFrom-Json
 if ($testProcess.ExitCode -ne 0 -or -not $testResult.success) {
@@ -95,7 +95,17 @@ if ($testProcess.ExitCode -ne 0 -or -not $testResult.success) {
 }
 # Running the self-test creates an empty data directory; keep runtime data out of the ZIP.
 $testData = Join-Path $bundle 'data'
-if (Test-Path -LiteralPath $testData) { Remove-Item -LiteralPath $testData -Recurse -Force }
+if (Test-Path -LiteralPath $testData) {
+    $resolvedBundle = (Resolve-Path -LiteralPath $bundle).Path.TrimEnd('\')
+    $resolvedTestData = (Resolve-Path -LiteralPath $testData).Path
+    $expectedTestData = Join-Path $resolvedBundle 'data'
+    $dataItem = Get-Item -LiteralPath $testData -Force
+    if ($resolvedTestData -ne $expectedTestData -or
+        ($dataItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "拒绝清理构建目录之外的数据路径：$resolvedTestData"
+    }
+    Remove-Item -LiteralPath $resolvedTestData -Recurse -Force
+}
 Compress-Archive -LiteralPath $bundle -DestinationPath $zipPath -CompressionLevel Optimal
 Write-Output "SELF_TEST=OK"
 Write-Output "BUNDLE=$bundle"

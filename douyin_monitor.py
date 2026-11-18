@@ -54,7 +54,7 @@ def validate_placement(response):
             or not isinstance(status.get('errors'), list)
             or not isinstance(status.get('suppressionReasons'), list)
             or any(reason not in ('external', 'landscape', 'shake') for reason in status['suppressionReasons'])):
-        raise ValueError('WOL 移动状态字段无效')
+        raise ValueError('WOL 控制状态字段无效')
     counts = ('liveMaskCount', 'liveHandleCount', 'expectedHandleCount')
     if any(type(status.get(k)) is not int or status[k] < 0 for k in counts):
         raise ValueError('WOL 实例计数无效')
@@ -359,7 +359,7 @@ class WolTcp:
             if before_write:
                 before_write()
             if time.monotonic() - prepare_started >= lease_ms / 1000:
-                raise InterruptedError('凭证申请和焦点复核耗时超过有效期，未发送旧移动指令')
+                raise InterruptedError('凭证申请和焦点复核耗时超过有效期，未发送旧控制指令')
             return self._request_once(op, enabled, lease, placement=placement)
         response = self._request_once(op, enabled)
         if op == 'ping':
@@ -463,7 +463,7 @@ class WolTcp:
                         raise RuntimeError(f'WOL TCP 未达到目标状态：{response}')
                 if op == 'setPlacement':
                     if not placement_matches(response, placement):
-                        raise ValueError('WOL 移动回执未达到目标位置')
+                        raise ValueError('WOL 控制回执未达到目标位置')
                 return response
             finally:
                 with self._guard:
@@ -686,12 +686,12 @@ class DouyinMonitor:
         if isinstance(exc.response.get('placementStatus'), dict):
             self._report_placement(exc.response)
         else:
-            self.report({'placement': '位置未确认（手机拒绝移动）'})
+            self.report({'placement': '位置未确认（手机拒绝控制）'})
         code = exc.response.get('errorCode', 'UNKNOWN')
         if code == 'NO_ENABLED_WINDOWS':
-            result = '用户已关闭全部窗口，不再移动；需要时请在手机手动开启'
+            result = '用户已关闭全部窗口，不再控制；需要时请在手机手动开启'
         else:
-            result = f'WOL 在线，移动未完成（{code}）：{exc.response.get("error", "请查看详细诊断")}；6 秒后按最新焦点重试'
+            result = f'WOL 在线，控制未完成（{code}）：{exc.response.get("error", "请查看详细诊断")}；6 秒后按最新焦点重试'
         self.log(result)
         self.report({'tcp': '在线', 'last_result': result})
 
@@ -709,7 +709,7 @@ class DouyinMonitor:
                          f'showing={item.get("showing")} touchable={item.get("touchable")} '
                          f'focusable={item.get("focusable")}；{item.get("error", "位置不符")}')
         if self.stop_event.wait(0.15) or version != self._runtime_version:
-            raise InterruptedError('复核期间监听停止或配置变化，取消旧移动')
+            raise InterruptedError('复核期间监听停止或配置变化，取消旧控制')
         status = self._tcp.request('status')
         self._record_placement_evidence('placement_recheck', target, status)
         self._report_placement(status)
@@ -720,7 +720,7 @@ class DouyinMonitor:
             raise WolResponseError(dict(status, ok=False, op='setPlacement',
                                         errorCode='NO_ENABLED_WINDOWS', error='no user-enabled windows'))
         if status['placementStatus']['requestedPlacement'] != placement:
-            raise InterruptedError('外部移动目标已变化，取消旧目标补偿；请检查是否有其他控制端')
+            raise InterruptedError('外部控制目标已变化，取消旧目标补偿；请检查是否有其他控制端')
         self.log('窗口复核仍未完成，仅用新凭证补偿一次；不会创建、销毁或重新开启窗口')
         try:
             repaired = self._tcp.request('setPlacement', placement=placement, before_write=before_write)
@@ -761,7 +761,7 @@ class DouyinMonitor:
             if (latest.pid != fresh.pid or latest.name != fresh.name or latest.bundle != fresh.bundle
                     or latest.window_id != fresh.window_id or latest.window_type != fresh.window_type):
                 self._report_observation(latest)
-                raise InterruptedError('申请凭证后焦点已变化，未发送旧移动指令')
+                raise InterruptedError('申请凭证后焦点已变化，未发送旧控制指令')
         return after_prepare, ps
 
     def _record_frozen_control(self, exc, target, ps):
@@ -973,7 +973,7 @@ class DouyinMonitor:
                     self.log(f'TCP 准备 setPlacement placement={placement}（凭证与焦点复核通过后才发送）')
                     status = self._tcp.request('setPlacement', placement=placement, before_write=before_write)
                     if not placement_matches(status, placement):
-                        raise ValueError('WOL 移动未达到经过验证的有效目标')
+                        raise ValueError('WOL 控制未达到经过验证的有效目标')
                     moved = True
                 else:
                     if time.monotonic() - started >= interval:
@@ -986,7 +986,7 @@ class DouyinMonitor:
                     if placement == 'offscreen':
                         self._restore_device, self._restore_hdc_path = target, configured_path
                 self._report_placement(status)
-                action = '移动完成' if moved else '状态确认（未发送移动指令）'
+                action = '控制完成' if moved else '状态确认（未发送控制指令）'
                 result = f'TCP {action}：{placement_label(status)}，用户开启 {status["enabledCount"]}/{status["windowCount"]}'
             else:
                 command = f'aa start -a EntryAbility -b {WOL} --pb burnInAll {str(desired).lower()}'
@@ -1036,7 +1036,7 @@ class DouyinMonitor:
                             self._save()
                         self._retry_at = 0
                         self._report_placement(status)
-                        result = ('一次补偿移动后核验通过：' if repaired else '重新读取实际状态后核验通过（未补发移动）：') + placement_label(status)
+                        result = ('一次补偿控制后核验通过：' if repaired else '重新读取实际状态后核验通过（未补发控制）：') + placement_label(status)
                         self.log(result)
                         self.report({'tcp': '在线', 'last_result': result, 'last_success': self.last_success})
                         return

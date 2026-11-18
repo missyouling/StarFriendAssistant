@@ -216,24 +216,18 @@ class InterfaceTests(unittest.TestCase):
         self.ui.pump()
         self.assertEqual(app.load_tcp_history(self.folder / 'tcp_history.json'), [address])
 
-    def test_overlay_hdc_command_uses_burn_in_all_parameter(self):
-        device = app.Device('hdc.exe', 'ocr.exe')
-        with patch.object(device, 'command') as command:
-            device.set_overlay_windows(True)
-            device.set_overlay_windows(False)
-        self.assertEqual(command.call_args_list[0].args,
-                         ('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', 'com.weiv.wol', '--pb', 'burnInAll', 'true'))
-        self.assertEqual(command.call_args_list[1].args[-1], 'false')
+    def test_overlay_panel_describes_temporary_hiding(self):
+        self.assertIn('临时透明隐藏', self.ui.overlay_check.cget('text'))
+        self.assertIn('保留用户开关', self.ui.overlay_check.cget('text'))
+        self.assertEqual(self.ui.monitor_mode.get(), 'HDC TCP（临时透明隐藏）')
 
-    def test_placement_owner_blocks_legacy_farm_command(self):
+    def test_placement_owner_blocks_farm_visibility_control(self):
         device = app.Device('hdc.exe', 'ocr.exe')
-        with app.WolControlLock(self.folder), patch.object(device, 'command') as command:
-            with self.assertRaisesRegex(RuntimeError, '暂停种植悬浮窗开关'):
-                device.set_overlay_windows(False)
-            command.assert_not_called()
-        with patch.object(device, 'command') as command:
-            device.set_overlay_windows(False)
-            command.assert_called_once()
+        device.device = 'phone'
+        with app.WolControlLock(self.folder), patch.object(app, 'HdcClient') as hdc:
+            with self.assertRaisesRegex(RuntimeError, '暂停种植悬浮窗联动'):
+                device.set_overlay_visibility(False)
+            hdc.assert_not_called()
 
     def test_monitor_panel_has_separate_user_counts_and_actual_placement(self):
         self.ui.events.put(('monitor', {'windows': '2/3', 'instances': '2 遮罩 / 1 把手',

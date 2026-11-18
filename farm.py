@@ -572,10 +572,10 @@ class FarmRunner:
         self.log('正在获取手机截图并检查花园位置。')
         if self.auto_open and self.overlay_when_star_closed:
             try:
-                self.device.set_overlay_windows(False)
-                self.log('已发送关闭全部悬浮窗命令，准备检查并打开鸿蒙星空。')
+                state = self.device.set_overlay_visibility(False)
+                self.log(f'星空打开前悬浮窗：{state}；准备检查并打开鸿蒙星空。')
             except Exception as exc:
-                self.log(f'关闭全部悬浮窗失败：{exc}；继续检查鸿蒙星空。')
+                self.log(f'悬浮窗临时隐藏未确认：{exc}；继续检查鸿蒙星空。')
         image = self.screenshot()
         if self.auto_open:
             try:

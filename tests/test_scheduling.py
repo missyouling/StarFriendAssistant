@@ -80,7 +80,7 @@ class SchedulingTests(unittest.TestCase):
                 with patch('scheduling.register_task') as register:
                     self.assertTrue(execute_scheduled(folder, folder, lambda j: runner, lambda m: None))
                 self.assertEqual(runner.device.command.call_count, int(bool(planted)))
-                runner.device.set_overlay_windows.assert_not_called()
+                runner.device.set_overlay_visibility.assert_not_called()
                 register.assert_called_once()
 
     def test_scheduled_overlay_switches_on_before_next_task_registration(self):
@@ -95,7 +95,7 @@ class SchedulingTests(unittest.TestCase):
             runner.data = folder; runner.crop_name = job['crop']; runner.minutes = 1
             events = []
             runner.device.command.side_effect = lambda *args: events.append('stop')
-            runner.device.set_overlay_windows.side_effect = lambda enabled: events.append(('overlay', enabled))
+            runner.device.set_overlay_visibility.side_effect = lambda enabled: events.append(('overlay', enabled))
             with patch('scheduling.register_task', side_effect=lambda *args: events.append('arm')):
                 self.assertTrue(execute_scheduled(folder, folder, lambda j: runner, lambda m: None))
             self.assertEqual(events, ['stop', ('overlay', True), 'arm'])

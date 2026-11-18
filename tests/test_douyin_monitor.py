@@ -234,7 +234,7 @@ class ControllerTests(unittest.TestCase):
         self.sample(2)
         self.assertEqual(self.monitor.last_success, 'FOREGROUND')
         self.assertEqual([op for op, _ in self.tcp.requests].count('setPlacement'), 1)
-        self.assertTrue(any('未补发移动' in line for line in self.logs))
+        self.assertTrue(any('未补发控制' in line for line in self.logs))
         evidence = self.monitor.path.parent / 'logs' / 'wol_control_diagnostics.jsonl'
         rows = [json.loads(line) for line in evidence.read_text(encoding='utf-8').splitlines()]
         self.assertEqual([r['event'] for r in rows], ['placement_incomplete', 'placement_recheck'])
@@ -259,7 +259,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(writes, ['restored', 'restored'])
         self.assertEqual(self.monitor.last_success, 'FOREGROUND')
         self.assertEqual(self.tcp.user_count, 3)
-        self.assertTrue(any('一次补偿移动后核验通过' in line for line in self.logs))
+        self.assertTrue(any('一次补偿控制后核验通过' in line for line in self.logs))
 
     def test_persistent_partial_is_online_and_repair_is_bounded(self):
         original = self.tcp.request
@@ -310,7 +310,7 @@ class ControllerTests(unittest.TestCase):
         self.sample(2)
         self.assertEqual(writes, ['restored'])
         self.assertIsNone(self.monitor.last_success)
-        self.assertTrue(any('外部移动目标已变化' in line for line in self.logs))
+        self.assertTrue(any('外部控制目标已变化' in line for line in self.logs))
 
     def test_partial_recovery_detects_freeze_without_extra_write(self):
         original = self.tcp.request
@@ -522,7 +522,7 @@ class ControllerTests(unittest.TestCase):
         self.tcp.placement = 'restored'
         self.sample(2)
         self.assertFalse(any(op == 'setPlacement' for op, _ in self.tcp.requests))
-        self.assertTrue(any('状态确认（未发送移动指令）' in line for line in self.logs))
+        self.assertTrue(any('状态确认（未发送控制指令）' in line for line in self.logs))
 
     def test_manual_return_to_wol_probes_and_clears_failure_backoff(self):
         self.sample(2)
@@ -888,6 +888,33 @@ class PlacementProtocolTests(unittest.TestCase):
         self.assertTrue(placement_matches(result, 'restored'))
         self.assertEqual(self.seen, [dict(op='ping'), dict(op='prepare', validForMs=1800),
                                    dict(op='setPlacement', placement='restored', lease='opaque-lease')])
+
+    def test_star_hide_restore_uses_transparent_protocol_and_fresh_leases(self):
+        import app
+        hidden = dict(placement_response('offscreen', active=2), op='setPlacement')
+        restored = dict(placement_response('restored', active=2), op='setPlacement')
+        responses = [self.ping(), placement_response('restored', active=2),
+                     dict(self.lease(), lease='hide-lease'), hidden,
+                     self.ping(), placement_response('offscreen', active=2),
+                     dict(self.lease(), lease='restore-lease'), restored]
+        def work(tcp):
+            with tempfile.TemporaryDirectory() as folder, \
+                 patch.object(app, 'DATA', Path(folder)), \
+                 patch.object(app, 'HdcClient', side_effect=lambda *args: FakeHdc()), \
+                 patch.object(app, 'WolTcp', return_value=tcp):
+                device = app.Device('hdc.exe', 'ocr.exe')
+                device.device = 'device1'
+                with patch.object(device, 'command') as command:
+                    hidden_label = device.set_overlay_visibility(False)
+                    restored_label = device.set_overlay_visibility(True)
+                command.assert_not_called()
+                return hidden_label, restored_label
+        self.assertEqual(self.exchange(responses, work, fragmented=True),
+                         ('已临时隐藏（透明且不可触）', '已恢复原位'))
+        self.assertEqual([item['op'] for item in self.seen],
+                         ['ping', 'status', 'prepare', 'setPlacement'] * 2)
+        self.assertEqual([item['lease'] for item in self.seen if item['op'] == 'setPlacement'],
+                         ['hide-lease', 'restore-lease'])
 
     def test_partial_repair_over_real_tcp_uses_a_new_single_use_lease(self):
         failed = placement_response('restored', verified=False)

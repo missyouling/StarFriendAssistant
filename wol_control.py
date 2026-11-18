@@ -1,4 +1,4 @@
-"""Cross-process exclusion between placement monitoring and legacy WOL toggles."""
+"""Cross-process exclusion between WOL monitoring and garden overlay control."""
 from pathlib import Path
 import os
 
@@ -25,7 +25,7 @@ class WolControlLock:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             handle.close()
-            raise RuntimeError('WOL 正由其他任务控制；移动监听期间暂停种植悬浮窗开关，请先停止监听。') from exc
+            raise RuntimeError('WOL 正由其他任务控制；监听期间暂停种植悬浮窗联动，请先停止监听。') from exc
         self.file = handle
         return self
 
