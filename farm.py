@@ -24,7 +24,7 @@ class FarmStopped(Exception):
     pass
 
 class GardenPositionUnavailable(FarmStopped):
-    """The garden house cannot be located reliably in the current screenshot."""
+    """The plot grid cannot be located reliably in the current screenshot."""
     pass
 
 def next_check_seconds(data, crop, minutes, planted, now=None):
@@ -86,49 +86,99 @@ class FarmVision:
         self.white_mature = self.load('white_mature.png')
         self.harvest_label = self.load('harvest_label.png')
         self.countdown_clock = self.load('countdown_clock.png')
-        self.house = self.load('garden_house.png')
+        self.ground_edge = self.load('ground_edge.png')
+        with Image.open(self.assets / 'ground_edge_mask.png') as mask:
+            self.ground_edge_mask = np.asarray(mask.convert('L'))
         self.go_space = self.load('go_space.png')
         self.return_garden = self.load('return_garden.png')
         self.grid = None
-        self.sign_house_offset = None
 
-    def house_position(self, image):
+    def ground_match(self, frame):
+        # The mask keeps only the lower soil rim/shadow and exterior ground.
+        # It excludes tile contents, so grass, soil and crops may change freely.
+        area = cv2.cvtColor(frame[900:1700, :], cv2.COLOR_BGR2GRAY)
+        template = cv2.cvtColor(self.ground_edge, cv2.COLOR_BGR2GRAY)
+        result = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED,
+                                   mask=self.ground_edge_mask)
+        result = np.nan_to_num(result, nan=-1.0, posinf=-1.0, neginf=-1.0)
+        _, score, _, position = cv2.minMaxLoc(result)
+        return score, position
+
+    def board_position(self, image):
+        """Locate row 0/column 0 from the board's lower outer edge."""
+        score, (x, y) = self.ground_match(self.bgr(image))
+        if score < .90:
+            raise GardenPositionUnavailable(f'无法可靠定位地块边界（相似度 {score:.3f}/0.900），边界可能被遮挡或超出屏幕。')
+        # Template top-left is (-240, +358) from the first plot centre.
+        return x + 240, y + 900 - 358
+
+    def recognition_details(self, image):
+        """Use the exact search regions/thresholds used by the recognizers."""
         frame = self.bgr(image)
-        score, (x, y) = self.match(frame[400:1350, :], self.house)
-        if score < .82:
-            if self.sign_house_offset is not None and self.grid:
-                sign_score, (sx, sy) = self.match(frame[600:1550, :], self.sign)
-                if sign_score >= .94:
-                    hx = sx + self.sign_house_offset[0]
-                    hy = sy + 600 + self.sign_house_offset[1]
-                    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-                    valid = True
-                    for row, col in self.grid:
-                        px = hx + 379 + 90 * (col - row)
-                        py = hy + 337 + 42 * (col + row)
-                        if not (45 <= px < VIRTUAL[0] - 45 and 120 <= py < VIRTUAL[1] - 20):
-                            valid = False; break
-                        for dx in (-35, 35):
-                            h, s, val = cv2.split(hsv[py+2:py+8, px+dx-4:px+dx+4])
-                            brown = ((h < 28) & (s > 65) & (val > 35) & (val < 210)).mean()
-                            if brown < .55:
-                                valid = False; break
-                        if not valid: break
-                    if valid:
-                        return hx, hy
-            raise GardenPositionUnavailable(f'无法可靠定位花园房屋（相似度 {score:.2f}），画面可能偏移或被遮挡。')
-        return x, y + 400
+        details = []
+        score, (x, y) = self.ground_match(frame)
+        details.append(dict(name='ground_edge', score=float(score), threshold=.90,
+                            accepted=bool(score >= .90), roi=[0, 900, 852, 1700],
+                            box=[x, y+900, x+self.ground_edge.shape[1], y+900+self.ground_edge.shape[0]]))
+        specs = [('sign', self.sign, (0, 600, 852, 1550), .80),
+                 ('go_space', self.go_space, (0, 0, 852, 1920), .88),
+                 ('return_garden', self.return_garden, (0, 0, 852, 1920), .88),
+                 ('basket', self.basket, (180, 1600, 650, 1820), .80),
+                 ('seedbar_bottom', self.seedbar, (85, 1750, 145, 1790), .72),
+                 ('seedbar_top', self.seedbar_top, (80, 1620, 140, 1650), .72)]
+        for name, template, roi, threshold in specs:
+            left, top, right, bottom = roi
+            score, (x, y) = self.match(frame[top:bottom, left:right], template)
+            x, y = x + left, y + top
+            details.append(dict(name=name, score=float(score), threshold=threshold,
+                                accepted=bool(score >= threshold), roi=list(roi),
+                                box=[x, y, x + template.shape[1], y + template.shape[0]]))
+        return details
 
-    def detect_grid(self, image):
-        """Locate the visible 4-by-6 board relative to the stationary house."""
-        hx, hy = self.house_position(image)
+    def diagnostic_image(self, image, details, click=None, phase=''):
+        marked = image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)
+        draw = ImageDraw.Draw(marked)
+        for item in details:
+            color = '#32ff70' if item['accepted'] else '#ff5555'
+            draw.rectangle(item['roi'], outline='#55bfff', width=1)
+            draw.rectangle(item['box'], outline=color, width=3)
+            x, y, _, _ = item['box']
+            label = f"{item['name']} {item['score']:.3f}/{item['threshold']:.2f}"
+            draw.text((min(x, 590), max(0, y-14)), label, fill=color,
+                      stroke_width=1, stroke_fill='black')
+        try:
+            if self.grid is not None:
+                points = self.plots(image)
+            else:
+                grid = self.detect_grid(image)
+                bx, by = self.board_position(image)
+                points = [(f'r{row+1}c{col+1}', (bx+90*(col-row), by+42*(col+row)))
+                          for row, col in grid]
+            for number, (state, (x, y)) in enumerate(points, 1):
+                draw.rectangle((x-25, y-18, x+25, y+18), outline='yellow', width=2)
+                draw.text((x-20, y), f'{number}:{state}', fill='yellow',
+                          stroke_width=1, stroke_fill='black')
+        except FarmStopped:
+            pass
+        if click is not None:
+            x, y = click
+            draw.line((x-15, y, x+15, y), fill='magenta', width=3)
+            draw.line((x, y-15, x, y+15), fill='magenta', width=3)
+        draw.rectangle((0, 0, 852, 28), fill='black')
+        draw.text((8, 7), f'{phase} | green=pass red=fail blue=search yellow=plots pink=last click', fill='white')
+        return marked
+
+    def detect_grid(self, image, allow_uncertain=False):
+        """Locate the visible 4-by-6 board using its own boundary."""
+        bx, by = self.board_position(image)
         frame = self.bgr(image)
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         positions = []
+        uncertain = []
         for row in range(6):
             for col in range(4):
-                x = hx + 379 + 90 * (col - row)
-                y = hy + 337 + 42 * (col + row)
+                x = bx + 90 * (col - row)
+                y = by + 42 * (col + row)
                 if not (48 <= x < VIRTUAL[0] - 48 and 120 <= y < VIRTUAL[1] - 25):
                     raise FarmStopped('部分地块超出屏幕，无法完整检测，请先复位花园画面。')
                 ratios = []
@@ -154,18 +204,17 @@ class FarmVision:
                         # interior of each side still has to show soil.
                         lower = []
                         for dx in (-35, 35):
-                            h, s, val = cv2.split(hsv[y+8:y+18, x+dx-8:x+dx+8])
+                            h, s, val = cv2.split(hsv[y+13:y+19, x+dx-8:x+dx+8])
                             lower.append(float(((h < 28) & (s > 65) & (val > 35) & (val < 210)).mean()))
-                        if min(lower) >= .70:
+                        if min(lower) >= .80:
                             positions.append((row, col))
                         else:
-                            raise FarmStopped(f'地块 ({row+1},{col+1}) 被遮挡或识别不清，请检查画面。')
-        if not positions:
+                            if not allow_uncertain:
+                                raise FarmStopped(f'地块 ({row+1},{col+1}) 被遮挡或识别不清，请检查画面。')
+                            uncertain.append((row, col))
+        if not positions and not (allow_uncertain and uncertain):
             raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
-        sign_score, (sx, sy) = self.match(frame[600:1550, :], self.sign)
-        if sign_score >= .94:
-            self.sign_house_offset = (hx - sx, hy - (sy + 600))
-        return positions
+        return (positions, uncertain) if allow_uncertain else positions
 
     @staticmethod
     def bgr(image):
@@ -193,8 +242,10 @@ class FarmVision:
         frame = self.bgr(image)
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         if self.grid is not None:
-            hx, hy = self.house_position(image)
-            points = [(hx + 379 + 90 * (col-row), hy + 337 + 42 * (col+row)) for row, col in self.grid]
+            bx, by = self.board_position(image)
+            points = [(bx + 90 * (col-row), by + 42 * (col+row)) for row, col in self.grid]
+            if any(not (48 <= x < VIRTUAL[0]-48 and 120 <= y < VIRTUAL[1]-25) for x, y in points):
+                raise GardenPositionUnavailable('已识别地块边界，但部分已解锁地块超出屏幕，请复位花园画面。')
         else:
             ax, ay = self.anchor(image)
             points = [(ax + dx, ay + dy) for dx, dy in PLOTS]
@@ -339,6 +390,8 @@ class FarmRunner:
         self.retry_soon = False
         self.observed_maturity_at = None
         self.pending_phase = None
+        self.phase = 'idle'
+        self.last_click = None
 
     def reset_garden(self, image):
         frame = self.vision.bgr(image)
@@ -358,30 +411,49 @@ class FarmRunner:
                 score, (x, y) = self.vision.match(frame, self.vision.go_space)
         if score < .88:
             raise FarmStopped(f'未找到“前往星空”入口（相似度 {score:.2f}），请手动回到花园并复位。')
-        self.log('花园位置需要复位，正在前往星空。')
+        self.phase = 'go_space'
+        self.log(f'花园位置需要复位，正在前往星空；入口相似度 {score:.3f}。')
         self.click((x + self.vision.go_space.shape[1] // 2, y + self.vision.go_space.shape[0] // 2))
-        for _ in range(10):
-            self.wait(1)
+        deadline = time.monotonic() + 15
+        for attempt in range(10):
             image = self.screenshot()
             frame = self.vision.bgr(image)
             score, (x, y) = self.vision.match(frame, self.vision.return_garden)
+            self.log(f'等待星空页面（{attempt+1}/10）：返回入口 {score:.3f}/0.880。')
             if score >= .88:
+                self.phase = 'return_garden'
                 self.click((x + self.vision.return_garden.shape[1] // 2, y + self.vision.return_garden.shape[0] // 2))
-                for _ in range(10):
-                    self.wait(1)
+                deadline = time.monotonic() + 15
+                last_error = ''
+                visible_failures = 0
+                for check in range(10):
                     image = self.screenshot()
                     try:
-                        self.vision.house_position(image)
+                        self.vision.board_position(image)
                         self.vision.anchor(image)
-                    except FarmStopped:
+                    except FarmStopped as exc:
+                        last_error = str(exc)
+                        frame = self.vision.bgr(image)
+                        sign = self.vision.match(frame[600:1550, :], self.vision.sign)[0]
+                        go = self.vision.match(frame, self.vision.go_space)[0]
+                        self.log(f'返回花园检查（{check+1}/10）：{exc}；路牌 {sign:.3f}/0.800，前往星空 {go:.3f}/0.880。')
+                        visible_failures = visible_failures + 1 if sign >= .90 and go >= .88 else 0
+                        if visible_failures >= 2:
+                            raise GardenPositionUnavailable(f'已看到花园路牌和入口，但定位仍失败：{last_error}；停止重复等待，请检查地块边界遮挡或画面偏移。') from exc
+                        if time.monotonic() >= deadline or check == 9:
+                            break
+                        self.log('等待页面切换或动画变化，0.3 秒后复查。')
+                        self.wait(.3)
                         continue
-                    self.wait(2)
-                    image = self.screenshot()
-                    self.vision.house_position(image)
                     self.log('已返回花园并确认画面。')
+                    self.phase = 'garden_ready'
                     return image
-                raise FarmStopped('返回后未能确认花园画面，请检查手机。')
-        raise FarmStopped('未能确认星空页面的“回到花园”按钮，请检查手机。')
+                raise FarmStopped(f'返回后未能确认花园画面：{last_error}；请检查手机。')
+            if time.monotonic() >= deadline or attempt == 9:
+                break
+            self.log('等待页面切换，0.3 秒后复查。')
+            self.wait(.3)
+        raise FarmStopped(f'未能确认星空页面的“回到花园”按钮（相似度 {score:.3f}/0.880），请检查手机。')
 
     def detect_daily_grid(self, image, force=False):
         path = self.data / 'farm_grid.json'
@@ -391,12 +463,38 @@ class FarmRunner:
             saved = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             saved = {}
+        old = saved.get('plots') if saved.get('date') == today and saved.get('device') == device_id else None
         try:
             detected = self.vision.detect_grid(image)
-        except FarmStopped:
+        except GardenPositionUnavailable:
             image = self.reset_garden(image)
             detected = self.vision.detect_grid(image)
-        old = saved.get('plots') if saved.get('date') == today and saved.get('device') == device_id else None
+        except FarmStopped:
+            # Resolve moving leaves and sparkles using independent frames. A
+            # position must be visible at least once and may never conflict.
+            self.log('地块边缘被遮挡，等待动画变化后复查。')
+            evidence = {}
+            for attempt in range(4):
+                positions, uncertain = self.vision.detect_grid(image, allow_uncertain=True)
+                positions, uncertain = set(positions), set(uncertain)
+                for row in range(6):
+                    for col in range(4):
+                        point = (row, col)
+                        if point not in uncertain:
+                            evidence.setdefault(point, set()).add(point in positions)
+                if all(len(evidence.get((row, col), ())) == 1
+                       for row in range(6) for col in range(4)):
+                    break
+                if attempt < 3:
+                    self.wait(1)
+                    image = self.screenshot()
+            if any(len(evidence.get((row, col), ())) != 1
+                   for row in range(6) for col in range(4)):
+                raise FarmStopped('多帧复查后地块仍被遮挡或识别结果不一致，请检查画面。')
+            detected = [(row, col) for row in range(6) for col in range(4)
+                        if True in evidence[(row, col)]]
+            if not detected:
+                raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
         current = [list(p) for p in detected]
         if old is not None and old != current and not force:
             raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
@@ -418,13 +516,19 @@ class FarmRunner:
         return image
 
     def wait(self, seconds):
+        if seconds >= 1:
+            self.log(f'等待 {seconds:g} 秒（界面动画或操作间隔）。')
         if self.stop.wait(seconds):
             raise FarmStopped('已暂停。')
 
     def screenshot(self):
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
+        started = time.monotonic()
         self.last_image = self.device.screenshot('farm_current')
+        elapsed = time.monotonic() - started
+        if elapsed >= 1:
+            self.log(f'手机截图获取完成，耗时 {elapsed:.1f} 秒。')
         return self.last_image
 
     def diagnostic(self, reason):
@@ -432,7 +536,17 @@ class FarmRunner:
             try:
                 basket, bar = self.vision.overlay_scores(self.last_image)
                 path = save_diagnostic(self.last_image, self.data)
-                self.log(f'诊断截图：{path}；篮子相似度 {basket:.3f}，作物栏相似度 {bar:.3f}；原因：{reason}')
+                self.log(f'诊断原图：{path}；篮子相似度 {basket:.3f}，作物栏相似度 {bar:.3f}；原因：{reason}')
+                details = self.vision.recognition_details(self.last_image)
+                marked = self.vision.diagnostic_image(self.last_image, details, self.last_click, self.phase)
+                marked_path = path.with_name(path.stem + '_marked.jpg')
+                marked.save(marked_path, 'JPEG', quality=95)
+                report = dict(reason=str(reason), phase=self.phase, virtual_size=list(VIRTUAL),
+                              original_size=list(self.last_image.size), last_click=self.last_click,
+                              seedbar_score=float(bar), matches=details)
+                path.with_suffix('.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+                scores = '，'.join(f"{d['name']} {d['score']:.3f}/{d['threshold']:.2f}" for d in details)
+                self.log(f'诊断标注图：{marked_path}；{scores}。蓝框=搜索范围，绿框=通过，红框=未通过的最佳候选，黄框=地块，粉色十字=最近点击。')
             except Exception as exc:
                 self.log(f'保存诊断截图失败：{exc}')
 
@@ -454,6 +568,8 @@ class FarmRunner:
         return image
 
     def prepare_garden(self):
+        self.phase = 'prepare_garden'
+        self.log('正在获取手机截图并检查花园位置。')
         if self.auto_open and self.overlay_when_star_closed:
             try:
                 self.device.set_overlay_windows(False)
@@ -480,8 +596,9 @@ class FarmRunner:
                     current = self.device.foreground_bundles()
                     if STAR_BUNDLE in current:
                         try:
-                            self.vision.house_position(image)
-                        except FarmStopped:
+                            self.vision.board_position(image)
+                        except FarmStopped as exc:
+                            self.log(f'花园定位检查：{exc}')
                             if self.vision.match(self.vision.bgr(image), self.vision.go_space)[0] >= .88:
                                 image = self.reset_garden(image)
                         try:
@@ -510,14 +627,17 @@ class FarmRunner:
                 except Exception as exc:
                     if handling_card:
                         raise FarmStopped(f'检查或打开桌面星空卡片失败：{exc}') from exc
+                    self.log(f'前台应用检查暂未成功：{exc}')
+                self.log('等待鸿蒙星空进入花园，2 秒后重新获取截图与前台应用。')
                 self.wait(2)
                 image = self.screenshot()
             else:
                 raise FarmStopped('已尝试打开星空，但未确认花园页面；请检查锁屏、登录或手机界面。')
         else:
             try:
-                self.vision.house_position(image)
-            except FarmStopped:
+                self.vision.board_position(image)
+            except FarmStopped as exc:
+                self.log(f'花园定位检查：{exc}')
                 if self.vision.match(self.vision.bgr(image), self.vision.go_space)[0] >= .88:
                     image = self.reset_garden(image)
             try: self.vision.anchor(image)
@@ -531,6 +651,9 @@ class FarmRunner:
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
         x, y = pos
+        self.last_click = (x, y)
+        if self.phase in ('go_space', 'return_garden'):
+            self.log(f'复位点击：{self.phase}，识别坐标 ({x}, {y})，手机坐标 ({round(x * 1260 / VIRTUAL[0])}, {round(y * 2844 / VIRTUAL[1])})。')
         self.device.click(round(x * 1260 / VIRTUAL[0]), round(y * 2844 / VIRTUAL[1]))
 
     def live_setting(self, key, default):
@@ -751,7 +874,7 @@ class FarmRunner:
                 raise FarmStopped('选中作物时意外打开了种子栏，已暂停。')
             basket = self.vision.basket_position(selected)
             label_score = self.vision.harvest_label_score(selected)
-            visual_confirmed = basket is not None and label_score >= .93
+            visual_confirmed = basket is not None
             text = self.popup_text(selected)
             observed = parse_crop_countdown(text, self.crop_name, self.minutes)
             if observed is None and not visual_confirmed:
@@ -769,26 +892,7 @@ class FarmRunner:
                 self.log(f'已识别游戏剩余成熟时间 {observed} 秒，预计再加 2 秒后检查。')
             text_log = " ".join(text.split())[:120] or '未识别'
             self.log(f'成熟检查：文字={text_log}；可收获标记相似度={label_score:.3f}；篮子={"存在" if basket else "未识别"}。')
-            for attempt in range(2):
-                if observed is not None or not basket or '可收获' in text or label_score >= .93:
-                    break
-                self.log(f'篮子已出现但成熟标记不明确，2 秒后复查（{attempt+1}/2）。')
-                self.wait(2)
-                selected = self.screenshot()
-                selected_at = time.time()
-                basket = self.vision.basket_position(selected)
-                if not basket:
-                    break
-                label_score = self.vision.harvest_label_score(selected)
-                visual_confirmed = label_score >= .93
-                text = self.popup_text(selected)
-                observed = parse_crop_countdown(text, self.crop_name, self.minutes)
-                if observed is not None:
-                    self.observed_maturity_at = selected_at + observed + 2
-                    self.log(f'已识别游戏剩余成熟时间 {observed} 秒，预计再加 2 秒后检查。')
-                text_log = " ".join(text.split())[:120] or '未识别'
-                self.log(f'成熟复查：文字={text_log}；可收获标记相似度={label_score:.3f}；篮子=存在。')
-            if observed is None and ('可收获' in text or label_score >= .93) and basket is not None:
+            if observed is None and basket is not None:
                 self.log(f'已确认本批可收获，连续点击篮子 {len(plants)} 次。')
                 self.mark_pending('收获')
                 self.click_batch(basket, len(plants))
@@ -807,7 +911,7 @@ class FarmRunner:
                 self.clear_pending()
                 self.log(f'已确认本批收获 {harvested} 株。')
             else:
-                self.retry_soon = basket is not None and observed is None
+                self.retry_soon = False
                 self.log('未确认本批成熟，本轮不收获。')
                 image = self.close_overlay(selected, force=True)
         else:
