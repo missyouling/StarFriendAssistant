@@ -2,7 +2,7 @@
 import threading
 import time
 
-from farm import FarmStopped, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
+from farm import FarmStopped, FarmNeedsReview, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
 
 
 class GardenControl:
@@ -120,6 +120,11 @@ class GardenCoordinator:
         failed_runner = self.farm if failed == '种植' else self.friend
         if failed_runner is not None:
             failed_runner.diagnostic(str(error))
+        if isinstance(error, FarmNeedsReview):
+            self.log(f'{failed}需要人工检查，已暂停该任务；不通过重启重复识别或批量操作。')
+            if failed == '种植': c.pause_farm()
+            else: c.pause_friends()
+            return
         self.failures[failed] += 1
         if self.failures[failed] > 3:
             self.log(f'{failed}连续恢复后仍失败，已暂停，请检查手机。')

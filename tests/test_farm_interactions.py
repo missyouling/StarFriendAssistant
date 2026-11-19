@@ -1,0 +1,219 @@
+"""Use click responses, independent of crop colour, for same-batch decisions."""
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from PIL import Image, ImageDraw
+import farm
+
+ASSETS = Path(__file__).resolve().parents[1] / 'assets' / 'farm'
+
+
+class Vision:
+    def __init__(self, count):
+        self.grid = [(i//4, i%4) for i in range(count)]
+        self.plots = Mock(side_effect=AssertionError('crop appearance must not be used'))
+        self.visibly_inconsistent_plants = self.plots
+
+    def plot_points(self, image): return [(300+i*5, 1050) for i in range(len(self.grid))]
+    def seedbar_visible(self, image): return image == 'seedbar'
+    def seed_position(self, image, template): return (180, 1685) if image == 'seedbar' else None
+    def basket_position(self, image): return (430, 1730) if image in ('mature', 'both') else None
+    def countdown_popup_score(self, image): return .99 if image in ('growing', 'both') else 0
+
+
+class Device:
+    def __init__(self, frames):
+        self.frames = iter(frames)
+        self.clicks = []
+    def screenshot(self, label): return next(self.frames)
+    def click(self, x, y): self.clicks.append((x, y))
+
+
+class FarmInteractionTests(unittest.TestCase):
+    def make_runner(self, folder, frames, count=20):
+        device = Device(frames)
+        runner = farm.FarmRunner(device, ASSETS, folder, '粉色筑梦花', 30,
+                                 ASSETS / 'pink_zhumeng.png', threading.Event(), lambda _: None)
+        runner.vision = Vision(count)
+        runner.prepare_garden = lambda: 'home'
+        runner.detect_daily_grid = lambda image: image
+        runner.close_overlay = Mock(return_value='home')
+        runner.plots = Mock(side_effect=AssertionError('appearance classifier used'))
+        runner.popup_text = lambda image: '黄色时光珀 成长期 00:38:52' if image in ('growing', 'both') else ''
+        runner.popup_countdown_text = lambda image: ''
+        runner.wait = lambda seconds: None
+        return runner, device
+
+    def test_countdown_waits_actual_time_without_sowing_or_harvesting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['growing'])
+            with patch('farm.time.time', return_value=1000):
+                self.assertEqual(runner.run_cycle(), (0, 0))
+                self.assertEqual(farm.runner_next_check_seconds(runner, 0), 2334)
+            self.assertEqual(len(device.clicks), 1)
+            self.assertFalse((Path(folder)/'farm_pending.json').exists())
+            runner.vision.plots.assert_not_called()
+
+    def test_countdown_takes_precedence_over_false_positive_basket(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['both'])
+            self.assertEqual(runner.run_cycle(), (0, 0))
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_probe_prefers_central_plot_instead_of_screen_edge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['growing'])
+            runner.vision.plot_points = lambda image: [(60,1100), (400,1100), (790,1100)]
+            runner.run_cycle()
+            self.assertEqual(device.clicks, [(round(400*1260/852), round(1100*2844/1920))])
+
+    def test_slow_ocr_does_not_shift_the_observed_maturity_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(folder, ['growing'])
+            now = [1000]
+            def text(image):
+                now[0] += 40
+                return '00:38:52'
+            runner.popup_text = text
+            with patch('farm.time.time', side_effect=lambda: now[0]):
+                runner.run_cycle()
+                self.assertEqual(runner.observed_maturity_at, 3334)
+                self.assertEqual(farm.runner_next_check_seconds(runner, 0), 2294)
+
+    def test_basket_harvests_known_count_then_empty_response_allows_sowing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['mature', 'after_harvest', 'seedbar', 'after_sow', 'growing'])
+            runner.popup_text = Mock(side_effect=lambda image: '00:29:50' if image == 'growing' else '')
+            self.assertEqual(runner.run_cycle(), (20, 20))
+            basket = (round(430*1260/852), round(1730*2844/1920))
+            seed = (round(180*1260/852), round(1685*2844/1920))
+            self.assertEqual(device.clicks.count(basket), 20)
+            self.assertEqual(device.clicks.count(seed), 20)
+            self.assertEqual(len(device.clicks), 43)  # three probes + two batches
+            state = json.loads((Path(folder)/'farm_state.json').read_text(encoding='utf-8'))
+            self.assertTrue(state['confirmed'])
+            self.assertFalse((Path(folder)/'farm_pending.json').exists())
+
+    def test_seedbar_is_required_before_first_sowing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['seedbar', 'after_sow', 'growing'], count=3)
+            self.assertEqual(runner.run_cycle(), (0, 3))
+            self.assertEqual(len(device.clicks), 5)
+            runner.vision.plots.assert_not_called()
+
+    def test_unknown_response_only_rescreens_then_requires_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['unknown']*3)
+            with self.assertRaises(farm.FarmNeedsReview):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_unreadable_countdown_is_not_treated_as_mature(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['both']*3)
+            runner.popup_text = lambda image: ''
+            with self.assertRaises(farm.FarmNeedsReview):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_failed_harvest_never_repeats_or_sows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['mature', 'after_harvest', 'mature'], count=3)
+            with self.assertRaises(farm.FarmNeedsReview):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 5)
+            self.assertTrue((Path(folder)/'farm_pending.json').exists())
+
+    def test_failed_sowing_remains_unconfirmed_and_never_replays(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['seedbar', 'after_sow', 'seedbar'], count=3)
+            with self.assertRaises(farm.FarmNeedsReview):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 5)
+            state = json.loads((Path(folder)/'farm_state.json').read_text(encoding='utf-8'))
+            self.assertFalse(state['confirmed'])
+            self.assertTrue((Path(folder)/'farm_pending.json').exists())
+
+    def test_pending_harvest_with_remaining_plants_is_not_replayed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['mature'])
+            runner.mark_pending('收获')
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '不会重复点击'):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_pending_sowing_confirmed_by_timer_without_replanting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['growing'])
+            runner.mark_pending('播种')
+            self.assertEqual(runner.run_cycle(), (0, 0))
+            self.assertEqual(len(device.clicks), 1)
+            self.assertFalse((Path(folder)/'farm_pending.json').exists())
+
+    def test_changed_grid_with_pending_batch_stops_before_any_click(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['growing'])
+            runner.mark_pending('播种')
+            runner.vision.grid = [(0,0)]
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '地块与上次'):
+                runner.run_cycle()
+            self.assertEqual(device.clicks, [])
+
+    def test_failed_ocr_requires_review_instead_of_restarting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['growing'])
+            runner.popup_text = Mock(side_effect=RuntimeError('OCR 失败'))
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '倒计时识别失败'):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_reward_popup_requires_review_without_repeating_click(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['unknown'])
+            runner.is_reward_popup = lambda image: True
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '图鉴等级奖励'):
+                runner.run_cycle()
+            self.assertEqual(len(device.clicks), 1)
+
+    def test_game_timer_overrides_configured_duration_after_sowing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(folder, ['seedbar', 'after_sow', 'growing'])
+            with patch('farm.time.time', return_value=1000):
+                _, planted = runner.run_cycle()
+                self.assertEqual(farm.runner_next_check_seconds(runner, planted), 2334)
+
+    def test_real_golden_crop_screens_use_timer_without_appearance_checks(self):
+        for name in ('gold_growing.jpg', 'gold_growing_shifted.jpg'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                with Image.open(Path(__file__).parent/'fixtures'/name) as source:
+                    image = source.convert('RGB')
+                runner, device = self.make_runner(folder, [image])
+                runner.vision = farm.FarmVision(ASSETS)
+                runner.vision.grid = [(r,c) for r in range(5) for c in range(4)]
+                runner.vision.plots = Mock(side_effect=AssertionError('appearance used'))
+                runner.prepare_garden = lambda: image
+                runner.popup_text = lambda frame: '黄色时光珀 成长期 00:38:52'
+                self.assertGreater(runner.vision.countdown_popup_score(image), .90)
+                with patch('farm.time.time', return_value=1000):
+                    self.assertEqual(runner.run_cycle(), (0, 0))
+                    self.assertEqual(runner.observed_maturity_at, 3334)
+                self.assertEqual(len(device.clicks), 1)
+                runner.vision.plots.assert_not_called()
+
+    def test_real_remaining_time_popup_is_closed_before_next_probe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with Image.open(Path(__file__).parent/'fixtures'/'gold_growing_shifted.jpg') as source:
+                selected = source.convert('RGB')
+            closed = selected.resize(farm.VIRTUAL, Image.Resampling.LANCZOS)
+            ImageDraw.Draw(closed).rectangle((80, 800, 790, 1250), fill='black')
+            device = Device([closed])
+            runner = farm.FarmRunner(device, ASSETS, folder, '粉色筑梦花', 30,
+                                     ASSETS/'pink_zhumeng.png', threading.Event(), lambda _: None)
+            runner.wait = lambda seconds: None
+            self.assertGreater(runner.vision.countdown_popup_score(selected), .90)
+            self.assertIs(runner.close_overlay(selected), closed)
+            self.assertEqual(len(device.clicks), 1)

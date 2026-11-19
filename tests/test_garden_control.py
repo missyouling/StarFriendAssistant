@@ -4,10 +4,23 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from garden_control import GardenControl, GardenCoordinator, run_scheduled_with_recovery, close_star_after_planting
-from farm import parse_crop_countdown, runner_next_check_seconds
+from farm import parse_crop_countdown, runner_next_check_seconds, FarmNeedsReview
 
 
 class GardenControlTests(unittest.TestCase):
+    def test_ambiguous_interaction_pauses_without_restart_or_replay(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({'auto_recover': True})
+        device = MagicMock()
+        runner = MagicMock()
+        coordinator = GardenCoordinator(device, control, lambda *a: runner, lambda: runner, lambda msg: None)
+        coordinator.farm = runner
+        coordinator.recover('种植', FarmNeedsReview('点击响应无法确认'))
+        self.assertFalse(control.farm_enabled.is_set())
+        device.command.assert_not_called()
+        device.start_star_service.assert_not_called()
+        runner.diagnostic.assert_called_once()
+
     def test_close_star_turns_on_overlay_after_stopping_service(self):
         events, messages = [], []
         device = MagicMock()

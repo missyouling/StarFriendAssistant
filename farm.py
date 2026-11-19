@@ -1,6 +1,5 @@
 """Screenshot-driven garden automation for the calibrated Pura 70 Pro layout."""
 import json
-import random
 import re
 import statistics
 import time
@@ -21,6 +20,10 @@ PLOTS = [(14, -126), (-77, -84), (-168, -42), (104, -84), (14, -42),
          (-77, 0), (194, -42), (104, 0), (288, 0), (194, 42)]
 
 class FarmStopped(Exception):
+    pass
+
+class FarmNeedsReview(FarmStopped):
+    """An ambiguous interaction must not be retried by restarting the app."""
     pass
 
 class GardenPositionUnavailable(FarmStopped):
@@ -59,7 +62,7 @@ def parse_crop_countdown(text, crop, minutes, allow_growth_label=False):
 
 def runner_next_check_seconds(runner, planted):
     observed = getattr(runner, 'observed_maturity_at', None)
-    if not planted and observed is not None:
+    if observed is not None:
         return max(2, observed - time.time())
     return next_check_seconds(runner.data, runner.crop_name, runner.minutes, planted)
 
@@ -133,6 +136,12 @@ class FarmVision:
             details.append(dict(name=name, score=float(score), threshold=threshold,
                                 accepted=bool(score >= threshold), roi=list(roi),
                                 box=[x, y, x + template.shape[1], y + template.shape[0]]))
+        region = cv2.resize(frame[800:1250, 80:790], (1420, 900))
+        score, (x, y) = self.match(region, self.countdown_clock)
+        details.append(dict(name='countdown', score=float(score), threshold=.80,
+                            accepted=bool(score >= .80), roi=[80, 800, 790, 1250],
+                            box=[80+x//2, 800+y//2, 80+(x+self.countdown_clock.shape[1])//2,
+                                 800+(y+self.countdown_clock.shape[0])//2]))
         return details
 
     def diagnostic_image(self, image, details, click=None, phase=''):
@@ -147,13 +156,9 @@ class FarmVision:
             draw.text((min(x, 590), max(0, y-14)), label, fill=color,
                       stroke_width=1, stroke_fill='black')
         try:
-            if self.grid is not None:
-                points = self.plots(image)
-            else:
-                grid = self.detect_grid(image)
-                bx, by = self.board_position(image)
-                points = [(f'r{row+1}c{col+1}', (bx+90*(col-row), by+42*(col+row)))
-                          for row, col in grid]
+            grid = self.grid if self.grid is not None else self.detect_grid(image)
+            points = [(f'r{row+1}c{col+1}', point)
+                      for (row, col), point in zip(grid, self.plot_points(image, grid))]
             for number, (state, (x, y)) in enumerate(points, 1):
                 draw.rectangle((x-25, y-18, x+25, y+18), outline='yellow', width=2)
                 draw.text((x-20, y), f'{number}:{state}', fill='yellow',
@@ -167,6 +172,20 @@ class FarmVision:
         draw.rectangle((0, 0, 852, 28), fill='black')
         draw.text((8, 7), f'{phase} | green=pass red=fail blue=search yellow=plots pink=last click', fill='white')
         return marked
+
+    def plot_points(self, image, grid=None):
+        grid = self.grid if grid is None else grid
+        if not grid:
+            raise GardenPositionUnavailable('尚未确认已解锁地块，不能点击。')
+        bx, by = self.board_position(image)
+        points = [(bx + 90*(col-row), by + 42*(col+row)) for row, col in grid]
+        if any(not (48 <= x < VIRTUAL[0]-48 and 120 <= y < VIRTUAL[1]-25) for x, y in points):
+            raise GardenPositionUnavailable('部分已解锁地块超出屏幕，请复位花园画面。')
+        return points
+
+    def countdown_popup_score(self, image):
+        frame = self.bgr(image)[800:1250, 80:790]
+        return self.match(cv2.resize(frame, (1420, 900)), self.countdown_clock)[0]
 
     def detect_grid(self, image, allow_uncertain=False):
         """Locate the visible 4-by-6 board using its own boundary."""
@@ -507,7 +526,7 @@ class FarmRunner:
         if force or old is None:
             marked = image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)
             draw = ImageDraw.Draw(marked)
-            for number, (_, (x, y)) in enumerate(self.vision.plots(image), 1):
+            for number, (x, y) in enumerate(self.vision.plot_points(image), 1):
                 draw.rectangle((x-20, y-20, x+20, y+20), outline='red', width=3)
                 draw.text((x-12, y-15), str(number), fill='white', stroke_width=1, stroke_fill='black')
             marked_path = self.data / 'farm_grid_detected.png'
@@ -551,18 +570,19 @@ class FarmRunner:
                 self.log(f'保存诊断截图失败：{exc}')
 
     def close_overlay(self, image, force=False):
-        # The sign must be visible before clicking the calibrated empty sky.
-        self.vision.anchor(image)
+        # Confirm the board itself: panning or the popup can obscure the sign.
+        self.vision.board_position(image)
         basket, bar = self.vision.overlay_scores(image)
-        if not force and basket < .80 and bar < .72:
+        clock = self.vision.countdown_popup_score(image)
+        if not force and basket < .80 and bar < .72 and clock < .80:
             return image
-        self.log(f'检查界面：篮子相似度 {basket:.3f}，作物栏相似度 {bar:.3f}；尝试关闭残留面板。')
+        self.log(f'检查界面：篮子 {basket:.3f}，作物栏 {bar:.3f}，倒计时图标 {clock:.3f}；关闭残留面板。')
         self.click((790, 500))
         self.wait(1.0)
         image = self.screenshot()
-        self.vision.anchor(image)
+        self.vision.board_position(image)
         basket, bar = self.vision.overlay_scores(image)
-        if basket >= .80 or bar >= .72:
+        if basket >= .80 or bar >= .72 or self.vision.countdown_popup_score(image) >= .80:
             raise FarmStopped(f'无法确认面板已关闭（篮子 {basket:.3f}，作物栏 {bar:.3f}），请检查手机。')
         self.log('已确认回到花园操作画面。')
         return image
@@ -601,11 +621,10 @@ class FarmRunner:
                             self.log(f'花园定位检查：{exc}')
                             if self.vision.match(self.vision.bgr(image), self.vision.go_space)[0] >= .88:
                                 image = self.reset_garden(image)
-                        try:
-                            self.vision.anchor(image)
-                        except FarmStopped:
+                                self.vision.board_position(image)
+                                break
                             if self.is_reward_popup(image):
-                                raise FarmStopped('检测到“图鉴等级奖励”弹窗，请手动关闭并检查地块后再继续。')
+                                raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，请手动关闭后再继续。')
                         else:
                             break
                     if 'com.ohos.sceneboard.desktop' in current and not card_attempted:
@@ -640,11 +659,9 @@ class FarmRunner:
                 self.log(f'花园定位检查：{exc}')
                 if self.vision.match(self.vision.bgr(image), self.vision.go_space)[0] >= .88:
                     image = self.reset_garden(image)
-            try: self.vision.anchor(image)
-            except FarmStopped as exc:
-                if self.is_reward_popup(image):
-                    raise FarmStopped('检测到“图鉴等级奖励”弹窗，请手动关闭并检查地块后再继续。') from exc
-                raise FarmStopped('当前不是可识别的花园画面；请打开鸿蒙星空，或启用自动打开。') from exc
+                    self.vision.board_position(image)
+                else:
+                    raise FarmStopped('当前不是可定位的花园画面；请打开花园，或启用自动打开。') from exc
         return self.close_overlay(image)
 
     def click(self, pos):
@@ -763,31 +780,7 @@ class FarmRunner:
         except Exception:
             return False
 
-    def plots(self, image):
-        try:
-            return self.vision.plots(image)
-        except FarmStopped as original:
-            if self.is_reward_popup(image):
-                raise FarmStopped('检测到“图鉴等级奖励”弹窗，批量操作可能已部分执行；请手动关闭弹窗并检查地块后再继续。') from original
-            raise
 
-    def batch_plot_reader(self, phase):
-        """Allow at most one reset while checking an already-sent batch."""
-        reset_attempted = False
-        def read(current):
-            nonlocal reset_attempted
-            try:
-                return current, self.plots(current)
-            except GardenPositionUnavailable:
-                if reset_attempted:
-                    raise
-                reset_attempted = True
-                self.log(f'{phase}后无法定位花园，尝试复位画面并重新核对地块；不会重复{phase}。')
-                current = self.reset_garden(current)
-                if self.vision.detect_grid(current) != self.vision.grid:
-                    raise FarmStopped(f'{phase}后复位时地块与本轮记录不一致；{phase}结果不确定，请检查手机。')
-                return current, self.plots(current)
-        return read
 
     def crop_position(self, image):
         # Search the current page first, then both directions. Never guess an icon.
@@ -810,149 +803,135 @@ class FarmRunner:
                 return pos, image
         raise FarmStopped(f'未找到预选作物“{self.crop_name}”，请检查作物栏和种子数量。')
 
+    def inspect_plot(self, image, phase):
+        """Click once, then identify the response; never classify crop appearance."""
+        self.phase = {'检查本批状态': 'inspect', '收获后抽查': 'verify_harvest',
+                      '播种后抽查': 'verify_sow'}.get(phase, 'inspect')
+        expected = list(self.vision.grid)
+        try:
+            points = self.vision.plot_points(image)
+        except GardenPositionUnavailable:
+            self.log('地块位置无法确认，复位后核对本轮地块；不重复批量操作。')
+            image = self.reset_garden(image)
+            image = self.detect_daily_grid(image)
+            if list(self.vision.grid) != expected:
+                raise FarmNeedsReview('复位后地块与本轮记录不一致，已暂停；不会重复批量操作。')
+            points = self.vision.plot_points(image)
+        # Prefer the middle of the board to reduce camera panning when a plot
+        # near the screen edge is selected, and keep diagnostics reproducible.
+        cx = sum(x for x, _ in points) / len(points)
+        cy = sum(y for _, y in points) / len(points)
+        index = min(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
+        point = points[index]
+        self.log(f'{phase}：点击第 {index+1}/{len(points)} 块地，坐标 {point}；按同一批次处理。')
+        self.click(point)
+        self.wait(.8)
+        for attempt in range(3):
+            image = self.screenshot()
+            observed_at = time.time()
+            bar = self.vision.seedbar_visible(image)
+            basket = self.vision.basket_position(image)
+            clock = self.vision.countdown_popup_score(image)
+            if bar and basket is None and clock < .80:
+                self.log('点击结果：作物栏已打开，确认抽查地块为空地。')
+                return 'empty', image, None
+            remaining = None
+            if not bar and (basket is None or clock >= .80):
+                if clock < .80 and self.is_reward_popup(image):
+                    raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，已暂停；批量操作可能已部分执行，不重复操作。')
+                self.log('正在读取点击结果中的倒计时。')
+                try:
+                    text = self.popup_text(image)
+                    remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
+                    if remaining is None:
+                        text = self.popup_countdown_text(image)
+                        remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
+                except Exception as exc:
+                    raise FarmNeedsReview(f'倒计时识别失败：{exc}；已暂停，不通过重启重复操作。') from exc
+                self.log(f'倒计时识别：{" ".join(text.split())[:120] or "未识别"}。')
+            if remaining is not None:
+                self.observed_maturity_at = observed_at + remaining + 2
+                self.log(f'点击结果：作物尚未成熟，剩余 {remaining} 秒，额外留 2 秒后检查。')
+                return 'growing', image, None
+            if not bar and basket is not None and clock < .80:
+                self.log(f'点击结果：已识别收获篮，坐标 {basket}。')
+                return 'mature', image, basket
+            self.log(f'点击响应未确认（{attempt+1}/3）：作物栏={bar}，篮子={basket is not None}，倒计时图标={clock:.3f}；只重新截图，不重复点击。')
+            if attempt < 2:
+                self.wait(.5)
+        raise FarmNeedsReview('点击地块后无法确认倒计时、收获篮或作物栏，已暂停；重启无法解决识别歧义，请检查诊断图。')
+
     def run_cycle(self):
         self.retry_soon = False
         self.observed_maturity_at = None
         image = self.prepare_garden()
         image = self.detect_daily_grid(image)
-        plots = self.plots(image)
+        count = len(self.vision.grid)
+        if not 1 <= count <= MAX_DEVICE_BATCH:
+            raise FarmNeedsReview('已解锁地块数量无效，已暂停。')
+        self.log(f'已确认 {count} 块已解锁地块；点击抽查状态，不按作物颜色或外观分类。')
         pending_path = self.data / 'farm_pending.json'
+        pending_phase = None
         if pending_path.exists():
             try:
                 pending = json.loads(pending_path.read_text(encoding='utf-8'))
-                phase = pending['phase']
-                if phase not in ('收获', '播种') or pending.get('crop') != self.crop_name:
+                pending_phase = pending['phase']
+                if pending_phase not in ('收获', '播种') or pending.get('crop') != self.crop_name:
                     raise ValueError('阶段或作物不匹配')
+                if 'grid' in pending and pending['grid'] != [list(p) for p in self.vision.grid]:
+                    raise ValueError('地块与上次批量操作记录不一致')
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise FarmStopped(f'上次批量操作记录无法确认：{exc}，请检查手机。') from exc
-            expected = 'empty' if phase == '收获' else 'plant'
-            if not plots or any(state != expected for state, _ in plots):
-                raise FarmStopped(f'上次{phase}结果仍不确定；不会重复点击，请检查手机。')
-            self.log(f'已根据当前地块确认上次{phase}结果，不重复发送点击。')
-            if phase == '播种': self.record_planting(confirmed=False)
-            self.clear_pending()
-        unknown = [str(index + 1) for index, (state, _) in enumerate(plots) if state == 'unknown']
-        if unknown:
-            self.log(f'地块 {"、".join(unknown)} 状态不明确，等待画面稳定后复查。')
-            self.wait(2)
-            image = self.screenshot()
-            plots = self.plots(image)
-            unknown = [str(index + 1) for index, (state, _) in enumerate(plots) if state == 'unknown']
-        if unknown:
-            raise FarmStopped(f'地块 {"、".join(unknown)} 的状态无法判断，请保持花园页面无遮挡。')
-        inconsistent = self.vision.visibly_inconsistent_plants(image, plots)
-        if inconsistent:
-            raise FarmStopped('检测到地块作物外观明显不一致，可能混种或生长阶段不同；请先人工确认后再开始。')
-        harvested = planted = 0
-        plants = [(i, xy) for i, (state, xy) in enumerate(plots) if state == 'plant']
-        initial_empty = sum(state == 'empty' for state, _ in plots)
-        self.log(f'地块检查：已种植 {len(plants)} 块，空地 {initial_empty} 块。')
-        if plants and initial_empty:
-            self.log('检测到已种植地块和空地并存，等待画面稳定后再次检查。')
-            self.wait(2)
-            image = self.screenshot()
-            plots = self.plots(image)
-            unknown = [str(i + 1) for i, (state, _) in enumerate(plots) if state == 'unknown']
-            if unknown:
-                raise FarmStopped(f'复查时地块 {"、".join(unknown)} 的状态无法判断。')
-            plants = [(i, xy) for i, (state, xy) in enumerate(plots) if state == 'plant']
-            initial_empty = sum(state == 'empty' for state, _ in plots)
-            self.log(f'地块复查：已种植 {len(plants)} 块，空地 {initial_empty} 块。')
-            if plants and initial_empty:
-                raise FarmStopped('地块状态不一致：仍有作物且存在空地；为避免误判数量，请先核对手机画面。')
-            if self.vision.visibly_inconsistent_plants(image, plots):
-                raise FarmStopped('地块复查时作物外观明显不一致，请先人工确认。')
-        if plants:
-            index, (x, y) = random.choice(plants)
-            # The user grows a single batch: check maturity once and harvest the
-            # batch by consecutive basket clicks, then verify the final state.
-            self.click((x, y - 50))
-            self.wait(.8)
-            selected = self.screenshot()
-            selected_at = time.time()
-            if self.vision.seedbar_visible(selected):
-                raise FarmStopped('选中作物时意外打开了种子栏，已暂停。')
-            basket = self.vision.basket_position(selected)
-            label_score = self.vision.harvest_label_score(selected)
-            visual_confirmed = basket is not None
-            text = self.popup_text(selected)
-            observed = parse_crop_countdown(text, self.crop_name, self.minutes)
-            if observed is None and not visual_confirmed:
-                try:
-                    countdown_text = self.popup_countdown_text(selected)
-                    observed = parse_crop_countdown(countdown_text, self.crop_name, self.minutes,
-                                                    allow_growth_label=True)
-                    if observed is None:
-                        countdown_log = ' '.join(countdown_text.split())[:120] or '未识别'
-                        self.log(f'倒计时未采用：补充识别文字={countdown_log}；需要唯一且格式有效的时间。将使用已有记录或定期复查。')
-                except Exception as exc:
-                    self.log(f'倒计时补充识别失败，将使用已有记录或定期复查：{exc}')
-            if observed is not None:
-                self.observed_maturity_at = selected_at + observed + 2
-                self.log(f'已识别游戏剩余成熟时间 {observed} 秒，预计再加 2 秒后检查。')
-            text_log = " ".join(text.split())[:120] or '未识别'
-            self.log(f'成熟检查：文字={text_log}；可收获标记相似度={label_score:.3f}；篮子={"存在" if basket else "未识别"}。')
-            if observed is None and basket is not None:
-                self.log(f'已确认本批可收获，连续点击篮子 {len(plants)} 次。')
-                self.mark_pending('收获')
-                self.click_batch(basket, len(plants))
-                read_harvest_plots = self.batch_plot_reader('收获')
-                image = self.screenshot()
-                image, after_plots = read_harvest_plots(image)
-                empty_after = sum(state == 'empty' for state, _ in after_plots)
-                if any(state == 'unknown' for state, _ in after_plots) or empty_after < initial_empty + len(plants):
-                    self.wait(1.5)
-                    image = self.screenshot()
-                    image, after_plots = read_harvest_plots(image)
-                    empty_after = sum(state == 'empty' for state, _ in after_plots)
-                if any(state == 'unknown' for state, _ in after_plots) or empty_after < initial_empty + len(plants):
-                    raise FarmStopped(f'批量收获后确认空地 {empty_after} 块，预期 {initial_empty + len(plants)} 块，请检查手机。')
-                harvested = len(plants)
+                raise FarmNeedsReview(f'上次批量操作记录无法确认：{exc}，已暂停。') from exc
+        state, image, basket = self.inspect_plot(image, '检查本批状态')
+        if pending_phase:
+            expected = state == 'empty' if pending_phase == '收获' else state in ('growing', 'mature')
+            if not expected:
+                raise FarmNeedsReview(f'上次{pending_phase}结果仍不确定；不会重复点击，请检查手机。')
+            self.log(f'已按点击响应抽查确认上次{pending_phase}结果，不重放批量点击。')
+            if pending_phase == '播种':
+                self.record_planting(confirmed=True)
                 self.clear_pending()
-                self.log(f'已确认本批收获 {harvested} 株。')
-            else:
-                self.retry_soon = False
-                self.log('未确认本批成熟，本轮不收获。')
-                image = self.close_overlay(selected, force=True)
-        else:
-            image = self.screenshot()
-        plots = self.plots(image)
-        if any(state == 'unknown' for state, _ in plots):
-            raise FarmStopped('收获后存在无法判断的地块，已暂停。')
-        empty = [i for i, (state, _) in enumerate(plots) if state == 'empty']
-        if empty:
-            # Any empty plot opens the common seed bar; each seed click plants one.
-            index = random.choice(empty)
-            self.click(plots[index][1])
-            self.wait(.8)
-            image = self.screenshot()
-            if not self.vision.seedbar_visible(image):
-                if self.vision.basket_position(image):
-                    raise FarmStopped('点选预计空地后出现收获篮，该地块可能已有成熟作物；已暂停，请检查手机。')
-                raise FarmStopped('点击空地后未找到作物栏，请检查手机。')
+                self.close_overlay(image, force=True)
+                return 0, 0
+            self.clear_pending()
+        if state == 'growing':
+            self.close_overlay(image, force=True)
+            self.log('本批尚未成熟，本轮只读取游戏剩余时间，不收获或播种。')
+            return 0, 0
+        harvested = planted = 0
+        if state == 'mature':
+            self.phase = 'harvest'
+            self.log(f'按同一批次的 {count} 块地连续点击收获篮 {count} 次。')
+            self.mark_pending('收获')
+            self.click_batch(basket, count)
+            image = self.close_overlay(self.screenshot(), force=True)
+            state, image, _ = self.inspect_plot(image, '收获后抽查')
+            if state != 'empty':
+                raise FarmNeedsReview('收获后抽查未出现作物栏，结果不确定；不会重复收获或继续播种。')
+            harvested = count
+            self.clear_pending()
+            self.log(f'已发送 {count} 次收获，抽查地块确认为空地。')
+        if state == 'empty':
             position, image = self.crop_position(image)
             if not self.vision.seedbar_visible(image) or self.vision.seed_position(image, self.seed_template) is None:
-                raise FarmStopped('作物栏或选定作物无法确认，已暂停。')
-            self.log(f'已确认作物，连续点击播种 {len(empty)} 次：{self.crop_name}。')
+                raise FarmNeedsReview('作物栏或预选种子未确认，已暂停。')
+            self.phase = 'sow'
+            self.log(f'已确认预选种子，按同一批次播种 {count} 次：{self.crop_name}。')
             self.mark_pending('播种')
-            # Record attempts even if paused or a connection error occurs mid-batch.
-            self.click_batch(position, len(empty), lambda: self.record_planting(confirmed=False))
-            read_plant_plots = self.batch_plot_reader('播种')
-            image = self.screenshot()
-            image, after_plots = read_plant_plots(image)
-            count_after = sum(state == 'empty' for state, _ in after_plots)
-            if any(state == 'unknown' for state, _ in after_plots) or count_after:
-                self.wait(1.5)
-                image = self.screenshot()
-                image, after_plots = read_plant_plots(image)
-                count_after = sum(state == 'empty' for state, _ in after_plots)
-            if any(state == 'unknown' for state, _ in after_plots) or count_after:
-                raise FarmStopped(f'批量播种后仍有 {count_after} 块空地或地块状态不明，请检查手机。')
-            planted = len(empty)
+            self.record_planting(confirmed=False)
+            self.click_batch(position, count)
+            image = self.close_overlay(self.screenshot(), force=True)
+            state, image, _ = self.inspect_plot(image, '播种后抽查')
+            if state not in ('growing', 'mature'):
+                raise FarmNeedsReview('播种后抽查仍为空地，结果不确定；不会重复播种，请检查手机。')
+            planted = count
+            if state == 'mature':
+                self.observed_maturity_at = time.time() + 2
             self.record_planting(confirmed=True)
             self.clear_pending()
-            self.log(f'已确认本批播种 {planted} 块：{self.crop_name}。')
-        self.log(f'本轮结束：收获 {harvested} 株，播种 {planted} 块。')
+            self.close_overlay(image, force=True)
+            self.log(f'已发送 {count} 次播种，抽查响应确认已有作物。')
+        self.log(f'本轮结束：收获 {harvested} 次，播种 {planted} 次；按同批次和单块抽查确认。')
         return harvested, planted
 
     def record_planting(self, confirmed):
@@ -965,7 +944,8 @@ class FarmRunner:
     def mark_pending(self, phase):
         path = self.data / 'farm_pending.json'
         temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps({'phase': phase, 'crop': self.crop_name}, ensure_ascii=False), encoding='utf-8')
+        temp.write_text(json.dumps({'phase': phase, 'crop': self.crop_name,
+                                    'grid': [list(p) for p in self.vision.grid]}, ensure_ascii=False), encoding='utf-8')
         temp.replace(path)
         self.pending_phase = phase
 
