@@ -154,14 +154,34 @@ class FarmInteractionTests(unittest.TestCase):
             self.assertEqual(len(device.clicks), 1)
             self.assertFalse((Path(folder)/'farm_pending.json').exists())
 
-    def test_changed_grid_with_pending_batch_stops_before_any_click(self):
+    def test_changed_grid_uses_current_plot_response(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner(folder, ['growing'])
-            runner.mark_pending('播种')
+            runner.mark_pending('收获')
             runner.vision.grid = [(0,0)]
-            with self.assertRaisesRegex(farm.FarmNeedsReview, '地块与上次'):
+            self.assertEqual(runner.run_cycle(), (0, 0))
+            self.assertEqual(len(device.clicks), 1)
+            self.assertFalse((Path(folder)/'farm_pending.json').exists())
+
+    def test_changed_crop_can_sow_after_legacy_pending_batch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['seedbar', 'after_sow', 'growing'], count=3)
+            pending = Path(folder)/'farm_pending.json'
+            pending.write_text(json.dumps({'phase': '播种', 'crop': '蓝色筑梦花'}), encoding='utf-8')
+            self.assertEqual(runner.run_cycle(), (0, 3))
+            self.assertEqual(len(device.clicks), 5)
+            self.assertFalse(pending.exists())
+
+    def test_changed_crop_preserves_pending_if_current_plot_cannot_be_confirmed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['unknown']*3)
+            pending = Path(folder)/'farm_pending.json'
+            old = json.dumps({'phase': '播种', 'crop': '蓝色筑梦花'})
+            pending.write_text(old, encoding='utf-8')
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '点击地块后无法确认'):
                 runner.run_cycle()
-            self.assertEqual(device.clicks, [])
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(pending.read_text(encoding='utf-8'), old)
 
     def test_failed_ocr_requires_review_instead_of_restarting(self):
         with tempfile.TemporaryDirectory() as folder:

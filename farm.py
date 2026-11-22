@@ -872,17 +872,26 @@ class FarmRunner:
         self.log(f'已确认 {count} 块已解锁地块；点击抽查状态，不按作物颜色或外观分类。')
         pending_path = self.data / 'farm_pending.json'
         pending_phase = None
+        obsolete_pending = False
         if pending_path.exists():
             try:
                 pending = json.loads(pending_path.read_text(encoding='utf-8'))
                 pending_phase = pending['phase']
-                if pending_phase not in ('收获', '播种') or pending.get('crop') != self.crop_name:
-                    raise ValueError('阶段或作物不匹配')
-                if 'grid' in pending and pending['grid'] != [list(p) for p in self.vision.grid]:
-                    raise ValueError('地块与上次批量操作记录不一致')
+                if pending_phase not in ('收获', '播种'):
+                    raise ValueError('批量操作阶段无效')
+                pending_crop = pending['crop']
+                if not isinstance(pending_crop, str) or not pending_crop.strip():
+                    raise ValueError('记录的作物名称无效')
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise FarmNeedsReview(f'上次批量操作记录无法确认：{exc}，已暂停。') from exc
+            obsolete_pending = pending_crop != self.crop_name or (
+                'grid' in pending and pending['grid'] != [list(p) for p in self.vision.grid]
+            )
         state, image, basket = self.inspect_plot(image, '检查本批状态')
+        if obsolete_pending:
+            self.clear_pending()
+            pending_phase = None
+            self.log('作物设置或已确认地块已变化，已清除旧批次记录，按当前地块的点击结果继续。')
         if pending_phase:
             expected = state == 'empty' if pending_phase == '收获' else state in ('growing', 'mature')
             if not expected:
