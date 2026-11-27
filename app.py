@@ -16,7 +16,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import numpy as np
 from PIL import Image, ImageChops, ImageStat, ImageTk
-from farm import FarmRunner, FarmStopped, FarmVision, STAR_BUNDLE, VIRTUAL, next_check_seconds, runner_next_check_seconds, run_scheduled_cycle
+from farm import (FarmDeviceLocked, FarmRunner, FarmStopped, FarmVision, STAR_BUNDLE, VIRTUAL,
+                  next_check_seconds, runner_next_check_seconds, run_scheduled_cycle)
 from diagnostics import AuditLog
 from crops import PRESETS, CHOICES, CUSTOM, template_path, save_template
 from scheduling import FarmRunLock, ScheduleError, arm_job, cancel_job, read_job
@@ -222,7 +223,7 @@ class Device:
             yield from Device.layout_nodes(child)
 
     @staticmethod
-    def focused_desktop_roots(data):
+    def focused_sceneboard_roots(data, marker):
         roots = []
         for node in data.get('children') or []:
             attrs = node.get('attributes') or {}
@@ -230,13 +231,19 @@ class Device:
                 or str(attrs.get('focused', '')).lower() != 'true'
                 or str(attrs.get('visible', 'true')).lower() == 'false'):
                 continue
-            if any((n.get('attributes') or {}).get('id') == 'SCBDesktop_Flex_Desktop'
-                   for n in Device.layout_nodes(node)):
+            if any(attrs.get('id') == marker and str(attrs.get('visible', 'true')).lower() != 'false'
+                   for attrs in (n.get('attributes') or {} for n in Device.layout_nodes(node))):
                 roots.append(node)
         return roots
 
+    @staticmethod
+    def focused_desktop_roots(data):
+        return Device.focused_sceneboard_roots(data, 'SCBDesktop_Flex_Desktop')
+
     def foreground_bundles(self):
         data = self.window_layout()
+        if self.focused_sceneboard_roots(data, 'ScreenLockRootComponent'):
+            raise FarmDeviceLocked()
         found = set()
         def visit(node):
             if not isinstance(node, dict): return
@@ -254,7 +261,12 @@ class Device:
         return found
 
     def start_star_service(self):
-        return self.command('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', STAR_BUNDLE)
+        try:
+            return self.command('shell', 'aa', 'start', '-a', 'EntryAbility', '-b', STAR_BUNDLE)
+        except RuntimeError as exc:
+            if re.search(r'\b10106102\b', str(exc)):
+                raise FarmDeviceLocked(10106102) from exc
+            raise
 
     def set_overlay_visibility(self, visible):
         """Suppress/restore existing WOL windows without changing user switches."""

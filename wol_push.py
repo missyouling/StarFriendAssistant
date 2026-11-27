@@ -19,6 +19,22 @@ from wol_control import WolControlLock
 PAIRING_KEY = re.compile(r'[0-9a-f]{32}')
 
 
+def _sender_setting(name):
+    if name in os.environ:
+        return os.environ[name]
+    if os.name != 'nt':
+        return ''
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+            value, kind = winreg.QueryValueEx(key, name)
+    except OSError:
+        return ''
+    if not isinstance(value, str):
+        return ''
+    return os.path.expandvars(value) if kind == winreg.REG_EXPAND_SZ else value
+
+
 @dataclass(frozen=True, repr=False)
 class Pairing:
     target: str
@@ -96,6 +112,37 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+@dataclass(frozen=True)
+class PushResult:
+    outcome: str
+    reason: str = ''
+    huawei_code: str = ''
+    request_id: str = ''
+
+
+def _push_result(status, reply, token, bearer):
+    reply = reply if isinstance(reply, dict) else {}
+    reason = reply.get('errorCode')
+    if reason not in ('KIND_NOT_ENABLED', 'PUSH_REJECTED', 'PUSH_UNAVAILABLE', 'TOKEN_INVALID',
+                      'UNAUTHORIZED', 'INVALID_EVENT', 'EVENT_EXPIRED', 'INVALID_BODY_SIZE',
+                      'JSON_REQUIRED', 'NOT_FOUND'):
+        reason = f'HTTP_{status}'
+    code = reply.get('huaweiCode', reply.get('code'))
+    request_id = reply.get('requestId')
+    secrets = (token, bearer)
+    code = code if isinstance(code, str) and re.fullmatch(r'[0-9]{8}', code) and code not in secrets else ''
+    request_id = (request_id if isinstance(request_id, str) and
+                  re.fullmatch(r'[0-9]{10,40}', request_id) and request_id not in secrets else '')
+    if 200 <= status < 300 and str(reply.get('code')) == '80000000':
+        return PushResult('accepted', huawei_code=code, request_id=request_id)
+    if 200 <= status < 300 and reason == 'TOKEN_INVALID':
+        return PushResult('token_invalid', reason, code, request_id)
+    if status == 422 and reason == 'KIND_NOT_ENABLED':
+        return PushResult('kind_not_enabled', reason)
+    outcome = 'unavailable' if status in (429, 500, 502, 503, 504) else 'rejected'
+    return PushResult(outcome, reason, code, request_id)
+
+
 class PushSender:
     """The business service forwards this request to Huawei and returns its business code."""
     def __init__(self, url, bearer, *, mock=False, timeout=5, ca_file=None):
@@ -116,13 +163,13 @@ class PushSender:
 
     @classmethod
     def from_environment(cls, log):
-        url = os.environ.get('STARFRIEND_WOL_PUSH_URL', '').strip()
+        url = _sender_setting('STARFRIEND_WOL_PUSH_URL').strip()
         if not url:
             return None
         try:
-            return cls(url, os.environ.get('STARFRIEND_WOL_PUSH_BEARER', ''),
-                       mock=os.environ.get('STARFRIEND_WOL_PUSH_MOCK') == '1',
-                       ca_file=os.environ.get('STARFRIEND_WOL_PUSH_CA_FILE') or None)
+            return cls(url, _sender_setting('STARFRIEND_WOL_PUSH_BEARER'),
+                       mock=_sender_setting('STARFRIEND_WOL_PUSH_MOCK') == '1',
+                       ca_file=_sender_setting('STARFRIEND_WOL_PUSH_CA_FILE') or None)
         except (OSError, ValueError):
             log('WOL 发送服务配置无效，请检查地址、模式、发送鉴权和 CA 文件。')
             return None
@@ -141,16 +188,17 @@ class PushSender:
                               headers={'Authorization': f'Bearer {self.bearer}',
                                        'Content-Type': 'application/json'})
             if not is_current():
-                return 'cancelled'
+                return PushResult('cancelled')
             with self.opener.open(request, timeout=self.timeout) as response:
                 reply = json.loads(response.read(65537))
-                if isinstance(reply, dict) and str(reply.get('code')) == '80000000':
-                    return 'accepted'
-                if isinstance(reply, dict) and reply.get('errorCode') == 'TOKEN_INVALID':
-                    return 'token_invalid'
-                return 'rejected'
+                return _push_result(response.status, reply, token, self.bearer)
         except HTTPError as exc:
-            exc.close()
-            return 'unavailable' if exc.code in (429, 500, 502, 503, 504) else 'rejected'
+            try:
+                reply = json.loads(exc.read(65537))
+            except (HTTPException, OSError, ValueError):
+                reply = None
+            finally:
+                exc.close()
+            return _push_result(exc.code, reply, token, self.bearer)
         except (URLError, HTTPException, OSError, ValueError):
-            return 'unavailable'
+            return PushResult('unavailable', 'TRANSPORT_OR_INVALID_RESPONSE')

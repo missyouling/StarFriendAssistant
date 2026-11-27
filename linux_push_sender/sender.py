@@ -30,6 +30,11 @@ KINDS = {
 }
 MAX_BODY = 16384
 RETENTION = 7 * 86400
+DEFAULT_CATEGORIES = 'hdc_disconnected:DEVICE_REMINDER'
+SERVICE_CATEGORIES = frozenset((
+    'IM', 'VOIP', 'MISS_CALL', 'SUBSCRIPTION', 'TRAVEL', 'HEALTH', 'WORK', 'ACCOUNT',
+    'EXPRESS', 'FINANCE', 'DEVICE_REMINDER', 'MAIL',
+))
 
 
 def json_bytes(value):
@@ -43,6 +48,13 @@ def jwt_segment(value):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+@dataclass(frozen=True)
+class HuaweiResult:
+    outcome: str
+    code: str = ''
+    request_id: str = ''
 
 
 class HuaweiPush:
@@ -74,11 +86,11 @@ class HuaweiPush:
             self.renew_at = now + 3500
         return f'Bearer {self.jwt}'
 
-    def send(self, event, notify_id, ttl):
+    def send(self, event, notify_id, ttl, category):
         title, body = KINDS[event.kind]
         payload = {
             'payload': {'notification': {
-                'category': 'DEVICE_REMINDER', 'title': title, 'body': body,
+                'category': category, 'title': title, 'body': body,
                 'clickAction': {'actionType': 0}, 'foregroundShow': True,
                 'notifyId': notify_id, 'appMessageId': event.message_id,
             }},
@@ -97,20 +109,27 @@ class HuaweiPush:
                 status = response.code
                 reply = json.loads(response.read(65537))
         except (OSError, HTTPException, ValueError):
-            LOG.warning('Huawei response unavailable')
-            return 'unavailable'
+            LOG.warning('Huawei response unavailable kind=%s messageId=%s', event.kind, event.message_id)
+            return HuaweiResult('unavailable')
         if not isinstance(reply, dict):
-            return 'unavailable'
-        code = str(reply.get('code', ''))
-        log_code = code if re.fullmatch(r'[0-9]{8}', code) else 'unknown'
-        LOG.info('Huawei response status=%d code=%s', status, log_code)
-        if 200 <= status < 300 and code == '80000000':
-            return 'accepted'
-        if status == 401 or code == '80200005':
+            return HuaweiResult('unavailable')
+        raw_code = str(reply.get('code', ''))
+        code = raw_code if re.fullmatch(r'[0-9]{8}', raw_code) and raw_code != event.token else ''
+        request_id = reply.get('requestId')
+        request_id = (request_id if isinstance(request_id, str) and re.fullmatch(r'[0-9]{10,40}', request_id)
+                      and request_id != event.token else '')
+        accepted = 200 <= status < 300 and raw_code == '80000000'
+        LOG.info('Huawei %s kind=%s category=%s messageId=%s http=%d code=%s requestId=%s',
+                 'accepted' if accepted else 'rejected', event.kind, category, event.message_id,
+                 status, code or '-', request_id or '-')
+        if accepted:
+            return HuaweiResult('accepted', code, request_id)
+        if status == 401 or raw_code == '80200005':
             self.renew_at = 0
-        if code in ('80100000', '80300007') and explicitly_invalid(reply.get('msg'), event.token):
-            return 'token_invalid'
-        return 'unavailable' if status in (401, 429) or status >= 500 or code == '80200005' else 'rejected'
+        if raw_code in ('80100000', '80300007') and explicitly_invalid(reply.get('msg'), event.token):
+            return HuaweiResult('token_invalid', code, request_id)
+        outcome = 'unavailable' if status in (401, 429) or status >= 500 or raw_code == '80200005' else 'rejected'
+        return HuaweiResult(outcome, code, request_id)
 
 
 def explicitly_invalid(message, token):
@@ -162,11 +181,16 @@ class Delivery:
                     notify_id INTEGER REFERENCES events(notify_id) ON DELETE CASCADE,
                     device TEXT NOT NULL,
                     highest_revision INTEGER NOT NULL,
+                    request_id TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(notify_id, device)
                 );
             """)
+            conn.execute('BEGIN IMMEDIATE')
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(deliveries)')}
+            if 'request_id' not in columns:
+                conn.execute("ALTER TABLE deliveries ADD COLUMN request_id TEXT NOT NULL DEFAULT ''")
 
-    def send(self, event):
+    def send(self, event, category):
         now = int(time.time())
         device = hashlib.sha256(event.token.encode()).hexdigest()
         # A write transaction serializes acceptance across concurrent requests and survives restarts.
@@ -181,25 +205,27 @@ class Delivery:
             else:
                 notify_id = conn.execute('INSERT INTO events(event_id, touched_at) VALUES(?, ?)',
                                          (event.event_id, now)).lastrowid
-            accepted = conn.execute('SELECT highest_revision FROM deliveries WHERE notify_id = ? AND device = ?',
+            accepted = conn.execute('SELECT highest_revision, request_id FROM deliveries WHERE notify_id = ? AND device = ?',
                                     (notify_id, device)).fetchone()
             if accepted and accepted[0] >= event.revision:
-                return 'accepted'
+                LOG.info('Sender duplicate kind=%s messageId=%s', event.kind, event.message_id)
+                return HuaweiResult('accepted', '80000000', accepted[1] if accepted[0] == event.revision else '')
             ttl = math.ceil(event.deadline - time.monotonic())
             if ttl <= 0:
-                return 'expired'
-            result = self.upstream.send(event, notify_id, ttl)
-            if result == 'accepted':
-                conn.execute("""INSERT INTO deliveries VALUES (?, ?, ?)
-                    ON CONFLICT(notify_id, device) DO UPDATE SET highest_revision=excluded.highest_revision""",
-                             (notify_id, device, event.revision))
+                return HuaweiResult('expired')
+            result = self.upstream.send(event, notify_id, ttl, category)
+            if result.outcome == 'accepted':
+                conn.execute("""INSERT INTO deliveries (notify_id, device, highest_revision, request_id)
+                    VALUES (?, ?, ?, ?) ON CONFLICT(notify_id, device) DO UPDATE
+                    SET highest_revision=excluded.highest_revision, request_id=excluded.request_id""",
+                             (notify_id, device, event.revision, result.request_id))
             return result
 
 
 class Sender:
-    def __init__(self, bearer, kinds, delivery):
+    def __init__(self, bearer, categories, delivery):
         self.authorization = f'Bearer {bearer}'.encode('ascii')
-        self.kinds, self.delivery = kinds, delivery
+        self.categories, self.delivery = categories, delivery
 
     def dispatch(self, env):
         method, path = env['REQUEST_METHOD'], env['PATH_INFO']
@@ -220,20 +246,27 @@ class Sender:
             event = Event.parse(json.loads(env['wsgi.input'].read(length)), now)
         except (KeyError, TypeError, ValueError, OSError):
             return 400, {'errorCode': 'INVALID_EVENT'}
-        if event.kind not in self.kinds:
+        category = self.categories.get(event.kind)
+        if not category:
+            LOG.info('Sender rejected reason=KIND_NOT_ENABLED kind=%s messageId=%s', event.kind, event.message_id)
             return 422, {'errorCode': 'KIND_NOT_ENABLED'}
         try:
-            result = self.delivery.send(event)
+            result = self.delivery.send(event, category)
         except (OSError, sqlite3.Error):
             LOG.warning('Delivery database unavailable')
-            result = 'unavailable'
-        return {
+            result = HuaweiResult('unavailable')
+        status, reply = {
             'accepted': (200, {'code': '80000000'}),
             'token_invalid': (200, {'errorCode': 'TOKEN_INVALID'}),
             'expired': (409, {'errorCode': 'EVENT_EXPIRED'}),
             'unavailable': (503, {'errorCode': 'PUSH_UNAVAILABLE'}),
             'rejected': (422, {'errorCode': 'PUSH_REJECTED'}),
-        }[result]
+        }[result.outcome]
+        if result.code and result.outcome != 'accepted':
+            reply['huaweiCode'] = result.code
+        if result.request_id:
+            reply['requestId'] = result.request_id
+        return status, reply
 
     def __call__(self, env, start_response):
         status, reply = self.dispatch(env)
@@ -245,18 +278,33 @@ class Sender:
         return [body]
 
 
+def enabled_categories(kinds_config, categories_config):
+    kinds = {name.strip() for name in kinds_config.split(',') if name.strip()}
+    categories = {}
+    for entry in categories_config.split(','):
+        if not entry.strip():
+            continue
+        kind, _, category = (part.strip() for part in entry.partition(':'))
+        if kind not in KINDS or kind in categories or category not in SERVICE_CATEGORIES:
+            raise ValueError('Invalid WOL notification category mapping')
+        categories[kind] = category
+    if not kinds <= categories.keys():
+        raise ValueError('Every enabled WOL notification kind requires an explicit category mapping')
+    return {kind: categories[kind] for kind in sorted(kinds)}
+
+
 def create_app():
     project = os.environ['WOL_PUSH_PROJECT']
     bearer = Path(os.environ['WOL_PUSH_BEARER_FILE']).read_text(encoding='ascii').strip()
     if not re.fullmatch(r'[A-Za-z0-9_-]{32,}', bearer):
         raise ValueError('Invalid WOL sender bearer configuration')
     credentials = json.loads(Path(os.environ['WOL_PUSH_KEY_FILE']).read_text(encoding='utf-8-sig'))
-    kinds = set(os.environ.get('WOL_PUSH_KINDS', 'hdc_disconnected').split(','))
-    if not kinds <= KINDS.keys():
-        raise ValueError('Invalid WOL notification kind configuration')
+    categories = enabled_categories(os.environ.get('WOL_PUSH_KINDS', 'hdc_disconnected'),
+                                    os.environ.get('WOL_PUSH_CATEGORIES', DEFAULT_CATEGORIES))
     test_mode = os.environ.get('WOL_PUSH_TEST_MESSAGE', '1')
     if test_mode not in ('0', '1'):
         raise ValueError('Invalid WOL test message configuration')
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    LOG.info('Sender policy categories=%s testMessage=%s', categories, test_mode == '1')
     upstream = HuaweiPush(credentials, project, test_message=test_mode == '1')
-    return Sender(bearer, kinds, Delivery(os.environ['WOL_PUSH_DATABASE'], upstream))
+    return Sender(bearer, categories, Delivery(os.environ['WOL_PUSH_DATABASE'], upstream))

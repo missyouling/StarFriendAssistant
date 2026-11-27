@@ -26,6 +26,14 @@ class FarmForegroundUnavailable(FarmStopped):
     """The current foreground could not be verified before garden actions."""
 
 
+class FarmDeviceLocked(FarmStopped):
+    """Launching the garden requires the user to unlock the phone."""
+
+    def __init__(self, code=None):
+        detail = f'（{code}）' if code is not None else ''
+        super().__init__(f'手机处于锁屏状态{detail}。请手动解锁手机。')
+
+
 class FarmNeedsReview(FarmStopped):
     """An ambiguous interaction must not be retried by restarting the app."""
     pass
@@ -604,11 +612,15 @@ class FarmRunner:
         if self.auto_open:
             try:
                 foreground = self.device.foreground_bundles()
+            except FarmDeviceLocked:
+                raise
             except Exception as exc:
                 raise FarmForegroundUnavailable(f'无法确认前台应用：{exc}') from exc
             if STAR_BUNDLE not in foreground:
                 self.log('鸿蒙星空不在前台，尝试打开其元服务。')
                 try: self.device.start_star_service()
+                except FarmDeviceLocked:
+                    raise
                 except Exception as exc: self.log(f'直接启动未成功，将检查桌面卡片：{exc}')
             else:
                 self.log('已检测到鸿蒙星空在前台。')

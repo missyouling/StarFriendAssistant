@@ -9,7 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from wol_notifications import PhoneRejected, WolGardenAlerts, WolPhone, _require_loopback, pair_phone
+from douyin_monitor import HdcClient
+from wol_notifications import (NOTIFICATION_FORWARD_PORT, PhoneRejected, WolGardenAlerts, WolPhone,
+                               _require_loopback, pair_phone)
 from wol_push import Pairing, PairingStore, PushSender
 
 
@@ -24,6 +26,8 @@ class WolNotificationTests(unittest.TestCase):
         self.notify_result = 'published'
         self.ping_timeout = False
         self.cloud_status = 200
+        self.cloud_error = None
+        self.cloud_request_id = '179575889211404082000001'
         self.notify_requested = threading.Event()
         self.release_reply = threading.Event()
         self.other_caps = []
@@ -65,7 +69,10 @@ class WolNotificationTests(unittest.TestCase):
                 fixture.cloud.append((request, self.headers.get('Authorization')))
                 self.send_response(fixture.cloud_status)
                 self.end_headers()
-                self.wfile.write(json.dumps({'code': '80000000', 'echo': request['pushToken']}).encode())
+                response = ({'errorCode': fixture.cloud_error} if fixture.cloud_error else
+                            {'code': '80000000', 'requestId': fixture.cloud_request_id})
+                response.update(echo=request['pushToken'])
+                self.wfile.write(json.dumps(response).encode())
 
             def log_message(self, *args):
                 pass
@@ -123,25 +130,60 @@ class WolNotificationTests(unittest.TestCase):
         self.assertFalse(self.cloud)
         self.alerts.local.warn.assert_not_called()
 
+    def test_notification_phone_uses_dedicated_local_forward(self):
+        hdc = HdcClient(sys.executable, threading.Event())
+        source = f'tcp:{NOTIFICATION_FORWARD_PORT}'
+        self.assertNotEqual(source, 'tcp:18766')
+        with patch.object(hdc, 'run', side_effect=['[Empty]', 'Forwardport result:OK',
+                                                  f'{self.target} {source} tcp:18766 [Forward]']) as run:
+            self.assertTrue(hdc.forward(self.target, local_port=NOTIFICATION_FORWARD_PORT))
+        self.assertEqual(run.call_args_list[1].args, ('fport', source, 'tcp:18766'))
+
     def test_read_timeout_uses_cloud_and_unlock_does_not_repeat_version(self):
         self.notify_result = 'timeout'
-        self.warn()
+        self.warn('种植连接异常')
         local, = self.ops('notify')
         (cloud, authorization), = self.cloud
         self.assertEqual(cloud['appMessageId'], f'wol_{local["eventId"]}_{local["revision"]}')
         self.assertEqual(cloud['eventId'], local['eventId'])
         self.assertEqual(cloud['revision'], local['revision'])
         self.assertEqual(cloud['kind'], local['kind'])
+        self.assertEqual(cloud['kind'], 'hdc_disconnected')
         self.assertEqual(cloud['pushToken'], self.token)
         self.assertEqual(authorization, 'Bearer ' + self.bearer)
         self.assertTrue(0 < cloud['ttl'] <= 900)
         self.alerts.local.warn.assert_called_once()
+        self.assertTrue(any('WOL 应用未返回完整回执' in line for line in self.logs))
         self.notify_result = 'published'
         self.tick()
         self.assertEqual(len(self.ops('notify')), 1)
         self.assertEqual(len(self.cloud), 1)
+        self.assertTrue(any(f'requestId={self.cloud_request_id}' in line for line in self.logs))
         for secret in (self.key, self.token, self.bearer):
             self.assertNotIn(secret, '\n'.join(self.logs))
+
+    def test_cloud_kind_rejection_is_once_per_version_and_keeps_local_delivery_pending(self):
+        self.cloud_status, self.cloud_error = 422, 'KIND_NOT_ENABLED'
+        for title, kind in (('种植受阻', 'planting_blocked'), ('种植已暂停', 'task_paused')):
+            with self.subTest(kind=kind):
+                self.notify_result = 'timeout'
+                cloud_count = len(self.cloud)
+                self.warn(title)
+                self.alerts.local.warn.assert_called_with(title, '请查看花园。')
+                self.tick()
+                # Rebinding the same device via a different HDC path must preserve this version.
+                self.alerts.bind('another-hdc.exe', self.target)
+                self.assertTrue(self.alerts.flush(4))
+                self.tick()
+                self.assertEqual(len(self.cloud), cloud_count + 1)
+                self.assertEqual(self.cloud[-1][0]['kind'], kind)
+                self.assertTrue(any('发送服务未开放此故障类型' in line and kind in line for line in self.logs))
+                timed_out = self.ops('notify')[-1]
+                self.notify_result = 'published'
+                self.tick()
+                self.assertEqual(timed_out, self.ops('notify')[-1])
+                self.assertTrue(any('WOL 本地通知结果：published' in line and kind in line for line in self.logs))
+                self.assertEqual(len(self.cloud), cloud_count + 1)
 
     def test_resolved_fault_is_not_replayed_after_unaccepted_cloud(self):
         self.notify_result, self.cloud_status = 'timeout', 503

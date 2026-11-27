@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from xml.etree import ElementTree as ET
 
-from farm import FarmForegroundUnavailable
+from farm import FarmDeviceLocked, FarmForegroundUnavailable
 
 
 def connection_help(address):
@@ -25,6 +25,8 @@ def is_connection_failure(error):
 
 
 def failure_help(error, address):
+    if isinstance(error, FarmDeviceLocked):
+        return str(error)
     if is_connection_failure(error):
         return connection_help(address)
     if isinstance(error, FarmForegroundUnavailable):

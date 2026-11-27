@@ -160,6 +160,7 @@ WOL_PUSH_KEY_FILE=$config_dir/huawei.json
 WOL_PUSH_BEARER_FILE=$config_dir/bearer
 WOL_PUSH_DATABASE=/var/lib/wol-push/delivery.sqlite3
 WOL_PUSH_KINDS=hdc_disconnected
+WOL_PUSH_CATEGORIES=hdc_disconnected:DEVICE_REMINDER
 WOL_PUSH_TEST_MESSAGE=1
 EOF
 fi

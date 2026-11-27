@@ -384,6 +384,22 @@ class InterfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '未能确认前台'):
                 device.foreground_bundles()
 
+    def test_foreground_recognizes_only_a_focused_visible_sceneboard_lock(self):
+        device = app.Device('hdc', 'ocr')
+        for focused, visible, lock_visible in (('true', 'true', 'true'), ('false', 'true', 'true'),
+                                               ('true', 'false', 'true'), ('true', 'true', 'false')):
+            with self.subTest(focused=focused, visible=visible, lock_visible=lock_visible):
+                lock = {'attributes': {'type': 'WindowScene', 'bundleName': 'com.ohos.sceneboard',
+                                       'focused': focused, 'visible': visible},
+                        'children': [{'attributes': {'id': 'ScreenLockRootComponent', 'visible': lock_visible}}]}
+                with patch.object(device, 'window_layout', return_value={'children': [lock]}):
+                    if focused == visible == lock_visible == 'true':
+                        with self.assertRaises(app.FarmDeviceLocked):
+                            device.foreground_bundles()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, '未能确认前台'):
+                            device.foreground_bundles()
+
     def test_desktop_card_uses_exact_bundle_and_visible_valid_bounds(self):
         device = app.Device('hdc', 'ocr')
         desktop = {'attributes': {'type': 'WindowScene', 'bundleName': 'com.ohos.sceneboard',

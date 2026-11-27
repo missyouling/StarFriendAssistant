@@ -1,11 +1,14 @@
 import base64
+import hashlib
 import importlib.util
 import ipaddress
 import json
+import sqlite3
 import ssl
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -21,7 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 
-from linux_push_sender.sender import AUDIENCE, Delivery, HuaweiPush, Sender
+from linux_push_sender.sender import AUDIENCE, DEFAULT_CATEGORIES, Delivery, HuaweiPush, Sender, enabled_categories
 from wol_push import PushSender
 
 
@@ -44,16 +47,17 @@ class LinuxSenderTests(unittest.TestCase):
         self.opener = Mock()
         self.upstream = HuaweiPush(credentials, '12345', opener=self.opener)
         self.delivery = Delivery(self.database, self.upstream)
-        self.app = Sender(self.bearer, {'hdc_disconnected'}, self.delivery)
+        self.app = Sender(self.bearer, {'hdc_disconnected': 'DEVICE_REMINDER'}, self.delivery)
         self.event = SimpleNamespace(id='sample-event', kind='hdc_disconnected', revision=1)
         self.token = 'opaque-phone-token'
+        self.request_id = '179575889211404082000001'
         self.reply('80000000')
 
     def reply(self, code, message=''):
         self.opener.reset_mock()
 
         def open_mock(request, timeout):
-            body = BytesIO(json.dumps({'code': code, 'msg': message}).encode())
+            body = BytesIO(json.dumps({'code': code, 'msg': message, 'requestId': self.request_id}).encode())
             body.code = 200
             return body
         self.opener.open.side_effect = open_mock
@@ -97,7 +101,9 @@ class LinuxSenderTests(unittest.TestCase):
 
     def test_windows_https_request_maps_to_signed_huawei_notification(self):
         client = self.https_client()
-        self.assertEqual(self.send(client), 'accepted')
+        first = self.send(client)
+        self.assertEqual((first.outcome, first.huawei_code, first.request_id),
+                         ('accepted', '80000000', self.request_id))
         outgoing = self.opener.open.call_args.args[0]
         self.assertEqual(outgoing.full_url, 'https://push-api.cloud.huawei.com/v3/12345/messages:send')
         headers = dict(outgoing.header_items())
@@ -118,28 +124,79 @@ class LinuxSenderTests(unittest.TestCase):
         self.assertEqual(note['appMessageId'], 'wol_sample-event_1')
         self.assertEqual(payload['target'], {'token': [self.token]})
         self.assertEqual(payload['pushOptions'], {'testMessage': True, 'ttl': 60})
-        self.assertEqual(self.send(client), 'accepted')
+        self.assertEqual(self.send(client), first)
         self.app.delivery = Delivery(self.database, self.upstream)
-        self.assertEqual(self.send(client), 'accepted')
+        self.assertEqual(self.send(client), first)
         self.opener.open.assert_called_once()
         self.event.revision = 2
-        self.assertEqual(self.send(client), 'accepted')
+        self.assertEqual(self.send(client).outcome, 'accepted')
         updated = json.loads(self.opener.open.call_args.args[0].data)['payload']['notification']
         self.assertEqual(updated['notifyId'], note['notifyId'])
         self.assertEqual(updated['appMessageId'], 'wol_sample-event_2')
 
     def test_wrong_bearer_or_untrusted_certificate_cannot_reach_huawei(self):
-        self.assertEqual(self.send(self.https_client(bearer='wrong-bearer')), 'rejected')
-        self.assertEqual(self.send(self.https_client(ca=False)), 'unavailable')
-        self.event.kind = 'task_paused'
-        self.assertEqual(self.send(self.https_client()), 'rejected')
+        self.assertEqual(self.send(self.https_client(bearer='wrong-bearer')).reason, 'UNAUTHORIZED')
+        self.assertEqual(self.send(self.https_client(ca=False)).outcome, 'unavailable')
+        for kind in ('planting_blocked', 'task_paused'):
+            self.event.kind = kind
+            self.assertEqual(self.send(self.https_client()).outcome, 'kind_not_enabled')
         self.opener.open.assert_not_called()
 
     def test_rights_failure_keeps_token_and_explicit_format_failure_invalidates(self):
         client = self.https_client()
         self.reply('80300007', json.dumps({'illegalTokens': {'noPushTypeRight': [self.token]}}))
-        self.assertEqual(self.send(client), 'rejected')
+        failure = self.send(client)
+        self.assertEqual((failure.outcome, failure.reason, failure.huawei_code, failure.request_id),
+                         ('rejected', 'PUSH_REJECTED', '80300007', self.request_id))
         self.reply('80300007', json.dumps({'illegalTokens': {'tokenFormatError': [self.token]}}))
-        self.assertEqual(self.send(client), 'token_invalid')
+        self.assertEqual(self.send(client).outcome, 'token_invalid')
         self.reply('80000000')
-        self.assertEqual(self.send(client), 'accepted')
+        self.assertEqual(self.send(client).outcome, 'accepted')
+
+    def test_kinds_must_be_enabled_and_mapped_independently(self):
+        self.assertEqual(enabled_categories('hdc_disconnected', DEFAULT_CATEGORIES),
+                         {'hdc_disconnected': 'DEVICE_REMINDER'})
+        with self.assertRaisesRegex(ValueError, 'requires an explicit category'):
+            enabled_categories('hdc_disconnected,planting_blocked', DEFAULT_CATEGORIES)
+        mapping = f'{DEFAULT_CATEGORIES},planting_blocked:WORK,task_paused:WORK'
+        self.assertNotIn('task_paused', enabled_categories('hdc_disconnected', mapping))
+        self.app.categories = enabled_categories('hdc_disconnected,planting_blocked,task_paused', mapping)
+        client = self.https_client()
+        for revision, kind in enumerate(('planting_blocked', 'task_paused'), 1):
+            self.event.kind, self.event.revision = kind, revision
+            self.assertEqual(self.send(client).outcome, 'accepted')
+            payload = json.loads(self.opener.open.call_args.args[0].data)
+            self.assertEqual(payload['payload']['notification']['category'], 'WORK')
+        self.assertEqual(self.opener.open.call_count, 2)
+
+    def test_deduplication_survives_migration_from_existing_database(self):
+        with closing(sqlite3.connect(self.database)) as conn, conn:
+            conn.execute('DROP TABLE deliveries')
+            conn.execute('CREATE TABLE deliveries (notify_id INTEGER, device TEXT, highest_revision INTEGER, '
+                         'PRIMARY KEY(notify_id, device))')
+            notify_id = conn.execute("INSERT INTO events(event_id, touched_at) VALUES(?, strftime('%s','now'))",
+                                     (self.event.id,)).lastrowid
+            conn.execute('INSERT INTO deliveries VALUES (?, ?, 1)',
+                         (notify_id, hashlib.sha256(self.token.encode()).hexdigest()))
+        self.app.delivery = Delivery(self.database, self.upstream)
+        client = self.https_client()
+        first = self.send(client)
+        self.assertEqual((first.outcome, first.request_id), ('accepted', ''))
+        self.opener.open.assert_not_called()
+        self.event.revision = 2
+        self.assertEqual(self.send(client).request_id, self.request_id)
+        self.assertEqual(self.send(client).request_id, self.request_id)
+        self.opener.open.assert_called_once()
+
+    def test_unsafe_request_id_and_raw_huawei_response_are_not_logged(self):
+        self.request_id = self.token
+        self.reply('80300007', {'error': 'do-not-log-this-upstream-content', 'token': self.token})
+        with self.assertLogs('wol-push', level='INFO') as journal:
+            result = self.send(self.https_client())
+        self.assertEqual(result.request_id, '')
+        log = '\n'.join(journal.output)
+        self.assertIn('Huawei rejected', log)
+        self.assertIn('80300007', log)
+        self.assertNotIn(self.token, log)
+        self.assertNotIn(self.bearer, log)
+        self.assertNotIn('do-not-log-this-upstream-content', log)

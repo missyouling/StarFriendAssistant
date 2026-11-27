@@ -4,8 +4,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from garden_control import GardenControl, GardenCoordinator, run_scheduled_with_recovery, close_star_after_planting
-from farm import parse_crop_countdown, runner_next_check_seconds, FarmForegroundUnavailable, FarmNeedsReview
-from garden_alerts import GardenAlerts
+from farm import (FarmDeviceLocked, FarmForegroundUnavailable, FarmNeedsReview, FarmRunner,
+                  parse_crop_countdown, runner_next_check_seconds)
+from garden_alerts import GardenAlerts, is_connection_failure
 
 
 class GardenControlTests(unittest.TestCase):
@@ -66,6 +67,85 @@ class GardenControlTests(unittest.TestCase):
         device.command.assert_not_called()
         device.start_star_service.assert_not_called()
         runner.diagnostic.assert_called_once()
+
+    def test_locked_ability_start_bypasses_desktop_fallback_and_recovery(self):
+        from app import Device
+
+        control = GardenControl(threading.Event())
+        control.start_farm({'auto_recover': True})
+        device = Device('hdc', 'ocr')
+        device.foreground_bundles = MagicMock(return_value={'com.ohos.sceneboard.desktop'})
+        device.command = MagicMock(side_effect=RuntimeError(
+            'error: failed to start ability.\nError Code:10106102  Error Message:The device screen is locked'))
+        runner = FarmRunner.__new__(FarmRunner)
+        runner.device, runner.log, runner.screenshot = device, MagicMock(), MagicMock()
+        runner.diagnostic = MagicMock()
+        runner.auto_open, runner.overlay_when_star_closed = True, False
+        with self.assertRaises(FarmDeviceLocked) as raised:
+            runner.prepare_garden()
+        device.foreground_bundles.assert_called_once()
+        self.assertFalse(is_connection_failure(raised.exception))
+
+        alerts = MagicMock()
+        coordinator = GardenCoordinator(device, control, MagicMock(), MagicMock(), MagicMock(), alerts)
+        coordinator.farm = runner
+        coordinator.recover('种植', raised.exception)
+        self.assertFalse(control.farm_enabled.is_set())
+        device.command.assert_called_once()
+        title, body = alerts.warn.call_args.args
+        self.assertEqual(title, '种植已暂停')
+        self.assertIn('请手动解锁手机', body)
+
+    def test_lock_reported_during_foreground_check_never_attempts_to_start_star(self):
+        runner = FarmRunner.__new__(FarmRunner)
+        runner.device, runner.log, runner.screenshot = MagicMock(), MagicMock(), MagicMock()
+        runner.auto_open, runner.overlay_when_star_closed = True, False
+        runner.device.foreground_bundles.side_effect = FarmDeviceLocked()
+        with self.assertRaises(FarmDeviceLocked):
+            runner.prepare_garden()
+        runner.device.start_star_service.assert_not_called()
+
+    def test_locked_during_recovery_does_not_consume_remaining_attempts(self):
+        stop = MagicMock()
+        stop.is_set.return_value = stop.wait.return_value = False
+        control = GardenControl(stop)
+        control.start_farm({'auto_recover': True})
+        clock = [0.0]
+        control.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        device = MagicMock()
+        device.start_star_service.side_effect = FarmDeviceLocked()
+        messages = []
+        coordinator = GardenCoordinator(device, control, MagicMock(), MagicMock(), messages.append, MagicMock())
+        with patch('garden_control.time.monotonic', side_effect=lambda: clock[0]):
+            coordinator.recover('种植', FarmForegroundUnavailable('无法确认前台'))
+        device.start_star_service.assert_called_once()
+        self.assertEqual(coordinator.recovery_attempts['种植'], 1)
+        self.assertFalse(control.farm_enabled.is_set())
+        self.assertNotIn('2/3', '\n'.join(messages))
+
+    def test_locked_scheduled_cycle_stops_after_one_cycle(self):
+        runner = MagicMock()
+        runner.stop = threading.Event()
+        runner.device.address = ''
+        alerts = MagicMock()
+        with patch('garden_control.run_scheduled_cycle', side_effect=FarmDeviceLocked()) as cycle:
+            with self.assertRaises(FarmDeviceLocked):
+                run_scheduled_with_recovery(runner, True, alerts)
+        cycle.assert_called_once()
+        runner.device.start_star_service.assert_not_called()
+        self.assertIn('请手动解锁手机', alerts.warn.call_args.args[1])
+
+    def test_scheduled_cycle_reports_lock_found_during_recovery(self):
+        runner = MagicMock()
+        runner.stop.is_set.return_value = runner.stop.wait.return_value = False
+        runner.device.start_star_service.side_effect = FarmDeviceLocked()
+        clock = [0.0]
+        with patch('garden_control.run_scheduled_cycle', side_effect=FarmForegroundUnavailable('无法确认前台')), \
+             patch('garden_control.time.monotonic', side_effect=lambda: clock[0]), \
+             patch.object(GardenControl, 'wait', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            with self.assertRaises(FarmDeviceLocked):
+                run_scheduled_with_recovery(runner, True)
+        runner.device.start_star_service.assert_called_once()
 
     def test_close_star_turns_on_overlay_after_stopping_service(self):
         events, messages = [], []

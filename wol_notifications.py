@@ -18,6 +18,7 @@ ACCEPTED = ('published', 'duplicate', 'stale', 'dismissed')
 DISABLED = ('NOTIFICATION_DISABLED', 'NOTIFICATION_CHANNEL_DISABLED')
 PAIR_AGAIN = ('PUSH_NOT_PAIRED', 'INVALID_PAIRING_KEY')
 FAULT_TTL = 900
+NOTIFICATION_FORWARD_PORT = 28766
 
 
 class PhoneUnavailable(ConnectionError):
@@ -53,7 +54,7 @@ class WolPhone:
     def __init__(self, hdc, selected, stop, timeout=4):
         self.hdc_path, self.selected, self.stop = hdc, selected, stop
         self.timeout = timeout
-        self.tcp = WolTcp(stop, timeout=timeout)
+        self.tcp = WolTcp(stop, port=NOTIFICATION_FORWARD_PORT, timeout=timeout)
         self.target = selected
 
     def connect(self, paired_target=''):
@@ -73,7 +74,9 @@ class WolPhone:
                 self.target = targets[0]
             if self.target not in targets:
                 raise PhoneUnavailable('指定的 HDC 手机未连接')
-            created = hdc.forward(self.target, timeout=self.timeout)
+            created = hdc.forward(self.target, timeout=self.timeout, local_port=self.tcp.port)
+        except PhoneUnavailable:
+            raise
         except (ConnectionError, TimeoutError) as exc:
             raise PhoneUnavailable('HDC 连接失败或超时') from exc
         except RuntimeError as exc:
@@ -83,11 +86,12 @@ class WolPhone:
                 raise PhoneUnavailable('HDC 连接失败') from exc
             raise PhoneRejected('HDC 转发验证失败，请检查端口和设备。') from exc
         try:
-            _require_loopback(PORT)
+            _require_loopback(self.tcp.port)
         except PhoneRejected:
             if created:
                 try:
-                    hdc.run('fport', 'rm', f'tcp:{PORT}', f'tcp:{PORT}', target=self.target, timeout=self.timeout)
+                    hdc.run('fport', 'rm', f'tcp:{self.tcp.port}', f'tcp:{PORT}', target=self.target,
+                            timeout=self.timeout)
                 except (OSError, RuntimeError):
                     raise PhoneRejected('HDC 转发监听了非回环地址，请移除该转发并检查 HDC 服务配置。') from None
             raise
@@ -118,11 +122,12 @@ class Fault:
 
 
 class FaultDelivery:
-    def __init__(self, phone, store, sender, log):
+    def __init__(self, phone, store, sender, log, *, cloud_blocked=None):
         self.phone, self.store, self.sender, self.log = phone, store, sender, log
         self.online = False
         self.registration_due = 0
         self.cloud_paused = False
+        self.cloud_blocked = cloud_blocked
         self.last_status = ''
 
     def status(self, message):
@@ -161,25 +166,35 @@ class FaultDelivery:
         self.status('手机通知权限或渠道已关闭，请打开 WOL「工具 → 通知设置」。')
 
     def fallback(self, fault, is_current):
-        if not self.sender or self.cloud_paused or not is_current():
+        if self.cloud_paused or self.cloud_blocked is fault or not is_current():
+            return False
+        if not self.sender:
+            self.status('WOL 本地通道不可达，当前助手未配置云发送服务。')
             return False
         try:
             latest = self.store.load()
             if not latest or latest.target != self.phone.target or not latest.token:
+                self.status('WOL 本地通道不可达，缺少这台手机的有效推送登记。请解锁手机重新配对。')
                 return False
             ttl = math.ceil(fault.expires - time.monotonic())
             if ttl <= 0:
                 return False
             result = self.sender.send(latest.token, fault, ttl, is_current)
-            if result == 'accepted':
-                self.log(f'WOL 云推送已受理（{fault.kind}，版本 {fault.revision}）。')
+            details = f'{fault.kind}，事件 {fault.id}，版本 {fault.revision}'
+            huawei = f'，华为业务码 {result.huawei_code}' if result.huawei_code else ''
+            request = f'，requestId={result.request_id}' if result.request_id else ''
+            if result.outcome == 'accepted':
+                self.log(f'WOL 云推送已受理（{details}{huawei}{request}）。')
                 return True
-            if result == 'token_invalid':
+            if result.outcome == 'token_invalid':
                 self.cloud_paused = True
                 self.update_pairing(latest, '')
-                self.status('发送服务确认 Push Token 已失效，等待手机重连刷新登记。')
-            elif result != 'cancelled':
-                self.status('WOL 云推送未确认受理，将保留 Windows 提醒并重试。')
+                self.status(f'发送服务确认 Push Token 已失效，等待手机重连刷新登记（{details}{huawei}{request}）。')
+            elif result.outcome == 'kind_not_enabled':
+                self.cloud_blocked = fault
+                self.log(f'发送服务未开放此故障类型（{details}，KIND_NOT_ENABLED）。保留 Windows 提醒。')
+            elif result.outcome != 'cancelled':
+                self.status(f'WOL 发送服务未确认受理（{details}，{result.reason}{huawei}{request}）。')
         except (OSError, RuntimeError, ValueError):
             self.status('WOL 备用推送服务或登记暂不可用。')
         return False
@@ -219,6 +234,7 @@ class FaultDelivery:
                     answer['revision'] != fault.revision):
                 raise PhoneRejected('WOL 通知回执与当前故障版本不符。')
             code = answer.get('errorCode')
+            details = f'{fault.kind}，事件 {fault.id}，版本 {fault.revision}'
             if not answer['ok'] and code in DISABLED:
                 self.cloud_paused = True
                 self.registration_due = 0
@@ -226,20 +242,23 @@ class FaultDelivery:
                     latest = self.store.load()
                     if latest and latest.target == record.target and latest.key == record.key:
                         self.update_pairing(latest, '')
+                self.log(f'WOL 本地通知结果：{code}（{details}）。')
                 self.permission_help()
                 return False, True
             if answer['ok'] and answer.get('result') in ACCEPTED:
-                self.log(f'WOL 手机通知已处理（{fault.kind}，版本 {fault.revision}）。')
+                self.log(f'WOL 本地通知结果：{answer["result"]}（{details}）。')
                 return True, False
             if not answer['ok'] and code == 'INVALID_NOTIFICATION':
-                self.status('WOL 拒绝了通知参数，请检查故障标识、版本和类型。')
+                self.status(f'WOL 本地通知结果：INVALID_NOTIFICATION（{details}）。')
                 return True, True
-            self.status('WOL 未确认系统通知发布，将保留 Windows 提醒并重试。')
+            failure = 'PUBLISH_FAILED' if code == 'PUBLISH_FAILED' else 'UNCONFIRMED'
+            self.status(f'WOL 本地通知结果：{failure}（{details}）。保留 Windows 提醒并重试。')
             return False, True
-        except PhoneUnavailable:
+        except PhoneUnavailable as exc:
             self.online = False
             if not fault or not is_current():
                 return False, False
+            self.status(f'WOL 本地通知结果：{exc}（{fault.kind}，事件 {fault.id}，版本 {fault.revision}）。')
             return self.fallback(fault, is_current), True
         except InterruptedError:
             return False, False
@@ -361,7 +380,9 @@ class WolGardenAlerts:
                             self.route == route and pending.expires > time.monotonic())
 
             if route != last_route:
-                delivery = FaultDelivery(WolPhone(*route, self.stop), self.store, self.sender, self.log) if route else None
+                blocked = delivery.cloud_blocked if delivery else None
+                delivery = (FaultDelivery(WolPhone(*route, self.stop), self.store, self.sender, self.log,
+                                          cloud_blocked=blocked) if route else None)
                 last_route = route
             if fault is None:
                 self.local.clear()
@@ -371,7 +392,7 @@ class WolGardenAlerts:
             elif ended and current():
                 self.local.clear()
             with self.changed:
-                if ended and current():
+                if ended and self.fault is pending:
                     self.accepted = pending
                 self.completed = seen
                 self.changed.notify_all()

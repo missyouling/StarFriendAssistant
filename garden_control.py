@@ -2,7 +2,7 @@
 import threading
 import time
 
-from farm import FarmStopped, FarmNeedsReview, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
+from farm import FarmDeviceLocked, FarmStopped, FarmNeedsReview, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
 from garden_alerts import connection_help, failure_help, is_connection_failure
 
 
@@ -146,6 +146,8 @@ class GardenCoordinator:
             self.connection_failures = 0
 
     def pause_failed(self, failed, error):
+        if isinstance(error, FarmDeviceLocked):
+            self.log(f'{failed}已暂停。请手动解锁手机后重新启动该任务。')
         if failed == '种植':
             self.control.pause_farm()
             if self.alerts:
@@ -154,11 +156,15 @@ class GardenCoordinator:
             self.control.pause_friends()
 
     def recover(self, failed, error):
+        """Return a lock-screen error for the scheduled caller when recovery must stop."""
         c = self.control
         self.log(f'{failed}异常：{error}')
         failed_runner = self.farm if failed == '种植' else self.friend
         if failed_runner is not None:
             failed_runner.diagnostic(str(error))
+        if isinstance(error, FarmDeviceLocked):
+            self.pause_failed(failed, error)
+            return error
         if isinstance(error, FarmNeedsReview):
             self.log(f'{failed}需要人工检查，已暂停该任务；不通过重启重复识别或批量操作。')
             self.pause_failed(failed, error)
@@ -246,6 +252,9 @@ class GardenCoordinator:
                 enabled = c.farm_enabled if failed == '种植' else c.friend_enabled
                 if c.stop_all.is_set() or not enabled.is_set():
                     return
+                if isinstance(exc, FarmDeviceLocked):
+                    self.pause_failed(failed, exc)
+                    return exc
                 if failed == '种植' and self.alerts and is_connection_failure(exc):
                     self.alerts.warn('种植连接异常', connection_help(self.device.address))
         self.log(f'{failed}自动恢复连续失败 3 次，已暂停该任务，请检查手机与连接。')
@@ -350,7 +359,9 @@ def run_scheduled_with_recovery(runner, enabled, alerts=None):
         try:
             return run_scheduled_cycle(runner)
         except Exception as exc:
-            coordinator.recover('种植', exc)
+            recovery_error = coordinator.recover('种植', exc)
             if not control.farm_enabled.is_set() or control.stop_all.is_set():
+                if recovery_error is not None and recovery_error is not exc:
+                    raise recovery_error
                 raise
     raise FarmStopped('定时种植已暂停。')

@@ -94,6 +94,7 @@ Linux 服务器可使用 [宝塔部署命令](linux_push_sender/宝塔部署命�
 - 在启动助手的 Windows 用户环境中设置 `STARFRIEND_WOL_PUSH_URL` 为完整业务 HTTPS 地址，`STARFRIEND_WOL_PUSH_BEARER` 为该服务签发的客户端鉴权凭据。重启助手并确保同用户运行的 Windows 计划任务也能读取这些环境变量。模拟模式使用 `STARFRIEND_WOL_PUSH_MOCK=1` 和 `http://127.0.0.1:<端口>/<路径>`，接生产服务时清除该变量。
 - 服务接收带 `Authorization: Bearer …` 的 JSON POST，请求包含 `pushToken`、`eventId`、`revision`、`kind`、`appMessageId` 和整数秒 `ttl`。按设备和 `appMessageId` 幂等处理，使用形如 `wol_<eventId>_<revision>` 的原值。对同设备的同一故障分配稳定的 `notifyId`，并与该设备其他活跃故障区分。服务按 `kind` 映射通知文案，按剩余 TTL 发往华为。
 - 华为确认受理后，业务服务返回 HTTP 2xx 和 `{"code":"80000000"}`。确认 Token 已失效时返回 HTTP 2xx 和 `{"errorCode":"TOKEN_INVALID"}`，助手会暂停用该 Token 发送，等 HDC 可应答时刷新。服务端保管华为 Push Kit 项目 ID 和 JWT 签名凭据，并对配对密钥、Push Token 和鉴权凭据进行日志脱敏。
+- 华为提供请求 ID 时，发送服务将 `requestId` 随受理或拒绝结果返回 Windows。发送服务返回 `KIND_NOT_ENABLED` 时，Windows 保留弹窗并停止该故障版本的云端重试；HDC 恢复后，仍有效的版本继续尝试本地通知。
 - 在 AppGallery Connect 为 `com.weiv.wol` 开通 Push Kit 并配置匹配的签名 Profile。按业务申请通知分类权益，例如设备告警的 `DEVICE_REMINDER`。先用测试消息联调，分别验证华为受理、锁屏展示和点击进入 WOL。
 
 ## 抖音前台自动控制 WOL 防烧屏悬浮窗（Windows）
