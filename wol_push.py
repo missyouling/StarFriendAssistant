@@ -1,0 +1,156 @@
+"""Windows pairing storage and the authenticated business sender client."""
+import ctypes
+import json
+import os
+import re
+import ssl
+import uuid
+from ctypes import wintypes
+from dataclasses import asdict, dataclass
+from http.client import HTTPException
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from wol_control import WolControlLock
+
+
+PAIRING_KEY = re.compile(r'[0-9a-f]{32}')
+
+
+@dataclass(frozen=True, repr=False)
+class Pairing:
+    target: str
+    key: str
+    token: str = ''
+
+
+def _dpapi(data, decrypt=False):
+    class Blob(ctypes.Structure):
+        _fields_ = [('size', wintypes.DWORD), ('data', ctypes.c_void_p)]
+
+    if os.name != 'nt':
+        raise OSError('WOL 配对需要 Windows DPAPI')
+    buffer = ctypes.create_string_buffer(data)
+    source = Blob(len(data), ctypes.cast(buffer, ctypes.c_void_p))
+    result = Blob()
+    crypt = ctypes.WinDLL('crypt32', use_last_error=True)
+    operation = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    operation.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.c_void_p,
+                          ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
+    operation.restype = wintypes.BOOL
+    if not operation(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
+        raise OSError('WOL 配对信息的 DPAPI 操作失败')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    try:
+        return ctypes.string_at(result.data, result.size)
+    finally:
+        kernel.LocalFree(result.data)
+
+
+class PairingStore:
+    def __init__(self, data):
+        self.path = Path(data) / 'wol_pairing.bin'
+        self.folder = self.path.parent
+
+    def load(self):
+        try:
+            raw = self.path.read_bytes()
+        except FileNotFoundError:
+            return None
+        try:
+            record = Pairing(**json.loads(_dpapi(raw, decrypt=True)))
+            if (not isinstance(record.target, str) or not record.target or
+                    not isinstance(record.token, str) or not PAIRING_KEY.fullmatch(record.key)):
+                raise ValueError
+            return record
+        except (TypeError, ValueError) as exc:
+            raise OSError('WOL 配对信息无法读取') from exc
+
+    def save(self, record, *, previous=None):
+        lock = WolControlLock(self.folder)
+        lock.path = self.folder / 'wol_pairing.lock'
+        with lock:
+            if previous is not None and self.load() != previous:
+                return False
+            temp = self.path.with_name(f'wol_pairing_{uuid.uuid4().hex}.tmp')
+            try:
+                temp.write_bytes(_dpapi(json.dumps(asdict(record)).encode('utf-8')))
+                temp.replace(self.path)
+            finally:
+                temp.unlink(missing_ok=True)
+            return True
+
+    def forget(self):
+        lock = WolControlLock(self.folder)
+        lock.path = self.folder / 'wol_pairing.lock'
+        with lock:
+            self.path.unlink(missing_ok=True)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class PushSender:
+    """The business service forwards this request to Huawei and returns its business code."""
+    def __init__(self, url, bearer, *, mock=False, timeout=5, ca_file=None):
+        parsed = urlsplit(url)
+        if (not parsed.hostname or parsed.username is not None or parsed.password is not None or
+                parsed.fragment or not bearer or not re.fullmatch(r'[!-~]+', bearer)):
+            raise ValueError('WOL 发送服务配置无效')
+        if mock:
+            if parsed.scheme != 'http' or parsed.hostname != '127.0.0.1':
+                raise ValueError('模拟发送服务须使用 IPv4 回环 HTTP')
+        elif parsed.scheme != 'https':
+            raise ValueError('WOL 发送服务要求 HTTPS')
+        self.url, self.bearer, self.timeout = url, bearer, timeout
+        handlers = [ProxyHandler({}), _NoRedirect()]
+        if ca_file and not mock:
+            handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)))
+        self.opener = build_opener(*handlers)
+
+    @classmethod
+    def from_environment(cls, log):
+        url = os.environ.get('STARFRIEND_WOL_PUSH_URL', '').strip()
+        if not url:
+            return None
+        try:
+            return cls(url, os.environ.get('STARFRIEND_WOL_PUSH_BEARER', ''),
+                       mock=os.environ.get('STARFRIEND_WOL_PUSH_MOCK') == '1',
+                       ca_file=os.environ.get('STARFRIEND_WOL_PUSH_CA_FILE') or None)
+        except (OSError, ValueError):
+            log('WOL 发送服务配置无效，请检查地址、模式、发送鉴权和 CA 文件。')
+            return None
+
+    def send(self, token, event, ttl, is_current):
+        payload = {
+            'pushToken': token,
+            'eventId': event.id,
+            'revision': event.revision,
+            'kind': event.kind,
+            'appMessageId': f'wol_{event.id}_{event.revision}',
+            'ttl': ttl,
+        }
+        try:
+            request = Request(self.url, json.dumps(payload).encode('ascii'), method='POST',
+                              headers={'Authorization': f'Bearer {self.bearer}',
+                                       'Content-Type': 'application/json'})
+            if not is_current():
+                return 'cancelled'
+            with self.opener.open(request, timeout=self.timeout) as response:
+                reply = json.loads(response.read(65537))
+                if isinstance(reply, dict) and str(reply.get('code')) == '80000000':
+                    return 'accepted'
+                if isinstance(reply, dict) and reply.get('errorCode') == 'TOKEN_INVALID':
+                    return 'token_invalid'
+                return 'rejected'
+        except HTTPError as exc:
+            exc.close()
+            return 'unavailable' if exc.code in (429, 500, 502, 503, 504) else 'rejected'
+        except (URLError, HTTPException, OSError, ValueError):
+            return 'unavailable'

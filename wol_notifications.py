@@ -1,0 +1,377 @@
+"""Deliver the garden's current fault to WOL, with Push Kit as a transport fallback."""
+import math
+import os
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from douyin_monitor import HdcClient, NO_WINDOW, PORT, WolTcp, parse_targets
+from garden_alerts import GardenAlerts, is_connection_failure
+from wol_push import PAIRING_KEY, Pairing, PairingStore, PushSender
+
+
+KINDS = {'种植受阻': 'planting_blocked', '种植连接异常': 'hdc_disconnected', '种植已暂停': 'task_paused'}
+ACCEPTED = ('published', 'duplicate', 'stale', 'dismissed')
+DISABLED = ('NOTIFICATION_DISABLED', 'NOTIFICATION_CHANNEL_DISABLED')
+PAIR_AGAIN = ('PUSH_NOT_PAIRED', 'INVALID_PAIRING_KEY')
+FAULT_TTL = 900
+
+
+class PhoneUnavailable(ConnectionError):
+    pass
+
+
+class PhoneRejected(RuntimeError):
+    pass
+
+
+def _require_loopback(port):
+    """Check the actual Windows listener before using an existing HDC mapping."""
+    if os.name != 'nt':
+        return
+    netstat = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'netstat.exe'
+    output = subprocess.run([str(netstat), '-an'], capture_output=True, text=True,
+                            errors='replace', check=True, timeout=3, creationflags=NO_WINDOW).stdout
+    # The peer is an unspecified address with port 0 for a listening TCP socket.
+    # Include IPv6/mapped listeners so a wildcard binding cannot pass this check.
+    listeners = set()
+    for row in output.splitlines():
+        fields = row.split()
+        if (len(fields) >= 4 and fields[0] == 'TCP' and fields[1].endswith(f':{port}') and
+                fields[2] in ('0.0.0.0:0', '[::]:0', '*:*')):
+            listeners.add(fields[1].rsplit(':', 1)[0].strip('[]').lower())
+    if not listeners:
+        raise PhoneUnavailable('HDC 转发未监听')
+    if not listeners <= {'127.0.0.1', '::1', '::ffff:127.0.0.1'}:
+        raise PhoneRejected('HDC 转发监听了非回环地址，请检查 HDC 服务配置。')
+
+
+class WolPhone:
+    def __init__(self, hdc, selected, stop, timeout=4):
+        self.hdc_path, self.selected, self.stop = hdc, selected, stop
+        self.timeout = timeout
+        self.tcp = WolTcp(stop, timeout=timeout)
+        self.target = selected
+
+    def connect(self, paired_target=''):
+        # Retain a confirmed target during disconnection; never move a session
+        # to another phone just because it is now the only visible device.
+        if not self.hdc_path or not Path(str(self.hdc_path)).is_file():
+            raise PhoneRejected('找不到任务配置的 HDC 工具。')
+        hdc = HdcClient(self.hdc_path, self.stop)
+        try:
+            targets = parse_targets(hdc.run('list', 'targets', timeout=self.timeout))
+            if not self.target and not targets:
+                self.target = paired_target
+                raise PhoneUnavailable('HDC 未连接')
+            if not self.target:
+                if len(targets) != 1:
+                    raise PhoneRejected('请选择一台已授权的 HDC 手机。')
+                self.target = targets[0]
+            if self.target not in targets:
+                raise PhoneUnavailable('指定的 HDC 手机未连接')
+            created = hdc.forward(self.target, timeout=self.timeout)
+        except (ConnectionError, TimeoutError) as exc:
+            raise PhoneUnavailable('HDC 连接失败或超时') from exc
+        except RuntimeError as exc:
+            if isinstance(exc, PhoneRejected):
+                raise
+            if is_connection_failure(exc):
+                raise PhoneUnavailable('HDC 连接失败') from exc
+            raise PhoneRejected('HDC 转发验证失败，请检查端口和设备。') from exc
+        try:
+            _require_loopback(PORT)
+        except PhoneRejected:
+            if created:
+                try:
+                    hdc.run('fport', 'rm', f'tcp:{PORT}', f'tcp:{PORT}', target=self.target, timeout=self.timeout)
+                except (OSError, RuntimeError):
+                    raise PhoneRejected('HDC 转发监听了非回环地址，请移除该转发并检查 HDC 服务配置。') from None
+            raise
+        ping = self.request('ping')
+        if (not ping['ok'] or ping.get('protocol') != 2 or
+                not isinstance(ping.get('capabilities'), list)):
+            raise PhoneRejected('手机端 WOL 通知协议不可用，请检查 WOL 版本。')
+        return ping['capabilities']
+
+    def request(self, op, **fields):
+        try:
+            reply = self.tcp.notification_request(op, **fields)
+        except (TimeoutError, ConnectionError) as exc:
+            raise PhoneUnavailable('WOL 应用未返回完整回执') from exc
+        if not reply['ok'] and reply.get('errorCode') == 'REQUEST_CLOSED':
+            raise PhoneUnavailable('WOL 请求已中断')
+        return reply
+
+
+@dataclass(frozen=True)
+class Fault:
+    id: str
+    revision: int
+    kind: str
+    title: str
+    body: str
+    expires: float
+
+
+class FaultDelivery:
+    def __init__(self, phone, store, sender, log):
+        self.phone, self.store, self.sender, self.log = phone, store, sender, log
+        self.online = False
+        self.registration_due = 0
+        self.cloud_paused = False
+        self.last_status = ''
+
+    def status(self, message):
+        if message != self.last_status:
+            self.last_status = message
+            self.log(message)
+
+    def update_pairing(self, record, token):
+        if record.token != token and not self.store.save(replace(record, token=token), previous=record):
+            self.cloud_paused = True
+
+    def register(self, record):
+        answer = self.phone.request('pushRegistration', pairingKey=record.key)
+        token = answer.get('pushToken')
+        if answer['ok'] and isinstance(token, str) and token:
+            self.cloud_paused = False
+            self.update_pairing(record, token)
+            self.registration_due = time.monotonic() + 300
+            return
+        self.cloud_paused = True
+        self.update_pairing(record, '')
+        self.registration_due = time.monotonic() + 30
+        code = answer.get('errorCode')
+        if code in PAIR_AGAIN:
+            self.status('WOL 备用推送登记已失效，请重新配对。')
+        elif code in DISABLED:
+            self.permission_help()
+        elif code in ('PUSH_NOT_PROVISIONED', 'PUSH_INVALID_APP_IDENTITY'):
+            self.status('WOL 备用推送尚未开通，请检查 AGC 项目、应用身份和签名。')
+        elif code in ('PUSH_REGION_UNSUPPORTED', 'PUSH_UNSUPPORTED'):
+            self.status('当前手机环境不支持 WOL 备用推送。')
+        else:
+            self.status('WOL 备用推送登记暂未成功。')
+
+    def permission_help(self):
+        self.status('手机通知权限或渠道已关闭，请打开 WOL「工具 → 通知设置」。')
+
+    def fallback(self, fault, is_current):
+        if not self.sender or self.cloud_paused or not is_current():
+            return False
+        try:
+            latest = self.store.load()
+            if not latest or latest.target != self.phone.target or not latest.token:
+                return False
+            ttl = math.ceil(fault.expires - time.monotonic())
+            if ttl <= 0:
+                return False
+            result = self.sender.send(latest.token, fault, ttl, is_current)
+            if result == 'accepted':
+                self.log(f'WOL 云推送已受理（{fault.kind}，版本 {fault.revision}）。')
+                return True
+            if result == 'token_invalid':
+                self.cloud_paused = True
+                self.update_pairing(latest, '')
+                self.status('发送服务确认 Push Token 已失效，等待手机重连刷新登记。')
+            elif result != 'cancelled':
+                self.status('WOL 云推送未确认受理，将保留 Windows 提醒并重试。')
+        except (OSError, RuntimeError, ValueError):
+            self.status('WOL 备用推送服务或登记暂不可用。')
+        return False
+
+    def step(self, fault, is_current):
+        """Return whether the version ended, and whether to show Windows fallback."""
+        try:
+            record = self.store.load()
+        except OSError:
+            self.status('WOL 配对信息无法读取，请重新配对。')
+            record = None
+        usb_pair = record.target if record and ':' not in record.target else ''
+        try:
+            # A detected USB device takes precedence when no task target is known.
+            capabilities = self.phone.connect(usb_pair if fault and fault.kind in
+                                              ('hdc_disconnected', 'task_paused') else '')
+            if 'system-notification-v1' not in capabilities:
+                self.cloud_paused = True
+                raise PhoneRejected('手机端 WOL 缺少系统通知能力，请升级 WOL。')
+            matched = record and record.target == self.phone.target
+            if matched:
+                if 'push-fallback-v1' not in capabilities:
+                    self.cloud_paused = True
+                    self.update_pairing(record, '')
+                elif not self.online or time.monotonic() >= self.registration_due:
+                    try:
+                        self.register(record)
+                    except PhoneUnavailable:
+                        # A registration timeout is separate from the notify result.
+                        self.registration_due = 0
+            self.online = True
+            if not fault or not is_current():
+                return False, False
+            answer = self.phone.request('notify', eventId=fault.id, revision=fault.revision,
+                                        kind=fault.kind, before_write=is_current)
+            if (answer.get('eventId') != fault.id or type(answer.get('revision')) is not int or
+                    answer['revision'] != fault.revision):
+                raise PhoneRejected('WOL 通知回执与当前故障版本不符。')
+            code = answer.get('errorCode')
+            if not answer['ok'] and code in DISABLED:
+                self.cloud_paused = True
+                self.registration_due = 0
+                if matched:
+                    latest = self.store.load()
+                    if latest and latest.target == record.target and latest.key == record.key:
+                        self.update_pairing(latest, '')
+                self.permission_help()
+                return False, True
+            if answer['ok'] and answer.get('result') in ACCEPTED:
+                self.log(f'WOL 手机通知已处理（{fault.kind}，版本 {fault.revision}）。')
+                return True, False
+            if not answer['ok'] and code == 'INVALID_NOTIFICATION':
+                self.status('WOL 拒绝了通知参数，请检查故障标识、版本和类型。')
+                return True, True
+            self.status('WOL 未确认系统通知发布，将保留 Windows 提醒并重试。')
+            return False, True
+        except PhoneUnavailable:
+            self.online = False
+            if not fault or not is_current():
+                return False, False
+            return self.fallback(fault, is_current), True
+        except InterruptedError:
+            return False, False
+        except PhoneRejected as exc:
+            self.online = False
+            if fault:
+                self.status(str(exc))
+            return False, bool(fault)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            self.online = False
+            if fault:
+                self.status('WOL 通知通道配置、登记或回执异常。')
+            return False, bool(fault)
+
+
+def pair_phone(data, hdc, selected, key, stop):
+    if not PAIRING_KEY.fullmatch(key):
+        raise PhoneRejected('配对密钥须为 32 位小写十六进制字符。')
+    phone = WolPhone(hdc, selected, stop)
+    capabilities = phone.connect()
+    if 'push-fallback-v1' not in capabilities or 'system-notification-v1' not in capabilities:
+        raise PhoneRejected('手机端 WOL 缺少备用推送能力，请升级 WOL。')
+    reply = phone.request('pushRegistration', pairingKey=key)
+    token = reply.get('pushToken')
+    if reply['ok'] and isinstance(token, str) and token:
+        PairingStore(data).save(Pairing(phone.target, key, token))
+        return
+    code = reply.get('errorCode')
+    if code in PAIR_AGAIN:
+        raise PhoneRejected('配对密钥无效，或手机尚未启用华为备用推送。')
+    if code in DISABLED:
+        raise PhoneRejected('请先打开 WOL「工具 → 通知设置」中的系统通知及渠道。')
+    if code in ('PUSH_NOT_PROVISIONED', 'PUSH_INVALID_APP_IDENTITY'):
+        raise PhoneRejected('备用推送尚未开通，请检查 AGC 项目、应用身份和签名。')
+    raise PhoneRejected('手机暂未返回可用的备用推送登记。')
+
+
+class WolGardenAlerts:
+    """One worker serializes versions and never blocks the garden on phone I/O."""
+    def __init__(self, data, log, *, retry_interval=30):
+        self.local = GardenAlerts(Path(data) / 'logs' / 'assistant.log', log)
+        self.store = PairingStore(data)
+        self.sender = PushSender.from_environment(log)
+        self.log = log
+        self.retry_interval = retry_interval
+        self.stop = threading.Event()
+        self.changed = threading.Condition()
+        self.route = None
+        self.fault = None
+        self.accepted = None
+        self.suspended = False
+        self.sequence = self.completed = 0
+        self.worker = None
+
+    def _wake(self):
+        self.sequence += 1
+        if self.worker is None and not self.stop.is_set():
+            self.worker = threading.Thread(target=self._run, daemon=True, name='wol-notifications')
+            self.worker.start()
+        self.changed.notify_all()
+
+    def bind(self, hdc, target='', *, connection_restored=False):
+        with self.changed:
+            if self.route and self.route[1] and target and self.route[1] != target:
+                self.fault = self.accepted = None
+            self.route = (hdc, target)
+            if connection_restored and self.fault and self.fault.kind == 'hdc_disconnected':
+                self.fault = self.accepted = None
+            self._wake()
+
+    def warn(self, title, body):
+        with self.changed:
+            if self.suspended or self.stop.is_set():
+                return
+            now = time.monotonic()
+            old = self.fault if self.fault and self.fault.expires > now else None
+            if old and old.title == title:
+                return
+            self.fault = Fault(old.id if old else uuid.uuid4().hex, old.revision + 1 if old else 1,
+                               KINDS[title], title, body, now + FAULT_TTL)
+            self.accepted = None
+            self._wake()
+
+    def clear(self, *, suspended=None):
+        with self.changed:
+            if suspended is not None:
+                self.suspended = suspended
+            self.fault = self.accepted = None
+            self._wake()
+
+    def flush(self, timeout=55):
+        """Give the final fault one delivery attempt in the one-shot scheduler."""
+        with self.changed:
+            wanted = self.sequence
+            return self.changed.wait_for(lambda: self.completed >= wanted, timeout)
+
+    def close(self):
+        with self.changed:
+            self.stop.set()
+            self.changed.notify_all()
+
+    def _run(self):
+        last_route = delivery = None
+        seen = -1
+        while not self.stop.is_set():
+            with self.changed:
+                self.changed.wait_for(lambda: self.stop.is_set() or self.sequence != seen,
+                                      self.retry_interval)
+                if self.stop.is_set():
+                    return
+                route, seen, fault = self.route, self.sequence, self.fault
+                if fault and fault.expires <= time.monotonic():
+                    self.fault = self.accepted = fault = None
+                pending = fault if self.accepted is not fault else None
+
+            def current():
+                with self.changed:
+                    return (not self.stop.is_set() and pending is not None and self.fault is pending and
+                            self.route == route and pending.expires > time.monotonic())
+
+            if route != last_route:
+                delivery = FaultDelivery(WolPhone(*route, self.stop), self.store, self.sender, self.log) if route else None
+                last_route = route
+            if fault is None:
+                self.local.clear()
+            ended, fallback = delivery.step(pending, current) if delivery else (False, bool(pending))
+            if fallback and current():
+                self.local.warn(pending.title, pending.body)
+            elif ended and current():
+                self.local.clear()
+            with self.changed:
+                if ended and current():
+                    self.accepted = pending
+                self.completed = seen
+                self.changed.notify_all()

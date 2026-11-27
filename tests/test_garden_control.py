@@ -4,10 +4,56 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from garden_control import GardenControl, GardenCoordinator, run_scheduled_with_recovery, close_star_after_planting
-from farm import parse_crop_countdown, runner_next_check_seconds, FarmNeedsReview
+from farm import parse_crop_countdown, runner_next_check_seconds, FarmForegroundUnavailable, FarmNeedsReview
+from garden_alerts import GardenAlerts
 
 
 class GardenControlTests(unittest.TestCase):
+    def test_unknown_foreground_and_reconnect_failures_update_one_notification(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({'auto_recover': True})
+        clock = [0.0]
+        control.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        device = MagicMock(device='phone', address='192.168.1.5:15555')
+        device.reconnect_expected.side_effect = RuntimeError('[Fail]Connect failed')
+        messages = []
+        alerts = GardenAlerts('assistant.log', messages.append)
+        coordinator = GardenCoordinator(device, control, MagicMock(), MagicMock(), messages.append, alerts)
+        with patch('garden_control.time.monotonic', side_effect=lambda: clock[0]), patch.object(alerts, '_run') as show:
+            coordinator.recover('种植', FarmForegroundUnavailable('无法确认前台'))
+        notices = [message for message in messages if message.startswith('种植提醒')]
+        self.assertEqual(len(notices), 3)
+        self.assertIn('请解锁手机', notices[0])
+        self.assertIn('192.168.1.5:15555', notices[1])
+        self.assertIn('种植已暂停', notices[2])
+        self.assertEqual(show.call_count, 3)
+        self.assertEqual(device.reconnect_expected.call_count, 3)
+        device.start_star_service.assert_not_called()
+        self.assertFalse(control.farm_enabled.is_set())
+
+    def test_countdown_alert_requires_consecutive_failed_probes_and_clears_on_recovery(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({})
+        device = MagicMock(device='phone', address='192.168.1.5:15555')
+        device.check_connection.side_effect = [TimeoutError(), None, TimeoutError(), TimeoutError(), TimeoutError(), None]
+        alerts = MagicMock()
+        coordinator = GardenCoordinator(device, control, MagicMock(), MagicMock(), MagicMock(), alerts)
+        coordinator.farm_due = 200
+        coordinator.connection_check_due = 30
+        for now in (20, 30, 60, 90):
+            with patch('garden_control.time.monotonic', return_value=now):
+                coordinator.check_waiting_connection()
+            alerts.warn.assert_not_called()
+        for now in (120, 150, 180, 197):
+            with patch('garden_control.time.monotonic', return_value=now):
+                coordinator.check_waiting_connection()
+        alerts.warn.assert_called_once()
+        alerts.clear.assert_called_once()
+        self.assertEqual(coordinator.farm_due, 200)
+        self.assertEqual(device.check_connection.call_count, 6)
+        device.check_connection.assert_called_with('phone', timeout=5)
+        device.reconnect_expected.assert_not_called()
+
     def test_ambiguous_interaction_pauses_without_restart_or_replay(self):
         control = GardenControl(threading.Event())
         control.start_farm({'auto_recover': True})

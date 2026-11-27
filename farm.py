@@ -22,6 +22,10 @@ PLOTS = [(14, -126), (-77, -84), (-168, -42), (104, -84), (14, -42),
 class FarmStopped(Exception):
     pass
 
+class FarmForegroundUnavailable(FarmStopped):
+    """The current foreground could not be verified before garden actions."""
+
+
 class FarmNeedsReview(FarmStopped):
     """An ambiguous interaction must not be retried by restarting the app."""
     pass
@@ -601,7 +605,7 @@ class FarmRunner:
             try:
                 foreground = self.device.foreground_bundles()
             except Exception as exc:
-                raise FarmStopped(f'无法确认前台应用：{exc}') from exc
+                raise FarmForegroundUnavailable(f'无法确认前台应用：{exc}') from exc
             if STAR_BUNDLE not in foreground:
                 self.log('鸿蒙星空不在前台，尝试打开其元服务。')
                 try: self.device.start_star_service()

@@ -55,3 +55,17 @@ class ScreenAwakeTests(unittest.TestCase):
             awake.stop()
         self.assertTrue(any('失败' in entry for entry in logs))
         self.assertTrue(any('恢复' in entry for entry in logs))
+
+    def test_countdown_probe_uses_the_original_device_even_after_connection_changes(self):
+        device = app.Device('hdc', 'ocr')
+        device.device = 'new-device'
+        with patch('app.subprocess.run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = 'star-friend-online\n'
+            run.return_value.stderr = ''
+            device.check_connection('original-device', timeout=5)
+            self.assertEqual(run.call_args.args[0], ['hdc', '-t', 'original-device', 'shell', 'echo', 'star-friend-online'])
+            run.reset_mock()
+            with self.assertRaises(ValueError):
+                device.check_connection(None, timeout=5)
+            run.assert_not_called()

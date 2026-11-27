@@ -23,11 +23,13 @@ from scheduling import FarmRunLock, ScheduleError, arm_job, cancel_job, read_job
 from scheduled_run import execute_scheduled
 from version import __version__
 from garden_control import close_star_after_planting, GardenControl, GardenCoordinator, run_scheduled_with_recovery
+from garden_alerts import failure_help, is_connection_failure
 from screen_awake import ScreenAwake
 from douyin_monitor import (DouyinMonitor, HdcClient, WolTcp, WolResponseError,
                             require_placement_capabilities, validate_placement,
                             placement_matches, placement_label)
 from wol_control import WolControlLock
+from wol_notifications import PhoneRejected, PhoneUnavailable, WolGardenAlerts, pair_phone
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 DATA = ROOT / 'data'
@@ -161,7 +163,10 @@ class Device:
         if self.address:
             if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', self.address):
                 raise RuntimeError('TCP 地址格式应为主机:端口，例如 127.0.0.1:15555。')
-            self.command('tconn', self.address)
+            try:
+                self.command('tconn', self.address)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError(f'无线 HDC 连接失败：{exc}') from exc
         targets = [x.strip() for x in self.command('list', 'targets').splitlines() if x.strip() and '[Empty]' not in x]
         if self.address:
             if self.address not in targets:
@@ -185,6 +190,15 @@ class Device:
         if actual != expected:
             raise RuntimeError(f'设备已变化：原设备 {expected}，当前设备 {actual}；停止以避免误操作。')
         return actual
+
+    def check_connection(self, target, timeout):
+        if not target:
+            raise ValueError('未确认 HDC 探测目标。')
+        pinned = Device(self.hdc, self.ocr)
+        pinned.device = target
+        result = pinned.command('shell', 'echo', 'star-friend-online', timeout=timeout)
+        if 'star-friend-online' not in result.splitlines():
+            raise ConnectionError(result or '指定设备未响应 HDC 探测。')
 
     def window_layout(self):
         result = self.command('shell', 'uitest', 'dumpLayout')
@@ -449,8 +463,9 @@ class App:
         self.tcp_history_path = DATA / 'tcp_history.json'
         self.status = tk.StringVar(value='请先连接手机并检查连接')
         self.audit = AuditLog(DATA / 'logs')
+        self.garden_alerts = WolGardenAlerts(DATA, self.log)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
-        root.bind('<Destroy>', lambda event: self.audit.close() if event.widget == root else None, add='+')
+        root.bind('<Destroy>', self.close_resources, add='+')
         top = ttk.Frame(root, padding=12); top.pack(fill='both', expand=True)
         for label, var in [('HDC', self.hdc), ('OCR', self.ocr)]:
             row = ttk.Frame(top); row.pack(fill='x', pady=3)
@@ -466,6 +481,8 @@ class App:
         buttons = ttk.Frame(top); buttons.pack(fill='x', pady=8)
         for label, cmd in [('检查连接', self.check), ('采集评论', self.collect), ('开始添加', self.start_add), ('暂停评论/添加', self.pause)]:
             ttk.Button(buttons, text=label, command=cmd).pack(side='left', padx=(0, 8))
+        ttk.Button(buttons, text='配对 WOL 推送', command=self.pair_wol).pack(side='left', padx=(0, 8))
+        ttk.Button(buttons, text='清除 WOL 配对', command=self.forget_wol).pack(side='left')
         ttk.Label(top, textvariable=self.status).pack(anchor='w')
         self.tabs = ttk.Notebook(top); self.tabs.pack(fill='both', expand=True, pady=(8, 3))
         pending = ttk.Frame(self.tabs, padding=6); self.tabs.add(pending, text='待处理')
@@ -911,17 +928,28 @@ class App:
             self.launch_garden(control)
 
     def launch_garden(self, control):
+        alerts = self.garden_alerts
         def work(device):
             with FarmRunLock(DATA):
+                alerts.clear(suspended=False)
+                alerts.bind(device.hdc, device.address)
                 for attempt in range(1, 4):
                     try:
                         target = device.connect()
+                        alerts.bind(device.hdc, target, connection_restored=True)
                         break
                     except Exception as exc:
                         self.log(f'手机连接失败（{attempt}/3）：{exc}')
+                        if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
+                            return
                         if not control.auto_recover or attempt == 3:
                             self.log('手机未连接，任务已暂停，请检查连接与授权。')
+                            if control.farm_enabled.is_set():
+                                alerts.warn('种植已暂停', failure_help(exc, device.address))
                             return
+                        if control.farm_enabled.is_set():
+                            title = '种植连接异常' if is_connection_failure(exc) else '种植受阻'
+                            alerts.warn(title, failure_help(exc, device.address))
                         self.log('60 秒后重新检查手机连接；可随时暂停。')
                         retry_at = time.monotonic() + 60
                         while (time.monotonic() < retry_at and not self.stop.is_set() and
@@ -943,7 +971,7 @@ class App:
                                       friend_interval_ms=interval, settings_provider=control.runtime_settings)
                 self.start_screen_awake(device, target)
                 try:
-                    GardenCoordinator(device, control, make_farm, make_friend, self.log).run()
+                    GardenCoordinator(device, control, make_farm, make_friend, self.log, alerts).run()
                 finally:
                     self.screen_awake.stop()
         if self.launch(work) is False:
@@ -952,9 +980,12 @@ class App:
     def pause_farm(self):
         if self.garden_control is not None:
             self.garden_control.pause_farm()
+            self.garden_alerts.clear(suspended=True)
             self.log('已请求暂停种植；好友采集状态不变。')
         elif self.scheduled_farm_running:
-            self.stop.set(); self.log('已请求暂停种植，当前步骤结束后停止。')
+            self.stop.set()
+            self.garden_alerts.clear(suspended=True)
+            self.log('已请求暂停种植，当前步骤结束后停止。')
         else:
             self.log('种植当前未运行。')
 
@@ -1030,14 +1061,25 @@ class App:
                 control.start_farm(config)
             except RuntimeError as exc:
                 messagebox.showinfo('任务正在停止', str(exc)); return
+            if already_running:
+                self.garden_alerts.clear(suspended=False)
             self.log(f'已启用自动种植：{name}，成熟时间 {minutes:g} 分钟。')
             if not already_running:
                 self.garden_control = control
                 self.launch_garden(control)
             return
+        alerts = self.garden_alerts
         def work(device):
             with FarmRunLock(DATA):
-                target = device.connect()
+                alerts.clear(suspended=False)
+                alerts.bind(device.hdc, device.address)
+                try:
+                    target = device.connect()
+                    alerts.bind(device.hdc, target, connection_restored=True)
+                except Exception as exc:
+                    if not self.stop.is_set():
+                        alerts.warn('种植已暂停', failure_help(exc, device.address))
+                    raise
                 self.log(f'开始自动种植：{name}，成熟时间 {minutes:g} 分钟，目标点击间隔 {interval_ms} 毫秒。')
                 runner = FarmRunner(device, ROOT / 'assets' / 'farm', DATA, name, minutes, template, self.stop,
                                     self.log, click_interval=interval_ms / 1000,
@@ -1048,8 +1090,9 @@ class App:
                 try:
                     if not scheduled:
                         runner.run(); return
-                    _, planted = run_scheduled_with_recovery(runner, settings['auto_recover'])
+                    _, planted = run_scheduled_with_recovery(runner, settings['auto_recover'], alerts)
                     if self.stop.is_set(): raise FarmStopped('已暂停。')
+                    alerts.clear()
                     wait = runner_next_check_seconds(runner, planted)
                     if planted and settings['close_star_after_planting']:
                         close_star_after_planting(device, self.log, settings['overlay_when_star_closed'])
@@ -1069,10 +1112,15 @@ class App:
                     self.log(f'定时任务已创建：{datetime.fromtimestamp(job["next_run_at"]).strftime("%Y-%m-%d %H:%M:%S")}；程序即将退出。')
                     self.events.put(('scheduled_close', None))
                 except FarmStopped as exc:
-                    if scheduled and not self.stop.is_set(): runner.diagnostic(str(exc))
+                    if scheduled and not self.stop.is_set():
+                        runner.diagnostic(str(exc))
+                        alerts.warn('种植已暂停', failure_help(exc, device.address))
                     self.log('自动种植已暂停：' + str(exc))
                 except Exception as exc:
-                    if scheduled: runner.diagnostic(str(exc))
+                    if scheduled:
+                        runner.diagnostic(str(exc))
+                        if not self.stop.is_set():
+                            alerts.warn('种植已暂停', failure_help(exc, device.address))
                     raise
                 finally:
                     self.screen_awake.stop()
@@ -1086,6 +1134,7 @@ class App:
         try:
             with FarmRunLock(DATA):
                 removed = cancel_job(DATA)
+            self.garden_alerts.clear()
             self.farm_schedule.set(False)
             settings_path = DATA / 'farm_settings.json'
             if settings_path.is_file():
@@ -1125,6 +1174,11 @@ class App:
             self.log('正在停止当前操作，结束后关闭窗口。')
         else:
             self.root.destroy()
+
+    def close_resources(self, event):
+        if event.widget == self.root:
+            self.garden_alerts.close()
+            self.audit.close()
 
     def show_detail(self, tree):
         selected = tree.selection()
@@ -1317,7 +1371,52 @@ class App:
         threading.Thread(target=worker, daemon=True).start()
         return True
 
-    def check(self): self.launch(lambda d: self.log('手机已连接：' + d.connect()))
+    def check(self):
+        def work(device):
+            target = device.connect()
+            self.garden_alerts.bind(device.hdc, target, connection_restored=True)
+            self.log('手机已连接：' + target)
+        self.launch(work)
+
+    def pair_wol(self):
+        if self.running:
+            messagebox.showinfo('WOL 配对', '请等待当前任务结束后配对。')
+            return
+        hdc = self.hdc.get().strip()
+        if not Path(hdc).is_file():
+            messagebox.showerror('WOL 配对', '请选择有效的 hdc.exe。')
+            return
+        key = simpledialog.askstring('WOL 配对', '请输入手机 WOL「工具 → 通知设置」显示的配对密钥。',
+                                     show='*', parent=self.root)
+        if key is None:
+            return
+        target = self.tcp_address.get().strip()
+        self.running = True
+        self.stop.clear()
+
+        def work():
+            try:
+                if target:
+                    if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', target):
+                        raise PhoneRejected('TCP 地址格式应为主机:端口。')
+                    HdcClient(hdc, self.stop).run('tconn', target, timeout=4)
+                pair_phone(DATA, hdc, target, key.strip(), self.stop)
+                self.log('WOL 备用推送配对成功。')
+            except (PhoneRejected, PhoneUnavailable) as exc:
+                self.log(str(exc))
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                self.log('WOL 备用推送配对失败，请检查 HDC 和手机 WOL。')
+            finally:
+                self.events.put(('done', None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def forget_wol(self):
+        try:
+            self.garden_alerts.store.forget()
+            self.log('已清除 Windows 上的 WOL 配对。')
+        except (OSError, RuntimeError):
+            self.log('WOL 配对暂时无法清除，请稍后重试。')
     def pause(self):
         if self.garden_control is not None or self.scheduled_farm_running:
             self.log('种植与好友采集请使用各自的暂停按钮。'); return
@@ -1419,6 +1518,7 @@ def scheduled_main():
         except OSError as exc:
             log('TCP 历史保存失败：' + str(exc))
     def make_runner(job):
+        alerts.bind(job['hdc'], job.get('expected_device') or job.get('address', ''))
         crop = job.get('crop')
         if crop not in CHOICES or not template_path(ROOT, DATA, crop).is_file():
             raise ScheduleError('定时作物图标不存在，请重新配置。')
@@ -1430,6 +1530,7 @@ def scheduled_main():
         actual = device.connect()
         if actual != job.get('expected_device'):
             raise ScheduleError(f'设备不一致：原设备 {job.get("expected_device")}，当前设备 {actual}。')
+        alerts.bind(device.hdc, actual, connection_restored=True)
         return FarmRunner(device, ROOT / 'assets' / 'farm', DATA, str(job.get('name') or crop),
                           minutes, template_path(ROOT, DATA, crop), threading.Event(), log, click_interval=interval/1000,
                            auto_open=True, device_batch=bool(job.get('device_batch', False)),
@@ -1450,9 +1551,14 @@ def scheduled_main():
             yield
         finally:
             awake.stop()
+    alerts = WolGardenAlerts(DATA, log)
     try:
-        return execute_scheduled(DATA, ROOT, make_runner, log, awake_context)
+        result = execute_scheduled(DATA, ROOT, make_runner, log, awake_context, alerts=alerts)
+        if not alerts.flush():
+            log('WOL 通知处理超出定时任务等待时间。')
+        return result
     finally:
+        alerts.close()
         audit.close()
 
 if __name__ == '__main__':

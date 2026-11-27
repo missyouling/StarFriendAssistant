@@ -239,6 +239,9 @@ class InterfaceTests(unittest.TestCase):
 
     def test_manual_friend_loop_does_not_require_crop(self):
         class FakeDevice:
+            hdc = 'test-hdc.exe'
+            address = ''
+
             def connect(self): return 'device'
         self.ui.farm_friend_interval_ms.set('120')
         with patch.object(self.ui, 'launch') as launch, \
@@ -424,7 +427,7 @@ class InterfaceTests(unittest.TestCase):
         with patch('app.Device') as device, patch('app.FarmRunner') as runner, \
              patch('app.execute_scheduled') as execute:
             device.return_value.connect.return_value = 'test'
-            execute.side_effect = lambda data, root, make_runner, log, awake_context: bool(make_runner(job))
+            execute.side_effect = lambda data, root, make_runner, log, awake_context, **kwargs: bool(make_runner(job))
             self.assertTrue(app.scheduled_main())
             self.assertFalse(runner.call_args.kwargs['device_batch'])
             self.assertNotIn('fast_click', runner.call_args.kwargs)
@@ -433,7 +436,7 @@ class InterfaceTests(unittest.TestCase):
         job = {'crop': '黄色向日葵', 'name': '黄色向日葵', 'minutes': 1, 'interval_ms': 600,
                'hdc': 'hdc', 'ocr': 'ocr', 'address': '192.168.1.5:15555',
                'expected_device': '192.168.1.5:15555'}
-        def simulate(data, root, make_runner, log, awake_context):
+        def simulate(data, root, make_runner, log, awake_context, **kwargs):
             runner = make_runner(job)
             self.assertTrue(runner)
             return True
@@ -450,7 +453,7 @@ class InterfaceTests(unittest.TestCase):
         with patch('app.Device') as device, patch('app.FarmRunner') as runner, \
              patch('app.execute_scheduled') as execute:
             device.return_value.connect.return_value = 'test'
-            execute.side_effect = lambda data, root, make_runner, log, awake_context: bool(make_runner(job))
+            execute.side_effect = lambda data, root, make_runner, log, awake_context, **kwargs: bool(make_runner(job))
             self.assertTrue(app.scheduled_main())
             self.assertEqual(runner.call_args.args[5].name, 'pink_zhumeng.png')
             self.assertEqual(runner.call_args.args[4], 30)
@@ -459,7 +462,7 @@ class InterfaceTests(unittest.TestCase):
         job = {'crop': '紫色听海铃', 'name': '紫色听海铃', 'minutes': 60, 'interval_ms': 600,
                'hdc': 'hdc', 'ocr': 'ocr', 'address': '', 'expected_device': 'test'}
         with patch('app.Device') as device, patch('app.execute_scheduled') as execute:
-            def run(data, root, make_runner, log, awake_context):
+            def run(data, root, make_runner, log, awake_context, **kwargs):
                 with self.assertRaisesRegex(app.ScheduleError, '图标不存在'):
                     make_runner(job)
                 return False

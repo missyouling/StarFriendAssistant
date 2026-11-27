@@ -315,17 +315,24 @@ class HdcClient:
             raise ConnectionError(f'检测到多台 HDC 设备，请在监听设置中指定：{", ".join(targets)}')
         return targets[0]
 
-    def forward(self, target: str) -> None:
-        rule = f'tcp:{PORT} tcp:{PORT}'
-        mapping = self.run('fport', 'ls', target=target)
+    def forward(self, target: str, timeout: float = 12) -> bool:
+        """Ensure the target owns the forwarding rule and report whether it was created."""
+        rule = [f'tcp:{PORT}', f'tcp:{PORT}']
+
+        def matching(line):
+            fields = line.split()
+            return '[Reverse]' not in fields and any(fields[i:i + 2] == rule for i in range(len(fields) - 1))
+        mapping = self.run('fport', 'ls', target=target, timeout=timeout)
         for line in mapping.splitlines():
-            if rule in line:
-                if target not in line:
+            if matching(line):
+                if target not in line.split():
                     raise RuntimeError(f'本地 {PORT} 端口已由其他设备占用：{line}')
-                return
-        self.run('fport', f'tcp:{PORT}', f'tcp:{PORT}', target=target)
-        if not any(rule in line and target in line for line in self.run('fport', 'ls', target=target).splitlines()):
+                return False
+        self.run('fport', f'tcp:{PORT}', f'tcp:{PORT}', target=target, timeout=timeout)
+        if not any(matching(line) and target in line.split() for line in
+                   self.run('fport', 'ls', target=target, timeout=timeout).splitlines()):
             raise RuntimeError('fport 创建后验证失败，未发现指定设备的转发')
+        return True
 
 
 class WolTcp:
@@ -373,11 +380,19 @@ class WolTcp:
                 pass
         return response
 
+    def notification_request(self, op, *, before_write=None, **fields):
+        if op not in ('ping', 'notify', 'pushRegistration'):
+            raise ValueError('未知的 WOL 通知操作')
+        return self._request_once(op, notification_fields=fields, notification_guard=before_write)
+
     def _request_once(self, op: str, enabled: bool | None = None, lease: str | None = None,
-                      valid_for_ms: int | None = None, placement=None) -> dict:
+                      valid_for_ms: int | None = None, placement=None, notification_fields=None,
+                      notification_guard=None) -> dict:
         if self.stop.is_set():
             raise InterruptedError('监听已停止')
         request = {'op': op}
+        if notification_fields is not None:
+            request.update(notification_fields)
         if op == 'prepare':
             request['validForMs'] = valid_for_ms
         if op == 'setAll':
@@ -386,6 +401,8 @@ class WolTcp:
         if op == 'setPlacement':
             request.update(placement=placement, lease=lease)
         data = (json.dumps(request, separators=(',', ':'), ensure_ascii=True) + '\n').encode('ascii')
+        if notification_fields is not None and len(data) > 1024:
+            raise ValueError('WOL 通知请求超过 1024 字节')
         # Register the socket before connect: stop() can then close a stalled
         # connect as well as a stalled send/recv.
         started = time.monotonic()
@@ -411,6 +428,8 @@ class WolTcp:
                     if remaining <= 0:
                         raise TimeoutError('请求已过期')
                     sock.settimeout(remaining)
+                    if notification_guard is not None and not notification_guard():
+                        raise InterruptedError('WOL 通知已取消')
                     sock.sendall(data)
                     sent_at = time.monotonic()
                     phase = '接收'
@@ -426,6 +445,8 @@ class WolTcp:
                         received += block
                         if len(received) > 262144:
                             raise ValueError('WOL TCP 响应超过 256 KiB')
+                except InterruptedError:
+                    raise
                 except TimeoutError as exc:
                     elapsed = time.monotonic() - started
                     detail = ('；已连接并发送请求，未收到完整回执；'
@@ -443,6 +464,10 @@ class WolTcp:
                 }
                 phase = '响应解析'
                 response = json.loads(received.split(b'\n', 1)[0].decode('utf-8'))
+                if notification_fields is not None:
+                    if not isinstance(response, dict) or response.get('op') != op or type(response.get('ok')) is not bool:
+                        raise ValueError('WOL 通知回执格式无效')
+                    return response
                 if not isinstance(response, dict) or response.get('ok') is not True or response.get('op') != op:
                     if isinstance(response, dict):
                         raise WolResponseError(response)
