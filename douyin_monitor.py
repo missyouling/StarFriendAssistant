@@ -381,7 +381,8 @@ class WolTcp:
         return response
 
     def notification_request(self, op, *, before_write=None, **fields):
-        if op not in ('ping', 'notify', 'pushRegistration'):
+        if op not in ('ping', 'notify', 'pushRegistration', 'pushPairingBegin',
+                      'pushPairingClaim', 'pushPairingAck', 'pushPairingCancel'):
             raise ValueError('未知的 WOL 通知操作')
         return self._request_once(op, notification_fields=fields, notification_guard=before_write)
 

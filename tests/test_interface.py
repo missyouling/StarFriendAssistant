@@ -33,6 +33,36 @@ class InterfaceTests(unittest.TestCase):
         self.data_patch.stop()
         self.temp.cleanup()
 
+    def test_wol_pairing_displays_qr_before_allowing_fallback_to_manual(self):
+        self.ui.hdc.set(app.sys.executable)
+
+        def fake_pair(data, hdc, target, stop, on_ready):
+            on_ready(f'wol-push-pair:v1:{"0" * 32}:{"1" * 32}', time.monotonic() + 10)
+            stop.wait(3)
+            raise InterruptedError('test cancelled')
+
+        def wait_for(condition):
+            deadline = time.monotonic() + 3
+            while not condition() and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertTrue(condition())
+
+        with patch('app.pair_phone_with_qr', side_effect=fake_pair), \
+             patch.object(self.ui, 'pair_wol_manually') as manual:
+            self.ui.pair_wol()
+            window, = (child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel))
+            panel, = window.winfo_children()
+            wait_for(lambda: any(getattr(label, 'image', None) for label in panel.winfo_children()))
+            manual.assert_not_called()
+            buttons, = (child for child in panel.winfo_children() if isinstance(child, ttk.Frame))
+            fallback, = (child for child in buttons.winfo_children() if child.cget('text') == '手动输入密钥')
+            fallback.invoke()
+            wait_for(lambda: manual.called)
+            self.assertTrue(self.ui.stop.is_set())
+            self.assertFalse(self.ui.running)
+            manual.assert_called_once_with(app.sys.executable, '')
+
     def test_manual_completion_and_correction_are_recorded(self):
         self.ui.error_list.selection_set('1111111111')
         self.ui.resolve_error()

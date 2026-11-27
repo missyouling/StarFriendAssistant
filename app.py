@@ -1,5 +1,6 @@
 import csv
 import json
+import math
 import os
 import queue
 import re
@@ -31,6 +32,7 @@ from douyin_monitor import (DouyinMonitor, HdcClient, WolTcp, WolResponseError,
                             placement_matches, placement_label)
 from wol_control import WolControlLock
 from wol_notifications import PhoneRejected, PhoneUnavailable, WolGardenAlerts, pair_phone
+from wol_qr_pairing import pair_phone_with_qr, qr_image
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 DATA = ROOT / 'data'
@@ -1398,20 +1400,126 @@ class App:
         if not Path(hdc).is_file():
             messagebox.showerror('WOL 配对', '请选择有效的 hdc.exe。')
             return
+        target = self.tcp_address.get().strip()
+        updates = queue.Queue()
+        next_action = None
+        finished = False
+        deadline = None
+        window = tk.Toplevel(self.root)
+        window.title('配对 WOL 推送')
+        window.transient(self.root)
+        window.resizable(False, False)
+        panel = ttk.Frame(window, padding=18)
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text='在手机 WOL「工具 → 通知设置」选择「扫码绑定电脑」，扫码后在手机上确认。',
+                  wraplength=340).pack(anchor='w')
+        code = ttk.Label(panel, anchor='center')
+        code.pack(fill='x', pady=12)
+        status = ttk.Label(panel, text='正在连接手机 WOL…', wraplength=340)
+        status.pack(anchor='w')
+        buttons = ttk.Frame(panel)
+        buttons.pack(fill='x', pady=(14, 0))
+
+        def dismiss(action=None):
+            nonlocal next_action
+            next_action = action
+            window.destroy()
+            if finished:
+                continue_after_close()
+            else:
+                self.stop.set()
+
+        def continue_after_close():
+            if self.close_when_done:
+                self.root.destroy()
+            elif next_action == 'manual':
+                self.pair_wol_manually(hdc, target)
+            elif next_action == 'retry':
+                self.pair_wol()
+
+        manual = ttk.Button(buttons, text='手动输入密钥', command=lambda: dismiss('manual'))
+        manual.pack(side='left')
+        retry = ttk.Button(buttons, text='重新配对', command=lambda: dismiss('retry'))
+        retry.pack(side='left', padx=6)
+        close = ttk.Button(buttons, text='取消', command=dismiss)
+        close.pack(side='right')
+        window.protocol('WM_DELETE_WINDOW', dismiss)
+        window.grab_set()
+
+        def work():
+            error = 'WOL 扫码配对失败，请检查 HDC 和手机 WOL。'
+            try:
+                self.connect_wol_pairing_target(hdc, target)
+                pair_phone_with_qr(DATA, hdc, target, self.stop,
+                                   lambda payload, expires: updates.put(('qr', (qr_image(payload), expires))))
+                self.log('WOL 备用推送扫码配对成功。')
+                error = None
+            except InterruptedError:
+                error = '已取消配对。'
+            except (PhoneRejected, PhoneUnavailable) as exc:
+                error = str(exc)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass
+            finally:
+                updates.put(('finished', error))
+
+        def update_dialog():
+            nonlocal finished, deadline
+            try:
+                while True:
+                    kind, value = updates.get_nowait()
+                    if kind == 'qr':
+                        picture, deadline = value
+                        if window.winfo_exists() and not self.stop.is_set():
+                            code.image = ImageTk.PhotoImage(picture, master=window)
+                            code.configure(image=code.image)
+                    else:
+                        finished = True
+                        self.running = False
+                        if self.close_when_done or not window.winfo_exists():
+                            continue_after_close()
+                        else:
+                            code.configure(image='')
+                            code.image = None
+                            status.configure(text=value or 'WOL 备用推送已配对。')
+                            close.configure(text='关闭')
+                            if value is None:
+                                manual.state(['disabled'])
+                                retry.state(['disabled'])
+                        return
+            except queue.Empty:
+                pass
+            if deadline is not None and window.winfo_exists():
+                seconds = max(0, math.ceil(deadline - time.monotonic()))
+                status.configure(text=f'等待手机扫码并确认。二维码剩余 {seconds} 秒。' if seconds
+                                 else '配对二维码已过期。')
+                if not seconds:
+                    code.configure(image='')
+                    code.image = None
+            self.root.after(150, update_dialog)
+
+        self.running = True
+        self.stop.clear()
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(150, update_dialog)
+
+    def connect_wol_pairing_target(self, hdc, target):
+        if target:
+            if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', target):
+                raise PhoneRejected('TCP 地址格式应为主机:端口。')
+            HdcClient(hdc, self.stop).run('tconn', target, timeout=4)
+
+    def pair_wol_manually(self, hdc, target):
         key = simpledialog.askstring('WOL 配对', '请输入手机 WOL「工具 → 通知设置」显示的配对密钥。',
                                      show='*', parent=self.root)
         if key is None:
             return
-        target = self.tcp_address.get().strip()
         self.running = True
         self.stop.clear()
 
         def work():
             try:
-                if target:
-                    if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', target):
-                        raise PhoneRejected('TCP 地址格式应为主机:端口。')
-                    HdcClient(hdc, self.stop).run('tconn', target, timeout=4)
+                self.connect_wol_pairing_target(hdc, target)
                 pair_phone(DATA, hdc, target, key.strip(), self.stop)
                 self.log('WOL 备用推送配对成功。')
             except (PhoneRejected, PhoneUnavailable) as exc:
@@ -1512,6 +1620,8 @@ def self_test(output_path):
         if result.returncode or not all(lang in languages for lang in ('chi_sim', 'eng')):
             raise RuntimeError('OCR 语言包不可用：' + (result.stdout or '') + (result.stderr or ''))
         report['ocr_languages'] = languages
+        example = f'wol-push-pair:v1:{"0" * 32}:{"1" * 32}'
+        report['wol_pairing_qr_size'] = list(qr_image(example).size)
         root = tk.Tk(); root.withdraw(); App(root); root.update(); root.destroy()
         report['success'] = True
     except Exception as exc:

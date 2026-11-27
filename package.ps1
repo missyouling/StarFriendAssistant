@@ -66,7 +66,12 @@ Copy-Item -LiteralPath (Join-Path $projectRoot '发布版使用说明.txt') -Des
 Copy-Item -LiteralPath (Join-Path $projectRoot '更新说明.md') -Destination (Join-Path $bundle '更新说明.md')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $bundle 'README.md')
 New-Item -ItemType Directory -Path (Join-Path $bundle 'docs') -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/burn-in-placement-protocol.md') -Destination (Join-Path $bundle 'docs')
+foreach ($doc in @('burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md')) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot "docs/$doc") -Destination (Join-Path $bundle 'docs')
+}
+$senderDocs = Join-Path $bundle 'linux_push_sender'
+New-Item -ItemType Directory -Path $senderDocs -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectRoot 'linux_push_sender/宝塔部署命令.md') -Destination $senderDocs
 @'
 @echo off
 cd /d "%~dp0"
