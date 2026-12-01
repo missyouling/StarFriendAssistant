@@ -544,7 +544,8 @@ class InterfaceTests(unittest.TestCase):
                 image.save(folder / (label + '.jpg'))
                 return image
             def recognize(self, *args): return '5555555555 6666666666'
-            def swipe(self): pass
+            def comment_region(self, image): return (0, 200, 1260, 2700)
+            def swipe(self, box): pass
         with patch('app.Device', Device), patch('app.time.sleep'):
             self.ui.collect()
             deadline = time.monotonic() + 5

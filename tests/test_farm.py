@@ -8,6 +8,20 @@ from PIL import Image, ImageDraw
 import farm
 
 ASSETS = Path(__file__).resolve().parents[1] / 'assets' / 'farm'
+# Known plots in the older classification fixtures, which crop out the rim.
+CROPPED_OFFSETS = [(14, -126), (-77, -84), (-168, -42), (104, -84), (14, -42),
+                   (-77, 0), (194, -42), (104, 0), (288, 0), (194, 42)]
+
+
+def cropped_points(cx, cy):
+    return [(cx + x, cy + y) for x, y in CROPPED_OFFSETS]
+
+
+def fully_unlocked_garden():
+    image = Image.new('RGB', farm.VIRTUAL)
+    with Image.open(Path(__file__).parent / 'fixtures' / 'fully_unlocked_garden_board.jpg') as crop:
+        image.paste(crop, (0, 1040))
+    return image
 
 class Stop:
     def __init__(self): self.stopped = False
@@ -132,15 +146,29 @@ class FarmTests(unittest.TestCase):
                 logs = []
                 runner = farm.FarmRunner(Device([space, source, source]), ASSETS, folder,
                                          '白色初心蕊', 15, ASSETS / 'white_chuxin.png', Stop(), logs.append)
-                with self.assertRaisesRegex(farm.GardenPositionUnavailable, '已看到花园路牌和入口'):
+                with self.assertRaisesRegex(farm.GardenPositionUnavailable, '地块边界仍无法确认'):
                     runner.reset_garden(source)
                 self.assertEqual(len(runner.device.clicks), 2)
                 self.assertEqual(sum('返回花园检查' in entry for entry in logs), 2)
                 self.assertTrue(any('无法可靠定位地块边界' in entry for entry in logs))
 
+    def test_fully_unlocked_garden_needs_only_board_rim(self):
+        image = fully_unlocked_garden().resize((1080, 2504), Image.Resampling.LANCZOS)
+        with tempfile.TemporaryDirectory() as folder:
+            device = Device([image])
+            runner = farm.FarmRunner(device, ASSETS, folder, '白色初心蕊', 15,
+                                     ASSETS / 'white_chuxin.png', Stop(), lambda _: None)
+            garden = runner.prepare_garden()
+            self.assertEqual(runner.vision.board_position(garden), (519, 1127))
+            self.assertEqual(runner.vision.detect_grid(garden),
+                             [(row, col) for row in range(6) for col in range(4)])
+            self.assertEqual(len(runner.vision.plots(garden)), 24)
+            self.assertEqual(device.clicks, [])
+
     def test_reset_returns_immediately_when_garden_is_confirmed(self):
         fixtures = Path(__file__).parent / 'fixtures'
-        with Image.open(fixtures / 'reset_shifted.png') as shifted, Image.open(fixtures / 'reset_space.png') as space, Image.open(fixtures / 'grid_buds.png') as home:
+        with Image.open(fixtures / 'reset_shifted.png') as shifted, Image.open(fixtures / 'reset_space.png') as space:
+            home = fully_unlocked_garden()
             with tempfile.TemporaryDirectory() as folder:
                 runner = farm.FarmRunner(Device([space, home]), ASSETS, folder,
                                          '白色初心蕊', 15, ASSETS / 'white_chuxin.png', Stop(), lambda _: None)
@@ -395,23 +423,24 @@ class FarmTests(unittest.TestCase):
 
     def test_white_sprouts_are_not_mistaken_for_empty_plots(self):
         vision = farm.FarmVision(ASSETS)
-        for name, expected in [('white_sprouts.png', 'plant'), ('white_buds.png', 'plant'), ('white_mature.png', 'plant'), ('green.png', 'plant'), ('empty.png', 'empty')]:
+        for name, expected, cx in [('white_sprouts.png', 'plant', 426), ('white_buds.png', 'plant', 426),
+                                   ('white_mature.png', 'plant', 405), ('green.png', 'plant', 426),
+                                   ('empty.png', 'empty', 334)]:
             with Image.open(Path(__file__).parent / 'fixtures' / name) as image:
-                states = [state for state, _ in vision.plots(image)]
-            self.assertEqual(states, [expected] * 10, name)
+                plots = vision.classify_plots(vision.bgr(image), cropped_points(cx, 1166))
+            self.assertEqual([state for state, _ in plots], [expected] * 10, name)
 
     def test_empty_plots_among_white_flowers_are_not_detected_as_mature(self):
         vision = farm.FarmVision(ASSETS)
         fixtures = Path(__file__).parent / 'fixtures'
         with Image.open(fixtures / 'white_mature.png') as f: white = f.convert('RGB')
         with Image.open(fixtures / 'empty.png') as f: empty = f.convert('RGB')
-        white_anchor, empty_anchor = vision.anchor(white), vision.anchor(empty)
-        for index, (dx, dy) in enumerate(farm.PLOTS):
+        points = cropped_points(405, 1166)
+        for index, ((x, y), (ex, ey)) in enumerate(zip(points, cropped_points(334, 1166))):
             modified = white.copy()
-            x, y = white_anchor[0] + dx, white_anchor[1] + dy
-            ex, ey = empty_anchor[0] + dx, empty_anchor[1] + dy
             modified.paste(empty.crop((ex-42, ey-110, ex+42, ey+18)), (x-42, y-110))
-            self.assertEqual(vision.plots(modified)[index][0], 'empty', index)
+            plots = vision.classify_plots(vision.bgr(modified), points)
+            self.assertEqual(plots[index][0], 'empty', index)
 
     def test_selected_white_flower_is_closed_before_classification(self):
         fixtures = Path(__file__).parent / 'fixtures'
@@ -426,16 +455,20 @@ class FarmTests(unittest.TestCase):
             # board locator while testing actual basket-panel dismissal.
             with patch.object(runner.vision, 'board_position', return_value=(519, 1127)):
                 restored = runner.close_overlay(selected)
-            self.assertEqual([state for state, _ in runner.vision.plots(restored)], ['plant'] * 10)
+            plots = runner.vision.classify_plots(runner.vision.bgr(restored), cropped_points(405, 1166))
+            self.assertEqual([state for state, _ in plots], ['plant'] * 10)
             self.assertEqual(len(device.clicks), 1)
 
     def test_visibly_mixed_crop_is_detected_without_rejecting_uniform_samples(self):
         vision = farm.FarmVision(ASSETS)
-        for name in ('white_sprouts.png', 'white_buds.png', 'white_mature.png', 'green.png'):
+        for name, cx in (('white_sprouts.png', 426), ('white_buds.png', 426),
+                         ('white_mature.png', 405), ('green.png', 426)):
             with Image.open(Path(__file__).parent / 'fixtures' / name) as image:
-                self.assertEqual(vision.visibly_inconsistent_plants(image, vision.plots(image)), [], name)
+                plots = vision.classify_plots(vision.bgr(image), cropped_points(cx, 1166))
+                self.assertEqual(vision.visibly_inconsistent_plants(image, plots), [], name)
         with Image.open(Path(__file__).parent / 'fixtures' / 'crop_icons1_safe.png') as image:
-            self.assertTrue(vision.visibly_inconsistent_plants(image, vision.plots(image)))
+            plots = vision.classify_plots(vision.bgr(image), cropped_points(422, 1028))
+            self.assertTrue(vision.visibly_inconsistent_plants(image, plots))
 
     def test_seedbar_recognized_while_scrolling_and_colours_not_confused(self):
         vision = farm.FarmVision(ASSETS)

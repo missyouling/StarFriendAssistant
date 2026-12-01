@@ -8,6 +8,7 @@ from PIL import Image
 
 from farm import FarmStopped, MAX_DEVICE_BATCH
 from diagnostics import save_diagnostic
+from page_positions import around, locate_template
 
 SIZE = (630, 1422)
 # The return button only appears near the lower-right corner of a friend's garden.
@@ -19,6 +20,13 @@ SMALL_SCISSORS_REGION = (100, 620, 630, 975)
 class FriendHarvester:
     def __init__(self, runner):
         self.runner = runner
+        device = getattr(runner, 'device', None)
+        self.positions = {}
+        self.list_offset = (0, 0)
+        if isinstance(getattr(device, 'screen_size', None), tuple):
+            self.positions = {name: device.page_positions(page) for name, page in
+                              (('return_home', 'friend_garden'), ('list_title', 'friend_list'),
+                               ('friends_button', 'friend_entry'))}
         root = Path(runner.vision.assets).parent / 'friend'
         self.templates = {}
         for name in ('friends_button', 'list_title', 'return_home', 'return_home_v2',
@@ -36,25 +44,58 @@ class FriendHarvester:
         self.scissors_mask = (((sat < 65) & (value > 135)) |
                               ((hue < 28) & (sat > 100) & (value > 130))).astype(np.uint8) * 255
 
-    def frame(self):
-        image = self.runner.screenshot().convert('RGB').resize(SIZE, Image.Resampling.LANCZOS)
+    @staticmethod
+    def image_frame(image):
+        image = image.convert('RGB').resize(SIZE, Image.Resampling.LANCZOS)
         return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
-    def match(self, frame, name, region=None):
-        x1, y1, x2, y2 = region or (RETURN_HOME_REGION if name == 'return_home' else (0, 0, *SIZE))
+    def frame(self):
+        return self.image_frame(self.runner.screenshot())
+
+    def match(self, frame, name, region=None, force=False):
+        default = RETURN_HOME_REGION if name == 'return_home' else (0, 0, *SIZE)
         candidates = ('return_home', 'return_home_v2') if name == 'return_home' else (name,)
-        best_score, best_pos = -1., (0, 0)
-        for candidate in candidates:
-            template = self.templates[candidate]
-            result = cv2.matchTemplate(frame[y1:y2, x1:x2], template, cv2.TM_CCOEFF_NORMED)
-            _, score, _, (x, y) = cv2.minMaxLoc(result)
-            if score > best_score:
-                best_score = score
-                best_pos = (x + x1 + template.shape[1] // 2, y + y1 + template.shape[0] // 2)
-        return best_score, best_pos
+        positions = self.positions.get(name) if region is None else None
+        threshold = .78 if name == 'friends_button' else .84
+        attempts = [(region or default, (1.,))]
+        if positions is not None:
+            cached = None if force else positions.box(name)
+            if cached:
+                attempts.insert(0, (around(cached, 65, SIZE), (1.,)))
+            wider = (400, 845, *SIZE) if name == 'return_home' else (0, 0, *SIZE)
+            attempts.append((wider, (1., .90, 1.10)))
+        best = (-1., (0, 0))
+        for (left, top, right, bottom), scales in attempts:
+            if positions is None:
+                for candidate in candidates:
+                    template = self.templates[candidate]
+                    result = cv2.matchTemplate(frame[top:bottom, left:right], template, cv2.TM_CCOEFF_NORMED)
+                    _, score, _, (x, y) = cv2.minMaxLoc(result)
+                    height, width = template.shape[:2]
+                    best = max(best, (score, (x + left + width//2, y + top + height//2)))
+                return best
+            hits = [hit for candidate in candidates
+                    if (hit := locate_template(frame, self.templates[candidate],
+                                               (left, top, right, bottom), threshold, scales))]
+            if hits:
+                score, box = max(hits)
+                center = (box[0]+box[2])//2, (box[1]+box[3])//2
+                if name == 'list_title':
+                    self.list_offset = center[0]-314, center[1]-393
+                    dx, dy = self.list_offset
+                    if not (-30 <= dx <= 30 and -390 <= dy <= 172):
+                        raise FarmStopped('好友列表超出可操作区域，请检查界面。')
+                positions.save(replace=force, **{name: box})
+                return score, center
+        return best
+
+    def redetect(self, image, name):
+        if self.match(self.image_frame(image), name, force=True)[0] < .84:
+            label = '好友花园的回家按钮' if name == 'return_home' else '好友列表标题'
+            raise FarmStopped(f'未能识别{label}，请打开对应页面后重试。')
 
     def tap(self, x, y):
-        self.runner.click((round(x * 852 / 630), round(y * 1920 / 1422)))
+        self.runner.click((x, y), reference=SIZE)
 
     def await_screen(self, name, threshold=.84, attempts=4):
         best_score, best_pos = -1., (0, 0)
@@ -93,8 +134,7 @@ class FriendHarvester:
         center = self.selected_center(frame)
         target = center + 156
         if target > 585:
-            self.runner.device.command('shell', 'uitest', 'uiInput', 'swipe',
-                                       '1060', '2510', '400', '2510', '500')
+            self.runner.swipe((530, 1255), (200, 1255), 500, reference=SIZE)
             self.runner.wait(.7)
             frame = self.await_screen('return_home', attempts=5)
             center = self.selected_center(frame)
@@ -209,13 +249,12 @@ class FriendHarvester:
                 return confirmed_garden(frame), sent
             score, pos = self.match(frame, 'large_scissors')
             if score >= .80 and remaining:
-                target = (round(pos[0] * 852 / 630), round(pos[1] * 1920 / 1422))
                 group = min(remaining, 1 if round_sent == 0 else MAX_DEVICE_BATCH)
                 interval = r.live_setting('friend_interval_ms', r.friend_interval_ms)
                 if interrupted((group - 1) * interval / 1000):
                     r.log('好友采集：剩余连点时间不足，优先返回花园检查种植。')
                     return confirmed_garden(frame), sent
-                r.click_batch_on_device(target, group, interval_ms=interval)
+                r.click_batch_on_device(pos, group, interval_ms=interval, reference=SIZE)
                 sent += group
                 round_sent += group
                 remaining -= group
@@ -281,15 +320,25 @@ class FriendHarvester:
             self.go_home()
             return
         if self.match(frame, 'list_title')[0] >= .84:
-            self.tap(565, 430)
+            self.tap_list(565, 430)
             self.await_screen('friends_button', threshold=.78, attempts=8)
             return
         raise FarmStopped('无法确认好友采集页面或返回自己的花园，请检查手机。')
 
+    def list_region(self, frame, box):
+        left, top, right, bottom = box
+        dx, dy = self.list_offset
+        return frame[top+dy:bottom+dy, left+dx:right+dx]
+
+    def tap_list(self, x, y):
+        dx, dy = self.list_offset
+        self.tap(x+dx, y+dy)
+
     def list_candidates(self, frame):
         """Locate visible, fully accessible marked rows in the friend list."""
         template = self.templates['list_scissors']
-        scores = cv2.matchTemplate(frame[580:1250, 110:190], template, cv2.TM_CCOEFF_NORMED)
+        scores = cv2.matchTemplate(self.list_region(frame, (110, 580, 190, 1250)),
+                                   template, cv2.TM_CCOEFF_NORMED)
         rows = []
         while True:
             _, score, _, (x, y) = cv2.minMaxLoc(scores)
@@ -303,8 +352,8 @@ class FriendHarvester:
 
     def swipe_list(self, down):
         start, end = (700, 1080) if down else (1100, 700)
-        self.runner.device.command('shell', 'uitest', 'uiInput', 'swipe',
-                                   '620', str(start * 2), '620', str(end * 2), '500')
+        dx, dy = self.list_offset
+        self.runner.swipe((310+dx, start+dy), (310+dx, end+dy), 500, reference=SIZE)
         self.runner.wait(.7)
         return self.await_screen('list_title', attempts=5)
 
@@ -325,13 +374,13 @@ class FriendHarvester:
         stalls = 0
         while time.monotonic() + 25 < deadline and not (should_stop and should_stop()):
             for row_y in self.list_candidates(frame):
-                identity = frame[row_y-50:row_y-18, 45:350].copy()
+                identity = self.list_region(frame, (45, row_y-50, 350, row_y-18)).copy()
                 if any(cv2.matchTemplate(identity, prior, cv2.TM_CCOEFF_NORMED)[0, 0] > .97
                        for prior in previous_entries):
                     continue
                 previous_entries.append(identity)
                 self.runner.log('好友列表已识别到剪刀标记，正在拜访。')
-                self.tap(520, row_y)
+                self.tap_list(520, row_y)
                 try:
                     return self.await_screen('return_home', attempts=8)
                 except FarmStopped:
@@ -343,20 +392,20 @@ class FriendHarvester:
                     # A list refresh can still be moving after the swipe. Retry
                     # only when the list and the same marked row are visible.
                     for current_y in self.list_candidates(current):
-                        candidate = current[current_y-50:current_y-18, 45:350]
+                        candidate = self.list_region(current, (45, current_y-50, 350, current_y-18))
                         if cv2.matchTemplate(candidate, identity, cv2.TM_CCOEFF_NORMED)[0, 0] > .97:
                             self.runner.log('好友列表仍在原页，已重新确认同一标记行，重试拜访一次。')
-                            self.tap(520, current_y)
+                            self.tap_list(520, current_y)
                             return self.await_screen('return_home', attempts=8)
                     raise FarmStopped('好友列表仍在显示，但无法确认原来的标记行，请检查手机。')
-            before = frame[580:1250, 30:600].copy()
+            before = self.list_region(frame, (30, 580, 600, 1250)).copy()
             frame = self.swipe_list(down=False)
-            difference = float(np.mean(cv2.absdiff(before, frame[580:1250, 30:600])))
+            difference = float(np.mean(cv2.absdiff(before, self.list_region(frame, (30, 580, 600, 1250)))))
             stalls = stalls + 1 if difference < 2 else 0
             if stalls >= 2:
                 self.runner.log('好友列表未继续滚动，当前未发现其他可拜访的剪刀标记。')
                 break
-        self.tap(565, 430)
+        self.tap_list(565, 430)
         self.await_screen('friends_button', threshold=.78, attempts=8)
         self.runner.log('已关闭好友列表并返回花园。')
         return None

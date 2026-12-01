@@ -1,4 +1,4 @@
-"""Screenshot-driven garden automation for the calibrated Pura 70 Pro layout."""
+"""Screenshot-driven garden automation in reference coordinates."""
 import json
 import re
 import statistics
@@ -10,14 +10,12 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 from diagnostics import save_diagnostic
+from page_positions import REFERENCE_SIZE, around, locate_template, map_point
 
 VIRTUAL = (852, 1920)
 STAR_BUNDLE = 'com.atomicservice.6917586830203553346'
 BATCH_CLICK_INTERVAL = .6
 MAX_DEVICE_BATCH = 24  # Maximum number of plots in the calibrated 4×6 garden.
-# Ten unlocked plots in the user's current garden, relative to the sign centre.
-PLOTS = [(14, -126), (-77, -84), (-168, -42), (104, -84), (14, -42),
-         (-77, 0), (194, -42), (104, 0), (288, 0), (194, 42)]
 
 class FarmStopped(Exception):
     pass
@@ -90,9 +88,9 @@ def run_scheduled_cycle(runner):
     raise FarmStopped('成熟状态多次复查仍不明确，定时任务已暂停，请检查手机。')
 
 class FarmVision:
-    def __init__(self, assets):
+    def __init__(self, assets, positions=None):
+        self.positions = positions
         self.assets = Path(assets)
-        self.sign = self.load('sign.png')
         self.basket = self.load('basket.png')
         self.seedbar = self.load('seedbar.png')
         self.seedbar_top = self.load('seedbar_top.png')
@@ -103,28 +101,49 @@ class FarmVision:
         self.countdown_clock = self.load('countdown_clock.png')
         self.ground_edge = self.load('ground_edge.png')
         with Image.open(self.assets / 'ground_edge_mask.png') as mask:
-            self.ground_edge_mask = np.asarray(mask.convert('L'))
+            visible = np.asarray(mask.convert('L')) > 0
+        # Keep the narrow strip following the rim. The far lawn and the
+        # inner tile change when the last row is unlocked or decorated.
+        rim_start = visible.argmax(axis=0)
+        row_from_rim = np.arange(visible.shape[0])[:, None] - rim_start
+        self.ground_edge_mask = (visible & (7 <= row_from_rim) & (row_from_rim <= 34)).astype(np.uint8)
         self.go_space = self.load('go_space.png')
         self.return_garden = self.load('return_garden.png')
         self.grid = None
 
-    def ground_match(self, frame):
-        # The mask keeps only the lower soil rim/shadow and exterior ground.
-        # It excludes tile contents, so grass, soil and crops may change freely.
-        area = cv2.cvtColor(frame[900:1700, :], cv2.COLOR_BGR2GRAY)
+    def ground_match(self, frame, force=False):
         template = cv2.cvtColor(self.ground_edge, cv2.COLOR_BGR2GRAY)
-        result = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED,
-                                   mask=self.ground_edge_mask)
-        result = np.nan_to_num(result, nan=-1.0, posinf=-1.0, neginf=-1.0)
-        _, score, _, position = cv2.minMaxLoc(result)
-        return score, position
+        height, width = template.shape
+        regions = [(0, 900, VIRTUAL[0], 1700)]
+        if self.positions is not None:
+            cached = None if force else self.positions.box('ground_edge')
+            if cached:
+                regions.insert(0, around(cached, 110, VIRTUAL))
+            regions.append((0, 730, VIRTUAL[0], 1820))
+        best = (-1., (0, 0))
+        for left, top, right, bottom in regions:
+            if right - left < width or bottom - top < height:
+                continue
+            area = cv2.cvtColor(frame[top:bottom, left:right], cv2.COLOR_BGR2GRAY)
+            result = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED,
+                                       mask=self.ground_edge_mask)
+            result = np.nan_to_num(result, nan=-1.0, posinf=-1.0, neginf=-1.0)
+            _, score, _, (x, y) = cv2.minMaxLoc(result)
+            hit = score, (x + left, y + top - 900)
+            best = max(best, hit)
+            if score >= .90:
+                return hit
+        return best
 
-    def board_position(self, image):
+    def board_position(self, image, force=False):
         """Locate row 0/column 0 from the board's lower outer edge."""
-        score, (x, y) = self.ground_match(self.bgr(image))
+        frame = self.bgr(image)
+        score, (x, y) = self.ground_match(frame, force=True) if force else self.ground_match(frame)
         if score < .90:
             raise GardenPositionUnavailable(f'无法可靠定位地块边界（相似度 {score:.3f}/0.900），边界可能被遮挡或超出屏幕。')
-        # Template top-left is (-240, +358) from the first plot centre.
+        if self.positions is not None:
+            height, width = self.ground_edge.shape[:2]
+            self.positions.save(replace=force, ground_edge=(x, y+900, x+width, y+900+height))
         return x + 240, y + 900 - 358
 
     def recognition_details(self, image):
@@ -135,8 +154,7 @@ class FarmVision:
         details.append(dict(name='ground_edge', score=float(score), threshold=.90,
                             accepted=bool(score >= .90), roi=[0, 900, 852, 1700],
                             box=[x, y+900, x+self.ground_edge.shape[1], y+900+self.ground_edge.shape[0]]))
-        specs = [('sign', self.sign, (0, 600, 852, 1550), .80),
-                 ('go_space', self.go_space, (0, 0, 852, 1920), .88),
+        specs = [('go_space', self.go_space, (0, 0, 852, 1920), .88),
                  ('return_garden', self.return_garden, (0, 0, 852, 1920), .88),
                  ('basket', self.basket, (180, 1600, 650, 1820), .80),
                  ('seedbar_bottom', self.seedbar, (85, 1750, 145, 1790), .72),
@@ -262,24 +280,12 @@ class FarmVision:
         _, score, _, pos = cv2.minMaxLoc(cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED))
         return score, pos
 
-    def anchor(self, image):
-        frame = self.bgr(image)
-        score, (x, y) = self.match(frame[600:1550, :], self.sign)
-        if score < .80:
-            raise FarmStopped(f'无法确认花园地块位置（相似度 {score:.2f}），请返回花园主页。')
-        return x + self.sign.shape[1] // 2, y + 600 + self.sign.shape[0] // 2
-
     def plots(self, image):
-        frame = self.bgr(image)
+        grid = self.grid if self.grid is not None else self.detect_grid(image)
+        return self.classify_plots(self.bgr(image), self.plot_points(image, grid))
+
+    def classify_plots(self, frame, points):
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        if self.grid is not None:
-            bx, by = self.board_position(image)
-            points = [(bx + 90 * (col-row), by + 42 * (col+row)) for row, col in self.grid]
-            if any(not (48 <= x < VIRTUAL[0]-48 and 120 <= y < VIRTUAL[1]-25) for x, y in points):
-                raise GardenPositionUnavailable('已识别地块边界，但部分已解锁地块超出屏幕，请复位花园画面。')
-        else:
-            ax, ay = self.anchor(image)
-            points = [(ax + dx, ay + dy) for dx, dy in PLOTS]
         output = []
         for x, y in points:
             patch = hsv[y-18:y+18, x-25:x+25]
@@ -354,6 +360,27 @@ class FarmVision:
         basket, _ = self.match(frame[1600:1820, 180:650], self.basket)
         return basket, self.seedbar_score(frame)
 
+    def seedbar_anchor(self, frame):
+        for name, template, (x, y) in (('seedbar_top', self.seedbar_top, (80, 1620)),
+                                        ('seedbar_bottom', self.seedbar, (85, 1750))):
+            height, width = template.shape[:2]
+            expected = (x, y, x+width, y+height)
+            cached = self.positions.box(name)
+            for box, padding in ((cached or expected, 25), (expected, 85)):
+                hit = locate_template(frame, template, around(box, padding, VIRTUAL), .80)
+                if hit:
+                    score, found = hit
+                    dx, dy = found[0]-x, found[1]-y
+                    if -80 <= dx <= 62 and 0 <= 1620+dy < 1750+dy <= VIRTUAL[1]:
+                        self.positions.save(**{name: found})
+                        return score, (dx, dy)
+        return 0., (0, 0)
+
+    def seedbar_offset(self, image):
+        if self.positions is None:
+            return (0, 0)
+        return self.seedbar_anchor(self.bgr(image))[1]
+
     def seedbar_score(self, frame):
         bottom, _ = self.match(frame[1750:1790, 85:145], self.seedbar)
         top, _ = self.match(frame[1620:1650, 80:140], self.seedbar_top)
@@ -362,7 +389,10 @@ class FarmVision:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
         contrast = gray[1625, 150:700] - (gray[1621, 150:700] + gray[1629, 150:700]) / 2
         border = float(np.mean(contrast > 20))
-        return max(bottom, top, border)
+        score = max(bottom, top, border)
+        if score < .72 and self.positions is not None:
+            score = max(score, self.seedbar_anchor(frame)[0])
+        return score
 
     def seedbar_visible(self, image):
         frame = self.bgr(image)
@@ -370,13 +400,14 @@ class FarmVision:
 
     def seed_position(self, image, template):
         frame = self.bgr(image)
-        roi = frame[1620:1750, 80:790]
+        dx, dy = self.seedbar_anchor(frame)[1] if self.positions is not None else (0, 0)
+        roi = frame[1620+dy:1750+dy, 80+dx:790+dx]
         score, (x, y) = self.match(roi, template)
         # Adjacent white and pink flowers can exceed .90 similarity. Require
         # a stronger match rather than selecting a visually similar wrong crop.
         if score < .95:
             return None
-        return x + 80 + template.shape[1] // 2, y + 1620 + template.shape[0] // 2
+        return x + 80 + dx + template.shape[1] // 2, y + 1620 + dy + template.shape[0] // 2
 
     def visibly_inconsistent_plants(self, image, plots):
         """Detect clearly different plants; this is a safeguard, not a crop classifier."""
@@ -429,8 +460,8 @@ class FarmRunner:
         score, (x, y) = self.vision.match(frame, self.vision.go_space)
         if score < .88:
             basket, bar = self.vision.overlay_scores(image)
-            sign, _ = self.vision.match(frame, self.vision.sign)
-            if basket >= .90 and bar < .72 and sign >= .90 and not self.is_reward_popup(image):
+            if basket >= .90 and bar < .72 and not self.is_reward_popup(image):
+                self.vision.board_position(image)
                 self.log('收获篮仍然打开，先关闭面板，再检查复位入口。')
                 self.click((790, 500))
                 self.wait(1)
@@ -461,16 +492,14 @@ class FarmRunner:
                     image = self.screenshot()
                     try:
                         self.vision.board_position(image)
-                        self.vision.anchor(image)
-                    except FarmStopped as exc:
+                    except GardenPositionUnavailable as exc:
                         last_error = str(exc)
                         frame = self.vision.bgr(image)
-                        sign = self.vision.match(frame[600:1550, :], self.vision.sign)[0]
                         go = self.vision.match(frame, self.vision.go_space)[0]
-                        self.log(f'返回花园检查（{check+1}/10）：{exc}；路牌 {sign:.3f}/0.800，前往星空 {go:.3f}/0.880。')
-                        visible_failures = visible_failures + 1 if sign >= .90 and go >= .88 else 0
+                        self.log(f'返回花园检查（{check+1}/10）：{exc}；前往星空 {go:.3f}/0.880。')
+                        visible_failures = visible_failures + 1 if go >= .88 else 0
                         if visible_failures >= 2:
-                            raise GardenPositionUnavailable(f'已看到花园路牌和入口，但定位仍失败：{last_error}；停止重复等待，请检查地块边界遮挡或画面偏移。') from exc
+                            raise GardenPositionUnavailable(f'已返回花园，但地块边界仍无法确认：{last_error}') from exc
                         if time.monotonic() >= deadline or check == 9:
                             break
                         self.log('等待页面切换或动画变化，0.3 秒后复查。')
@@ -557,6 +586,8 @@ class FarmRunner:
             raise FarmStopped('已暂停。')
         started = time.monotonic()
         self.last_image = self.device.screenshot('farm_current')
+        if isinstance(getattr(self.device, 'screen_size', None), tuple) and isinstance(self.vision, FarmVision):
+            self.vision.positions = self.device.page_positions('farm')
         elapsed = time.monotonic() - started
         if elapsed >= 1:
             self.log(f'手机截图获取完成，耗时 {elapsed:.1f} 秒。')
@@ -582,7 +613,6 @@ class FarmRunner:
                 self.log(f'保存诊断截图失败：{exc}')
 
     def close_overlay(self, image, force=False):
-        # Confirm the board itself: panning or the popup can obscure the sign.
         self.vision.board_position(image)
         basket, bar = self.vision.overlay_scores(image)
         clock = self.vision.countdown_popup_score(image)
@@ -680,14 +710,22 @@ class FarmRunner:
                     raise FarmStopped('当前不是可定位的花园画面；请打开花园，或启用自动打开。') from exc
         return self.close_overlay(image)
 
-    def click(self, pos):
+    def phone_point(self, pos, reference=VIRTUAL):
+        size = getattr(self.device, 'screen_size', None)
+        return map_point(pos, reference, size if isinstance(size, tuple) else REFERENCE_SIZE)
+
+    def swipe(self, start, end, speed, reference=VIRTUAL):
+        points = (*self.phone_point(start, reference), *self.phone_point(end, reference))
+        self.device.command('shell', 'uitest', 'uiInput', 'swipe', *(str(value) for value in points), str(speed))
+
+    def click(self, pos, reference=VIRTUAL):
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
-        x, y = pos
-        self.last_click = (x, y)
+        self.last_click = map_point(pos, reference, VIRTUAL)
+        target = self.phone_point(pos, reference)
         if self.phase in ('go_space', 'return_garden'):
-            self.log(f'复位点击：{self.phase}，识别坐标 ({x}, {y})，手机坐标 ({round(x * 1260 / VIRTUAL[0])}, {round(y * 2844 / VIRTUAL[1])})。')
-        self.device.click(round(x * 1260 / VIRTUAL[0]), round(y * 2844 / VIRTUAL[1]))
+            self.log(f'复位点击：{self.phase}，识别坐标 {pos}，手机坐标 {target}。')
+        self.device.click(*target)
 
     def live_setting(self, key, default):
         return self.settings_provider().get(key, default) if self.settings_provider else default
@@ -725,14 +763,15 @@ class FarmRunner:
                 actual = statistics.mean(b-a for a,b in zip(starts, starts[1:]))*1000 if len(starts)>1 else 0
                 self.log(f'点击测速：已尝试 {len(durations)}/{count} 次，平均命令耗时 {average:.0f} 毫秒，平均起始间隔 {actual:.0f} 毫秒。')
 
-    def click_batch_on_device(self, pos, count, on_attempt=None, interval_ms=None):
+    def click_batch_on_device(self, pos, count, on_attempt=None, interval_ms=None, *, reference=VIRTUAL):
         """Send one bounded uinput sequence; never replay if its outcome is uncertain."""
         if self.stop.is_set(): raise FarmStopped('已暂停。')
         if not 1 <= count <= MAX_DEVICE_BATCH:
             raise FarmStopped(f'单次设备端批量点击数量必须在 1 至 {MAX_DEVICE_BATCH} 之间。')
-        x = round(pos[0] * 1260 / VIRTUAL[0]); y = round(pos[1] * 2844 / VIRTUAL[1])
-        if not (0 <= x < 1260 and 0 <= y < 2844):
-            raise FarmStopped('批量点击坐标超出屏幕。')
+        try:
+            x, y = self.phone_point(pos, reference)
+        except ValueError as exc:
+            raise FarmStopped('批量点击坐标超出屏幕。') from exc
         interval_ms = round(self.live_setting('click_interval_ms', self.click_interval * 1000)) if interval_ms is None else interval_ms
         if not 50 <= interval_ms <= 3000:
             raise FarmStopped('批量点击间隔必须为 50 至 3000 毫秒。')
@@ -790,7 +829,8 @@ class FarmRunner:
 
     def is_reward_popup(self, image):
         try:
-            title = image.convert('RGB').crop((370, 450, 890, 570)).resize((1040, 240))
+            frame = image.convert('RGB').resize(REFERENCE_SIZE, Image.Resampling.LANCZOS)
+            title = frame.crop((370, 450, 890, 570)).resize((1040, 240))
             text = self.device.recognize(title, 'farm_modal_title', 'chi_sim+eng', '11')
             return '图鉴' in text and '奖励' in text
         except Exception:
@@ -807,9 +847,8 @@ class FarmRunner:
                 # Keep substantial overlap so an icon clipped at an edge can
                 # become fully visible on a subsequent frame.
                 x1, x2 = (550, 350) if direction < 0 else (350, 550)
-                self.device.command('shell', 'uitest', 'uiInput', 'swipe',
-                                    str(round(x1*1260/852)), str(round(1710*2844/1920)),
-                                    str(round(x2*1260/852)), str(round(1710*2844/1920)), '600')
+                dx, dy = self.vision.seedbar_offset(image) if isinstance(self.vision, FarmVision) else (0, 0)
+                self.swipe((x1+dx, 1710+dy), (x2+dx, 1710+dy), 600)
                 self.wait(.7)
                 image = self.screenshot()
             if not self.vision.seedbar_visible(image):

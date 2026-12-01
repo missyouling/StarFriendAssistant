@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from farm import FarmRunner, FarmStopped
-from friend_harvest import FriendHarvester
+from friend_harvest import FriendHarvester, SIZE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,7 +109,7 @@ class FriendHarvestTests(unittest.TestCase):
         with self.assertRaisesRegex(FarmStopped, '持续不匹配'):
             f.harvest_current_friend(original, [(300, 700)], time.monotonic() + 90,
                                      identity_reference=reference)
-        self.runner.click_batch_on_device.assert_called_once_with((426, 1730), 1, interval_ms=100)
+        self.runner.click_batch_on_device.assert_called_once_with((315, 1281), 1, interval_ms=100, reference=SIZE)
 
     def test_popup_hidden_header_does_not_report_false_friend_switch(self):
         f = self.harvester
@@ -147,7 +147,7 @@ class FriendHarvestTests(unittest.TestCase):
         result, count = f.harvest_current_friend(original, [(300, 700)], time.monotonic() + 90)
         self.assertIs(result, after)
         self.assertEqual(count, 1)
-        self.runner.click_batch_on_device.assert_called_once_with((426, 1730), 1, interval_ms=100)
+        self.runner.click_batch_on_device.assert_called_once_with((315, 1281), 1, interval_ms=100, reference=SIZE)
 
     def test_overlay_without_progress_stops_without_reopening_or_replay(self):
         f = self.harvester

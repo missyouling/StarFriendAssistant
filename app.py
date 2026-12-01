@@ -20,6 +20,8 @@ from PIL import Image, ImageChops, ImageStat, ImageTk
 from farm import (FarmDeviceLocked, FarmRunner, FarmStopped, FarmVision, STAR_BUNDLE, VIRTUAL,
                   next_check_seconds, runner_next_check_seconds, run_scheduled_cycle)
 from diagnostics import AuditLog
+from friend_search import FriendSearch
+from page_positions import REFERENCE_SIZE, PagePositions, map_point
 from crops import PRESETS, CHOICES, CUSTOM, template_path, save_template
 from scheduling import FarmRunLock, ScheduleError, arm_job, cancel_job, read_job
 from scheduled_run import execute_scheduled
@@ -27,7 +29,7 @@ from version import __version__
 from garden_control import close_star_after_planting, GardenControl, GardenCoordinator, run_scheduled_with_recovery
 from garden_alerts import failure_help, is_connection_failure
 from screen_awake import ScreenAwake
-from douyin_monitor import (DouyinMonitor, HdcClient, WolTcp, WolResponseError,
+from douyin_monitor import (DOUYIN, DouyinMonitor, HdcClient, WolTcp, WolResponseError,
                             require_placement_capabilities, validate_placement,
                             placement_matches, placement_label)
 from wol_control import WolControlLock
@@ -38,7 +40,7 @@ ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) el
 DATA = ROOT / 'data'
 DATA.mkdir(exist_ok=True)
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-PHONE_SIZE = (1260, 2844)
+PHONE_SIZE = REFERENCE_SIZE
 BUNDLED_HDC = ROOT / 'tools' / 'hdc' / 'hdc.exe'
 BUNDLED_OCR = ROOT / 'tools' / 'tesseract' / 'tesseract.exe'
 HDC_DEFAULT = BUNDLED_HDC if BUNDLED_HDC.exists() else Path.home() / 'AppData/Local/OpenHarmony/Sdk/23/toolchains/hdc.exe'
@@ -147,7 +149,10 @@ class Device:
         self.hdc, self.ocr = hdc, ocr
         self.address = address.strip()
         self.device = None
+        self.screen_size = None
         self.on_connected = on_connected
+        self._page_positions = {}
+        self._friend_search = None
 
     def command(self, *args, timeout=25, check_output=True):
         cmd = [self.hdc]
@@ -163,6 +168,9 @@ class Device:
 
     def connect(self):
         self.device = None
+        self.screen_size = None
+        self._page_positions.clear()
+        self._friend_search = None
         if self.address:
             if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', self.address):
                 raise RuntimeError('TCP 地址格式应为主机:端口，例如 127.0.0.1:15555。')
@@ -179,11 +187,27 @@ class Device:
             raise RuntimeError(f'需要恰好连接一台已授权手机，当前检测到 {len(targets)} 台。请检查 USB 调试和手机授权。')
         self.device = targets[0]
         image = self.screenshot('connection')
-        if image.size != PHONE_SIZE:
-            raise RuntimeError(f'当前屏幕分辨率 {image.size}，本版本仅适配 {PHONE_SIZE}。请保持 Pura 70 Pro 竖屏。')
+        self.set_screen_size(image.size)
         if self.address and self.on_connected:
             self.on_connected(self.address)
         return self.device
+
+    def set_screen_size(self, size):
+        if size[0] >= size[1]:
+            raise RuntimeError(f'当前截图为 {size[0]}×{size[1]}，请切换到手机竖屏后重试。')
+        if self.screen_size is not None and self.screen_size != size:
+            raise RuntimeError(f'手机画面从 {self.screen_size} 变为 {size}，请重新连接并识别页面。')
+        self.screen_size = size
+
+    def page_positions(self, page):
+        if not self.device or not self.screen_size:
+            raise RuntimeError('请先连接手机并确认屏幕尺寸。')
+        if page not in self._page_positions:
+            self._page_positions[page] = PagePositions(DATA, self.device, self.screen_size, page)
+        return self._page_positions[page]
+
+    def phone_point(self, point):
+        return map_point(point, PHONE_SIZE, self.screen_size or PHONE_SIZE)
 
     def click(self, x, y):
         self.command('shell', 'uitest', 'uiInput', 'click', str(x), str(y))
@@ -317,22 +341,79 @@ class Device:
         if len(roots) != 1:
             raise RuntimeError('当前不是可确认的手机桌面，不能点击星空卡片。')
         cards = []
+        width, height = self.screen_size or PHONE_SIZE
         for node in self.layout_nodes(roots[0]):
             attrs = node.get('attributes') or {}
             if (not str(attrs.get('id', '')).startswith('FormStackView_' + STAR_BUNDLE + '_') or
                     str(attrs.get('visible', 'true')).lower() == 'false'):
                 continue
-            bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', str(attrs.get('bounds', '')))
-            if not bounds: continue
-            x1, y1, x2, y2 = map(int, bounds.groups())
-            if 0 <= x1 < x2 <= PHONE_SIZE[0] and 0 <= y1 < y2 <= PHONE_SIZE[1] and x2-x1 >= 100 and y2-y1 >= 100:
+            bounds = self.node_box(attrs)
+            if bounds is None:
+                continue
+            x1, y1, x2, y2 = bounds
+            if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.08 and y2-y1 >= height*.035:
                 cards.append(((x1+x2)//2, (y1+y2)//2))
         if len(cards) > 1:
             raise RuntimeError('桌面发现多个星空卡片，无法安全选择。')
         return cards[0] if cards else None
 
-    def swipe(self):
-        self.command('shell', 'uitest', 'uiInput', 'swipe', '600', '2150', '600', '1300', '600')
+    @staticmethod
+    def node_box(attrs):
+        match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', str(attrs.get('bounds', '')))
+        return tuple(map(int, match.groups())) if match else None
+
+    def comment_region(self, image, force=False):
+        positions = self.page_positions('douyin_comments')
+        width, height = image.size
+        candidates = set()
+        for attrs in self.foreground_nodes(DOUYIN):
+            if (str(attrs.get('scrollable', '')).lower() != 'true' or
+                    str(attrs.get('visible', 'true')).lower() == 'false'):
+                continue
+            box = self.node_box(attrs)
+            if box is None:
+                continue
+            left, top, right, bottom = box
+            if (0 <= left < right <= width and 0 <= top < bottom <= height and
+                    right - left >= width*.55 and height*.22 <= bottom - top <= height*.90
+                    and bottom >= height*.68):
+                candidates.add(box)
+        if len(candidates) == 1:
+            box = candidates.pop()
+            positions.save(replace=force, scroll=box)
+            return box
+        if len(candidates) > 1:
+            raise RuntimeError('抖音页面有多个可能的滚动列表，请只打开目标评论区。')
+        # Locate a visible header when the list is drawn without UiTest nodes.
+        cached = None if force else positions.box('header')
+        regions = [(0, round(height*.07), width, round(height*.75))]
+        if cached and cached[2] <= width and cached[3] <= height:
+            regions.insert(0, cached)
+        for left, top, right, bottom in regions:
+            header = image.crop((left, top, right, bottom))
+            tsv = self.recognize(header, 'comment_header', 'chi_sim+eng', '11', tsv=True)
+            headers = set()
+            for row in tsv.splitlines():
+                fields = row.split('\t', 11)
+                if (len(fields) == 12 and fields[0] == '5' and
+                        re.search('评论|消息|私信', fields[11]) and all(s.isdecimal() for s in fields[6:10])):
+                    x, y, w, h = map(int, fields[6:10])
+                    headers.add((left+x, top+y, left+x+w, top+y+h))
+            if len(headers) == 1:
+                _, y, _, y2 = headers.pop()
+                box = (0, y2, width, round(height*.94))
+                positions.save(replace=force, scroll=box,
+                               header=(0, max(0, y-height//42), width, min(height, y2+height//42)))
+                return box
+        raise RuntimeError('未能唯一定位抖音评论或消息列表，请打开对应页面后重试。')
+
+    def swipe(self, box):
+        left, top, right, bottom = box
+        x = (left + right) // 2
+        span = bottom - top
+        start = top + round(span*.78)
+        end = top + round(span*.27)
+        self.command('shell', 'uitest', 'uiInput', 'swipe', str(x), str(start), str(x), str(end), '600')
 
     def screenshot(self, label):
         remote = '/data/local/tmp/star_friend_assistant.jpeg'
@@ -340,14 +421,17 @@ class Device:
         self.command('shell', 'snapshot_display', '-f', remote)
         self.command('file', 'recv', remote, str(local))
         with Image.open(local) as im:
+            self.set_screen_size(im.size)
             return im.convert('RGB')
 
-    def recognize(self, im, name, language='eng', psm='6', whitelist=None):
+    def recognize(self, im, name, language='eng', psm='6', whitelist=None, *, tsv=False):
         path = DATA / (name + '.png')
         im.save(path)
         args = [self.ocr, str(path), 'stdout', '-l', language, '--psm', psm]
         if whitelist:
             args += ['-c', 'tessedit_char_whitelist=' + whitelist]
+        if tsv:
+            args.append('tsv')
         environment = os.environ.copy()
         tessdata = Path(self.ocr).resolve().parent / 'tessdata'
         if tessdata.is_dir():
@@ -378,15 +462,6 @@ class Device:
             return third
         raise AccountProblem(f'输入框识别结果不一致（{first or "空"} / {second or "空"}；输入法 {third or "空"} / {fourth or "空"}）')
 
-    @staticmethod
-    def result_color(im):
-        r, g, b = np.asarray(im)[1130:1190, 930:1100].mean(axis=(0, 1))
-        if b > 190 and g > 150 and b - r > 80:
-            return 'blue'
-        if r > 180 and r - b > 30 and r > g:
-            return 'orange'
-        return 'unknown'
-
     def result_text(self, im):
         region = im.crop((845, 1080, 1150, 1220)).resize((915, 420))
         return re.sub(r'\s+', '', self.recognize(region, 'result_ocr', 'chi_sim+eng', '6'))
@@ -398,60 +473,78 @@ class Device:
         region = Image.fromarray(np.where(white, 0, 255).astype('uint8')).resize((1050, 400))
         return re.sub(r'\s+', '', self.recognize(region, 'blue_ocr', 'chi_sim', '7'))
 
-    @staticmethod
-    def is_friend_page(im):
-        with Image.open(ROOT / 'assets' / 'title_reference.png') as ref:
-            diff = ImageChops.difference(ref.convert('RGB'), im.crop((385, 490, 875, 620)))
-            return sum(ImageStat.Stat(diff).mean) / 3 < 15
+    def foreground_nodes(self, bundle):
+        try:
+            data = self.window_layout()
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            return
+        # UiTest reports the bundle on focused roots, but some child nodes omit it.
+        for node in self.layout_nodes(data):
+            attrs = node.get('attributes') or {}
+            if (str(attrs.get('type', '')).lower() == 'root' and attrs.get('bundleName') == bundle
+                    and str(attrs.get('focused', '')).lower() == 'true'):
+                for child in self.layout_nodes(node):
+                    yield child.get('attributes') or {}
 
-    @staticmethod
-    def input_icon_state(im):
-        icon = im.crop((990, 790, 1085, 890))
-        distances = {}
-        for state, file in [('filled', 'clear_icon.png'), ('empty', 'search_icon.png')]:
-            with Image.open(ROOT / 'assets' / file) as reference:
-                diff = ImageChops.difference(icon, reference.convert('RGB'))
-                distances[state] = sum(ImageStat.Stat(diff).mean) / 3
-        state = min(distances, key=distances.get)
-        other = 'empty' if state == 'filled' else 'filled'
-        if distances[state] < 6 and distances[other] - distances[state] > 6:
-            return state
-        return 'unknown'
+    def search_input_point(self, view):
+        expected = self.phone_point(view.point((360, 840)))
+        icon_x, icon_y = self.phone_point(view.point((1037, 840)))
+        width, height = self.screen_size or PHONE_SIZE
+        inputs = set()
+        for attrs in self.foreground_nodes(STAR_BUNDLE):
+            if (str(attrs.get('type', '')).lower() not in ('textinput', 'inputtext', 'textfield', 'edittext')
+                    or str(attrs.get('visible', 'true')).lower() == 'false'
+                    or str(attrs.get('enabled', 'true')).lower() == 'false'):
+                continue
+            box = self.node_box(attrs)
+            if box is None:
+                continue
+            left, top, right, bottom = box
+            if (0 <= left < right <= width and 0 <= top <= icon_y < bottom <= height
+                    and right - left >= width*.25 and left <= expected[0] < right
+                    and right <= icon_x + width*.09):
+                # Prefer the left side of the field, away from the clear icon.
+                inputs.add((left + (right-left)//3, (top+bottom)//2))
+        if len(inputs) == 1:
+            return inputs.pop()
+        return expected
+
+    def locate_friend_search(self, image, force=False):
+        if self._friend_search is None:
+            self._friend_search = FriendSearch(ROOT / 'assets', self.page_positions('star_search'))
+        return self._friend_search.locate(image, force=force)
 
     def add_one(self, account):
         # The clear cross is present on a filled search field. A blank field needs no clearing.
-        initial = self.screenshot('current')
-        if not self.is_friend_page(initial):
-            raise RuntimeError('未识别到“星空寻友”页面，请打开页面并保持竖屏。')
-        icon = self.input_icon_state(initial)
-        if icon == 'unknown':
-            raise RuntimeError('无法识别输入框的清除或搜索图标，已停止。')
-        if icon == 'filled':
-            self.click(1037, 840)
+        view = self.locate_friend_search(self.screenshot('current'))
+        if view.state == 'filled':
+            self.click(*self.phone_point(view.point((1037, 840))))
             time.sleep(0.6)
-            cleared = self.screenshot('cleared')
-            if self.input_icon_state(cleared) != 'empty':
+            view = self.locate_friend_search(self.screenshot('cleared'))
+            if view.state != 'empty':
                 raise RuntimeError('无法确认输入框已清空，已停止。')
-            if self.result_color(cleared) != 'unknown':
+            if view.result()[0] != 'unknown':
                 raise RuntimeError('清空后仍显示搜索结果，无法确认页面已刷新，已停止。')
-        self.command('shell', 'uitest', 'uiInput', 'inputText', '360', '840', account)
+        x, y = self.search_input_point(view)
+        self.command('shell', 'uitest', 'uiInput', 'inputText', str(x), str(y), account)
         time.sleep(2.5)
-        before = self.screenshot('before_' + account)
-        seen = self.id_on_screen(before)
+        view = self.locate_friend_search(self.screenshot('before_' + account))
+        seen = self.id_on_screen(view.image)
         if seen != account:
             raise AccountProblem(f'输入校验失败：期望 {account}，识别到 {seen or "空"}。')
-        color = self.result_color(before)
+        color, before, target = view.result()
         result = self.blue_button_text(before) if color == 'blue' else self.result_text(before)
         if color == 'orange' and ('添加' in result or '申请' in result):
             return '已添加或已申请'
         if color != 'blue' or '添加' not in result:
             raise AccountProblem(f'搜索结果不明确（{result or "未识别"}），请查看手机页面。')
         try:
-            self.click(1003, 1152)
+            self.click(*self.phone_point(target))
             time.sleep(1.8)
-            after = self.screenshot('after_' + account)
+            view = self.locate_friend_search(self.screenshot('after_' + account))
+            color, after, _ = view.result()
             result = self.result_text(after)
-            if self.result_color(after) == 'orange' and '申请' in result:
+            if color == 'orange' and '申请' in result:
                 return '已发出申请'
             raise ConfirmationUncertain(f'点击添加后无法确认结果（{result or "未识别"}）')
         except ConfirmationUncertain:
@@ -462,7 +555,7 @@ class Device:
 class App:
     def __init__(self, root):
         self.root = root
-        root.title(f'星空好友助手 v{__version__} - Pura 70 Pro')
+        root.title(f'星空好友助手 v{__version__}')
         root.geometry('940x800')
         self.events = queue.Queue()
         self.stop = threading.Event()
@@ -492,6 +585,12 @@ class App:
                                     values=load_tcp_history(self.tcp_history_path))
         self.tcp_box.pack(side='left')
         ttk.Label(tcp, text='可输入地址或选已成功连接的历史；USB 留空').pack(side='left', padx=8)
+        locate = ttk.Menubutton(tcp, text='重新识别页面位置')
+        pages = tk.Menu(locate, tearoff=False)
+        for page in ('星空寻友', '我的花园', '好友花园', '好友列表', '抖音评论或消息'):
+            pages.add_command(label=page, command=lambda name=page: self.redetect_page(name))
+        locate.configure(menu=pages)
+        locate.pack(side='left', padx=8)
         buttons = ttk.Frame(top); buttons.pack(fill='x', pady=8)
         for label, cmd in [('检查连接', self.check), ('采集评论', self.collect), ('开始添加', self.start_add), ('暂停评论/添加', self.pause)]:
             ttk.Button(buttons, text=label, command=cmd).pack(side='left', padx=(0, 8))
@@ -1389,7 +1488,29 @@ class App:
         def work(device):
             target = device.connect()
             self.garden_alerts.bind(device.hdc, target, connection_restored=True)
-            self.log('手机已连接：' + target)
+            width, height = device.screen_size
+            self.log(f'手机已连接：{target}（{width}×{height} 竖屏）')
+        self.launch(work)
+
+    def redetect_page(self, page):
+        def work(device):
+            with FarmRunLock(DATA):
+                device.connect()
+                image = device.screenshot('page_redetect')
+                if page == '星空寻友':
+                    device.locate_friend_search(image, force=True)
+                elif page == '我的花园':
+                    vision = FarmVision(ROOT / 'assets' / 'farm', device.page_positions('farm'))
+                    vision.board_position(image, force=True)
+                elif page == '抖音评论或消息':
+                    device.comment_region(image, force=True)
+                else:
+                    from friend_harvest import FriendHarvester
+                    from types import SimpleNamespace
+                    runner = SimpleNamespace(device=device, vision=SimpleNamespace(assets=ROOT / 'assets' / 'farm'))
+                    harvester = FriendHarvester(runner)
+                    harvester.redetect(image, 'return_home' if page == '好友花园' else 'list_title')
+                self.log(f'{page}：已重新识别并保存页面位置。')
         self.launch(work)
 
     def pair_wol(self):
@@ -1555,8 +1676,10 @@ class App:
                 im = d.screenshot('comments_%02d' % page)
                 # Ignore the clock and bottom gesture bar only for motion comparison.
                 # OCR itself runs on the entire screen, including video and message text.
-                region = im.crop((0, 200, 1260, 2700))
-                if previous is not None and sum(ImageStat.Stat(ImageChops.difference(previous, region)).mean)/3 < 1.5:
+                box = d.comment_region(im)
+                region = im.crop(box)
+                if (previous is not None and previous.size == region.size and
+                        sum(ImageStat.Stat(ImageChops.difference(previous, region)).mean)/3 < 1.5):
                     self.log('评论区已停止滚动，采集结束。'); break
                 previous = region.copy()
                 text = d.recognize(im, 'comment_ocr', 'chi_sim+eng', '6')
@@ -1571,7 +1694,7 @@ class App:
                 self.events.put(('ids', found.copy()))
                 self.log(f'第 {page} 屏：待处理 {len(found)} 个，跳过历史 {len(historical)} 个，请核对。')
                 if self.stop.is_set(): break
-                d.swipe(); time.sleep(1.2)
+                d.swipe(box); time.sleep(1.2)
             self.log(f'采集结束：待处理 {len(found)} 个，跳过历史 {len(historical)} 个；请核对整屏识别结果。')
         self.launch(work)
 
