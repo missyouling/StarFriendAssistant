@@ -449,6 +449,7 @@ class FarmRunner:
         self.friend_interval_ms = friend_interval_ms
         self.settings_provider = settings_provider
         self.last_image = None
+        self.last_capture_started = None
         self.retry_soon = False
         self.observed_maturity_at = None
         self.pending_phase = None
@@ -585,6 +586,7 @@ class FarmRunner:
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
         started = time.monotonic()
+        self.last_capture_started = started
         self.last_image = self.device.screenshot('farm_current')
         if isinstance(getattr(self.device, 'screen_size', None), tuple) and isinstance(self.vision, FarmVision):
             self.vision.positions = self.device.page_positions('farm')

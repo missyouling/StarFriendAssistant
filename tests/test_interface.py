@@ -7,7 +7,7 @@ import unittest
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from PIL import Image
 
 import app
@@ -227,6 +227,61 @@ class InterfaceTests(unittest.TestCase):
         window.destroy()
         history.write_text('{broken json', encoding='utf-8')
         self.assertEqual(app.load_tcp_history(history), [])
+
+    def test_usb_recovery_button_appears_for_zero_targets_and_recovers_in_ui(self):
+        self.ui.hdc.set(app.sys.executable)
+        self.ui.ocr.set(app.sys.executable)
+        button = self.ui.hdc_recovery_button
+
+        def finish_worker():
+            deadline = time.monotonic() + 3
+            while self.ui.running and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertFalse(self.ui.running)
+
+        self.assertFalse(button.winfo_ismapped())
+        with patch.object(app.Device, 'command', side_effect=['[Empty]', '[Empty]', '', 'usb-phone']) as command, \
+             patch.object(app.Device, 'running_hdc_executable', return_value='studio-hdc.exe'), \
+             patch.object(app.Device, 'screenshot', return_value=Image.new('RGB', (1080, 2504))), \
+             patch.object(self.ui.garden_alerts, 'bind') as bind:
+            self.ui.check()
+            finish_worker()
+            self.assertTrue(button.winfo_ismapped())
+            self.assertIn('当前检测到 0 台', self.ui.status.get())
+            button.invoke()
+            finish_worker()
+            self.assertFalse(button.winfo_ismapped())
+            self.assertIn('1080×2504', self.ui.status.get())
+            bind.assert_called_once_with(app.sys.executable, 'usb-phone', connection_restored=True)
+        self.assertEqual(command.call_args_list, [
+            call('list', 'targets'), call('list', 'targets'),
+            call('start', '-r', timeout=12, executable='studio-hdc.exe'), call('list', 'targets'),
+        ])
+
+    def test_usb_recovery_does_not_restart_for_existing_or_multiple_targets(self):
+        device = app.Device('hdc.exe', 'ocr.exe')
+        with patch.object(device, 'command', return_value='usb-phone') as command, \
+             patch.object(device, 'screenshot', return_value=Image.new('RGB', (1080, 2504))):
+            self.assertEqual(device.recover_usb(threading.Event(), Mock()), 'usb-phone')
+        command.assert_called_once_with('list', 'targets')
+        with patch.object(device, 'command', return_value='phone-one\nphone-two') as command:
+            with self.assertRaisesRegex(RuntimeError, '当前检测到 2 台'):
+                device.recover_usb(threading.Event(), Mock())
+        command.assert_called_once_with('list', 'targets')
+
+    def test_usb_recovery_exhausts_bounded_polls_after_one_restart(self):
+        device = app.Device('hdc.exe', 'ocr.exe')
+        stop = Mock()
+        stop.is_set.return_value = False
+        stop.wait.return_value = False
+        with patch.object(device, 'command', return_value='[Empty]') as command, \
+             patch.object(device, 'running_hdc_executable', return_value='hdc.exe'):
+            with self.assertRaisesRegex(app.NoAuthorizedUsbPhone, 'HDC 已重启'):
+                device.recover_usb(stop, Mock())
+        self.assertEqual(command.call_args_list.count(
+            call('start', '-r', timeout=12, executable='hdc.exe')), 1)
+        self.assertEqual(stop.wait.call_count, 5)
 
     def test_tcp_history_records_only_verified_connection(self):
         address = '192.168.1.5:15555'

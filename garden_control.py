@@ -4,6 +4,7 @@ import time
 
 from farm import FarmDeviceLocked, FarmStopped, FarmNeedsReview, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
 from garden_alerts import connection_help, failure_help, is_connection_failure
+from garden_orders import OrderPanelBlocked
 
 
 CONNECTION_CHECK_INTERVAL = 30
@@ -23,6 +24,7 @@ class GardenControl:
         self.runtime = {}
         self.auto_recover = True
         self.closing = False
+        self.order_count_requested = threading.Event()
 
     def start_farm(self, config):
         with self.lock:
@@ -73,9 +75,25 @@ class GardenControl:
         with self.lock: self.friend_enabled.clear()
         self.wake.set()
 
+    def request_order_count(self):
+        with self.lock:
+            if self.closing:
+                return False
+            self.order_count_requested.set()
+        self.wake.set()
+        return True
+
+    def take_order_count_request(self):
+        with self.lock:
+            requested = self.order_count_requested.is_set()
+            self.order_count_requested.clear()
+            return requested
+
     def finish_if_idle(self):
         with self.lock:
-            if self.farm_enabled.is_set() or self.friend_enabled.is_set(): return False
+            if (self.farm_enabled.is_set() or self.friend_enabled.is_set() or
+                    self.order_count_requested.is_set()):
+                return False
             self.closing = True
             return True
 
@@ -99,9 +117,12 @@ class FarmStop:
 
 
 class GardenCoordinator:
-    def __init__(self, device, control, make_farm, make_friend, log, alerts=None):
+    def __init__(self, device, control, make_farm, make_friend, log, alerts=None, make_orders=None):
         self.device, self.control = device, control
         self.make_farm, self.make_friend, self.log = make_farm, make_friend, log
+        self.make_orders = make_orders
+        self.orders = None
+        self.orders_need_open = False
         self.farm = None
         self.friend = None
         self.generation = -1
@@ -260,6 +281,45 @@ class GardenCoordinator:
         self.log(f'{failed}自动恢复连续失败 3 次，已暂停该任务，请检查手机与连接。')
         self.pause_failed(failed, error)
 
+    def service_orders(self, image=None, started=None):
+        c = self.control
+        if self.make_orders is None:
+            return
+        manual = c.take_order_count_request()
+        if not manual and not c.farm_enabled.is_set():
+            return
+        try:
+            if self.orders is None:
+                self.orders = self.make_orders()
+            self.orders.load_today()
+            if not manual:
+                due = self.orders.due
+                if (due is None and image is None) or (due is not None and due > time.monotonic()):
+                    return
+            if self.friend is not None:
+                from friend_harvest import FriendHarvester
+                FriendHarvester(self.friend).ensure_home()
+                self.friend = None
+                image = None
+            if self.orders_need_open:
+                if image is None and self.farm is not None:
+                    image = self.farm.prepare_garden()
+                    started = self.farm.last_capture_started
+                self.orders_need_open = False
+            self.orders.step(image, started, manual=manual,
+                             can_submit=lambda: c.farm_enabled.is_set() and not c.stop_all.is_set())
+        except Exception as exc:
+            if self.orders is not None:
+                self.orders.due = None
+                self.orders.status('请检查手机画面或手动清点')
+            if c.stop_all.is_set():
+                return
+            self.log(f'花园订单：{exc}')
+            if isinstance(exc, OrderPanelBlocked):
+                c.pause_farm()
+                c.pause_friends()
+                self.log('已暂停种植和好友采集，请确认手机已回到花园。')
+
     def run(self):
         from friend_harvest import FriendHarvester
         c = self.control
@@ -286,6 +346,10 @@ class GardenCoordinator:
                             seconds = 2
                         else:
                             seconds = runner_next_check_seconds(self.farm, planted)
+                        self.farm_due = time.monotonic() + seconds
+                        self.orders_need_open = False
+                        self.service_orders(getattr(self.farm, 'last_image', None),
+                                            getattr(self.farm, 'last_capture_started', None))
                         with c.lock:
                             if (planted and not self.farm.retry_soon and
                                 (c.farm_config or {}).get('close_star_after_planting') and
@@ -293,7 +357,7 @@ class GardenCoordinator:
                                 not c.friend_enabled.is_set() and not c.stop_all.is_set()):
                                 close_star_after_planting(self.device, self.log,
                                     (c.farm_config or {}).get('overlay_when_star_closed', False))
-                        self.farm_due = time.monotonic() + seconds
+                                self.orders_need_open = True
                         self.connection_check_due = time.monotonic() + CONNECTION_CHECK_INTERVAL
                         self.log(f'等待 {seconds:g} 秒后再次检查；好友采集暂停不会影响此倒计时。')
                     except Exception as exc:
@@ -304,17 +368,25 @@ class GardenCoordinator:
                     continue
                 if self.alerts and self.expected_device:
                     self.check_waiting_connection()
+            self.service_orders()
             if c.friend_enabled.is_set() and time.monotonic() >= self.friend_due:
-                deadline = self.farm_due if c.farm_enabled.is_set() and self.farm_due is not None else float('inf')
+                deadlines = [self.farm_due] if c.farm_enabled.is_set() and self.farm_due is not None else []
+                if c.farm_enabled.is_set() and self.orders is not None and self.orders.due is not None:
+                    deadlines.append(self.orders.due)
+                deadline = min(deadlines, default=float('inf'))
                 if deadline - time.monotonic() < 30:
                     c.wait(max(0, deadline - time.monotonic())); continue
                 try:
                     self.friend = self.make_friend()
-                    FriendHarvester(self.friend).run(deadline, should_stop=lambda: not c.friend_enabled.is_set() or (c.farm_enabled.is_set() and (self.farm_due is None or c.farm_generation != self.generation)))
+                    FriendHarvester(self.friend).run(
+                        deadline, should_stop=lambda: c.order_count_requested.is_set() or
+                        not c.friend_enabled.is_set() or (c.farm_enabled.is_set() and
+                        (self.farm_due is None or c.farm_generation != self.generation)))
                     self.failures['好友采集'] = 0
                     self.recovery_attempts['好友采集'] = 0
                     farm_request_pending = c.farm_enabled.is_set() and (self.farm_due is None or c.farm_generation != self.generation)
-                    if c.friend_enabled.is_set() and not farm_request_pending and deadline - time.monotonic() > 30:
+                    if (c.friend_enabled.is_set() and not farm_request_pending and
+                            not c.order_count_requested.is_set() and deadline - time.monotonic() > 30):
                         self.friend_due = time.monotonic() + 120
                         self.log('好友列表本轮检查结束，2 分钟后重查；种植倒计时继续。')
                     else:

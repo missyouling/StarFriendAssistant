@@ -28,6 +28,7 @@ from scheduled_run import execute_scheduled
 from version import __version__
 from garden_control import close_star_after_planting, GardenControl, GardenCoordinator, run_scheduled_with_recovery
 from garden_alerts import failure_help, is_connection_failure
+from garden_orders import GardenOrders, OrderVision
 from screen_awake import ScreenAwake
 from douyin_monitor import (DOUYIN, DouyinMonitor, HdcClient, WolTcp, WolResponseError,
                             require_placement_capabilities, validate_placement,
@@ -144,6 +145,11 @@ def wake_selected_device(device, target):
         raise RuntimeError(result)
 
 
+class NoAuthorizedUsbPhone(RuntimeError):
+    def __init__(self, message='需要恰好连接一台已授权手机，当前检测到 0 台。请检查 USB 调试和手机授权。'):
+        super().__init__(message)
+
+
 class Device:
     def __init__(self, hdc, ocr, address='', on_connected=None):
         self.hdc, self.ocr = hdc, ocr
@@ -154,8 +160,8 @@ class Device:
         self._page_positions = {}
         self._friend_search = None
 
-    def command(self, *args, timeout=25, check_output=True):
-        cmd = [self.hdc]
+    def command(self, *args, timeout=25, check_output=True, executable=None):
+        cmd = [executable or self.hdc]
         if self.device:
             cmd += ['-t', self.device]
         p = subprocess.run(cmd + list(args), capture_output=True, text=True, encoding='utf-8',
@@ -183,6 +189,8 @@ class Device:
             if self.address not in targets:
                 raise RuntimeError(f'TCP 目标 {self.address} 未连接，未切换到其他设备。')
             targets = [self.address]
+        if not targets:
+            raise NoAuthorizedUsbPhone()
         if len(targets) != 1:
             raise RuntimeError(f'需要恰好连接一台已授权手机，当前检测到 {len(targets)} 台。请检查 USB 调试和手机授权。')
         self.device = targets[0]
@@ -191,6 +199,50 @@ class Device:
         if self.address and self.on_connected:
             self.on_connected(self.address)
         return self.device
+
+    def running_hdc_executable(self):
+        # DevEco Studio can run a different HDC version from the selected client.
+        # Preserve that server version when its executable is available.
+        powershell = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        if os.name == 'nt' and powershell.is_file():
+            try:
+                process = subprocess.run(
+                    [str(powershell), '-NoProfile', '-NonInteractive', '-Command',
+                     '[Console]::OutputEncoding = [Text.Encoding]::UTF8; '
+                     'Get-Process -Name hdc -ErrorAction SilentlyContinue | '
+                     'Select-Object -ExpandProperty Path -Unique'],
+                    capture_output=True, text=True, encoding='utf-8', errors='replace',
+                    timeout=5, creationflags=NO_WINDOW)
+                paths = {Path(line.strip().lstrip('\ufeff')) for line in process.stdout.splitlines()
+                         if line.strip()}
+                if process.returncode == 0 and len(paths) == 1:
+                    path = paths.pop()
+                    if path.name.lower() == 'hdc.exe' and path.is_file():
+                        return str(path)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return self.hdc
+
+    def recover_usb(self, stop, log):
+        if self.address:
+            raise RuntimeError('请清空 TCP 地址，再恢复 USB 连接。')
+        try:
+            return self.connect()
+        except NoAuthorizedUsbPhone:
+            pass
+        if stop.is_set():
+            raise InterruptedError('已取消恢复 USB 连接。')
+        log('仍未发现已授权手机，正在重启电脑端 HDC。')
+        self.command('start', '-r', timeout=12, executable=self.running_hdc_executable())
+        for attempt in range(6):
+            if stop.is_set():
+                raise InterruptedError('已取消恢复 USB 连接。')
+            try:
+                return self.connect()
+            except NoAuthorizedUsbPhone:
+                if attempt < 5 and stop.wait(1):
+                    raise InterruptedError('已取消恢复 USB 连接。')
+        raise NoAuthorizedUsbPhone('HDC 已重启，仍检测到 0 台已授权手机。请解锁手机、重新插拔 USB，并确认调试授权。')
 
     def set_screen_size(self, size):
         if size[0] >= size[1]:
@@ -596,7 +648,11 @@ class App:
             ttk.Button(buttons, text=label, command=cmd).pack(side='left', padx=(0, 8))
         ttk.Button(buttons, text='配对 WOL 推送', command=self.pair_wol).pack(side='left', padx=(0, 8))
         ttk.Button(buttons, text='清除 WOL 配对', command=self.forget_wol).pack(side='left')
-        ttk.Label(top, textvariable=self.status).pack(anchor='w')
+        connection_status = ttk.Frame(top)
+        connection_status.pack(fill='x')
+        ttk.Label(connection_status, textvariable=self.status, wraplength=700).pack(side='left')
+        self.hdc_recovery_button = ttk.Button(connection_status, text='重启 HDC 后恢复',
+                                              command=self.recover_hdc)
         self.tabs = ttk.Notebook(top); self.tabs.pack(fill='both', expand=True, pady=(8, 3))
         pending = ttk.Frame(self.tabs, padding=6); self.tabs.add(pending, text='待处理')
         ttk.Label(pending, text='每行一个十位 ID；采集后请核对，可编辑。已处理账号会自动移出此列表。').pack(anchor='w')
@@ -720,6 +776,10 @@ class App:
         ttk.Button(row, text='重新检测地块', command=self.redetect_farm_grid).pack(side='left', padx=8)
         ttk.Button(row, text='取消定时任务', command=self.cancel_farm_schedule).pack(side='left', padx=8)
         ttk.Button(row, text='打开日志目录', command=lambda: os.startfile(str(DATA / 'logs'))).pack(side='left')
+        order_row = ttk.Frame(farm); order_row.pack(fill='x', pady=(0, 4))
+        ttk.Button(order_row, text='手动清点订单', command=self.count_garden_orders).pack(side='left')
+        self.garden_order_status = tk.StringVar(value='订单数量尚未清点')
+        ttk.Label(order_row, textvariable=self.garden_order_status, wraplength=660).pack(side='left', padx=8)
         awake_row = ttk.Frame(farm); awake_row.pack(anchor='w', pady=(0, 6))
         awake_settings = settings
         self.awake_enabled = tk.BooleanVar(value=bool(awake_settings.get('keep_screen_on', False)))
@@ -1040,6 +1100,32 @@ class App:
             self.garden_control = control
             self.launch_garden(control)
 
+    def make_garden_orders(self, device):
+        assets = ROOT / 'assets'
+        runner = FarmRunner(device, assets / 'farm', DATA, '订单', 1, assets / 'farm' / 'yellow.png',
+                            self.stop, self.log)
+        return GardenOrders(runner, assets / 'orders',
+                            lambda status: self.events.put(('garden_orders', status)))
+
+    def count_garden_orders(self):
+        if self.garden_control is not None:
+            if self.garden_control.request_order_count():
+                self.garden_order_status.set('待清点订单，当前操作结束后执行')
+            else:
+                self.log('任务正在停止，请稍后重新清点订单。')
+            return
+
+        def work(device):
+            with FarmRunLock(DATA):
+                device.connect()
+                orders = self.make_garden_orders(device)
+                try:
+                    orders.step(manual=True, can_submit=lambda: False)
+                except Exception:
+                    orders.status('清点未完成')
+                    raise
+        self.launch(work)
+
     def launch_garden(self, control):
         alerts = self.garden_alerts
         def work(device):
@@ -1051,6 +1137,8 @@ class App:
                         target = device.connect()
                         alerts.bind(device.hdc, target, connection_restored=True)
                         break
+                    except NoAuthorizedUsbPhone:
+                        raise
                     except Exception as exc:
                         self.log(f'手机连接失败（{attempt}/3）：{exc}')
                         if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
@@ -1084,7 +1172,8 @@ class App:
                                       friend_interval_ms=interval, settings_provider=control.runtime_settings)
                 self.start_screen_awake(device, target)
                 try:
-                    GardenCoordinator(device, control, make_farm, make_friend, self.log, alerts).run()
+                    GardenCoordinator(device, control, make_farm, make_friend, self.log, alerts,
+                                      make_orders=lambda: self.make_garden_orders(device)).run()
                 finally:
                     self.screen_awake.stop()
         if self.launch(work) is False:
@@ -1449,7 +1538,10 @@ class App:
                         self.tcp_box['values'] = remember_tcp_address(self.tcp_history_path, value)
                     except OSError as exc:
                         self.log('TCP 历史保存失败：' + str(exc))
+                elif kind == 'usb_recovery':
+                    self.hdc_recovery_button.pack(side='left', padx=(8, 0))
                 elif kind == 'crop_picker': self.show_farm_crop_picker(*value)
+                elif kind == 'garden_orders': self.garden_order_status.set(value)
                 elif kind == 'monitor':
                     for field, val in value.items():
                         if field in self.monitor_fields:
@@ -1474,22 +1566,40 @@ class App:
             messagebox.showinfo('提示', '当前任务仍在运行。'); return False
         if not Path(self.hdc.get()).is_file() or not Path(self.ocr.get()).is_file():
             messagebox.showerror('缺少工具', '请选择有效的 hdc.exe 和 tesseract.exe。'); return False
+        self.hdc_recovery_button.pack_forget()
         self.running = True; self.stop.clear()
         device = Device(self.hdc.get(), self.ocr.get(), self.tcp_address.get(),
                         on_connected=lambda address: self.events.put(('tcp_connected', address)))
         def worker():
-            try: fn(device)
-            except Exception as e: self.log('已停止：' + str(e))
-            finally: self.events.put(('done', None))
+            try:
+                fn(device)
+            except NoAuthorizedUsbPhone as exc:
+                self.log(f'已停止：{exc}')
+                self.events.put(('usb_recovery', None))
+            except Exception as exc:
+                self.log(f'已停止：{exc}')
+            finally:
+                self.events.put(('done', None))
         threading.Thread(target=worker, daemon=True).start()
         return True
 
+    def report_connected(self, device, target):
+        self.garden_alerts.bind(device.hdc, target, connection_restored=True)
+        width, height = device.screen_size
+        self.log(f'手机已连接：{target}（{width}×{height} 竖屏）')
+
     def check(self):
+        self.launch(lambda device: self.report_connected(device, device.connect()))
+
+    def recover_hdc(self):
+        if self.tcp_address.get().strip():
+            messagebox.showinfo('恢复 USB 连接', '请清空 TCP 地址，再重试 USB 恢复。')
+            return
+
         def work(device):
-            target = device.connect()
-            self.garden_alerts.bind(device.hdc, target, connection_restored=True)
-            width, height = device.screen_size
-            self.log(f'手机已连接：{target}（{width}×{height} 竖屏）')
+            with FarmRunLock(DATA):
+                target = device.recover_usb(self.stop, self.log)
+                self.report_connected(device, target)
         self.launch(work)
 
     def redetect_page(self, page):
@@ -1726,6 +1836,7 @@ def self_test(output_path):
             if not file.is_file():
                 raise RuntimeError(f'缺少文件：{file}')
         vision = FarmVision(ROOT / 'assets' / 'farm')
+        report['order_templates'] = sorted(OrderVision(ROOT / 'assets' / 'orders').templates)
         report['ground_edge_template'] = list(vision.ground_edge.shape[:2])
         if vision.ground_edge_mask.shape != vision.ground_edge.shape[:2]:
             raise RuntimeError('地块边界模板与遮罩尺寸不一致')
