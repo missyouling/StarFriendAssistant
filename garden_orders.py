@@ -17,6 +17,8 @@ PANEL_LIST = (148, 702, 1130, 2390)
 ROW_HEIGHT = 309
 SCROLL_STEP = 174
 FAST_INTERVAL_MS = 100
+FOLLOWUP_INTERVAL_MS = 600
+TIMER_SETTLE_SECONDS = 5
 
 
 class OrderPanelBlocked(FarmStopped):
@@ -124,14 +126,14 @@ class GardenOrders:
         if today == self.day:
             return
         self.day, self.count, self.due = today, None, 0.
-        self.uncertain_submission = False
         try:
             state = json.loads(self.cache.read_text(encoding='utf-8'))
             ready, refreshing = state['ready'], state['refreshing']
-            if (state['day'] == today and type(ready) is int and type(refreshing) is int
+            if (type(ready) is int and type(refreshing) is int
                     and min(ready, refreshing) >= 0 and 1 <= ready+refreshing <= MAX_DEVICE_BATCH):
-                self.count = OrderCount(ready, refreshing)
                 self.uncertain_submission = state.get('pending') is True
+                if state['day'] == today:
+                    self.count = OrderCount(ready, refreshing)
         except (OSError, TypeError, ValueError, KeyError):
             pass
         self.status()
@@ -225,14 +227,14 @@ class GardenOrders:
         ready = sum(state == 'submit' for state in positions.values())
         return OrderCount(ready, len(rows)-ready), frame
 
-    def recount(self, frame=None):
+    def recount(self, frame=None, *, pending=False):
         self.load_today()
         if frame is None:
             frame, _ = self.capture()
         if not self.vision.panel(frame):
             entry = self.vision.entry(frame)
             if not entry:
-                raise FarmStopped('请先打开自己的花园，再清点订单。')
+                raise OrderPanelBlocked('暂未确认自己的花园或订单面板。')
             self.tap(self.center(entry))
             frame = self.panel_after_open()
         try:
@@ -247,7 +249,7 @@ class GardenOrders:
                 raise OrderPanelBlocked('清点失败，且无法确认订单列表已关闭。') from close_error
             raise
         frame, started = self.close_panel(frame)
-        self.save(count)
+        self.save(count, pending=pending)
         self.status()
         self.runner.log(f'花园订单已清点：共 {count.total} 条，可提交 {count.ready} 条，刷新中 {count.refreshing} 条。')
         return frame, started
@@ -270,12 +272,14 @@ class GardenOrders:
         return self.vision.bubble(frame, entry) if entry else (None, None)
 
     def set_timer(self, started, crop):
-        seconds = self.read_timer(crop)
-        # A frame caught at 00:00:00 is rechecked on the next scheduler tick.
-        self.due = max(time.monotonic() + (1 if not seconds else 0), started+seconds)
-        scheduled = datetime.fromtimestamp(time.time() + max(0, self.due-time.monotonic())).strftime('%H:%M:%S')
+        expires = started + self.read_timer(crop)
+        now = time.monotonic()
+        # An expiring timer can still be part of the transition after a batch.
+        self.due = max(now + TIMER_SETTLE_SECONDS, expires)
+        scheduled = datetime.fromtimestamp(time.time() + self.due-now).strftime('%H:%M:%S')
         self.status(f'下次检查 {scheduled}')
         self.runner.log(f'花园订单下次检查 {scheduled}。')
+        return expires >= now + TIMER_SETTLE_SECONDS
 
     def verify_submission(self):
         for attempt in range(3):
@@ -296,7 +300,7 @@ class GardenOrders:
                 self.runner.wait(.35)
         if not self.vision.entry(frame):
             raise OrderPanelBlocked('订单连点后无法确认已回到花园。')
-        raise FarmStopped('复查后仍未识别到订单绿勾或倒计时，请先手动清点。')
+        raise FarmStopped('复查后仍未识别到订单绿勾或倒计时。')
 
     def step(self, image=None, started=None, *, manual=False, can_submit=lambda: True):
         self.load_today()
@@ -305,37 +309,50 @@ class GardenOrders:
         else:
             frame = self.vision.frame(image)
             started = time.monotonic() if started is None else started
-        if manual or self.count is None:
-            frame, started = self.recount(frame)
+        counted = manual or self.count is None
+        if counted:
+            frame, started = self.recount(frame, pending=self.uncertain_submission and not manual)
+        elif self.vision.panel(frame):
+            frame, started = self.close_panel(frame)
         if manual and not can_submit():
             return
         state, position = self.read_bubble(frame)
+        if state == 'ready' and self.uncertain_submission and not counted and can_submit():
+            self.runner.log('上次订单点击结果待确认，重新清点当前可提交订单。')
+            frame, started = self.recount(frame, pending=True)
+            state, position = self.read_bubble(frame)
         if state == 'timer':
-            self.set_timer(started, position)
-            if self.uncertain_submission:
+            if self.set_timer(started, position) and self.uncertain_submission:
                 self.save(self.count)
             return
         if state != 'ready':
+            if not self.vision.entry(frame):
+                raise OrderPanelBlocked('暂未确认花园订单入口。')
             raise FarmStopped('未能确认花园订单气泡。')
         self.due = time.monotonic()
         if manual or not can_submit():
             return
+        intervals = (FAST_INTERVAL_MS, FOLLOWUP_INTERVAL_MS)
+        budget = self.count.total
         if self.uncertain_submission:
-            raise FarmStopped('上一组订单点击结果未确认，请先手动清点。')
-        for interval in (FAST_INTERVAL_MS, 600):
+            budget = self.count.ready
+            if not budget:
+                raise FarmStopped('订单列表暂无可提交项，等待气泡与列表同步。')
+            intervals = (FOLLOWUP_INTERVAL_MS,)
+        for interval in intervals:
             if not can_submit():
                 return
             self.save(self.count, pending=True)
             try:
-                self.runner.click_batch_on_device(position, self.count.total, interval_ms=interval,
+                self.runner.click_batch_on_device(position, budget, interval_ms=interval,
                                                   reference=REFERENCE_SIZE)
             except Exception as exc:
-                raise OrderPanelBlocked(f'订单连点结果未确认：{exc}；请检查手机并手动清点。') from exc
+                raise OrderPanelBlocked(f'订单连点结果未确认：{exc}') from exc
             state, position, started = self.verify_submission()
             if state == 'timer':
-                self.set_timer(started, position)
-                self.save(self.count)
+                if self.set_timer(started, position):
+                    self.save(self.count)
                 return
             if interval == FAST_INTERVAL_MS:
                 self.runner.log('快速连点后仍有可提交订单，已确认绿勾，按实测间隔补发一组。')
-        raise FarmStopped('订单连点后未确认进入刷新，请先手动清点。')
+        raise FarmStopped('订单连点后未确认进入刷新。')

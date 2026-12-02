@@ -33,7 +33,7 @@ class FarmDeviceLocked(FarmStopped):
 
 
 class FarmNeedsReview(FarmStopped):
-    """An ambiguous interaction must not be retried by restarting the app."""
+    """Stop the current cycle until a fresh check can confirm the game state."""
     pass
 
 class GardenPositionUnavailable(FarmStopped):
@@ -672,7 +672,7 @@ class FarmRunner:
                                 self.vision.board_position(image)
                                 break
                             if self.is_reward_popup(image):
-                                raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，请手动关闭后再继续。')
+                                raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，暂未确认花园位置。')
                         else:
                             break
                     if 'com.ohos.sceneboard.desktop' in current and not card_attempted:
@@ -872,7 +872,7 @@ class FarmRunner:
             image = self.reset_garden(image)
             image = self.detect_daily_grid(image)
             if list(self.vision.grid) != expected:
-                raise FarmNeedsReview('复位后地块与本轮记录不一致，已暂停；不会重复批量操作。')
+                raise FarmNeedsReview('复位后地块与本轮记录不一致，需重新确认。')
             points = self.vision.plot_points(image)
         # Prefer the middle of the board to reduce camera panning when a plot
         # near the screen edge is selected, and keep diagnostics reproducible.
@@ -895,7 +895,7 @@ class FarmRunner:
             remaining = None
             if not bar and (basket is None or clock >= .80):
                 if clock < .80 and self.is_reward_popup(image):
-                    raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，已暂停；批量操作可能已部分执行，不重复操作。')
+                    raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，需重新核对批量操作结果。')
                 self.log('正在读取点击结果中的倒计时。')
                 try:
                     text = self.popup_text(image)
@@ -904,7 +904,7 @@ class FarmRunner:
                         text = self.popup_countdown_text(image)
                         remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
                 except Exception as exc:
-                    raise FarmNeedsReview(f'倒计时识别失败：{exc}；已暂停，不通过重启重复操作。') from exc
+                    raise FarmNeedsReview(f'倒计时识别失败：{exc}，需重新确认。') from exc
                 self.log(f'倒计时识别：{" ".join(text.split())[:120] or "未识别"}。')
             if remaining is not None:
                 self.observed_maturity_at = observed_at + remaining + 2
@@ -916,7 +916,7 @@ class FarmRunner:
             self.log(f'点击响应未确认（{attempt+1}/3）：作物栏={bar}，篮子={basket is not None}，倒计时图标={clock:.3f}；只重新截图，不重复点击。')
             if attempt < 2:
                 self.wait(.5)
-        raise FarmNeedsReview('点击地块后无法确认倒计时、收获篮或作物栏，已暂停；重启无法解决识别歧义，请检查诊断图。')
+        raise FarmNeedsReview('点击地块后无法确认倒计时、收获篮或作物栏，请查看诊断图。')
 
     def run_cycle(self):
         self.retry_soon = False
@@ -925,7 +925,7 @@ class FarmRunner:
         image = self.detect_daily_grid(image)
         count = len(self.vision.grid)
         if not 1 <= count <= MAX_DEVICE_BATCH:
-            raise FarmNeedsReview('已解锁地块数量无效，已暂停。')
+            raise FarmNeedsReview('已解锁地块数量无效。')
         self.log(f'已确认 {count} 块已解锁地块；点击抽查状态，不按作物颜色或外观分类。')
         pending_path = self.data / 'farm_pending.json'
         pending_phase = None
@@ -940,7 +940,7 @@ class FarmRunner:
                 if not isinstance(pending_crop, str) or not pending_crop.strip():
                     raise ValueError('记录的作物名称无效')
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise FarmNeedsReview(f'上次批量操作记录无法确认：{exc}，已暂停。') from exc
+                raise FarmNeedsReview(f'上次批量操作记录无法确认：{exc}') from exc
             obsolete_pending = pending_crop != self.crop_name or (
                 'grid' in pending and pending['grid'] != [list(p) for p in self.vision.grid]
             )
@@ -952,7 +952,7 @@ class FarmRunner:
         if pending_phase:
             expected = state == 'empty' if pending_phase == '收获' else state in ('growing', 'mature')
             if not expected:
-                raise FarmNeedsReview(f'上次{pending_phase}结果仍不确定；不会重复点击，请检查手机。')
+                raise FarmNeedsReview(f'上次{pending_phase}结果仍不确定；保留待确认记录，不会重复点击。')
             self.log(f'已按点击响应抽查确认上次{pending_phase}结果，不重放批量点击。')
             if pending_phase == '播种':
                 self.record_planting(confirmed=True)
@@ -980,7 +980,7 @@ class FarmRunner:
         if state == 'empty':
             position, image = self.crop_position(image)
             if not self.vision.seedbar_visible(image) or self.vision.seed_position(image, self.seed_template) is None:
-                raise FarmNeedsReview('作物栏或预选种子未确认，已暂停。')
+                raise FarmNeedsReview('暂未确认作物栏或预选种子。')
             self.phase = 'sow'
             self.log(f'已确认预选种子，按同一批次播种 {count} 次：{self.crop_name}。')
             self.mark_pending('播种')
@@ -989,7 +989,7 @@ class FarmRunner:
             image = self.close_overlay(self.screenshot(), force=True)
             state, image, _ = self.inspect_plot(image, '播种后抽查')
             if state not in ('growing', 'mature'):
-                raise FarmNeedsReview('播种后抽查仍为空地，结果不确定；不会重复播种，请检查手机。')
+                raise FarmNeedsReview('播种后抽查仍为空地，结果不确定；保留待确认记录。')
             planted = count
             if state == 'mature':
                 self.observed_maturity_at = time.time() + 2

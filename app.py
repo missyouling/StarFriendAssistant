@@ -26,7 +26,8 @@ from crops import PRESETS, CHOICES, CUSTOM, template_path, save_template
 from scheduling import FarmRunLock, ScheduleError, arm_job, cancel_job, read_job
 from scheduled_run import execute_scheduled
 from version import __version__
-from garden_control import close_star_after_planting, GardenControl, GardenCoordinator, run_scheduled_with_recovery
+from garden_control import (close_star_after_planting, GardenControl, GardenCoordinator,
+                            RECOVERY_BACKOFF, RECOVERY_INTERVAL, run_scheduled_with_recovery)
 from garden_alerts import failure_help, is_connection_failure
 from garden_orders import GardenOrders, OrderVision
 from screen_awake import ScreenAwake
@@ -265,9 +266,16 @@ class Device:
         self.command('shell', 'uitest', 'uiInput', 'click', str(x), str(y))
 
     def reconnect_expected(self, expected):
-        actual = self.connect()
-        if actual != expected:
-            raise RuntimeError(f'设备已变化：原设备 {expected}，当前设备 {actual}；停止以避免误操作。')
+        try:
+            actual = self.connect()
+            if actual != expected:
+                raise ConnectionError(f'设备已变化：正在等待原设备 {expected}，当前设备 {actual}。')
+        except Exception:
+            self.device = expected
+            self.screen_size = None
+            self._page_positions.clear()
+            self._friend_search = None
+            raise
         return actual
 
     def check_connection(self, target, timeout):
@@ -707,7 +715,7 @@ class App:
         ttk.Checkbutton(farm, text='设备端批量点击（推荐：一条命令最多 24 次；暂停在本组结束后生效）', variable=self.farm_device_batch, command=lambda: self.save_farm_preference('device_batch')).pack(anchor='w')
         ttk.Checkbutton(farm, text='检查前台并尝试自动打开鸿蒙星空（需要手机解锁）', variable=self.farm_auto_open, command=lambda: self.save_farm_preference('auto_open')).pack(anchor='w')
         ttk.Checkbutton(farm, text='本轮后关闭窗口，并由 Windows 到时启动下一轮（需已登录）', variable=self.farm_schedule, command=lambda: self.save_farm_preference('scheduled')).pack(anchor='w')
-        ttk.Checkbutton(farm, text='异常后自动恢复（60 秒后重启鸿蒙星空，最多尝试 3 次）', variable=self.farm_auto_recover, command=lambda: self.save_farm_preference('auto_recover')).pack(anchor='w')
+        ttk.Checkbutton(farm, text='异常后自动恢复（普通循环持续重试，Windows 定时种植最多 3 次）', variable=self.farm_auto_recover, command=lambda: self.save_farm_preference('auto_recover')).pack(anchor='w')
         friend_row = ttk.Frame(farm); friend_row.pack(fill='x', pady=4)
         ttk.Checkbutton(friend_row, text='种植等待时自动采集好友', variable=self.farm_friend_harvest, command=lambda: self.save_farm_preference('friend_harvest')).pack(side='left')
         self.close_star_check = ttk.Checkbutton(farm, text='自动种植完成后关闭鸿蒙星空元服务（下次检查时自动打开）', variable=self.farm_close_star, command=lambda: self.save_farm_preference('close_star_after_planting'))
@@ -1132,18 +1140,20 @@ class App:
             with FarmRunLock(DATA):
                 alerts.clear(suspended=False)
                 alerts.bind(device.hdc, device.address)
-                for attempt in range(1, 4):
+                attempt = 0
+                while not self.stop.is_set() and (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
+                    attempt += 1
                     try:
                         target = device.connect()
                         alerts.bind(device.hdc, target, connection_restored=True)
                         break
-                    except NoAuthorizedUsbPhone:
-                        raise
                     except Exception as exc:
-                        self.log(f'手机连接失败（{attempt}/3）：{exc}')
+                        self.log(f'第 {attempt} 次手机连接失败：{exc}')
                         if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
                             return
-                        if not control.auto_recover or attempt == 3:
+                        if not control.auto_recover:
+                            if isinstance(exc, NoAuthorizedUsbPhone):
+                                raise
                             self.log('手机未连接，任务已暂停，请检查连接与授权。')
                             if control.farm_enabled.is_set():
                                 alerts.warn('种植已暂停', failure_help(exc, device.address))
@@ -1151,13 +1161,20 @@ class App:
                         if control.farm_enabled.is_set():
                             title = '种植连接异常' if is_connection_failure(exc) else '种植受阻'
                             alerts.warn(title, failure_help(exc, device.address))
-                        self.log('60 秒后重新检查手机连接；可随时暂停。')
-                        retry_at = time.monotonic() + 60
+                        delay = RECOVERY_INTERVAL if attempt <= 3 else RECOVERY_BACKOFF
+                        self.log(f'{delay} 秒后重新检查手机连接；可随时暂停。')
+                        retry_at = time.monotonic() + delay
                         while (time.monotonic() < retry_at and not self.stop.is_set() and
+                               control.auto_recover and
                                (control.farm_enabled.is_set() or control.friend_enabled.is_set())):
                             control.wait(retry_at - time.monotonic())
-                        if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
+                        if not control.auto_recover:
+                            self.log('已关闭自动恢复，停止重试手机连接。')
                             return
+                else:
+                    return
+                if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
+                    return
                 def make_farm(config, stop):
                     return FarmRunner(device, ROOT / 'assets' / 'farm', DATA, config['name'],
                                       config['minutes'], Path(config['template']), stop, self.log,

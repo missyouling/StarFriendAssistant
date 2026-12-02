@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -89,7 +90,8 @@ class GardenOrderTests(unittest.TestCase):
                 (self.orders.vision.frame(covered), 42),
                 (self.orders.vision.frame(ready), 43),
                 (self.orders.vision.frame(timer), 48)]) as capture, patch.object(
-                self.orders, 'read_timer', return_value=120):
+                self.orders, 'read_timer', return_value=120), patch(
+                'garden_orders.time.monotonic', return_value=50):
             self.orders.step(ready, 41)
         self.assertEqual(capture.call_count, 3)
         self.runner.wait.assert_called_once_with(.35)
@@ -98,6 +100,41 @@ class GardenOrderTests(unittest.TestCase):
             call((925, 1063), 6, interval_ms=600, reference=REFERENCE_SIZE),
         ])
         self.assertFalse(self.orders.uncertain_submission)
+
+    def test_expiring_timer_keeps_pending_and_after_midnight_only_fresh_ready_rows_are_tapped(self):
+        self.orders.save(OrderCount(6, 0))
+        frame = self.orders.vision.frame(Image.new('RGB', (10, 10)))
+        original_point, fresh_point = (925, 1063), (919, 1061)
+        with patch.object(self.orders, 'capture', return_value=(frame, 41)), patch.object(
+                self.orders, 'read_bubble', return_value=('ready', original_point)), patch.object(
+                self.orders, 'verify_submission', side_effect=[
+                    ('ready', original_point, 43), ('timer', object(), 48)]), patch.object(
+                self.orders, 'read_timer', return_value=0), patch('garden_orders.time.monotonic', return_value=50):
+            self.orders.step()
+        self.assertEqual(self.orders.due, 55)
+        self.assertTrue(self.orders.uncertain_submission)
+
+        with patch('garden_orders.date') as today:
+            today.today.return_value = date.today() + timedelta(days=1)
+            restarted = GardenOrders(self.runner, ASSETS, self.publish)
+            self.assertIsNone(restarted.count)
+            self.assertTrue(restarted.uncertain_submission)
+            with patch.object(restarted, 'capture', return_value=(frame, 55)), patch.object(
+                    restarted, 'scan_rows', return_value=(OrderCount(2, 4), frame)) as scan, patch.object(
+                    restarted.vision, 'panel', return_value=(1, 1, 3, 3)), patch.object(
+                    restarted, 'close_panel', return_value=(frame, 56)), patch.object(
+                    restarted, 'read_bubble', return_value=('ready', fresh_point)), patch.object(
+                    restarted, 'verify_submission', return_value=('timer', object(), 60)), patch.object(
+                    restarted, 'read_timer', return_value=120), patch('garden_orders.time.monotonic', return_value=61):
+                restarted.step()
+            scan.assert_called_once()
+            self.assertFalse(restarted.uncertain_submission)
+            self.assertEqual(restarted.due, 180)
+        self.assertEqual(self.runner.click_batch_on_device.call_args_list, [
+            call(original_point, 6, interval_ms=100, reference=REFERENCE_SIZE),
+            call(original_point, 6, interval_ms=600, reference=REFERENCE_SIZE),
+            call(fresh_point, 2, interval_ms=600, reference=REFERENCE_SIZE),
+        ])
 
     def test_unreadable_bubble_stops_after_bounded_rechecks_without_extra_taps(self):
         self.orders.save(OrderCount(5, 1))
@@ -159,3 +196,52 @@ class GardenOrderTests(unittest.TestCase):
         self.assertTrue(orders.step.call_args.kwargs['manual'])
         self.assertFalse(orders.step.call_args.kwargs['can_submit']())
         self.assertTrue(control.finish_if_idle())
+
+    def test_order_panel_failure_rechecks_on_its_own_deadline_without_stopping_other_tasks(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({})
+        control.start_friends()
+        orders = Mock(due=0)
+        orders.step.side_effect = [OrderPanelBlocked('气泡被遮挡'), None]
+        worker = GardenCoordinator(self.runner.device, control, None, None, Mock(),
+                                   make_orders=lambda: orders)
+        worker.farm_due = 900
+        worker.friend_due = 200
+        with patch('garden_control.time.monotonic', return_value=50) as now:
+            worker.service_orders(object(), 41)
+            now.return_value = 59
+            worker.service_orders()
+            orders.step.assert_called_once()
+            self.assertTrue(control.farm_enabled.is_set())
+            self.assertTrue(control.friend_enabled.is_set())
+            self.assertEqual(worker.farm_due, 900)
+            self.assertEqual(worker.friend_due, 200)
+            now.return_value = 60
+            worker.service_orders()
+        self.assertEqual(orders.step.call_count, 2)
+        self.assertEqual(orders.step.call_args.args, (None, None))
+        self.assertIsNone(worker.order_retry)
+
+    def test_persistent_order_panel_failure_reopens_garden_and_keeps_retrying(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({})
+        orders = Mock(due=0)
+        orders.step.side_effect = [OrderPanelBlocked('入口被遮挡')] * 3 + [
+            FarmStopped('倒计时未能读清'), None,
+        ]
+        worker = GardenCoordinator(self.runner.device, control, None, None, Mock(),
+                                   make_orders=lambda: orders)
+        with patch('garden_control.time.monotonic') as now, patch.object(
+                worker, 'restore_garden', return_value=True) as restore:
+            for current in (0, 10, 70, 130, 429):
+                now.return_value = current
+                worker.service_orders()
+            self.assertEqual(orders.step.call_count, 4)
+            self.assertEqual(worker.order_retry[0], 430)
+            restore.assert_called_once_with('种植')
+            now.return_value = 430
+            worker.service_orders()
+        self.assertEqual(orders.step.call_count, 5)
+        self.assertEqual(restore.call_args_list, [call('种植'), call('种植')])
+        self.assertIsNone(worker.order_retry)
+        self.assertTrue(control.farm_enabled.is_set())

@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 import farm
+from garden_control import GardenControl, GardenCoordinator
 
 ASSETS = Path(__file__).resolve().parents[1] / 'assets' / 'farm'
 
@@ -137,6 +138,52 @@ class FarmInteractionTests(unittest.TestCase):
             state = json.loads((Path(folder)/'farm_state.json').read_text(encoding='utf-8'))
             self.assertFalse(state['confirmed'])
             self.assertTrue((Path(folder)/'farm_pending.json').exists())
+
+    def test_uncertain_sowing_restarts_until_countdown_confirms_original_batch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(
+                folder, ['seedbar', 'after_sow', *(['seedbar'] * 4), 'growing'], count=3)
+            device.device = 'phone'
+            device.reconnect_expected = Mock(return_value='phone')
+            device.command = Mock()
+            runner.diagnostic = Mock()
+            control = GardenControl(runner.stop)
+            control.start_farm({'auto_recover': True})
+            pending = Path(folder) / 'farm_pending.json'
+            clock = [0]
+            restarts = []
+
+            def wait(seconds):
+                clock[0] += min(seconds, 1)
+                if clock[0] > 480:
+                    runner.stop.set()
+
+            def start_star():
+                self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['phase'], '播种')
+                restarts.append(clock[0])
+
+            original_cycle = runner.run_cycle
+
+            def run_cycle():
+                result = original_cycle()
+                runner.stop.set()
+                return result
+
+            control.wait = wait
+            device.start_star_service = start_star
+            worker = GardenCoordinator(device, control, lambda *args: runner, Mock(), Mock())
+            with patch.object(runner, 'run_cycle', side_effect=run_cycle), patch.object(
+                    runner.stop, 'wait', return_value=False), patch(
+                    'garden_control.time.monotonic', side_effect=lambda: clock[0]):
+                worker.run()
+
+            self.assertEqual(restarts, [60, 120, 180, 480])
+            self.assertEqual(device.command.call_count, 4)
+            seed = (round(180*1260/852), round(1685*2844/1920))
+            self.assertEqual(device.clicks.count(seed), 3)
+            self.assertFalse(pending.exists())
+            state = json.loads((Path(folder)/'farm_state.json').read_text(encoding='utf-8'))
+            self.assertTrue(state['confirmed'])
 
     def test_pending_harvest_with_remaining_plants_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as folder:

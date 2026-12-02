@@ -2,7 +2,7 @@
 import threading
 import time
 
-from farm import FarmDeviceLocked, FarmStopped, FarmNeedsReview, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
+from farm import FarmDeviceLocked, FarmStopped, STAR_BUNDLE, runner_next_check_seconds, run_scheduled_cycle
 from garden_alerts import connection_help, failure_help, is_connection_failure
 from garden_orders import OrderPanelBlocked
 
@@ -10,6 +10,9 @@ from garden_orders import OrderPanelBlocked
 CONNECTION_CHECK_INTERVAL = 30
 CONNECTION_CHECK_TIMEOUT = 5
 CONNECTION_CHECK_DEADLINE_MARGIN = 15
+RECOVERY_INTERVAL = 60
+RECOVERY_BACKOFF = 300
+ORDER_RECHECK_INTERVAL = 10
 
 
 class GardenControl:
@@ -123,6 +126,8 @@ class GardenCoordinator:
         self.make_orders = make_orders
         self.orders = None
         self.orders_need_open = False
+        self.order_retry = None
+        self.order_failures = 0
         self.farm = None
         self.friend = None
         self.generation = -1
@@ -134,6 +139,7 @@ class GardenCoordinator:
         self.connection_failures = 0
         self.failures = {'种植': 0, '好友采集': 0}
         self.recovery_attempts = {'种植': 0, '好友采集': 0}
+        self.retries = {}
 
     def set_farm(self):
         with self.control.lock:
@@ -145,6 +151,8 @@ class GardenCoordinator:
             self.farm_due = None
             self.connection_check_due = None
             self.connection_failures = 0
+            self.retries.pop('种植', None)
+            self.recovery_attempts['种植'] = 0
 
     def check_waiting_connection(self):
         now = time.monotonic()
@@ -176,6 +184,102 @@ class GardenCoordinator:
         else:
             self.control.pause_friends()
 
+    def restore_garden(self, failed, *, force_restart=False):
+        c = self.control
+        enabled = c.farm_enabled if failed == '种植' else c.friend_enabled
+        if self.expected_device and hasattr(self.device, 'reconnect_expected'):
+            self.device.reconnect_expected(self.expected_device)
+        if c.stop_all.is_set() or not enabled.is_set() or not c.auto_recover:
+            return False
+        try:
+            self.device.foreground_bundles()
+        except FarmDeviceLocked:
+            raise
+        except Exception as exc:
+            if is_connection_failure(exc):
+                raise
+        # The garden may have recovered while the retry timer was running.
+        if not force_restart and failed == '好友采集' and self.friend is not None:
+            try:
+                from friend_harvest import FriendHarvester
+                helper = FriendHarvester(self.friend)
+                if helper.match(helper.frame(), 'friends_button')[0] >= .78:
+                    self.log('恢复计时期间已回到自己的花园，继续检查。')
+                    self.friend = None
+                    return True
+            except FarmDeviceLocked:
+                raise
+            except Exception:
+                pass
+        self.log('正在退出并重新打开手机上的鸿蒙星空。')
+        self.device.command('shell', 'aa', 'force-stop', STAR_BUNDLE)
+        if c.stop_all.wait(1) or not enabled.is_set() or not c.auto_recover:
+            return False
+        if (c.farm_config or {}).get('overlay_when_star_closed'):
+            try:
+                state = self.device.set_overlay_visibility(False)
+                self.log(f'异常恢复：星空打开前悬浮窗：{state}。')
+            except Exception as overlay_exc:
+                self.log(f'异常恢复：悬浮窗临时隐藏未确认：{overlay_exc}；继续重新打开星空。')
+        if c.stop_all.is_set() or not enabled.is_set() or not c.auto_recover:
+            return False
+        self.device.start_star_service()
+        checker = self.farm if self.farm is not None and c.farm_enabled.is_set() else self.make_friend()
+        old_auto = checker.auto_open
+        try:
+            checker.auto_open = True
+            checker.prepare_garden()
+        finally:
+            checker.auto_open = old_auto
+        self.friend = None
+        self.orders_need_open = False
+        self.log('已重新打开鸿蒙星空并确认花园；将重新检查实际状态。')
+        return True
+
+    def defer_recovery(self, failed, error):
+        self.log(f'{failed}异常：{error}')
+        self.retries.pop(failed, None)
+        runner = self.farm if failed == '种植' else self.friend
+        if runner is not None and not self.recovery_attempts[failed]:
+            runner.diagnostic(str(error))
+        if not self.control.auto_recover or isinstance(error, FarmDeviceLocked):
+            self.pause_failed(failed, error)
+            return
+        backed_off = self.recovery_attempts[failed] >= 3
+        delay = RECOVERY_BACKOFF if backed_off else RECOVERY_INTERVAL
+        self.retries[failed] = time.monotonic() + delay, error
+        action = '重启鸿蒙星空并复查' if backed_off or failed == '种植' else '自动恢复'
+        self.log(f'{failed}将在 {delay} 秒后{action}；可随时暂停。')
+        if failed == '种植' and self.alerts:
+            title = '种植连接异常' if is_connection_failure(error) else '种植受阻'
+            self.alerts.warn(title, failure_help(error, self.device.address) + f' {delay} 秒后自动重试。')
+
+    def retry_ready(self, failed, enabled):
+        retry = self.retries.get(failed)
+        if not enabled.is_set():
+            self.retries.pop(failed, None)
+            self.recovery_attempts[failed] = 0
+            return False
+        if retry is None:
+            return True
+        if not self.control.auto_recover:
+            self.retries.pop(failed, None)
+            self.pause_failed(failed, retry[1])
+        elif time.monotonic() >= retry[0]:
+            force_restart = self.recovery_attempts[failed] >= 3
+            self.recovery_attempts[failed] += 1
+            try:
+                if self.restore_garden(failed, force_restart=force_restart):
+                    self.retries.pop(failed, None)
+                    if failed == '种植':
+                        self.farm_due = time.monotonic()
+                    else:
+                        self.friend_due = time.monotonic()
+                    return True
+            except Exception as exc:
+                self.defer_recovery(failed, exc)
+        return False
+
     def recover(self, failed, error):
         """Return a lock-screen error for the scheduled caller when recovery must stop."""
         c = self.control
@@ -186,10 +290,6 @@ class GardenCoordinator:
         if isinstance(error, FarmDeviceLocked):
             self.pause_failed(failed, error)
             return error
-        if isinstance(error, FarmNeedsReview):
-            self.log(f'{failed}需要人工检查，已暂停该任务；不通过重启重复识别或批量操作。')
-            self.pause_failed(failed, error)
-            return
         self.failures[failed] += 1
         if self.failures[failed] > 3:
             self.log(f'{failed}连续恢复后仍失败，已暂停，请检查手机。')
@@ -208,7 +308,7 @@ class GardenCoordinator:
                 self.pause_failed(failed, error)
                 return
             attempt = self.recovery_attempts[failed] + 1
-            recovery_at = time.monotonic() + 60
+            recovery_at = time.monotonic() + RECOVERY_INTERVAL
             self.log(f'异常恢复将在 60 秒后尝试（{attempt}/3）；种植到期时优先恢复。')
             while not c.stop_all.is_set() and (c.farm_enabled.is_set() or c.friend_enabled.is_set()):
                 now = time.monotonic()
@@ -228,44 +328,7 @@ class GardenCoordinator:
             if c.stop_all.is_set() or not (c.farm_enabled.is_set() or c.friend_enabled.is_set()): return
             self.recovery_attempts[failed] += 1
             try:
-                if self.expected_device and hasattr(self.device, 'reconnect_expected'):
-                    self.device.reconnect_expected(self.expected_device)
-                    if failed == '种植' and self.alerts and is_connection_failure(error):
-                        self.alerts.clear()
-                # A user or a transient condition may have restored the page
-                # while the recovery timer was running. Check before restarting.
-                if failed == '好友采集' and self.friend is not None:
-                    try:
-                        from friend_harvest import FriendHarvester
-                        helper = FriendHarvester(self.friend)
-                        if helper.match(helper.frame(), 'friends_button')[0] >= .78:
-                            self.log('恢复计时期间已回到自己的花园，继续检查，不重启元服务。')
-                            self.friend_due = time.monotonic()
-                            self.friend = None
-                            return
-                    except Exception:
-                        pass
-                self.log('正在退出并重新打开手机上的鸿蒙星空。')
-                self.device.command('shell', 'aa', 'force-stop', STAR_BUNDLE)
-                if c.stop_all.wait(1): return
-                if (c.farm_config or {}).get('overlay_when_star_closed'):
-                    try:
-                        state = self.device.set_overlay_visibility(False)
-                        self.log(f'异常恢复：星空打开前悬浮窗：{state}。')
-                    except Exception as overlay_exc:
-                        self.log(f'异常恢复：悬浮窗临时隐藏未确认：{overlay_exc}；继续重新打开星空。')
-                self.device.start_star_service()
-                # A fresh runner checks the screen before any crop or friend action.
-                checker = self.farm if self.farm is not None and c.farm_enabled.is_set() else self.make_friend()
-                old_auto = checker.auto_open
-                try:
-                    checker.auto_open = True
-                    checker.prepare_garden()
-                finally:
-                    checker.auto_open = old_auto
-                self.log('已重新打开鸿蒙星空并确认花园；将重新检查实际状态。')
-                if c.farm_enabled.is_set() and failed == '种植': self.farm_due = time.monotonic()
-                self.friend_due = time.monotonic()
+                self.restore_garden(failed)
                 return
             except Exception as exc:
                 error = exc
@@ -283,19 +346,36 @@ class GardenCoordinator:
 
     def service_orders(self, image=None, started=None):
         c = self.control
-        if self.make_orders is None:
+        if self.make_orders is None or c.stop_all.is_set():
             return
         manual = c.take_order_count_request()
         if not manual and not c.farm_enabled.is_set():
+            return
+        retry = self.order_retry
+        if not manual and retry is not None and time.monotonic() < retry[0]:
             return
         try:
             if self.orders is None:
                 self.orders = self.make_orders()
             self.orders.load_today()
-            if not manual:
+            if not manual and retry is None:
                 due = self.orders.due
                 if (due is None and image is None) or (due is not None and due > time.monotonic()):
                     return
+            if retry is not None:
+                # Always start from a current frame after an unconfirmed order action.
+                image = None
+                error = retry[1]
+                needs_restart = self.order_failures > 3 or (
+                    isinstance(error, OrderPanelBlocked) and self.order_failures == 3
+                )
+                if (needs_restart and not isinstance(error, FarmDeviceLocked) and
+                        c.auto_recover and c.farm_enabled.is_set()):
+                    if not self.restore_garden('种植'):
+                        return
+                elif (is_connection_failure(error) or
+                      is_connection_failure(error.__cause__)) and self.expected_device:
+                    self.device.reconnect_expected(self.expected_device)
             if self.friend is not None:
                 from friend_harvest import FriendHarvester
                 FriendHarvester(self.friend).ensure_home()
@@ -309,16 +389,23 @@ class GardenCoordinator:
             self.orders.step(image, started, manual=manual,
                              can_submit=lambda: c.farm_enabled.is_set() and not c.stop_all.is_set())
         except Exception as exc:
-            if self.orders is not None:
-                self.orders.due = None
-                self.orders.status('请检查手机画面或手动清点')
             if c.stop_all.is_set():
                 return
             self.log(f'花园订单：{exc}')
-            if isinstance(exc, OrderPanelBlocked):
-                c.pause_farm()
-                c.pause_friends()
-                self.log('已暂停种植和好友采集，请确认手机已回到花园。')
+            if not c.farm_enabled.is_set():
+                if self.orders is not None:
+                    self.orders.status('清点未完成')
+                return
+            self.order_failures += 1
+            delay = (ORDER_RECHECK_INTERVAL if self.order_failures == 1 else
+                     RECOVERY_INTERVAL if self.order_failures <= 3 else RECOVERY_BACKOFF)
+            self.order_retry = time.monotonic() + delay, exc
+            if self.orders is not None:
+                self.orders.status(f'{delay} 秒后复查')
+            self.log(f'花园订单将在 {delay} 秒后自动复查。')
+        else:
+            self.order_retry = None
+            self.order_failures = 0
 
     def run(self):
         from friend_harvest import FriendHarvester
@@ -328,6 +415,7 @@ class GardenCoordinator:
                 return
             if c.farm_enabled.is_set():
                 self.set_farm()
+            if self.retry_ready('种植', c.farm_enabled):
                 if self.farm_due is None or time.monotonic() >= self.farm_due:
                     try:
                         if self.friend is not None:
@@ -337,7 +425,6 @@ class GardenCoordinator:
                             if c.farm_config and 'minutes' in c.farm_config:
                                 self.farm.minutes = c.farm_config['minutes']
                         _, planted = self.farm.run_cycle()
-                        self.failures['种植'] = 0
                         self.recovery_attempts['种植'] = 0
                         if not c.farm_enabled.is_set(): continue
                         if self.alerts: self.alerts.clear()
@@ -364,27 +451,35 @@ class GardenCoordinator:
                         if c.stop_all.is_set(): break
                         if not c.farm_enabled.is_set():
                             self.log('自动种植已由用户暂停。'); continue
-                        self.recover('种植', exc)
+                        self.defer_recovery('种植', exc)
                     continue
                 if self.alerts and self.expected_device:
                     self.check_waiting_connection()
             self.service_orders()
+            if not c.friend_enabled.is_set():
+                self.retry_ready('好友采集', c.friend_enabled)
             if c.friend_enabled.is_set() and time.monotonic() >= self.friend_due:
-                deadlines = [self.farm_due] if c.farm_enabled.is_set() and self.farm_due is not None else []
-                if c.farm_enabled.is_set() and self.orders is not None and self.orders.due is not None:
-                    deadlines.append(self.orders.due)
+                deadlines = []
+                if c.farm_enabled.is_set():
+                    farm_retry = self.retries.get('种植')
+                    farm_deadline = farm_retry[0] if farm_retry is not None else self.farm_due
+                    order_deadline = (self.order_retry[0] if self.order_retry is not None else
+                                      self.orders.due if self.orders is not None else None)
+                    deadlines.extend(due for due in (farm_deadline, order_deadline) if due is not None)
                 deadline = min(deadlines, default=float('inf'))
                 if deadline - time.monotonic() < 30:
                     c.wait(max(0, deadline - time.monotonic())); continue
+                if not self.retry_ready('好友采集', c.friend_enabled):
+                    c.wait(1)
+                    continue
                 try:
                     self.friend = self.make_friend()
                     FriendHarvester(self.friend).run(
                         deadline, should_stop=lambda: c.order_count_requested.is_set() or
                         not c.friend_enabled.is_set() or (c.farm_enabled.is_set() and
-                        (self.farm_due is None or c.farm_generation != self.generation)))
-                    self.failures['好友采集'] = 0
+                        c.farm_generation != self.generation))
                     self.recovery_attempts['好友采集'] = 0
-                    farm_request_pending = c.farm_enabled.is_set() and (self.farm_due is None or c.farm_generation != self.generation)
+                    farm_request_pending = c.farm_enabled.is_set() and c.farm_generation != self.generation
                     if (c.friend_enabled.is_set() and not farm_request_pending and
                             not c.order_count_requested.is_set() and deadline - time.monotonic() > 30):
                         self.friend_due = time.monotonic() + 120
@@ -401,14 +496,14 @@ class GardenCoordinator:
                         except Exception as home_exc:
                             self.log(f'暂停后暂未确认回家：{home_exc}；种植检查时会再确认。')
                         continue
-                    self.recover('好友采集', exc)
+                    self.defer_recovery('好友采集', exc)
                 continue
             c.wait(1)
 
 
 def close_star_after_planting(device, log, overlay_when_star_closed=False):
     device.command('shell', 'aa', 'force-stop', STAR_BUNDLE)
-    log('已发送关闭鸿蒙星空命令；下次种植检查时将自动检测并打开。')
+    log('已发送关闭鸿蒙星空命令；下次检查花园时将按需重新打开。')
     if overlay_when_star_closed:
         try:
             state = device.set_overlay_visibility(True)

@@ -1,7 +1,7 @@
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from garden_control import GardenControl, GardenCoordinator, run_scheduled_with_recovery, close_star_after_planting
 from farm import (FarmDeviceLocked, FarmForegroundUnavailable, FarmNeedsReview, FarmRunner,
@@ -10,6 +10,69 @@ from garden_alerts import GardenAlerts, is_connection_failure
 
 
 class GardenControlTests(unittest.TestCase):
+    def test_startup_rechecks_until_usb_phone_is_connected(self):
+        from app import App, NoAuthorizedUsbPhone
+
+        stop = threading.Event()
+        control = GardenControl(stop)
+        control.start_farm({})
+        clock = [0]
+        control.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        device = MagicMock(address='')
+        device.connect.side_effect = [NoAuthorizedUsbPhone()] * 4 + ['phone']
+        app = MagicMock(stop=stop)
+        app.launch.side_effect = lambda work: work(device)
+        with patch('app.time.monotonic', side_effect=lambda: clock[0]), patch('app.FarmRunLock'), patch(
+                'app.GardenCoordinator') as coordinator:
+            App.launch_garden(app, control)
+        self.assertEqual(clock[0], 480)
+        self.assertEqual(device.connect.call_count, 5)
+        app.start_screen_awake.assert_called_once_with(device, 'phone')
+        coordinator.return_value.run.assert_called_once()
+
+    def test_live_loop_recovers_after_three_failed_reconnects_and_keeps_friend_checks_running(self):
+        stop = MagicMock()
+        stop.is_set.return_value = stop.wait.return_value = False
+        control = GardenControl(stop)
+        control.start_farm({'auto_recover': True})
+        control.start_friends()
+        clock = [0]
+        control.wait = lambda seconds: clock.__setitem__(0, clock[0] + min(seconds, 1))
+        farm = MagicMock(retry_soon=False, observed_maturity_at=None, data='.', crop_name='test', minutes=1)
+        device = MagicMock(device='phone')
+        device.reconnect_expected.side_effect = [ConnectionError('offline')] * 3 + ['phone']
+
+        def crop_cycle():
+            if farm.run_cycle.call_count == 1:
+                raise ConnectionError('offline')
+            stop.is_set.return_value = True
+            return 0, 0
+
+        farm.run_cycle.side_effect = crop_cycle
+        friend = MagicMock()
+        worker = GardenCoordinator(device, control, lambda *args: farm, MagicMock(), MagicMock())
+        with patch('garden_control.time.monotonic', side_effect=lambda: clock[0]), patch(
+                'friend_harvest.FriendHarvester', return_value=friend):
+            worker.run()
+        self.assertEqual(clock[0], 480)
+        self.assertEqual(device.reconnect_expected.call_args_list, [call('phone')] * 4)
+        device.command.assert_called_once_with('shell', 'aa', 'force-stop', 'com.atomicservice.6917586830203553346')
+        device.start_star_service.assert_called_once()
+        farm.prepare_garden.assert_called_once()
+        self.assertEqual(farm.run_cycle.call_count, 2)
+        self.assertTrue(control.farm_enabled.is_set())
+        self.assertTrue(control.friend_enabled.is_set())
+        self.assertGreater(friend.run.call_count, 0)
+
+    def test_failed_reconnect_keeps_device_commands_pinned_to_original_phone(self):
+        from app import Device
+
+        device = Device('hdc', 'ocr')
+        with patch.object(device, 'connect', return_value='other'):
+            with self.assertRaisesRegex(ConnectionError, '正在等待原设备'):
+                device.reconnect_expected('original')
+        self.assertEqual(device.device, 'original')
+
     def test_unknown_foreground_and_reconnect_failures_update_one_notification(self):
         control = GardenControl(threading.Event())
         control.start_farm({'auto_recover': True})
@@ -55,18 +118,61 @@ class GardenControlTests(unittest.TestCase):
         device.check_connection.assert_called_with('phone', timeout=5)
         device.reconnect_expected.assert_not_called()
 
-    def test_ambiguous_interaction_pauses_without_restart_or_replay(self):
-        control = GardenControl(threading.Event())
-        control.start_farm({'auto_recover': True})
-        device = MagicMock()
+    def test_scheduled_cycle_restarts_to_recheck_ambiguous_interaction(self):
         runner = MagicMock()
-        coordinator = GardenCoordinator(device, control, lambda *a: runner, lambda: runner, lambda msg: None)
-        coordinator.farm = runner
-        coordinator.recover('种植', FarmNeedsReview('点击响应无法确认'))
-        self.assertFalse(control.farm_enabled.is_set())
+        runner.stop.is_set.return_value = runner.stop.wait.return_value = False
+        clock = [0]
+        with patch('garden_control.run_scheduled_cycle', side_effect=[
+                FarmNeedsReview('点击响应无法确认'), (0, 0)]) as cycle, patch(
+                'garden_control.time.monotonic', side_effect=lambda: clock[0]), patch.object(
+                GardenControl, 'wait', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            self.assertEqual(run_scheduled_with_recovery(runner, True), (0, 0))
+        self.assertEqual(clock[0], 60)
+        self.assertEqual(cycle.call_count, 2)
+        runner.device.command.assert_called_once_with(
+            'shell', 'aa', 'force-stop', 'com.atomicservice.6917586830203553346')
+        runner.device.start_star_service.assert_called_once()
+        runner.prepare_garden.assert_called_once()
+        runner.diagnostic.assert_called_once()
+
+    def test_five_minute_friend_retry_restarts_even_if_home_is_visible(self):
+        stop = MagicMock()
+        stop.is_set.return_value = stop.wait.return_value = False
+        control = GardenControl(stop)
+        control.start_friends()
+        device = MagicMock(device='phone')
+        worker = GardenCoordinator(device, control, MagicMock(), MagicMock(), MagicMock())
+        worker.friend = MagicMock()
+        worker.recovery_attempts['好友采集'] = 3
+        helper = MagicMock()
+        helper.match.return_value = (.99, (0, 0))
+        with patch('garden_control.time.monotonic', return_value=10) as now, patch(
+                'friend_harvest.FriendHarvester', return_value=helper):
+            worker.defer_recovery('好友采集', RuntimeError('画面未确认'))
+            now.return_value = 309
+            self.assertFalse(worker.retry_ready('好友采集', control.friend_enabled))
+            device.command.assert_not_called()
+            now.return_value = 310
+            self.assertTrue(worker.retry_ready('好友采集', control.friend_enabled))
+        helper.match.assert_not_called()
+        device.command.assert_called_once_with('shell', 'aa', 'force-stop', 'com.atomicservice.6917586830203553346')
+        device.start_star_service.assert_called_once()
+
+    def test_five_minute_retry_detects_locked_phone_before_stopping_star(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({})
+        device = MagicMock(device='phone')
+        device.foreground_bundles.side_effect = FarmDeviceLocked()
+        worker = GardenCoordinator(device, control, MagicMock(), MagicMock(), MagicMock())
+        worker.recovery_attempts['种植'] = 3
+        with patch('garden_control.time.monotonic', return_value=10) as now:
+            worker.defer_recovery('种植', FarmNeedsReview('点击响应无法确认'))
+            now.return_value = 310
+            self.assertFalse(worker.retry_ready('种植', control.farm_enabled))
+        device.reconnect_expected.assert_called_once_with('phone')
         device.command.assert_not_called()
         device.start_star_service.assert_not_called()
-        runner.diagnostic.assert_called_once()
+        self.assertFalse(control.farm_enabled.is_set())
 
     def test_locked_ability_start_bypasses_desktop_fallback_and_recovery(self):
         from app import Device
