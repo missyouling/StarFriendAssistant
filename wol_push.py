@@ -1,5 +1,7 @@
 """Windows pairing storage and the authenticated business sender client."""
 import ctypes
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -10,7 +12,7 @@ from dataclasses import asdict, dataclass
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from wol_control import WolControlLock
@@ -125,7 +127,7 @@ def _push_result(status, reply, token, bearer):
     reason = reply.get('errorCode')
     if reason not in ('KIND_NOT_ENABLED', 'PUSH_REJECTED', 'PUSH_UNAVAILABLE', 'TOKEN_INVALID',
                       'UNAUTHORIZED', 'INVALID_EVENT', 'EVENT_EXPIRED', 'INVALID_BODY_SIZE',
-                      'JSON_REQUIRED', 'NOT_FOUND'):
+                      'JSON_REQUIRED', 'NOT_FOUND', 'SUBSCRIPTION_REQUIRED'):
         reason = f'HTTP_{status}'
     code = reply.get('huaweiCode', reply.get('code'))
     request_id = reply.get('requestId')
@@ -156,6 +158,7 @@ class PushSender:
         elif parsed.scheme != 'https':
             raise ValueError('WOL 发送服务要求 HTTPS')
         self.url, self.bearer, self.timeout = url, bearer, timeout
+        self.ca_file = ca_file
         handlers = [ProxyHandler({}), _NoRedirect()]
         if ca_file and not mock:
             handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)))
@@ -173,6 +176,28 @@ class PushSender:
         except (OSError, ValueError):
             log('WOL 发送服务配置无效，请检查地址、模式、发送鉴权和 CA 文件。')
             return None
+
+    def harvest_subscription_config(self, token):
+        parsed = urlsplit(self.url)
+        device = hashlib.sha256(token.encode()).hexdigest()
+        credential = hmac.new(self.bearer.encode('ascii'), f'harvest-subscription:{device}'.encode('ascii'),
+                              hashlib.sha256).hexdigest()
+        return dict(url=urlunsplit((parsed.scheme, parsed.netloc, '/wol/harvest-subscription', '', '')),
+                    device=device, credential=credential)
+
+    def harvest_subscription_enabled(self, token):
+        config = self.harvest_subscription_config(token)
+        request = Request(config['url'], json.dumps({'device': config['device']}).encode('ascii'),
+                          headers={'Authorization': 'Bearer ' + config['credential'],
+                                   'Content-Type': 'application/json'})
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                enabled = json.loads(response.read(2048))['enabled']
+                if type(enabled) is bool:
+                    return enabled
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            pass
+        raise RuntimeError('无法查询收获提醒订阅，请检查发送服务是否已更新。')
 
     def send(self, token, event, ttl, is_current):
         payload = {

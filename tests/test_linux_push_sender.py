@@ -14,6 +14,8 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.error import HTTPError
+from urllib.request import Request
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 if importlib.util.find_spec('cryptography') is None:
@@ -141,6 +143,54 @@ class LinuxSenderTests(unittest.TestCase):
             self.event.kind = kind
             self.assertEqual(self.send(self.https_client()).outcome, 'kind_not_enabled')
         self.opener.open.assert_not_called()
+
+    def test_harvest_push_requires_opt_in_and_uses_its_own_notification(self):
+        self.event.kind = 'harvest_reminder'
+        client = self.https_client()
+        self.assertEqual(self.send(client).outcome, 'kind_not_enabled')
+        self.app.categories = enabled_categories('hdc_disconnected,harvest_reminder',
+                                                 f'{DEFAULT_CATEGORIES},harvest_reminder:SUBSCRIPTION')
+        self.assertFalse(client.harvest_subscription_enabled(self.token))
+        self.assertEqual(self.send(client).reason, 'SUBSCRIPTION_REQUIRED')
+        self.opener.open.assert_not_called()
+        config = client.harvest_subscription_config(self.token)
+
+        def set_subscription(device, enabled):
+            request = Request(config['url'], json.dumps({'device': device, 'enabled': enabled}).encode(),
+                              headers={'Authorization': 'Bearer ' + config['credential'],
+                                       'Content-Type': 'application/json'})
+            with client.opener.open(request) as response:
+                return json.loads(response.read())['enabled']
+
+        with self.assertRaises(HTTPError) as denied:
+            set_subscription('a' * 64, True)
+        self.assertEqual(denied.exception.code, 401)
+        denied.exception.close()
+        self.assertTrue(set_subscription(config['device'], True))
+        self.assertTrue(client.harvest_subscription_enabled(self.token))
+        self.assertEqual(self.send(client).outcome, 'accepted')
+        note = json.loads(self.opener.open.call_args.args[0].data)['payload']['notification']
+        self.assertEqual(note['category'], 'SUBSCRIPTION')
+        self.assertEqual(note['title'], '【预约提醒】花园收获提醒')
+        self.assertIn('手动收取', note['body'])
+        self.assertFalse(set_subscription(config['device'], False))
+        self.app.delivery = Delivery(self.database, self.upstream)
+        self.assertEqual(self.send(client).reason, 'SUBSCRIPTION_REQUIRED')
+        self.opener.open.assert_called_once()
+
+    def test_phone_lock_pause_uses_only_the_approved_work_copy(self):
+        kind = 'phone_locked_task_paused'
+        self.event.kind = kind
+        client = self.https_client()
+        self.assertEqual(self.send(client).outcome, 'kind_not_enabled')
+        with self.assertRaises(ValueError):
+            enabled_categories(kind, f'{kind}:MARKETING')
+        self.app.categories = enabled_categories(kind, f'{kind}:WORK')
+        self.assertEqual(self.send(client).outcome, 'accepted')
+        note = json.loads(self.opener.open.call_args.args[0].data)['payload']['notification']
+        self.assertEqual(note['category'], 'WORK')
+        self.assertEqual(note['title'], '手机锁屏，任务已暂停')
+        self.assertEqual(note['body'], '请手动解锁手机，然后在电脑端星友助手中重新启动任务。')
 
     def test_rights_failure_keeps_token_and_explicit_format_failure_invalidates(self):
         client = self.https_client()

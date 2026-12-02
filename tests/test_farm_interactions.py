@@ -18,7 +18,10 @@ class Vision:
         self.grid = [(i//4, i%4) for i in range(count)]
         self.plots = Mock(side_effect=AssertionError('crop appearance must not be used'))
         self.visibly_inconsistent_plants = self.plots
+        self.go_space = object()
 
+    def bgr(self, image): return image
+    def match(self, frame, template): return (0, (0, 0))
     def plot_points(self, image): return [(300+i*5, 1050) for i in range(len(self.grid))]
     def seedbar_visible(self, image): return image == 'seedbar'
     def seed_position(self, image, template): return (180, 1685) if image == 'seedbar' else None
@@ -52,9 +55,17 @@ class FarmInteractionTests(unittest.TestCase):
     def test_countdown_waits_actual_time_without_sowing_or_harvesting(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner(folder, ['growing'])
+            device.device = 'phone'
             with patch('farm.time.time', return_value=1000):
                 self.assertEqual(runner.run_cycle(), (0, 0))
                 self.assertEqual(farm.runner_next_check_seconds(runner, 0), 2334)
+            maturity = Path(folder) / 'farm_maturity.json'
+            self.assertEqual(json.loads(maturity.read_text(encoding='utf-8')),
+                             {'target': 'phone', 'maturity_at': 3334})
+            with patch.object(runner, '_run_cycle', side_effect=farm.FarmStopped):
+                with self.assertRaises(farm.FarmStopped):
+                    runner.run_cycle()
+            self.assertFalse(maturity.exists())
             self.assertEqual(len(device.clicks), 1)
             self.assertFalse((Path(folder)/'farm_pending.json').exists())
             runner.vision.plots.assert_not_called()
@@ -115,11 +126,24 @@ class FarmInteractionTests(unittest.TestCase):
 
     def test_unreadable_countdown_is_not_treated_as_mature(self):
         with tempfile.TemporaryDirectory() as folder:
-            runner, device = self.make_runner(folder, ['both']*3)
+            runner, device = self.make_runner(folder, ['both']*6)
             runner.popup_text = lambda image: ''
             with self.assertRaises(farm.FarmNeedsReview):
                 runner.run_cycle()
-            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(len(device.clicks), 2)
+            self.assertNotEqual(*device.clicks)
+
+    def test_sowing_verification_recovers_without_replaying_batch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(
+                folder, ['seedbar', 'after_sow', 'unreadable', 'unreadable', 'unreadable', 'growing'], count=3)
+            runner.vision.countdown_popup_score = lambda image: .99 if image in ('unreadable', 'growing') else 0
+            self.assertEqual(runner.run_cycle(), (0, 3))
+            self.assertEqual(len(device.clicks), 6)  # initial probe, 3 seeds, 2 verification probes
+            self.assertNotEqual(*device.clicks[-2:])
+            runner.close_overlay.assert_any_call('unreadable')
+            self.assertFalse((Path(folder)/'farm_pending.json').exists())
+            self.assertIsNotNone(runner.observed_maturity_at)
 
     def test_failed_harvest_never_repeats_or_sows(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -230,12 +254,11 @@ class FarmInteractionTests(unittest.TestCase):
             self.assertEqual(len(device.clicks), 1)
             self.assertEqual(pending.read_text(encoding='utf-8'), old)
 
-    def test_failed_ocr_requires_review_instead_of_restarting(self):
+    def test_failed_ocr_retries_within_the_same_probe(self):
         with tempfile.TemporaryDirectory() as folder:
-            runner, device = self.make_runner(folder, ['growing'])
-            runner.popup_text = Mock(side_effect=RuntimeError('OCR 失败'))
-            with self.assertRaisesRegex(farm.FarmNeedsReview, '倒计时识别失败'):
-                runner.run_cycle()
+            runner, device = self.make_runner(folder, ['growing']*2)
+            runner.popup_text = Mock(side_effect=[RuntimeError('OCR 失败'), '00:38:52'])
+            self.assertEqual(runner.run_cycle(), (0, 0))
             self.assertEqual(len(device.clicks), 1)
 
     def test_reward_popup_requires_review_without_repeating_click(self):

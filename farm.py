@@ -16,6 +16,7 @@ VIRTUAL = (852, 1920)
 STAR_BUNDLE = 'com.atomicservice.6917586830203553346'
 BATCH_CLICK_INTERVAL = .6
 MAX_DEVICE_BATCH = 24  # Maximum number of plots in the calibrated 4×6 garden.
+COUNTDOWN_ROI = (80, 800, 790, 1700)
 
 class FarmStopped(Exception):
     pass
@@ -36,6 +37,9 @@ class FarmNeedsReview(FarmStopped):
     """Stop the current cycle until a fresh check can confirm the game state."""
     pass
 
+class PlotResponseUnconfirmed(FarmNeedsReview):
+    """The selected plot did not give a clear response on repeated captures."""
+
 class GardenPositionUnavailable(FarmStopped):
     """The plot grid cannot be located reliably in the current screenshot."""
     pass
@@ -46,17 +50,23 @@ def next_check_seconds(data, crop, minutes, planted, now=None):
     if planted:
         return total + 2
     now = time.time() if now is None else now
+    maturity = confirmed_planting_maturity(data, crop, minutes, now)
+    if maturity is not None:
+        return maturity - now
+    return min(300, max(30, total / 10))
+
+
+def confirmed_planting_maturity(data, crop, minutes, now):
     try:
         state = json.loads((Path(data) / 'farm_state.json').read_text(encoding='utf-8'))
         started = float(state['last_attempt_at'])
         if (state.get('confirmed') is True and state.get('crop') == crop and
             float(state.get('maturity_minutes')) == float(minutes) and started <= now):
-            remaining = started + total - now
-            if remaining > 0:
-                return remaining + 2
+            maturity = started + float(minutes) * 60
+            if maturity > now:
+                return maturity + 2
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    return min(300, max(30, total / 10))
 
 def parse_crop_countdown(text, crop, minutes, allow_growth_label=False):
     """Read one unambiguous HH:MM:SS from the selected crop popup."""
@@ -166,12 +176,12 @@ class FarmVision:
             details.append(dict(name=name, score=float(score), threshold=threshold,
                                 accepted=bool(score >= threshold), roi=list(roi),
                                 box=[x, y, x + template.shape[1], y + template.shape[0]]))
-        region = cv2.resize(frame[800:1250, 80:790], (1420, 900))
-        score, (x, y) = self.match(region, self.countdown_clock)
+        _, score, (x, y) = self.locate_countdown(frame)
+        left, top, _, _ = COUNTDOWN_ROI
+        height, width = self.countdown_clock.shape[:2]
         details.append(dict(name='countdown', score=float(score), threshold=.80,
-                            accepted=bool(score >= .80), roi=[80, 800, 790, 1250],
-                            box=[80+x//2, 800+y//2, 80+(x+self.countdown_clock.shape[1])//2,
-                                 800+(y+self.countdown_clock.shape[0])//2]))
+                            accepted=bool(score >= .80), roi=list(COUNTDOWN_ROI),
+                            box=[left+x//2, top+y//2, left+(x+width)//2, top+(y+height)//2]))
         return details
 
     def diagnostic_image(self, image, details, click=None, phase=''):
@@ -213,9 +223,14 @@ class FarmVision:
             raise GardenPositionUnavailable('部分已解锁地块超出屏幕，请复位花园画面。')
         return points
 
+    def locate_countdown(self, frame):
+        left, top, right, bottom = COUNTDOWN_ROI
+        region = cv2.resize(frame[top:bottom, left:right], None, fx=2, fy=2)
+        score, position = self.match(region, self.countdown_clock)
+        return region, score, position
+
     def countdown_popup_score(self, image):
-        frame = self.bgr(image)[800:1250, 80:790]
-        return self.match(cv2.resize(frame, (1420, 900)), self.countdown_clock)[0]
+        return self.locate_countdown(self.bgr(image))[1]
 
     def detect_grid(self, image, allow_uncertain=False):
         """Locate the visible 4-by-6 board using its own boundary."""
@@ -810,10 +825,8 @@ class FarmRunner:
         return self.device.recognize(region, 'farm_popup', 'chi_sim+eng', '11')
 
     def popup_countdown_text(self, image):
-        normalized = image.resize(VIRTUAL, Image.Resampling.LANCZOS)
-        region = normalized.crop((80, 800, 790, 1250)).resize((1420, 900))
-        frame = cv2.cvtColor(np.asarray(region.convert('RGB')), cv2.COLOR_RGB2BGR)
-        score, (x, y) = self.vision.match(frame, self.vision.countdown_clock)
+        frame, score, (x, y) = self.vision.locate_countdown(self.vision.bgr(image))
+        region = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         if score >= .80:
             # The clock sits immediately before the timer in the moving popup.
             # Include only the digits, excluding the clock and shovel icons.
@@ -825,8 +838,15 @@ class FarmRunner:
                                                  'farm_countdown_digits', 'eng', '7')
                     if parse_crop_countdown(text, self.crop_name, self.minutes) is not None:
                         return text
+                except FarmStopped:
+                    raise
                 except Exception:
                     pass  # Keep the existing wider OCR as a fallback.
+            region = region.crop((max(0, x-100), max(0, y-190),
+                                  min(region.width, x+350), min(region.height, y+70)))
+        else:
+            # Without a matching icon, limit fallback OCR to the original popup area.
+            region = region.crop((0, 0, region.width, 900))
         return self.device.recognize(region, 'farm_countdown', 'chi_sim+eng', '6')
 
     def is_reward_popup(self, image):
@@ -861,9 +881,10 @@ class FarmRunner:
         raise FarmStopped(f'未找到预选作物“{self.crop_name}”，请检查作物栏和种子数量。')
 
     def inspect_plot(self, image, phase):
-        """Click once, then identify the response; never classify crop appearance."""
-        self.phase = {'检查本批状态': 'inspect', '收获后抽查': 'verify_harvest',
-                      '播种后抽查': 'verify_sow'}.get(phase, 'inspect')
+        """Probe the central plot, with one recovery probe if its response is unclear."""
+        probe_phase = {'检查本批状态': 'inspect', '收获后抽查': 'verify_harvest',
+                       '播种后抽查': 'verify_sow'}.get(phase, 'inspect')
+        self.phase = probe_phase
         expected = list(self.vision.grid)
         try:
             points = self.vision.plot_points(image)
@@ -878,11 +899,47 @@ class FarmRunner:
         # near the screen edge is selected, and keep diagnostics reproducible.
         cx = sum(x for x, _ in points) / len(points)
         cy = sum(y for _, y in points) / len(points)
-        index = min(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
-        point = points[index]
-        self.log(f'{phase}：点击第 {index+1}/{len(points)} 块地，坐标 {point}；按同一批次处理。')
-        self.click(point)
-        self.wait(.8)
+        indices = sorted(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
+        for attempt in range(2):
+            index = indices[min(attempt, len(indices)-1)]
+            point = points[index]
+            self.phase = probe_phase
+            self.log(f'{phase}：点击第 {index+1}/{len(points)} 块地，坐标 {point}；按同一批次处理。')
+            self.click(point)
+            self.wait(.8)
+            try:
+                return self.read_plot_response()
+            except PlotResponseUnconfirmed:
+                if attempt:
+                    raise
+                points = self.recover_plot_points(self.last_image, expected)
+                if points is None:
+                    raise
+
+    def recover_plot_points(self, image, expected):
+        self.log('首次抽查未确认，检查是否可以恢复花园并重新抽查；不重放批量操作。')
+        clock = self.vision.countdown_popup_score(image)
+        frame = self.vision.bgr(image)
+        entry = self.vision.match(frame, self.vision.go_space)[0]
+        if clock >= .80:
+            try:
+                image = self.close_overlay(image)
+            except GardenPositionUnavailable:
+                if entry < .88:
+                    return None
+                image = self.reset_garden(image)
+        elif entry >= .88:
+            image = self.reset_garden(image)
+        else:
+            self.log('当前画面缺少可确认的倒计时面板或花园入口，无法安全复查。')
+            return None
+        image = self.detect_daily_grid(image)
+        if list(self.vision.grid) != expected:
+            raise FarmNeedsReview('恢复后地块与本轮记录不一致，需重新确认。')
+        return self.vision.plot_points(image)
+
+    def read_plot_response(self):
+        last_ocr_error = None
         for attempt in range(3):
             image = self.screenshot()
             observed_at = time.time()
@@ -897,15 +954,20 @@ class FarmRunner:
                 if clock < .80 and self.is_reward_popup(image):
                     raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，需重新核对批量操作结果。')
                 self.log('正在读取点击结果中的倒计时。')
-                try:
-                    text = self.popup_text(image)
+                readers = (self.popup_countdown_text, self.popup_text) if clock >= .80 else (
+                    self.popup_text, self.popup_countdown_text)
+                for read in readers:
+                    try:
+                        text = read(image) or ''
+                    except FarmStopped:
+                        raise
+                    except Exception as exc:
+                        last_ocr_error = exc
+                        self.log(f'倒计时识别失败：{exc}；尝试其他读法或重新截图。')
+                        continue
                     remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
-                    if remaining is None:
-                        text = self.popup_countdown_text(image)
-                        remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
-                except Exception as exc:
-                    raise FarmNeedsReview(f'倒计时识别失败：{exc}，需重新确认。') from exc
-                self.log(f'倒计时识别：{" ".join(text.split())[:120] or "未识别"}。')
+                    if remaining is not None:
+                        break
             if remaining is not None:
                 self.observed_maturity_at = observed_at + remaining + 2
                 self.log(f'点击结果：作物尚未成熟，剩余 {remaining} 秒，额外留 2 秒后检查。')
@@ -913,12 +975,34 @@ class FarmRunner:
             if not bar and basket is not None and clock < .80:
                 self.log(f'点击结果：已识别收获篮，坐标 {basket}。')
                 return 'mature', image, basket
-            self.log(f'点击响应未确认（{attempt+1}/3）：作物栏={bar}，篮子={basket is not None}，倒计时图标={clock:.3f}；只重新截图，不重复点击。')
+            self.log(f'点击响应未确认（{attempt+1}/3）：作物栏={bar}，篮子={basket is not None}，倒计时图标={clock:.3f}。')
             if attempt < 2:
                 self.wait(.5)
-        raise FarmNeedsReview('点击地块后无法确认倒计时、收获篮或作物栏，请查看诊断图。')
+        detail = f'（倒计时识别失败：{last_ocr_error}）' if last_ocr_error is not None else ''
+        raise PlotResponseUnconfirmed(f'点击地块后无法确认倒计时、收获篮或作物栏{detail}，请检查诊断图。')
 
     def run_cycle(self):
+        # An interrupted cycle may already have changed the batch.
+        maturity_path = self.data / 'farm_maturity.json'
+        maturity_path.unlink(missing_ok=True)
+        harvested, planted = self._run_cycle()
+        target = getattr(self.device, 'device', None)
+        if target and not self.retry_soon:
+            maturity = self.observed_maturity_at
+            if maturity is None and planted:
+                maturity = confirmed_planting_maturity(self.data, self.crop_name, self.minutes, time.time())
+            if maturity is not None:
+                temporary = maturity_path.with_suffix('.tmp')
+                try:
+                    temporary.write_text(json.dumps({
+                        'target': target, 'maturity_at': maturity,
+                    }, ensure_ascii=False), encoding='utf-8')
+                    temporary.replace(maturity_path)
+                except OSError as exc:
+                    self.log(f'无法保存外出提醒所需的成熟时间：{exc}')
+        return harvested, planted
+
+    def _run_cycle(self):
         self.retry_soon = False
         self.observed_maturity_at = None
         image = self.prepare_garden()

@@ -426,6 +426,33 @@ class InterfaceTests(unittest.TestCase):
         contents = (self.folder / 'logs' / 'assistant.log').read_text(encoding='utf-8')
         self.assertIn('测试恢复流程', contents)
 
+    def test_scheduled_harvest_logs_show_once_without_rewriting_audit(self):
+        job = {'task_name': 'StarGarden_' + 'a' * 24, 'kind': 'harvest_reminder',
+               'status': 'armed', 'event_id': 'harvest-1', 'next_run_at': 2031, 'repeat_seconds': 1800,
+               'last_cycle': 0, 'last_cycle_status': 'sent',
+               'reminder_logs': [[1, 2031, '正在发送外出收获提醒。'], [2, 2031.25, '华为已受理外出收获提醒。']]}
+        (self.folder / 'scheduled_job.json').write_text(json.dumps(job), encoding='utf-8')
+        self.ui.update_schedule_status()
+        self.ui.update_schedule_status()
+        self.ui.pump()
+        visible = self.ui.logbox.get('1.0', 'end')
+        self.assertEqual(visible.count('正在发送外出收获提醒。'), 1)
+        self.assertEqual(visible.count('华为已受理外出收获提醒。'), 1)
+        path = self.folder / 'logs' / 'assistant.log'
+        if path.exists():
+            self.assertNotIn('华为已受理外出收获提醒。', path.read_text(encoding='utf-8'))
+
+    def test_harvest_test_button_uses_the_active_reminder_period(self):
+        active = {'task_name': 'StarGarden_' + 'a' * 24, 'kind': 'harvest_reminder',
+                  'status': 'armed', 'next_run_at': 2031, 'repeat_seconds': 1800}
+        path = self.folder / 'scheduled_job.json'
+        path.write_text(json.dumps(active), encoding='utf-8')
+        self.ui.farm_minutes.set('60')
+        with patch('app.arm_harvest_reminder', return_value={'next_run_at': 2043}) as arm:
+            self.ui.harvest_test_button.invoke()
+        arm.assert_called_once_with(self.folder, app.ROOT, '', 30, self.ui.log, test=True)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), active)
+
     def test_foreground_extraction_uses_focused_root(self):
         import json
         device = app.Device('hdc', 'ocr')

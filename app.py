@@ -23,8 +23,11 @@ from diagnostics import AuditLog
 from friend_search import FriendSearch
 from page_positions import REFERENCE_SIZE, PagePositions, map_point
 from crops import PRESETS, CHOICES, CUSTOM, template_path, save_template
-from scheduling import FarmRunLock, ScheduleError, arm_job, cancel_job, read_job
+from scheduling import (HARVEST_REMINDER, LOCK_PAUSE_REMINDER, REMINDER_START_WINDOW, FarmRunLock, ScheduleError,
+                        arm_job, cancel_job, read_job)
 from scheduled_run import execute_scheduled
+from harvest_reminder import (arm_harvest_reminder, arm_lock_pause_test, execute_harvest_reminder,
+                              reminder_test_data, reminder_test_pending, next_harvest_at)
 from version import __version__
 from garden_control import (close_star_after_planting, GardenControl, GardenCoordinator,
                             RECOVERY_BACKOFF, RECOVERY_INTERVAL, run_scheduled_with_recovery)
@@ -35,7 +38,7 @@ from douyin_monitor import (DOUYIN, DouyinMonitor, HdcClient, WolTcp, WolRespons
                             require_placement_capabilities, validate_placement,
                             placement_matches, placement_label)
 from wol_control import WolControlLock
-from wol_notifications import PhoneRejected, PhoneUnavailable, WolGardenAlerts, pair_phone
+from wol_notifications import PhoneRejected, PhoneUnavailable, WolGardenAlerts, pair_phone, setup_harvest_subscription
 from wol_qr_pairing import pair_phone_with_qr, qr_image
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
@@ -623,6 +626,7 @@ class App:
         self.garden_control = None
         self.scheduled_farm_running = False
         self.close_when_done = False
+        self.harvest_log_cursors = {}
         self.screen_awake = ScreenAwake(self.log)
         self.hdc = tk.StringVar(value=str(HDC_DEFAULT) if HDC_DEFAULT.exists() else (shutil.which('hdc') or ''))
         self.ocr = tk.StringVar(value=str(OCR_DEFAULT) if OCR_DEFAULT.exists() else (shutil.which('tesseract') or ''))
@@ -656,6 +660,7 @@ class App:
             ttk.Button(buttons, text=label, command=cmd).pack(side='left', padx=(0, 8))
         ttk.Button(buttons, text='配对 WOL 推送', command=self.pair_wol).pack(side='left', padx=(0, 8))
         ttk.Button(buttons, text='清除 WOL 配对', command=self.forget_wol).pack(side='left')
+        ttk.Button(buttons, text='连接手机收获订阅', command=self.connect_harvest_subscription).pack(side='left', padx=8)
         connection_status = ttk.Frame(top)
         connection_status.pack(fill='x')
         ttk.Label(connection_status, textvariable=self.status, wraplength=700).pack(side='left')
@@ -782,12 +787,25 @@ class App:
         ttk.Button(row, text='开始循环收获与播种', command=self.start_farm).pack(side='left', padx=(0, 8))
         ttk.Button(row, text='暂停种植', command=self.pause_farm).pack(side='left')
         ttk.Button(row, text='重新检测地块', command=self.redetect_farm_grid).pack(side='left', padx=8)
-        ttk.Button(row, text='取消定时任务', command=self.cancel_farm_schedule).pack(side='left', padx=8)
+        self.cancel_schedule_button = ttk.Button(row, text='取消定时任务', command=self.cancel_farm_schedule)
+        self.cancel_schedule_button.pack(side='left', padx=8)
         ttk.Button(row, text='打开日志目录', command=lambda: os.startfile(str(DATA / 'logs'))).pack(side='left')
         order_row = ttk.Frame(farm); order_row.pack(fill='x', pady=(0, 4))
         ttk.Button(order_row, text='手动清点订单', command=self.count_garden_orders).pack(side='left')
         self.garden_order_status = tk.StringVar(value='订单数量尚未清点')
         ttk.Label(order_row, textvariable=self.garden_order_status, wraplength=660).pack(side='left', padx=8)
+        harvest_row = ttk.Frame(farm); harvest_row.pack(fill='x')
+        ttk.Button(harvest_row, text='开启外出收获提醒', command=self.start_harvest_reminder).pack(side='left')
+        self.harvest_test_button = ttk.Button(harvest_row, text='测试外出推送', command=self.start_harvest_test)
+        self.harvest_test_button.pack(side='left', padx=8)
+        self.harvest_test_status = tk.StringVar(value='')
+        ttk.Label(harvest_row, textvariable=self.harvest_test_status, wraplength=470).pack(side='left')
+        lock_test_row = ttk.Frame(farm); lock_test_row.pack(fill='x')
+        self.lock_pause_test_button = ttk.Button(lock_test_row, text='测试锁屏任务暂停推送',
+                                                command=self.start_lock_pause_test)
+        self.lock_pause_test_button.pack(side='left')
+        self.lock_pause_test_status = tk.StringVar(value='')
+        ttk.Label(lock_test_row, textvariable=self.lock_pause_test_status, wraplength=620).pack(side='left', padx=8)
         awake_row = ttk.Frame(farm); awake_row.pack(anchor='w', pady=(0, 6))
         awake_settings = settings
         self.awake_enabled = tk.BooleanVar(value=bool(awake_settings.get('keep_screen_on', False)))
@@ -807,7 +825,7 @@ class App:
         ttk.Label(friend_actions, text='可与种植同时启用；连续无可采集好友时等待 2 分钟。').pack(side='left', padx=8)
         self.schedule_status = tk.StringVar(value='')
         ttk.Label(farm, textvariable=self.schedule_status, wraplength=850).pack(anchor='w')
-        self.update_schedule_status()
+        self.refresh_schedule_status()
         ttk.Label(farm, text='运行中请保持手机解锁、画面不被遮挡，并避免同时手动操作。').pack(anchor='w')
         self.monitor = DouyinMonitor(DATA / 'monitor_settings.json', self.log,
                                      lambda data: self.events.put(('monitor', data)))
@@ -1090,6 +1108,8 @@ class App:
             prior = read_job(DATA)
         except ScheduleError as exc:
             messagebox.showerror('计划任务', str(exc)); return
+        if prior and prior.get('kind') == HARVEST_REMINDER and prior.get('status') != 'cancelled':
+            messagebox.showinfo('外出模式已启用', '请先结束外出模式，再启动好友采集。'); return
         if prior and prior.get('status') in ('armed', 'arming', 'running'):
             messagebox.showinfo('计划任务仍启用', 'Windows 定时种植已启用；请先取消定时任务，再启动好友采集。'); return
         try:
@@ -1138,6 +1158,7 @@ class App:
         alerts = self.garden_alerts
         def work(device):
             with FarmRunLock(DATA):
+                self.require_garden_automation()
                 alerts.clear(suspended=False)
                 alerts.bind(device.hdc, device.address)
                 attempt = 0
@@ -1261,6 +1282,8 @@ class App:
             prior = read_job(DATA)
         except ScheduleError as exc:
             messagebox.showerror('计划任务', str(exc)); return
+        if prior and prior.get('kind') == HARVEST_REMINDER and prior.get('status') != 'cancelled':
+            messagebox.showinfo('外出模式已启用', '请先结束外出模式，再启动自动种植。'); return
         if not scheduled and prior and prior.get('status') in ('armed', 'arming', 'running'):
             messagebox.showinfo('计划任务仍启用', '请先点击“取消定时任务”，再启动普通循环。'); return
         settings = {'crop': crop, 'minutes': minutes, 'custom_name': self.farm_custom_name.get().strip(),
@@ -1290,6 +1313,7 @@ class App:
         alerts = self.garden_alerts
         def work(device):
             with FarmRunLock(DATA):
+                self.require_garden_automation()
                 alerts.clear(suspended=False)
                 alerts.bind(device.hdc, device.address)
                 try:
@@ -1347,12 +1371,36 @@ class App:
         if self.launch(work) is False:
             self.scheduled_farm_running = False
 
+    @staticmethod
+    def require_garden_automation():
+        job = read_job(DATA) or {}
+        if job.get('kind') == HARVEST_REMINDER and job.get('status') != 'cancelled':
+            raise ScheduleError('请先结束外出模式，再启动花园自动任务。')
+
+    def start_harvest_reminder(self):
+        if self.running:
+            messagebox.showinfo('外出收获提醒', '请暂停种植和好友采集，等当前操作结束后再开启。')
+            return
+        try:
+            job = arm_harvest_reminder(DATA, ROOT, self.tcp_address.get().strip(), self.farm_minutes.get(), self.log)
+            due = datetime.fromtimestamp(job['next_run_at']).strftime('%Y-%m-%d %H:%M:%S')
+            self.garden_alerts.clear(suspended=True)
+            self.log(f'外出收获提醒已设置，首次预计 {due}，之后每 {job["repeat_seconds"] / 60:g} 分钟提醒。')
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            messagebox.showerror('设置外出收获提醒失败', str(exc))
+        finally:
+            self.update_schedule_status()
+
     def cancel_farm_schedule(self):
         if self.running:
             messagebox.showinfo('提示', '请先暂停并等待当前任务结束。'); return
         try:
             with FarmRunLock(DATA):
+                job = read_job(DATA) or {}
                 removed = cancel_job(DATA)
+            if job.get('kind') == HARVEST_REMINDER and job.get('status') != 'cancelled':
+                self.log('外出模式已结束。可以重新启动自动种植。')
+                return
             self.garden_alerts.clear()
             self.farm_schedule.set(False)
             settings_path = DATA / 'farm_settings.json'
@@ -1361,16 +1409,119 @@ class App:
                 settings['scheduled'] = False
                 settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
             self.log('定时任务已取消。' if removed else '没有已保存的定时任务。')
-            self.update_schedule_status()
         except Exception as exc:
             messagebox.showerror('取消定时任务失败', str(exc))
+        finally:
+            self.update_schedule_status()
+
+    def start_harvest_test(self):
+        try:
+            active = read_job(DATA) or {}
+            minutes = self.farm_minutes.get().strip() or '30'
+            if active.get('kind') == HARVEST_REMINDER and active.get('status') == 'armed':
+                if 'repeat_seconds' in active:
+                    minutes = active['repeat_seconds'] / 60
+            job = arm_harvest_reminder(DATA, ROOT, self.tcp_address.get().strip(), minutes, self.log, test=True)
+            due = datetime.fromtimestamp(job['next_run_at']).strftime('%H:%M:%S')
+            self.log(f'【外出推送测试】已登记 Windows 计划任务，预计 {due} 发送。')
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            messagebox.showerror('设置外出推送测试失败', str(exc))
+        finally:
+            self.update_reminder_test_status(HARVEST_REMINDER)
+
+    def start_lock_pause_test(self):
+        try:
+            job = arm_lock_pause_test(DATA, ROOT, self.tcp_address.get().strip(), self.log)
+            due = datetime.fromtimestamp(job['next_run_at']).strftime('%H:%M:%S')
+            self.log(f'【锁屏暂停推送测试】已登记 Windows 计划任务，预计 {due} 发送。')
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            messagebox.showerror('设置锁屏暂停推送测试失败', str(exc))
+        finally:
+            self.update_reminder_test_status(LOCK_PAUSE_REMINDER)
+
+    def update_reminder_test_status(self, kind):
+        locked = kind == LOCK_PAUSE_REMINDER
+        button = self.lock_pause_test_button if locked else self.harvest_test_button
+        status = self.lock_pause_test_status if locked else self.harvest_test_status
+        button.state(['!disabled'])
+        try:
+            job = read_job(reminder_test_data(DATA, kind))
+            if not job:
+                status.set('')
+                return
+            self.show_harvest_logs(job, test=True)
+            state = job['status']
+            if reminder_test_pending(job, time.time()):
+                button.state(['disabled'])
+                due = datetime.fromtimestamp(job['next_run_at']).strftime('%H:%M:%S')
+                detail = '正在发送' if state == 'sending' else f'预计 {due} 发送'
+            else:
+                location = '锁屏或通知中心' if locked else '更多通知'
+                details = {'armed': '未在有效期内启动，请重试', 'arming': '设置未完成，请重试',
+                           'sending': '发送结果未确认', 'sent': f'华为已受理，请查看手机{location}',
+                           'missed': '已错过发送时间', 'needs_attention': job.get('last_error', '请查看日志')}
+                detail = details.get(state, state)
+            status.set(detail)
+        except (ScheduleError, KeyError, TypeError, ValueError, OSError, ArithmeticError) as exc:
+            status.set('测试状态读取失败 ' + str(exc))
+
+    def refresh_schedule_status(self):
+        self.update_schedule_status()
+        self.update_reminder_test_status(HARVEST_REMINDER)
+        self.update_reminder_test_status(LOCK_PAUSE_REMINDER)
+        self.root.after(5000, self.refresh_schedule_status)
+
+    def show_harvest_logs(self, job, *, test=False):
+        event_id = job.get('event_id')
+        kind = job.get('kind', HARVEST_REMINDER)
+        cursor = (test, kind)
+        seen_event, seen_sequence = self.harvest_log_cursors.get(cursor, (None, 0))
+        prefix = reminder_test_prefix(kind) if test else ''
+        for sequence, recorded_at, message in job.get('reminder_logs', []):
+            if event_id != seen_event or sequence > seen_sequence:
+                stamp = datetime.fromtimestamp(recorded_at).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+                self.events.put(('log', f'{stamp}  {prefix}{message}'))
+                self.harvest_log_cursors[cursor] = (event_id, sequence)
 
     def update_schedule_status(self):
+        self.cancel_schedule_button.configure(text='取消定时任务')
         try:
             job = read_job(DATA)
             if not job:
                 self.schedule_status.set('定时任务：未设置'); return
             state = job.get('status', 'unknown')
+            if job.get('kind') == HARVEST_REMINDER:
+                self.show_harvest_logs(job)
+                if state == 'cancelled':
+                    self.schedule_status.set('外出收获提醒：已结束')
+                    return
+                self.cancel_schedule_button.configure(text='结束外出模式')
+                due = float(job['next_run_at'])
+                if state == 'armed' and 'repeat_seconds' in job:
+                    now = time.time()
+                    interval = job['repeat_seconds']
+                    next_due = datetime.fromtimestamp(next_harvest_at(job, now)).strftime('%Y-%m-%d %H:%M:%S')
+                    last = job.get('last_cycle_status')
+                    if last == 'sending' and now >= due + job['last_cycle'] * interval + min(interval, REMINDER_START_WINDOW):
+                        last = 'unconfirmed'
+                    results = {'sending': '正在发送', 'sent': '华为已受理', 'missed': '已错过',
+                               'unconfirmed': '发送结果未确认', 'needs_attention': job.get('last_error', '请查看日志')}
+                    detail = f'外出收获提醒：下次 {next_due}，每 {interval / 60:g} 分钟'
+                    if last in results:
+                        detail += '，最近一次尝试：' + results[last]
+                    self.schedule_status.set(detail)
+                    return
+                expired = time.time() >= due + REMINDER_START_WINDOW
+                if state in ('armed', 'arming') and expired:
+                    state = 'missed'
+                elif state == 'sending' and expired:
+                    state = 'unconfirmed'
+                details = {'armed': '预计 ' + datetime.fromtimestamp(due).strftime('%Y-%m-%d %H:%M:%S'),
+                           'arming': '设置中', 'sending': '正在发送', 'sent': '华为已受理',
+                           'missed': '已错过，本轮结束', 'unconfirmed': '发送结果未确认',
+                           'needs_attention': job.get('last_error', '请查看日志')}
+                self.schedule_status.set('外出收获提醒：' + details.get(state, state))
+                return
             names = {'armed': '已启用', 'arming': '设置中', 'running': '执行中',
                      'cancelled': '已取消', 'needs_attention': '需要人工检查'}
             detail = names.get(state, state)
@@ -1378,7 +1529,7 @@ class App:
                 detail += '，下次：' + datetime.fromtimestamp(job['next_run_at']).strftime('%Y-%m-%d %H:%M:%S')
             if state == 'needs_attention': detail += '：' + str(job.get('last_error', '请查看日志'))
             self.schedule_status.set('定时任务：' + detail)
-        except (ScheduleError, ValueError, OSError) as exc:
+        except (ScheduleError, KeyError, TypeError, ValueError, OSError, ArithmeticError) as exc:
             self.schedule_status.set('定时任务：读取失败 ' + str(exc))
 
     def on_close(self):
@@ -1639,6 +1790,25 @@ class App:
                     harvester.redetect(image, 'return_home' if page == '好友花园' else 'list_title')
                 self.log(f'{page}：已重新识别并保存页面位置。')
         self.launch(work)
+
+    def connect_harvest_subscription(self):
+        if self.running:
+            messagebox.showinfo('收获提醒订阅', '请等待当前任务结束后再连接。')
+            return
+        hdc, target = self.hdc.get().strip(), self.tcp_address.get().strip()
+        self.running = True
+        self.stop.clear()
+
+        def work():
+            try:
+                setup_harvest_subscription(DATA, hdc, target, self.stop, self.log)
+                self.log('收获订阅已连接，请在手机「电脑唤醒 → 通知设置」确认订阅。')
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                self.log(f'连接收获订阅失败：{exc}')
+            finally:
+                self.events.put(('done', None))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def pair_wol(self):
         if self.running:
@@ -1934,9 +2104,27 @@ def scheduled_main():
         alerts.close()
         audit.close()
 
+def reminder_test_prefix(kind):
+    return '【锁屏暂停推送测试】' if kind == LOCK_PAUSE_REMINDER else '【外出推送测试】'
+
+
+def harvest_reminder_main(*, test=False, kind=HARVEST_REMINDER):
+    audit = AuditLog(DATA / 'logs')
+    def log(message):
+        try: audit.write((reminder_test_prefix(kind) if test else '') + message)
+        except OSError: pass
+    try:
+        return execute_harvest_reminder(DATA, log, test=test, kind=kind)
+    finally:
+        audit.close()
+
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--self-test':
         sys.exit(0 if self_test(sys.argv[2]) else 1)
     if len(sys.argv) == 2 and sys.argv[1] == '--scheduled-run':
         sys.exit(0 if scheduled_main() else 1)
+    if len(sys.argv) == 2 and sys.argv[1] in ('--harvest-reminder', '--harvest-reminder-test'):
+        sys.exit(0 if harvest_reminder_main(test=sys.argv[1] == '--harvest-reminder-test') else 1)
+    if len(sys.argv) == 2 and sys.argv[1] == '--lock-pause-push-test':
+        sys.exit(0 if harvest_reminder_main(test=True, kind=LOCK_PAUSE_REMINDER) else 1)
     root = tk.Tk(); App(root); root.mainloop()

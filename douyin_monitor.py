@@ -382,7 +382,7 @@ class WolTcp:
 
     def notification_request(self, op, *, before_write=None, **fields):
         if op not in ('ping', 'notify', 'pushRegistration', 'pushPairingBegin',
-                      'pushPairingClaim', 'pushPairingAck', 'pushPairingCancel'):
+                      'pushPairingClaim', 'pushPairingAck', 'pushPairingCancel', 'harvestSubscriptionSetup'):
             raise ValueError('未知的 WOL 通知操作')
         return self._request_once(op, notification_fields=fields, notification_guard=before_write)
 
@@ -402,8 +402,9 @@ class WolTcp:
         if op == 'setPlacement':
             request.update(placement=placement, lease=lease)
         data = (json.dumps(request, separators=(',', ':'), ensure_ascii=True) + '\n').encode('ascii')
-        if notification_fields is not None and len(data) > 1024:
-            raise ValueError('WOL 通知请求超过 1024 字节')
+        limit = 8192 if op == 'harvestSubscriptionSetup' else 1024
+        if notification_fields is not None and len(data) > limit:
+            raise ValueError('WOL 通知请求超出大小限制')
         # Register the socket before connect: stop() can then close a stalled
         # connect as well as a stalled send/recv.
         started = time.monotonic()

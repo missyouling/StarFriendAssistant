@@ -296,6 +296,35 @@ def pair_phone(data, hdc, selected, key, stop):
     raise PhoneRejected('手机暂未返回可用的备用推送登记。')
 
 
+def setup_harvest_subscription(data, hdc, selected, stop, log):
+    store = PairingStore(data)
+    pairing = store.load()
+    if not pairing or (selected and selected != pairing.target):
+        raise PhoneRejected('请先为当前手机配对 WOL 推送。')
+    sender = PushSender.from_environment(log)
+    if sender is None or not sender.url.startswith('https://'):
+        raise PhoneRejected('手机订阅需要已配置的 HTTPS 发送服务。')
+    phone = WolPhone(hdc, pairing.target, stop, timeout=9)
+    if 'harvest-subscription-v1' not in phone.connect():
+        raise PhoneRejected('请升级手机「电脑唤醒」后再连接收获订阅。')
+    registration = phone.request('pushRegistration', pairingKey=pairing.key)
+    token = registration.get('pushToken')
+    if not registration['ok'] or not isinstance(token, str) or not token:
+        raise PhoneRejected('请在手机上启用备用推送，并重新配对。')
+    sender.harvest_subscription_enabled(token)
+    config = sender.harvest_subscription_config(token)
+    certificate = Path(sender.ca_file).read_text(encoding='ascii') if sender.ca_file else ''
+    if len(certificate) > 5000:
+        raise PhoneRejected('发送服务的 CA 文件超过手机配置大小限制。')
+    reply = phone.request('harvestSubscriptionSetup', pairingKey=pairing.key,
+                          subscriptionUrl=config['url'], subscriptionDevice=config['device'],
+                          subscriptionCredential=config['credential'], subscriptionCa=certificate)
+    if not reply['ok']:
+        raise PhoneRejected('手机未保存收获订阅连接，请在手机通知设置检查后重试。')
+    if not store.save(replace(pairing, token=token), previous=pairing):
+        raise PhoneRejected('电脑配对在配置期间发生变化，请重新连接收获订阅。')
+
+
 class WolGardenAlerts:
     """One worker serializes versions and never blocks the garden on phone I/O."""
     def __init__(self, data, log, *, retry_interval=30):

@@ -184,11 +184,14 @@ class FarmTests(unittest.TestCase):
             runner.vision = farm.FarmVision(ASSETS)
             with Image.open(Path(__file__).parent / 'fixtures' / 'countdown_popup.png') as image:
                 popup = image.convert('RGB').resize((220, 135), Image.Resampling.LANCZOS)
-            for position in ((260, 920), (460, 1030)):
+            for position in ((260, 920), (460, 1030), (320, 1290)):
                 screen = Image.new('RGB', farm.VIRTUAL, 'black')
                 screen.paste(popup, position)
                 device.recognize = MagicMock(return_value='00:09:45')
                 self.assertEqual(runner.popup_countdown_text(screen), '00:09:45')
+                countdown = runner.vision.recognition_details(screen)[-1]
+                self.assertTrue(countdown['accepted'])
+                self.assertGreaterEqual(countdown['box'][1], position[1])
                 args = device.recognize.call_args.args
                 self.assertEqual(args[1:], ('farm_countdown_digits', 'eng', '7'))
                 self.assertLess(args[0].width, 250)

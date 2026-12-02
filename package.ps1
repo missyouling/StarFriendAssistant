@@ -11,8 +11,12 @@ if ($versionText -notmatch "(?m)^__version__\s*=\s*'([0-9]+)\.([0-9]+)\.([0-9]+)
 $major, $minor, $patch = [int]$Matches[1], [int]$Matches[2], [int]$Matches[3]
 $version = "$major.$minor.$patch"
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+$OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
 $zipPath = Join-Path $OutputDir "StarFriendAssistant-v$version-Windows-x64.zip"
 if (Test-Path -LiteralPath $zipPath) { throw "目标文件已存在，未覆盖：$zipPath" }
+$hdcFiles = @('hdc.exe', 'libusb_shared.dll', 'NOTICE.txt')
+$ocrLanguages = @('eng.traineddata', 'chi_sim.traineddata')
+$protocolDocs = @('burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md')
 foreach ($required in @(
     (Join-Path $HdcDir 'hdc.exe'), (Join-Path $HdcDir 'libusb_shared.dll'),
     (Join-Path $HdcDir 'NOTICE.txt'), (Join-Path $TesseractDir 'tesseract.exe'),
@@ -23,6 +27,7 @@ foreach ($required in @(
 $buildId = [guid]::NewGuid().ToString('N')
 $buildRoot = Join-Path $WorkDir "star-package-$buildId"
 New-Item -ItemType Directory -Path $buildRoot -ErrorAction Stop | Out-Null
+$buildRoot = (Resolve-Path -LiteralPath $buildRoot).Path
 $distRoot = Join-Path $buildRoot 'dist'
 $buildCache = Join-Path $buildRoot 'build'
 $specDir = Join-Path $buildRoot 'spec'
@@ -52,12 +57,12 @@ $ocrTarget = Join-Path $bundle 'tools\tesseract'
 $trainedTarget = Join-Path $ocrTarget 'tessdata'
 $noticeTarget = Join-Path $bundle '使用说明和第三方组件'
 New-Item -ItemType Directory -Path $hdcTarget,$trainedTarget,$noticeTarget -Force | Out-Null
-foreach ($f in @('hdc.exe', 'libusb_shared.dll', 'NOTICE.txt')) {
+foreach ($f in $hdcFiles) {
     Copy-Item -LiteralPath (Join-Path $HdcDir $f) -Destination $hdcTarget
 }
 Copy-Item -LiteralPath (Join-Path $TesseractDir 'tesseract.exe') -Destination $ocrTarget
 Get-ChildItem -LiteralPath $TesseractDir -Filter '*.dll' -File | Copy-Item -Destination $ocrTarget
-foreach ($f in @('eng.traineddata','chi_sim.traineddata')) {
+foreach ($f in $ocrLanguages) {
     Copy-Item -LiteralPath (Join-Path $TesseractDir "tessdata\$f") -Destination $trainedTarget
 }
 Copy-Item -LiteralPath (Join-Path $TesseractDir 'doc\LICENSE') -Destination (Join-Path $noticeTarget 'Tesseract-LICENSE.txt')
@@ -66,7 +71,7 @@ Copy-Item -LiteralPath (Join-Path $projectRoot '发布版使用说明.txt') -Des
 Copy-Item -LiteralPath (Join-Path $projectRoot '更新说明.md') -Destination (Join-Path $bundle '更新说明.md')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $bundle 'README.md')
 New-Item -ItemType Directory -Path (Join-Path $bundle 'docs') -Force | Out-Null
-foreach ($doc in @('burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md')) {
+foreach ($doc in $protocolDocs) {
     Copy-Item -LiteralPath (Join-Path $projectRoot "docs/$doc") -Destination (Join-Path $bundle 'docs')
 }
 $senderDocs = Join-Path $bundle 'linux_push_sender'
@@ -111,7 +116,53 @@ if (Test-Path -LiteralPath $testData) {
     }
     Remove-Item -LiteralPath $resolvedTestData -Recurse -Force
 }
-Compress-Archive -LiteralPath $bundle -DestinationPath $zipPath -CompressionLevel Optimal
+$assetRoot = Join-Path $projectRoot 'assets'
+$requiredFiles = @(
+    'StarFriendAssistant.exe', 'README.md', '使用说明.txt', '更新说明.md', '诊断组件.cmd',
+    'tools/tesseract/tesseract.exe', 'linux_push_sender/宝塔部署命令.md',
+    '使用说明和第三方组件/Tesseract-LICENSE.txt',
+    '使用说明和第三方组件/OpenHarmony-SDK-NOTICE.txt',
+    '使用说明和第三方组件/组件来源.txt'
+)
+$requiredFiles += $hdcFiles | ForEach-Object { "tools/hdc/$_" }
+$requiredFiles += $ocrLanguages | ForEach-Object { "tools/tesseract/tessdata/$_" }
+$requiredFiles += $protocolDocs | ForEach-Object { "docs/$_" }
+$requiredFiles += Get-ChildItem -LiteralPath $assetRoot -File -Recurse | ForEach-Object {
+    'assets/' + $_.FullName.Substring($assetRoot.Length + 1).Replace('\', '/')
+}
+foreach ($file in $requiredFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $bundle $file) -PathType Leaf)) {
+        throw "发布目录缺少文件：$file"
+    }
+}
+$runtimeRoot = Join-Path $bundle '_internal'
+if (-not (Get-ChildItem -LiteralPath $runtimeRoot -File -Filter 'python3*.dll')) {
+    throw '发布目录缺少 Python 运行库'
+}
+
+$stagedZip = Join-Path $buildRoot 'release.zip'
+Compress-Archive -LiteralPath $bundle -DestinationPath $stagedZip -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($stagedZip)
+try {
+    $entries = @{}
+    foreach ($entry in $archive.Entries) {
+        $name = $entry.FullName.Replace('\', '/')
+        if ($name -like 'StarFriendAssistant/data/*') { throw "压缩包包含运行数据：$name" }
+        $entries[$name] = $entry.Length
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $bundle -File -Recurse -Force) {
+        $relativePath = $file.FullName.Substring($bundle.Length + 1).Replace('\', '/')
+        $name = "StarFriendAssistant/$relativePath"
+        if (-not $entries.ContainsKey($name) -or $entries[$name] -ne $file.Length) {
+            throw "压缩包缺少文件或文件大小不符：$name"
+        }
+    }
+} finally {
+    $archive.Dispose()
+}
+[IO.File]::Move($stagedZip, [IO.Path]::GetFullPath($zipPath))
 Write-Output "SELF_TEST=OK"
+Write-Output "ARCHIVE_CHECK=OK"
 Write-Output "BUNDLE=$bundle"
 Write-Output "ZIP=$zipPath"

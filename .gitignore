@@ -8,6 +8,10 @@ venv/
 .env
 .env.*
 !.env.example
+huawei-service-account.json
+sender.env
+ca.key
+server.key
 
 # Local runtime state, logs, screenshots and exported Windows packages.
 data/

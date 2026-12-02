@@ -1,7 +1,7 @@
 """Run a single scheduled garden cycle, then register only the next one."""
 import time
 from contextlib import nullcontext
-from scheduling import FarmRunLock, ScheduleError, arm_job, read_job, write_job
+from scheduling import HARVEST_REMINDER, FarmRunLock, ScheduleError, arm_job, read_job, write_job
 from farm import runner_next_check_seconds
 from garden_control import run_scheduled_with_recovery, close_star_after_planting
 from garden_alerts import failure_help
@@ -11,7 +11,7 @@ def execute_scheduled(data, root, make_runner, log, awake_context=None, alerts=N
     try:
         with FarmRunLock(data):
             job = read_job(data)
-            if not job or job.get('status') != 'armed':
+            if not job or job.get('status') != 'armed' or job.get('kind') == HARVEST_REMINDER:
                 log('定时任务未启用或已取消，本次不执行。'); return False
             if time.time() + 2 < float(job['next_run_at']):
                 log('定时任务尚未到期，本次不执行。'); return False

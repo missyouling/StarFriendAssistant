@@ -27,13 +27,15 @@ KINDS = {
     'hdc_disconnected': ('星友助手连接异常', '检测到 HDC 连接异常，请在电脑上检查连接。'),
     'planting_blocked': ('星友助手种植异常', '种植受阻，请在电脑上查看星友助手。'),
     'task_paused': ('星友助手任务暂停', '任务已暂停，请在电脑上查看星友助手。'),
+    'phone_locked_task_paused': ('手机锁屏，任务已暂停', '请手动解锁手机，然后在电脑端星友助手中重新启动任务。'),
+    'harvest_reminder': ('【预约提醒】花园收获提醒', '您预约的鸿蒙星空作物预计已成熟，请打开游戏手动收取。'),
 }
 MAX_BODY = 16384
 RETENTION = 7 * 86400
 DEFAULT_CATEGORIES = 'hdc_disconnected:DEVICE_REMINDER'
-SERVICE_CATEGORIES = frozenset((
+PUSH_CATEGORIES = frozenset((
     'IM', 'VOIP', 'MISS_CALL', 'SUBSCRIPTION', 'TRAVEL', 'HEALTH', 'WORK', 'ACCOUNT',
-    'EXPRESS', 'FINANCE', 'DEVICE_REMINDER', 'MAIL',
+    'EXPRESS', 'FINANCE', 'DEVICE_REMINDER', 'MAIL', 'MARKETING',
 ))
 
 
@@ -184,11 +186,27 @@ class Delivery:
                     request_id TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(notify_id, device)
                 );
+                CREATE TABLE IF NOT EXISTS harvest_subscriptions (
+                    device TEXT PRIMARY KEY,
+                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+                );
             """)
             conn.execute('BEGIN IMMEDIATE')
             columns = {row[1] for row in conn.execute('PRAGMA table_info(deliveries)')}
             if 'request_id' not in columns:
                 conn.execute("ALTER TABLE deliveries ADD COLUMN request_id TEXT NOT NULL DEFAULT ''")
+
+    def subscription(self, device, enabled=None):
+        with closing(sqlite3.connect(self.database, timeout=3)) as conn, conn:
+            if enabled is not None:
+                conn.execute("""INSERT INTO harvest_subscriptions VALUES (?, ?)
+                    ON CONFLICT(device) DO UPDATE SET enabled=excluded.enabled""", (device, enabled))
+            return self.subscription_enabled(conn, device)
+
+    @staticmethod
+    def subscription_enabled(conn, device):
+        row = conn.execute('SELECT enabled FROM harvest_subscriptions WHERE device = ?', (device,)).fetchone()
+        return row is not None and bool(row[0])
 
     def send(self, event, category):
         now = int(time.time())
@@ -197,6 +215,8 @@ class Delivery:
         with closing(sqlite3.connect(self.database, timeout=3)) as conn, conn:
             conn.execute('PRAGMA foreign_keys = ON')
             conn.execute('BEGIN IMMEDIATE')
+            if event.kind == 'harvest_reminder' and not self.subscription_enabled(conn, device):
+                return HuaweiResult('subscription_required')
             conn.execute('DELETE FROM events WHERE touched_at < ?', (now - RETENTION,))
             row = conn.execute('SELECT notify_id FROM events WHERE event_id = ?', (event.event_id,)).fetchone()
             if row:
@@ -225,16 +245,17 @@ class Delivery:
 class Sender:
     def __init__(self, bearer, categories, delivery):
         self.authorization = f'Bearer {bearer}'.encode('ascii')
+        self.subscription_key = bearer.encode('ascii')
         self.categories, self.delivery = categories, delivery
 
     def dispatch(self, env):
         method, path = env['REQUEST_METHOD'], env['PATH_INFO']
         if method == 'GET' and path == '/healthz':
             return 200, {'status': 'ok'}
-        if method != 'POST' or path != '/wol/notify':
+        if method != 'POST' or path not in ('/wol/notify', '/wol/harvest-subscription'):
             return 404, {'errorCode': 'NOT_FOUND'}
         supplied = env.get('HTTP_AUTHORIZATION', '').encode('latin-1')
-        if not hmac.compare_digest(supplied, self.authorization):
+        if path == '/wol/notify' and not hmac.compare_digest(supplied, self.authorization):
             return 401, {'errorCode': 'UNAUTHORIZED'}
         if env.get('CONTENT_TYPE', '').partition(';')[0].strip().lower() != 'application/json':
             return 415, {'errorCode': 'JSON_REQUIRED'}
@@ -243,7 +264,10 @@ class Sender:
             length = int(env.get('CONTENT_LENGTH') or 0)
             if not 1 <= length <= MAX_BODY:
                 return 413, {'errorCode': 'INVALID_BODY_SIZE'}
-            event = Event.parse(json.loads(env['wsgi.input'].read(length)), now)
+            body = json.loads(env['wsgi.input'].read(length))
+            if path == '/wol/harvest-subscription':
+                return self.harvest_subscription(body, supplied)
+            event = Event.parse(body, now)
         except (KeyError, TypeError, ValueError, OSError):
             return 400, {'errorCode': 'INVALID_EVENT'}
         category = self.categories.get(event.kind)
@@ -261,12 +285,28 @@ class Sender:
             'expired': (409, {'errorCode': 'EVENT_EXPIRED'}),
             'unavailable': (503, {'errorCode': 'PUSH_UNAVAILABLE'}),
             'rejected': (422, {'errorCode': 'PUSH_REJECTED'}),
+            'subscription_required': (403, {'errorCode': 'SUBSCRIPTION_REQUIRED'}),
         }[result.outcome]
         if result.code and result.outcome != 'accepted':
             reply['huaweiCode'] = result.code
         if result.request_id:
             reply['requestId'] = result.request_id
         return status, reply
+
+    def harvest_subscription(self, body, supplied):
+        device = body['device']
+        enabled = body.get('enabled')
+        if (not isinstance(device, str) or not re.fullmatch('[0-9a-f]{64}', device)
+                or ('enabled' in body and type(enabled) is not bool)):
+            return 400, {'errorCode': 'INVALID_EVENT'}
+        credential = hmac.new(self.subscription_key, f'harvest-subscription:{device}'.encode('ascii'),
+                              hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(supplied, f'Bearer {credential}'.encode('ascii')):
+            return 401, {'errorCode': 'UNAUTHORIZED'}
+        try:
+            return 200, {'enabled': self.delivery.subscription(device, enabled)}
+        except (OSError, sqlite3.Error):
+            return 503, {'errorCode': 'PUSH_UNAVAILABLE'}
 
     def __call__(self, env, start_response):
         status, reply = self.dispatch(env)
@@ -285,8 +325,12 @@ def enabled_categories(kinds_config, categories_config):
         if not entry.strip():
             continue
         kind, _, category = (part.strip() for part in entry.partition(':'))
-        if kind not in KINDS or kind in categories or category not in SERVICE_CATEGORIES:
+        if kind not in KINDS or kind in categories or category not in PUSH_CATEGORIES:
             raise ValueError('Invalid WOL notification category mapping')
+        if kind == 'phone_locked_task_paused' and category != 'WORK':
+            raise ValueError('The phone lock pause notification requires the WORK category')
+        if kind == 'harvest_reminder' and category not in ('MARKETING', 'SUBSCRIPTION'):
+            raise ValueError('Invalid harvest reminder category')
         categories[kind] = category
     if not kinds <= categories.keys():
         raise ValueError('Every enabled WOL notification kind requires an explicit category mapping')
