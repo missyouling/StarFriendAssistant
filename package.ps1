@@ -16,7 +16,12 @@ $zipPath = Join-Path $OutputDir "StarFriendAssistant-v$version-Windows-x64.zip"
 if (Test-Path -LiteralPath $zipPath) { throw "目标文件已存在，未覆盖：$zipPath" }
 $hdcFiles = @('hdc.exe', 'libusb_shared.dll', 'NOTICE.txt')
 $ocrLanguages = @('eng.traineddata', 'chi_sim.traineddata')
-$protocolDocs = @('burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md')
+$bundleDocs = @(
+    'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md',
+    'windows-preview.png',
+    '微信赞赏码PixPin_2026-12-02_10-44-44.png',
+    '支付宝PixPin_2026-12-02_10-45-29.png'
+)
 foreach ($required in @(
     (Join-Path $HdcDir 'hdc.exe'), (Join-Path $HdcDir 'libusb_shared.dll'),
     (Join-Path $HdcDir 'NOTICE.txt'), (Join-Path $TesseractDir 'tesseract.exe'),
@@ -71,7 +76,7 @@ Copy-Item -LiteralPath (Join-Path $projectRoot '发布版使用说明.txt') -Des
 Copy-Item -LiteralPath (Join-Path $projectRoot '更新说明.md') -Destination (Join-Path $bundle '更新说明.md')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $bundle 'README.md')
 New-Item -ItemType Directory -Path (Join-Path $bundle 'docs') -Force | Out-Null
-foreach ($doc in $protocolDocs) {
+foreach ($doc in $bundleDocs) {
     Copy-Item -LiteralPath (Join-Path $projectRoot "docs/$doc") -Destination (Join-Path $bundle 'docs')
 }
 $senderDocs = Join-Path $bundle 'linux_push_sender'
@@ -126,7 +131,7 @@ $requiredFiles = @(
 )
 $requiredFiles += $hdcFiles | ForEach-Object { "tools/hdc/$_" }
 $requiredFiles += $ocrLanguages | ForEach-Object { "tools/tesseract/tessdata/$_" }
-$requiredFiles += $protocolDocs | ForEach-Object { "docs/$_" }
+$requiredFiles += $bundleDocs | ForEach-Object { "docs/$_" }
 $requiredFiles += Get-ChildItem -LiteralPath $assetRoot -File -Recurse | ForEach-Object {
     'assets/' + $_.FullName.Substring($assetRoot.Length + 1).Replace('\', '/')
 }
