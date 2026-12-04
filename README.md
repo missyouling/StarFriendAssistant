@@ -28,7 +28,31 @@
 
 ## 界面预览
 
+### 新版界面（v0.2.32）
+
+首次启动后，点击「体验新版界面」即可切换。下图是新版的「自动种植」页，点击可查看原图。
+
+<a href="docs/windows-modern-farm.png"><img src="docs/windows-modern-farm.png" width="760" alt="星空好友助手新版自动种植页，显示左侧任务导航、种植参数、运行选项和花园订单"></a>
+
+<details>
+<summary>查看「设备与设置」和「通知与推送」</summary>
+
+#### 设备与设置
+
+<a href="docs/windows-modern-devices.png"><img src="docs/windows-modern-devices.png" width="760" alt="新版设备与设置页，显示 TCP 地址、检查连接、本机工具和屏幕常亮"></a>
+
+#### 通知与推送
+
+<a href="docs/windows-modern-notifications.png"><img src="docs/windows-modern-notifications.png" width="760" alt="新版通知与推送页，显示 WOL 配对、收获订阅和推送测试"></a>
+
+</details>
+
+<details>
+<summary>查看旧版界面</summary>
+
 <a href="docs/windows-preview.png"><img src="docs/windows-preview.png" width="760" alt="星空好友助手 Windows 自动种植界面，显示连接设置、种植、订单及好友采集入口"></a>
+
+</details>
 
 ## 抖音采集与星空寻友
 

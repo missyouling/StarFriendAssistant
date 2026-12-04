@@ -21,6 +21,7 @@ $qtLicenses = @('LGPL-3.0-only.txt', 'GPL-3.0-only.txt')
 $qtRuntimeFiles = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll', 'plugins/platforms/qwindows.dll')
 $docFiles = @(
     'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md', 'windows-preview.png',
+    'windows-modern-farm.png', 'windows-modern-devices.png', 'windows-modern-notifications.png',
     '微信赞赏码PixPin_2026-12-02_10-44-44.png', '支付宝PixPin_2026-12-02_10-45-29.png'
 )
 foreach ($required in @(
