@@ -17,7 +17,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import numpy as np
 from PIL import Image, ImageChops, ImageStat, ImageTk
-from farm import (FarmDeviceLocked, FarmRunner, FarmStopped, FarmVision, STAR_BUNDLE, VIRTUAL,
+from farm import (FRIEND_REFRESH_SPEED, GARDEN_SWIPE_SPEED_RANGE, SEEDBAR_SCROLL_SPEED,
+                  FarmDeviceLocked, FarmRunner, FarmStopped, FarmVision, STAR_BUNDLE, VIRTUAL,
                   next_check_seconds, runner_next_check_seconds, run_scheduled_cycle)
 from diagnostics import AuditLog
 from friend_search import FriendSearch
@@ -31,8 +32,8 @@ from harvest_reminder import (arm_harvest_reminder, arm_lock_pause_test, execute
 from version import __version__
 from garden_control import (close_star_after_planting, GardenControl, GardenCoordinator,
                             RECOVERY_BACKOFF, RECOVERY_INTERVAL, run_scheduled_with_recovery)
-from garden_alerts import failure_help, is_connection_failure
-from garden_orders import GardenOrders, OrderVision
+from garden_alerts import HDC_SERVER_HELP, HdcServerUnavailable, failure_help, is_connection_failure
+from garden_orders import GardenOrders, ORDER_SCROLL_SPEED, ORDER_SCROLL_SPEED_RANGE, OrderVision
 from screen_awake import ScreenAwake
 from douyin_monitor import (DOUYIN, DouyinMonitor, HdcClient, WolTcp, WolResponseError,
                             require_placement_capabilities, validate_placement,
@@ -155,12 +156,13 @@ class NoAuthorizedUsbPhone(RuntimeError):
 
 
 class Device:
-    def __init__(self, hdc, ocr, address='', on_connected=None):
+    def __init__(self, hdc, ocr, address='', on_connected=None, *, log=None):
         self.hdc, self.ocr = hdc, ocr
         self.address = address.strip()
         self.device = None
         self.screen_size = None
         self.on_connected = on_connected
+        self.log = log
         self._page_positions = {}
         self._friend_search = None
 
@@ -172,23 +174,75 @@ class Device:
                            errors='replace', timeout=timeout, creationflags=NO_WINDOW)
         # On some Windows/PyInstaller setups a captured stream may be None.
         output = '\n'.join(part for part in (p.stdout, p.stderr) if part).strip()
+        if check_output and re.search(r'\bConnect server failed\b', output, re.I):
+            raise HdcServerUnavailable(output)
         if p.returncode or (check_output and re.search(r'\b(fail(?:ed)?|error)\b', re.sub('No Error', '', output, flags=re.I), re.I)):
             raise RuntimeError(output or 'HDC 命令失败')
         return output
+
+    def _connection_step(self, label, action, *, show_output=False):
+        if self.log is None:
+            return action()
+        started = time.monotonic()
+        try:
+            result = action()
+        except Exception as exc:
+            detail = ' '.join(str(exc).split())[:600] or type(exc).__name__
+            self.log(f'HDC 连接检查｜{label}失败（{time.monotonic() - started:.2f} 秒）｜{detail}')
+            raise
+        detail = ''
+        if show_output:
+            output = ' '.join(result.split())[:600] or '无输出'
+            detail = f'｜{output}'
+        self.log(f'HDC 连接检查｜{label}完成（{time.monotonic() - started:.2f} 秒）{detail}')
+        return result
+
+    def _probe_hdc_server(self):
+        def probe():
+            output = self.command('checkserver', timeout=5)
+            if not re.search(r'\bserver version:\s*\S', output, re.I):
+                raise HdcServerUnavailable(f'未得到服务端版本：{output or "无输出"}')
+            return output
+
+        return self._connection_step('checkserver 探测电脑端服务', probe, show_output=True)
+
+    def _connect_command(self, label, *args, show_output=False):
+        try:
+            return self._connection_step(label, lambda: self.command(*args), show_output=show_output)
+        except HdcServerUnavailable:
+            try:
+                self._probe_hdc_server()
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                raise HdcServerUnavailable(HDC_SERVER_HELP) from exc
+            return self._connection_step(label + '重试', lambda: self.command(*args, timeout=10),
+                                         show_output=show_output)
 
     def connect(self):
         self.device = None
         self.screen_size = None
         self._page_positions.clear()
         self._friend_search = None
+        if self.log is not None:
+            mode = f'TCP {self.address}' if self.address else 'USB'
+            server_port = os.environ.get('OHOS_HDC_SERVER_PORT') or '未设置（HDC 默认值）'
+            self.log(f'HDC 连接检查｜{mode}｜程序：{self.hdc}｜OHOS_HDC_SERVER_PORT：{server_port}')
         if self.address:
             if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', self.address):
                 raise RuntimeError('TCP 地址格式应为主机:端口，例如 127.0.0.1:15555。')
             try:
-                self.command('tconn', self.address)
+                self._connect_command('tconn 请求', 'tconn', self.address, show_output=True)
+            except HdcServerUnavailable:
+                raise
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                 raise RuntimeError(f'无线 HDC 连接失败：{exc}') from exc
-        targets = [x.strip() for x in self.command('list', 'targets').splitlines() if x.strip() and '[Empty]' not in x]
+        output = self._connect_command('list targets 查询设备', 'list', 'targets')
+        targets = [x.strip() for x in output.splitlines() if x.strip() and '[Empty]' not in x]
+        if self.log is not None:
+            summary = f'发现 {len(targets)} 台设备'
+            if self.address:
+                target_status = '在' if self.address in targets else '不在'
+                summary += f'，指定 TCP 目标{target_status}列表中'
+            self.log(f'HDC 连接检查｜{summary}。')
         if self.address:
             if self.address not in targets:
                 raise RuntimeError(f'TCP 目标 {self.address} 未连接，未切换到其他设备。')
@@ -198,7 +252,7 @@ class Device:
         if len(targets) != 1:
             raise RuntimeError(f'需要恰好连接一台已授权手机，当前检测到 {len(targets)} 台。请检查 USB 调试和手机授权。')
         self.device = targets[0]
-        image = self.screenshot('connection')
+        image = self._connection_step('获取验证截图', lambda: self.screenshot('connection'))
         self.set_screen_size(image.size)
         if self.address and self.on_connected:
             self.on_connected(self.address)
@@ -226,6 +280,20 @@ class Device:
             except (OSError, subprocess.TimeoutExpired):
                 pass
         return self.hdc
+
+    def recover_tcp(self, stop, log):
+        if not self.address:
+            raise ValueError('请先填写要恢复的手机 TCP 地址。')
+        if not re.fullmatch(r'[A-Za-z0-9._-]+:\d{1,5}', self.address):
+            raise ValueError('TCP 地址格式应为主机:端口。')
+        if stop.is_set():
+            raise InterruptedError('已取消恢复无线 HDC。')
+        self.device = None
+        log(f'正在按当前 HDC 配置重启电脑端服务，随后重新连接 {self.address}。')
+        self._connection_step('start -r 重启电脑端服务', lambda: self.command('start', '-r', timeout=12))
+        if stop.is_set():
+            raise InterruptedError('已取消恢复无线 HDC。')
+        return self.connect()
 
     def recover_usb(self, stop, log):
         if self.address:
@@ -259,7 +327,7 @@ class Device:
         if not self.device or not self.screen_size:
             raise RuntimeError('请先连接手机并确认屏幕尺寸。')
         if page not in self._page_positions:
-            self._page_positions[page] = PagePositions(DATA, self.device, self.screen_size, page)
+            self._page_positions[page] = PagePositions(DATA, self.device, self.screen_size, page, log=self.log)
         return self._page_positions[page]
 
     def phone_point(self, point):
@@ -446,7 +514,18 @@ class Device:
             positions.save(replace=force, scroll=box)
             return box
         if len(candidates) > 1:
-            raise RuntimeError('抖音页面有多个可能的滚动列表，请只打开目标评论区。')
+            # A comment sheet and the covered video can both expose scrollable nodes.
+            # Confirm the visible, centered comment count before choosing where to swipe.
+            top = round(height * .07)
+            header_image = image.crop((0, top, width, round(height * .75)))
+            tsv = self.recognize(header_image, 'comment_header', 'chi_sim+eng', '11', tsv=True)
+            header = self.comment_count_header(tsv, top, width, height)
+            if header is not None:
+                box = self.comment_box_below_header(candidates, header, width, height)
+                if box is not None:
+                    positions.save(replace=force, scroll=box)
+                    return box
+            raise RuntimeError('抖音页面有多个可能的滚动列表，未能确认评论区位置。请收起回复或其他面板后重试。')
         # Locate a visible header when the list is drawn without UiTest nodes.
         cached = None if force else positions.box('header')
         regions = [(0, round(height*.07), width, round(height*.75))]
@@ -469,6 +548,51 @@ class Device:
                                header=(0, max(0, y-height//42), width, min(height, y2+height//42)))
                 return box
         raise RuntimeError('未能唯一定位抖音评论或消息列表，请打开对应页面后重试。')
+
+    @staticmethod
+    def comment_count_header(tsv, top, width, height):
+        lines = {}
+        for row in tsv.splitlines():
+            fields = row.split('\t', 11)
+            if (len(fields) != 12 or fields[0] != '5' or not fields[11].strip()
+                    or not all(part.isdecimal() for part in fields[6:10])):
+                continue
+            x, y, w, h = map(int, fields[6:10])
+            lines.setdefault(tuple(fields[1:5]), []).append((x, top + y, x + w, top + y + h, fields[11]))
+        headers = []
+        for words in lines.values():
+            words.sort(key=lambda word: word[0])
+            caption = re.sub(r'\s+', '', ''.join(word[4] for word in words))
+            if not re.fullmatch(r'[0-9]+(?:[.,][0-9]+)?[万亿]?条评论', caption):
+                continue
+            left = words[0][0]
+            right = max(word[2] for word in words)
+            y = min(word[1] for word in words)
+            bottom = max(word[3] for word in words)
+            if (abs((left + right) / 2 - width / 2) <= width * .12
+                    and 0 < right - left <= width * .42 and 0 < bottom - y <= height * .04):
+                headers.append((left, y, right, bottom))
+        return headers[0] if len(headers) == 1 else None
+
+    @staticmethod
+    def comment_box_below_header(candidates, header, width, height):
+        title_bottom = header[3]
+        # Allow a small margin for lists whose outer bounds include the title.
+        matches = [(left, max(top, title_bottom), right, min(bottom, round(height * .94)))
+                   for left, top, right, bottom in candidates
+                   if header[1] - height * .04 <= top <= title_bottom + height * .12
+                   and left <= header[0] and right >= header[2]]
+        if not matches:
+            return None
+        # Nested nodes can describe the same sheet. Swipe inside their shared area.
+        left = max(box[0] for box in matches)
+        top = max(box[1] for box in matches)
+        right = min(box[2] for box in matches)
+        bottom = min(box[3] for box in matches)
+        if (right - left >= width * .55 and bottom - top >= height * .22
+                and bottom - top >= .75 * max(box[3] - box[1] for box in matches)):
+            return left, top, right, bottom
+        return None
 
     def swipe(self, box):
         left, top, right, bottom = box
@@ -616,14 +740,59 @@ class Device:
             raise ConfirmationUncertain(f'点击添加后检查失败：{exc}') from exc
 
 class App:
+    WOL_ACTIONS = {
+        'pair_wol': ('配对 WOL 推送', '首次使用或更换手机时扫码配对。请解锁手机并打开 WOL 的扫码绑定页面。普通循环运行中，此操作会排队。'),
+        'connect_harvest_subscription': ('连接手机收获订阅', '需先为这台手机配对并配置 HTTPS 发送服务。写入连接后，到手机 WOL 通知设置开启订阅。普通循环运行中，此操作会排队。'),
+        'forget_wol': ('清除配对', '移除电脑保存的配对，备用推送和依赖此配对的外出提醒会受影响。配对或写入订阅完成后才能清除。'),
+    }
+    FARM_TIMING = {
+        'crop': '选择后保存，下次启动种植时使用新作物。',
+        'custom_name': '回车或离开输入框保存，下次启动种植时使用。',
+        'minutes': '回车或离开输入框保存。同种作物在下一轮检查时读取新值，当前倒计时继续。',
+        'click_interval_ms': '回车或离开输入框保存，后续单点或下一组批量点击生效。',
+        'friend_interval_ms': '回车或离开输入框保存，后续好友点击生效。',
+        'device_batch': '勾选后保存，下一组点击生效。',
+        'auto_recover': '勾选后保存，后续异常处理生效。关闭时也会停止待执行的异常重试。',
+        'grid_model_beta': '勾选后保存，下次检测地块生效。',
+        'slow_mode': '勾选后保存，下次等待界面稳定时生效。',
+        'friend_harvest': '下次启动种植时使用。运行中可单独启停好友采集，种植倒计时继续。',
+        'auto_open': '下次启动种植时使用。',
+        'scheduled': '下次启动种植时使用。已登记的 Windows 任务使用登记时的设置。',
+        'close_star_after_planting': '下次启动种植时使用。',
+        'overlay_when_star_closed': '下次启动种植时使用。抖音监听期间由监听接管悬浮窗。',
+    }
+    AWAKE_TIMING = '勾选、回车或离开输入框后保存。普通循环的下一次唤醒按新设置执行，作物倒计时继续。'
+    LOCK_TEST_HELP = '点击后通过云发送服务发送一条真实的 WORK（工作事项）测试通知。无需锁屏。按正式额度还是测试额度计数，由发送服务的 testMessage 配置决定。华为受理后请查看手机通知。'
+    HARVEST_TEST_HELP = '点击后通过云发送服务发送一条真实的外出收获测试通知，要求这台手机已订阅。按正式额度还是测试额度计数，由发送服务的 testMessage 配置决定。'
+    SWIPE_SETTINGS = {
+        'seedbar_scroll_speed': ('作物栏滑动速度', SEEDBAR_SCROLL_SPEED, GARDEN_SWIPE_SPEED_RANGE),
+        'friend_refresh_speed': ('好友列表刷新速度', FRIEND_REFRESH_SPEED, GARDEN_SWIPE_SPEED_RANGE),
+        'order_scroll_speed': ('订单滑动速度', ORDER_SCROLL_SPEED, ORDER_SCROLL_SPEED_RANGE),
+    }
+    TASK_BUTTONS = {
+        'comments': ('采集评论', '暂停评论采集', '正在暂停评论采集…', 'collect', 'pause'),
+        'add': ('开始添加', '暂停添加', '正在暂停添加…', 'start_add', 'pause'),
+        'farm': ('开始种植', '暂停种植', '正在暂停种植…', 'start_farm', 'pause_farm'),
+        'friends': ('开始好友采集', '暂停好友采集', '正在暂停好友采集…', 'start_friend_loop', 'pause_friends'),
+        'monitor': ('开始监听', '停止监听', '正在停止监听…', 'start_monitor', 'stop_monitor'),
+        'away': ('开启外出收获提醒', '结束外出模式', '', 'start_harvest_reminder', 'end_harvest_reminder'),
+    }
+
     def __init__(self, root):
         self.root = root
+        self.timers = set()
+        self.list_revision = 0
         root.title(f'星空好友助手 v{__version__}')
         root.geometry('940x800')
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.running = False
+        self.foreground_task = None
+        self.harvest_reminder_active = False
+        self.task_buttons = {}
+        self.task_button_states = {}
         self.garden_control = None
+        self.wol_pairing_stop = None
         self.scheduled_farm_running = False
         self.close_when_done = False
         self.harvest_log_cursors = {}
@@ -635,6 +804,15 @@ class App:
         self.status = tk.StringVar(value='请先连接手机并检查连接')
         self.audit = AuditLog(DATA / 'logs')
         self.garden_alerts = WolGardenAlerts(DATA, self.log)
+        self.wol_pair_status = tk.StringVar()
+        self.wol_sender_status = tk.StringVar()
+        self.wol_subscription_status = tk.StringVar()
+        self.wol_operation_status = tk.StringVar()
+        self.wol_record = None
+        self.wol_subscription_result = None
+        self.wol_status_checking = None
+        self.wol_actions_enabled = {}
+        self.classic_wol_buttons = {}
         root.protocol('WM_DELETE_WINDOW', self.on_close)
         root.bind('<Destroy>', self.close_resources, add='+')
         top = ttk.Frame(root, padding=12); top.pack(fill='both', expand=True)
@@ -648,22 +826,23 @@ class App:
         self.tcp_box = ttk.Combobox(tcp, textvariable=self.tcp_address, width=24,
                                     values=load_tcp_history(self.tcp_history_path))
         self.tcp_box.pack(side='left')
-        ttk.Label(tcp, text='可输入地址或选已成功连接的历史；USB 留空').pack(side='left', padx=8)
+        self.tcp_box.bind('<Return>', self.check_tcp_on_enter)
+        self.tcp_box.bind('<KP_Enter>', self.check_tcp_on_enter)
+        ttk.Label(tcp, text='输入或选择地址后按回车检查连接，USB 留空').pack(side='left', padx=8)
         locate = ttk.Menubutton(tcp, text='重新识别页面位置')
         pages = tk.Menu(locate, tearoff=False)
-        for page in ('星空寻友', '我的花园', '好友花园', '好友列表', '抖音评论或消息'):
+        for page in ('星空寻友', '我的花园', '花园订单', '好友花园', '好友列表', '抖音评论或消息'):
             pages.add_command(label=page, command=lambda name=page: self.redetect_page(name))
         locate.configure(menu=pages)
         locate.pack(side='left', padx=8)
         buttons = ttk.Frame(top); buttons.pack(fill='x', pady=8)
-        for label, cmd in [('检查连接', self.check), ('采集评论', self.collect), ('开始添加', self.start_add), ('暂停评论/添加', self.pause)]:
-            ttk.Button(buttons, text=label, command=cmd).pack(side='left', padx=(0, 8))
-        ttk.Button(buttons, text='配对 WOL 推送', command=self.pair_wol).pack(side='left', padx=(0, 8))
-        ttk.Button(buttons, text='清除 WOL 配对', command=self.forget_wol).pack(side='left')
-        ttk.Button(buttons, text='连接手机收获订阅', command=self.connect_harvest_subscription).pack(side='left', padx=8)
+        ttk.Button(buttons, text='检查连接', command=self.check).pack(side='left', padx=(0, 8))
+        self.make_task_button(buttons, 'comments').pack(side='left', padx=(0, 8))
+        self.make_task_button(buttons, 'add').pack(side='left', padx=(0, 8))
         connection_status = ttk.Frame(top)
         connection_status.pack(fill='x')
         ttk.Label(connection_status, textvariable=self.status, wraplength=700).pack(side='left')
+        self.ui_switch_button = ttk.Button(connection_status, text='体验新版界面')
         self.hdc_recovery_button = ttk.Button(connection_status, text='重启 HDC 后恢复',
                                               command=self.recover_hdc)
         self.tabs = ttk.Notebook(top); self.tabs.pack(fill='both', expand=True, pady=(8, 3))
@@ -711,19 +890,29 @@ class App:
         ttk.Label(speed_row, text='可设 50～3000；低于 200 毫秒请先观察手机是否漏点。').pack(side='left', padx=8)
         self.farm_device_batch = tk.BooleanVar(value=True)
         self.farm_auto_open = tk.BooleanVar(value=True)
+        self.farm_grid_model_beta = tk.BooleanVar(value=False)
+        self.farm_slow_mode = tk.BooleanVar(value=False)
         self.farm_schedule = tk.BooleanVar(value=False)
         self.farm_friend_harvest = tk.BooleanVar(value=False)
         self.farm_close_star = tk.BooleanVar(value=False)
         self.farm_overlay_when_closed = tk.BooleanVar(value=False)
         self.farm_friend_interval_ms = tk.StringVar(value='100')
+        for key, (_, default, _) in self.SWIPE_SETTINGS.items():
+            setattr(self, key, tk.StringVar(value=str(default)))
+        self.make_swipe_speed_entry(speed_row, 'seedbar_scroll_speed')
         self.farm_auto_recover = tk.BooleanVar(value=True)
         ttk.Checkbutton(farm, text='设备端批量点击（推荐：一条命令最多 24 次；暂停在本组结束后生效）', variable=self.farm_device_batch, command=lambda: self.save_farm_preference('device_batch')).pack(anchor='w')
         ttk.Checkbutton(farm, text='检查前台并尝试自动打开鸿蒙星空（需要手机解锁）', variable=self.farm_auto_open, command=lambda: self.save_farm_preference('auto_open')).pack(anchor='w')
+        ttk.Checkbutton(farm, text='地块视觉补识别（Beta）', variable=self.farm_grid_model_beta,
+                        command=lambda: self.save_farm_preference('grid_model_beta')).pack(anchor='w')
+        ttk.Checkbutton(farm, text='慢速兼容模式（等待手机画面稳定）', variable=self.farm_slow_mode,
+                        command=lambda: self.save_farm_preference('slow_mode')).pack(anchor='w')
         ttk.Checkbutton(farm, text='本轮后关闭窗口，并由 Windows 到时启动下一轮（需已登录）', variable=self.farm_schedule, command=lambda: self.save_farm_preference('scheduled')).pack(anchor='w')
         ttk.Checkbutton(farm, text='异常后自动恢复（普通循环持续重试，Windows 定时种植最多 3 次）', variable=self.farm_auto_recover, command=lambda: self.save_farm_preference('auto_recover')).pack(anchor='w')
         friend_row = ttk.Frame(farm); friend_row.pack(fill='x', pady=4)
         ttk.Checkbutton(friend_row, text='种植等待时自动采集好友', variable=self.farm_friend_harvest, command=lambda: self.save_farm_preference('friend_harvest')).pack(side='left')
-        self.close_star_check = ttk.Checkbutton(farm, text='自动种植完成后关闭鸿蒙星空元服务（下次检查时自动打开）', variable=self.farm_close_star, command=lambda: self.save_farm_preference('close_star_after_planting'))
+        self.make_swipe_speed_entry(friend_row, 'friend_refresh_speed')
+        self.close_star_check = ttk.Checkbutton(farm, text='花园等待期间关闭鸿蒙星空元服务（下次检查时自动打开）', variable=self.farm_close_star, command=lambda: self.save_farm_preference('close_star_after_planting'))
         self.close_star_check.pack(anchor='w')
         self.overlay_check = ttk.Checkbutton(farm, text='关闭星空后恢复悬浮窗，重新打开星空前临时透明隐藏（保留用户开关）',
                                              variable=self.farm_overlay_when_closed, command=lambda: self.save_farm_preference('overlay_when_star_closed'))
@@ -767,9 +956,13 @@ class App:
                 self.farm_interval_ms.set(str(settings.get('click_interval_ms', 600)))
                 self.farm_device_batch.set(bool(settings.get('device_batch', 'crop' not in settings)))
                 self.farm_auto_open.set(bool(settings.get('auto_open', True)))
+                self.farm_grid_model_beta.set(bool(settings.get('grid_model_beta', False)))
+                self.farm_slow_mode.set(bool(settings.get('slow_mode', False)))
                 self.farm_schedule.set(bool(settings.get('scheduled', False)))
                 self.farm_friend_harvest.set(bool(settings.get('friend_harvest', False)))
                 self.farm_friend_interval_ms.set(str(settings.get('friend_interval_ms', 100)))
+                for key, (_, default, _) in self.SWIPE_SETTINGS.items():
+                    getattr(self, key).set(str(settings.get(key, default)))
                 self.farm_close_star.set(bool(settings.get('close_star_after_planting', False)) and not self.farm_friend_harvest.get())
                 self.farm_overlay_when_closed.set(bool(settings.get('overlay_when_star_closed', False)))
                 self.farm_auto_recover.set(bool(settings.get('auto_recover', True)))
@@ -778,24 +971,28 @@ class App:
         sync_close_star()
         self.update_farm_icon_status()
         self.farm_settings_status = tk.StringVar(value='参数修改后失去焦点或回车自动保存。')
-        ttk.Label(farm, textvariable=self.farm_settings_status, wraplength=850).pack(anchor='w')
+        timing_row = ttk.Frame(farm)
+        timing_row.pack(fill='x')
+        ttk.Label(timing_row, textvariable=self.farm_settings_status, wraplength=690).pack(side='left')
+        ttk.Button(timing_row, text='ⓘ 生效时机', command=self.show_farm_timing).pack(side='left', padx=8)
         for entry, key in ((minutes_entry, 'minutes'), (speed_entry, 'click_interval_ms'),
                            (friend_entry, 'friend_interval_ms'), (name_entry, 'custom_name')):
             entry.bind('<FocusOut>', lambda event, key=key: self.save_farm_preference(key))
             entry.bind('<Return>', lambda event, key=key: self.save_farm_preference(key))
         row = ttk.Frame(farm); row.pack(anchor='w', pady=12)
-        ttk.Button(row, text='开始循环收获与播种', command=self.start_farm).pack(side='left', padx=(0, 8))
-        ttk.Button(row, text='暂停种植', command=self.pause_farm).pack(side='left')
+        self.make_task_button(row, 'farm').pack(side='left')
         ttk.Button(row, text='重新检测地块', command=self.redetect_farm_grid).pack(side='left', padx=8)
         self.cancel_schedule_button = ttk.Button(row, text='取消定时任务', command=self.cancel_farm_schedule)
         self.cancel_schedule_button.pack(side='left', padx=8)
-        ttk.Button(row, text='打开日志目录', command=lambda: os.startfile(str(DATA / 'logs'))).pack(side='left')
+        self.farm_logs_button = ttk.Button(row, text='打开日志目录', command=self.open_logs)
+        self.farm_logs_button.pack(side='left')
         order_row = ttk.Frame(farm); order_row.pack(fill='x', pady=(0, 4))
         ttk.Button(order_row, text='手动清点订单', command=self.count_garden_orders).pack(side='left')
+        self.make_swipe_speed_entry(order_row, 'order_scroll_speed')
         self.garden_order_status = tk.StringVar(value='订单数量尚未清点')
         ttk.Label(order_row, textvariable=self.garden_order_status, wraplength=660).pack(side='left', padx=8)
         harvest_row = ttk.Frame(farm); harvest_row.pack(fill='x')
-        ttk.Button(harvest_row, text='开启外出收获提醒', command=self.start_harvest_reminder).pack(side='left')
+        self.make_task_button(harvest_row, 'away').pack(side='left')
         self.harvest_test_button = ttk.Button(harvest_row, text='测试外出推送', command=self.start_harvest_test)
         self.harvest_test_button.pack(side='left', padx=8)
         self.harvest_test_status = tk.StringVar(value='')
@@ -804,6 +1001,7 @@ class App:
         self.lock_pause_test_button = ttk.Button(lock_test_row, text='测试锁屏任务暂停推送',
                                                 command=self.start_lock_pause_test)
         self.lock_pause_test_button.pack(side='left')
+        self.make_help_icon(lock_test_row, '锁屏暂停推送测试', self.LOCK_TEST_HELP).pack(side='left', padx=4)
         self.lock_pause_test_status = tk.StringVar(value='')
         ttk.Label(lock_test_row, textvariable=self.lock_pause_test_status, wraplength=620).pack(side='left', padx=8)
         awake_row = ttk.Frame(farm); awake_row.pack(anchor='w', pady=(0, 6))
@@ -820,8 +1018,7 @@ class App:
         self.awake_interval.trace_add('write', self.screen_awake_interval_changed)
         self.update_screen_awake(save=False)
         friend_actions = ttk.Frame(farm); friend_actions.pack(anchor='w', pady=(0, 6))
-        ttk.Button(friend_actions, text='开始循环采集好友', command=self.start_friend_loop).pack(side='left')
-        ttk.Button(friend_actions, text='暂停好友采集', command=self.pause_friends).pack(side='left', padx=8)
+        self.make_task_button(friend_actions, 'friends').pack(side='left')
         ttk.Label(friend_actions, text='可与种植同时启用；连续无可采集好友时等待 2 分钟。').pack(side='left', padx=8)
         self.schedule_status = tk.StringVar(value='')
         ttk.Label(farm, textvariable=self.schedule_status, wraplength=850).pack(anchor='w')
@@ -837,41 +1034,34 @@ class App:
         monitor_options.pack(fill='x')
         mode_row = ttk.Frame(monitor_options); mode_row.pack(fill='x', pady=3)
         ttk.Label(mode_row, text='悬浮窗控制方式：').pack(side='left')
-        self.monitor_mode = tk.StringVar(value='HDC TCP（临时透明隐藏）' if self.monitor.mode == 'tcp' else 'HDC aa start（旧版开关）')
-        mode_box = ttk.Combobox(mode_row, textvariable=self.monitor_mode, state='readonly', width=24,
-                                 values=['HDC TCP（临时透明隐藏）', 'HDC aa start（旧版开关）'])
-        mode_box.pack(side='left')
-        mode_box.bind('<<ComboboxSelected>>', self.change_monitor_settings)
-        ttk.Label(mode_row, text='TCP 不可用不会自动回退兼容模式').pack(side='left', padx=12)
-        setup_row = ttk.Frame(monitor_options); setup_row.pack(fill='x', pady=5)
+        ttk.Label(mode_row, text='HDC TCP · 临时透明隐藏').pack(side='left', padx=(0, 12))
+        setup_row = ttk.Frame(monitor_options)
+        setup_row.pack(fill='x', pady=3)
         ttk.Label(setup_row, text='检测间隔：').pack(side='left')
         self.monitor_interval = tk.StringVar(value=str(self.monitor.interval))
         interval_box = ttk.Combobox(setup_row, textvariable=self.monitor_interval, state='readonly',
                                      width=5, values=['1', '2', '3', '4', '5'])
         interval_box.pack(side='left')
-        interval_box.bind('<<ComboboxSelected>>', self.change_monitor_settings)
+        interval_box.bind('<<ComboboxSelected>>', self.change_monitor_interval)
         ttk.Label(setup_row, text='秒       HDC 设备：').pack(side='left')
         self.monitor_target = tk.StringVar(value=self.monitor.selected)
-        target_box = ttk.Entry(setup_row, textvariable=self.monitor_target, width=28)
+        self.monitor_target_entry = target_box = ttk.Entry(setup_row, textvariable=self.monitor_target, width=28)
         target_box.pack(side='left')
         target_box.bind('<FocusOut>', self.change_monitor_settings)
         target_box.bind('<Return>', self.change_monitor_settings)
         ttk.Label(setup_row, text='留空自动选唯一设备，多设备时填写序列号').pack(side='left', padx=8)
         ttk.Label(monitor_options, text='TCP 临时隐藏：竖屏透明且不可触，横屏移出屏幕；保留用户开关和窗口实例。',
                   wraplength=840).pack(anchor='w', pady=(7, 2))
-        ttk.Label(monitor_options, text='旧版开关：会创建/销毁窗口，可能拉起 WOL；仅手动选择，不属于临时隐藏。监听期间暂停种植悬浮窗联动。',
-                  wraplength=840).pack(anchor='w')
+        ttk.Label(monitor_options, text='检测间隔保存后生效。设备需停止监听后更换。监听期间由监听接管悬浮窗。', wraplength=840).pack(anchor='w')
         controls = ttk.Frame(monitor_tab); controls.pack(fill='x', pady=12)
-        ttk.Button(controls, text='开始监听', command=self.start_monitor).pack(side='left', padx=(0, 8))
-        ttk.Button(controls, text='停止监听', command=self.stop_monitor).pack(side='left', padx=(0, 8))
-        ttk.Button(controls, text='改用旧版开关（先停止）', command=self.use_aa_monitor).pack(side='left')
+        self.make_task_button(controls, 'monitor').pack(side='left', padx=(0, 8))
         status_group = ttk.LabelFrame(monitor_tab, text='实时状态', padding=10)
         status_group.pack(fill='both', expand=True)
         self.monitor_fields = {}
         for key, label, initial in [
             ('running', '监听器', '未启动'), ('device', 'HDC 设备', '未检测'),
             ('focus', '焦点窗口', '未检测'), ('bundle', '当前前台应用', '未检测'),
-            ('state', '抖音前台状态', 'UNKNOWN'), ('mode', '控制方式', self.monitor.mode),
+            ('state', '抖音前台状态', 'UNKNOWN'),
             ('forward', 'HDC TCP 转发', '未检测'), ('tcp', 'WOL TCP 服务', '未检测'),
             ('windows', '用户开启/配置窗口', '未检测'),
             ('instances', '实际存活窗口', '未检测'), ('placement', '窗口位置', '未检测'),
@@ -882,6 +1072,7 @@ class App:
             value = tk.StringVar(value=initial)
             ttk.Label(line, textvariable=value, wraplength=610).pack(side='left', fill='x', expand=True)
             self.monitor_fields[key] = value
+        self.build_classic_wol_tab()
         self.accounts_file = DATA / 'accounts.txt'
         recovered = DATA / 'accounts_recovered.txt'
         source = self.accounts_file if self.accounts_file.exists() else recovered
@@ -891,8 +1082,134 @@ class App:
         ttk.Label(top, text='处理记录').pack(anchor='w', pady=(10, 3))
         self.logbox = tk.Text(top, height=11, state='disabled', wrap='word'); self.logbox.pack(fill='both', expand=True)
         self.refresh_lists(prune=True)
-        root.after(150, self.pump)
-        root.after(1000, self.save_accounts)
+        self.refresh_task_buttons()
+        self.refresh_wol_status(query=True)
+        self.tcp_address.trace_add('write', lambda *_: self.refresh_wol_status())
+        self.after(150, self.pump)
+        self.after(1000, self.save_accounts)
+
+    def make_help_icon(self, parent, title, detail):
+        button = ttk.Button(parent, text='ⓘ', width=3)
+        bubble = None
+        timer = None
+
+        def show():
+            nonlocal bubble, timer
+            timer = None
+            bubble = tk.Toplevel(button)
+            bubble.withdraw()
+            bubble.overrideredirect(True)
+            ttk.Label(bubble, text=detail, wraplength=320, padding=8, relief='solid').pack()
+            bubble.update_idletasks()
+            x = min(button.winfo_rootx(), button.winfo_screenwidth() - bubble.winfo_reqwidth())
+            y = button.winfo_rooty() + button.winfo_height() + 5
+            if y + bubble.winfo_reqheight() > button.winfo_screenheight():
+                y = button.winfo_rooty() - bubble.winfo_reqheight() - 5
+            bubble.geometry(f'{x:+d}{y:+d}')
+            bubble.deiconify()
+            bubble.lift()
+
+        def hide(_event=None):
+            nonlocal bubble, timer
+            if timer is not None:
+                self.cancel_after(timer)
+                timer = None
+            if bubble is not None:
+                bubble.destroy()
+                bubble = None
+
+        def enter(_event):
+            nonlocal timer
+            hide()
+            timer = self.after(400, show)
+
+        def open_help():
+            hide()
+            messagebox.showinfo(title, detail, parent=self.root)
+
+        button.configure(command=open_help)
+        button.bind('<Enter>', enter)
+        button.bind('<Leave>', hide)
+        button.bind('<Unmap>', hide)
+        return button
+
+    def show_farm_timing(self):
+        messagebox.showinfo('种植设置何时生效',
+            '可在倒计时时修改\n点击间隔、滑动速度、批量点击、慢速兼容、地块补识别、异常恢复和常亮。'
+            '同种作物的成熟时间下一轮读取。\n\n'
+            '下次启动种植时生效\n换作物、自动打开或关闭星空、悬浮窗联动、定时运行和等待时自动采集好友。\n\n'
+            '连接检查、重新识别页面和采集作物图标需要等待当前手机任务结束。手动清点订单可排队。',
+            parent=self.root)
+
+    def make_swipe_speed_entry(self, parent, key):
+        label, _, _ = self.SWIPE_SETTINGS[key]
+        ttk.Label(parent, text=f'{label}（像素/秒）：').pack(side='left', padx=(8, 0))
+        entry = ttk.Entry(parent, textvariable=getattr(self, key), width=6)
+        entry.pack(side='left')
+        for event in ('<FocusOut>', '<Return>'):
+            entry.bind(event, lambda _: self.save_farm_preference(key))
+
+    def make_task_button(self, parent, task):
+        button = ttk.Button(parent, text=self.TASK_BUTTONS[task][0],
+                            command=lambda: self.toggle_task(task, self.task_button_states[task]))
+        self.task_buttons[task] = button
+        return button
+
+    def task_button_state(self, task):
+        if task in ('comments', 'add'):
+            active = self.running and self.foreground_task == task
+        elif task == 'farm' and self.scheduled_farm_running:
+            active = True
+        elif task in ('farm', 'friends'):
+            return self.garden_control.task_state(task) if self.garden_control else 'idle'
+        elif task == 'monitor':
+            if not self.monitor.running:
+                return 'idle'
+            return 'stopping' if self.monitor.stop_event.is_set() else 'active'
+        elif task == 'away':
+            return 'active' if self.harvest_reminder_active else 'idle'
+        else:
+            raise ValueError(f'Unknown task: {task}')
+        if not active:
+            return 'idle'
+        return 'stopping' if self.stop.is_set() else 'active'
+
+    def task_button_caption(self, task, state):
+        return self.TASK_BUTTONS[task][{'idle': 0, 'active': 1, 'stopping': 2}[state]]
+
+    def refresh_task_buttons(self):
+        for task, button in self.task_buttons.items():
+            state = self.task_button_state(task)
+            if state != self.task_button_states.get(task):
+                button.configure(text=self.task_button_caption(task, state))
+                button.state(['disabled'] if state == 'stopping' else ['!disabled'])
+                self.task_button_states[task] = state
+
+    def toggle_task(self, task, displayed_state):
+        if task == 'away':
+            self.update_schedule_status()
+        state = self.task_button_state(task)
+        if state != displayed_state or state == 'stopping':
+            self.refresh_task_buttons()
+            return
+        method = self.TASK_BUTTONS[task][4 if state == 'active' else 3]
+        try:
+            getattr(self, method)()
+        finally:
+            self.refresh_task_buttons()
+
+    def after(self, delay, callback):
+        def run():
+            self.timers.discard(timer)
+            callback()
+
+        timer = self.root.after(delay, run)
+        self.timers.add(timer)
+        return timer
+
+    def cancel_after(self, timer):
+        self.timers.discard(timer)
+        self.root.after_cancel(timer)
 
     @staticmethod
     def make_status_list(parent):
@@ -903,6 +1220,7 @@ class App:
         return tree
 
     def refresh_lists(self, prune=False):
+        self.list_revision += 1
         history = load_history(DATA / 'results.csv')
         for tree, prefix, tab, title in [(self.error_list, '异常跳过：', 1, '异常待重试'), (self.uncertain_list, '结果待确认：', 2, '结果待确认')]:
             selected = set(tree.selection())
@@ -971,6 +1289,7 @@ class App:
                                     auto_open=auto_open)
                 try:
                     image = runner.prepare_garden()
+                    runner.vision.board_position(image, force=True)
                     runner.detect_daily_grid(image, force=True)
                 except Exception as exc:
                     runner.diagnostic(str(exc))
@@ -978,7 +1297,7 @@ class App:
         self.launch(work)
 
     def show_farm_crop_picker(self, image, crop):
-        window = tk.Toplevel(self.root); window.title('点击要循环种植的作物图标')
+        window = self.dialog_window('点击要循环种植的作物图标')
         window.geometry('760x240')
         ttk.Label(window, text=f'请点击“{crop}”图标的中心；自定义作物还需填写名称与成熟时间。').pack(pady=8)
         virtual = image.resize(VIRTUAL, Image.Resampling.LANCZOS)
@@ -1001,22 +1320,20 @@ class App:
 
     def screen_awake_interval_changed(self, *_):
         if self.awake_save_timer is not None:
-            self.root.after_cancel(self.awake_save_timer)
-        self.awake_save_timer = self.root.after(600, lambda: self.update_screen_awake(quiet=True))
+            self.cancel_after(self.awake_save_timer)
+        self.awake_save_timer = self.after(600, lambda: self.update_screen_awake(quiet=True))
 
     def update_screen_awake(self, save=True, quiet=False):
         if self.awake_save_timer is not None:
-            self.root.after_cancel(self.awake_save_timer)
+            self.cancel_after(self.awake_save_timer)
             self.awake_save_timer = None
         try:
             interval = int(self.awake_interval.get().strip())
             if not 1 <= interval <= 3600: raise ValueError()
         except ValueError:
-            self.screen_awake.configure(False, 10)
-            if not quiet: messagebox.showerror('常亮间隔无效', '请输入 1 至 3600 之间的整数（秒）。')
+            if not quiet: messagebox.showerror('常亮间隔无效', '请输入 1 至 3600 之间的整数（秒）。保留上次有效设置。')
             return False
         enabled = self.awake_enabled.get()
-        self.screen_awake.configure(enabled, interval)
         if save:
             path = DATA / 'farm_settings.json'
             try:
@@ -1028,6 +1345,7 @@ class App:
                 if not quiet: messagebox.showerror('保存设置失败', str(exc))
                 else: self.log('常亮设置保存失败：' + str(exc))
                 return False
+        self.screen_awake.configure(enabled, interval)
         return True
 
     def start_screen_awake(self, device, target):
@@ -1044,6 +1362,8 @@ class App:
                 changes = {key: value}
             elif key == 'friend_interval_ms':
                 changes = {key: self.friend_click_settings()}
+            elif key in self.SWIPE_SETTINGS:
+                changes = {key: self.swipe_speed_setting(key)}
             elif key == 'minutes':
                 value = float(self.farm_minutes.get().strip())
                 if not .1 <= value <= 1440: raise ValueError('成熟时间须为 0.1～1440 分钟。')
@@ -1059,6 +1379,8 @@ class App:
                 choices = {
                     'device_batch': self.farm_device_batch,
                     'auto_open': self.farm_auto_open,
+                    'grid_model_beta': self.farm_grid_model_beta,
+                    'slow_mode': self.farm_slow_mode,
                     'scheduled': self.farm_schedule,
                     'auto_recover': self.farm_auto_recover,
                     'friend_harvest': self.farm_friend_harvest,
@@ -1069,8 +1391,11 @@ class App:
                 if key in ('friend_harvest', 'close_star_after_planting', 'overlay_when_star_closed'):
                     changes.update(close_star_after_planting=self.farm_close_star.get(),
                                    overlay_when_star_closed=self.farm_close_star.get() and self.farm_overlay_when_closed.get())
-        except ValueError:
-            self.farm_settings_status.set('参数无效：间隔须为 50～3000 毫秒整数，成熟时间须为 0.1～1440 分钟；保留上次有效值。')
+        except ValueError as exc:
+            if key in self.SWIPE_SETTINGS:
+                self.farm_settings_status.set(str(exc) + ' 保留上次有效值。')
+            else:
+                self.farm_settings_status.set('参数无效：间隔须为 50～3000 毫秒整数，成熟时间须为 0.1～1440 分钟；保留上次有效值。')
             return False
         path = DATA / 'farm_settings.json'
         try:
@@ -1089,14 +1414,12 @@ class App:
             live = dict(changes)
             if key != 'minutes': live.pop('minutes', None)
             control.configure_runtime(live, crop=crop, name=name)
-        if key in ('click_interval_ms', 'friend_interval_ms', 'device_batch', 'auto_recover'):
-            status = '已保存，普通循环任务的后续操作使用新设置。'
-        elif key == 'minutes':
-            status = '已保存，同种作物下轮检查使用新成熟时间；当前倒计时不变。'
-        else:
-            status = '已保存，下次启动任务使用新设置。'
         if self.scheduled_farm_running:
-            status = '已保存；已启动或已登记的 Windows 定时任务仍使用原配置。'
+            status = '已保存。已启动或登记的 Windows 任务使用原有设置。'
+        elif key in self.SWIPE_SETTINGS:
+            status = '已保存。普通循环下次对应滑动生效，作物倒计时继续。'
+        else:
+            status = '已保存。' + self.FARM_TIMING.get(key, '下次启动任务时使用。')
         self.farm_settings_status.set(status)
         return True
 
@@ -1117,10 +1440,12 @@ class App:
         except ValueError:
             messagebox.showerror('好友采集设置无效', '间隔须为 50～3000 毫秒的整数。'); return
         if not self.save_farm_preference('friend_interval_ms'): return
+        if not self.save_farm_preference('friend_refresh_speed'): return
+        refresh_speed = self.swipe_speed_setting('friend_refresh_speed')
         already_running = self.running
         control = self.garden_control if already_running else GardenControl(self.stop)
         try:
-            control.start_friends(interval, self.farm_auto_recover.get())
+            control.start_friends(interval, self.farm_auto_recover.get(), refresh_speed=refresh_speed)
         except RuntimeError as exc:
             messagebox.showinfo('任务正在停止', str(exc)); return
         self.log(f'已启用好友采集：按实际小剪刀数量连点，间隔 {interval} 毫秒。')
@@ -1128,14 +1453,16 @@ class App:
             self.garden_control = control
             self.launch_garden(control)
 
-    def make_garden_orders(self, device):
+    def make_garden_orders(self, device, *, slow_mode=False, settings_provider=None, scroll_speed=ORDER_SCROLL_SPEED):
         assets = ROOT / 'assets'
         runner = FarmRunner(device, assets / 'farm', DATA, '订单', 1, assets / 'farm' / 'yellow.png',
-                            self.stop, self.log)
+                            self.stop, self.log, slow_mode=slow_mode, settings_provider=settings_provider)
         return GardenOrders(runner, assets / 'orders',
-                            lambda status: self.events.put(('garden_orders', status)))
+                            lambda status: self.events.put(('garden_orders', status)), scroll_speed=scroll_speed)
 
     def count_garden_orders(self):
+        if not self.save_farm_preference('order_scroll_speed'):
+            return
         if self.garden_control is not None:
             if self.garden_control.request_order_count():
                 self.garden_order_status.set('待清点订单，当前操作结束后执行')
@@ -1143,13 +1470,17 @@ class App:
                 self.log('任务正在停止，请稍后重新清点订单。')
             return
 
+        slow_mode = self.farm_slow_mode.get()
+        scroll_speed = self.swipe_speed_setting('order_scroll_speed')
+
         def work(device):
             with FarmRunLock(DATA):
                 device.connect()
-                orders = self.make_garden_orders(device)
+                orders = self.make_garden_orders(device, slow_mode=slow_mode, scroll_speed=scroll_speed)
                 try:
                     orders.step(manual=True, can_submit=lambda: False)
-                except Exception:
+                except Exception as exc:
+                    orders.diagnostic(str(exc))
                     orders.status('清点未完成')
                     raise
         self.launch(work)
@@ -1170,10 +1501,12 @@ class App:
                         break
                     except Exception as exc:
                         self.log(f'第 {attempt} 次手机连接失败：{exc}')
+                        if isinstance(exc, HdcServerUnavailable):
+                            self.events.put(('hdc_recovery', None))
                         if self.stop.is_set() or not (control.farm_enabled.is_set() or control.friend_enabled.is_set()):
                             return
                         if not control.auto_recover:
-                            if isinstance(exc, NoAuthorizedUsbPhone):
+                            if isinstance(exc, (NoAuthorizedUsbPhone, HdcServerUnavailable)):
                                 raise
                             self.log('手机未连接，任务已暂停，请检查连接与授权。')
                             if control.farm_enabled.is_set():
@@ -1188,6 +1521,7 @@ class App:
                         while (time.monotonic() < retry_at and not self.stop.is_set() and
                                control.auto_recover and
                                (control.farm_enabled.is_set() or control.friend_enabled.is_set())):
+                            control.acknowledge_pauses()
                             control.wait(retry_at - time.monotonic())
                         if not control.auto_recover:
                             self.log('已关闭自动恢复，停止重试手机连接。')
@@ -1211,7 +1545,7 @@ class App:
                 self.start_screen_awake(device, target)
                 try:
                     GardenCoordinator(device, control, make_farm, make_friend, self.log, alerts,
-                                      make_orders=lambda: self.make_garden_orders(device)).run()
+                                      make_orders=lambda: self.make_garden_orders(device, settings_provider=control.runtime_settings)).run()
                 finally:
                     self.screen_awake.stop()
         if self.launch(work) is False:
@@ -1242,6 +1576,17 @@ class App:
             raise ValueError('好友点击设置超出范围')
         return interval
 
+    def swipe_speed_setting(self, key):
+        label, _, (minimum, maximum) = self.SWIPE_SETTINGS[key]
+        message = f'{label}须为 {minimum}～{maximum} 像素/秒的整数。'
+        try:
+            speed = int(getattr(self, key).get().strip())
+        except ValueError as exc:
+            raise ValueError(message) from exc
+        if not minimum <= speed <= maximum:
+            raise ValueError(message)
+        return speed
+
     def start_farm(self):
         if not self.update_screen_awake(save=False): return
         if self.running and self.garden_control is None:
@@ -1270,10 +1615,14 @@ class App:
             friend_interval = self.friend_click_settings()
         except ValueError:
             messagebox.showerror('好友采集设置无效', '间隔须为 50～3000 毫秒的整数。'); return
+        try:
+            swipe_speeds = {key: self.swipe_speed_setting(key) for key in self.SWIPE_SETTINGS}
+        except ValueError as exc:
+            messagebox.showerror('滑动速度无效', str(exc)); return
         if scheduled and friend_harvest:
             messagebox.showerror('模式不兼容', '定时模式会关闭程序，等待期间无法采集好友；请取消其中一个选项。'); return
         if self.farm_close_star.get() and (friend_harvest or not auto_open):
-            messagebox.showerror('模式不兼容', '播种后关闭元服务需要开启自动打开，且不能同时自动采集好友。'); return
+            messagebox.showerror('模式不兼容', '等待期间关闭元服务需要开启自动打开，且不能同时自动采集好友。'); return
         if scheduled and not auto_open:
             messagebox.showerror('需要自动打开', '定时启动模式需要勾选“检查前台并尝试自动打开鸿蒙星空”。'); return
         if scheduled and self.running:
@@ -1289,7 +1638,10 @@ class App:
         settings = {'crop': crop, 'minutes': minutes, 'custom_name': self.farm_custom_name.get().strip(),
                     'click_interval_ms': interval_ms, 'device_batch': device_batch, 'auto_open': auto_open,
                     'scheduled': scheduled, 'friend_harvest': friend_harvest, 'friend_interval_ms': friend_interval,
+                    **swipe_speeds,
                     'auto_recover': self.farm_auto_recover.get(),
+                    'grid_model_beta': self.farm_grid_model_beta.get(),
+                    'slow_mode': self.farm_slow_mode.get(),
                     'close_star_after_planting': self.farm_close_star.get(),
                     'overlay_when_star_closed': self.farm_close_star.get() and self.farm_overlay_when_closed.get(),
                     'keep_screen_on': self.screen_awake.settings()[0],
@@ -1327,6 +1679,9 @@ class App:
                 runner = FarmRunner(device, ROOT / 'assets' / 'farm', DATA, name, minutes, template, self.stop,
                                     self.log, click_interval=interval_ms / 1000,
                                     auto_open=auto_open, device_batch=device_batch,
+                                    grid_model_beta=settings['grid_model_beta'],
+                                    slow_mode=settings['slow_mode'],
+                                    seedbar_scroll_speed=settings['seedbar_scroll_speed'],
                                     friend_harvest=friend_harvest, friend_interval_ms=friend_interval,
                                     overlay_when_star_closed=settings['overlay_when_star_closed'])
                 self.start_screen_awake(device, target)
@@ -1343,6 +1698,9 @@ class App:
                     job = {'task_name': old.get('task_name', ''), 'crop': crop, 'name': name,
                            'minutes': minutes, 'interval_ms': interval_ms, 'device_batch': device_batch,
                            'auto_recover': settings['auto_recover'],
+                           'grid_model_beta': settings['grid_model_beta'],
+                           'slow_mode': settings['slow_mode'],
+                           'seedbar_scroll_speed': settings['seedbar_scroll_speed'],
                            'close_star_after_planting': settings['close_star_after_planting'],
                            'overlay_when_star_closed': settings['overlay_when_star_closed'],
                            'keep_screen_on': self.screen_awake.settings()[0],
@@ -1391,14 +1749,20 @@ class App:
         finally:
             self.update_schedule_status()
 
-    def cancel_farm_schedule(self):
+    def end_harvest_reminder(self):
+        self.cancel_farm_schedule(away=True)
+
+    def cancel_farm_schedule(self, *, away=False):
         if self.running:
             messagebox.showinfo('提示', '请先暂停并等待当前任务结束。'); return
         try:
             with FarmRunLock(DATA):
                 job = read_job(DATA) or {}
+                is_away = job.get('kind') == HARVEST_REMINDER and job.get('status') != 'cancelled'
+                if is_away != away:
+                    return
                 removed = cancel_job(DATA)
-            if job.get('kind') == HARVEST_REMINDER and job.get('status') != 'cancelled':
+            if away:
                 self.log('外出模式已结束。可以重新启动自动种植。')
                 return
             self.garden_alerts.clear()
@@ -1469,7 +1833,9 @@ class App:
         self.update_schedule_status()
         self.update_reminder_test_status(HARVEST_REMINDER)
         self.update_reminder_test_status(LOCK_PAUSE_REMINDER)
-        self.root.after(5000, self.refresh_schedule_status)
+        if self.classic_wol_buttons:
+            self.refresh_wol_status()
+        self.after(5000, self.refresh_schedule_status)
 
     def show_harvest_logs(self, job, *, test=False):
         event_id = job.get('event_id')
@@ -1484,7 +1850,7 @@ class App:
                 self.harvest_log_cursors[cursor] = (event_id, sequence)
 
     def update_schedule_status(self):
-        self.cancel_schedule_button.configure(text='取消定时任务')
+        self.harvest_reminder_active = False
         try:
             job = read_job(DATA)
             if not job:
@@ -1495,7 +1861,7 @@ class App:
                 if state == 'cancelled':
                     self.schedule_status.set('外出收获提醒：已结束')
                     return
-                self.cancel_schedule_button.configure(text='结束外出模式')
+                self.harvest_reminder_active = True
                 due = float(job['next_run_at'])
                 if state == 'armed' and 'repeat_seconds' in job:
                     now = time.time()
@@ -1531,11 +1897,18 @@ class App:
             self.schedule_status.set('定时任务：' + detail)
         except (ScheduleError, KeyError, TypeError, ValueError, OSError, ArithmeticError) as exc:
             self.schedule_status.set('定时任务：读取失败 ' + str(exc))
+        finally:
+            if self.harvest_reminder_active:
+                self.cancel_schedule_button.pack_forget()
+            elif not self.cancel_schedule_button.winfo_manager():
+                self.cancel_schedule_button.pack(side='left', padx=8, before=self.farm_logs_button)
 
     def on_close(self):
+        if self.wol_pairing_stop is not None:
+            self.wol_pairing_stop.set()
         self.monitor.stop(wait=False)
         if self.monitor.running:
-            self.root.after(100, self.on_close)
+            self.after(100, self.on_close)
             return
         self.update_screen_awake(quiet=True)
         if self.running:
@@ -1543,20 +1916,36 @@ class App:
             self.stop.set()
             self.log('正在停止当前操作，结束后关闭窗口。')
         else:
+            self.save_accounts(repeat=False)
             self.root.destroy()
 
     def close_resources(self, event):
         if event.widget == self.root:
+            for timer in tuple(self.timers):
+                self.cancel_after(timer)
             self.garden_alerts.close()
             self.audit.close()
+
+    def dialog_window(self, title, *, transient=False):
+        window = tk.Toplevel(self.root)
+        window.title(title)
+        if self.root.state() == 'withdrawn':
+            # A Tk transient of a withdrawn window is hidden as well.
+            def raise_dialog():
+                if window.winfo_exists():
+                    window.lift()
+                    window.focus_force()
+            window.after_idle(raise_dialog)
+        elif transient:
+            window.transient(self.root)
+        return window
 
     def show_detail(self, tree):
         selected = tree.selection()
         if len(selected) != 1:
             messagebox.showinfo('提示', '请选择一条记录查看详情。'); return
         account, reason = tree.item(selected[0], 'values')
-        window = tk.Toplevel(self.root)
-        window.title(f'账号详情 - {account}')
+        window = self.dialog_window(f'账号详情 - {account}')
         window.geometry('880x760')
         frame = ttk.Frame(window, padding=10); frame.pack(fill='both', expand=True)
         ttk.Label(frame, text=f'账号：{account}', font=('', 12, 'bold')).pack(anchor='w')
@@ -1634,7 +2023,7 @@ class App:
         self.refresh_lists(prune=True)
         self.log(f'已更新 {len(accounts)} 个账号的确认状态。')
 
-    def save_accounts(self):
+    def save_accounts(self, *, repeat=True):
         try:
             current = self.ids.get('1.0', 'end-1c')
             if current != self.last_saved:
@@ -1644,7 +2033,11 @@ class App:
                 self.last_saved = current
         except OSError as exc:
             self.status.set('账号列表保存失败：' + str(exc))
-        self.root.after(1000, self.save_accounts)
+        if repeat:
+            self.after(1000, self.save_accounts)
+
+    def open_logs(self):
+        os.startfile(str(DATA / 'logs'))
 
     def choose(self, var):
         p = filedialog.askopenfilename(filetypes=[('程序', '*.exe'), ('所有文件', '*.*')])
@@ -1656,17 +2049,23 @@ class App:
         except OSError: pass
         self.events.put(('log', f'{stamp}  {text}'))
 
-    def change_monitor_settings(self, event=None):
-        mode = 'tcp' if self.monitor_mode.get() == 'HDC TCP（临时透明隐藏）' else 'aa'
+    def change_monitor_interval(self, event=None):
         try:
-            self.monitor.configure(mode=mode, interval=int(self.monitor_interval.get()),
-                                   target=self.monitor_target.get(), hdc=self.hdc.get().strip())
-            self.monitor_fields['mode'].set('HDC TCP（临时透明隐藏）' if mode == 'tcp' else 'HDC aa start（旧版开关）')
-            self.monitor_fields['tcp'].set('待重连验证' if mode == 'tcp' else '未使用')
-            self.monitor_fields['forward'].set('待重连验证' if mode == 'tcp' else '未使用')
+            self.monitor.configure(interval=int(self.monitor_interval.get()))
             return True
         except (ValueError, OSError) as exc:
-            self.monitor_mode.set('HDC TCP（临时透明隐藏）' if self.monitor.mode == 'tcp' else 'HDC aa start（旧版开关）')
+            self.monitor_interval.set(str(self.monitor.interval))
+            messagebox.showerror('监听设置错误', str(exc))
+            return False
+
+    def change_monitor_settings(self, event=None):
+        try:
+            self.monitor.configure(interval=int(self.monitor_interval.get()),
+                                   target=self.monitor_target.get(), hdc=self.hdc.get().strip())
+            self.monitor_fields['tcp'].set('待重连验证')
+            self.monitor_fields['forward'].set('待重连验证')
+            return True
+        except (ValueError, OSError) as exc:
             self.monitor_target.set(self.monitor.selected)
             messagebox.showerror('监听设置错误', str(exc))
             return False
@@ -1687,10 +2086,6 @@ class App:
         self.monitor.stop(wait=False)
         self.monitor_fields['running'].set('正在停止' if self.monitor.running else '已停止')
 
-    def use_aa_monitor(self):
-        self.monitor_mode.set('HDC aa start（旧版开关）')
-        self.change_monitor_settings()
-
     def pump(self):
         try:
             while True:
@@ -1706,7 +2101,7 @@ class App:
                         self.tcp_box['values'] = remember_tcp_address(self.tcp_history_path, value)
                     except OSError as exc:
                         self.log('TCP 历史保存失败：' + str(exc))
-                elif kind == 'usb_recovery':
+                elif kind == 'hdc_recovery':
                     self.hdc_recovery_button.pack(side='left', padx=(8, 0))
                 elif kind == 'crop_picker': self.show_farm_crop_picker(*value)
                 elif kind == 'garden_orders': self.garden_order_status.set(value)
@@ -1717,38 +2112,66 @@ class App:
                                 val = '正在监听' if val else '已停止'
                                 if not value[field] and not self.monitor.running:
                                     self.overlay_check.state(['!disabled'] if self.farm_close_star.get() else ['disabled'])
-                            if field == 'mode': val = 'HDC TCP（临时透明隐藏）' if val == 'tcp' else 'HDC aa start（旧版开关）'
                             if field == 'focus' and val:
                                 val = f'{val} / PID {value.get("pid") or "?"}'
                             self.monitor_fields[field].set(str(val) if val is not None else '未检测')
+                elif kind == 'wol_pairing_done':
+                    self.finish_wol_operation()
+                elif kind == 'wol_operation_started':
+                    if self.wol_pairing_stop is value[0]:
+                        self.wol_operation_status.set(f'正在{value[1]}…')
+                elif kind == 'wol_subscription_status':
+                    self.wol_status_checking = None
+                    self.wol_subscription_result = value
+                    self.refresh_wol_status()
                 elif kind == 'scheduled_close': self.close_when_done = True
                 elif kind == 'done':
-                    self.running = False; self.garden_control = None; self.scheduled_farm_running = False; self.refresh_lists(prune=True); self.update_schedule_status()
+                    self.running = False
+                    self.foreground_task = None
+                    self.garden_control = None
+                    self.scheduled_farm_running = False
+                    self.finish_wol_operation()
+                    self.refresh_lists(prune=True)
+                    self.update_schedule_status()
                     if self.close_when_done:
+                        self.save_accounts(repeat=False)
                         self.root.destroy(); return
         except queue.Empty: pass
-        self.root.after(150, self.pump)
+        self.refresh_task_buttons()
+        self.refresh_wol_actions()
+        if self.monitor.running != self.monitor_target_entry.instate(['disabled']):
+            self.monitor_target_entry.state(['disabled'] if self.monitor.running else ['!disabled'])
+        self.after(150, self.pump)
 
-    def launch(self, fn):
+    def launch(self, fn, *, task=None):
         if self.running:
             messagebox.showinfo('提示', '当前任务仍在运行。'); return False
         if not Path(self.hdc.get()).is_file() or not Path(self.ocr.get()).is_file():
             messagebox.showerror('缺少工具', '请选择有效的 hdc.exe 和 tesseract.exe。'); return False
         self.hdc_recovery_button.pack_forget()
-        self.running = True; self.stop.clear()
         device = Device(self.hdc.get(), self.ocr.get(), self.tcp_address.get(),
-                        on_connected=lambda address: self.events.put(('tcp_connected', address)))
+                        on_connected=lambda address: self.events.put(('tcp_connected', address)), log=self.log)
+        self.running = True
+        self.foreground_task = task
+        self.stop.clear()
         def worker():
             try:
                 fn(device)
-            except NoAuthorizedUsbPhone as exc:
-                self.log(f'已停止：{exc}')
-                self.events.put(('usb_recovery', None))
+            except (NoAuthorizedUsbPhone, HdcServerUnavailable) as exc:
+                reason = HDC_SERVER_HELP if isinstance(exc, HdcServerUnavailable) else str(exc)
+                self.log(f'已停止：{reason}')
+                self.events.put(('hdc_recovery', None))
             except Exception as exc:
                 self.log(f'已停止：{exc}')
             finally:
                 self.events.put(('done', None))
-        threading.Thread(target=worker, daemon=True).start()
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except RuntimeError as exc:
+            self.running = False
+            self.foreground_task = None
+            messagebox.showerror('任务启动失败', str(exc))
+            return False
         return True
 
     def report_connected(self, device, target):
@@ -1756,30 +2179,47 @@ class App:
         width, height = device.screen_size
         self.log(f'手机已连接：{target}（{width}×{height} 竖屏）')
 
+    def check_tcp_on_enter(self, _event):
+        self.check()
+        return 'break'
+
     def check(self):
         self.launch(lambda device: self.report_connected(device, device.connect()))
 
     def recover_hdc(self):
-        if self.tcp_address.get().strip():
-            messagebox.showinfo('恢复 USB 连接', '请清空 TCP 地址，再重试 USB 恢复。')
+        if self.running:
+            messagebox.showinfo('重启 HDC 后恢复', '请先暂停当前任务。')
+            return
+        if self.tcp_address.get().strip() and not messagebox.askyesno(
+                '重启 HDC 后恢复', '重启电脑端 HDC 服务可能会中断共用该服务的调试任务。是否继续？'):
             return
 
         def work(device):
             with FarmRunLock(DATA):
-                target = device.recover_usb(self.stop, self.log)
-                self.report_connected(device, target)
+                recover = device.recover_tcp if device.address else device.recover_usb
+                self.report_connected(device, recover(self.stop, self.log))
         self.launch(work)
 
     def redetect_page(self, page):
         def work(device):
             with FarmRunLock(DATA):
                 device.connect()
+                width, height = device.screen_size
+                self.log(f'{page}（{width}×{height}）：正在重新识别页面位置。')
                 image = device.screenshot('page_redetect')
                 if page == '星空寻友':
                     device.locate_friend_search(image, force=True)
                 elif page == '我的花园':
                     vision = FarmVision(ROOT / 'assets' / 'farm', device.page_positions('farm'))
                     vision.board_position(image, force=True)
+                elif page == '花园订单':
+                    from garden_orders import OrderVision
+                    vision = OrderVision(ROOT / 'assets' / 'orders')
+                    frame = vision.frame(image)
+                    layout = vision.panel_layout(frame)
+                    if layout is None:
+                        raise FarmStopped('请在手机上打开花园订单面板，再重新识别。')
+                    device.page_positions('garden_orders').save(panel=layout.title, close=layout.close)
                 elif page == '抖音评论或消息':
                     device.comment_region(image, force=True)
                 else:
@@ -1788,34 +2228,152 @@ class App:
                     runner = SimpleNamespace(device=device, vision=SimpleNamespace(assets=ROOT / 'assets' / 'farm'))
                     harvester = FriendHarvester(runner)
                     harvester.redetect(image, 'return_home' if page == '好友花园' else 'list_title')
-                self.log(f'{page}：已重新识别并保存页面位置。')
+                self.log(f'{page}（{width}×{height}）：已重新识别并保存页面位置。')
         self.launch(work)
 
-    def connect_harvest_subscription(self):
-        if self.running:
-            messagebox.showinfo('收获提醒订阅', '请等待当前任务结束后再连接。')
+    def build_classic_wol_tab(self):
+        panel = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(panel, text='WOL 推送')
+        for variable in (self.wol_pair_status, self.wol_sender_status, self.wol_subscription_status, self.wol_operation_status):
+            ttk.Label(panel, textvariable=variable, wraplength=820).pack(anchor='w', pady=3)
+        for method, (label, help_text) in self.WOL_ACTIONS.items():
+            row = ttk.Frame(panel)
+            row.pack(anchor='w', pady=4)
+            button = ttk.Button(row, text=label, command=getattr(self, method), width=24)
+            button.pack(side='left', padx=(0, 6))
+            self.classic_wol_buttons[method] = button
+            self.make_help_icon(row, label, help_text).pack(side='left')
+        ttk.Button(panel, text='刷新推送状态', command=lambda: self.refresh_wol_status(query=True)).pack(anchor='w', pady=6)
+
+    def refresh_wol_status(self, *, query=False):
+        try:
+            record = self.garden_alerts.store.load()
+            stored = f'已配对 · {record.target}' if record else '未配对'
+        except OSError:
+            record = None
+            stored = '配对信息无法读取，请重新配对或清除本机记录'
+        selected = self.tcp_address.get().strip()
+        self.wol_record = record
+        matches = record and (not selected or selected == record.target)
+        if record and not matches:
+            stored += ' · 与当前选中的设备不一致'
+        elif matches and not record.token:
+            stored += ' · 缺少手机推送登记'
+        self.wol_pair_status.set(f'电脑配对 · {stored}')
+        sender = self.garden_alerts.sender
+        https = sender is not None and sender.url.startswith('https://')
+        self.wol_sender_status.set('云发送服务 · ' + ('已配置 HTTPS' if https else '未配置 HTTPS'))
+        ready = bool(matches and https and record.token)
+        if not ready:
+            result = '需先完成当前手机配对、手机推送登记和 HTTPS 服务配置'
+        elif self.wol_status_checking == record:
+            result = '正在查询…'
+        elif self.wol_subscription_result and self.wol_subscription_result[0] == record:
+            result = self.wol_subscription_result[1]
+        else:
+            result = '待查询'
+        self.wol_subscription_status.set(f'收获订阅 · {result}')
+        self.refresh_wol_actions()
+        if not (query and ready and self.wol_status_checking is None):
             return
-        hdc, target = self.hdc.get().strip(), self.tcp_address.get().strip()
-        self.running = True
-        self.stop.clear()
+        self.wol_status_checking = record
+        self.wol_subscription_status.set('收获订阅 · 正在查询…')
 
         def work():
             try:
-                setup_harvest_subscription(DATA, hdc, target, self.stop, self.log)
-                self.log('收获订阅已连接，请在手机「电脑唤醒 → 通知设置」确认订阅。')
+                enabled = sender.harvest_subscription_enabled(record.token)
+                status = '已开启' if enabled else '未开启 · 请在手机 WOL 通知设置确认'
+            except (OSError, RuntimeError, ValueError):
+                status = '查询失败 · 请检查云发送服务'
+            self.events.put(('wol_subscription_status', (record, status)))
+
+        threading.Thread(target=work, daemon=True, name='wol-subscription-status').start()
+
+    def refresh_wol_actions(self):
+        busy = self.wol_pairing_stop is not None
+        control = self.garden_control
+        phone_available = not self.running or (control is not None and control.can_request_wol_operation())
+        record = self.wol_record
+        selected = self.tcp_address.get().strip()
+        sender = self.garden_alerts.sender
+        self.wol_actions_enabled = {
+            'pair_wol': not busy and phone_available,
+            'connect_harvest_subscription': bool(not busy and phone_available and record and record.token
+                                                  and (not selected or record.target == selected)
+                                                  and sender and sender.url.startswith('https://')),
+            'forget_wol': not busy and (record is not None or self.garden_alerts.store.path.exists()),
+        }
+        for method, button in self.classic_wol_buttons.items():
+            enabled = self.wol_actions_enabled[method]
+            if enabled == button.instate(['disabled']):
+                button.state(['!disabled'] if enabled else ['disabled'])
+
+    def finish_wol_operation(self):
+        if self.wol_pairing_stop is not None:
+            self.wol_pairing_stop = None
+            self.wol_operation_status.set('')
+            self.refresh_wol_status(query=True)
+
+    def connect_harvest_subscription(self):
+        self.refresh_wol_status()
+        if not self.wol_actions_enabled['connect_harvest_subscription']:
+            return
+        control = self.garden_control
+        stop = threading.Event() if control else self.stop
+        hdc, target = self.hdc.get().strip(), self.tcp_address.get().strip()
+
+        def work(active_hdc, active_target):
+            try:
+                if control and (not active_target or (target and target != active_target)):
+                    raise PhoneRejected('当前花园任务的手机与所选手机不一致，请核对连接目标。')
+                if stop.is_set():
+                    raise InterruptedError('已取消配置收获订阅。')
+                setup_harvest_subscription(DATA, active_hdc or hdc, active_target or target, stop, self.log)
+                self.log('收获订阅连接已写入手机，请在手机「电脑唤醒 → 通知设置」确认订阅。')
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 self.log(f'连接收获订阅失败：{exc}')
             finally:
-                self.events.put(('done', None))
+                self.events.put(('wol_pairing_done' if control else 'done', None))
 
-        threading.Thread(target=work, daemon=True).start()
+        def cancelled():
+            self.log('花园任务已停止，请重新连接收获订阅。')
+            self.events.put(('wol_pairing_done', None))
+
+        self.start_wol_pairing(control, stop, work, cancelled, label='连接收获订阅')
+
+    def start_wol_pairing(self, control, stop, work, cancelled, *, label='WOL 配对'):
+        if self.wol_pairing_stop is not None:
+            return False
+
+        def queued(device):
+            self.events.put(('wol_operation_started', (stop, label)))
+            work(device.hdc, device.device)
+
+        if control is not None and not control.request_wol_pairing(queued, cancelled):
+            messagebox.showinfo(label, '请等手机连接成功、花园任务进入运行状态后再操作。')
+            return False
+        self.wol_pairing_stop = stop
+        if control is not None:
+            self.wol_operation_status.set(f'{label}已排队，等待当前手机操作结束')
+            self.log(f'{label}已排队，将在当前手机操作结束后开始。')
+        else:
+            self.running = True
+            self.stop.clear()
+            self.wol_operation_status.set(f'正在{label}…')
+            threading.Thread(target=lambda: work(None, None), daemon=True).start()
+        self.refresh_wol_actions()
+        return True
 
     def pair_wol(self):
-        if self.running:
+        control = self.garden_control
+        if self.wol_pairing_stop is not None:
+            return
+        if self.running and control is None:
             messagebox.showinfo('WOL 配对', '请等待当前任务结束后配对。')
             return
+        stop = threading.Event() if control is not None else self.stop
         hdc = self.hdc.get().strip()
-        if not Path(hdc).is_file():
+        if control is None and not Path(hdc).is_file():
             messagebox.showerror('WOL 配对', '请选择有效的 hdc.exe。')
             return
         target = self.tcp_address.get().strip()
@@ -1823,9 +2381,7 @@ class App:
         next_action = None
         finished = False
         deadline = None
-        window = tk.Toplevel(self.root)
-        window.title('配对 WOL 推送')
-        window.transient(self.root)
+        window = self.dialog_window('配对 WOL 推送', transient=True)
         window.resizable(False, False)
         panel = ttk.Frame(window, padding=18)
         panel.pack(fill='both', expand=True)
@@ -1833,7 +2389,8 @@ class App:
                   wraplength=340).pack(anchor='w')
         code = ttk.Label(panel, anchor='center')
         code.pack(fill='x', pady=12)
-        status = ttk.Label(panel, text='正在连接手机 WOL…', wraplength=340)
+        status = ttk.Label(panel, text='等待当前手机操作结束…' if control is not None else '正在连接手机 WOL…',
+                           wraplength=340)
         status.pack(anchor='w')
         buttons = ttk.Frame(panel)
         buttons.pack(fill='x', pady=(14, 0))
@@ -1845,11 +2402,13 @@ class App:
             if finished:
                 continue_after_close()
             else:
-                self.stop.set()
+                stop.set()
 
         def continue_after_close():
             if self.close_when_done:
-                self.root.destroy()
+                if control is None:
+                    self.save_accounts(repeat=False)
+                    self.root.destroy()
             elif next_action == 'manual':
                 self.pair_wol_manually(hdc, target)
             elif next_action == 'retry':
@@ -1864,11 +2423,18 @@ class App:
         window.protocol('WM_DELETE_WINDOW', dismiss)
         window.grab_set()
 
-        def work():
+        def work(active_hdc, active_target):
             error = 'WOL 扫码配对失败，请检查 HDC 和手机 WOL。'
             try:
-                self.connect_wol_pairing_target(hdc, target)
-                pair_phone_with_qr(DATA, hdc, target, self.stop,
+                if stop.is_set():
+                    raise InterruptedError('已取消配对。')
+                if control is None:
+                    self.connect_wol_pairing_target(hdc, target)
+                    active_hdc, active_target = hdc, target
+                elif not active_target or (target and active_target != target):
+                    raise PhoneUnavailable('当前花园任务的手机与所选手机不一致，请核对连接目标。')
+                updates.put(('connecting', None))
+                pair_phone_with_qr(DATA, active_hdc, active_target, stop,
                                    lambda payload, expires: updates.put(('qr', (qr_image(payload), expires))))
                 self.log('WOL 备用推送扫码配对成功。')
                 error = None
@@ -1886,14 +2452,19 @@ class App:
             try:
                 while True:
                     kind, value = updates.get_nowait()
-                    if kind == 'qr':
+                    if kind == 'connecting':
+                        if window.winfo_exists():
+                            status.configure(text='正在连接手机 WOL…')
+                    elif kind == 'qr':
                         picture, deadline = value
-                        if window.winfo_exists() and not self.stop.is_set():
+                        if window.winfo_exists() and not stop.is_set():
                             code.image = ImageTk.PhotoImage(picture, master=window)
                             code.configure(image=code.image)
                     else:
                         finished = True
-                        self.running = False
+                        if control is None:
+                            self.running = False
+                        self.finish_wol_operation()
                         if self.close_when_done or not window.winfo_exists():
                             continue_after_close()
                         else:
@@ -1914,12 +2485,13 @@ class App:
                 if not seconds:
                     code.configure(image='')
                     code.image = None
-            self.root.after(150, update_dialog)
+            self.after(150, update_dialog)
 
-        self.running = True
-        self.stop.clear()
-        threading.Thread(target=work, daemon=True).start()
-        self.root.after(150, update_dialog)
+        if self.start_wol_pairing(control, stop, work,
+                                  lambda: updates.put(('finished', '花园任务已停止，请重新发起配对。'))):
+            self.after(150, update_dialog)
+        else:
+            window.destroy()
 
     def connect_wol_pairing_target(self, hdc, target):
         if target:
@@ -1928,33 +2500,52 @@ class App:
             HdcClient(hdc, self.stop).run('tconn', target, timeout=4)
 
     def pair_wol_manually(self, hdc, target):
+        control = self.garden_control
+        if self.wol_pairing_stop is not None or (self.running and control is None):
+            return
+        stop = threading.Event() if control is not None else self.stop
         key = simpledialog.askstring('WOL 配对', '请输入手机 WOL「工具 → 通知设置」显示的配对密钥。',
                                      show='*', parent=self.root)
         if key is None:
             return
-        self.running = True
-        self.stop.clear()
 
-        def work():
+        def work(active_hdc, active_target):
             try:
-                self.connect_wol_pairing_target(hdc, target)
-                pair_phone(DATA, hdc, target, key.strip(), self.stop)
+                if stop.is_set():
+                    raise InterruptedError('已取消配对。')
+                if control is None:
+                    self.connect_wol_pairing_target(hdc, target)
+                    active_hdc, active_target = hdc, target
+                elif not active_target or (target and active_target != target):
+                    raise PhoneUnavailable('当前花园任务的手机与所选手机不一致，请核对连接目标。')
+                pair_phone(DATA, active_hdc, active_target, key.strip(), stop)
                 self.log('WOL 备用推送配对成功。')
+            except InterruptedError:
+                self.log('已取消配对。')
             except (PhoneRejected, PhoneUnavailable) as exc:
                 self.log(str(exc))
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 self.log('WOL 备用推送配对失败，请检查 HDC 和手机 WOL。')
             finally:
-                self.events.put(('done', None))
+                self.events.put(('done' if control is None else 'wol_pairing_done', None))
 
-        threading.Thread(target=work, daemon=True).start()
+        def cancelled():
+            self.log('花园任务已停止，请重新发起 WOL 配对。')
+            self.events.put(('wol_pairing_done', None))
+
+        self.start_wol_pairing(control, stop, work, cancelled)
 
     def forget_wol(self):
+        if self.wol_pairing_stop is not None:
+            return
         try:
             self.garden_alerts.store.forget()
             self.log('已清除 Windows 上的 WOL 配对。')
         except (OSError, RuntimeError):
             self.log('WOL 配对暂时无法清除，请稍后重试。')
+        self.wol_subscription_result = None
+        self.refresh_wol_status()
+
     def pause(self):
         if self.garden_control is not None or self.scheduled_farm_running:
             self.log('种植与好友采集请使用各自的暂停按钮。'); return
@@ -1993,7 +2584,7 @@ class App:
                 if self.stop.is_set(): break
                 d.swipe(box); time.sleep(1.2)
             self.log(f'采集结束：待处理 {len(found)} 个，跳过历史 {len(historical)} 个；请核对整屏识别结果。')
-        self.launch(work)
+        self.launch(work, task='comments')
 
     def start_add(self):
         lines = [x.strip() for x in self.ids.get('1.0', 'end').splitlines() if x.strip()]
@@ -2008,7 +2599,7 @@ class App:
             d.connect(); history = load_history(DATA / 'results.csv')
             process_batch(d, accounts, history, retry_errors, self.stop, self.log, DATA / 'results.csv',
                           lambda account, result: self.events.put(('result', (account, result))))
-        self.launch(work)
+        self.launch(work, task='add')
 
 def self_test(output_path):
     """Verify packaged components without connecting to or controlling a phone."""
@@ -2023,6 +2614,8 @@ def self_test(output_path):
             if not file.is_file():
                 raise RuntimeError(f'缺少文件：{file}')
         vision = FarmVision(ROOT / 'assets' / 'farm')
+        from farm_grid_model import PlotClassifier
+        PlotClassifier(vision.assets)
         report['order_templates'] = sorted(OrderVision(ROOT / 'assets' / 'orders').templates)
         report['ground_edge_template'] = list(vision.ground_edge.shape[:2])
         if vision.ground_edge_mask.shape != vision.ground_edge.shape[:2]:
@@ -2043,7 +2636,21 @@ def self_test(output_path):
         report['ocr_languages'] = languages
         example = f'wol-push-pair:v1:{"0" * 32}:{"1" * 32}'
         report['wol_pairing_qr_size'] = list(qr_image(example).size)
-        root = tk.Tk(); root.withdraw(); App(root); root.update(); root.destroy()
+        from desktop_session import DesktopSession, prepare_windows_dpi
+        prepare_windows_dpi()
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            session = DesktopSession(App(root), DATA)
+            if not session.switch('modern', persist=False):
+                raise RuntimeError('新版界面无法启动')
+            root.update()
+            if not session.switch('classic', persist=False):
+                raise RuntimeError('无法切回旧版界面')
+            root.update()
+            report['desktop_views'] = ['classic', 'modern']
+        finally:
+            root.destroy()
         report['success'] = True
     except Exception as exc:
         report['error'] = str(exc)
@@ -2068,8 +2675,15 @@ def scheduled_main():
         minutes = float(job['minutes']); interval = int(job['interval_ms'])
         if not .1 <= minutes <= 1440 or not 50 <= interval <= 3000:
             raise ScheduleError('定时任务的成熟时间或点击间隔无效。')
+        try:
+            seedbar_scroll_speed = int(str(job.get('seedbar_scroll_speed', SEEDBAR_SCROLL_SPEED)))
+        except ValueError as exc:
+            raise ScheduleError('定时任务的作物栏滑动速度无效，请重新设置。') from exc
+        minimum, maximum = GARDEN_SWIPE_SPEED_RANGE
+        if not minimum <= seedbar_scroll_speed <= maximum:
+            raise ScheduleError('定时任务的作物栏滑动速度无效，请重新设置。')
         device = Device(job['hdc'], job['ocr'], job.get('address', ''),
-                        on_connected=save_scheduled_tcp_history)
+                        on_connected=save_scheduled_tcp_history, log=log)
         actual = device.connect()
         if actual != job.get('expected_device'):
             raise ScheduleError(f'设备不一致：原设备 {job.get("expected_device")}，当前设备 {actual}。')
@@ -2077,6 +2691,9 @@ def scheduled_main():
         return FarmRunner(device, ROOT / 'assets' / 'farm', DATA, str(job.get('name') or crop),
                           minutes, template_path(ROOT, DATA, crop), threading.Event(), log, click_interval=interval/1000,
                            auto_open=True, device_batch=bool(job.get('device_batch', False)),
+                           grid_model_beta=bool(job.get('grid_model_beta', False)),
+                           slow_mode=bool(job.get('slow_mode', False)),
+                           seedbar_scroll_speed=seedbar_scroll_speed,
                            overlay_when_star_closed=bool(job.get('overlay_when_star_closed', False)))
     @contextmanager
     def awake_context(runner, job):
@@ -2127,4 +2744,11 @@ if __name__ == '__main__':
         sys.exit(0 if harvest_reminder_main(test=sys.argv[1] == '--harvest-reminder-test') else 1)
     if len(sys.argv) == 2 and sys.argv[1] == '--lock-pause-push-test':
         sys.exit(0 if harvest_reminder_main(test=True, kind=LOCK_PAUSE_REMINDER) else 1)
-    root = tk.Tk(); App(root); root.mainloop()
+    from desktop_session import DesktopSession, desktop_crash_log, prepare_windows_dpi
+    with desktop_crash_log(DATA):
+        prepare_windows_dpi()
+        root = tk.Tk()
+        root.withdraw()
+        session = DesktopSession(App(root), DATA)
+        session.start()
+        root.mainloop()

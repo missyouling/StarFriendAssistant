@@ -4,7 +4,7 @@ import unittest
 import tempfile
 import shutil
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import cv2
 import numpy as np
@@ -20,6 +20,22 @@ class FriendHarvestTests(unittest.TestCase):
         self.runner = FarmRunner(MagicMock(), ROOT / 'assets/farm', ROOT / 'data',
             'test', 1, ROOT / 'assets/farm/yellow.png', threading.Event(), lambda _: None)
         self.harvester = FriendHarvester(self.runner)
+
+    def test_list_refresh_speed_applies_to_the_downward_swipe(self):
+        self.runner.device.screen_size = (1316, 2832)
+        self.harvester.list_offset = (10, 60)
+        with patch.object(self.runner, 'wait'), patch.object(self.harvester, 'await_screen') as await_screen:
+            self.harvester.swipe_list(down=True)
+            self.runner.settings_provider = lambda: {'friend_refresh_speed': 850}
+            self.harvester.swipe_list(down=True)
+            self.harvester.swipe_list(down=False)
+        self.assertEqual(await_screen.call_args_list, [call('list_title', attempts=5)] * 3)
+        p = lambda y: tuple(map(str, self.runner.phone_point((320, y), reference=SIZE)))
+        self.assertEqual(self.runner.device.command.call_args_list, [
+            call('shell', 'uitest', 'uiInput', 'swipe', *p(760), *p(1140), '500'),
+            call('shell', 'uitest', 'uiInput', 'swipe', *p(760), *p(1140), '850'),
+            call('shell', 'uitest', 'uiInput', 'swipe', *p(1160), *p(760), '500'),
+        ])
 
     @staticmethod
     def screenshot_with_return_area(filename):
@@ -309,6 +325,16 @@ class FriendHarvestTests(unittest.TestCase):
         f.await_screen = MagicMock(return_value=frame)
         self.assertIsNone(f.visit_marked_from_list(frame, time.monotonic() + 90, []))
         f.tap.assert_called_once_with(565, 430)
+
+    def test_friend_list_ignores_badge_changes_but_detects_row_displacement(self):
+        f = self.harvester
+        frame = np.random.default_rng(56).integers(0, 256, (1422, 630, 3), dtype=np.uint8)
+        updated = frame.copy()
+        updated[580:1250, 110:190] = 0
+        updated[580:1250, 400:590] = 0
+        self.assertTrue(f.same_list_rows(f.list_row_strips(frame), f.list_row_strips(updated)))
+        moved = np.roll(updated, -160, axis=0)
+        self.assertFalse(f.same_list_rows(f.list_row_strips(frame), f.list_row_strips(moved)))
 
     def test_no_targets_requires_three_refreshed_lists(self):
         f = self.harvester

@@ -698,24 +698,15 @@ class ControllerTests(unittest.TestCase):
         self.sample()
         self.assertEqual(self.tcp.active, 3)
 
-    def test_switch_mode_while_stopped_and_persist(self):
+    def test_saved_legacy_mode_is_migrated_to_tcp(self):
+        self.monitor.path.write_text(json.dumps({'mode': 'aa', 'interval': 1}), encoding='utf-8')
+        self.monitor = DouyinMonitor(self.monitor.path, self.logs.append, report=self.reports.append,
+                                     hdc_factory=lambda *_: self.hdc, tcp_factory=lambda *_: self.tcp)
+        self.assertEqual(self.monitor.interval, 1)
         self.sample(2)
-        self.monitor.configure(mode='aa', interval=1)
-        self.sample(2)
-        self.assertTrue(any('aa start' in ' '.join(cmd) for cmd in self.hdc.commands))
-        self.assertEqual(json.loads(self.monitor.path.read_text(encoding='utf-8'))['mode'], 'aa')
-        self.monitor.configure(mode='tcp')
-        self.sample(2)
+        self.assertFalse(any('aa start' in ' '.join(cmd) for cmd in self.hdc.commands))
+        self.assertEqual(json.loads(self.monitor.path.read_text(encoding='utf-8'))['mode'], 'tcp')
         self.assertEqual(self.monitor.last_success, State.FOREGROUND.value)
-
-    def test_aa_focus_change_suppressed(self):
-        self.monitor.configure(mode='aa')
-        self.sample(2)
-        self.hdc.focus = '30'  # Programmatically launched WOL temporarily owns focus.
-        self.sample(5)
-        aa_commands = [cmd[1] for cmd in self.hdc.commands if cmd[0] == 'shell' and 'aa start' in cmd[1]]
-        self.assertEqual(len(aa_commands), 1)
-        self.assertIn('true', aa_commands[0])
 
     def test_stop_cleans_resources(self):
         self.monitor.start()
@@ -822,14 +813,13 @@ class ControllerTests(unittest.TestCase):
         with WolControlLock(self.monitor.path.parent):
             pass
 
-    def test_running_configuration_requires_stop_before_device_or_mode_change(self):
+    def test_running_configuration_allows_interval_but_requires_stop_to_switch_devices(self):
         from unittest.mock import PropertyMock
         with patch.object(DouyinMonitor, 'running', new_callable=PropertyMock, return_value=True):
-            with self.assertRaisesRegex(ValueError, '先停止监听'):
-                self.monitor.configure(mode='aa')
+            self.monitor.configure(interval=3)
             with self.assertRaisesRegex(ValueError, '先停止监听'):
                 self.monitor.configure(target='another-device')
-        self.assertEqual(self.monitor.mode, 'tcp')
+        self.assertEqual(self.monitor.interval, 3)
 
 
 class PlacementProtocolTests(unittest.TestCase):

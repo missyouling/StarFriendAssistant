@@ -6,6 +6,7 @@ from unittest.mock import patch, MagicMock
 
 from PIL import Image, ImageDraw
 import farm
+from page_positions import PagePositions
 
 ASSETS = Path(__file__).resolve().parents[1] / 'assets' / 'farm'
 # Known plots in the older classification fixtures, which crop out the rim.
@@ -121,6 +122,7 @@ class FarmTests(unittest.TestCase):
                 before = runner.last_image.tobytes()
                 runner.last_click = (400, 600)
                 runner.diagnostic('测试识别失败')
+                self.assertTrue(any('地块边界 ' in line for line in logs))
                 paths = list((Path(folder) / 'farm_diagnostics').glob('*'))
                 self.assertEqual(len(paths), 3)
                 report = json.loads(next(p for p in paths if p.suffix == '.json').read_text(encoding='utf-8'))
@@ -207,6 +209,7 @@ class FarmTests(unittest.TestCase):
             runner, device = self.make_runner([], folder)
             runner.auto_open = True
             runner.overlay_when_star_closed = True
+            device.foreground_bundles = MagicMock(return_value={farm.STAR_BUNDLE})
             device.set_overlay_visibility = MagicMock()
             with self.assertRaises(StopIteration):
                 runner.prepare_garden()
@@ -217,6 +220,7 @@ class FarmTests(unittest.TestCase):
             runner, device = self.make_runner([], folder)
             runner.auto_open = True
             runner.overlay_when_star_closed = True
+            device.foreground_bundles = MagicMock(return_value={farm.STAR_BUNDLE})
             device.set_overlay_visibility = MagicMock(side_effect=RuntimeError('权限不足'))
             messages = []
             runner.log = messages.append
@@ -261,6 +265,148 @@ class FarmTests(unittest.TestCase):
             self.assertEqual(len(device.clicks), 3)
             self.assertEqual(device.clicks[0], (round(790 * 1260 / 852), round(500 * 2844 / 1920)))
 
+
+    @staticmethod
+    def compact_board_view(dx=0, dy=0, *, size=farm.VIRTUAL):
+        image = Image.new('RGB', farm.VIRTUAL)
+        fixture = Path(__file__).parent / 'fixtures' / 'garden_compact_board.jpg'
+        with Image.open(fixture) as crop:
+            image.paste(crop, (60 + dx, 974 + dy))
+        return image.resize(size, Image.Resampling.LANCZOS)
+
+    def test_compact_board_recalculates_spacing_and_tracks_a_shift_for_same_device(self):
+        cells = [(row, col) for row in range(6) for col in range(4)]
+        phone_size = (1316, 2832)
+        source = self.compact_board_view(size=phone_size)
+        with tempfile.TemporaryDirectory() as folder:
+            positions = PagePositions(folder, 'compact', phone_size, 'farm')
+            vision = farm.FarmVision(ASSETS, positions)
+            self.assertLess(vision.ground_match(vision.bgr(source))[0], .90)
+            points = vision.plot_points(source, cells)
+            self.assertEqual(len(set(points)), 24)
+            for index, reference in ((0, (496, 1034)), (3, (705, 1130)),
+                                     (20, (147, 1197)), (23, (357, 1296))):
+                self.assertAlmostEqual(points[index][0], reference[0], delta=13)
+                self.assertAlmostEqual(points[index][1], reference[1], delta=13)
+            visible, uncertain = vision.detect_grid(source, allow_uncertain=True)
+            self.assertGreaterEqual(len(visible), 21)
+            self.assertIn((0, 0), uncertain)  # The tutorial hand is still visible.
+            self.assertEqual(set(visible + uncertain), set(cells))
+            self.assertTrue(positions.values.get('farm_geometry'))
+            shifted = self.compact_board_view(27, -66, size=phone_size)
+            reloaded = farm.FarmVision(ASSETS, PagePositions(folder, 'compact', phone_size, 'farm'))
+            with patch.object(reloaded, 'calibrate_board', side_effect=AssertionError('expected live tracking')):
+                shifted_points = reloaded.plot_points(shifted, cells)
+            for (x, y), (new_x, new_y) in zip(points, shifted_points):
+                self.assertAlmostEqual(new_x, x + 27, delta=2)
+                self.assertAlmostEqual(new_y, y - 66, delta=2)
+            self.assertFalse(PagePositions(folder, 'compact', (1080, 2504), 'farm').values)
+            self.assertFalse(PagePositions(folder, 'other', phone_size, 'farm').values)
+
+    def test_compact_board_calibrates_at_different_zoom_and_position(self):
+        fixture = Path(__file__).parent / 'fixtures' / 'garden_compact_board.jpg'
+        with Image.open(fixture) as source:
+            for zoom, left, top, size in ((.83, 110, 891, (1080, 2504)),
+                                          (1.08, 21, 920, (1440, 3120))):
+                with self.subTest(zoom=zoom, size=size):
+                    image = Image.new('RGB', farm.VIRTUAL)
+                    scaled = source.resize((round(source.width * zoom), round(source.height * zoom)),
+                                           Image.Resampling.LANCZOS)
+                    image.paste(scaled, (left, top))
+                    image = image.resize(size, Image.Resampling.LANCZOS)
+                    vision = farm.FarmVision(ASSETS)
+                    layout = vision.board_layout(image)
+                    x, y = layout.point(5, 3)
+                    self.assertAlmostEqual(x, left + (357 - 60) * zoom, delta=12)
+                    self.assertAlmostEqual(y, top + (1296 - 974) * zoom, delta=12)
+                    self.assertAlmostEqual(layout.dx, 68 * zoom, delta=5)
+                    self.assertAlmostEqual(layout.dy, 33 * zoom, delta=4)
+
+    @staticmethod
+    def edge_clipped_board_view(dx=0, dy=0, *, size=farm.VIRTUAL):
+        # Board-only crop from the 19:18 diagnostic. No account UI is retained.
+        image = Image.new('RGB', farm.VIRTUAL)
+        fixture = Path(__file__).parent / 'fixtures' / 'garden_edge_clipped_board.png'
+        with Image.open(fixture) as crop:
+            image.paste(crop, (dx, 1004 + dy))
+        return image.resize(size, Image.Resampling.LANCZOS)
+
+    def test_clipped_rim_can_initialize_or_replace_an_older_zoom(self):
+        cells = [(row, col) for row in range(6) for col in range(4)]
+        corners = {(0, 0): (512, 1052), (0, 3): (773, 1180),
+                   (5, 0): (77, 1264), (5, 3): (338, 1392)}
+        phone_size = (1316, 2832)
+        source = self.edge_clipped_board_view(size=phone_size)
+        with tempfile.TemporaryDirectory() as folder:
+            positions = PagePositions(folder, 'same-device', phone_size, 'farm')
+            old_view = farm.FarmVision(ASSETS, positions)
+            old_layout = old_view.board_layout(self.compact_board_view(size=phone_size))
+            self.assertAlmostEqual(old_layout.dx, 68, delta=5)
+            reloaded = farm.FarmVision(ASSETS, PagePositions(folder, 'same-device', phone_size, 'farm'))
+            for vision, force in ((reloaded, False), (farm.FarmVision(ASSETS), False), (old_view, True)):
+                with self.subTest(vision=vision, force=force):
+                    layout = vision.board_layout(source, force=force)
+                    self.assertAlmostEqual(layout.dx, 87, delta=4)
+                    for (row, column), (expected_x, expected_y) in corners.items():
+                        x, y = layout.point(row, column)
+                        self.assertAlmostEqual(x, expected_x, delta=12)
+                        self.assertAlmostEqual(y, expected_y, delta=12)
+                    self.assertEqual(vision.detect_grid(source, allow_uncertain=True), (cells, []))
+
+    def test_clipped_rim_tracks_safe_changes_and_rejects_centers_near_or_off_screen(self):
+        cells = [(row, col) for row in range(6) for col in range(4)]
+        size = (1080, 2504)
+        vision = farm.FarmVision(ASSETS)
+        points = vision.plot_points(self.edge_clipped_board_view(size=size), cells)
+        shifted = self.edge_clipped_board_view(10, -18, size=size)
+        with patch.object(vision, 'calibrate_board', side_effect=AssertionError('expected live tracking')):
+            shifted_points = vision.plot_points(shifted, cells)
+        for (x, y), (new_x, new_y) in zip(points, shifted_points):
+            self.assertAlmostEqual(new_x, x + 10, delta=2)
+            self.assertAlmostEqual(new_y, y - 18, delta=2)
+        for dx in (-85, -40, 40, 85):
+            with self.subTest(dx=dx):
+                blocked = self.edge_clipped_board_view(dx, 12, size=size)
+                with self.assertRaisesRegex(farm.GardenPositionUnavailable, '重新检测地块'):
+                    vision.plot_points(blocked, cells)
+
+    def test_compact_board_cache_rejects_rim_without_a_live_grid(self):
+        source = self.compact_board_view()
+        vision = farm.FarmVision(ASSETS)
+        vision.board_position(source)
+        cached = vision.calibrated_board
+        rim = (cached.rim_x, cached.rim_y, cached.rim_x + cached.rim_width, cached.rim_y + cached.rim_height)
+        unrelated = Image.new('RGB', farm.VIRTUAL)
+        unrelated.paste(source.crop(rim), rim[:2])
+        with self.assertRaisesRegex(farm.GardenPositionUnavailable, '重新检测地块'):
+            vision.plot_points(unrelated, [(5, 3)])
+
+    def test_open_garden_recovers_confirmed_basket_with_missing_boundary(self):
+        fixtures = Path(__file__).parent / 'fixtures'
+        phone_size = (1316, 2832)
+        with Image.open(fixtures / 'reset_basket.png') as source:
+            blocked = source.convert('RGB')
+        ImageDraw.Draw(blocked).rectangle((0, 1260, 630, 1560), fill=(25, 20, 0))
+        blocked = blocked.resize(phone_size, Image.Resampling.LANCZOS)
+        with Image.open(fixtures / 'grid_buds.png') as source:
+            cleared = source.convert('RGB').resize(phone_size, Image.Resampling.LANCZOS)
+        with tempfile.TemporaryDirectory() as folder:
+            device = Device([blocked, cleared])
+            device.screen_size = phone_size
+            device.page_positions = MagicMock(return_value=None)
+            device.foreground_bundles = MagicMock(return_value={farm.STAR_BUNDLE})
+            messages = []
+            runner = farm.FarmRunner(device, ASSETS, folder, '白色初心蕊', 15,
+                                     ASSETS / 'white_chuxin.png', Stop(), messages.append, auto_open=True)
+            with self.assertRaises(farm.GardenPositionUnavailable):
+                runner.vision.board_position(blocked)
+            with patch.object(runner.vision, 'harvest_label_score', return_value=.60):
+                with self.assertRaises(farm.GardenPositionUnavailable):
+                    runner.locate_open_garden(blocked, recover_basket=True)
+                self.assertEqual(device.clicks, [])
+            self.assertIs(runner.prepare_garden(), cleared)
+            self.assertEqual(device.clicks, [farm.map_point((790, 500), farm.VIRTUAL, phone_size)])
+            self.assertTrue(any('可收获' in entry for entry in messages))
 
     def test_visual_harvest_label_matches_actual_mature_screens(self):
         vision = farm.FarmVision(ASSETS)
@@ -381,6 +527,70 @@ class FarmTests(unittest.TestCase):
                 runner.detect_daily_grid(changed)
             runner.detect_daily_grid(changed, force=True)
             self.assertEqual(len(runner.vision.grid), 13)
+
+    def test_hidden_plots_can_only_reuse_matching_daily_device_grid(self):
+        from datetime import date
+
+        image = fully_unlocked_garden()
+        grid = [(row, col) for row in range(6) for col in range(4)]
+        with tempfile.TemporaryDirectory() as folder:
+            device = Device([])
+            device.device = 'farm-phone'
+            logs = []
+            runner = farm.FarmRunner(device, ASSETS, folder, '白色初心蕊', 15,
+                                     ASSETS / 'white_chuxin.png', Stop(), logs.append)
+            path = Path(folder) / 'farm_grid.json'
+            runner.detect_daily_grid(image)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            blocked = image.copy()
+            x, y = runner.vision.plot_points(image)[0]
+            ImageDraw.Draw(blocked).rectangle((x-50, y-5, x+50, y+20), fill='black')
+            runner.screenshot = lambda: blocked
+            self.assertIn((0, 0), runner.vision.detect_grid(blocked, allow_uncertain=True)[1])
+            self.assertIs(runner.detect_daily_grid(blocked), blocked)
+            self.assertEqual(runner.vision.grid, grid)
+            self.assertTrue(any('补足 1 块' in line for line in logs))
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8')), saved)
+            with self.assertRaisesRegex(farm.FarmStopped, '多帧复查'):
+                runner.detect_daily_grid(blocked, force=True)
+            for changes in ({'date': '2000-01-01'}, {'device': 'other-phone'},
+                            {'plots': saved['plots'][1:]}, {'plots': saved['plots'][:-1]}):
+                with self.subTest(changes=changes):
+                    path.write_text(json.dumps(saved | changes), encoding='utf-8')
+                    with self.assertRaisesRegex(farm.FarmStopped, '多帧复查'):
+                        runner.detect_daily_grid(blocked)
+
+    def test_beta_requires_repeated_support_and_keeps_daily_grid_independent(self):
+        image = fully_unlocked_garden()
+        grid = [(row, col) for row in range(6) for col in range(4)]
+        with tempfile.TemporaryDirectory() as folder:
+            device = Device([])
+            device.device = 'farm-phone'
+            settings = {'grid_model_beta': True}
+            runner = farm.FarmRunner(device, ASSETS, folder, '白色初心蕊', 15,
+                                     ASSETS / 'white_chuxin.png', Stop(), lambda _: None,
+                                     settings_provider=lambda: settings)
+            runner.screenshot = lambda: image
+
+            def obscured_grid(image, allow_uncertain=False):
+                if allow_uncertain:
+                    return grid[1:], [grid[0]]
+                raise farm.FarmStopped('地块被遮挡')
+
+            with patch.object(runner.vision, 'detect_grid', side_effect=obscured_grid), \
+                    patch('farm_grid_model.PlotClassifier.unlocked') as model:
+                model.side_effect = [True, False, False, False]
+                with self.assertRaisesRegex(farm.FarmStopped, '多帧复查'):
+                    runner.detect_daily_grid(image)
+                model.side_effect = [True, True, False, False]
+                runner.detect_daily_grid(image)
+                self.assertEqual(runner.vision.grid, grid)
+                self.assertFalse((Path(folder) / 'farm_grid.json').exists())
+                model.reset_mock(side_effect=True)
+                settings['grid_model_beta'] = False
+                with self.assertRaisesRegex(farm.FarmStopped, '多帧复查'):
+                    runner.detect_daily_grid(image)
+                model.assert_not_called()
 
     def test_large_batch_checks_screen_between_groups(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -567,22 +777,29 @@ class FarmTests(unittest.TestCase):
             self.assertEqual(len(device.clicks), 1)
 
 
-    def test_auto_open_only_if_foreground_is_not_star(self):
+    def test_auto_open_captures_only_after_star_reaches_foreground(self):
         class OpeningDevice(Device):
             def __init__(self):
                 super().__init__([Image.new('RGB', (852, 1920)), Image.new('RGB', (852, 1920))])
                 self.calls = []
             def foreground_bundles(self):
                 self.calls.append('foreground')
-                return {'other'} if self.calls.count('foreground') == 1 else {farm.STAR_BUNDLE}
+                if self.calls == ['foreground']:
+                    return {'other'}
+                if self.calls == ['foreground', 'start', 'foreground']:
+                    raise RuntimeError('过场动画')
+                return {farm.STAR_BUNDLE}
             def start_star_service(self): self.calls.append('start')
+            def screenshot(self, label):
+                self.calls.append('screenshot')
+                return super().screenshot(label)
         with tempfile.TemporaryDirectory() as folder:
             device = OpeningDevice()
             runner = farm.FarmRunner(device, ASSETS, folder, '黄色向日葵', 1,
                                      ASSETS / 'yellow.png', Stop(), lambda message: None, auto_open=True)
             runner.vision = Vision()
             runner.prepare_garden()
-            self.assertEqual(device.calls.count('start'), 1)
+            self.assertEqual(device.calls, ['foreground', 'start', 'foreground', 'foreground', 'screenshot'])
 
     def test_auto_open_does_not_start_if_focus_is_unknown(self):
         class UnknownDevice(Device):

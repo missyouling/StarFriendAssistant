@@ -1,9 +1,30 @@
 """Local rotating logs and timestamped troubleshooting screenshots."""
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from pathlib import Path
 import uuid
+
+from PIL import ImageFont
+
+
+def diagnostic_chinese_font(size):
+    fonts = Path(os.environ.get('WINDIR') or r'C:\Windows') / 'Fonts'
+    for name in ('msyh.ttc', 'simhei.ttf', 'simsun.ttc'):
+        try:
+            return ImageFont.truetype(str(fonts / name), size)
+        except OSError:
+            continue
+    return None
+
+
+def draw_match_label(draw, xy, label, font, image_width, color):
+    x, y = xy
+    left, top, right, bottom = draw.textbbox((0, 0), label, font=font, stroke_width=1)
+    x = max(-left, min(x, image_width - right))
+    y = max(-top, y - bottom - 2)
+    draw.text((x, y), label, font=font, fill=color, stroke_width=1, stroke_fill='black')
 
 class AuditLog:
     def __init__(self, folder):

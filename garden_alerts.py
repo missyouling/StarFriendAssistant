@@ -9,6 +9,13 @@ from xml.etree import ElementTree as ET
 from farm import FarmDeviceLocked, FarmForegroundUnavailable
 
 
+class HdcServerUnavailable(ConnectionError):
+    """The HDC client could not communicate with the local HDC service."""
+
+
+HDC_SERVER_HELP = '电脑端 HDC 服务无响应。请停止相关调试任务后，点击「重启 HDC 后恢复」。'
+
+
 def connection_help(address):
     if address:
         return f'无线 HDC 无法通信（{address}）。请检查手机无线调试和当前 IP:端口。'
@@ -18,13 +25,15 @@ def connection_help(address):
 def is_connection_failure(error):
     reason = str(error).lower()
     return isinstance(error, (ConnectionError, TimeoutError, subprocess.TimeoutExpired)) or any(text in reason for text in (
-        'connect failed', 'device not found or connected', 'not connected', 'no target available',
+        'connect failed', 'connect server failed', 'device not found or connected', 'not connected', 'no target available',
         'need connect-key', 'send isdead',
         '无线 hdc 连接失败', '未连接，未切换到其他设备', '请检查 usb 调试和手机授权',
     ))
 
 
 def failure_help(error, address):
+    if isinstance(error, HdcServerUnavailable) or 'connect server failed' in str(error).lower():
+        return HDC_SERVER_HELP
     if isinstance(error, FarmDeviceLocked):
         return str(error)
     if is_connection_failure(error):

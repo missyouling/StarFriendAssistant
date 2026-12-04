@@ -4,7 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PIL import Image, ImageDraw
 import farm
@@ -51,6 +51,98 @@ class FarmInteractionTests(unittest.TestCase):
         runner.popup_countdown_text = lambda image: ''
         runner.wait = lambda seconds: None
         return runner, device
+
+    def test_crop_search_uses_live_swipe_speed_and_reconfirms_the_seed_bar(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, [])
+            device.screen_size = (1316, 2832)
+            device.command = Mock()
+            runner.vision = Mock(spec=farm.FarmVision)
+            runner.vision.seedbar_visible.return_value = True
+            runner.vision.seedbar_offset.side_effect = [(20, -40), (-10, 20)]
+            runner.vision.seed_position.side_effect = [None, None, (400, 1700)]
+            runner.transition_screenshot = Mock(side_effect=['scrolled', 'found'])
+            runner.settings_provider = Mock(side_effect=[{}, {'seedbar_scroll_speed': 900}])
+            self.assertEqual(runner.crop_position('initial'), ((400, 1700), 'found'))
+            first = (*runner.phone_point((570, 1670)), *runner.phone_point((370, 1670)))
+            second = (*runner.phone_point((540, 1730)), *runner.phone_point((340, 1730)))
+            self.assertEqual(device.command.call_args_list, [
+                call('shell', 'uitest', 'uiInput', 'swipe', *map(str, first), '600'),
+                call('shell', 'uitest', 'uiInput', 'swipe', *map(str, second), '900'),
+            ])
+            self.assertEqual(runner.transition_screenshot.call_args_list, [call(focus=farm.SEEDBAR_AREA)] * 2)
+
+    def test_slow_mode_waits_for_stable_frame_and_default_reads_once(self):
+        opening = Image.new('RGB', (216, 480), 'gray')
+        settled = Image.new('RGB', (216, 480), 'black')
+        ImageDraw.Draw(settled).rectangle((72, 175, 145, 270), fill='white')
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(folder, [])
+            runner.wait = Mock()
+            runner.screenshot = Mock(side_effect=[opening, settled, settled])
+            self.assertIs(runner.transition_screenshot(), opening)
+            runner.wait.assert_not_called()
+            runner.screenshot.side_effect = [opening, settled, settled]
+            runner.settings_provider = lambda: {'slow_mode': True}
+            self.assertIs(runner.transition_screenshot(), settled)
+            self.assertEqual(runner.screenshot.call_count, 4)
+            self.assertEqual(runner.wait.call_args_list, [call(1.), call(.5), call(.5)])
+            runner.screenshot.side_effect = [opening, settled, opening, settled, opening]
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '明显变化'):
+                runner.transition_screenshot()
+
+    def test_slow_plot_response_ignores_animation_above_the_action_area(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(folder, [])
+            runner.slow_mode = True
+            before = Image.new('RGB', (216, 480), 'gray')
+            after = before.copy()
+            ImageDraw.Draw(after).rectangle((0, 40, 215, 150), fill='white')
+            runner.screenshot = Mock(side_effect=[before, after])
+            result = runner.transition_screenshot(focus=farm.PLOT_RESPONSE_AREA)
+            self.assertIs(result, after)
+            self.assertEqual(runner.screenshot.call_count, 2)
+
+    def test_slow_mode_checks_residual_overlay_without_repeating_close_touch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, [])
+            runner.slow_mode = True
+            runner.vision.overlay_scores = Mock(side_effect=[(.92, 0), (0, 0)])
+            runner.transition_screenshot = Mock(side_effect=['mature', 'garden'])
+            self.assertEqual(runner.dismiss_garden_overlay(), 'garden')
+            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(runner.transition_screenshot.call_count, 2)
+
+    def test_post_batch_rechecks_first_bad_frame_before_any_touch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(folder, ['settled'])
+            runner.vision.board_position = Mock(side_effect=[
+                farm.GardenPositionUnavailable('暂未确认地块'), (426, 1180), (426, 1180)])
+            runner.vision.overlay_scores = Mock(return_value=(0, 0))
+            runner.dismiss_garden_overlay = Mock(return_value='closed')
+            runner.wait = Mock()
+            self.assertEqual(farm.FarmRunner.close_overlay(runner, 'moving', force=True, batch='收获'), 'closed')
+            self.assertEqual(runner.vision.board_position.call_args_list, [call('moving'), call('settled'), call('closed')])
+            runner.vision.overlay_scores.assert_called_once_with('settled')
+            runner.dismiss_garden_overlay.assert_called_once_with()
+            runner.wait.assert_called_once_with(.75)
+
+    def test_post_batch_keeps_pending_if_plots_stay_offscreen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, device = self.make_runner(folder, ['seedbar', 'shifted1', 'shifted2', 'shifted3'], count=3)
+            runner.close_overlay = farm.FarmRunner.close_overlay.__get__(runner)
+            runner.vision.board_position = Mock(side_effect=farm.GardenPositionUnavailable('地块太靠近边缘'))
+            runner.dismiss_garden_overlay = Mock()
+            runner.wait = Mock()
+            with self.assertRaisesRegex(farm.PostBatchGardenUnavailable, '播种批量点击已发送.*不重放'):
+                runner.run_cycle()
+            self.assertEqual(runner.vision.board_position.call_args_list,
+                             [call('shifted1'), call('shifted2'), call('shifted3')])
+            self.assertEqual(runner.last_image, 'shifted3')
+            runner.dismiss_garden_overlay.assert_not_called()
+            self.assertEqual(len(device.clicks), 4)  # initial probe, then the original three seeds
+            pending = json.loads((Path(folder) / 'farm_pending.json').read_text(encoding='utf-8'))
+            self.assertEqual(pending['phase'], '播种')
 
     def test_countdown_waits_actual_time_without_sowing_or_harvesting(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -15,14 +15,16 @@ $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
 $zipPath = Join-Path $OutputDir "StarFriendAssistant-v$version-Windows-x64.zip"
 if (Test-Path -LiteralPath $zipPath) { throw "目标文件已存在，未覆盖：$zipPath" }
 $hdcFiles = @('hdc.exe', 'libusb_shared.dll', 'NOTICE.txt')
+$maintenanceFiles = @('manage-install.ps1', '停止助手.cmd', '卸载助手.cmd')
 $ocrLanguages = @('eng.traineddata', 'chi_sim.traineddata')
-$bundleDocs = @(
-    'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md',
-    'windows-preview.png',
-    '微信赞赏码PixPin_2026-12-02_10-44-44.png',
-    '支付宝PixPin_2026-12-02_10-45-29.png'
+$qtLicenses = @('LGPL-3.0-only.txt', 'GPL-3.0-only.txt')
+$qtRuntimeFiles = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll', 'plugins/platforms/qwindows.dll')
+$docFiles = @(
+    'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md', 'windows-preview.png',
+    '微信赞赏码PixPin_2026-12-02_10-44-44.png', '支付宝PixPin_2026-12-02_10-45-29.png'
 )
 foreach ($required in @(
+    (Join-Path $projectRoot 'assets\farm\grid_model.json'),
     (Join-Path $HdcDir 'hdc.exe'), (Join-Path $HdcDir 'libusb_shared.dll'),
     (Join-Path $HdcDir 'NOTICE.txt'), (Join-Path $TesseractDir 'tesseract.exe'),
     (Join-Path $TesseractDir 'tessdata\eng.traineddata'),
@@ -52,7 +54,7 @@ VSVersionInfo(
 "@ | Set-Content -LiteralPath $versionFile -Encoding utf8
 & python -m PyInstaller --noconfirm --clean --onedir --windowed --name StarFriendAssistant `
     --version-file $versionFile --hidden-import friend_harvest `
-    --copy-metadata numpy --copy-metadata Pillow `
+    --copy-metadata numpy --copy-metadata Pillow --copy-metadata PySide6-Essentials --copy-metadata shiboken6 `
     --distpath $distRoot --workpath $buildCache --specpath $specDir (Join-Path $projectRoot 'app.py')
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 打包失败' }
 $bundle = Join-Path $distRoot 'StarFriendAssistant'
@@ -72,11 +74,14 @@ foreach ($f in $ocrLanguages) {
 }
 Copy-Item -LiteralPath (Join-Path $TesseractDir 'doc\LICENSE') -Destination (Join-Path $noticeTarget 'Tesseract-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $HdcDir 'NOTICE.txt') -Destination (Join-Path $noticeTarget 'OpenHarmony-SDK-NOTICE.txt')
+foreach ($license in $qtLicenses) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot "docs/third-party/qt/$license") -Destination $noticeTarget
+}
 Copy-Item -LiteralPath (Join-Path $projectRoot '发布版使用说明.txt') -Destination (Join-Path $bundle '使用说明.txt')
 Copy-Item -LiteralPath (Join-Path $projectRoot '更新说明.md') -Destination (Join-Path $bundle '更新说明.md')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $bundle 'README.md')
 New-Item -ItemType Directory -Path (Join-Path $bundle 'docs') -Force | Out-Null
-foreach ($doc in $bundleDocs) {
+foreach ($doc in $docFiles) {
     Copy-Item -LiteralPath (Join-Path $projectRoot "docs/$doc") -Destination (Join-Path $bundle 'docs')
 }
 $senderDocs = Join-Path $bundle 'linux_push_sender'
@@ -97,7 +102,11 @@ pause
 @'
 Tesseract OCR 及其语言数据来自本机构建时选择的 Tesseract 安装目录，项目：https://github.com/tesseract-ocr/tesseract
 HDC 及 libusb_shared 来自构建时选择的 OpenHarmony SDK，项目：https://github.com/openharmony/developtools_hdc
-本包使用 PyInstaller、Python、Pillow 和 NumPy。Python 与各库的许可证见程序的 _internal 文件夹和各发行包中的许可文件。
+本包使用 PyInstaller、Python、Pillow、NumPy、Qt 与 Qt for Python（PySide6 / Shiboken）。
+本包以 LGPL-3.0 分发动态链接的 Qt / PySide6 / Shiboken 运行库，许可文本见本目录。可替换 _internal 中 ABI 兼容的 Qt 库并进行调试。
+对应 Qt 6.9.1 源码：https://download.qt.io/archive/qt/6.9/6.9.1/submodules/
+对应 Qt for Python 源码（含 Shiboken）：https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.9.1
+Python 与其他库的许可证见程序的 _internal 文件夹和各发行包中的许可文件。
 使用和分发第三方组件时，应遵循对应组件的许可条款。
 '@ | Set-Content -LiteralPath (Join-Path $noticeTarget '组件来源.txt') -Encoding utf8
 $testReport = Join-Path $buildRoot 'component-check.json'
@@ -105,7 +114,7 @@ $appExe = Join-Path $bundle 'StarFriendAssistant.exe'
 $testProcess = Start-Process -FilePath $appExe -ArgumentList @('--self-test', ('"' + $testReport + '"')) -WindowStyle Hidden -Wait -PassThru
 if (-not (Test-Path -LiteralPath $testReport)) { throw '打包程序未生成组件自检报告' }
 $testResult = Get-Content -LiteralPath $testReport -Raw -Encoding utf8 | ConvertFrom-Json
-if ($testProcess.ExitCode -ne 0 -or -not $testResult.success) {
+if ($testProcess.ExitCode -ne 0 -or -not $testResult.success -or ($testResult.desktop_views -join ',') -ne 'classic,modern') {
     throw "打包组件自检失败：$($testResult.error)（报告：$testReport）"
 }
 # Running the self-test creates an empty data directory; keep runtime data out of the ZIP.
@@ -121,6 +130,20 @@ if (Test-Path -LiteralPath $testData) {
     }
     Remove-Item -LiteralPath $resolvedTestData -Recurse -Force
 }
+foreach ($file in $maintenanceFiles) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot "windows/$file") -Destination $bundle
+}
+$manifest = @{
+    product = 'StarFriendAssistant'
+    schema = 1
+    files = @(Get-ChildItem -LiteralPath $bundle -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
+        @{
+            path = $_.FullName.Substring($bundle.Length + 1).Replace('\', '/')
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+        }
+    })
+}
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundle 'release-files.json') -Encoding utf8
 $assetRoot = Join-Path $projectRoot 'assets'
 $requiredFiles = @(
     'StarFriendAssistant.exe', 'README.md', '使用说明.txt', '更新说明.md', '诊断组件.cmd',
@@ -129,9 +152,12 @@ $requiredFiles = @(
     '使用说明和第三方组件/OpenHarmony-SDK-NOTICE.txt',
     '使用说明和第三方组件/组件来源.txt'
 )
+$requiredFiles += $maintenanceFiles + @('release-files.json')
+$requiredFiles += $qtLicenses | ForEach-Object { "使用说明和第三方组件/$_" }
+$requiredFiles += $qtRuntimeFiles | ForEach-Object { "_internal/PySide6/$_" }
 $requiredFiles += $hdcFiles | ForEach-Object { "tools/hdc/$_" }
 $requiredFiles += $ocrLanguages | ForEach-Object { "tools/tesseract/tessdata/$_" }
-$requiredFiles += $bundleDocs | ForEach-Object { "docs/$_" }
+$requiredFiles += $docFiles | ForEach-Object { "docs/$_" }
 $requiredFiles += Get-ChildItem -LiteralPath $assetRoot -File -Recurse | ForEach-Object {
     'assets/' + $_.FullName.Substring($assetRoot.Length + 1).Replace('\', '/')
 }

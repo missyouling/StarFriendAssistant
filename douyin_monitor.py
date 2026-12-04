@@ -1,4 +1,4 @@
-"""Windows HDC foreground monitor and WOL local TCP / aa start controller.
+"""Windows HDC foreground monitor and WOL local TCP controller.
 
 No Tk or ArkTS dependencies: a single worker owns every HDC and TCP operation.
 """
@@ -516,7 +516,6 @@ class DouyinMonitor:
             if not isinstance(saved, dict): saved = {}
         except (OSError, ValueError):
             saved = {}
-        self.mode = saved.get('mode') if saved.get('mode') in ('tcp', 'aa') else 'tcp'
         self.interval = saved.get('interval') if saved.get('interval') in (1, 2, 3, 4, 5) else 2
         self.selected = str(saved.get('target', ''))
         self.hdc_path = str(saved.get('hdc', ''))
@@ -532,7 +531,6 @@ class DouyinMonitor:
         self._candidate = None
         self._count = 0
         self._applied = None  # Verify again after process restart / device reconnect.
-        self._wol_focus_hold = False
         self._retry_at = 0.0
         self._last_health = 0.0
         self._health_error = False
@@ -547,22 +545,18 @@ class DouyinMonitor:
 
     def _save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        record = dict(mode=self.mode, interval=self.interval, target=self.selected, hdc=self.hdc_path,
+        record = dict(mode='tcp', interval=self.interval, target=self.selected, hdc=self.hdc_path,
                       last_success=self.last_success)
         temporary = self.path.with_suffix('.tmp')
         temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
         temporary.replace(self.path)
 
-    def configure(self, *, mode=None, interval=None, target=None, hdc=None):
+    def configure(self, *, interval=None, target=None, hdc=None):
         with self._config:
-            if self.running and ((mode is not None and mode != self.mode)
-                    or (target is not None and target.strip() != self.selected)
+            if self.running and ((target is not None and target.strip() != self.selected)
                     or (hdc is not None and hdc != self.hdc_path)):
-                raise ValueError('请先停止监听并完成恢复，再切换方式、设备或 HDC 路径')
+                raise ValueError('请先停止监听并完成恢复，再切换设备或 HDC 路径')
             changed = False
-            if mode is not None:
-                if mode not in ('tcp', 'aa'): raise ValueError('控制方式无效')
-                if mode != self.mode: self.mode = mode; changed = True
             if interval is not None:
                 interval = int(interval)
                 if not 1 <= interval <= 5: raise ValueError('检测间隔必须为 1～5 秒')
@@ -574,12 +568,11 @@ class DouyinMonitor:
             if changed:
                 self._runtime_version += 1
                 self._candidate, self._count, self._applied = None, 0, None
-                self._wol_focus_hold = False
                 self._retry_at = 0
                 self._last_health = 0
                 self._health_error = False
                 self._health_last_message = ''
-                self.log(f'监听配置生效：{self.mode} / 设备 {self.selected or "自动"}')
+                self.log(f'监听配置生效：TCP / 设备 {self.selected or "自动"}')
             self._save()
         self.wakeup.set()
 
@@ -596,7 +589,6 @@ class DouyinMonitor:
                 self._last_health, self._retry_at = 0, 0
                 self._health_error = False
                 self._health_last_message = ''
-                self._wol_focus_hold = False
                 self._hdc = self.hdc_factory(self.hdc_path, self.stop_event)
                 self._active_hdc_setting = self.hdc_path
                 self._tcp = self.tcp_factory(self.stop_event)
@@ -812,8 +804,7 @@ class DouyinMonitor:
 
     def _report_observation(self, obs):
         result = dict(state=obs.state.value, focus=obs.name, pid=obs.pid,
-                      bundle=obs.bundle, reason=obs.reason, device=self._device,
-                      mode=self.mode)
+                      bundle=obs.bundle, reason=obs.reason, device=self._device)
         if result != self._last_report:
             self._last_report = result
             self.report(result)
@@ -835,7 +826,7 @@ class DouyinMonitor:
     def step(self):
         """One full sample and at most one control. The worker is the sole caller."""
         with self._config:
-            version, mode, selected, configured_path, interval = (self._runtime_version, self.mode,
+            version, selected, configured_path, interval = (self._runtime_version,
                                                                   self.selected, self.hdc_path, self.interval)
             if self._hdc is None or self._tcp is None:
                 self._hdc = self.hdc_factory(configured_path, self.stop_event)
@@ -854,7 +845,6 @@ class DouyinMonitor:
                 self.log(f'HDC 设备断开：{self._device}，{exc}')
             self._device = None
             self._applied, self._candidate, self._count = None, None, 0
-            self._wol_focus_hold = False
             self.report({'placement': '未确认（设备断开）', 'tcp': '未连接'})
             self._report_observation(Observation(State.DISCONNECTED, reason=str(exc)))
             return
@@ -865,7 +855,6 @@ class DouyinMonitor:
             self._last_health = 0
             self._health_error = False
             self._health_last_message = ''
-            self._wol_focus_hold = False
         try:
             obs, ps = self._observe(target)
         except (OSError, RuntimeError, TimeoutError) as exc:
@@ -874,9 +863,6 @@ class DouyinMonitor:
             return
         if self.stop_event.is_set() or version != self._runtime_version:
             return
-        if mode == 'aa' and self._wol_focus_hold and obs.bundle == WOL:
-            obs = Observation(State.UNKNOWN, obs.name, obs.pid, obs.bundle,
-                              'aa start 唤起 WOL，暂缓焦点判定')
         if (self._health_error and obs.bundle == WOL
                 and (not self._last_report or self._last_report.get('bundle') != WOL)):
             self._last_health = 0  # A manual return to WOL may have thawed it.
@@ -885,7 +871,7 @@ class DouyinMonitor:
         transition_pending = (obs.state in (State.FOREGROUND, State.BACKGROUND)
                               and self._applied is not None and self._applied != obs.state.value
                               and not self._health_error and time.monotonic() >= self._retry_at)
-        if mode == 'tcp' and not transition_pending and (not self._last_health or
+        if not transition_pending and (not self._last_health or
                               time.monotonic() - self._last_health >= (10 if self._health_error else 30)):
             health_check_started = time.monotonic()
             self._last_health = time.monotonic()
@@ -950,8 +936,6 @@ class DouyinMonitor:
         if obs.state not in (State.FOREGROUND, State.BACKGROUND):
             self._candidate, self._count = None, 0
             return
-        if obs.bundle != WOL:
-            self._wol_focus_hold = False
         if obs.state != self._candidate:
             self._candidate, self._count = obs.state, 1
             self.log(f'状态去抖：{obs.state.value} 1/2（{obs.reason}）')
@@ -959,7 +943,7 @@ class DouyinMonitor:
         self._count += 1
         if self._count < 2:
             return
-        if mode == 'tcp' and self._health_error:
+        if self._health_error:
             # No control was sent; wait for the next health probe instead of
             # reporting an additional control failure on every sample.
             return
@@ -970,57 +954,50 @@ class DouyinMonitor:
             return
         try:
             started = time.monotonic()
-            if mode == 'tcp':
-                placement = 'restored' if desired else 'offscreen'
-                moved = False
-                known_opposite = self._applied is not None and self._applied != obs.state.value
-                status = health_status
-                if known_opposite:
-                    # The last verified opposite target requires a write. A
-                    # status round-trip adds no evidence needed for setPlacement,
-                    # which never enables windows and returns real geometry.
-                    self.log(f'TCP 状态切换，跳过重复 status（目标={placement}）')
-                elif status is None:
-                    self.log(f'TCP 开始查询 status（目标={obs.state.value} / {placement}）')
-                    status = self._tcp.request('status')
-                    self._report_placement(status)
-                if self.stop_event.is_set() or version != self._runtime_version:
-                    return
-                if not known_opposite and not status['enabledCount']:
-                    self._applied = None
-                    self._retry_at = time.monotonic() + 6
-                    self.report({'last_result': '没有用户开启的窗口，请先在手机 WOL 手动开启；不会自动打开'})
-                    self._limited_log('no-enabled-windows', '没有用户开启的窗口，请先在手机 WOL 手动开启。')
-                    return
-                match = not known_opposite and placement_matches(status, placement)
-                if known_opposite or not match:
-                    before_write, ps = self._check_write_focus(target, obs, version)
-                    # Remember even a failed write: its actual outcome is unknown.
-                    self._restore_device, self._restore_hdc_path = target, configured_path
-                    self.log(f'TCP 准备 setPlacement placement={placement}（凭证与焦点复核通过后才发送）')
-                    status = self._tcp.request('setPlacement', placement=placement, before_write=before_write)
-                    if not placement_matches(status, placement):
-                        raise ValueError('WOL 控制未达到经过验证的有效目标')
-                    moved = True
-                else:
-                    if time.monotonic() - started >= interval:
-                        # A slow status response cannot certify the old foreground.
-                        # Refresh once; do not restart debounce forever on a slow link.
-                        fresh, ps = self._observe(target)
-                        self._report_observation(fresh)
-                        if fresh.state != obs.state:
-                            raise InterruptedError('状态查询期间焦点已变化，重新采样后再控制')
-                    if placement == 'offscreen':
-                        self._restore_device, self._restore_hdc_path = target, configured_path
+            placement = 'restored' if desired else 'offscreen'
+            moved = False
+            known_opposite = self._applied is not None and self._applied != obs.state.value
+            status = health_status
+            if known_opposite:
+                # The last verified opposite target requires a write. A
+                # status round-trip adds no evidence needed for setPlacement,
+                # which never enables windows and returns real geometry.
+                self.log(f'TCP 状态切换，跳过重复 status（目标={placement}）')
+            elif status is None:
+                self.log(f'TCP 开始查询 status（目标={obs.state.value} / {placement}）')
+                status = self._tcp.request('status')
                 self._report_placement(status)
-                action = '控制完成' if moved else '状态确认（未发送控制指令）'
-                result = f'TCP {action}：{placement_label(status)}，用户开启 {status["enabledCount"]}/{status["windowCount"]}'
+            if self.stop_event.is_set() or version != self._runtime_version:
+                return
+            if not known_opposite and not status['enabledCount']:
+                self._applied = None
+                self._retry_at = time.monotonic() + 6
+                self.report({'last_result': '没有用户开启的窗口，请先在手机 WOL 手动开启；不会自动打开'})
+                self._limited_log('no-enabled-windows', '没有用户开启的窗口，请先在手机 WOL 手动开启。')
+                return
+            match = not known_opposite and placement_matches(status, placement)
+            if known_opposite or not match:
+                before_write, ps = self._check_write_focus(target, obs, version)
+                # Remember even a failed write: its actual outcome is unknown.
+                self._restore_device, self._restore_hdc_path = target, configured_path
+                self.log(f'TCP 准备 setPlacement placement={placement}（凭证与焦点复核通过后才发送）')
+                status = self._tcp.request('setPlacement', placement=placement, before_write=before_write)
+                if not placement_matches(status, placement):
+                    raise ValueError('WOL 控制未达到经过验证的有效目标')
+                moved = True
             else:
-                command = f'aa start -a EntryAbility -b {WOL} --pb burnInAll {str(desired).lower()}'
-                self.log(f'HDC 指令：{command}')
-                output = self._hdc.run('shell', command, target=target, timeout=35)
-                result = f'aa start 已发送：{output[:160]}'
-                if desired: self._wol_focus_hold = True
+                if time.monotonic() - started >= interval:
+                    # A slow status response cannot certify the old foreground.
+                    # Refresh once; do not restart debounce forever on a slow link.
+                    fresh, ps = self._observe(target)
+                    self._report_observation(fresh)
+                    if fresh.state != obs.state:
+                        raise InterruptedError('状态查询期间焦点已变化，重新采样后再控制')
+                if placement == 'offscreen':
+                    self._restore_device, self._restore_hdc_path = target, configured_path
+            self._report_placement(status)
+            action = '控制完成' if moved else '状态确认（未发送控制指令）'
+            result = f'TCP {action}：{placement_label(status)}，用户开启 {status["enabledCount"]}/{status["windowCount"]}'
             with self._config:
                 if version != self._runtime_version or self.stop_event.is_set():
                     self.log('控制完成但配置已变更/监听已停止，结果不计入当前配置')
@@ -1030,8 +1007,8 @@ class DouyinMonitor:
                 self._save()
             duration = time.monotonic() - started
             self.log(f'{result}，耗时 {duration:.2f}s')
-            self.report({'last_result': result, 'tcp': '在线' if mode == 'tcp' else '未使用',
-                         'windows': (f'{status["enabledCount"]}/{status["windowCount"]}' if mode == 'tcp' else '未知'),
+            self.report({'last_result': result, 'tcp': '在线',
+                         'windows': f'{status["enabledCount"]}/{status["windowCount"]}',
                          'last_success': self.last_success})
             self._retry_at = 0
         except InterruptedError as exc:
@@ -1042,42 +1019,41 @@ class DouyinMonitor:
             # A request can take effect after the client has timed out.  The
             # previous applied state is therefore no longer trustworthy, even
             # if the next observed target happens to be that old state.
-            if mode == 'tcp':
-                self._applied = None
-                if (isinstance(exc, WolResponseError) and exc.response.get('op') == 'setPlacement'
-                        and exc.response.get('errorCode') == 'PLACEMENT_INCOMPLETE'):
-                    try:
-                        status, repaired = self._recover_incomplete(exc.response, target, obs, placement, version)
-                    except InterruptedError as cancelled:
-                        self._candidate, self._count = None, 0
-                        self.log(str(cancelled))
-                        self.report({'last_result': str(cancelled)})
-                        return
-                    except (OSError, RuntimeError, ValueError) as recovery_error:
-                        exc = recovery_error
-                    else:
-                        with self._config:
-                            if self.stop_event.is_set() or version != self._runtime_version:
-                                return
-                            self._applied = self.last_success = obs.state.value
-                            self._save()
-                        self._retry_at = 0
-                        self._report_placement(status)
-                        result = ('一次补偿控制后核验通过：' if repaired else '重新读取实际状态后核验通过（未补发控制）：') + placement_label(status)
-                        self.log(result)
-                        self.report({'tcp': '在线', 'last_result': result, 'last_success': self.last_success})
-                        return
-                if isinstance(exc, WolResponseError) and exc.response.get('op') == 'setPlacement':
-                    self._report_application_error(exc, target)
+            self._applied = None
+            if (isinstance(exc, WolResponseError) and exc.response.get('op') == 'setPlacement'
+                    and exc.response.get('errorCode') == 'PLACEMENT_INCOMPLETE'):
+                try:
+                    status, repaired = self._recover_incomplete(exc.response, target, obs, placement, version)
+                except InterruptedError as cancelled:
+                    self._candidate, self._count = None, 0
+                    self.log(str(cancelled))
+                    self.report({'last_result': str(cancelled)})
                     return
-                if self._record_frozen_control(exc, target, ps):
+                except (OSError, RuntimeError, ValueError) as recovery_error:
+                    exc = recovery_error
+                else:
+                    with self._config:
+                        if self.stop_event.is_set() or version != self._runtime_version:
+                            return
+                        self._applied = self.last_success = obs.state.value
+                        self._save()
+                    self._retry_at = 0
+                    self._report_placement(status)
+                    result = ('一次补偿控制后核验通过：' if repaired else '重新读取实际状态后核验通过（未补发控制）：') + placement_label(status)
+                    self.log(result)
+                    self.report({'tcp': '在线', 'last_result': result, 'last_success': self.last_success})
                     return
-                # Recheck promptly after a control request fails, but preserve
-                # the health-check backoff when the service is already down.
-                if not self._health_error:
-                    self._last_health = 0
+            if isinstance(exc, WolResponseError) and exc.response.get('op') == 'setPlacement':
+                self._report_application_error(exc, target)
+                return
+            if self._record_frozen_control(exc, target, ps):
+                return
+            # Recheck promptly after a control request fails, but preserve
+            # the health-check backoff when the service is already down.
+            if not self._health_error:
+                self._last_health = 0
             self._retry_at = time.monotonic() + 6
-            self.log(f'{mode} 控制失败（耗时 {time.monotonic() - started:.2f}s）：{exc}；'
-                     '6 秒后才允许重试（不会回退 aa start）')
-            self.report({'last_result': f'失败：{exc}', 'tcp': f'错误：{exc}' if mode == 'tcp' else '未使用',
+            self.log(f'TCP 控制失败（耗时 {time.monotonic() - started:.2f}s）：{exc}；'
+                     '6 秒后才允许重试')
+            self.report({'last_result': f'失败：{exc}', 'tcp': f'错误：{exc}',
                          'placement': '未确认，请等待重新核对'})

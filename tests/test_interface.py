@@ -33,6 +33,41 @@ class InterfaceTests(unittest.TestCase):
         self.data_patch.stop()
         self.temp.cleanup()
 
+    def test_wol_subscription_queues_during_crop_wait_and_interlocks_pairing_and_forget(self):
+        from wol_push import Pairing
+
+        self.ui.running = True
+        control = self.ui.garden_control = app.GardenControl(self.ui.stop)
+        control.start_farm({})
+        control.accepts_wol_pairing = True
+        pairing = Pairing('current-usb-device', '0' * 32, 'token')
+        self.ui.garden_alerts.sender = Mock(url='https://push.example.test')
+        with patch.object(self.ui.garden_alerts.store, 'load', return_value=pairing), \
+             patch.object(self.ui.garden_alerts.store, 'forget') as forget, \
+             patch('app.setup_harvest_subscription') as setup, \
+             patch('app.threading.Thread') as status_thread:
+            self.ui.refresh_wol_status()
+            self.assertIn('已配对', self.ui.wol_pair_status.get())
+            self.ui.connect_harvest_subscription()
+            setup.assert_not_called()
+            self.assertFalse(any(self.ui.wol_actions_enabled.values()))
+            self.ui.forget_wol()
+            forget.assert_not_called()
+            work, _ = control.take_wol_pairing()
+            work(Mock(hdc='active-hdc', device=pairing.target))
+            self.ui.pump()
+            setup.assert_called_once_with(self.folder, 'active-hdc', pairing.target, setup.call_args.args[3], self.ui.log)
+            self.assertTrue(self.ui.running)
+            self.assertTrue(control.farm_enabled.is_set())
+            self.assertTrue(all(self.ui.wol_actions_enabled.values()))
+            self.ui.garden_alerts.sender.harvest_subscription_enabled.return_value = True
+            status_thread.call_args.kwargs['target']()
+            self.ui.pump()
+            self.assertIn('已开启', self.ui.wol_subscription_status.get())
+            self.ui.tcp_address.set('192.168.1.2:12345')
+            self.assertIn('不一致', self.ui.wol_pair_status.get())
+            self.assertFalse(self.ui.wol_actions_enabled['connect_harvest_subscription'])
+
     def test_wol_pairing_displays_qr_before_allowing_fallback_to_manual(self):
         self.ui.hdc.set(app.sys.executable)
 
@@ -62,6 +97,50 @@ class InterfaceTests(unittest.TestCase):
             self.assertTrue(self.ui.stop.is_set())
             self.assertFalse(self.ui.running)
             manual.assert_called_once_with(app.sys.executable, '')
+
+    def test_wol_pairing_can_be_cancelled_during_garden_countdown(self):
+        self.ui.running = True
+        control = self.ui.garden_control = app.GardenControl(self.ui.stop)
+        control.start_farm({})
+        control.accepts_wol_pairing = True
+        device = app.Device(app.sys.executable, '')
+        device.device = 'expected-usb-device'
+        calls = []
+
+        def fake_pair(data, hdc, target, stop, on_ready):
+            calls.append((hdc, target, stop))
+            on_ready(f'wol-push-pair:v1:{"0" * 32}:{"1" * 32}', time.monotonic() + 5)
+            self.assertTrue(stop.wait(3))
+            raise InterruptedError('已取消配对。')
+
+        def wait_for(condition):
+            deadline = time.monotonic() + 3
+            while not condition() and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertTrue(condition())
+
+        with patch('app.pair_phone_with_qr', side_effect=fake_pair), patch.object(
+                self.ui, 'connect_wol_pairing_target') as reconnect:
+            self.ui.pair_wol()
+            work, _ = control.take_wol_pairing()
+            worker = threading.Thread(target=work, args=(device,), daemon=True)
+            worker.start()
+            window, = (child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel))
+            panel, = window.winfo_children()
+            wait_for(lambda: any(getattr(label, 'image', None) for label in panel.winfo_children()))
+            stop = self.ui.wol_pairing_stop
+            self.assertEqual(calls, [(app.sys.executable, device.device, stop)])
+            buttons, = (child for child in panel.winfo_children() if isinstance(child, ttk.Frame))
+            cancel, = (child for child in buttons.winfo_children() if child.cget('text') == '取消')
+            cancel.invoke()
+            wait_for(lambda: self.ui.wol_pairing_stop is None)
+            worker.join(1)
+            reconnect.assert_not_called()
+        self.assertTrue(stop.is_set())
+        self.assertTrue(self.ui.running)
+        self.assertTrue(control.farm_enabled.is_set())
+        self.assertFalse(self.ui.stop.is_set())
 
     def test_manual_completion_and_correction_are_recorded(self):
         self.ui.error_list.selection_set('1111111111')
@@ -111,12 +190,14 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(restored.awake_interval.get(), '15')
         window.destroy()
 
-    def test_invalid_screen_awake_interval_disables_sending(self):
+    def test_invalid_screen_awake_interval_keeps_previous_setting(self):
         self.ui.awake_enabled.set(True)
+        self.ui.awake_interval.set('16')
+        self.assertTrue(self.ui.update_screen_awake())
         self.ui.awake_interval.set('0')
         with patch('app.messagebox.showerror'):
             self.assertFalse(self.ui.update_screen_awake())
-        self.assertFalse(self.ui.screen_awake.settings()[0])
+        self.assertEqual(self.ui.screen_awake.settings(), (True, 16))
 
     def test_added_crop_defaults_and_restoration(self):
         for name, expected in [('白色初心蕊', '15'), ('粉色筑梦花', '30'),
@@ -132,12 +213,25 @@ class InterfaceTests(unittest.TestCase):
 
     def test_batch_default_and_legacy_configuration_are_safe(self):
         self.assertTrue(self.ui.farm_device_batch.get())
+        self.assertFalse(self.ui.farm_grid_model_beta.get())
         settings = {'crop': '黄色向日葵', 'minutes': 1, 'fast_click': True}
         (self.folder / 'farm_settings.json').write_text(json.dumps(settings), encoding='utf-8')
         window = tk.Toplevel(self.root)
         restored = app.App(window)
         self.assertFalse(restored.farm_device_batch.get())
+        self.assertFalse(restored.farm_grid_model_beta.get())
         window.destroy()
+
+    def test_slow_mode_defaults_off_and_is_saved_for_next_start(self):
+        self.assertFalse(self.ui.farm_slow_mode.get())
+        self.ui.farm_slow_mode.set(True)
+        self.assertTrue(self.ui.save_farm_preference('slow_mode'))
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertTrue(restored.farm_slow_mode.get())
+        finally:
+            window.destroy()
 
     def test_invalid_interval_does_not_start_or_save(self):
         self.ui.farm_crop.set('黄色向日葵')
@@ -211,6 +305,17 @@ class InterfaceTests(unittest.TestCase):
         self.assertFalse(self.ui.farm_close_star.get())
         self.assertIn('disabled', self.ui.overlay_check.state())
 
+    def test_tcp_enter_checks_the_address_in_the_classic_combobox(self):
+        address = '192.168.1.5:15555'
+        self.ui.tcp_box.set(address)
+        self.ui.tcp_box.focus_force()
+        self.root.update()
+        checked = []
+        with patch.object(self.ui, 'check', side_effect=lambda: checked.append(self.ui.tcp_address.get())):
+            self.ui.tcp_box.event_generate('<Return>')
+            self.root.update()
+        self.assertEqual(checked, [address])
+
     def test_tcp_success_history_is_deduplicated_and_reloaded(self):
         history = self.folder / 'tcp_history.json'
         address = '192.168.1.5:15555'
@@ -283,6 +388,70 @@ class InterfaceTests(unittest.TestCase):
             call('start', '-r', timeout=12, executable='hdc.exe')), 1)
         self.assertEqual(stop.wait.call_count, 5)
 
+    def test_wireless_hdc_server_failure_stops_when_bounded_probe_times_out(self):
+        address = '192.168.1.5:15555'
+        messages = []
+        device = app.Device('hdc.exe', 'ocr.exe', address, log=messages.append)
+        failure = subprocess.CompletedProcess([], 0, stdout='', stderr='Connect server failed\n')
+        probe_timeout = subprocess.TimeoutExpired(['hdc.exe', 'checkserver'], 5)
+        with patch('app.subprocess.run', side_effect=[failure, probe_timeout]) as run, patch.dict(
+                'app.os.environ', {'OHOS_HDC_SERVER_PORT': '8711'}):
+            with self.assertRaisesRegex(app.HdcServerUnavailable, '电脑端 HDC 服务无响应'):
+                device.connect()
+        self.assertEqual([entry.args[0] for entry in run.call_args_list], [
+            ['hdc.exe', 'tconn', address], ['hdc.exe', 'checkserver'],
+        ])
+        self.assertEqual(run.call_args.kwargs['timeout'], 5)
+        self.assertIn(f'TCP {address}｜程序：hdc.exe｜OHOS_HDC_SERVER_PORT：8711', messages[0])
+        self.assertRegex(messages[1], r'tconn 请求失败（[0-9.]+ 秒）｜Connect server failed$')
+        self.assertIn('checkserver 探测电脑端服务失败', messages[2])
+
+    def test_wireless_hdc_retries_only_explicit_server_failure_for_the_same_address(self):
+        address = '192.168.1.5:15555'
+        device = app.Device('hdc.exe', 'ocr.exe', address)
+        with patch.object(device, 'command', side_effect=[
+            app.HdcServerUnavailable('Connect server failed'),
+            'Client version:Ver: 3.2.0d, server version:Ver: 3.2.0d', 'Connect OK', address,
+        ]) as command, patch.object(device, 'screenshot', return_value=Image.new('RGB', app.PHONE_SIZE)):
+            self.assertEqual(device.connect(), address)
+        self.assertEqual(command.call_args_list, [call('tconn', address), call('checkserver', timeout=5),
+                                                 call('tconn', address, timeout=10), call('list', 'targets')])
+        with patch.object(device, 'command', side_effect=RuntimeError('[Fail]Connect failed')) as command:
+            with self.assertRaisesRegex(RuntimeError, '无线 HDC 连接失败'):
+                device.connect()
+            command.assert_called_once_with('tconn', address)
+
+    def test_manual_tcp_recovery_restarts_selected_server_then_verifies_same_target(self):
+        address = '192.168.1.5:15555'
+        device = app.Device('hdc.exe', 'ocr.exe', address)
+        with patch.object(device, 'command', side_effect=['', 'Connect OK', address]) as command, patch.object(
+                device, 'screenshot', return_value=Image.new('RGB', app.PHONE_SIZE)):
+            self.assertEqual(device.recover_tcp(threading.Event(), Mock()), address)
+        self.assertEqual(command.call_args_list, [call('start', '-r', timeout=12), call('tconn', address),
+                                                 call('list', 'targets')])
+
+    def test_wireless_hdc_logs_exact_target_check_and_screenshot_failure(self):
+        address = '192.168.1.5:15555'
+        messages = []
+        device = app.Device('hdc.exe', 'ocr.exe', address, log=messages.append)
+        with patch.object(device, 'command', side_effect=['connect OK', 'usb-serial']), patch.object(
+                device, 'screenshot') as screenshot:
+            with self.assertRaisesRegex(RuntimeError, '未切换到其他设备'):
+                device.connect()
+            screenshot.assert_not_called()
+        self.assertIn('tconn 请求完成', messages[1])
+        self.assertIn('list targets 查询设备完成', messages[2])
+        self.assertIn('发现 1 台设备，指定 TCP 目标不在列表中', messages[3])
+        self.assertFalse(any('usb-serial' in message for message in messages))
+
+        messages.clear()
+        with patch.object(device, 'command', side_effect=['connect OK', address]), patch.object(
+                device, 'screenshot', side_effect=OSError('读不到截图')):
+            with self.assertRaisesRegex(OSError, '读不到截图'):
+                device.connect()
+        self.assertIn('指定 TCP 目标在列表中', messages[3])
+        self.assertRegex(messages[4], r'获取验证截图失败（[0-9.]+ 秒）｜读不到截图$')
+
     def test_tcp_history_records_only_verified_connection(self):
         address = '192.168.1.5:15555'
         device = app.Device('hdc.exe', 'ocr.exe', address,
@@ -304,7 +473,8 @@ class InterfaceTests(unittest.TestCase):
     def test_overlay_panel_describes_temporary_hiding(self):
         self.assertIn('临时透明隐藏', self.ui.overlay_check.cget('text'))
         self.assertIn('保留用户开关', self.ui.overlay_check.cget('text'))
-        self.assertEqual(self.ui.monitor_mode.get(), 'HDC TCP（临时透明隐藏）')
+        self.assertNotIn('mode', self.ui.monitor_fields)
+        self.assertFalse(hasattr(self.ui, 'use_aa_monitor'))
 
     def test_placement_owner_blocks_farm_visibility_control(self):
         device = app.Device('hdc.exe', 'ocr.exe')
@@ -351,6 +521,58 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(restored.farm_friend_interval_ms.get(), '80')
         window.destroy()
 
+    def test_crop_and_friend_swipe_settings_persist_and_update_independently(self):
+        self.assertEqual(self.ui.seedbar_scroll_speed.get(), '600')
+        self.assertEqual(self.ui.friend_refresh_speed.get(), '500')
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        self.ui.farm_friend_harvest.set(True)
+        self.ui.seedbar_scroll_speed.set('800')
+        self.ui.friend_refresh_speed.set('750')
+        with patch.object(self.ui, 'launch'):
+            self.ui.start_farm()
+        control = self.ui.garden_control
+        self.assertTrue(control.friend_enabled.is_set())
+        self.assertEqual(control.runtime_settings()['seedbar_scroll_speed'], 800)
+        self.assertEqual(control.runtime_settings()['friend_refresh_speed'], 750)
+        self.ui.seedbar_scroll_speed.set('1001')
+        self.assertFalse(self.ui.save_farm_preference('seedbar_scroll_speed'))
+        self.ui.friend_refresh_speed.set('900')
+        self.assertTrue(self.ui.save_farm_preference('friend_refresh_speed'))
+        self.assertEqual(control.runtime_settings()['seedbar_scroll_speed'], 800)
+        self.assertEqual(control.runtime_settings()['friend_refresh_speed'], 900)
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertEqual(restored.seedbar_scroll_speed.get(), '800')
+            self.assertEqual(restored.friend_refresh_speed.get(), '900')
+            with patch.object(restored, 'launch'):
+                restored.start_friend_loop()
+            self.assertEqual(restored.garden_control.runtime_settings()['friend_refresh_speed'], 900)
+        finally:
+            window.destroy()
+
+    def test_order_scroll_speed_persists_and_updates_the_running_coordinator(self):
+        self.assertEqual(self.ui.order_scroll_speed.get(), '500')
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        self.ui.order_scroll_speed.set('650')
+        with patch.object(self.ui, 'launch'):
+            self.ui.start_farm()
+        control = self.ui.garden_control
+        self.assertEqual(control.runtime_settings()['order_scroll_speed'], 650)
+        self.ui.order_scroll_speed.set('750')
+        self.assertTrue(self.ui.save_farm_preference('order_scroll_speed'))
+        self.assertEqual(control.runtime_settings()['order_scroll_speed'], 750)
+        self.ui.order_scroll_speed.set('1001')
+        self.assertFalse(self.ui.save_farm_preference('order_scroll_speed'))
+        self.assertEqual(control.runtime_settings()['order_scroll_speed'], 750)
+        window = tk.Toplevel(self.root)
+        try:
+            self.assertEqual(app.App(window).order_scroll_speed.get(), '750')
+        finally:
+            window.destroy()
+
     def test_farm_focus_out_updates_active_settings_without_restart(self):
         self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
         with patch.object(self.ui, 'launch') as launch:
@@ -375,6 +597,83 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(control.farm_config['minutes'], 2)
             self.assertEqual(control.farm_generation, generation)
             launch.assert_called_once()
+
+    def test_classic_comment_and_add_buttons_follow_only_their_own_worker(self):
+        self.ui.hdc.set(__file__)
+        self.ui.ocr.set(__file__)
+        comments = self.ui.task_buttons['comments']
+        add = self.ui.task_buttons['add']
+        with patch('app.threading.Thread') as thread, patch('app.messagebox.showinfo') as busy:
+            comments.invoke()
+            self.assertEqual(comments.cget('text'), '暂停评论采集')
+            self.assertEqual(add.cget('text'), '开始添加')
+            add.invoke()
+            busy.assert_called_once()
+            self.assertFalse(self.ui.stop.is_set())
+            comments.invoke()
+            self.assertTrue(comments.instate(['disabled']))
+            self.assertTrue(self.ui.stop.is_set())
+            self.ui.events.put(('done', None))
+            self.ui.pump()
+            self.assertEqual(comments.cget('text'), '采集评论')
+            self.assertFalse(comments.instate(['disabled']))
+            add.invoke()
+            self.assertEqual(add.cget('text'), '暂停添加')
+            self.assertFalse(self.ui.stop.is_set())
+            self.assertEqual(thread.call_count, 2)
+            with patch.object(app.Device, 'connect', side_effect=RuntimeError('测试任务异常')):
+                thread.call_args.kwargs['target']()
+            self.ui.pump()
+            self.assertEqual(add.cget('text'), '开始添加')
+        self.ui.ids.delete('1.0', 'end')
+        with patch('app.messagebox.showerror') as invalid:
+            add.invoke()
+            invalid.assert_called_once()
+        self.assertEqual(add.cget('text'), '开始添加')
+
+    def test_monitor_toggle_waits_for_the_listener_to_finish_stopping(self):
+        monitor = self.ui.monitor
+        button = self.ui.task_buttons['monitor']
+        worker = Mock()
+        worker.is_alive.return_value = True
+
+        def start():
+            monitor.stop_event.clear()
+            monitor._thread = worker
+            return True
+
+        with patch.object(self.ui, 'change_monitor_settings', return_value=True), patch.object(monitor, 'start', side_effect=start):
+            button.invoke()
+            self.assertEqual(button.cget('text'), '停止监听')
+            button.invoke()
+            self.assertEqual(button.cget('text'), '正在停止监听…')
+            self.assertTrue(button.instate(['disabled']))
+            worker.is_alive.return_value = False
+            self.ui.pump()
+            self.assertEqual(button.cget('text'), '开始监听')
+            self.assertFalse(button.instate(['disabled']))
+
+    def test_away_toggle_uses_saved_job_and_keeps_schedule_cancel_separate(self):
+        button = self.ui.task_buttons['away']
+        scheduled = {'kind': 'planting', 'status': 'armed', 'next_run_at': 2031}
+        reminder = {'kind': app.HARVEST_REMINDER, 'status': 'armed', 'next_run_at': 2031, 'repeat_seconds': 1800}
+        with patch('app.read_job', return_value=scheduled) as read_job, \
+                patch('app.arm_harvest_reminder', side_effect=lambda *args: set_job(reminder)) as arm, \
+                patch('app.cancel_job', side_effect=lambda *args: set_job({})) as cancel:
+            def set_job(job):
+                read_job.return_value = job
+                return job
+
+            button.invoke()
+            arm.assert_called_once()
+            self.assertEqual(button.cget('text'), '结束外出模式')
+            self.assertFalse(self.ui.cancel_schedule_button.winfo_manager())
+            self.ui.cancel_farm_schedule()
+            cancel.assert_not_called()
+            button.invoke()
+            cancel.assert_called_once()
+            self.assertEqual(button.cget('text'), '开启外出收获提醒')
+            self.assertEqual(self.ui.cancel_schedule_button.winfo_manager(), 'pack')
 
     def test_farm_and_friends_can_be_enabled_and_paused_independently(self):
         self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
@@ -533,6 +832,8 @@ class InterfaceTests(unittest.TestCase):
         self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
         self.ui.farm_interval_ms.set('600'); self.ui.farm_auto_open.set(True); self.ui.farm_schedule.set(True)
         self.ui.farm_device_batch.set(True)
+        self.ui.farm_grid_model_beta.set(True)
+        self.assertTrue(self.ui.save_farm_preference('grid_model_beta'))
         with patch.object(self.ui, 'launch') as launch, patch('app.FarmRunner') as runner, \
              patch('app.arm_job') as arm:
             runner.return_value.run_cycle.return_value = (10, 10)
@@ -547,6 +848,8 @@ class InterfaceTests(unittest.TestCase):
             launch.call_args.args[0](FakeDevice())
             self.assertEqual(arm.call_args.args[2]['expected_device'], '127.0.0.1:15555')
             self.assertTrue(arm.call_args.args[2]['device_batch'])
+            self.assertTrue(arm.call_args.args[2]['grid_model_beta'])
+            self.assertTrue(runner.call_args.kwargs['grid_model_beta'])
             self.assertTrue(any(item[0] == 'scheduled_close' for item in list(self.ui.events.queue)))
 
     def test_scheduled_legacy_fast_setting_does_not_enable_batch(self):
@@ -585,6 +888,10 @@ class InterfaceTests(unittest.TestCase):
             self.assertTrue(app.scheduled_main())
             self.assertEqual(runner.call_args.args[5].name, 'pink_zhumeng.png')
             self.assertEqual(runner.call_args.args[4], 30)
+            self.assertEqual(runner.call_args.kwargs['seedbar_scroll_speed'], 600)
+            job['seedbar_scroll_speed'] = 900
+            self.assertTrue(app.scheduled_main())
+            self.assertEqual(runner.call_args.kwargs['seedbar_scroll_speed'], 900)
 
     def test_scheduled_locked_preset_without_template_stops_before_connection(self):
         job = {'crop': '紫色听海铃', 'name': '紫色听海铃', 'minutes': 60, 'interval_ms': 600,

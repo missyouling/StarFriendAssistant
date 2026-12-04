@@ -37,6 +37,29 @@ class PagePositionTests(unittest.TestCase):
     def positions(self, page):
         return PagePositions(self.directory, 'test-phone', NEW_SIZE, page)
 
+    def test_first_page_initialization_logs_once_and_again_for_a_new_size(self):
+        messages = []
+        device = app.Device('hdc', 'ocr', log=messages.append)
+        device.device, device.screen_size = 'test-phone', NEW_SIZE
+        with patch('app.DATA', self.directory):
+            positions = device.page_positions('garden_orders')
+            self.assertIs(device.page_positions('garden_orders'), positions)
+            self.assertEqual(len(messages), 1)
+            self.assertIn('花园订单（1080×2504）：没有已保存的页面位置', messages[0])
+            positions.save(entry=(100, 200, 120, 240))
+            positions.save(panel=(300, 500, 350, 550))
+            self.assertEqual(len(messages), 2)
+            self.assertIn('已识别并保存首批页面定位信息', messages[1])
+            reloaded = app.Device('hdc', 'ocr', log=messages.append)
+            reloaded.device, reloaded.screen_size = 'test-phone', NEW_SIZE
+            self.assertEqual(reloaded.page_positions('garden_orders').box('entry'), (100, 200, 120, 240))
+            self.assertEqual(len(messages), 2)
+            resized = app.Device('hdc', 'ocr', log=messages.append)
+            resized.device, resized.screen_size = 'test-phone', (1316, 2832)
+            self.assertIsNone(resized.page_positions('garden_orders').box('entry'))
+            self.assertEqual(len(messages), 3)
+            self.assertIn('花园订单（1316×2832）：没有已保存的页面位置', messages[2])
+
     def test_new_resolution_connects_and_rotation_requires_reconnect(self):
         device = app.Device('hdc', 'ocr')
         with patch.object(device, 'command', return_value='test-phone'), patch.object(
@@ -148,6 +171,26 @@ class PagePositionTests(unittest.TestCase):
                     device, 'recognize', return_value='5\t1\t1\t1\t1\t1\t500\t649\t60\t35\t90\t评论'):
                 self.assertEqual(device.comment_region(image, force=True), (0, 859, 1080, 2354))
             self.assertIsNotNone(self.positions('douyin_comments').box('header'))
+
+    def test_comment_header_disambiguates_background_and_nested_lists(self):
+        device = app.Device('hdc', 'ocr')
+        device.device = 'test-phone'
+        image = Image.new('RGB', (1260, 2844))
+        device.set_screen_size(image.size)
+        nodes = [{'scrollable': 'true', 'bounds': bounds} for bounds in (
+            '[0,300][1260,2700]', '[0,1120][1260,2530]', '[20,1130][1240,2530]')]
+        tsv = ('5\t1\t23\t1\t1\t1\t528\t867\t204\t40\t92\t447\n'
+               '5\t1\t23\t1\t1\t2\t608\t863\t49\t59\t92\t条\n'
+               '5\t1\t23\t1\t1\t3\t656\t867\t76\t40\t96\t评论')
+        with patch('app.DATA', self.directory), patch.object(device, 'foreground_nodes', return_value=nodes), \
+                patch.object(device, 'recognize', return_value=tsv) as recognize:
+            box = device.comment_region(image)
+            self.assertEqual(box, (20, 1130, 1240, 2530))
+            self.assertEqual(device.page_positions('douyin_comments').box('scroll'), box)
+            recognize.return_value = '5\t1\t1\t1\t1\t1\t600\t870\t60\t45\t96\t评论'
+            with self.assertRaisesRegex(RuntimeError, '多个可能的滚动列表'):
+                device.comment_region(image)
+            self.assertEqual(device.page_positions('douyin_comments').box('scroll'), box)
 
     def test_mapping_keeps_last_pixel_in_bounds_and_rejects_outside(self):
         self.assertEqual(map_point((1259, 2843), REFERENCE_SIZE, (540, 1252)), (539, 1251))

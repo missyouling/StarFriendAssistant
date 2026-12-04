@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from farm import FarmStopped, MAX_DEVICE_BATCH
+from farm import FRIEND_REFRESH_SPEED, FarmStopped, MAX_DEVICE_BATCH
 from diagnostics import save_diagnostic
 from page_positions import around, locate_template
 
@@ -350,10 +350,29 @@ class FriendHarvester:
             scores[max(0, y-25):y+26, :] = 0
         return sorted(rows)
 
+    def list_row_strips(self, frame):
+        # Use the avatar/name lanes. The scissors, action buttons and status
+        # text can change without the corresponding row moving.
+        return tuple(self.list_region(frame, box).copy() for box in (
+            (45, 580, 105, 1250), (190, 580, 350, 1250),
+        ))
+
+    @staticmethod
+    def same_list_rows(before, after):
+        for old, new in zip(before, after):
+            if old.shape != new.shape or not old.size:
+                return False
+            unchanged = np.max(cv2.absdiff(old, new), axis=2) <= 18
+            # A local change is tolerated, but movement across a row is not.
+            if unchanged.mean() < .97 or min(band.mean() for band in np.array_split(unchanged, 8)) < .90:
+                return False
+        return True
+
     def swipe_list(self, down):
         start, end = (700, 1080) if down else (1100, 700)
         dx, dy = self.list_offset
-        self.runner.swipe((310+dx, start+dy), (310+dx, end+dy), 500, reference=SIZE)
+        speed = self.runner.live_setting('friend_refresh_speed', FRIEND_REFRESH_SPEED) if down else 500
+        self.runner.swipe((310+dx, start+dy), (310+dx, end+dy), speed, reference=SIZE)
         self.runner.wait(.7)
         return self.await_screen('list_title', attempts=5)
 
@@ -398,10 +417,9 @@ class FriendHarvester:
                             self.tap_list(520, current_y)
                             return self.await_screen('return_home', attempts=8)
                     raise FarmStopped('好友列表仍在显示，但无法确认原来的标记行，请检查手机。')
-            before = self.list_region(frame, (30, 580, 600, 1250)).copy()
+            before = self.list_row_strips(frame)
             frame = self.swipe_list(down=False)
-            difference = float(np.mean(cv2.absdiff(before, self.list_region(frame, (30, 580, 600, 1250)))))
-            stalls = stalls + 1 if difference < 2 else 0
+            stalls = stalls + 1 if self.same_list_rows(before, self.list_row_strips(frame)) else 0
             if stalls >= 2:
                 self.runner.log('好友列表未继续滚动，当前未发现其他可拜访的剪刀标记。')
                 break
