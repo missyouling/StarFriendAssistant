@@ -98,6 +98,60 @@ class InterfaceTests(unittest.TestCase):
             self.assertFalse(self.ui.running)
             manual.assert_called_once_with(app.sys.executable, '')
 
+    def test_wol_pairing_success_closes_qr_and_releases_dialog_grab(self):
+        self.ui.hdc.set(app.sys.executable)
+        approved = threading.Event()
+        pairing_stops = []
+
+        def fake_pair(data, hdc, target, stop, on_ready):
+            pairing_stops.append(stop)
+            on_ready(f'wol-push-pair:v1:{"0" * 32}:{"1" * 32}', time.monotonic() + 10)
+            if not approved.wait(5):
+                raise InterruptedError('未收到测试确认')
+
+        def wait_for(condition):
+            deadline = time.monotonic() + 3
+            while not condition() and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertTrue(condition())
+
+        with patch('app.pair_phone_with_qr', side_effect=fake_pair):
+            self.ui.pair_wol()
+            window, = (child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel))
+            panel, = window.winfo_children()
+            try:
+                wait_for(lambda: any(getattr(label, 'image', None) for label in panel.winfo_children()))
+                self.assertEqual(self.root.grab_current(), window)
+            finally:
+                approved.set()
+            wait_for(lambda: not window.winfo_exists())
+        self.assertIsNone(self.root.grab_current())
+        self.assertIsNone(self.ui.wol_pairing_stop)
+        self.assertFalse(self.ui.running)
+        self.assertFalse(pairing_stops[0].is_set())
+
+    def test_public_wol_pairing_attempts_subscription_and_keeps_retry_available(self):
+        from wol_push import Pairing, PublicPushConfig
+
+        self.ui.hdc.set(app.sys.executable)
+        self.ui.garden_alerts.sender = None
+        self.ui.wol_public = PublicPushConfig('https://push.example.test/wol/notify')
+        self.ui.tcp_address.set('')
+        pairing = Pairing('device', 'a' * 32, 'phone-token')
+        with patch.object(self.ui.garden_alerts.store, 'load', return_value=pairing), \
+             patch('app.pair_phone_with_qr'), \
+             patch('app.setup_harvest_subscription', side_effect=RuntimeError('测试登记故障')) as setup:
+            self.ui.pair_wol()
+            deadline = time.monotonic() + 3
+            while self.ui.wol_pairing_stop is not None and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertIsNone(self.ui.wol_pairing_stop)
+            setup.assert_called_once()
+            self.assertTrue(self.ui.wol_actions_enabled['connect_harvest_subscription'])
+            self.assertIn('重试', self.ui.wol_subscription_status.get())
+
     def test_wol_pairing_can_be_cancelled_during_garden_countdown(self):
         self.ui.running = True
         control = self.ui.garden_control = app.GardenControl(self.ui.stop)

@@ -385,28 +385,22 @@ class GardenOrders:
         self.scroll_speed = scroll_speed
         key = hashlib.sha256(str(runner.device.device).encode()).hexdigest()[:24]
         self.cache = runner.data / f'garden_orders_{key}.json'
-        self.day = None
         self.count = None
         self.due = 0.
         self.uncertain_submission = False
         self.last_image = None
         self.last_frame = None
         self.scroll_failure = None
-        self.load_today()
+        self.load_count()
 
-    def load_today(self):
-        today = date.today().isoformat()
-        if today == self.day:
-            return
-        self.day, self.count = today, None
+    def load_count(self):
         try:
             state = json.loads(self.cache.read_text(encoding='utf-8'))
             ready, refreshing = state['ready'], state['refreshing']
             if (type(ready) is int and type(refreshing) is int
                     and min(ready, refreshing) >= 0 and 1 <= ready+refreshing <= MAX_DEVICE_BATCH):
                 self.uncertain_submission = state.get('pending') is True
-                if state['day'] == today:
-                    self.count = OrderCount(ready, refreshing)
+                self.count = OrderCount(ready, refreshing)
         except (OSError, TypeError, ValueError, KeyError):
             pass
         self.status()
@@ -419,7 +413,7 @@ class GardenOrders:
 
     def save(self, count, pending=False):
         temp = self.cache.with_suffix('.tmp')
-        temp.write_text(json.dumps({'day': self.day, 'ready': count.ready,
+        temp.write_text(json.dumps({'day': date.today().isoformat(), 'ready': count.ready,
                                     'refreshing': count.refreshing, 'pending': pending}), encoding='utf-8')
         temp.replace(self.cache)
         self.count = count
@@ -594,7 +588,6 @@ class GardenOrders:
 
     def recount(self, frame=None, *, pending=False):
         self.scroll_failure = None
-        self.load_today()
         if frame is None:
             frame, _ = self.capture()
         if not self.vision.panel(frame):
@@ -690,7 +683,6 @@ class GardenOrders:
         self.last_image = image
         self.last_frame = None
         self.scroll_failure = None
-        self.load_today()
         if image is None:
             frame, started = self.capture()
         else:
@@ -724,7 +716,7 @@ class GardenOrders:
         budget = self.count.ready if counted else self.count.total
         if not budget:
             raise FarmStopped('订单列表暂无可提交项，等待气泡与列表同步。')
-        source = '刚清点的可提交数' if counted else '当天记录的订单总数'
+        source = '刚清点的可提交数' if counted else '已记录的订单总数'
         self.runner.log(f'已识别订单绿勾，点击坐标 {position}，按{source}发送 {budget} 次触摸。')
         self.save(self.count, pending=True)
         try:

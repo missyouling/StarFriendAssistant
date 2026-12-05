@@ -68,7 +68,7 @@ class FakeHdc:
         if args[1].startswith('aa start'): return 'start ability successfully'
         raise AssertionError(args)
 
-    def forward(self, target):
+    def forward(self, target, *, timeout=12, local_port=18766):
         self.forward_calls += 1
         if self.forward_error: raise RuntimeError('fport bind failed')
 
@@ -891,6 +891,7 @@ class PlacementProtocolTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder, \
                  patch.object(app, 'DATA', Path(folder)), \
                  patch.object(app, 'HdcClient', side_effect=lambda *args: FakeHdc()), \
+                 patch('wol_notifications._require_loopback'), \
                  patch.object(app, 'WolTcp', return_value=tcp):
                 device = app.Device('hdc.exe', 'ocr.exe')
                 device.device = 'device1'
@@ -1235,6 +1236,26 @@ class TcpProtocolTests(unittest.TestCase):
         finally:
             release.set()
             server_thread.join(timeout=2)
+
+
+class HdcForwardTests(unittest.TestCase):
+    def test_port_bind_failure_with_bracketed_prefix_and_success_exit_is_reported(self):
+        client = HdcClient(sys.executable, threading.Event())
+        with patch('douyin_monitor.subprocess.Popen') as popen:
+            process = popen.return_value
+            process.returncode = 0
+            process.communicate.return_value = (b'[Fail]TCP Port listen failed at 28766', b'')
+            with self.assertRaisesRegex(RuntimeError, 'TCP Port listen failed at 28766'):
+                client.run('fport', 'tcp:28766', 'tcp:18766', target='device1')
+
+    def test_forward_does_not_replace_a_mapping_to_another_device_or_destination(self):
+        client = HdcClient(sys.executable, threading.Event())
+        for entry in ('device2 tcp:28766 tcp:18766 [Forward]',
+                      'device1 tcp:28766 tcp:12345 [Forward]'):
+            with self.subTest(entry=entry), patch.object(client, 'run', return_value=entry) as run:
+                with self.assertRaisesRegex(RuntimeError, '本地 28766 端口已被其他 HDC 转发占用'):
+                    client.forward('device1', local_port=28766)
+                run.assert_called_once_with('fport', 'ls', target='device1', timeout=12)
 
 
 class ProcessCleanupTests(unittest.TestCase):

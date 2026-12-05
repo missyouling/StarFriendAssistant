@@ -287,7 +287,7 @@ class HdcClient:
             # `ps -ef` and hidumper can contain ordinary processes/fields named
             # "error"; never scan a whole successful dump for that word.
             command_failure = re.search(
-                r'(?im)^\s*(?:\[?(?:error|failed?|fail)\]?\s*[:\s]|not connected\b|need connect\.key\b)',
+                r'(?im)^\s*(?:\[(?:error|failed?|fail)\]|\[?(?:error|failed?|fail)\s*[:\s]|not connected\b|need connect\.key\b)',
                 output)
             if proc.returncode or command_failure:
                 raise RuntimeError(f'HDC 命令失败 {" ".join(args)}: {output[:500]}')
@@ -319,19 +319,26 @@ class HdcClient:
         """Ensure the target owns the forwarding rule and report whether it was created."""
         rule = [f'tcp:{local_port}', f'tcp:{PORT}']
 
-        def matching(line):
-            fields = line.split()
-            return '[Reverse]' not in fields and any(fields[i:i + 2] == rule for i in range(len(fields) - 1))
-        mapping = self.run('fport', 'ls', target=target, timeout=timeout)
-        for line in mapping.splitlines():
-            if matching(line):
-                if target not in line.split():
-                    raise RuntimeError(f'本地 {local_port} 端口已由其他设备占用：{line}')
-                return False
+        def has_forward(mapping):
+            for line in mapping.splitlines():
+                fields = line.split()
+                if '[Reverse]' in fields:
+                    continue
+                # The first endpoint in a forward rule is the Windows listener.
+                endpoints = [field for field in fields if field.startswith(('tcp:', 'localabstract:', 'localreserved:', 'localfilesystem:',
+                                                       'dev:', 'jdwp:', 'ark:'))]
+                if not endpoints or endpoints[0] != rule[0]:
+                    continue
+                if target in fields and endpoints[:2] == rule:
+                    return True
+                raise RuntimeError(f'本地 {local_port} 端口已被其他 HDC 转发占用：{line}')
+            return False
+
+        if has_forward(self.run('fport', 'ls', target=target, timeout=timeout)):
+            return False
         self.run('fport', *rule, target=target, timeout=timeout)
-        if not any(matching(line) and target in line.split() for line in
-                   self.run('fport', 'ls', target=target, timeout=timeout).splitlines()):
-            raise RuntimeError('fport 创建后验证失败，未发现指定设备的转发')
+        if not has_forward(self.run('fport', 'ls', target=target, timeout=timeout)):
+            raise RuntimeError(f'fport 创建后验证失败，未发现指定设备的转发 {rule[0]} → {rule[1]}')
         return True
 
 

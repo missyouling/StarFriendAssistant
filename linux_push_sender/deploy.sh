@@ -13,6 +13,10 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 app_dir=/opt/wol-push
 config_dir=/etc/wol-push
 port=9443
+if [[ -v WOL_PUSH_PUBLIC_DAILY_LIMIT && ! "$WOL_PUSH_PUBLIC_DAILY_LIMIT" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+    echo 'WOL_PUSH_PUBLIC_DAILY_LIMIT must be a non-negative integer (up to 9 digits).' >&2
+    exit 2
+fi
 
 if [[ ! -f "$source_key" || ! -r "$source_key" ]]; then
     echo 'Huawei service account JSON is missing or cannot be read from the supplied path.' >&2
@@ -163,6 +167,10 @@ WOL_PUSH_KINDS=hdc_disconnected,harvest_reminder
 WOL_PUSH_CATEGORIES=hdc_disconnected:DEVICE_REMINDER,harvest_reminder:MARKETING
 WOL_PUSH_TEST_MESSAGE=1
 EOF
+fi
+if [[ -v WOL_PUSH_PUBLIC_DAILY_LIMIT ]]; then
+    sed -i '/^WOL_PUSH_PUBLIC_DAILY_LIMIT=/d' "$config_dir/sender.env"
+    printf 'WOL_PUSH_PUBLIC_DAILY_LIMIT=%s\n' "$WOL_PUSH_PUBLIC_DAILY_LIMIT" >> "$config_dir/sender.env"
 fi
 
 cat > /etc/systemd/system/wol-push.service <<EOF

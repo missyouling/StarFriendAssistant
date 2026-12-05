@@ -281,8 +281,10 @@ class GardenOrderTests(unittest.TestCase):
         self.assertAlmostEqual(point[0], 970 - 106 * .83, delta=2)
         self.assertAlmostEqual(point[1], 950 + 97 * .83, delta=2)
 
-    def test_saved_daily_count_skips_list_and_paced_group_has_one_recheck(self):
-        self.orders.save(OrderCount(5, 1))
+    def test_saved_count_from_yesterday_skips_list_and_paced_group_has_one_recheck(self):
+        with patch('garden_orders.date') as clock:
+            clock.today.return_value = date.today() - timedelta(days=1)
+            self.orders.save(OrderCount(5, 1))
         orders = GardenOrders(self.runner, ASSETS, self.publish)
         active = Image.new('RGB', (10, 10))
         followup = object()
@@ -300,15 +302,19 @@ class GardenOrderTests(unittest.TestCase):
         self.assertEqual(orders.due, 170)
         self.assertFalse(orders.uncertain_submission)
 
-    def test_midnight_invalidates_daily_count_without_advancing_the_order_check(self):
-        self.orders.save(OrderCount(6, 0))
-        self.orders.due = 200
+    def test_cross_midnight_timer_checks_without_scanning_saved_orders(self):
+        self.orders.save(OrderCount(0, 6))
         tomorrow = date.today() + timedelta(days=1)
-        with patch('garden_orders.date') as today:
-            today.today.return_value = tomorrow
-            self.orders.load_today()
-        self.assertIsNone(self.orders.count)
-        self.assertEqual(self.orders.due, 200)
+        with patch('garden_orders.date') as clock, patch.object(self.orders, 'recount') as recount, patch.object(
+                self.orders, 'read_bubble', return_value=('timer', object())), patch.object(
+                self.orders.vision, 'panel', return_value=None), patch.object(
+                self.orders, 'read_timer', return_value=120), patch('garden_orders.time.monotonic', return_value=50):
+            clock.today.return_value = tomorrow
+            self.assertTrue(self.orders.step(Image.new('RGB', (10, 10)), 46))
+        recount.assert_not_called()
+        self.runner.click_batch_on_device.assert_not_called()
+        self.assertEqual(self.orders.count, OrderCount(0, 6))
+        self.assertEqual(self.orders.due, 166)
 
     def test_reward_animation_is_rechecked_without_sending_another_batch(self):
         covered = Image.new('RGB', REFERENCE_SIZE)
@@ -355,7 +361,7 @@ class GardenOrderTests(unittest.TestCase):
         with patch('garden_orders.date') as today:
             today.today.return_value = date.today() + timedelta(days=1)
             restarted = GardenOrders(self.runner, ASSETS, self.publish)
-            self.assertIsNone(restarted.count)
+            self.assertEqual(restarted.count, OrderCount(6, 0))
             self.assertTrue(restarted.uncertain_submission)
             with patch.object(restarted, 'capture', return_value=(frame, 55)), patch.object(
                     restarted, 'scan_rows', return_value=(OrderCount(2, 4), frame)) as scan, patch.object(
@@ -385,7 +391,7 @@ class GardenOrderTests(unittest.TestCase):
         self.runner.click_batch_on_device.assert_called_once()
         self.assertTrue(self.orders.uncertain_submission)
 
-    def test_persistent_green_check_keeps_pending_and_recounts_at_next_check(self):
+    def test_persistent_green_check_after_six_recounts_and_keeps_the_larger_total(self):
         self.orders.save(OrderCount(5, 1))
         points = [(925, 1063), (928, 1064), (919, 1061)]
         with patch.object(self.orders, 'capture', return_value=(None, 50)) as capture, patch.object(
@@ -400,7 +406,7 @@ class GardenOrderTests(unittest.TestCase):
         self.assertTrue(restarted.uncertain_submission)
 
         def recount(frame, *, pending):
-            restarted.save(OrderCount(1, 5), pending=pending)
+            restarted.save(OrderCount(1, 6), pending=pending)
             return frame, 62
 
         with patch.object(restarted, 'read_bubble', return_value=('ready', points[2])), patch.object(
@@ -412,6 +418,7 @@ class GardenOrderTests(unittest.TestCase):
         self.assertEqual(self.runner.click_batch_on_device.call_args_list[-1],
                          call(points[2], 1, interval_ms=600, reference=REFERENCE_SIZE))
         self.assertFalse(restarted.uncertain_submission)
+        self.assertEqual(GardenOrders(self.runner, ASSETS, self.publish).count.total, 7)
 
     def test_unconfirmed_device_command_does_not_retry(self):
         self.orders.save(OrderCount(5, 1))

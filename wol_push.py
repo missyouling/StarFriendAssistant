@@ -8,7 +8,7 @@ import re
 import ssl
 import uuid
 from ctypes import wintypes
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -19,6 +19,16 @@ from wol_control import WolControlLock
 
 
 PAIRING_KEY = re.compile(r'[0-9a-f]{32}')
+DEVICE_CREDENTIAL = re.compile(r'[0-9a-f]{64}')
+ENROLLMENT_CODE = re.compile(r'[A-Za-z0-9_-]{32}')
+
+
+class EnrollmentRequired(RuntimeError):
+    pass
+
+
+def public_device_id(token):
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _sender_setting(name):
@@ -42,6 +52,14 @@ class Pairing:
     target: str
     key: str
     token: str = ''
+    public_send: str = ''
+    public_subscription: str = ''
+    public_version: int = 0
+
+    def with_token(self, token):
+        if self.token == token:
+            return self
+        return replace(self, token=token, public_send='', public_subscription='', public_version=0)
 
 
 def _dpapi(data, decrypt=False):
@@ -82,7 +100,11 @@ class PairingStore:
         try:
             record = Pairing(**json.loads(_dpapi(raw, decrypt=True)))
             if (not isinstance(record.target, str) or not record.target or
-                    not isinstance(record.token, str) or not PAIRING_KEY.fullmatch(record.key)):
+                    not isinstance(record.token, str) or not PAIRING_KEY.fullmatch(record.key) or
+                    record.public_version not in (0, 2) or
+                    bool(record.public_send) != bool(record.public_subscription) or
+                    any(not isinstance(value, str) or (value and not DEVICE_CREDENTIAL.fullmatch(value))
+                        for value in (record.public_send, record.public_subscription))):
                 raise ValueError
             return record
         except (TypeError, ValueError) as exc:
@@ -127,7 +149,7 @@ def _push_result(status, reply, token, bearer):
     reason = reply.get('errorCode')
     if reason not in ('KIND_NOT_ENABLED', 'PUSH_REJECTED', 'PUSH_UNAVAILABLE', 'TOKEN_INVALID',
                       'UNAUTHORIZED', 'INVALID_EVENT', 'EVENT_EXPIRED', 'INVALID_BODY_SIZE',
-                      'JSON_REQUIRED', 'NOT_FOUND', 'SUBSCRIPTION_REQUIRED'):
+                      'JSON_REQUIRED', 'NOT_FOUND', 'SUBSCRIPTION_REQUIRED', 'RATE_LIMITED'):
         reason = f'HTTP_{status}'
     code = reply.get('huaweiCode', reply.get('code'))
     request_id = reply.get('requestId')
@@ -159,10 +181,7 @@ class PushSender:
             raise ValueError('WOL 发送服务要求 HTTPS')
         self.url, self.bearer, self.timeout = url, bearer, timeout
         self.ca_file = ca_file
-        handlers = [ProxyHandler({}), _NoRedirect()]
-        if ca_file and not mock:
-            handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)))
-        self.opener = build_opener(*handlers)
+        self.opener = _sender_opener(ca_file if not mock else None)
 
     @classmethod
     def from_environment(cls, log):
@@ -176,6 +195,14 @@ class PushSender:
         except (OSError, ValueError):
             log('WOL 发送服务配置无效，请检查地址、模式、发送鉴权和 CA 文件。')
             return None
+
+    @classmethod
+    def for_pairing(cls, data, pairing, log):
+        operator = cls.from_environment(log)
+        if operator is not None:
+            return operator
+        public = PublicPushConfig.load(data)
+        return public.sender_for(pairing) if public else None
 
     def harvest_subscription_config(self, token):
         parsed = urlsplit(self.url)
@@ -227,3 +254,84 @@ class PushSender:
             return _push_result(exc.code, reply, token, self.bearer)
         except (URLError, HTTPException, OSError, ValueError):
             return PushResult('unavailable', 'TRANSPORT_OR_INVALID_RESPONSE')
+
+
+def _sender_opener(ca_file):
+    handlers = [ProxyHandler({}), _NoRedirect()]
+    if ca_file:
+        handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)))
+    return build_opener(*handlers)
+
+
+@dataclass(frozen=True)
+class PublicPushConfig:
+    url: str
+    ca_file: Path | None = None
+
+    @classmethod
+    def load(cls, data):
+        folder = Path(data).parent
+        try:
+            config = json.loads((folder / 'wol-public.json').read_text(encoding='utf-8-sig'))
+        except FileNotFoundError:
+            return None
+        url = config['url']
+        parsed = urlsplit(url)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None or
+                parsed.path != '/wol/notify' or parsed.query or parsed.fragment or
+                config.get('ca') not in (None, 'wol-public-ca.crt')):
+            raise ValueError('公开版 WOL HTTPS 配置无效。')
+        if config.get('ca'):
+            ca = folder / config['ca']
+            if not ca.is_file() or ca.stat().st_size > 5000:
+                raise ValueError('公开版 WOL CA 文件缺失或超出手机限制。')
+            return cls(url, ca)
+        return cls(url)
+
+    def sender_for(self, pairing):
+        if pairing and pairing.token and pairing.public_send and pairing.public_subscription and pairing.public_version == 2:
+            return PublicPushSender(self, pairing)
+        return None
+
+    def register(self, pairing, code):
+        device = public_device_id(pairing.token)
+        if not code or not ENROLLMENT_CODE.fullmatch(code):
+            raise EnrollmentRequired(f'请将设备 ID {device} 提供给运营方，再使用一次性授权码连接收获订阅。')
+        url = urlsplit(self.url)._replace(path='/wol/register-device').geturl()
+        request = Request(url, json.dumps({'pushToken': pairing.token, 'enrollmentCode': code}).encode('ascii'),
+                          headers={'Content-Type': 'application/json'})
+        try:
+            with _sender_opener(self.ca_file).open(request, timeout=5) as response:
+                result = json.loads(response.read(2048))
+            send, read, write = (result[key] for key in ('sendCredential', 'readCredential', 'writeCredential'))
+            if (result['device'] != device or not all(DEVICE_CREDENTIAL.fullmatch(key) for key in (send, read, write))
+                    or len({send, read, write}) != 3):
+                raise ValueError
+            return replace(pairing, public_send=send, public_subscription=read, public_version=2), write
+        except HTTPError as exc:
+            with exc:
+                if exc.code == 401:
+                    raise EnrollmentRequired('授权码无效、过期或已使用，请向运营方获取新的授权码。') from None
+                if exc.code == 429:
+                    raise RuntimeError('云服务登记次数已达上限，请稍后重试。') from None
+            raise RuntimeError('公开版云服务登记失败，请稍后重试。') from None
+        except (OSError, HTTPException, KeyError, TypeError, ValueError):
+            raise RuntimeError('公开版云服务登记失败，请检查网络或联系运营方。') from None
+
+
+class PublicPushSender(PushSender):
+    def __init__(self, config, pairing):
+        super().__init__(config.url, pairing.public_send, ca_file=config.ca_file)
+        self.device = hashlib.sha256(pairing.token.encode()).hexdigest()
+        self.subscription_credential = pairing.public_subscription
+
+    def harvest_subscription_config(self, token):
+        if hashlib.sha256(token.encode()).hexdigest() != self.device:
+            raise ValueError('手机推送登记已变化，请重新连接收获订阅。')
+        url = urlsplit(self.url)._replace(path='/wol/harvest-subscription').geturl()
+        return dict(url=url, device=self.device, credential=self.subscription_credential)
+
+    def send(self, token, event, ttl, is_current):
+        if event.kind != 'harvest_reminder' or hashlib.sha256(token.encode()).hexdigest() != self.device:
+            return PushResult('rejected', 'UNAUTHORIZED')
+        return super().send(token, event, ttl, is_current)

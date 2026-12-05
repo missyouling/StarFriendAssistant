@@ -460,7 +460,6 @@ class GardenCoordinator:
         try:
             if self.orders is None:
                 self.orders = self.make_orders()
-            self.orders.load_today()
             if not manual and retry is None:
                 due = self.orders.due
                 if (due is None and image is None) or (due is not None and due > time.monotonic()):

@@ -657,6 +657,7 @@ class DesktopWindow(QMainWindow):
 
     def logs(self):
         widget, box, header = self.page(6, '查看各任务的处理记录。')
+        header.addWidget(self.action('clear_log_preview', '清空预览', tip='清空界面日志，保留日志文件'))
         header.addWidget(self.action('open_logs', '打开日志目录', 'folder'))
         controls, _ = self.card(box, '处理记录', 'log')
         self.log_box = QPlainTextEdit()
@@ -664,12 +665,17 @@ class DesktopWindow(QMainWindow):
         self.log_box.setMinimumHeight(300)
         self.log_box.setAccessibleName('处理记录')
         self.log_index = '1.0'
+        self.log_preview_revision = self.controller.log_preview_revision
         controls.addWidget(self.log_box, 1)
         box.setStretchFactor(controls.parentWidget(), 1)
         return widget
 
     def refresh_log(self):
         source = self.controller.logbox
+        if self.log_preview_revision != self.controller.log_preview_revision:
+            self.log_box.clear()
+            self.log_index = '1.0'
+            self.log_preview_revision = self.controller.log_preview_revision
         end = source.index('end-1c')
         if end == self.log_index:
             return

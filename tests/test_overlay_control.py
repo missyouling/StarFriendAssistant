@@ -38,11 +38,16 @@ class OverlayControlTests(unittest.TestCase):
     def control(self, visible):
         self.tcp.request.side_effect = self.request
         with patch.object(app, 'HdcClient', return_value=self.hdc), \
-             patch.object(app, 'WolTcp', return_value=self.tcp), \
+             patch.object(self.hdc, 'forward', wraps=self.hdc.forward) as forward, \
+             patch('wol_notifications._require_loopback') as verify_listener, \
+             patch.object(app, 'WolTcp', return_value=self.tcp) as tcp, \
              patch.object(self.device, 'command') as legacy:
             try:
                 return self.device.set_overlay_visibility(visible)
             finally:
+                forward.assert_called_once_with('device1', timeout=12, local_port=28766)
+                verify_listener.assert_called_once_with(28766)
+                self.assertEqual(tcp.call_args.kwargs['port'], 28766)
                 legacy.assert_not_called()
                 self.tcp.close.assert_called_once()
                 self.assertTrue(self.hdc.closed)

@@ -7,6 +7,8 @@ import sqlite3
 import ssl
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -26,8 +28,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 
-from linux_push_sender.sender import AUDIENCE, DEFAULT_CATEGORIES, Delivery, HuaweiPush, Sender, enabled_categories
-from wol_push import PushSender
+from linux_push_sender.sender import (AUDIENCE, DEFAULT_CATEGORIES, ENROLLMENT_PEER_LIMIT, ENROLLMENT_TTL,
+                                      Delivery, HuaweiPush, Sender, enabled_categories)
+from wol_push import EnrollmentRequired, Pairing, PublicPushConfig, PushSender, public_device_id
 
 
 class QuietHandler(WSGIRequestHandler):
@@ -157,8 +160,7 @@ class LinuxSenderTests(unittest.TestCase):
 
         def set_subscription(device, enabled):
             request = Request(config['url'], json.dumps({'device': device, 'enabled': enabled}).encode(),
-                              headers={'Authorization': 'Bearer ' + config['credential'],
-                                       'Content-Type': 'application/json'})
+                              headers={'Authorization': 'Bearer ' + config['credential'], 'Content-Type': 'application/json'})
             with client.opener.open(request) as response:
                 return json.loads(response.read())['enabled']
 
@@ -177,6 +179,95 @@ class LinuxSenderTests(unittest.TestCase):
         self.app.delivery = Delivery(self.database, self.upstream)
         self.assertEqual(self.send(client).reason, 'SUBSCRIPTION_REQUIRED')
         self.opener.open.assert_called_once()
+
+    def test_public_registration_over_https_limits_scope_and_preserves_phone_opt_in(self):
+        self.app.public_limit = 1
+        self.app.categories['harvest_reminder'] = 'SUBSCRIPTION'
+        self.https_client()
+        self.event.kind = 'harvest_reminder'
+        public = PublicPushConfig(self.url, self.ca)
+        pairing = Pairing('device', 'a' * 32, self.token)
+        device = public_device_id(self.token)
+        self.delivery.subscription(device, True)  # A legacy opt-in must not enable a new public enrollment.
+        code = self.delivery.issue_enrollment(device, int(time.time()))
+        with self.assertRaises(EnrollmentRequired):
+            public.register(pairing, None)
+        with self.assertRaises(EnrollmentRequired):
+            public.register(pairing.with_token('other-token'), code)
+        registered, write = public.register(pairing, code)
+        with self.assertRaises(EnrollmentRequired):
+            public.register(pairing, code)
+        client = public.sender_for(registered)
+        self.assertIsNone(public.sender_for(registered.with_token('rotated-token')))
+        self.assertNotEqual(registered.public_send, self.bearer)
+        self.assertNotEqual(registered.public_subscription, registered.public_send)
+        self.assertFalse(client.harvest_subscription_enabled(self.token))
+        self.assertEqual(self.send(client).reason, 'SUBSCRIPTION_REQUIRED')
+        self.opener.open.assert_not_called()
+
+        def subscribe(sender, token, enabled, credential):
+            config = sender.harvest_subscription_config(token)
+            request = Request(config['url'], json.dumps({'device': config['device'], 'enabled': enabled}).encode(),
+                              headers={'Authorization': 'Bearer ' + credential, 'Content-Type': 'application/json'})
+            with sender.opener.open(request) as response:
+                self.assertEqual(json.loads(response.read()), {'enabled': enabled})
+
+        with self.assertRaises(HTTPError) as caught:
+            subscribe(client, self.token, True, registered.public_subscription)
+        self.assertEqual(caught.exception.code, 401)
+        with self.assertRaises(HTTPError) as caught:
+            subscribe(client, self.token, True, registered.public_send)
+        self.assertEqual(caught.exception.code, 401)
+        self.assertTrue(self.delivery.subscription(device))
+        subscribe(client, self.token, True, write)
+        forged = PushSender(self.url, registered.public_send, ca_file=self.ca)
+        self.assertEqual(forged.send('other-token', self.event, 60, lambda: True).reason, 'UNAUTHORIZED')
+        self.event.kind = 'hdc_disconnected'
+        self.assertEqual(self.send(forged).reason, 'UNAUTHORIZED')
+        self.event.kind = 'harvest_reminder'
+        self.opener.open.assert_not_called()
+        self.assertEqual(self.send(client).outcome, 'accepted')
+        self.app.delivery = Delivery(self.database, self.upstream)
+        self.assertEqual(self.send(client).outcome, 'accepted')
+        second_code = self.delivery.issue_enrollment(public_device_id('other-token'), int(time.time()))
+        second_pairing, second_write = public.register(pairing.with_token('other-token'), second_code)
+        second = public.sender_for(second_pairing)
+        with self.assertRaises(HTTPError) as caught:
+            subscribe(second, 'other-token', True, write)
+        self.assertEqual(caught.exception.code, 401)
+        subscribe(second, 'other-token', True, second_write)
+        self.assertEqual(second.send('other-token', self.event, 60, lambda: True).reason, 'RATE_LIMITED')
+        subscribe(client, self.token, False, write)
+        self.assertEqual(self.send(client).reason, 'SUBSCRIPTION_REQUIRED')
+        self.opener.open.assert_called_once()
+        self.app.public_limit = 0
+        with self.assertRaisesRegex(RuntimeError, '登记失败'):
+            public.register(pairing, code)
+        self.assertEqual(self.send(client).reason, 'UNAUTHORIZED')
+
+    def test_enrollment_rejects_expiration_and_serializes_concurrent_redemption(self):
+        now = 3600
+        device = public_device_id(self.token)
+        expired = self.delivery.issue_enrollment(device, now - ENROLLMENT_TTL)
+        self.assertEqual(self.delivery.redeem_enrollment(device, expired, 'test', now), 'unauthorized')
+        code = self.delivery.issue_enrollment(device, now)
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(lambda _: self.delivery.redeem_enrollment(device, code, 'test', now), range(2)))
+        self.assertCountEqual(outcomes, ['approved', 'unauthorized'])
+
+    def test_enrollment_quota_counts_wrong_codes_by_socket_ip(self):
+        self.app.public_limit = 100
+        self.app.categories['harvest_reminder'] = 'SUBSCRIPTION'
+        payload = json.dumps({'pushToken': self.token, 'enrollmentCode': 'a' * 32}).encode()
+        env = {'REQUEST_METHOD': 'POST', 'PATH_INFO': '/wol/register-device', 'CONTENT_TYPE': 'application/json',
+               'CONTENT_LENGTH': str(len(payload)), 'REMOTE_ADDR': '192.0.2.1'}
+        for index in range(ENROLLMENT_PEER_LIMIT):
+            self.assertEqual(self.app.dispatch(dict(env, HTTP_X_FORWARDED_FOR=f'192.0.2.{index}',
+                                                    **{'wsgi.input': BytesIO(payload)}))[0], 401)
+        self.assertEqual(self.app.dispatch(dict(env, **{'wsgi.input': BytesIO(payload)})),
+                         (429, {'errorCode': 'ENROLLMENT_RATE_LIMITED'}))
+        self.assertEqual(self.app.dispatch(dict(env, REMOTE_ADDR='192.0.2.2',
+                                                **{'wsgi.input': BytesIO(payload)}))[0], 401)
 
     def test_phone_lock_pause_uses_only_the_approved_work_copy(self):
         kind = 'phone_locked_task_paused'

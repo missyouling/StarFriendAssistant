@@ -168,6 +168,31 @@ class DesktopIntegrationTest(unittest.TestCase):
             self.wait_for(lambda: len(checked) == 2 and not self.session.pending)
             self.assertEqual(checked, [edited, saved])
 
+    def test_clear_log_preview_survives_view_switch_and_keeps_audit_file(self):
+        from PySide6.QtWidgets import QPushButton
+
+        window = self.open_modern()
+        self.controller.log('清空前的日志')
+        self.controller.pump()
+        window.select(6)
+        window.refresh(allow_switch=True)
+        self.assertIn('清空前的日志', window.log_box.toPlainText())
+        button, = (item for item in window.findChildren(QPushButton)
+                   if item.property('actionName') == 'clear_log_preview')
+        button.click()
+        self.wait_for(lambda: not window.log_box.toPlainText())
+        self.assertEqual(self.controller.logbox.get('1.0', 'end-1c'), '')
+        self.controller.log('清空后收到的日志')
+        self.controller.pump()
+        window.select(5)
+        window.select(6)
+        window.refresh(allow_switch=True)
+        self.assertIn('清空后收到的日志', window.log_box.toPlainText())
+        self.assertNotIn('清空前的日志', window.log_box.toPlainText())
+        log = (self.folder / 'logs' / 'assistant.log').read_text(encoding='utf-8')
+        self.assertIn('清空前的日志', log)
+        self.assertIn('清空后收到的日志', log)
+
     def test_switch_keeps_running_controller_and_event_updates(self):
         self.controller.running = True
         window = self.open_modern()

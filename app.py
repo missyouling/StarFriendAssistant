@@ -39,8 +39,10 @@ from douyin_monitor import (DOUYIN, DouyinMonitor, HdcClient, WolTcp, WolRespons
                             require_placement_capabilities, validate_placement,
                             placement_matches, placement_label)
 from wol_control import WolControlLock
-from wol_notifications import PhoneRejected, PhoneUnavailable, WolGardenAlerts, pair_phone, setup_harvest_subscription
+from wol_notifications import (NOTIFICATION_FORWARD_PORT, PhoneRejected, PhoneUnavailable, WolGardenAlerts,
+                               ensure_wol_forward, pair_phone, setup_harvest_subscription)
 from wol_qr_pairing import pair_phone_with_qr, qr_image
+from wol_push import PublicPushConfig, public_device_id
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 DATA = ROOT / 'data'
@@ -438,8 +440,8 @@ class Device:
             try:
                 hdc = HdcClient(self.hdc, cancel)
                 hdc.target(target)
-                hdc.forward(target)
-                tcp = WolTcp(cancel)
+                ensure_wol_forward(hdc, target)
+                tcp = WolTcp(cancel, port=NOTIFICATION_FORWARD_PORT)
                 require_placement_capabilities(tcp.request('ping'))
                 response = tcp.request('status')
                 validate_placement(response)
@@ -742,7 +744,7 @@ class Device:
 class App:
     WOL_ACTIONS = {
         'pair_wol': ('配对 WOL 推送', '首次使用或更换手机时扫码配对。请解锁手机并打开 WOL 的扫码绑定页面。普通循环运行中，此操作会排队。'),
-        'connect_harvest_subscription': ('连接手机收获订阅', '需先为这台手机配对并配置 HTTPS 发送服务。写入连接后，到手机 WOL 通知设置开启订阅。普通循环运行中，此操作会排队。'),
+        'connect_harvest_subscription': ('连接手机收获订阅', '配对后可用此按钮重试云登记或更新手机订阅连接。写入后，在手机 WOL 通知设置开启订阅。普通循环中，此操作会排队。'),
         'forget_wol': ('清除配对', '移除电脑保存的配对，备用推送和依赖此配对的外出提醒会受影响。配对或写入订阅完成后才能清除。'),
     }
     FARM_TIMING = {
@@ -809,6 +811,13 @@ class App:
         self.wol_subscription_status = tk.StringVar()
         self.wol_operation_status = tk.StringVar()
         self.wol_record = None
+        self.wol_public_error = False
+        try:
+            self.wol_public = PublicPushConfig.load(DATA)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.wol_public = None
+            self.wol_public_error = True
+            self.log('公开版 WOL 服务配置无法读取，请重新安装正确的发布包。')
         self.wol_subscription_result = None
         self.wol_status_checking = None
         self.wol_actions_enabled = {}
@@ -1079,7 +1088,11 @@ class App:
         if source.exists():
             self.ids.insert('1.0', source.read_text(encoding='utf-8-sig'))
         self.last_saved = None
-        ttk.Label(top, text='处理记录').pack(anchor='w', pady=(10, 3))
+        log_header = ttk.Frame(top)
+        log_header.pack(fill='x', pady=(10, 3))
+        ttk.Label(log_header, text='处理记录').pack(side='left')
+        ttk.Button(log_header, text='清空预览', command=self.clear_log_preview).pack(side='right')
+        self.log_preview_revision = 0
         self.logbox = tk.Text(top, height=11, state='disabled', wrap='word'); self.logbox.pack(fill='both', expand=True)
         self.refresh_lists(prune=True)
         self.refresh_task_buttons()
@@ -2039,6 +2052,12 @@ class App:
     def open_logs(self):
         os.startfile(str(DATA / 'logs'))
 
+    def clear_log_preview(self):
+        self.logbox.configure(state='normal')
+        self.logbox.delete('1.0', 'end')
+        self.logbox.configure(state='disabled')
+        self.log_preview_revision += 1
+
     def choose(self, var):
         p = filedialog.askopenfilename(filetypes=[('程序', '*.exe'), ('所有文件', '*.*')])
         if p: var.set(p)
@@ -2261,11 +2280,23 @@ class App:
             stored += ' · 缺少手机推送登记'
         self.wol_pair_status.set(f'电脑配对 · {stored}')
         sender = self.garden_alerts.sender
-        https = sender is not None and sender.url.startswith('https://')
-        self.wol_sender_status.set('云发送服务 · ' + ('已配置 HTTPS' if https else '未配置 HTTPS'))
-        ready = bool(matches and https and record.token)
+        public = self.wol_public if sender is None else None
+        if public:
+            try:
+                sender = public.sender_for(record) if matches else None
+                service = '当前手机已登记' if sender else '待授权 · 配对后联系运营方'
+            except (OSError, ValueError):
+                service = '公开版 HTTPS 配置异常'
+        else:
+            service = ('已配置 HTTPS' if sender and sender.url.startswith('https://') else
+                       '公开版 HTTPS 配置异常' if self.wol_public_error else '未配置 HTTPS')
+        self.wol_sender_status.set('云发送服务 · ' + service)
+        ready = bool(matches and sender and sender.url.startswith('https://') and record.token)
         if not ready:
-            result = '需先完成当前手机配对、手机推送登记和 HTTPS 服务配置'
+            if public and matches:
+                result = '尚未连接 · 可点击「连接手机收获订阅」查看设备 ID 或重试'
+            else:
+                result = '需先完成当前手机配对、手机推送登记和 HTTPS 服务配置'
         elif self.wol_status_checking == record:
             result = '正在查询…'
         elif self.wol_subscription_result and self.wol_subscription_result[0] == record:
@@ -2296,11 +2327,13 @@ class App:
         record = self.wol_record
         selected = self.tcp_address.get().strip()
         sender = self.garden_alerts.sender
+        allow_subscription = sender.url.startswith('https://') if sender is not None else self.wol_public is not None
         self.wol_actions_enabled = {
             'pair_wol': not busy and phone_available,
-            'connect_harvest_subscription': bool(not busy and phone_available and record and record.token
+            'connect_harvest_subscription': bool(not busy and phone_available and record
                                                   and (not selected or record.target == selected)
-                                                  and sender and sender.url.startswith('https://')),
+                                                  and allow_subscription
+                                                  and (record.token or sender is None)),
             'forget_wol': not busy and (record is not None or self.garden_alerts.store.path.exists()),
         }
         for method, button in self.classic_wol_buttons.items():
@@ -2318,6 +2351,19 @@ class App:
         self.refresh_wol_status()
         if not self.wol_actions_enabled['connect_harvest_subscription']:
             return
+        enrollment = {}
+        if self.wol_public is not None and self.garden_alerts.sender is None:
+            token = self.wol_record.token
+            if token and messagebox.askyesno('收获订阅设备 ID',
+                                           f'设备 ID\n{public_device_id(token)}\n\n复制设备 ID 并继续输入授权码？',
+                                           parent=self.root):
+                self.root.clipboard_clear()
+                self.root.clipboard_append(public_device_id(token))
+            code = simpledialog.askstring('连接收获订阅', '输入运营方提供的一次性授权码。',
+                                          parent=self.root, show='*')
+            if code is None:
+                return
+            enrollment['enrollment_code'] = code.strip()
         control = self.garden_control
         stop = threading.Event() if control else self.stop
         hdc, target = self.hdc.get().strip(), self.tcp_address.get().strip()
@@ -2328,7 +2374,7 @@ class App:
                     raise PhoneRejected('当前花园任务的手机与所选手机不一致，请核对连接目标。')
                 if stop.is_set():
                     raise InterruptedError('已取消配置收获订阅。')
-                setup_harvest_subscription(DATA, active_hdc or hdc, active_target or target, stop, self.log)
+                setup_harvest_subscription(DATA, active_hdc or hdc, active_target or target, stop, self.log, **enrollment)
                 self.log('收获订阅连接已写入手机，请在手机「电脑唤醒 → 通知设置」确认订阅。')
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 self.log(f'连接收获订阅失败：{exc}')
@@ -2363,6 +2409,18 @@ class App:
             threading.Thread(target=lambda: work(None, None), daemon=True).start()
         self.refresh_wol_actions()
         return True
+
+    def connect_public_subscription_after_pairing(self, hdc, target, stop):
+        if self.wol_public is None or self.garden_alerts.sender is not None or stop.is_set():
+            return
+        try:
+            setup_harvest_subscription(DATA, hdc, target, stop, self.log)
+        except InterruptedError:
+            return
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            self.log(f'已配对，收获订阅待连接：{exc}。可点击「连接手机收获订阅」重试。')
+        else:
+            self.log('公开版云服务已登记。请在手机「电脑唤醒 → 通知设置」确认订阅收获提醒。')
 
     def pair_wol(self):
         control = self.garden_control
@@ -2437,6 +2495,9 @@ class App:
                 pair_phone_with_qr(DATA, active_hdc, active_target, stop,
                                    lambda payload, expires: updates.put(('qr', (qr_image(payload), expires))))
                 self.log('WOL 备用推送扫码配对成功。')
+                if self.wol_public is not None and self.garden_alerts.sender is None:
+                    updates.put(('registering', None))
+                    self.connect_public_subscription_after_pairing(active_hdc, active_target, stop)
                 error = None
             except InterruptedError:
                 error = '已取消配对。'
@@ -2455,6 +2516,12 @@ class App:
                     if kind == 'connecting':
                         if window.winfo_exists():
                             status.configure(text='正在连接手机 WOL…')
+                    elif kind == 'registering':
+                        deadline = None
+                        if window.winfo_exists():
+                            code.configure(image='')
+                            code.image = None
+                            status.configure(text='已配对，正在连接收获订阅…')
                     elif kind == 'qr':
                         picture, deadline = value
                         if window.winfo_exists() and not stop.is_set():
@@ -2467,14 +2534,13 @@ class App:
                         self.finish_wol_operation()
                         if self.close_when_done or not window.winfo_exists():
                             continue_after_close()
+                        elif value is None:
+                            dismiss()
                         else:
                             code.configure(image='')
                             code.image = None
-                            status.configure(text=value or 'WOL 备用推送已配对。')
+                            status.configure(text=value)
                             close.configure(text='关闭')
-                            if value is None:
-                                manual.state(['disabled'])
-                                retry.state(['disabled'])
                         return
             except queue.Empty:
                 pass
@@ -2520,6 +2586,7 @@ class App:
                     raise PhoneUnavailable('当前花园任务的手机与所选手机不一致，请核对连接目标。')
                 pair_phone(DATA, active_hdc, active_target, key.strip(), stop)
                 self.log('WOL 备用推送配对成功。')
+                self.connect_public_subscription_after_pairing(active_hdc, active_target, stop)
             except InterruptedError:
                 self.log('已取消配对。')
             except (PhoneRejected, PhoneUnavailable) as exc:

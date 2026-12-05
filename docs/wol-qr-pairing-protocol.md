@@ -64,7 +64,7 @@ Windows 大约每秒发出一次领取请求。手机校验 `sessionId`、`claim
 - `PAIRING_BUSY`、`PAIRING_EXPIRED`、`PAIRING_DENIED`、`PAIRING_NOT_FOUND`、`PAIRING_INVALID_PROOF`。
 - 复用 `NOTIFICATION_DISABLED`、`NOTIFICATION_CHANNEL_DISABLED`、`PUSH_NOT_PAIRED`、`PUSH_NOT_PROVISIONED`。连接提前关闭可用原协议的 `REQUEST_CLOSED`。
 
-不要记录二维码原文、`scanCode`、`claimSecret`、长期配对密钥、Push Token 或任何发送凭据。Linux 发送服务无需参与配对。
+不要记录二维码原文、`scanCode`、`claimSecret`、长期配对密钥、Push Token 或任何发送凭据。试用版在配对完成后使用运营签发的一次性授权码独立调用云端登记，为手机写入收获订阅连接。手机界面继续负责订阅确认与取消。
 
 ## 手机端验收
 

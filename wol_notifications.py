@@ -5,12 +5,12 @@ import subprocess
 import threading
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from douyin_monitor import HdcClient, NO_WINDOW, PORT, WolTcp, parse_targets
 from garden_alerts import GardenAlerts, is_connection_failure
-from wol_push import PAIRING_KEY, Pairing, PairingStore, PushSender
+from wol_push import PAIRING_KEY, Pairing, PairingStore, PublicPushConfig, PushSender
 
 
 KINDS = {'种植受阻': 'planting_blocked', '种植连接异常': 'hdc_disconnected', '种植已暂停': 'task_paused'}
@@ -50,6 +50,19 @@ def _require_loopback(port):
         raise PhoneRejected('HDC 转发监听了非回环地址，请检查 HDC 服务配置。')
 
 
+def ensure_wol_forward(hdc, target, *, port=NOTIFICATION_FORWARD_PORT, timeout=12):
+    created = hdc.forward(target, timeout=timeout, local_port=port)
+    try:
+        _require_loopback(port)
+    except PhoneRejected:
+        if created:
+            try:
+                hdc.run('fport', 'rm', f'tcp:{port}', f'tcp:{PORT}', target=target, timeout=timeout)
+            except (OSError, RuntimeError):
+                raise PhoneRejected('HDC 转发监听了非回环地址，请移除该转发并检查 HDC 服务配置。') from None
+        raise
+
+
 class WolPhone:
     def __init__(self, hdc, selected, stop, timeout=4):
         self.hdc_path, self.selected, self.stop = hdc, selected, stop
@@ -74,7 +87,7 @@ class WolPhone:
                 self.target = targets[0]
             if self.target not in targets:
                 raise PhoneUnavailable('指定的 HDC 手机未连接')
-            created = hdc.forward(self.target, timeout=self.timeout, local_port=self.tcp.port)
+            ensure_wol_forward(hdc, self.target, port=self.tcp.port, timeout=self.timeout)
         except PhoneUnavailable:
             raise
         except (ConnectionError, TimeoutError) as exc:
@@ -85,16 +98,6 @@ class WolPhone:
             if is_connection_failure(exc):
                 raise PhoneUnavailable('HDC 连接失败') from exc
             raise PhoneRejected('HDC 转发验证失败，请检查端口和设备。') from exc
-        try:
-            _require_loopback(self.tcp.port)
-        except PhoneRejected:
-            if created:
-                try:
-                    hdc.run('fport', 'rm', f'tcp:{self.tcp.port}', f'tcp:{PORT}', target=self.target,
-                            timeout=self.timeout)
-                except (OSError, RuntimeError):
-                    raise PhoneRejected('HDC 转发监听了非回环地址，请移除该转发并检查 HDC 服务配置。') from None
-            raise
         ping = self.request('ping')
         if (not ping['ok'] or ping.get('protocol') != 2 or
                 not isinstance(ping.get('capabilities'), list)):
@@ -136,7 +139,7 @@ class FaultDelivery:
             self.log(message)
 
     def update_pairing(self, record, token):
-        if record.token != token and not self.store.save(replace(record, token=token), previous=record):
+        if record.token != token and not self.store.save(record.with_token(token), previous=record):
             self.cloud_paused = True
 
     def register(self, record):
@@ -296,13 +299,14 @@ def pair_phone(data, hdc, selected, key, stop):
     raise PhoneRejected('手机暂未返回可用的备用推送登记。')
 
 
-def setup_harvest_subscription(data, hdc, selected, stop, log):
+def setup_harvest_subscription(data, hdc, selected, stop, log, *, enrollment_code=None):
     store = PairingStore(data)
     pairing = store.load()
     if not pairing or (selected and selected != pairing.target):
         raise PhoneRejected('请先为当前手机配对 WOL 推送。')
     sender = PushSender.from_environment(log)
-    if sender is None or not sender.url.startswith('https://'):
+    public = PublicPushConfig.load(data) if sender is None else None
+    if public is None and (sender is None or not sender.url.startswith('https://')):
         raise PhoneRejected('手机订阅需要已配置的 HTTPS 发送服务。')
     phone = WolPhone(hdc, pairing.target, stop, timeout=9)
     if 'harvest-subscription-v1' not in phone.connect():
@@ -311,8 +315,23 @@ def setup_harvest_subscription(data, hdc, selected, stop, log):
     token = registration.get('pushToken')
     if not registration['ok'] or not isinstance(token, str) or not token:
         raise PhoneRejected('请在手机上启用备用推送，并重新配对。')
+    updated = pairing.with_token(token)
+    if public:
+        if stop.is_set():
+            raise InterruptedError('已取消连接收获订阅。')
+        if not enrollment_code:
+            existing = public.sender_for(updated)
+            if existing:
+                existing.harvest_subscription_enabled(token)
+                return
+            if updated != pairing and not store.save(updated, previous=pairing):
+                raise PhoneRejected('电脑配对在配置期间发生变化，请重新连接收获订阅。')
+        updated, phone_write = public.register(updated, enrollment_code)
+        sender = public.sender_for(updated)
     sender.harvest_subscription_enabled(token)
     config = sender.harvest_subscription_config(token)
+    if public:
+        config['credential'] = phone_write
     certificate = Path(sender.ca_file).read_text(encoding='ascii') if sender.ca_file else ''
     if len(certificate) > 5000:
         raise PhoneRejected('发送服务的 CA 文件超过手机配置大小限制。')
@@ -321,7 +340,7 @@ def setup_harvest_subscription(data, hdc, selected, stop, log):
                           subscriptionCredential=config['credential'], subscriptionCa=certificate)
     if not reply['ok']:
         raise PhoneRejected('手机未保存收获订阅连接，请在手机通知设置检查后重试。')
-    if not store.save(replace(pairing, token=token), previous=pairing):
+    if not store.save(updated, previous=pairing):
         raise PhoneRejected('电脑配对在配置期间发生变化，请重新连接收获订阅。')
 
 

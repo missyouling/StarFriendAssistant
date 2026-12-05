@@ -2,9 +2,29 @@ param(
     [Parameter(Mandatory=$true)][string]$OutputDir,
     [Parameter(Mandatory=$true)][string]$WorkDir,
     [Parameter(Mandatory=$true)][string]$HdcDir,
-    [Parameter(Mandatory=$true)][string]$TesseractDir
+    [Parameter(Mandatory=$true)][string]$TesseractDir,
+    [string]$WolPublicUrl,
+    [string]$WolPublicCaFile
 )
 $ErrorActionPreference = 'Stop'
+$wolPublicFiles = @()
+if ($WolPublicCaFile -and -not $WolPublicUrl) { throw 'WolPublicCaFile 需要同时指定 WolPublicUrl' }
+if ($WolPublicUrl) {
+    $wolUri = $null
+    if (-not [uri]::TryCreate($WolPublicUrl, [UriKind]::Absolute, [ref]$wolUri) -or
+        $wolUri.Scheme -cne 'https' -or -not $wolUri.Host -or $wolUri.UserInfo -or
+        $wolUri.AbsolutePath -cne '/wol/notify' -or $wolUri.Query -or $wolUri.Fragment -or
+        $WolPublicUrl -cnotmatch '^https://[^/?#]+/wol/notify$') {
+        throw 'WolPublicUrl 必须为完整的 HTTPS /wol/notify 地址'
+    }
+    $wolPublicFiles += 'wol-public.json'
+    if ($WolPublicCaFile) {
+        $WolPublicCaFile = (Resolve-Path -LiteralPath $WolPublicCaFile).Path
+        & python -c 'import ssl,sys; from pathlib import Path; p=Path(sys.argv[1]); b=p.read_bytes(); assert len(b)<=5000 and b.count(b"-----BEGIN CERTIFICATE-----")==1 and b.count(b"-----END CERTIFICATE-----")==1 and b"PRIVATE KEY" not in b; ssl.create_default_context(cafile=str(p))' $WolPublicCaFile
+        if ($LASTEXITCODE -ne 0) { throw 'WolPublicCaFile 必须是最多 5000 字节的公开 CA 证书 PEM' }
+        $wolPublicFiles += 'wol-public-ca.crt'
+    }
+}
 $projectRoot = $PSScriptRoot
 $versionText = Get-Content -LiteralPath (Join-Path $projectRoot 'version.py') -Raw
 if ($versionText -notmatch "(?m)^__version__\s*=\s*'([0-9]+)\.([0-9]+)\.([0-9]+)'\s*$") { throw 'version.py 中的版本号格式无效' }
@@ -59,6 +79,14 @@ VSVersionInfo(
     --distpath $distRoot --workpath $buildCache --specpath $specDir (Join-Path $projectRoot 'app.py')
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 打包失败' }
 $bundle = Join-Path $distRoot 'StarFriendAssistant'
+if ($WolPublicUrl) {
+    $wolConfig = @{ url = $WolPublicUrl }
+    if ($WolPublicCaFile) {
+        $wolConfig.ca = 'wol-public-ca.crt'
+        Copy-Item -LiteralPath $WolPublicCaFile -Destination (Join-Path $bundle $wolConfig.ca)
+    }
+    $wolConfig | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $bundle 'wol-public.json') -Encoding utf8
+}
 Copy-Item -LiteralPath (Join-Path $projectRoot 'assets') -Destination (Join-Path $bundle 'assets') -Recurse
 $hdcTarget = Join-Path $bundle 'tools\hdc'
 $ocrTarget = Join-Path $bundle 'tools\tesseract'
@@ -153,7 +181,7 @@ $requiredFiles = @(
     '使用说明和第三方组件/OpenHarmony-SDK-NOTICE.txt',
     '使用说明和第三方组件/组件来源.txt'
 )
-$requiredFiles += $maintenanceFiles + @('release-files.json')
+$requiredFiles += $maintenanceFiles + $wolPublicFiles + @('release-files.json')
 $requiredFiles += $qtLicenses | ForEach-Object { "使用说明和第三方组件/$_" }
 $requiredFiles += $qtRuntimeFiles | ForEach-Object { "_internal/PySide6/$_" }
 $requiredFiles += $hdcFiles | ForEach-Object { "tools/hdc/$_" }

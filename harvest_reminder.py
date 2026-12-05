@@ -5,7 +5,7 @@ import json
 import math
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from scheduling import (HARVEST_REMINDER, LOCK_PAUSE_REMINDER, REMINDER_START_WINDOW, FarmRunLock, ScheduleError,
@@ -60,7 +60,7 @@ def arm_reminder(data, root, selected_target, log, kind, interval, *, test):
             raise ScheduleError('请先在手机 WOL 开启华为备用推送，并在电脑上完成配对。')
         if selected_target and selected_target != pairing.target:
             raise ScheduleError('当前选择的手机与 WOL 配对设备不一致。')
-        sender = PushSender.from_environment(log)
+        sender = PushSender.for_pairing(data, pairing, log) if kind == HARVEST_REMINDER else PushSender.from_environment(log)
         if sender is None:
             raise ScheduleError('请先配置 WOL 发送服务。')
         if kind == HARVEST_REMINDER and not sender.harvest_subscription_enabled(pairing.token):
@@ -157,7 +157,7 @@ def execute_harvest_reminder(data, log, *, test=False, kind=HARVEST_REMINDER):
                 if (not pairing or not pairing.token or pairing.target != job['target']
                         or pairing_id(pairing) != job['pairing_id']):
                     return finish('needs_attention', f'{label}发送失败，原手机的 WOL 配对已变更或失效。')
-                sender = PushSender.from_environment(log)
+                sender = PushSender.for_pairing(data, pairing, log) if kind == HARVEST_REMINDER else PushSender.from_environment(log)
                 if sender is None:
                     return finish('needs_attention', f'{label}发送失败，WOL 发送服务配置不可用。')
                 event_id = job['event_id']
@@ -170,10 +170,12 @@ def execute_harvest_reminder(data, log, *, test=False, kind=HARVEST_REMINDER):
                 if result.outcome == 'cancelled':
                     return finish('missed', f'已错过{label}，本轮结束。')
                 if result.outcome == 'token_invalid':
-                    store.save(replace(pairing, token=''), previous=pairing)
+                    store.save(pairing.with_token(''), previous=pairing)
                     return finish('needs_attention', f'{label}发送失败，手机推送登记已失效。')
                 if result.outcome == 'kind_not_enabled':
                     return finish('needs_attention', f'发送服务尚未启用{label}。')
+                if result.reason == 'RATE_LIMITED':
+                    return finish('needs_attention', '公开版收获提醒达到发送频率或当日额度，本轮已跳过。')
                 if result.reason == 'SUBSCRIPTION_REQUIRED':
                     return finish('needs_attention', '手机未订阅外出收获提醒，本轮已跳过。')
                 return finish('needs_attention', f'{label}未获华为受理确认（{result.reason}）。')
