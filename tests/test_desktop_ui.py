@@ -86,6 +86,56 @@ class DesktopIntegrationTest(unittest.TestCase):
         self.assertEqual(self.session.mode, 'modern')
         self.assertEqual(self.session.window.accounts.toPlainText(), '1000000123')
 
+    def test_manual_farm_resume_uses_controller_in_modern_view(self):
+        from PySide6.QtWidgets import QPushButton
+
+        window = self.open_modern()
+        window.select(1)
+        button, = [button for button in window.findChildren(QPushButton)
+                   if button.property('actionName') == 'resume_farm_from_garden']
+        self.assertEqual(button.text(), '按当前花园状态继续')
+        with patch.object(self.controller, 'resume_farm_from_garden') as resume:
+            button.click()
+            self.wait_for(lambda: resume.called)
+            resume.assert_called_once_with()
+
+    def test_friend_fast_toggle_and_comparison_in_modern_view(self):
+        from PySide6.QtWidgets import QCheckBox, QPushButton
+        window = self.open_modern()
+        window.select(2)
+        check = window.findChild(QCheckBox, 'farm_friend_fast_mode')
+        self.assertIsNotNone(check)
+        self.assertFalse(check.isChecked())
+        settings_file = self.folder / 'farm_settings.json'
+        control = self.controller.garden_control = app.GardenControl(self.controller.stop)
+        with patch.object(self.root, 'report_callback_exception') as callback_error:
+            check.click()
+            self.wait_for(self.controller.farm_friend_fast_mode.get)
+            callback_error.assert_not_called()
+        self.assertIs(json.loads(settings_file.read_text(encoding='utf-8'))['friend_fast_mode'], True)
+        self.assertIs(control.runtime_settings()['friend_fast_mode'], True)
+
+        window.close()
+        self.wait_for(lambda: self.session.closed)
+        self.open_app()
+        self.assertEqual(self.session.mode, 'modern')
+        window = self.session.window
+        window.select(2)
+        check = window.findChild(QCheckBox, 'farm_friend_fast_mode')
+        self.assertTrue(check.isChecked())
+        with patch.object(self.root, 'report_callback_exception') as callback_error:
+            check.click()
+            self.wait_for(lambda: not self.controller.farm_friend_fast_mode.get())
+            callback_error.assert_not_called()
+        self.assertIs(json.loads(settings_file.read_text(encoding='utf-8'))['friend_fast_mode'], False)
+
+        tip = self.controller.FARM_TIMING['friend_fast_mode']
+        info = next(button for button in window.findChildren(QPushButton) if button.toolTip() == tip)
+        info.click()
+        self.wait_for(lambda: any(isinstance(item, tk.Toplevel) for item in self.root.winfo_children()))
+        self.assertIsNotNone(next(button for button in window.findChildren(QPushButton)
+                                  if button.property('actionName') == 'capture_friend_region'))
+
     def test_task_toggle_keeps_garden_state_when_switching_interfaces(self):
         from PySide6.QtWidgets import QPushButton
         controller = self.controller

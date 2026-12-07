@@ -11,8 +11,8 @@ from PIL import Image
 
 REFERENCE_SIZE = (1260, 2844)
 PAGE_NAMES = {
-    'farm': '我的花园', 'garden_orders': '花园订单', 'star_search': '星空寻友',
-    'friend_garden': '好友花园', 'friend_list': '好友列表', 'friend_entry': '好友列表入口',
+    'farm': '我的花园', 'farm_seedbar': '作物栏', 'garden_orders': '花园订单', 'star_search': '星空寻友',
+    'friend_garden': '好友花园', 'friend_fast_region': '好友花园识别范围', 'friend_list': '好友列表', 'friend_entry': '好友列表入口',
     'douyin_comments': '抖音评论或消息',
 }
 
@@ -40,8 +40,11 @@ class PagePositions:
         except (OSError, ValueError):
             pass
         if not self.values and self.log is not None:
-            hint = ('若无法确认，请在手机上返回自己的花园后重试好友采集。' if page == 'friend_entry' else
-                    '若无法确认，请在手机上打开对应页面后使用「重新识别页面位置」。')
+            hints = {
+                'friend_entry': '若无法确认，请在手机上返回自己的花园后重试好友采集。',
+                'friend_fast_region': '若无法确认，请打开好友花园、关闭弹层后使用「框选识别范围」。',
+            }
+            hint = hints.get(page, '若无法确认，请在手机上打开对应页面后使用「重新识别页面位置」。')
             self.log(f'{self.context}：没有已保存的页面位置，将根据当前手机画面定位。{hint}')
 
     def box(self, name):
@@ -80,7 +83,7 @@ def around(box, padding, size):
             min(size[0], right + padding), min(size[1], bottom + padding))
 
 
-def locate_template(frame, template, region, threshold, scales=(1.,), *, evidence=None):
+def locate_template(frame, template, region, threshold, scales=(1.,), *, evidence=None, ambiguity_margin=.035):
     """Find a distinct match within a bounded search region."""
     left, top, right, bottom = region
     roi = frame[top:bottom, left:right]
@@ -112,7 +115,7 @@ def locate_template(frame, template, region, threshold, scales=(1.,), *, evidenc
     score, box = max(hits)
     x, y = (box[0]+box[2])/2, (box[1]+box[3])/2
     for other_score, other in hits:
-        if other_score >= score - .035 and not (
+        if other_score >= score - ambiguity_margin and not (
                 abs(x - (other[0]+other[2])/2) <= (box[2]-box[0])/2 and
                 abs(y - (other[1]+other[3])/2) <= (box[3]-box[1])/2):
             if evidence is not None:

@@ -2,8 +2,10 @@
 import threading
 import time
 
-from farm import (FRIEND_REFRESH_SPEED, FarmDeviceLocked, FarmStopped, GardenPositionUnavailable, PostBatchGardenUnavailable, STAR_BUNDLE,
+from farm import (FRIEND_REFRESH_SPEED, FarmBatchConflict, FarmDeviceLocked, FarmStopped, GardenPositionUnavailable, PostBatchGardenUnavailable, SeedBarUnavailable, STAR_BUNDLE,
                   runner_next_check_seconds, run_scheduled_cycle)
+from crops import ALL_FRIEND_CROPS
+from garden_capture import CaptureUnavailable
 from garden_alerts import connection_help, failure_help, is_connection_failure
 from garden_orders import OrderPanelBlocked, OrderScrollUnconfirmed, OrderViewUnavailable
 
@@ -17,7 +19,8 @@ RECOVERY_BACKOFF = 300
 ORDER_RECHECK_INTERVAL = 10
 STAR_CLOSE_MIN_IDLE_SECONDS = 60
 RUNTIME_KEYS = ('click_interval_ms', 'device_batch', 'friend_interval_ms', 'grid_model_beta',
-                'slow_mode', 'order_scroll_speed', 'seedbar_scroll_speed', 'friend_refresh_speed')
+                'slow_mode', 'order_scroll_speed', 'seedbar_scroll_speed', 'friend_refresh_speed', 'friend_crop',
+                'friend_fast_mode', 'local_seedbar_model')
 
 
 def farm_check_message(remaining, wall_now):
@@ -32,6 +35,7 @@ class GardenControl:
         self.stop_all = stop_all
         self.farm_enabled = threading.Event()
         self.friend_enabled = threading.Event()
+        self.friend_limit_reached = False
         self.pausing_tasks = set()
         self.wake = threading.Event()
         self.lock = threading.Lock()
@@ -60,12 +64,14 @@ class GardenControl:
                 self.friend_enabled.set()
         self.wake.set()
 
-    def start_friends(self, interval_ms=100, auto_recover=True, *, refresh_speed=FRIEND_REFRESH_SPEED):
+    def start_friends(self, interval_ms=100, auto_recover=True, *, refresh_speed=FRIEND_REFRESH_SPEED,
+                      crop=ALL_FRIEND_CROPS, fast_mode=False):
         with self.lock:
             if self.closing: raise RuntimeError('任务正在停止，请稍后再启动。')
             if self.farm_enabled.is_set() and (self.farm_config or {}).get('close_star_after_planting'):
                 raise RuntimeError('种植已启用等待期间关闭元服务，请先暂停种植。')
-            self.runtime.update(friend_interval_ms=interval_ms, friend_refresh_speed=refresh_speed)
+            self.runtime.update(friend_interval_ms=interval_ms, friend_refresh_speed=refresh_speed,
+                                friend_crop=crop, friend_fast_mode=fast_mode)
             self.auto_recover = auto_recover
             self.friend_enabled.set()
         self.wake.set()
@@ -175,15 +181,19 @@ class FarmStop:
 
 
 class GardenCoordinator:
-    def __init__(self, device, control, make_farm, make_friend, log, alerts=None, make_orders=None):
+    def __init__(self, device, control, make_farm, make_friend, log, alerts=None, make_orders=None, make_capture=None):
         self.device, self.control = device, control
         self.make_farm, self.make_friend, self.log = make_farm, make_friend, log
         self.make_orders = make_orders
+        self.make_capture = make_capture
+        self.capture = None
+        self.capture_requested = False
         self.orders = None
         self.orders_need_open = False
         self.order_retry = None
         self.order_failures = 0
         self.order_failure_stages = set()
+        self.seedbar_failure_reported = False
         self.farm = None
         self.friend = None
         self.generation = -1
@@ -202,6 +212,8 @@ class GardenCoordinator:
             generation = self.control.farm_generation
             config = dict(self.control.farm_config or {})
         if generation != self.generation:
+            self.end_capture()
+            self.capture_requested = config.get('burn_in_capture', False)
             self.farm = self.make_farm(config, FarmStop(self.control))
             self.generation = generation
             self.farm_due = None
@@ -209,6 +221,31 @@ class GardenCoordinator:
             self.connection_failures = 0
             self.retries.pop('种植', None)
             self.recovery_attempts['种植'] = 0
+            self.seedbar_failure_reported = False
+
+    def start_capture(self):
+        if self.capture is not None or not self.capture_requested:
+            return
+        capture = self.make_capture(FarmStop(self.control))
+        capture.start()
+        self.capture = self.device.garden_capture = capture
+
+    def end_capture(self):
+        if self.capture is not None:
+            capture, self.capture = self.capture, None
+            self.device.garden_capture = None
+            capture.close()
+
+    def pause_for_capture(self, error):
+        self.control.pause_farm()
+        self.control.pause_friends()
+        self.end_capture()
+        self.order_retry = None
+        self.orders = None
+        self.friend = None
+        self.log(f'防烧屏兼容模式已暂停花园任务。{error}')
+        if self.alerts:
+            self.alerts.warn('种植已暂停', str(error))
 
     def waiting_for_garden_position(self):
         retry = self.retries.get('种植')
@@ -277,7 +314,10 @@ class GardenCoordinator:
         if failed == '种植':
             self.control.pause_farm()
             if self.alerts:
-                self.alerts.warn('种植已暂停', failure_help(error, self.device.address) + ' 处理后请重新启动种植。')
+                help_text = failure_help(error, self.device.address)
+                if not isinstance(error, FarmBatchConflict):
+                    help_text += ' 处理后请重新启动种植。'
+                self.alerts.warn('种植已暂停', help_text)
         else:
             self.control.pause_friends()
 
@@ -334,14 +374,23 @@ class GardenCoordinator:
         return True
 
     def defer_recovery(self, failed, error):
+        capture_error = error if isinstance(error, CaptureUnavailable) else getattr(self.capture, 'failure', None)
+        if capture_error is not None and self.control.farm_enabled.is_set():
+            self.pause_for_capture(capture_error)
+            return
         self.log(f'{failed}异常：{error}')
         self.retries.pop(failed, None)
         runner = self.farm if failed == '种植' else self.friend
         post_batch = isinstance(error, PostBatchGardenUnavailable)
         # A new batch can fail during the same cycle as an earlier recovery.
-        if runner is not None and (post_batch or not self.recovery_attempts[failed]):
-            runner.diagnostic(str(error))
-        if not self.control.auto_recover or isinstance(error, FarmDeviceLocked):
+        field_selection = failed == '种植' and isinstance(error, SeedBarUnavailable)
+        if runner is not None:
+            if field_selection and not self.seedbar_failure_reported:
+                runner.diagnostic(str(error))
+                self.seedbar_failure_reported = True
+            elif not field_selection and (post_batch or not self.recovery_attempts[failed]):
+                runner.diagnostic(str(error))
+        if not self.control.auto_recover or isinstance(error, (FarmBatchConflict, FarmDeviceLocked)):
             self.pause_failed(failed, error)
             return
         backed_off = self.recovery_attempts[failed] >= 3
@@ -388,7 +437,7 @@ class GardenCoordinator:
         failed_runner = self.farm if failed == '种植' else self.friend
         if failed_runner is not None:
             failed_runner.diagnostic(str(error))
-        if isinstance(error, FarmDeviceLocked):
+        if isinstance(error, (FarmBatchConflict, FarmDeviceLocked)):
             self.pause_failed(failed, error)
             return error
         self.failures[failed] += 1
@@ -501,6 +550,12 @@ class GardenCoordinator:
         except Exception as exc:
             if c.stop_all.is_set():
                 return
+            capture_error = exc if isinstance(exc, CaptureUnavailable) else getattr(self.capture, 'failure', None)
+            if capture_error is not None and c.farm_enabled.is_set():
+                if self.orders is not None:
+                    self.orders.status('清点未完成')
+                self.pause_for_capture(capture_error)
+                return
             self.log(f'花园订单：{exc}')
             stage = 'scroll' if isinstance(exc, OrderScrollUnconfirmed) else 'view_or_submission'
             if diagnostic is not None and (manual or stage not in self.order_failure_stages):
@@ -530,6 +585,7 @@ class GardenCoordinator:
         try:
             self._run_tasks()
         finally:
+            self.end_capture()
             with control.lock:
                 control.accepts_wol_pairing = False
             pending = control.take_wol_pairing()
@@ -537,13 +593,23 @@ class GardenCoordinator:
                 pending[1]()
 
     def _run_tasks(self):
-        from friend_harvest import FriendHarvester
+        from friend_harvest import FriendHarvester, FriendHarvestNeedsReview, game_day
         c = self.control
+        limited_day = None
         while not c.stop_all.is_set():
+            if limited_day is not None and limited_day != game_day():
+                limited_day = None
+                c.friend_limit_reached = False
+                self.friend_due = 0
             if c.finish_if_idle():
                 return
             if c.farm_enabled.is_set():
                 self.set_farm()
+                if self.capture is not None and self.capture.failure is not None:
+                    self.pause_for_capture(self.capture.failure)
+                    continue
+            else:
+                self.end_capture()
             if self.retry_ready('种植', c.farm_enabled):
                 if self.farm_due is None or time.monotonic() >= self.farm_due:
                     try:
@@ -553,8 +619,10 @@ class GardenCoordinator:
                         with c.lock:
                             if c.farm_config and 'minutes' in c.farm_config:
                                 self.farm.minutes = c.farm_config['minutes']
+                        self.start_capture()
                         _, planted = self.farm.run_cycle()
                         self.recovery_attempts['种植'] = 0
+                        self.seedbar_failure_reported = False
                         if not c.farm_enabled.is_set(): continue
                         if self.alerts: self.alerts.clear()
                         self.connection_failures = 0
@@ -591,7 +659,7 @@ class GardenCoordinator:
                 continue
             if not c.friend_enabled.is_set():
                 self.retry_ready('好友采集', c.friend_enabled)
-            if c.friend_enabled.is_set() and time.monotonic() >= self.friend_due:
+            if c.friend_enabled.is_set() and limited_day is None and time.monotonic() >= self.friend_due:
                 deadlines = []
                 if c.farm_enabled.is_set():
                     farm_retry = self.retries.get('种植')
@@ -606,11 +674,16 @@ class GardenCoordinator:
                     continue
                 try:
                     self.friend = self.make_friend()
-                    FriendHarvester(self.friend).run(
+                    limited = FriendHarvester(self.friend).run(
                         deadline, should_stop=lambda: c.order_count_requested.is_set() or
                         not c.friend_enabled.is_set() or (c.farm_enabled.is_set() and
                         c.farm_generation != self.generation))
                     self.recovery_attempts['好友采集'] = 0
+                    if limited is True:
+                        limited_day = game_day()
+                        c.friend_limit_reached = True
+                        self.log('好友采集今日已达 200 次上限，暂停至北京时间次日零点。')
+                        continue
                     farm_request_pending = c.farm_enabled.is_set() and c.farm_generation != self.generation
                     if (c.friend_enabled.is_set() and not farm_request_pending and
                             not c.order_count_requested.is_set() and deadline - time.monotonic() > 30):
@@ -620,8 +693,12 @@ class GardenCoordinator:
                         self.friend_due = time.monotonic()
                 except Exception as exc:
                     if c.stop_all.is_set(): break
-                    if not c.friend_enabled.is_set():
-                        self.log('好友采集已由用户暂停。')
+                    if isinstance(exc, FriendHarvestNeedsReview) or not c.friend_enabled.is_set():
+                        if isinstance(exc, FriendHarvestNeedsReview):
+                            self.log(str(exc))
+                            c.pause_friends()
+                        else:
+                            self.log('好友采集已由用户暂停。')
                         try:
                             FriendHarvester(self.friend).ensure_home()
                             self.friend = None

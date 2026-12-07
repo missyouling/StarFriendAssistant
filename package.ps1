@@ -4,9 +4,24 @@ param(
     [Parameter(Mandatory=$true)][string]$HdcDir,
     [Parameter(Mandatory=$true)][string]$TesseractDir,
     [string]$WolPublicUrl,
-    [string]$WolPublicCaFile
+    [string]$WolPublicCaFile,
+    [switch]$SkipUiTest,
+    [switch]$WithoutWol
 )
 $ErrorActionPreference = 'Stop'
+if ($WithoutWol) {
+    if ($WolPublicUrl -or $WolPublicCaFile) { throw 'WithoutWol 不能与公开版 HTTPS 配置同时使用' }
+} elseif (-not $WolPublicUrl) {
+    $WolPublicUrl = $env:STARFRIEND_WOL_RELEASE_URL
+    if (-not $WolPublicUrl) { $WolPublicUrl = [Environment]::GetEnvironmentVariable('STARFRIEND_WOL_RELEASE_URL', 'User') }
+    if (-not $WolPublicCaFile) {
+        $WolPublicCaFile = $env:STARFRIEND_WOL_RELEASE_CA_FILE
+        if (-not $WolPublicCaFile) {
+            $WolPublicCaFile = [Environment]::GetEnvironmentVariable('STARFRIEND_WOL_RELEASE_CA_FILE', 'User')
+        }
+    }
+    if (-not $WolPublicUrl) { throw '缺少运营 HTTPS 地址，请设置 STARFRIEND_WOL_RELEASE_URL、传入 WolPublicUrl 或显式选择 WithoutWol' }
+}
 $wolPublicFiles = @()
 if ($WolPublicCaFile -and -not $WolPublicUrl) { throw 'WolPublicCaFile 需要同时指定 WolPublicUrl' }
 if ($WolPublicUrl) {
@@ -24,6 +39,33 @@ if ($WolPublicUrl) {
         if ($LASTEXITCODE -ne 0) { throw 'WolPublicCaFile 必须是最多 5000 字节的公开 CA 证书 PEM' }
         $wolPublicFiles += 'wol-public-ca.crt'
     }
+    # Check the client's trust chain without sending any credentials.
+    $verifyHttps = @'
+import json
+import ssl
+import sys
+from urllib.parse import urlsplit
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, build_opener
+
+class RejectRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+try:
+    endpoint = urlsplit(sys.argv[1])._replace(path='/healthz').geturl()
+    context = ssl.create_default_context(cafile=sys.argv[2] if len(sys.argv) > 2 else None)
+    opener = build_opener(ProxyHandler({}), RejectRedirect(), HTTPSHandler(context=context))
+    with opener.open(endpoint, timeout=8) as response:
+        if response.status != 200 or json.loads(response.read(4096)).get('status') != 'ok':
+            raise ValueError('invalid health response')
+except Exception as error:
+    print(f'WOL HTTPS health check failed: {type(error).__name__}', file=sys.stderr)
+    sys.exit(1)
+'@
+    $verifyArgs = @($WolPublicUrl)
+    if ($WolPublicCaFile) { $verifyArgs += $WolPublicCaFile }
+    $verifyHttps | & python - @verifyArgs
+    if ($LASTEXITCODE -ne 0) { throw '运营服务 HTTPS 健康检查失败，请核对地址、证书和服务状态' }
 }
 $projectRoot = $PSScriptRoot
 $versionText = Get-Content -LiteralPath (Join-Path $projectRoot 'version.py') -Raw
@@ -34,6 +76,7 @@ New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
 $zipPath = Join-Path $OutputDir "StarFriendAssistant-v$version-Windows-x64.zip"
 if (Test-Path -LiteralPath $zipPath) { throw "目标文件已存在，未覆盖：$zipPath" }
+$phoneHelper = 'tools/phone/StarFriendCapture.hap'
 $hdcFiles = @('hdc.exe', 'libusb_shared.dll', 'NOTICE.txt')
 $maintenanceFiles = @('manage-install.ps1', '停止助手.cmd', '卸载助手.cmd')
 $ocrLanguages = @('eng.traineddata', 'chi_sim.traineddata')
@@ -41,11 +84,15 @@ $qtLicenses = @('LGPL-3.0-only.txt', 'GPL-3.0-only.txt')
 $qtRuntimeFiles = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll', 'plugins/platforms/qwindows.dll')
 $docFiles = @(
     'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md', 'windows-preview.png',
-    'windows-modern-farm.png', 'windows-modern-devices.png', 'windows-modern-notifications.png',
+    'friend-recognition-regions.png', 'friend-recognition-fast.png',
     '微信赞赏码PixPin_2026-12-02_10-44-44.png', '支付宝PixPin_2026-12-02_10-45-29.png'
 )
 foreach ($required in @(
     (Join-Path $projectRoot 'assets\farm\grid_model.json'),
+    (Join-Path $projectRoot 'assets\friend\board_rim_1.png'),
+    (Join-Path $projectRoot 'assets\friend\board_rim_2.png'),
+    (Join-Path $projectRoot 'assets\orders\backpack.png'),
+    (Join-Path $projectRoot $phoneHelper),
     (Join-Path $HdcDir 'hdc.exe'), (Join-Path $HdcDir 'libusb_shared.dll'),
     (Join-Path $HdcDir 'NOTICE.txt'), (Join-Path $TesseractDir 'tesseract.exe'),
     (Join-Path $TesseractDir 'tessdata\eng.traineddata'),
@@ -88,6 +135,9 @@ if ($WolPublicUrl) {
     $wolConfig | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $bundle 'wol-public.json') -Encoding utf8
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'assets') -Destination (Join-Path $bundle 'assets') -Recurse
+$phoneTarget = Join-Path $bundle 'tools\phone'
+New-Item -ItemType Directory -Path $phoneTarget -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectRoot $phoneHelper) -Destination $phoneTarget
 $hdcTarget = Join-Path $bundle 'tools\hdc'
 $ocrTarget = Join-Path $bundle 'tools\tesseract'
 $trainedTarget = Join-Path $ocrTarget 'tessdata'
@@ -140,10 +190,17 @@ Python 与其他库的许可证见程序的 _internal 文件夹和各发行包�
 '@ | Set-Content -LiteralPath (Join-Path $noticeTarget '组件来源.txt') -Encoding utf8
 $testReport = Join-Path $buildRoot 'component-check.json'
 $appExe = Join-Path $bundle 'StarFriendAssistant.exe'
-$testProcess = Start-Process -FilePath $appExe -ArgumentList @('--self-test', ('"' + $testReport + '"')) -WindowStyle Hidden -Wait -PassThru
+$selfTestArgument = if ($SkipUiTest) { '--self-test-components' } else { '--self-test' }
+$testProcess = Start-Process -FilePath $appExe -ArgumentList @($selfTestArgument, ('"' + $testReport + '"')) -WindowStyle Hidden -Wait -PassThru
 if (-not (Test-Path -LiteralPath $testReport)) { throw '打包程序未生成组件自检报告' }
 $testResult = Get-Content -LiteralPath $testReport -Raw -Encoding utf8 | ConvertFrom-Json
-if ($testProcess.ExitCode -ne 0 -or -not $testResult.success -or ($testResult.desktop_views -join ',') -ne 'classic,modern') {
+$desktopCheckPassed = if ($SkipUiTest) {
+    $testResult.desktop_views_skipped -eq $true
+} else {
+    ($testResult.desktop_views -join ',') -eq 'classic,modern'
+}
+if ($testProcess.ExitCode -ne 0 -or -not $testResult.success -or
+    -not $desktopCheckPassed -or $testResult.phone_capture_helper -ne $phoneHelper) {
     throw "打包组件自检失败：$($testResult.error)（报告：$testReport）"
 }
 # Running the self-test creates an empty data directory; keep runtime data out of the ZIP.
@@ -176,6 +233,7 @@ $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundl
 $assetRoot = Join-Path $projectRoot 'assets'
 $requiredFiles = @(
     'StarFriendAssistant.exe', 'README.md', '使用说明.txt', '更新说明.md', '诊断组件.cmd',
+    $phoneHelper,
     'tools/tesseract/tesseract.exe', 'linux_push_sender/宝塔部署命令.md',
     '使用说明和第三方组件/Tesseract-LICENSE.txt',
     '使用说明和第三方组件/OpenHarmony-SDK-NOTICE.txt',

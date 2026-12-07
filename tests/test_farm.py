@@ -707,16 +707,73 @@ class FarmTests(unittest.TestCase):
             with self.subTest(name=name), Image.open(fixtures / name) as image:
                 self.assertFalse(vision.seedbar_visible(image))
 
+    def test_seedbar_search_survives_vertical_shift_and_changed_border_gap(self):
+        vision = farm.FarmVision(ASSETS)
+        fixture = Path(__file__).parent / 'fixtures' / 'seedbar_live_3.png'
+        template = vision.load(str(fixture.with_name('blue_tinghai_live.png')))
+        with Image.open(fixture) as source:
+            original = vision.seed_position(source, template)
+            self.assertIsNotNone(original)
+            shifted = source.copy()
+            shifted.paste(source.crop((0, 1609, 852, 1780)), (0, 1603))
+            # The bottom border stays put while the top border moves up.
+            ImageDraw.Draw(shifted).rectangle((0, 1595, 159, 1815), fill='black')
+            self.assertTrue(vision.seedbar_visible(shifted))
+            dx, dy = vision.seedbar_offset(shifted)
+            left, top, right, bottom = vision.seedbar_box(shifted)
+            self.assertTrue(left <= 350 + dx < 550 + dx < right)
+            self.assertTrue(top <= 1710 + dy < bottom)
+            self.assertAlmostEqual(dy, -6, delta=3)
+            x, y = vision.seed_position(shifted, template)
+            self.assertEqual((x, y), (original[0], original[1] - 6))
+
+    def test_seedbar_geometry_rejects_a_single_border_and_conflicting_pairs(self):
+        vision = farm.FarmVision(ASSETS)
+        image = Image.new('RGB', farm.VIRTUAL, 'black')
+        draw = ImageDraw.Draw(image)
+        draw.line((90, 1625, 775, 1625), fill='white')
+        self.assertIsNone(vision.seedbar_offset(image))
+        draw.line((90, 1804, 775, 1804), fill='white')
+        self.assertIsNotNone(vision.seedbar_offset(image))
+        draw.line((90, 1550, 775, 1550), fill='white')
+        draw.line((90, 1729, 775, 1729), fill='white')
+        self.assertIsNone(vision.seedbar_offset(image))
+
     def test_crop_search_continues_after_clipped_icon(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner(['fully_visible'], folder)
             device.command = unittest.mock.MagicMock()
             runner.vision.seedbar_visible = lambda image: True
+            runner.vision.seedbar_offset = lambda image: (0, 0)
             runner.vision.seed_position = lambda image, template: (400, 1680) if image == 'fully_visible' else None
             position, image = runner.crop_position('clipped')
             self.assertEqual((position, image), ((400, 1680), 'fully_visible'))
             args = device.command.call_args.args
             self.assertLess(abs(int(args[4]) - int(args[6])), 350)
+
+    def test_crop_calibration_follows_shifted_bar_after_device_resize(self):
+        from crops import CUSTOM, save_template
+
+        vision = farm.FarmVision(ASSETS)
+        fixture = Path(__file__).parent / 'fixtures' / 'seedbar_live_3.png'
+        with tempfile.TemporaryDirectory() as data, Image.open(fixture) as source:
+            original_box = vision.seedbar_box(source)
+            point = vision.seed_position(source, vision.load(str(fixture.with_name('blue_tinghai_live.png'))))
+            shifted = Image.new('RGB', farm.VIRTUAL)
+            shifted.paste(source, (30, -48))
+            resized = shifted.resize((1316, 2832), Image.Resampling.LANCZOS)
+            shifted_box = vision.seedbar_box(resized)
+            self.assertIsNotNone(shifted_box)
+            self.assertAlmostEqual(shifted_box[0], original_box[0] + 30, delta=2)
+            self.assertAlmostEqual(shifted_box[1], original_box[1] - 48, delta=2)
+            normalized = resized.resize(farm.VIRTUAL, Image.Resampling.LANCZOS)
+            template = save_template(normalized, data, CUSTOM, point[0] + 30, point[1] - 48, bar=shifted_box)
+            hit = vision.seed_position(resized, vision.load(str(template)))
+            self.assertAlmostEqual(hit[0], point[0] + 30, delta=1)
+            self.assertAlmostEqual(hit[1], point[1] - 48, delta=3)
+            ImageDraw.Draw(normalized).rectangle((0, 1700, 851, 1790), fill='black')
+            self.assertIsNone(vision.seedbar_box(normalized))
+            self.assertIsNone(vision.seed_position(normalized, vision.load(str(template))))
 
     def test_blue_bell_calibration_on_live_scrolled_frames(self):
         vision = farm.FarmVision(ASSETS)

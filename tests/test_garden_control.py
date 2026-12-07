@@ -2,11 +2,11 @@ import threading
 import time
 import unittest
 from datetime import datetime
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from garden_control import (GardenControl, GardenCoordinator, close_star_after_planting,
                             farm_check_message, run_scheduled_with_recovery)
-from farm import (FarmDeviceLocked, FarmForegroundUnavailable, FarmNeedsReview, FarmRunner,
+from farm import (FarmBatchConflict, FarmDeviceLocked, FarmForegroundUnavailable, FarmNeedsReview, FarmRunner,
                   PostBatchGardenUnavailable, parse_crop_countdown, runner_next_check_seconds)
 from garden_alerts import GardenAlerts, is_connection_failure
 
@@ -160,6 +160,18 @@ class GardenControlTests(unittest.TestCase):
         device.command.assert_called_once_with('shell', 'aa', 'force-stop', 'com.atomicservice.6917586830203553346')
         device.start_star_service.assert_called_once()
 
+    def test_first_seedbar_failure_is_saved_even_during_recovery_backoff(self):
+        from farm import SeedBarUnavailable
+        control = GardenControl(threading.Event())
+        control.start_farm({})
+        worker = GardenCoordinator(Mock(), control, None, None, Mock())
+        worker.farm = Mock()
+        worker.recovery_attempts['种植'] = 3
+        error = SeedBarUnavailable('作物栏无法确认')
+        worker.defer_recovery('种植', error)
+        worker.defer_recovery('种植', error)
+        worker.farm.diagnostic.assert_called_once_with(str(error))
+
     def test_post_batch_diagnostics_include_new_sow_failure_after_harvest_recovery(self):
         control = GardenControl(threading.Event())
         control.start_farm({})
@@ -254,6 +266,29 @@ class GardenControlTests(unittest.TestCase):
         self.assertEqual(coordinator.recovery_attempts['种植'], 1)
         self.assertFalse(control.farm_enabled.is_set())
         self.assertNotIn('2/3', '\n'.join(messages))
+
+    def test_batch_conflict_pauses_without_scheduling_a_restart(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({'auto_recover': True})
+        control.start_friends()
+        device = Mock(address='')
+        alerts = Mock()
+        coordinator = GardenCoordinator(device, control, Mock(), Mock(), Mock(), alerts)
+        coordinator.defer_recovery('种植', FarmBatchConflict('旧收获与当前地块不一致。'))
+        self.assertFalse(control.farm_enabled.is_set())
+        self.assertTrue(control.friend_enabled.is_set())
+        self.assertNotIn('种植', coordinator.retries)
+        device.start_star_service.assert_not_called()
+        self.assertIn('按当前花园状态继续', alerts.warn.call_args.args[1])
+
+    def test_scheduled_batch_conflict_pauses_after_one_check(self):
+        runner = Mock(stop=threading.Event(), device=Mock(address=''))
+        error = FarmBatchConflict('旧收获与当前地块不一致。')
+        with patch('garden_control.run_scheduled_cycle', side_effect=error) as cycle:
+            with self.assertRaises(FarmBatchConflict):
+                run_scheduled_with_recovery(runner, True, Mock())
+        cycle.assert_called_once()
+        runner.device.start_star_service.assert_not_called()
 
     def test_locked_scheduled_cycle_stops_after_one_cycle(self):
         runner = MagicMock()
@@ -552,6 +587,26 @@ class GardenControlTests(unittest.TestCase):
         before = time.monotonic()
         with patch('friend_harvest.FriendHarvester', return_value=helper): coordinator.run()
         self.assertGreaterEqual(coordinator.friend_due, before + 119)
+
+    def test_friend_limit_waits_without_revisiting_until_the_next_game_day(self):
+        control = GardenControl(threading.Event())
+        control.start_friends()
+        day = ['2026-12-06']
+        helper = MagicMock()
+        helper.run.side_effect = [True, False]
+        waiting = []
+        def wait(_seconds):
+            waiting.append((day[0], control.friend_limit_reached, helper.run.call_count))
+            day[0] = '2026-12-07'
+        control.wait = wait
+        coordinator = GardenCoordinator(MagicMock(), control, lambda *a: None, lambda: MagicMock(),
+                                        lambda message: control.stop_all.set() if '2 分钟后重查' in message else None)
+        with patch('friend_harvest.FriendHarvester', return_value=helper), \
+             patch('friend_harvest.game_day', side_effect=lambda: day[0]):
+            coordinator.run()
+        self.assertEqual(waiting, [('2026-12-06', True, 1)])
+        self.assertEqual(helper.run.call_count, 2)
+        self.assertFalse(control.friend_limit_reached)
 
     def test_scheduled_cycle_uses_recovery_before_rechecking(self):
         runner = MagicMock(); runner.stop = threading.Event()

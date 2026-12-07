@@ -70,7 +70,7 @@ class GardenOrderTests(unittest.TestCase):
                     image.paste(scaled, origin)
                     frame = vision.frame(image)
                     if scale == 1:
-                        self.assertIsNone(vision.find(frame, 'panel', (360, 400, 900, 690), .89))
+                        self.assertIsNone(vision.match(frame, 'panel', (360, 400, 900, 690), .89))
                     layout = vision.panel_layout(frame)
                     self.assertIsNotNone(layout)
                     self.assertEqual(vision.positions.box('close'), layout.close)
@@ -193,20 +193,25 @@ class GardenOrderTests(unittest.TestCase):
                 worker.service_orders()
         self.assertEqual(orders.diagnostic.call_args_list, [call('绿勾仍在'), call('滚动未确认')])
 
+    @staticmethod
+    def garden_with_ready():
+        with Image.open(FIXTURES / 'garden_caravan.jpg') as source:
+            image = source.convert('RGB')
+        with Image.open(FIXTURES / 'garden_orders_ready_drone.jpg') as crop:
+            image.paste(crop, (727, 950))
+        return image
+
     def test_ready_bubble_uses_icon_with_different_stock_numbers(self):
-        vision = self.orders.vision
-        for numbers in ('3682/2', '0/19', '10000/3'):
-            image = Image.new('RGB', REFERENCE_SIZE, '#344e74')
-            for name, point in (('entry', (768, 1204)), ('ready', (1031, 834))):
-                with Image.open(ASSETS / f'{name}.png') as template:
-                    image.paste(template, point)
-            ImageDraw.Draw(image).text((883, 970), numbers, fill='white')
-            frame = vision.frame(image)
-            with patch.object(vision, 'find_bubble', wraps=vision.find_bubble) as find:
-                self.assertEqual(self.orders.read_bubble(frame), ('ready', (925, 931)))
-            self.assertEqual([c.args[1] for c in find.call_args_list], ['ready'])
-            self.assertNotIn('timer', vision.recognition_details(frame))
-            self.runner.device.recognize.assert_not_called()
+        image = self.garden_with_ready()
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((800, 1087, 1051, 1123), fill='#536d91')
+        draw.text((880, 1090), '10000/3', fill='white')
+        frame = self.orders.vision.frame(image)
+        state, point = self.orders.read_bubble(frame)
+        self.assertEqual(state, 'ready')
+        self.assertAlmostEqual(point[0], 924, delta=3)
+        self.assertAlmostEqual(point[1], 1061, delta=3)
+        self.runner.device.recognize.assert_not_called()
 
     def test_visible_title_without_verified_close_never_taps_cached_position(self):
         vision = self.orders.vision
@@ -230,29 +235,21 @@ class GardenOrderTests(unittest.TestCase):
     def test_real_order_bubble_reads_timer_without_sending_touches(self):
         orders = self.orders
         orders.save(OrderCount(0, 5))
-        with Image.open(FIXTURES / 'garden_orders_home_timer.jpg') as patch_image:
-            for origin, scales in (((766, 830), (1., 1.)), ((670, 730), (.92, 1.06))):
-                with self.subTest(origin=origin, scales=scales):
-                    image = Image.new('RGB', (1316, 2832))
-                    patch_size = (round(patch_image.width*scales[0]), round(patch_image.height*scales[1]))
-                    image.paste(patch_image.resize(patch_size, Image.Resampling.LANCZOS), origin)
-                    self.runner.device.recognize.return_value = '03:17:49\n'
-                    with patch('garden_orders.time.monotonic', return_value=50):
-                        self.assertTrue(orders.step(image, 46))
-                    self.assertEqual(orders.due, 46 + 3*3600 + 17*60 + 49)
-                    matches = orders.vision.recognition_details(orders.last_frame)
-                    self.assertTrue(matches['timer']['accepted'])
-                    self.assertIn('timer_digits', matches)
+        with Image.open(FIXTURES / 'garden_caravan.jpg') as source:
+            image = source.convert('RGB')
+        self.runner.device.recognize.return_value = '03:36:49\n'
+        with patch('garden_orders.time.monotonic', return_value=50):
+            self.assertTrue(orders.step(image, 46))
+        self.assertEqual(orders.due, 46 + 3*3600 + 36*60 + 49)
+        matches = orders.vision.recognition_details(orders.last_frame)
+        for name in ('timer', 'bubble_outline', 'timer_digits'):
+            self.assertTrue(matches[name]['accepted'], matches)
         self.runner.click_batch_on_device.assert_not_called()
         self.runner.click.assert_not_called()
 
     def test_order_failure_saves_marked_image_and_rejected_matches(self):
-        image = Image.new('RGB', REFERENCE_SIZE)
-        with Image.open(ASSETS / 'entry.png') as entry:
-            image.paste(entry, (766, 1230))
-        with Image.open(ASSETS / 'timer.png') as timer:
-            # Keep just part of the text inside the search box.
-            image.paste(timer.crop((0, 0, timer.width//3, timer.height)), (825, 870))
+        image = self.garden_without_entry()
+        ImageDraw.Draw(image).rectangle((872, 1006, 1034, 1058), fill='#536d91')
         self.orders.save(OrderCount(0, 5))
         with self.assertRaises(OrderViewUnavailable) as failure:
             self.orders.step(image, 46)
@@ -260,7 +257,7 @@ class GardenOrderTests(unittest.TestCase):
         folder = self.runner.data / 'farm_diagnostics'
         report_path, = folder.glob('*.json')
         report = json.loads(report_path.read_text(encoding='utf-8'))
-        self.assertTrue(report['matches']['entry']['accepted'])
+        self.assertTrue(report['matches']['friends_button']['accepted'])
         self.assertFalse(report['matches']['timer']['accepted'])
         self.assertLess(report['matches']['timer']['score'], report['matches']['timer']['threshold'])
         self.assertEqual(len(report['matches']['timer']['roi']), 4)
@@ -270,16 +267,151 @@ class GardenOrderTests(unittest.TestCase):
 
     def test_resized_order_entry_and_bubble_keep_their_relative_position(self):
         image = Image.new('RGB', REFERENCE_SIZE)
-        for name, point in (('entry', (770, 1230)), ('ready', (970, 950))):
-            with Image.open(ASSETS / f'{name}.png') as template:
-                image.paste(template.resize((round(template.width * .83), round(template.height * .83)),
-                                            Image.Resampling.LANCZOS), point)
-        frame = self.orders.vision.frame(image)
-        self.assertIsNone(self.orders.vision.find(frame, 'entry', (530, 1010, 1170, 1690)))
+        image.paste(self.garden_with_ready().resize((1150, 2664), Image.Resampling.LANCZOS), (-12, 71))
+        vision = self.orders.vision
+        frame = vision.frame(image.resize((1080, 2504), Image.Resampling.LANCZOS))
         state, point = self.orders.read_bubble(frame)
         self.assertEqual(state, 'ready')
-        self.assertAlmostEqual(point[0], 970 - 106 * .83, delta=2)
-        self.assertAlmostEqual(point[1], 950 + 97 * .83, delta=2)
+        self.assertAlmostEqual(point[0], -12 + 924 * 1150/1260, delta=5)
+        self.assertAlmostEqual(point[1], 71 + 1061 * 2664/2844, delta=5)
+        self.assertIsNotNone(vision.entry(frame))
+
+    @staticmethod
+    def garden_without_entry():
+        with Image.open(FIXTURES / 'garden_caravan.jpg') as source:
+            image = source.convert('RGB')
+        ImageDraw.Draw(image).rectangle((750, 1315, 953, 1438), fill='#547740')
+        return image
+
+    def test_home_timer_without_entry_in_shifted_device_view_and_without_count(self):
+        image = Image.new('RGB', REFERENCE_SIZE)
+        resized = self.garden_without_entry().resize((1150, 2664), Image.Resampling.LANCZOS)
+        image.paste(resized, (-12, 71))
+        image = image.resize((1080, 2504), Image.Resampling.LANCZOS)
+        self.runner.device.recognize.return_value = '03:36:49'
+        with patch('garden_orders.time.monotonic', return_value=50):
+            self.assertTrue(self.orders.step(image, 46))
+        self.assertEqual(self.orders.due, 46 + 3*3600 + 36*60 + 49)
+        matches = self.orders.vision.recognition_details(self.orders.last_frame)
+        for name in ('go_space', 'friends_button', 'timer', 'timer_digits'):
+            self.assertTrue(matches[name]['accepted'], matches)
+        self.assertFalse(matches['entry']['accepted'])
+        self.assertIsNone(self.orders.count)
+        self.assertFalse(self.orders.cache.exists())
+        self.runner.click.assert_not_called()
+        self.runner.click_batch_on_device.assert_not_called()
+
+    def test_close_panel_saves_count_with_changed_entry_after_transition(self):
+        orders = self.orders
+        panel = self.list_frame('top')
+        home = orders.vision.frame(self.garden_without_entry())
+        with patch.object(orders, 'scan_rows', return_value=(OrderCount(0, 6), panel)), patch.object(
+                orders, 'capture', side_effect=[(panel.copy(), 50), (home, 51)]) as capture:
+            self.assertEqual(orders.recount(panel)[1], 51)
+        self.assertEqual(capture.call_count, 2)
+        self.runner.click.assert_called_once()
+        self.runner.wait.assert_called_once_with(.2)
+        self.assertEqual(GardenOrders(self.runner, ASSETS, self.publish).count, OrderCount(0, 6))
+        self.runner.click_batch_on_device.assert_not_called()
+
+    def test_home_timer_rejects_ambiguous_bubble(self):
+        image = self.garden_without_entry()
+        image.paste(image.crop((818, 1007, 1034, 1055)), (641, 1080))
+        self.orders.save(OrderCount(0, 6))
+        with self.assertRaises(OrderViewUnavailable):
+            self.orders.step(image)
+        match = self.orders.vision.recognition_details(self.orders.last_frame)['timer']
+        self.assertTrue(match['ambiguous'], match)
+        self.runner.device.recognize.assert_not_called()
+        self.runner.click.assert_not_called()
+        self.runner.click_batch_on_device.assert_not_called()
+
+    def test_ready_survives_unknown_vehicle_and_hidden_entrance(self):
+        image = self.garden_with_ready()
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((733, 1151, 1125, 1490), fill='#587543')
+        draw.polygon(((801, 1280), (1030, 1160), (1102, 1360), (927, 1430)), fill='#9852b4')
+        vision = self.orders.vision
+        frame = vision.frame(image)
+        state, point = self.orders.read_bubble(frame)
+        self.assertEqual(state, 'ready')
+        self.assertTrue(920 <= point[0] <= 928 and 1058 <= point[1] <= 1065)
+        self.assertIsNone(vision.entry(frame))
+        with self.assertRaises(OrderViewUnavailable):
+            self.orders.recount(frame)
+        self.runner.click.assert_not_called()
+        self.orders.save(OrderCount(0, 6))
+        with patch.object(self.orders, 'verify_submission', return_value=('timer', object(), 52)), patch.object(
+                self.orders, 'set_timer', return_value=True):
+            self.assertTrue(self.orders.step(image, 46))
+        self.runner.click_batch_on_device.assert_called_once_with(point, 6, interval_ms=600, reference=REFERENCE_SIZE)
+
+    def test_recount_opens_at_verified_label_with_changed_vehicle_shape(self):
+        orders = self.orders
+        vision = orders.vision
+        image = self.garden_with_ready()
+        label = image.crop((766, 1332, 905, 1423))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((733, 1151, 1125, 1490), fill='#587543')
+        draw.ellipse((768, 1190, 1036, 1360), fill='#584eb5')
+        image.paste(label, (790, 1355))
+        frame = vision.frame(image)
+        panel = object()
+        with patch.object(orders, 'panel_after_open', return_value=panel), patch.object(
+                orders, 'scan_rows', return_value=(OrderCount(2, 4), panel)), patch.object(
+                orders, 'close_panel', return_value=(frame, 50)):
+            orders.recount(frame)
+        self.runner.click.assert_called_once()
+        x, y = self.runner.click.call_args.args[0]
+        self.assertTrue(825 < x < 885 and 1370 < y < 1420, (x, y))
+        self.assertEqual(orders.count, OrderCount(2, 4))
+
+    def test_conflicting_bubble_states_request_no_touch(self):
+        vision = self.orders.vision
+        image = self.garden_with_ready()
+        image.paste(Image.fromarray(vision.templates['timer']), (650, 939))
+        self.orders.save(OrderCount(0, 6))
+        with self.assertRaises(OrderViewUnavailable):
+            self.orders.step(image)
+        self.runner.click_batch_on_device.assert_not_called()
+        self.runner.device.recognize.assert_not_called()
+
+    def test_obstructed_bubble_stops_before_touch_even_with_green_check(self):
+        image = self.garden_with_ready()
+        ImageDraw.Draw(image).rectangle((765, 1010, 1015, 1152), fill='#413b7c')
+        self.orders.save(OrderCount(0, 6))
+        with self.assertRaises(OrderViewUnavailable):
+            self.orders.step(image)
+        details = self.orders.vision.recognition_details(self.orders.last_frame)
+        self.assertTrue(details['ready']['accepted'])
+        self.assertFalse(details['bubble_outline']['accepted'])
+        self.runner.click_batch_on_device.assert_not_called()
+
+    def test_obstructed_navigation_uses_two_bottom_anchors(self):
+        image = self.garden_with_ready()
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((490, 840, 760, 930), fill='#323658')
+        frame = self.orders.vision.frame(image)
+        self.assertEqual(self.orders.read_bubble(frame)[0], 'ready')
+        details = self.orders.vision.recognition_details(frame)
+        self.assertFalse(details['go_space']['accepted'])
+        self.assertTrue(details['backpack']['accepted'])
+        draw.rectangle((865, 2490, 1030, 2680), fill='#323658')
+        self.assertEqual(self.orders.read_bubble(self.orders.vision.frame(image)), (None, None))
+
+    def test_close_panel_requires_home_controls_before_saving(self):
+        orders = self.orders
+        panel = self.list_frame('top')
+        obscured = self.garden_without_entry()
+        ImageDraw.Draw(obscured).rectangle((1000, 2380, 1260, 2844), fill='#343434')
+        home = orders.vision.frame(obscured)
+        with patch.object(orders, 'scan_rows', return_value=(OrderCount(0, 6), panel)), patch.object(
+                orders, 'capture', return_value=(home, 50)) as capture:
+            with self.assertRaisesRegex(OrderPanelBlocked, '自己的花园尚未确认'):
+                orders.recount(panel)
+        self.assertEqual(capture.call_count, 3)
+        self.assertFalse(orders.cache.exists())
+        self.runner.click.assert_called_once()
 
     def test_saved_count_from_yesterday_skips_list_and_paced_group_has_one_recheck(self):
         with patch('garden_orders.date') as clock:
@@ -321,16 +453,9 @@ class GardenOrderTests(unittest.TestCase):
         with Image.open(FIXTURES / 'garden_orders_reward_animation.png') as crop:
             covered.paste(crop, (710, 700))
 
-        def garden_with_bubble(name, position):
-            image = Image.new('RGB', REFERENCE_SIZE)
-            for part, location in (('entry', (768, 1335)), (name, position)):
-                with Image.open(ASSETS / f'{part}.png') as template:
-                    image.paste(template, location)
-            return image
-
-        ready = garden_with_bubble('ready', (1031, 966))
-        timer = garden_with_bubble('timer', (818, 1007))
-        self.assertIsNotNone(self.orders.vision.entry(self.orders.vision.frame(covered)))
+        ready = self.garden_with_ready()
+        with Image.open(FIXTURES / 'garden_caravan.jpg') as source:
+            timer = source.convert('RGB')
         self.assertEqual(self.orders.read_bubble(self.orders.vision.frame(covered)), (None, None))
         self.orders.save(OrderCount(5, 1))
         with patch.object(self.orders, 'capture', side_effect=[
@@ -343,7 +468,7 @@ class GardenOrderTests(unittest.TestCase):
         self.assertEqual(capture.call_count, 3)
         self.assertEqual(self.runner.wait.call_args_list, [call(.35), call(.35)])
         self.runner.click_batch_on_device.assert_called_once_with(
-            (925, 1063), 6, interval_ms=600, reference=REFERENCE_SIZE)
+            (924, 1061), 6, interval_ms=600, reference=REFERENCE_SIZE)
         self.assertFalse(self.orders.uncertain_submission)
 
     def test_expiring_timer_keeps_pending_and_after_midnight_only_fresh_ready_rows_are_tapped(self):
@@ -384,7 +509,7 @@ class GardenOrderTests(unittest.TestCase):
         with patch.object(self.orders, 'capture', return_value=(None, 50)) as capture, patch.object(
                 self.orders, 'read_bubble', side_effect=[('ready', (925, 1063)), *[(None, None)]*3]), patch.object(
                 self.orders.vision, 'panel', return_value=None), patch.object(
-                self.orders.vision, 'entry', return_value=(768, 1203, 935, 1288)):
+                self.orders.vision, 'home_layout', return_value=((520, 864, 740, 920), (1078, 2506, 1172, 2646))):
             with self.assertRaisesRegex(FarmStopped, '复查后仍未识别到'):
                 self.orders.step(Image.new('RGB', (10, 10)), 41)
         self.assertEqual(capture.call_count, 3)

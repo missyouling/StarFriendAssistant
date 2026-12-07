@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from crops import CHOICES
+from crops import CHOICES, FRIEND_CROP_CHOICES
 from desktop_style import Dropdown, TooltipButton, glyph, icon, row, rule, text
 from version import __version__
 
@@ -293,14 +293,14 @@ class DesktopWindow(QMainWindow):
         if commit:
             commit()
 
-    def toggle(self, title, tip, name, commit, *, enabled_by=None):
+    def toggle(self, title, tip, name, commit, *, enabled_by=None, help_action=None):
         variable = getattr(self.controller, name)
         line = row(4)
         check = QCheckBox(title)
         check.setObjectName(name)
         check.clicked.connect(lambda checked: self.session.enqueue(lambda: self.set_field(variable, checked, commit)))
         line.addWidget(check)
-        line.addWidget(self.button(symbol='info', tip=tip, kind='help'))
+        line.addWidget(self.button(symbol='info', tip=tip, kind='help', action=help_action))
         line.addStretch()
 
         def synchronize():
@@ -452,6 +452,8 @@ class DesktopWindow(QMainWindow):
     def farm(self):
         widget, box, header = self.page(1, '循环收获与播种。作物和启动模式下次启动时生效。\n运行时请保持手机解锁、画面不被遮挡，避免同时手动操作。')
         header.addWidget(self.action('redetect_farm_grid', symbol='grid', tip='等当前手机任务结束。打开自己的花园并关掉遮挡地块的面板，再重新检测。', kind='icon'))
+        header.addWidget(self.action('resume_farm_from_garden', '按当前花园状态继续',
+                                     tip='手动处理花园后的待确认批次恢复入口。'))
         header.addWidget(self.task_button('farm', tip='开始循环收获与播种'))
         controls, heading = self.card(box, '种植参数', 'plant')
         heading.addWidget(self.live_label(self.controller.farm_icon_status, 'tag'))
@@ -481,7 +483,9 @@ class DesktopWindow(QMainWindow):
             ('异常后自动恢复', '普通循环持续重试，Windows 定时种植最多重试 3 次。', 'farm_auto_recover', 'auto_recover', None),
             ('等待时关闭星空', '下次检查时重新打开，与等待时采集好友互斥。', 'farm_close_star', 'close_star_after_planting', self.controller.close_star_check),
             ('地块视觉补识别（Beta）', '启用视觉模型辅助识别地块。', 'farm_grid_model_beta', 'grid_model_beta', None),
+            ('定位失败时使用本地模型', '首轮用于作物栏。', 'farm_local_seedbar_model', 'local_seedbar_model', None),
             ('慢速兼容模式', '适合动画较慢的手机。操作后多次截图，确认画面稳定再继续。', 'farm_slow_mode', 'slow_mode', None),
+            ('防烧屏兼容模式', '识别时排除 WOL 悬浮窗。手机需授权屏幕采集，支持普通循环。', 'farm_burn_in_capture', 'burn_in_capture', None),
             ('关闭星空后恢复悬浮窗', '关闭后恢复 WOL 悬浮窗，重开前临时隐藏。抖音监听期间不可用。', 'farm_overlay_when_closed', 'overlay_when_star_closed', self.controller.overlay_check),
         )
         for index, (title, tip, name, key, enabled_by) in enumerate(options):
@@ -489,6 +493,10 @@ class DesktopWindow(QMainWindow):
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         controls.addLayout(grid)
+        model = row()
+        model.addWidget(self.action('download_local_model', '下载本地模型', tip='首次下载约 3.1 GB。下载中再次点击可暂停。'))
+        model.addWidget(self.live_label(self.controller.model_download_status), 1)
+        controls.addLayout(model)
         controls.addWidget(rule())
         schedule = row()
         schedule.addWidget(self.live_label(self.controller.schedule_status))
@@ -517,8 +525,20 @@ class DesktopWindow(QMainWindow):
     def harvest(self):
         widget, box, header = self.page(2, '可以独立运行或在种植等待期间采集。连续无可采集好友时等待两分钟。')
         header.addWidget(self.task_button('friends'))
-        controls, heading = self.card(box, '采集参数', 'people', '先单点确认剪刀，再按剩余数量连点。每组截图核验。')
-        heading.addWidget(text('自动识别数量', 'tag'))
+        controls, _ = self.card(box, '采集参数', 'people', '指定作物逐株复核。每天最多发送 200 次采集触摸。')
+        crops = row(15)
+        crops.addLayout(self.field('采集作物', self.combo('farm_friend_crop', FRIEND_CROP_CHOICES,
+                                                     self.save('friend_crop')), '选择单一作物时，先录入好友花园里的成熟作物样本。'), 1)
+        crops.addWidget(self.button('录入成熟作物样本', 'target', action=lambda: self.session.enqueue(
+            self.controller.capture_friend_crop)), alignment=Qt.AlignmentFlag.AlignBottom)
+        crops.addStretch(1)
+        controls.addLayout(crops)
+        mode = row()
+        tip = self.controller.FARM_TIMING['friend_fast_mode']
+        mode.addLayout(self.toggle('快速模式', tip, 'farm_friend_fast_mode', self.save('friend_fast_mode'),
+                                   help_action=lambda: self.session.enqueue(self.controller.show_friend_region_comparison)), 1)
+        mode.addWidget(self.action('capture_friend_region', '框选识别范围', 'target'))
+        controls.addLayout(mode)
         interval = row(15)
         interval.addLayout(self.field('好友点击间隔（毫秒）', self.entry('farm_friend_interval_ms', self.save('friend_interval_ms')), '可设 50～3000 毫秒。' + self.controller.FARM_TIMING['friend_interval_ms']), 1)
         interval.addLayout(self.swipe_speed_field('friend_refresh_speed'), 1)
@@ -707,6 +727,8 @@ class DesktopWindow(QMainWindow):
         self.lock_test.setEnabled(not c.lock_pause_test_button.instate(['disabled']))
         self.cancel_schedule.setVisible(not c.harvest_reminder_active)
         friend_status = {'idle': '未运行', 'active': '采集中', 'stopping': '正在暂停'}
-        self.update_value(self.friend_status.text(), friend_status[c.task_button_state('friends')],
-                          self.friend_status.setText)
+        state = c.task_button_state('friends')
+        limited = c.garden_control is not None and c.garden_control.friend_limit_reached
+        status = '今日已达 200 次，等待次日' if state == 'active' and limited else friend_status[state]
+        self.update_value(self.friend_status.text(), status, self.friend_status.setText)
         self.farm_settings_feedback.setVisible(not c.farm_settings_status.get().startswith('参数修改后'))

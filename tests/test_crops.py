@@ -2,18 +2,29 @@ import tempfile
 import unittest
 from pathlib import Path
 from PIL import Image
-from crops import CHOICES, CUSTOM, PRESETS, save_template, template_path
+from crops import CHOICES, CUSTOM, CUSTOM_FRIEND_CROP, FRIEND_CROP_CHOICES, PRESETS, save_template, template_path
 
 class CropPresetTests(unittest.TestCase):
-    def test_eight_requested_crops_and_maturity_times(self):
+    def test_extended_crop_maturity_times(self):
         expected = {'白色初心蕊': 15, '粉色初心蕊': 15,
                     '粉色筑梦花': 30, '蓝色筑梦花': 30,
                     '紫色听海铃': 60, '蓝色听海铃': 60,
-                    '珊瑚星云球': 120, '彩色星云球': 120}
+                    '珊瑚星云球': 120, '彩色星云球': 120,
+                    '黄色时光珀': 180, '红色时光珀': 180, '草莓毛绒绒': 240}
         for crop, minutes in expected.items():
             self.assertIn(crop, CHOICES)
             self.assertEqual(PRESETS[crop][0], minutes)
-        self.assertEqual(len({PRESETS[crop][1] for crop in expected}), 8)
+        self.assertEqual(len({PRESETS[crop][1] for crop in expected}), len(expected))
+
+    def test_default_catalog_has_a_builtin_icon_for_each_crop(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(len(CHOICES), 14)
+        self.assertIn(CUSTOM, CHOICES)
+        self.assertEqual(FRIEND_CROP_CHOICES, ('全部作物', *PRESETS, CUSTOM_FRIEND_CROP))
+        with tempfile.TemporaryDirectory() as data:
+            for name in PRESETS:
+                with self.subTest(name=name), Image.open(template_path(root, data, name)) as icon:
+                    self.assertEqual(icon.size, (80, 90))
 
     def test_preset_calibration_is_isolated_from_custom_and_other_crops(self):
         with tempfile.TemporaryDirectory() as folder:

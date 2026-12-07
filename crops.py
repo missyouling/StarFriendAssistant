@@ -1,6 +1,7 @@
 """Known crops, maturity times and non-conflicting image-template paths."""
 from pathlib import Path
 import numpy as np
+from seedbar_calibration import save_device_seed
 
 PRESETS = {
     '黄色向日葵': (1, 'yellow.png'),
@@ -13,9 +14,28 @@ PRESETS = {
     '蓝色听海铃': (60, 'blue_tinghai.png'),
     '珊瑚星云球': (120, 'coral_xingyun.png'),
     '彩色星云球': (120, 'rainbow_xingyun.png'),
+    '黄色时光珀': (180, 'gold_butterfly.png'),
+    '红色时光珀': (180, 'red_butterfly.png'),
+    '草莓毛绒绒': (240, 'pink_cat_flower.png'),
 }
 CUSTOM = '自定义作物'
-CHOICES = tuple(PRESETS) + (CUSTOM,)
+CHOICES = (*PRESETS, CUSTOM)
+ALL_FRIEND_CROPS = '全部作物'
+CUSTOM_FRIEND_CROP = '自定义采集作物'
+FRIEND_CROP_CHOICES = (ALL_FRIEND_CROPS, *PRESETS, CUSTOM_FRIEND_CROP)
+
+LEGACY_CROP_NAMES = {
+    '金色蝴蝶花（暂名）': '黄色时光珀',
+    '红色蝴蝶花（暂名）': '红色时光珀',
+    '粉色猫脸花（暂名）': '草莓毛绒绒',
+}
+
+
+def canonical_crop_name(name):
+    if isinstance(name, str):
+        return LEGACY_CROP_NAMES.get(name, name)
+    return name
+
 
 def template_path(root, data, crop):
     root, data = Path(root), Path(data)
@@ -27,28 +47,30 @@ def template_path(root, data, crop):
     override = data / 'farm_crop_templates' / filename
     return override if override.is_file() else root / 'assets' / 'farm' / filename
 
-def save_template(image, data, crop, x, y):
-    if crop == CUSTOM:
-        path = Path(data) / 'farm_custom_seed.png'
-    elif crop in PRESETS:
-        path = Path(data) / 'farm_crop_templates' / PRESETS[crop][1]
-    else:
+def save_template(image, data, crop, x, y, *, bar=(80, 1620, 790, 1750), path=None):
+    if crop not in CHOICES:
         raise ValueError('请先选择作物。')
+    device_sample = path is not None
+    if path is None:
+        path = (Path(data) / 'farm_custom_seed.png' if crop == CUSTOM else
+                Path(data) / 'farm_crop_templates' / PRESETS[crop][1])
     # Icons at either edge may be clipped by the scrolling viewport.  Keep the
     # entire template inside it, and use a consistent vertical crop so the
     # seed count below the icon is not captured when the user clicks low.
-    if not 135 <= x <= 715:
+    left, top, right, bottom = bar
+    ratio = (bottom - top) / 130 if device_sample else 1.
+    if not left + 55 * ratio <= x <= right - 75 * ratio:
         raise ValueError('作物图标太靠近作物栏边缘，请先滑动到中间再采集。')
-    y = 1685
-    icon = image.crop((x-40, y-45, x+40, y+45))
+    y = top + round(65 * ratio)
+    dx, dy = round(40 * ratio), round(45 * ratio)
+    icon = image.crop((x-dx, y-dy, x+dx, y+dy))
     # Locked items in the seed bar are grey and overlaid by a lock. Reject
     # visibly desaturated icons rather than using them as clickable templates.
-    hsv = np.asarray(icon.crop((10, 10, 70, 80)).convert('HSV'))
+    hsv = np.asarray(icon.crop((round(dx/4), round(2*dy/9), round(7*dx/4), round(16*dy/9))).convert('HSV'))
     saturation, value = hsv[:, :, 1], hsv[:, :, 2]
     grey = ((saturation < 35) & (value > 65)).mean()
     colourful = ((saturation > 60) & (value > 80)).mean()
     if grey > .45 and colourful < .15:
         raise ValueError('该作物图标显示为灰色锁定；请先在游戏中解锁后再采集。')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    icon.save(path)
+    save_device_seed(icon, path)
     return path

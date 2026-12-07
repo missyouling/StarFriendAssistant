@@ -1,0 +1,6 @@
+schema: spec-driven
+
+context: |
+  项目为 Windows 上运行的 Python 桌面助手，通过手机截图或控件树定位控件。
+  规格与变更说明使用简体中文，保留 OpenSpec 结构标题和 SHALL/MUST 关键词。
+  遵循 AGENTS.md。优先复用现有 pytest 和截图样例验证行为。

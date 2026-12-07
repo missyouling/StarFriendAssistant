@@ -10,14 +10,19 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from crops import CUSTOM_FRIEND_CROP
 from farm import FarmRunner, FarmStopped
-from friend_harvest import FriendHarvester, SIZE
+from friend_harvest import (BOARD_RIMS, FAST_SCISSORS_REGION, FriendHarvester, FriendHarvestNeedsReview,
+                            FriendQuota, SIZE, friend_crop_sample_path, shift_friend_region)
+from page_positions import PagePositions
 
 ROOT = Path(__file__).resolve().parents[1]
 
 class FriendHarvestTests(unittest.TestCase):
     def setUp(self):
-        self.runner = FarmRunner(MagicMock(), ROOT / 'assets/farm', ROOT / 'data',
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.runner = FarmRunner(MagicMock(), ROOT / 'assets/farm', Path(folder.name),
             'test', 1, ROOT / 'assets/farm/yellow.png', threading.Event(), lambda _: None)
         self.harvester = FriendHarvester(self.runner)
 
@@ -304,6 +309,71 @@ class FriendHarvestTests(unittest.TestCase):
         self.assertEqual([call.kwargs.get('refresh', False) for call in f.open_list.call_args_list],
                          [True, True, True, True])
 
+    def board_frame(self, marks, dx=0, dy=0, hide_rim=False):
+        frame = np.zeros((SIZE[1], SIZE[0], 3), dtype=np.uint8)
+        for i, (left, top, right, bottom) in enumerate(BOARD_RIMS, 1):
+            if hide_rim and i == 1:
+                continue
+            with Image.open(ROOT / 'assets/friend' / f'board_rim_{i}.png') as rim:
+                frame[top+dy:bottom+dy, left+dx:right+dx] = np.asarray(rim)[:, :, None]
+        small = self.harvester.templates['small_scissors']
+        height, width = small.shape[:2]
+        for x, y in marks:
+            frame[y+dy:y+dy+height, x+dx:x+dx+width] = small
+        return frame
+
+    def test_fast_region_rechecks_shifted_board_and_finds_left_edge(self):
+        f = self.harvester
+        frame = self.board_frame([(35, 720), (250, 836)], dx=12, dy=-20)
+        normalized = f.image_frame(Image.fromarray(frame[:, :, ::-1]).resize((1080, 2400)))
+        self.assertEqual(f.board_offset(normalized), (12, -20))
+        self.assertEqual(f.markers(normalized), [(262, 816)])
+        f.fast_mode = True
+        with patch.object(f, 'scan_markers', wraps=f.scan_markers) as scan:
+            self.assertCountEqual(f.markers(normalized), [(47, 700), (262, 816)])
+        self.assertEqual(scan.call_args.args[1], shift_friend_region(FAST_SCISSORS_REGION, 12, -20))
+        scan.assert_called_once()
+
+    def test_fast_region_uses_wider_scan_when_rim_is_hidden_or_badge_near_edge(self):
+        f = self.harvester
+        f.fast_mode = True
+        for badges, hide_rim in (([(12, 820), (245, 755)], True), ([(20, 780), (290, 600)], False)):
+            with self.subTest(badges=badges, hide_rim=hide_rim):
+                self.assertCountEqual(f.markers(self.board_frame(badges, hide_rim=hide_rim)), badges)
+        self.assertEqual(len(list((self.runner.data / 'farm_diagnostics').glob('*friend_region_marked*'))), 2)
+
+    def test_saved_region_follows_board_translation_and_is_size_specific(self):
+        f = self.harvester
+        frame = self.board_frame([(180, 725)])
+        device = self.runner.device
+        device.screen_size = (1260, 2844)
+        device.page_positions.side_effect = lambda page: PagePositions(self.runner.data, 'device-a', device.screen_size, page)
+        custom = (20, 650, 598, 998)
+        f.save_region(f.region_positions(), frame, custom, (560, 1088))
+        self.assertEqual(f.region_selection(self.board_frame([(180, 725)], dx=8, dy=19))[0],
+                         shift_friend_region(custom, 8, 19))
+        device.screen_size = (1080, 2400)
+        self.assertEqual(f.region_selection(frame)[0], FAST_SCISSORS_REGION)
+        device.screen_size = (1260, 2844)
+        f.region_positions().save(replace=True)
+        self.assertEqual(f.region_selection(frame)[0], FAST_SCISSORS_REGION)
+
+    def test_three_unknown_friends_refresh_independently_of_confirmed_empty(self):
+        f = self.harvester
+        frame = self.board_frame([])
+        self.runner.settings_provider = lambda: {'friend_crop': CUSTOM_FRIEND_CROP}
+        self.runner.log = MagicMock()
+        f.crop_samples = MagicMock(return_value={'sample': object()})
+        f.refresh_for_target = MagicMock(side_effect=[frame, None])
+        f.markers = MagicMock(side_effect=[[(150, 700)], [], [(150, 700)], [(150, 700)], [(150, 700)]])
+        f.target_crop_markers = MagicMock(return_value=([], True))
+        f.next_friend = MagicMock(return_value=frame)
+        f.go_home = MagicMock()
+        self.assertFalse(f.run(time.monotonic() + 90))
+        self.assertEqual(f.next_friend.call_count, 4)
+        self.assertEqual(f.refresh_for_target.call_count, 2)
+        self.runner.log.assert_any_call('连续三位好友的作物无法确认，返回好友列表刷新。')
+
     def test_only_marked_rows_are_visited(self):
         f = self.harvester
         frame = np.zeros((1422, 630, 3), dtype=np.uint8)
@@ -369,35 +439,170 @@ class FriendHarvestTests(unittest.TestCase):
             f.visit_marked_from_list(frame, time.monotonic() + 90, [])
         f.tap.assert_called_once()
 
-    def test_switch_waits_for_changed_header_without_repeat_tap(self):
-        f = self.harvester
-        previous = np.random.default_rng(1).integers(0, 256, (1422, 630, 3), dtype=np.uint8)
-        changed = previous.copy()
-        changed[145:220, 25:290] = np.random.default_rng(2).integers(0, 256, (75, 265, 3), dtype=np.uint8)
-        f.selected_center = MagicMock(return_value=255)
-        f.card_present = MagicMock(return_value=True)
-        f.tap = MagicMock()
-        f.frame = MagicMock(side_effect=[previous, changed])
-        f.match = MagicMock(return_value=(1.0, (0, 0)))
-        self.runner.wait = MagicMock()
-        result = f.next_friend(previous)
-        self.assertIs(result, changed)
-        f.tap.assert_called_once()
-        self.runner.wait.assert_called_once_with(.5)
+    def friend_cards(self, entries, selected, *, dy=0, pitch=148):
+        """Recreate card backgrounds and independent avatar/name patches."""
+        frame = np.zeros((1422, 630, 3), dtype=np.uint8)
+        top, height = 1196+dy, 179
+        for left, ident in entries:
+            width = pitch-10
+            color = (202, 230, 245) if ident == selected else (252, 239, 218)
+            frame[top:top+height, left:left+width] = color
+            rng = np.random.default_rng(ident)
+            avatar = rng.integers(0, 180, (58, 58, 1), dtype=np.uint8)
+            frame[top+24:top+82, left+width//2-29:left+width//2+29] = avatar
+            for offset in rng.choice(range(18, width-21), 7, replace=False):
+                frame[top+96:top+111, left+offset:left+offset+3] = 40
+        frame[145:220, 25:290] = np.random.default_rng(selected).integers(20, 220, (75, 265, 3), dtype=np.uint8)
+        return frame
 
-    def test_switch_stops_after_bounded_wait_without_repeat_tap(self):
+    @staticmethod
+    def resize_phone(frame, size):
+        image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).resize(size)
+        return FriendHarvester.image_frame(image)
+
+    def test_first_switch_selects_second_card_at_live_position_on_two_devices(self):
         f = self.harvester
-        frame = np.random.default_rng(1).integers(0, 256, (1422, 630, 3), dtype=np.uint8)
-        f.selected_center = MagicMock(return_value=255)
-        f.card_present = MagicMock(return_value=True)
+        f.match = MagicMock(return_value=(1., (0, 0)))
+        self.runner.wait = MagicMock()
+        for size, dy in [((1260, 2844), 0), ((1080, 2504), -52)]:
+            with self.subTest(size=size):
+                before = self.resize_phone(self.friend_cards([(23, 1), (171, 2), (319, 3)], 1, dy=dy), size)
+                after = self.resize_phone(self.friend_cards([(61, 1), (209, 2), (357, 3)], 2, dy=dy), size)
+                f.frame = MagicMock(side_effect=[before, after])
+                f.tap = MagicMock()
+                self.assertIs(f.next_friend(before), after)
+                x, y = f.tap.call_args.args
+                self.assertAlmostEqual(x, 240, delta=3)
+                self.assertAlmostEqual(y, 1253+dy, delta=4)
+                f.tap.assert_called_once()
+
+    def test_left_swipe_at_page_end_uses_one_live_pitch_and_waits_for_new_neighbor(self):
+        f = self.harvester
+        frame = self.friend_cards([(171, 8), (319, 9), (467, 10)], 10, dy=-35)
+        loaded = self.friend_cards([(23, 8), (171, 9), (319, 10), (467, 11)], 10, dy=-35)
+        after = self.friend_cards([(23, 8), (171, 9), (319, 10), (467, 11)], 11, dy=-35)
+        self.runner.swipe = MagicMock()
+        self.runner.wait = MagicMock()
+        f.match = MagicMock(return_value=(1., (0, 0)))
         f.tap = MagicMock()
-        f.frame = MagicMock(return_value=frame)
-        f.match = MagicMock(return_value=(1.0, (0, 0)))
+        f.frame = MagicMock(side_effect=[frame, loaded, loaded, after])
+        self.assertIs(f.next_friend(frame), after)
+        start, end, speed = self.runner.swipe.call_args.args
+        self.assertAlmostEqual(start[0] - end[0], 148, delta=3)
+        self.assertEqual(start[1], end[1])
+        self.assertEqual(speed, 500)
+        self.runner.swipe.assert_called_once()
+        f.tap.assert_called_once()
+
+    def test_switch_to_third_instead_of_second_stops_without_repeat_tap(self):
+        f = self.harvester
+        cards = [(23, 1), (171, 2), (319, 3)]
+        frame = self.friend_cards(cards, 1)
+        wrong = self.friend_cards(cards, 3)
+        f.tap = MagicMock()
+        f.frame = MagicMock(return_value=wrong)
+        f.match = MagicMock(return_value=(1., (0, 0)))
         self.runner.wait = MagicMock()
         with self.assertRaisesRegex(FarmStopped, '未重复点击'):
             f.next_friend(frame)
         f.tap.assert_called_once()
         self.assertEqual(f.frame.call_count, 8)
+
+    def test_remaining_daily_touch_survives_restart_and_resets_next_day(self):
+        f = self.harvester
+        quota = FriendQuota(self.runner.data)
+        day = '2026-12-06'
+        quota.save(day, 199)
+        frame = np.zeros((1422, 630, 3), dtype=np.uint8)
+        after = frame.copy()
+        f.frame = MagicMock(return_value=after)
+        f.match = MagicMock(side_effect=lambda frame_seen, name:
+                            (1., (300, 1200)) if frame_seen is frame or name == 'return_home' else (0., (0, 0)))
+        f.friend_similarity = MagicMock(return_value=1.)
+        f.markers = MagicMock(return_value=[(140, 700)])
+        self.runner.click_batch_on_device = MagicMock()
+        self.runner.wait = MagicMock()
+        with patch('friend_harvest.game_day', return_value=day):
+            _, sent = f.harvest_current_friend(frame, [(140, 700), (270, 700)], time.monotonic()+90,
+                                               identity_reference=after, quota=quota)
+            self.assertEqual(sent, 1)
+            self.runner.click_batch_on_device.assert_called_once_with((300, 1200), 1, interval_ms=100, reference=SIZE)
+            fresh = FriendHarvester(self.runner)
+            fresh.refresh_for_target = MagicMock()
+            self.assertTrue(fresh.run(time.monotonic()+90))
+            fresh.refresh_for_target.assert_not_called()
+        with patch('friend_harvest.game_day', return_value='2026-12-07'):
+            self.assertEqual(quota.remaining(), 200)
+
+    def test_advanced_crop_uses_a_mature_sample_from_friend_garden(self):
+        crop = '草莓毛绒绒'
+        self.runner.settings_provider = lambda: {'friend_crop': crop}
+        sample_path = friend_crop_sample_path(self.runner.data, crop)
+        with patch.object(self.harvester, 'refresh_for_target', return_value=None) as refresh:
+            with self.assertRaisesRegex(FriendHarvestNeedsReview, '草莓毛绒绒.*成熟作物样本'):
+                self.harvester.run(time.monotonic() + 90)
+            refresh.assert_not_called()
+            sample_path.parent.mkdir()
+            rng = np.random.default_rng(64)
+            Image.fromarray(rng.integers(20, 230, (28, 36, 3), dtype=np.uint8)).save(sample_path)
+            self.assertIn(crop, self.harvester.crop_samples(crop))
+            self.assertFalse(self.harvester.run(time.monotonic() + 90))
+            refresh.assert_called_once()
+
+    def test_custom_friend_sample_matches_a_crop_outside_the_catalog(self):
+        sample_path = friend_crop_sample_path(self.runner.data, CUSTOM_FRIEND_CROP)
+        sample_path.parent.mkdir()
+        rng = np.random.default_rng(64)
+        sample = rng.integers(20, 230, (28, 36, 3), dtype=np.uint8)
+        Image.fromarray(sample[:, :, ::-1]).save(sample_path)
+        marker = (150, 700)
+        x, y = self.harvester.crop_point(marker, 36)
+        frame = np.zeros((1422, 630, 3), dtype=np.uint8)
+        frame[y-14:y+14, x-18:x+18] = sample
+        self.runner.settings_provider = lambda: {'friend_crop': CUSTOM_FRIEND_CROP}
+        with patch.object(self.harvester, 'refresh_for_target', return_value=frame), \
+             patch.object(self.harvester, 'markers', return_value=[marker]), \
+             patch.object(self.harvester, 'harvest_target', return_value=(frame, False)) as harvest, \
+             patch.object(self.harvester, 'go_home'):
+            self.assertFalse(self.harvester.run(time.monotonic() + 90, should_stop=lambda: harvest.called))
+        harvest.assert_called_once()
+        self.assertEqual(harvest.call_args.args[2], marker)
+
+    def test_crop_matches_only_selected_flower_in_mixed_garden(self):
+        f = self.harvester
+        markers = [(150, 700), (250, 740)]
+        frame = np.zeros((1422, 630, 3), dtype=np.uint8)
+        rng = np.random.default_rng(64)
+        samples = {'黄色向日葵': rng.integers(20, 230, (28, 36, 3), dtype=np.uint8),
+                   '彩色向日葵': rng.integers(20, 230, (28, 36, 3), dtype=np.uint8)}
+        for marker, sample in zip(markers, samples.values()):
+            x, y = f.crop_point(marker, 36)
+            frame[y-14:y+14, x-18:x+18] = sample
+        target, uncertain = f.target_crop_markers(frame, markers, '黄色向日葵', samples)
+        self.assertEqual(target, [markers[0]])
+        self.assertFalse(uncertain)
+
+    def test_target_touch_verifies_other_marker_remains(self):
+        f = self.harvester
+        target, other = (150, 700), (250, 740)
+        frame = np.zeros((1422, 630, 3), dtype=np.uint8)
+        overlay, after = frame.copy(), frame.copy()
+        f.open_scissors = MagicMock(return_value=overlay)
+        f.match = MagicMock(return_value=(1., (315, 1280)))
+        f.frame = MagicMock(return_value=after)
+        f.close_target_overlay = MagicMock(return_value=after)
+        f.tap = MagicMock()
+        f.markers = MagicMock(return_value=[other])
+        quota = FriendQuota(self.runner.data)
+        self.assertEqual(f.harvest_target(frame, [target, other], target, quota, time.monotonic()+90, None)[1], True)
+        f.open_scissors.assert_called_once_with([target])
+        f.tap.assert_called_once_with(315, 1280)
+        self.assertEqual(quota.remaining(), 199)
+        f.markers.return_value = [target]
+        self.runner.wait = MagicMock()
+        with self.assertRaisesRegex(FarmStopped, '未确认只有指定作物'):
+            f.harvest_target(frame, [target, other], target, quota, time.monotonic()+90, None)
+        self.assertEqual(f.tap.call_count, 2)
 
     def test_friend_templates_load_from_unicode_path(self):
         with tempfile.TemporaryDirectory() as folder:

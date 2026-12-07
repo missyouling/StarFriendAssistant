@@ -220,6 +220,32 @@ class InterfaceTests(unittest.TestCase):
         self.assertFalse(self.ui.error_list.exists('1111111111'))
         self.assertEqual(self.ui.history_list.item('1111111111', 'values')[1], '已发出申请')
 
+    def test_manual_farm_resume_is_confirmed_and_runs_once(self):
+        pending = self.folder / 'farm_pending.json'
+        pending.write_text('{}', encoding='utf-8')
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        with patch('app.messagebox.askyesno', side_effect=[False, True]) as confirm, \
+             patch.object(self.ui, 'launch_garden') as launch:
+            self.ui.resume_farm_from_garden()
+            launch.assert_not_called()
+            self.ui.resume_farm_from_garden()
+            self.assertEqual(confirm.call_count, 2)
+        launch.assert_called_once()
+        self.assertTrue(launch.call_args.args[0].farm_config['resume_current_garden'])
+        self.assertNotIn('resume_current_garden', json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8')))
+        self.assertEqual(pending.read_text(encoding='utf-8'), '{}')
+
+    def test_manual_farm_resume_requires_idle_farm_and_pending_batch(self):
+        with patch('app.messagebox.showinfo') as info, patch('app.messagebox.askyesno') as confirm:
+            self.ui.resume_farm_from_garden()
+            self.assertIn('没有待确认', info.call_args.args[1])
+            self.ui.garden_control = app.GardenControl(self.ui.stop)
+            self.ui.garden_control.start_farm({})
+            self.ui.resume_farm_from_garden()
+            self.assertIn('先暂停种植', info.call_args.args[1])
+        confirm.assert_not_called()
+
     def test_farm_interval_is_saved_and_restored(self):
         self.ui.farm_crop.set('黄色向日葵')
         self.ui.farm_minutes.set('1')
@@ -265,6 +291,18 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(restored.farm_minutes.get(), '15')
         window.destroy()
 
+    def test_legacy_crop_selection_restores_formal_name_and_maturity(self):
+        for saved_minutes, expected_minutes in (('', '240'), (235, '235')):
+            settings = {'crop': '粉色猫脸花（暂名）', 'minutes': saved_minutes}
+            (self.folder / 'farm_settings.json').write_text(json.dumps(settings), encoding='utf-8')
+            window = tk.Toplevel(self.root)
+            try:
+                restored = app.App(window)
+                self.assertEqual(restored.farm_crop.get(), '草莓毛绒绒')
+                self.assertEqual(restored.farm_minutes.get(), expected_minutes)
+            finally:
+                window.destroy()
+
     def test_batch_default_and_legacy_configuration_are_safe(self):
         self.assertTrue(self.ui.farm_device_batch.get())
         self.assertFalse(self.ui.farm_grid_model_beta.get())
@@ -284,6 +322,21 @@ class InterfaceTests(unittest.TestCase):
         try:
             restored = app.App(window)
             self.assertTrue(restored.farm_slow_mode.get())
+        finally:
+            window.destroy()
+
+    def test_local_model_defaults_off_and_updates_running_farm(self):
+        self.assertFalse(self.ui.farm_local_seedbar_model.get())
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        with patch.object(self.ui, 'launch_garden'):
+            self.ui.start_farm()
+        self.ui.farm_local_seedbar_model.set(True)
+        self.assertTrue(self.ui.save_farm_preference('local_seedbar_model'))
+        self.assertTrue(self.ui.garden_control.runtime_settings()['local_seedbar_model'])
+        window = tk.Toplevel(self.root)
+        try:
+            self.assertTrue(app.App(window).farm_local_seedbar_model.get())
         finally:
             window.destroy()
 
@@ -321,6 +374,56 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(restored.farm_friend_harvest.get())
         self.assertEqual(restored.farm_friend_interval_ms.get(), '80')
         window.destroy()
+
+    def test_friend_crop_is_saved_and_restored_independently(self):
+        self.assertEqual(self.ui.farm_friend_crop.get(), '全部作物')
+        self.ui.farm_friend_crop.set('红色时光珀')
+        self.assertTrue(self.ui.save_farm_preference('friend_crop'))
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertEqual(restored.farm_friend_crop.get(), '红色时光珀')
+            self.assertEqual(restored.farm_crop.get(), self.ui.farm_crop.get())
+        finally:
+            window.destroy()
+
+    def test_fast_friend_mode_defaults_off_and_restores_with_two_comparison_tabs(self):
+        self.assertFalse(self.ui.farm_friend_fast_mode.get())
+        self.ui.farm_friend_fast_mode.set(True)
+        self.assertTrue(self.ui.save_farm_preference('friend_fast_mode'))
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertTrue(restored.farm_friend_fast_mode.get())
+            restored.show_friend_region_comparison()
+            comparison = next(widget for widget in window.winfo_children() if isinstance(widget, tk.Toplevel))
+            tabs = next(widget for widget in comparison.winfo_children() if isinstance(widget, app.ttk.Notebook))
+            self.assertEqual([tabs.tab(tab, 'text') for tab in tabs.tabs()], ['普通模式', '快速模式'])
+            for tab in tabs.tabs():
+                self.assertTrue(tabs.nametowidget(tab).winfo_children()[0].cget('image'))
+        finally:
+            window.destroy()
+
+    def test_friend_region_picker_prevents_clipping_and_can_restore_default(self):
+        from friend_harvest import FAST_SCISSORS_REGION, FriendHarvester
+        from page_positions import PagePositions
+        from types import SimpleNamespace
+
+        helper = FriendHarvester(SimpleNamespace(vision=SimpleNamespace(assets=app.ROOT / 'assets/farm')))
+        image = app.Image.new('RGB', (1080, 2400))
+        positions = PagePositions(self.folder, 'phone', image.size, 'friend_fast_region')
+        positions.save(region=(80, 650, 610, 996))
+        self.ui.show_friend_region_picker(image, helper, helper.image_frame(image), (560, 1088), positions,
+                                         positions.box('region'), FAST_SCISSORS_REGION, [(36, 745)])
+        picker = next(window for window in self.root.winfo_children()
+                      if isinstance(window, tk.Toplevel) and window.title() == '框选好友花园识别范围')
+        buttons = {item.cget('text'): item for parent in picker.winfo_children()
+                   for item in parent.winfo_children() if isinstance(item, app.ttk.Button)}
+        self.assertTrue(buttons['保存范围'].instate(['disabled']))
+        buttons['恢复默认'].invoke()
+        self.assertTrue(buttons['保存范围'].instate(['!disabled']))
+        buttons['保存范围'].invoke()
+        self.assertIsNone(positions.box('region'))
 
     def test_close_star_option_is_exclusive_and_restored(self):
         self.assertFalse(self.ui.farm_close_star.get())
@@ -483,6 +586,18 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(device.recover_tcp(threading.Event(), Mock()), address)
         self.assertEqual(command.call_args_list, [call('start', '-r', timeout=12), call('tconn', address),
                                                  call('list', 'targets')])
+
+    def test_multiple_hdcs_log_transport_status_and_selected_target(self):
+        selected = '192.168.22.10:38987'
+        messages = []
+        device = app.Device('hdc.exe', 'ocr.exe', selected, log=messages.append)
+        details = f'{selected} TCP Connected localhost hdc\nusb-device USB Connected localhost hdc\nother:1234 TCP Offline localhost hdc'
+        with patch.object(device, 'command', side_effect=['connected', f'{selected}\nusb-device', details]), patch.object(
+                device, 'screenshot', return_value=Mock(size=(1316, 2832))):
+            self.assertEqual(device.connect(), selected)
+        self.assertIn(f'HDC 设备｜{selected}｜TCP｜Connected｜当前目标', messages)
+        self.assertIn('HDC 设备｜usb-device｜USB｜Connected', messages)
+        self.assertIn('HDC 设备｜other:1234｜TCP｜Offline', messages)
 
     def test_wireless_hdc_logs_exact_target_check_and_screenshot_failure(self):
         address = '192.168.1.5:15555'
@@ -946,11 +1061,17 @@ class InterfaceTests(unittest.TestCase):
             job['seedbar_scroll_speed'] = 900
             self.assertTrue(app.scheduled_main())
             self.assertEqual(runner.call_args.kwargs['seedbar_scroll_speed'], 900)
+            job.update(crop='金色蝴蝶花（暂名）', name='金色蝴蝶花（暂名）', minutes=175)
+            self.assertTrue(app.scheduled_main())
+            self.assertEqual(runner.call_args.args[3:5], ('黄色时光珀', 175))
+            self.assertEqual(runner.call_args.args[5].name, 'gold_butterfly.png')
 
-    def test_scheduled_locked_preset_without_template_stops_before_connection(self):
+    def test_scheduled_missing_template_stops_before_connection(self):
         job = {'crop': '紫色听海铃', 'name': '紫色听海铃', 'minutes': 60, 'interval_ms': 600,
                'hdc': 'hdc', 'ocr': 'ocr', 'address': '', 'expected_device': 'test'}
-        with patch('app.Device') as device, patch('app.execute_scheduled') as execute:
+        missing_template = self.folder / 'missing.png'
+        with patch('app.template_path', return_value=missing_template), \
+             patch('app.Device') as device, patch('app.execute_scheduled') as execute:
             def run(data, root, make_runner, log, awake_context, **kwargs):
                 with self.assertRaisesRegex(app.ScheduleError, '图标不存在'):
                     make_runner(job)

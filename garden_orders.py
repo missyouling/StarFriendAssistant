@@ -19,6 +19,9 @@ TITLE_CENTER = (635, 548)
 CLOSE_CENTER = (1085, 612.5)
 ORDER_SCALES = (.70, .74, .78, .82, .84, .86, .88, .90, .92, .94, .96, .98,
                 1., 1.02, 1.04, 1.06, 1.08, 1.10, 1.13, 1.16, 1.19, 1.22, 1.26, 1.30, 1.35, 1.40)
+HOME_CONTROL_SCALES = (.56, .58, .60, .62, .64, .66, .68) + ORDER_SCALES
+HOME_STRETCHED_SCALES = tuple((scale, scale * aspect) for scale in HOME_CONTROL_SCALES
+                              for aspect in (.92, .96, 1.04, 1.08))
 ROW_HEIGHT = 309
 SCROLL_STEP = 174
 ORDER_SCROLL_SPEED = 500
@@ -28,13 +31,21 @@ TIMER_SETTLE_SECONDS = 5
 
 
 MATCH_LABELS = {
-    'entry': '订单入口', 'timer': '订单倒计时', 'ready': '可查看订单气泡',
+    'entry': '订单入口文字', 'entry_alt': '订单入口文字（另一角度）',
+    'timer': '订单倒计时', 'ready': '订单绿勾', 'bubble_outline': '订单气泡边框',
+    'ready_touch': '订单提交位置', 'timer_digits': '倒计时数字区域',
     'panel': '订单面板标题', 'close': '关闭按钮', 'refreshing': '订单刷新中', 'submit': '提交按钮',
+    'go_space': '前往星空', 'friends_button': '好友按钮', 'backpack': '背包按钮',
+    'return_home': '好友花园回家按钮', 'return_home_v2': '好友花园回家按钮',
 }
 
 
 class OrderViewUnavailable(FarmStopped):
     """Order state is unreadable before any action was taken on this view."""
+
+
+class OrderEntryUnavailable(OrderViewUnavailable):
+    """No order panel or validated entrance on the initial frame of a count."""
 
 
 class OrderScrollUnconfirmed(FarmStopped):
@@ -78,28 +89,54 @@ class OrderVision:
         self.last_frame = None
         self.last_layout = None
         self.last_title = None
+        self.home_frame = None
+        self.home_anchors = None
+        self.bubble_frame = None
+        self.bubble_result = None, None
         self.evidence_frame = None
         self.evidence = {}
-        for name in ('entry', 'timer', 'ready', 'panel', 'close', 'refreshing', 'submit'):
-            with Image.open(assets / (name + '.png')) as source:
+        order_names = ('entry', 'timer', 'ready', 'panel', 'close', 'refreshing', 'submit', 'entry_delivery', 'backpack')
+        paths = {name: assets / (name + '.png') for name in order_names}
+        home_templates = {'go_space': 'farm', 'friends_button': 'friend',
+                          'return_home': 'friend', 'return_home_v2': 'friend'}
+        paths.update({name: assets.parent / folder / (name + '.png') for name, folder in home_templates.items()})
+        for name, path in paths.items():
+            with Image.open(path) as source:
                 self.templates[name] = np.asarray(source.convert('RGB'))
+
+        # Keep the bright text strokes. Exclude the part of each crop occupied by
+        # the vehicle or its platform so a paint or model change cannot move the entrance.
+        self.entry_glyphs = {}
+        for key, source, polygon, width in (
+                ('entry', 'entry', [(0, 0), (30, 4), (132, 42), (131, 83), (0, 42)], 131),
+                ('entry_alt', 'entry_delivery', [(0, 0), (36, 6), (116, 31), (116, 69), (0, 43)], 116)):
+            ink = self.entry_ink(self.templates[source])
+            mask = np.zeros_like(ink)
+            cv2.fillPoly(mask, [np.array(polygon)], 1)
+            self.entry_glyphs[key] = (ink * mask)[:, :width]
 
     @staticmethod
     def frame(image):
         return np.asarray(normalized(image.convert('RGB'), REFERENCE_SIZE))
 
-    def find(self, frame, name, region, threshold=.84):
-        hit = locate_template(frame, self.templates[name], region, threshold)
-        return hit[1] if hit else None
-
-    def match(self, frame, name, region, threshold, scales=(1.,)):
+    def match(self, frame, name, region, threshold, scales=(1.,), *, half_size=False, ambiguity_margin=.035):
         if self.evidence_frame is not frame:
             self.evidence_frame = frame
             self.evidence = {}
         evidence = {}
-        hit = locate_template(frame, self.templates[name], region, threshold, scales, evidence=evidence)
+        if half_size:
+            # These UI templates were captured at half the order reference resolution.
+            smaller = cv2.resize(frame, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+            search = tuple(edge//2 for edge in region)
+            locate_template(smaller, self.templates[name], search, threshold, scales, evidence=evidence)
+            if evidence['box'] is not None:
+                evidence['box'] = tuple(edge*2 for edge in evidence['box'])
+            evidence['roi'] = region
+        else:
+            locate_template(frame, self.templates[name], region, threshold, scales, evidence=evidence,
+                            ambiguity_margin=ambiguity_margin)
         self.evidence.setdefault(name, []).append(evidence)
-        return hit[1] if hit else None
+        return evidence['box'] if evidence['accepted'] else None
 
     def find_anchor(self, frame, name, threshold, reference_region, wide_region):
         height, width = frame.shape[:2]
@@ -120,12 +157,57 @@ class OrderVision:
                          (.90, .94, .96, .98, 1.02, 1.04, 1.07, 1.14))
         return hit or self.match(frame, name, wide_region, threshold, ORDER_SCALES)
 
+    @staticmethod
+    def entry_ink(frame):
+        red, green, blue = np.moveaxis(frame.astype(np.int16), 2, 0)
+        gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        detail = gray - cv2.GaussianBlur(gray, (0, 0), 3)
+        white = (red > 165) & (green > 160) & (blue > 118) & (red-blue < 103) & (blue-red < 47)
+        return (np.clip((detail-5)*9, 0, 255) * white).astype(np.uint8)
+
     def entry(self, frame):
-        box = self.find_anchor(frame, 'entry', .84, (530, 1010, 1170, 1690),
-                               (0, frame.shape[0]//5, frame.shape[1], frame.shape[0]*4//5))
-        if box is not None and self.positions is not None:
-            self.remember(entry=box)
-        return box
+        state, _ = self.bubble(frame)
+        if state is None:
+            return None
+        bubble = self.evidence['bubble_outline'][-1]['box']
+        left, _, right, bottom = bubble
+        span = right-left
+        # The label is below the bubble. Its exact position depends on the skin.
+        region = (max(0, left-span//2), bottom+span//5,
+                  min(frame.shape[1], right+span//3), min(frame.shape[0], bottom+2*span))
+        x1, y1, x2, y2 = region
+        if x1 >= x2 or y1 >= y2:
+            return None
+        ink = self.entry_ink(frame[y1:y2, x1:x2])
+        scale = span/280
+        scales = ORDER_SCALES + tuple((scale*x, scale*y) for x, y in
+                                      ((1, 1), (.94, 1), (1.06, 1), (1, .94), (1, 1.06)))
+        candidates = []
+        ambiguous = False
+        for name, glyph in self.entry_glyphs.items():
+            evidence = {}
+            hit = locate_template(ink, glyph, (0, 0, x2-x1, y2-y1), .69, scales, evidence=evidence,
+                                  ambiguity_margin=1.)
+            evidence['roi'] = region
+            if evidence['box'] is not None:
+                l, t, r, b = evidence['box']
+                evidence['box'] = l+x1, t+y1, r+x1, b+y1
+            self.evidence[name] = [evidence]
+            ambiguous |= evidence['ambiguous']
+            if hit:
+                candidates.append((hit[0], evidence['box']))
+        if len(candidates) == 2:
+            (_, a), (_, b) = candidates
+            overlap = max(0, min(a[2], b[2])-max(a[0], b[0])) * max(0, min(a[3], b[3])-max(a[1], b[1]))
+            small_area = min((r-l)*(b-t) for _, (l, t, r, b) in candidates)
+            ambiguous |= overlap < .5*small_area
+        if ambiguous:
+            for name in self.entry_glyphs:
+                self.evidence[name][-1].update(accepted=False, ambiguous=True)
+            return None
+        if candidates:
+            return max(candidates)[1]
+        return None
 
     def remember(self, **boxes):
         try:
@@ -192,60 +274,150 @@ class OrderVision:
         size = (PANEL_LIST[2]-PANEL_LIST[0], PANEL_LIST[3]-PANEL_LIST[1])
         return patch if patch.shape[:2] == size[::-1] else cv2.resize(patch, size, interpolation=cv2.INTER_LINEAR)
 
-    def bubble(self, frame, entry):
-        left, top, right, bottom = entry
-        width, height = right-left, bottom-top
-        if width <= 0 or height <= 0:
-            return None, None
-        frame_height, frame_width = frame.shape[:2]
-        # The 3-D entrance supplies the search location. The bubble is a separate
-        # overlay, so its horizontal and vertical scales can differ from the entrance.
-        region = (max(0, left-round(.70*width)), max(0, top-round(7*height)),
-                  min(frame_width, right+round(1.55*width)), max(0, top-round(1.4*height)))
-        entry_h, entry_w = self.templates['entry'].shape[:2]
-        sx, sy = width / entry_w, height / entry_h
-        ready = self.find_bubble(frame, 'ready', region, .88, sx, sy)
-        timer = None
-        if self.evidence['ready'][-1]['ambiguous']:
-            return None, None
-        if ready is None:
-            timer = self.find_bubble(frame, 'timer', region, .87, sx, sy)
-            if timer is None and not self.evidence['timer'][-1]['ambiguous']:
-                timer = self.find_bubble(frame, 'timer', region, .87, sx, sy, wide=True)
-                if timer is None and not self.evidence['timer'][-1]['ambiguous']:
-                    ready = self.find_bubble(frame, 'ready', region, .88, sx, sy, wide=True)
-        if timer:
-            left, top, right, bottom = timer
-            height, width = self.templates['timer'].shape[:2]
-            sx, sy = (right-left)/width, (bottom-top)/height
-            crop = (left+round(12*sx), bottom, right-round(14*sx), min(frame_height, bottom+round(63*sy)))
-            self.evidence['timer_digits'] = [dict(box=crop, accepted=True)]
-            x1, y1, x2, y2 = crop
-            return 'timer', frame[y1:y2, x1:x2]
-        if ready:
-            left, top, right, bottom = ready
-            height, width = self.templates['ready'].shape[:2]
-            x = left - round(106*(right-left)/width)
-            y = top + round(97*(bottom-top)/height)
-            if 0 <= x < frame_width and 0 <= y < frame_height:
-                self.evidence.pop('timer', None)
-                self.evidence['ready_touch'] = [dict(box=(x-5, y-5, x+5, y+5), accepted=True)]
-                return 'ready', (x, y)
-        return None, None
+    def home_layout(self, frame):
+        if self.home_frame is frame:
+            return self.home_anchors
+        self.home_frame = frame
+        self.home_anchors = None
+        if self.panel(frame) or self.last_title is not None:
+            return None
+        height, width = frame.shape[:2]
+        navigation = self.home_control(frame, 'go_space', (width//6, height//8, width*5//6, height*9//20))
+        friends = self.home_control(frame, 'friends_button', (width*3//5, height*7//10, width, height))
+        if friends is None:
+            return None
+        if navigation is None:
+            # A transient overlay can cover the upper navigation label. Require
+            # two distinct bottom controls in their normal relative arrangement.
+            span = friends[2]-friends[0]
+            backpack = self.home_control(frame, 'backpack',
+                                         (max(0, friends[0]-3*span), max(0, friends[1]-span),
+                                          friends[0], min(height, friends[3]+span)))
+            if backpack is None or abs((friends[1]+friends[3])-(backpack[1]+backpack[3])) > span:
+                return None
+        elif friends[0] <= navigation[2]:
+            return None
+        # The lower-right control in a friend's garden can look like an astronaut too.
+        for name in ('return_home', 'return_home_v2'):
+            back = self.home_control(frame, name, (width*3//5, height*3//5, width, height))
+            if back or self.evidence[name][-1]['ambiguous']:
+                return None
+        self.home_anchors = navigation, friends
+        return self.home_anchors
 
-    def find_bubble(self, frame, name, region, threshold, sx, sy, *, wide=False):
-        if not wide:
-            nearby = ((1., 1.), (sx, sy), (sx*.94, sy*.94), (sx*1.06, sy*1.06),
-                      (sx*.96, sy), (sx*1.04, sy), (sx, sy*.96), (sx, sy*1.04))
-            return self.match(frame, name, region, threshold, dict.fromkeys(nearby))
-        # Search fractional widths independently of height. The timer label is
-        # long enough for a few pixels of stretch to change the match materially.
-        widths = (.80, .86, .90, .94, .96, .98, 1., 1.02, 1.04, 1.07, 1.12, 1.20,
+    def home_control(self, frame, name, region):
+        box = self.match(frame, name, region, .84, HOME_CONTROL_SCALES, half_size=True)
+        if box is not None or self.evidence[name][-1]['ambiguous']:
+            return box
+        return self.match(frame, name, region, .84, HOME_STRETCHED_SCALES, half_size=True)
+
+    def bubble(self, frame):
+        if self.bubble_frame is not frame or self.evidence_frame is not frame:
+            self.bubble_frame = frame
+            self.bubble_result = self.detect_bubble(frame)
+        return self.bubble_result
+
+    def detect_bubble(self, frame):
+        anchors = self.home_layout(frame)
+        if anchors is None:
+            return None, None
+        navigation, friends = anchors
+        height, width = frame.shape[:2]
+        if navigation is not None:
+            left, top, right, bottom = navigation
+            span = right-left
+            region = ((left+right)//2, max(0, top-span//3),
+                      min(width, friends[2]+span//3), min(height, bottom+5*span//2))
+            sx, sy = span/220, (bottom-top)/56
+        else:
+            sx, sy = (friends[2]-friends[0])/94, (friends[3]-friends[1])/140
+            # The backup anchors confirm the page but have less predictive power
+            # for the bubble's position. Expand the search without lowering scores.
+            region = (width//2, height//4, width, height//2)
+        ready = self.find_bubble(frame, 'ready', region, .88, sx, sy)
+        timer = self.find_bubble(frame, 'timer', region, .87, sx, sy)
+        if ready and timer:
+            for name in ('ready', 'timer'):
+                self.evidence[name][-1].update(accepted=False, conflict=True)
+            return None, None
+        if any(self.evidence[name][-1]['ambiguous'] for name in ('ready', 'timer')):
+            return None, None
+        if ready is None and timer is None:
+            return None, None
+        outline = self.bubble_outline(frame, ready or timer, ready is not None)
+        if outline is None:
+            return None, None
+        if timer:
+            crop = self.timer_crop(frame, timer)
+            x1, y1, x2, y2 = self.evidence['timer_digits'][-1]['box']
+            l, t, r, b = outline
+            if not (l <= x1 < x2 <= r and t <= y1 < y2 <= b):
+                self.evidence['timer_digits'][-1]['accepted'] = False
+                return None, None
+            return 'timer', crop
+        l, t, r, b = outline
+        point = ((l+r)//2, (t+b)//2)
+        x, y = point
+        self.evidence['ready_touch'] = [dict(box=(x-5, y-5, x+5, y+5), accepted=True)]
+        return 'ready', point
+
+    def bubble_outline(self, frame, marker, ready):
+        left, top, right, bottom = marker
+        base_h, base_w = self.templates['ready' if ready else 'timer'].shape[:2]
+        sx, sy = (right-left)/base_w, (bottom-top)/base_h
+        x = left-round((245 if ready else 34)*sx)
+        y = top+round((22 if ready else -19)*sy)
+        w, h = round(280*sx), round(147*sy)
+        expected = (x, y, x+w, y+h)
+        dx, dy = round(21*sx), round(17*sy)
+        x1, y1, x2, y2 = x-dx-3, y-dy-3, x+w+dx+4, y+h+dy+4
+        evidence = dict(box=expected, accepted=False)
+        self.evidence['bubble_outline'] = [evidence]
+        if x1 < 0 or y1 < 0 or x2 > frame.shape[1] or y2 > frame.shape[0]:
+            return None
+        gray = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY)
+
+        def edge(start, stop, position, radius, strip):
+            # A frosted bubble has a continuous bright transition along its
+            # straight edges. Ignore the rounded corners, badge and bottom tail.
+            candidates = []
+            for pos in range(position-radius, position+radius+1):
+                band = strip[pos-2:pos+3, start:stop]
+                change = band.max(axis=0) - band.min(axis=0)
+                coverage = float(np.mean(change >= 14))
+                candidates.append((coverage, float(np.median(change)), pos))
+            coverage, contrast, pos = max(candidates)
+            return pos, coverage, contrast
+
+        u, v = x-x1, y-y1
+        lo, lc, lm = edge(v+h//4, v+3*h//4, u, dx, gray.T)
+        hi, rc, rm = edge(v+h//3, v+3*h//4, u+w, dx, gray.T)
+        top, tc, tm = edge(u+w//5, u+3*w//4, v, dy, gray)
+        bot, bc, bm = edge(u+w//6, u+2*w//5, v+h, dy, gray)
+        box = lo+x1, top+y1, hi+x1, bot+y1
+        evidence.update(box=box, edge_coverage=[lc, rc, tc, bc], edge_contrast=[lm, rm, tm, bm])
+        if (min(lc, rc, tc, bc) < .72 or min(lm, rm, tm, bm) < 22
+                or not (.88*w <= hi-lo <= 1.12*w and .86*h <= bot-top <= 1.12*h)):
+            return None
+        evidence['accepted'] = True
+        return box
+
+    def timer_crop(self, frame, timer):
+        left, top, right, bottom = timer
+        height, width = self.templates['timer'].shape[:2]
+        sx, sy = (right-left)/width, (bottom-top)/height
+        crop = (left+round(12*sx), bottom, right-round(14*sx), min(frame.shape[0], bottom+round(63*sy)))
+        self.evidence['timer_digits'] = [dict(box=crop, accepted=True)]
+        x1, y1, x2, y2 = crop
+        return frame[y1:y2, x1:x2]
+
+    def find_bubble(self, frame, name, region, threshold, sx, sy):
+        widths = (.84, .90, .94, .96, .98, 1., 1.02, 1.04, 1.08, 1.14, 1.22,
                   round(sx, 2), round(sx*.96, 2), round(sx*1.04, 2))
-        heights = (.86, .94, .98, 1., 1.02, 1.06, 1.14, round(sy*.96, 2), round(sy, 2), round(sy*1.04, 2))
+        heights = (.88, .94, .98, 1., 1.02, 1.06, 1.14, round(sy*.96, 2), round(sy, 2), round(sy*1.04, 2))
         scales = dict.fromkeys((x, y) for x in widths for y in heights
                                if .70 <= x <= 1.45 and .70 <= y <= 1.45 and .82 <= x/y <= 1.22)
-        return self.match(frame, name, region, threshold, scales)
+        return self.match(frame, name, region, threshold, scales, ambiguity_margin=1.)
 
     def recognition_details(self, frame):
         if self.evidence_frame is not frame:
@@ -277,6 +449,10 @@ class OrderVision:
                 label += f" {score:.3f}/{item['threshold']:.2f}"
             if item.get('ambiguous'):
                 label += ' 候选不唯一' if font else ' ambiguous'
+            elif item.get('conflict'):
+                label += ' 两种状态冲突' if font else ' conflicting states'
+            elif not item['accepted']:
+                label += ' 未通过' if font else ' rejected'
             draw_match_label(draw, box[:2], label, font, marked.width, color)
         return marked
 
@@ -449,7 +625,8 @@ class GardenOrders:
             return
         try:
             path = save_diagnostic(image, self.runner.data, 'garden_orders')
-            self.runner.log(f'花园订单诊断截图：{path}；原因：{reason}')
+            width, height = image.size
+            self.runner.log(f'花园订单诊断截图：{path}（{width}×{height}）；原因：{reason}')
             frame = failure['frame'] if failure else self.last_frame
             if frame is None:
                 frame = self.vision.frame(image)
@@ -487,11 +664,17 @@ class GardenOrders:
         self.tap(self.center(close))
         for attempt in range(3):
             frame, started = self.capture()
-            if not self.vision.panel(frame) and self.vision.last_title is None and self.vision.entry(frame):
+            if self.vision.panel(frame):
+                reason = '点击关闭后仍识别到订单面板'
+            elif self.vision.last_title is not None:
+                reason = '点击关闭后仍识别到订单标题，面板可能被遮挡'
+            elif self.vision.home_layout(frame):
                 return frame, started
+            else:
+                reason = '点击关闭后未识别到订单面板，自己的花园尚未确认'
             if attempt < 2:
                 self.runner.wait(.2)
-        raise OrderPanelBlocked('订单面板关闭后无法确认已回到花园。')
+        raise OrderPanelBlocked(f'{reason}。请在手机上关闭弹窗并返回自己的花园，再重试。')
 
     def scroll(self, frame, direction):
         start, end = (1720, 1720-SCROLL_STEP) if direction > 0 else (1450, 1450+SCROLL_STEP)
@@ -594,8 +777,8 @@ class GardenOrders:
             if self.vision.last_title is not None:
                 raise OrderPanelBlocked('已识别花园订单标题，暂未确认关闭按钮和列表区域。')
             entry = self.vision.entry(frame)
-            if not entry:
-                raise OrderViewUnavailable('暂未确认自己的花园或订单面板。')
+            if entry is None:
+                raise OrderEntryUnavailable('未确认花园订单入口。请在手机上打开订单面板、关闭其他弹窗，再点「手动清点订单」。')
             self.tap(self.center(entry))
             frame = self.panel_after_open()
         try:
@@ -632,8 +815,7 @@ class GardenOrders:
         return h*3600 + m*60 + s
 
     def read_bubble(self, frame):
-        entry = self.vision.entry(frame)
-        return self.vision.bubble(frame, entry) if entry else (None, None)
+        return self.vision.bubble(frame)
 
     def set_timer(self, started, crop):
         remaining = self.read_timer(crop)
@@ -675,7 +857,7 @@ class GardenOrders:
             if attempt < 2:
                 self.runner.wait(.35)
             previous = state
-        if not self.vision.entry(frame):
+        if not self.vision.home_layout(frame):
             raise OrderPanelBlocked('订单连点后无法确认已回到花园。')
         raise FarmStopped('复查后仍未识别到订单绿勾或倒计时。')
 
@@ -691,7 +873,15 @@ class GardenOrders:
             started = time.monotonic() if started is None else started
         counted = manual or self.count is None
         if counted:
-            frame, started = self.recount(frame, pending=self.uncertain_submission)
+            try:
+                frame, started = self.recount(frame, pending=self.uncertain_submission)
+            except OrderEntryUnavailable:
+                if manual:
+                    raise
+                state, position = self.read_bubble(frame)
+                if state != 'timer':
+                    raise
+                return self.set_timer(started, position)
         elif self.vision.panel(frame):
             frame, started = self.close_panel(frame)
         elif self.vision.last_title is not None:
@@ -707,9 +897,9 @@ class GardenOrders:
         if state == 'timer':
             return self.set_timer(started, position)
         if state != 'ready':
-            if not self.vision.entry(frame):
-                raise OrderViewUnavailable('暂未确认花园订单入口。')
-            raise OrderViewUnavailable('未能确认花园订单气泡。')
+            if not self.vision.home_layout(frame):
+                raise OrderViewUnavailable('未确认自己的花园。请回到自己的花园并关闭遮挡。')
+            raise OrderViewUnavailable('未能确认花园订单气泡。请关闭遮挡，或打开订单面板手动清点。')
         self.due = time.monotonic()
         if manual or not can_submit():
             return

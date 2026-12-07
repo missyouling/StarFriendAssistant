@@ -315,9 +315,10 @@ class HdcClient:
             raise ConnectionError(f'检测到多台 HDC 设备，请在监听设置中指定：{", ".join(targets)}')
         return targets[0]
 
-    def forward(self, target: str, timeout: float = 12, *, local_port: int = PORT) -> bool:
+    def forward(self, target: str, timeout: float = 12, *, local_port: int = PORT,
+                remote_port: int = PORT) -> bool:
         """Ensure the target owns the forwarding rule and report whether it was created."""
-        rule = [f'tcp:{local_port}', f'tcp:{PORT}']
+        rule = [f'tcp:{local_port}', f'tcp:{remote_port}']
 
         def has_forward(mapping):
             for line in mapping.splitlines():
