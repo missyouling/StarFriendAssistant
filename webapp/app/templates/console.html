@@ -196,6 +196,21 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 .admin{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .admin-h{color:var(--warn);font-size:12px;letter-spacing:.08em;margin-bottom:9px}
 .tagline{color:var(--small);font-size:12px}
+
+/* 窄屏：侧栏改成顶部横条，避免内容被挤成一列字 */
+@media (max-width:860px){
+  .shell{flex-direction:column}
+  .rail{width:100%;flex:0 0 auto;flex-direction:row;flex-wrap:wrap;align-items:center;
+    padding:10px 8px;border-right:0;border-bottom:1px solid var(--line)}
+  .brand{padding:2px 10px;font-size:15px}
+  .group,.rail-rule,.spacer{display:none}
+  .nav{height:34px;font-size:13px;margin:2px 4px;padding:0 8px}
+  .bar{height:auto;flex-wrap:wrap;gap:8px;padding:10px 14px;flex:0 0 auto}
+  .page{padding:18px 14px 24px}
+  .card{padding:16px}
+  .logtools{gap:8px}
+  #logTip{margin-left:0;flex:1 0 100%}
+}
 </style>
 </head>
 <body>
@@ -693,6 +708,7 @@ async function pollCapacity(){
 let LOGS = [];
 let logSig = '';
 function logClass(line){
+  if(line.indexOf('❌') === 0) return 'err';
   if(line.includes('⚠') || line.includes('失败') || line.includes('异常') || line.includes('未确认')) return 'warn';
   if(line.includes('✅') || line.includes('完成')) return 'ok';
   return '';
@@ -731,13 +747,27 @@ function parseState(j){
   if(j.state === 'stopped') return '未运行（历史日志）';
   return '待机';
 }
+function applyLogState(j){
+  const el = document.getElementById('logState');
+  if(!el) return;
+  el.textContent = parseState(j);
+  const running = j && (j.state === 'running' || j.state === 'starting');
+  el.className = 'state' + (running ? ' run' : '');
+}
+function withError(j){
+  const lines = (j && Array.isArray(j.logs)) ? j.logs.slice() : [];
+  if(j && j.error){
+    const text = '❌ 任务出错：' + j.error;
+    if(lines[lines.length - 1] !== text) lines.push(text);
+  }
+  return lines;
+}
 async function refreshLog(force){
   try{
     const r = await fetch('/api/task?limit=500');
     const j = await r.json();
-    const ls = document.getElementById('logState');
-    if(ls && j && j.ok) ls.textContent = parseState(j);
-    if(j && j.ok && Array.isArray(j.logs)) renderLog(j.logs, force === true || !logSig);
+    try{ applyLogState(j); }catch(e){}
+    if(j && j.ok) renderLog(withError(j), force === true || !logSig);
   }catch(e){
     const ls = document.getElementById('logState');
     if(ls) ls.textContent = '连接失败';
@@ -774,9 +804,7 @@ async function poll(){
       tag.className = 'state' + (running ? ' run' : '');
       if(btn) btn.textContent = running ? '⏸ 暂停' : '▶ 开始种植';
     }
-    const ls = document.getElementById('logState');
-    if(ls && j.ok) ls.textContent = parseState(j);
-    if(j && j.ok && Array.isArray(j.logs)) renderLog(j.logs, !logSig);
+    if(j && j.ok){ try{ applyLogState(j); }catch(e){} renderLog(withError(j), !logSig); }
   }catch(e){}
 }
 window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
