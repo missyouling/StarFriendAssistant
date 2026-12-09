@@ -381,7 +381,7 @@ class FarmVision:
     def countdown_popup_score(self, image):
         return self.locate_countdown(self.bgr(image))[1]
 
-    def detect_grid(self, image, allow_uncertain=False):
+    def detect_grid(self, image, allow_uncertain=False, known=None):
         """Locate the visible 4-by-6 board using its own boundary."""
         layout = self.board_layout(image)
         frame = self.bgr(image)
@@ -400,6 +400,12 @@ class FarmVision:
             for col in range(4):
                 x, y = layout.point(row, col)
                 if not (48 <= x < VIRTUAL[0] - 48 and 120 <= y < VIRTUAL[1] - 25):
+                    # The board is always 4-by-6 while only the upper rows may be
+                    # unlocked; a confirmed locked slot outside the viewport is
+                    # normal and must not abort the whole detection. A slot that is
+                    # outside and not known to be locked still stops the cycle.
+                    if known is not None and (row, col) not in known:
+                        continue
                     raise FarmStopped('部分地块超出屏幕，无法完整检测，请先复位花园画面。')
                 x, y = round(x * scale_x), round(y * scale_y)
                 ratios = []
@@ -783,10 +789,13 @@ class FarmRunner:
         if not isinstance(saved, dict):
             saved = {}
         old = saved.get('plots') if saved.get('date') == today and saved.get('device') == device_id else None
+        # Today's record tells which slots are unlocked, so the boards that are
+        # still locked may sit outside the viewport without blocking detection.
+        known = {tuple(point) for point in old} if old else None
         used_model = False
         detected = None
         try:
-            detected = self.vision.detect_grid(image)
+            detected = self.vision.detect_grid(image, known=known)
         except GardenPositionUnavailable:
             image = self.reset_garden(image)
         except FarmStopped:
@@ -806,7 +815,7 @@ class FarmRunner:
                 except (OSError, ValueError, TypeError, KeyError) as exc:
                     self.log(f'地块视觉补识别（Beta）不可用，继续常规检测：{exc}')
             for attempt in range(4):
-                positions, uncertain = self.vision.detect_grid(image, allow_uncertain=True)
+                positions, uncertain = self.vision.detect_grid(image, allow_uncertain=True, known=known)
                 positions, uncertain = set(positions), set(uncertain)
                 if attempt == 0 and uncertain:
                     self.log('地块边缘被遮挡，等待动画变化后复查。')

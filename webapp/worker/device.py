@@ -136,11 +136,14 @@ class Device:
     # ---------- 前台窗口 ----------
     def window_layout(self):
         result = self.command("shell", "uitest", "dumpLayout")
-        match = re.search(r"DumpLayout saved to:\s*(/[^\s]+\.json)", result)
+        match = re.search(r"DumpLayout saved to:?\s*(/[^\s]+\.json)", result)
         if not match:
             raise RuntimeError("无法获取前台窗口信息")
         raw = self.command("shell", "cat", match.group(1), check_output=False)
-        data = json.loads(raw)
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError("前台窗口信息无法解析") from exc
         if not isinstance(data, dict):
             raise RuntimeError("前台窗口信息格式不正确")
         return data
@@ -158,8 +161,44 @@ class Device:
         match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", str(attrs.get("bounds", "")))
         return tuple(map(int, match.groups())) if match else None
 
+    # 与桌面版 app.py 对齐：鸿蒙的焦点信息挂在 WindowScene 上，根节点本身可能
+    # focused=false、也不带 bundleName，只看 root 节点会永远判不出前台。
+    def focused_sceneboard_roots(self, data, marker):
+        roots = []
+        for node in data.get("children") or []:
+            attrs = node.get("attributes") or {}
+            if (attrs.get("type") != "WindowScene" or attrs.get("bundleName") != "com.ohos.sceneboard"
+                    or str(attrs.get("focused", "")).lower() != "true"
+                    or str(attrs.get("visible", "true")).lower() == "false"):
+                continue
+            if any(attrs2.get("id") == marker and str(attrs2.get("visible", "true")).lower() != "false"
+                   for attrs2 in (n.get("attributes") or {} for n in Device.layout_nodes(node))):
+                roots.append(node)
+        return roots
+
+    def focused_desktop_roots(self, data):
+        return self.focused_sceneboard_roots(data, "SCBDesktop_Flex_Desktop")
+
+    @staticmethod
+    def _focused_scene_bundles(data):
+        """取当前有焦点、且属于真实应用的 WindowScene 的 bundleName。"""
+        found = set()
+        for node in data.get("children") or []:
+            attrs = node.get("attributes") or {}
+            bundle = attrs.get("bundleName")
+            if (attrs.get("type") == "WindowScene" and bundle
+                    and bundle != "com.ohos.sceneboard"
+                    and str(attrs.get("focused", "")).lower() == "true"
+                    and str(attrs.get("visible", "true")).lower() != "false"):
+                found.add(str(bundle))
+        return found
+
     def foreground_bundles(self):
+        from farm import FarmDeviceLocked
+
         data = self.window_layout()
+        if self.focused_sceneboard_roots(data, "ScreenLockRootComponent"):
+            raise FarmDeviceLocked()
         found = set()
 
         def visit(node):
@@ -175,6 +214,9 @@ class Device:
                 visit(child)
 
         visit(data)
+        found |= self._focused_scene_bundles(data)
+        if self.focused_desktop_roots(data):
+            found.add("com.ohos.sceneboard.desktop")
         if not found:
             raise RuntimeError("无法确认前台应用，可能在锁屏或系统弹窗")
         return found

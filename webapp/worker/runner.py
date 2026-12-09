@@ -58,15 +58,44 @@ class TaskSession:
             local_seedbar_model=bool(s.get("local_seedbar_model", False)),
         )
 
+    def _keep_awake(self, device) -> None:
+        """云端没人守着手机：唤醒屏幕并把息屏时间拉长，否则一轮跑完就锁屏。"""
+        try:
+            device.command("shell", "power-shell", "wakeup", check_output=False)
+            device.command("shell", "power-shell", "timeout", "-o", "7200000", check_output=False)
+            self.log("已唤醒屏幕并把息屏时间临时设为 2 小时。")
+        except Exception as exc:
+            self.log(f"保持亮屏失败（不影响继续）：{exc}")
+
+    def _awake_watchdog(self, device) -> None:
+        """每 45 秒补一次唤醒：鸿蒙的 timeout 覆盖会被系统重置，只设一次不够。"""
+        while not self.stop.is_set() and self.state in ("running", "starting"):
+            time.sleep(45)
+            try:
+                device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
+                device.command("shell", "power-shell", "timeout", "-o", "7200000", timeout=15,
+                               check_output=False)
+            except Exception:
+                pass
+
+    def _restore_awake(self, device) -> None:
+        try:
+            device.command("shell", "power-shell", "timeout", "-r", check_output=False)
+        except Exception:
+            pass
+
     def _run(self) -> None:
         attempt = 0
         max_attempts = 3 if self.settings.get("auto_recover") else 1
+        device = None
         try:
             address = f"{self.paths['ip']}:{self.device_row['hdc_port']}"
             self.log(f"连接设备 {address}")
             device = Device(self.paths["hdc"], self.paths["ocr"], address, self.paths["data"], self.log)
             device.connect()
             self.log(f"连接成功，屏幕 {device.screen_size}")
+            self._keep_awake(device)
+            threading.Thread(target=self._awake_watchdog, args=(device,), daemon=True).start()
 
             while True:
                 attempt += 1
@@ -92,6 +121,12 @@ class TaskSession:
             self.state = "error"
             self.error = f"{type(exc).__name__}: {exc}"
             self.log(f"任务异常：{self.error}")
+        finally:
+            try:
+                if device is not None:
+                    self._restore_awake(device)
+            except Exception:
+                pass
 
     def snapshot(self) -> dict:
         return {
