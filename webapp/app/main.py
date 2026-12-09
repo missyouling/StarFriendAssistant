@@ -1,5 +1,6 @@
 """星友助手 Web 服务端 —— 注册/登录、手机入网（WireGuard）、设备绑定、hdc 连通性检查。"""
 import io
+import json
 import subprocess
 import sys
 import threading
@@ -23,6 +24,8 @@ for _p in (str(WEBAPP_ROOT), str(REPO_ROOT)):
         sys.path.insert(0, _p)
 
 from worker.runner import manager as task_manager  # noqa: E402
+from crops import PRESETS as CROP_PRESETS  # noqa: E402
+from crops import canonical_crop_name  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -165,6 +168,44 @@ def dashboard(request: Request):
     )
 
 
+def _dash_devices(user_id: int, peer: dict | None, wg_state: dict) -> list[dict]:
+    mine = db.q("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC", (user_id,))
+    live = {d["name"]: d for d in tailscale.phone_devices()}
+    for d in mine:
+        if d["node_name"] == WG_NODE and peer:
+            d["ip"] = peer["ip"]
+            d["online"] = bool(wg_state.get("connected"))
+            continue
+        info = live.get(d["node_name"]) or {}
+        d["online"] = info.get("online", False)
+        d["ip"] = info.get("ip") or d["node_ip"] or ""
+    return mine
+
+
+@app.get("/console", response_class=HTMLResponse)
+def console(request: Request):
+    """连接自检通过后的全功能控制台：布局与桌面版对齐（侧栏 + 顶栏 + 底部日志）。"""
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    peer = db.q1("SELECT * FROM wg_peers WHERE user_id = ?", (user["id"],))
+    wg_state = wg.peer_status(peer["pub"]) if peer else {"connected": False, "age": None}
+    devices = _dash_devices(user["id"], peer, wg_state)
+    session = task_manager.get(user["id"])
+    return render(
+        request,
+        "console.html",
+        devices=devices,
+        wg_ip=peer["ip"] if peer else None,
+        wg_status=wg_state,
+        crops=[{"name": n, "minutes": m} for n, (m, _f) in CROP_PRESETS.items()],
+        prefs=load_farm_settings(user["id"]),
+        task=session.snapshot() if session else None,
+        version=config.VERSION if hasattr(config, "VERSION") else "",
+        err=request.query_params.get("err", ""),
+    )
+
+
 # ---------- 动作 ----------
 @app.post("/key/regenerate")
 def regenerate(request: Request):
@@ -271,6 +312,39 @@ def wg_status_api(request: Request):
         return JSONResponse({"ok": True, "connected": False, "age": None, "ip": None})
     st = wg.peer_status(peer["pub"])
     return JSONResponse({"ok": True, "ip": peer["ip"], **st})
+
+
+@app.post("/api/device/{device_id}/scan-ports")
+def scan_ports(request: Request, device_id: int):
+    """无线调试端口每次重启都会变，这里在隧道内扫一遍常见区间，帮用户找回端口。"""
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "未登录"}, status_code=401)
+    d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
+    if not d:
+        return JSONResponse({"ok": False, "msg": "设备不存在"})
+    try:
+        ip = _live_ip(d)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "msg": f"手机不在线：{exc}"})
+
+    def probe(port: int):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.4)
+                return port if sock.connect_ex((ip, port)) == 0 else None
+        except Exception:
+            return None
+
+    ports = []
+    with ThreadPoolExecutor(max_workers=400) as pool:
+        for hit in pool.map(probe, range(30000, 65536)):
+            if hit:
+                ports.append(hit)
+    return JSONResponse({"ok": True, "ip": ip, "ports": ports})
 
 
 @app.get("/api/device/{device_id}/shot.jpg")
@@ -448,6 +522,30 @@ def job_status(job_id: str):
     return JSONResponse({"ok": True, "state": job["state"], "log": job["log"]})
 
 
+def _tcp_state(ip: str, port: int, timeout: float = 3.0) -> str:
+    """判断隧道内某个 TCP 端口的状态。
+
+    open        端口在监听
+    closed      收到 RST —— 说明包已经到达手机协议栈，只是没程序监听
+    unreachable 完全没有响应 —— 包在手机侧就被丢了（VPN 没把入站包交给系统）
+    """
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        rc = s.connect_ex((ip, port))
+    except Exception:
+        return "unreachable"
+    finally:
+        s.close()
+    if rc == 0:
+        return "open"
+    if rc == 111:  # ECONNREFUSED
+        return "closed"
+    return "unreachable"
+
+
 @app.post("/api/device/{device_id}/diagnose")
 def diagnose(request: Request, device_id: int):
     user = current_user(request)
@@ -463,11 +561,34 @@ def diagnose(request: Request, device_id: int):
     except Exception as exc:
         steps.append({"name": "手机入网在线", "ok": False, "detail": str(exc)})
         return JSONResponse({"ok": True, "steps": steps})
+    # 入站是否真的能到达手机：拿一个肯定没人监听的端口做探针，看有没有 RST
+    state = _tcp_state(ip, 9, timeout=4)
+    if state == "unreachable":
+        steps.append({
+            "name": "手机入站可达",
+            "ok": False,
+            "detail": "隧道里发出的包没有任何回应（连 RST 都没有），说明入站包在手机侧被丢弃。"
+                      "先在手机浏览器打开 http://10.66.0.1:8100 验证出站；出站正常而入站不通，"
+                      "就是 VPN 客户端不转发入站流量。",
+        })
+    else:
+        steps.append({"name": "手机入站可达", "ok": True, "detail": "手机协议栈有响应，入站通路正常"})
+
     if not d["hdc_port"]:
         steps.append({"name": "hdc 端口", "ok": False, "detail": "未填写无线调试端口"})
         return JSONResponse({"ok": True, "steps": steps})
     target = f"{ip}:{d['hdc_port']}"
-    steps.append({"name": "hdc 端口", "ok": True, "detail": target})
+    pstate = _tcp_state(ip, int(d["hdc_port"]), timeout=4)
+    if pstate == "open":
+        steps.append({"name": "hdc 端口", "ok": True, "detail": f"{target} 正在监听"})
+    elif pstate == "closed":
+        steps.append({
+            "name": "hdc 端口",
+            "ok": False,
+            "detail": "手机有响应但该端口没人监听：无线调试没开，或端口已变（点「自动探测端口」重扫）",
+        })
+    else:
+        steps.append({"name": "hdc 端口", "ok": False, "detail": f"{target} 无任何响应，入站不通"})
     try:
         rc, out = _hdc(["tconn", target], timeout=30)
         steps.append({"name": "hdc tconn", "ok": "Connect OK" in out, "detail": out or "无输出"})
@@ -505,36 +626,134 @@ def wg_qr(request: Request):
                     headers={"Cache-Control": "no-store"})
 
 
+# ---------- 种植偏好（对齐桌面端「已保存」行为） ----------
+FARM_DEFAULTS = {
+    "crop": "blue_tinghai",
+    "custom_name": "",
+    "minutes": 60,
+    "interval_ms": 600,
+    "seedbar_scroll_speed": 600,
+    "device_batch": True,
+    "auto_open": True,
+    "auto_recover": True,
+    "grid_model_beta": False,
+    "local_seedbar_model": False,
+    "slow": False,
+    "friend": False,
+    "friend_interval_ms": 100,
+    "overlay_when_closed": False,
+    "device_id": None,
+}
+
+
+def _farm_pref_path(user_id: int) -> Path:
+    return config.USER_DATA_ROOT / str(user_id) / "farm_settings.json"
+
+
+def load_farm_settings(user_id: int) -> dict:
+    data = dict(FARM_DEFAULTS)
+    path = _farm_pref_path(user_id)
+    if path.is_file():
+        try:
+            data.update(json.loads(path.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return data
+
+
+def save_farm_settings(user_id: int, patch: dict) -> dict:
+    data = load_farm_settings(user_id)
+    data.update({k: v for k, v in patch.items() if k in FARM_DEFAULTS})
+    path = _farm_pref_path(user_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return data
+
+
 # ---------- 种植任务 ----------
 @app.post("/task/start")
 def task_start(request: Request, device_id: int = Form(...), crop: str = Form("blue_tinghai"),
-               minutes: float = Form(60), interval: float = Form(0.6),
-               friend: str = Form(""), slow: str = Form("")):
+               custom_name: str = Form(""), minutes: float = Form(60),
+               interval_ms: float = Form(600), seedbar_scroll_speed: int = Form(600),
+               device_batch: str = Form(""), auto_open: str = Form(""),
+               auto_recover: str = Form(""), grid_model_beta: str = Form(""),
+               local_seedbar_model: str = Form(""), friend: str = Form(""),
+               friend_interval_ms: int = Form(100), slow: str = Form(""),
+               overlay_when_closed: str = Form("")):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
     d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
     if not d:
-        return RedirectResponse("/dashboard?err=设备不存在", status_code=303)
+        return RedirectResponse("/console?err=设备不存在", status_code=303)
     if not d["hdc_port"]:
-        return RedirectResponse("/dashboard?err=请先填写hdc端口", status_code=303)
+        return RedirectResponse("/console?err=请先填写hdc端口", status_code=303)
     try:
         ip = _live_ip(d)
     except Exception as exc:
-        return RedirectResponse(f"/dashboard?err={exc}", status_code=303)
+        return RedirectResponse(f"/console?err={exc}", status_code=303)
+
+    interval = max(0.05, min(3.0, float(interval_ms) / 1000.0))
+    crop_name = (custom_name or "").strip() or crop
+
+    settings = {
+        "crop": crop_name,
+        "minutes": minutes,
+        "interval": interval,
+        "device_batch": bool(device_batch),
+        "auto_open": bool(auto_open),
+        "auto_recover": bool(auto_recover),
+        "grid_model_beta": bool(grid_model_beta),
+        "local_seedbar_model": bool(local_seedbar_model),
+        "friend": bool(friend),
+        "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
+        "slow": bool(slow),
+        "overlay_when_closed": bool(overlay_when_closed),
+        "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
+    }
+    save_farm_settings(user["id"], {
+        "crop": crop, "custom_name": custom_name.strip(), "minutes": minutes,
+        "interval_ms": interval_ms, "seedbar_scroll_speed": settings["seedbar_scroll_speed"],
+        "device_batch": settings["device_batch"], "auto_open": settings["auto_open"],
+        "auto_recover": settings["auto_recover"], "grid_model_beta": settings["grid_model_beta"],
+        "local_seedbar_model": settings["local_seedbar_model"], "friend": settings["friend"],
+        "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
+        "overlay_when_closed": settings["overlay_when_closed"], "device_id": device_id,
+    })
 
     data_dir = config.USER_DATA_ROOT / str(user["id"])
     data_dir.mkdir(parents=True, exist_ok=True)
-    seed = Path(config.ASSETS_DIR) / "farm" / f"{crop}.png"
-    settings = {"crop": crop, "minutes": minutes, "interval": interval,
-                "friend": bool(friend), "slow": bool(slow)}
+    template_name = CROP_PRESETS.get(canonical_crop_name(crop_name), (0, ""))[1]
+    seed = Path(config.ASSETS_DIR) / "farm" / template_name if template_name else None
     paths = {"hdc": config.HDC_BIN, "ocr": config.OCR_BIN, "data": data_dir,
-             "ip": ip, "seed_template": str(seed) if seed.is_file() else ""}
+             "ip": ip, "seed_template": str(seed) if seed and seed.is_file() else ""}
     try:
         task_manager.start(user["id"], d, settings, paths)
     except Exception as exc:
-        return RedirectResponse(f"/dashboard?err={exc}", status_code=303)
-    return RedirectResponse("/dashboard", status_code=303)
+        return RedirectResponse(f"/console?err={exc}", status_code=303)
+    return RedirectResponse("/console", status_code=303)
+
+
+@app.get("/api/farm-settings")
+def api_farm_settings(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    return JSONResponse({"ok": True, "settings": load_farm_settings(user["id"])})
+
+
+@app.post("/api/farm-settings")
+async def api_save_farm_settings(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    try:
+        patch = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求体不是 JSON"})
+    if not isinstance(patch, dict):
+        return JSONResponse({"ok": False, "msg": "请求体不是对象"})
+    return JSONResponse({"ok": True, "settings": save_farm_settings(user["id"], patch)})
 
 
 @app.post("/task/stop")
@@ -543,7 +762,7 @@ def task_stop(request: Request):
     if not user:
         return RedirectResponse("/login", status_code=303)
     task_manager.stop(user["id"])
-    return RedirectResponse("/dashboard", status_code=303)
+    return RedirectResponse("/console", status_code=303)
 
 
 @app.get("/api/task")

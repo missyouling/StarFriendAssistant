@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>控制台 · 星空助手</title>
+<style>
+:root{
+  --side:#0d1523;--side2:#131f33;--fg:#e8eef8;--dim:#8b9ab5;--line:#243049;
+  --bg:#f5f7fb;--card:#ffffff;--ink:#1b2436;--ink2:#5b6883;--bd:#e3e8f2;
+  --acc:#1f9d63;--acc2:#178254;--blue:#3b82f6;--warn:#d97706;--red:#dc2626;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink)}
+a{color:var(--blue);text-decoration:none}
+.layout{display:flex;min-height:100vh;padding-bottom:44px}
+
+/* 侧栏 */
+.side{width:212px;flex:0 0 212px;background:var(--side);color:#c9d6ea;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.side .brand{display:flex;gap:10px;align-items:center;padding:18px 16px;font-weight:700;color:#fff;font-size:15px;border-bottom:1px solid #1b2942}
+.side .dot{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#34d399,#3b82f6);display:flex;align-items:center;justify-content:center;font-size:13px;color:#04240f}
+.side .grp{padding:14px 16px 6px;font-size:12px;color:#5f7396;letter-spacing:.5px}
+.side a.nav{display:flex;gap:9px;align-items:center;padding:9px 16px;color:#b9c8de;font-size:14px;border-left:3px solid transparent;cursor:pointer}
+.side a.nav:hover{background:#16233a;color:#fff}
+.side a.nav.on{background:#1b2942;color:#fff;border-left-color:#34d399}
+.side .foot{margin-top:auto;border-top:1px solid #1b2942}
+.side .who{padding:10px 16px;font-size:12px;color:#6d809f;word-break:break-all}
+
+/* 主区 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fff;border-bottom:1px solid var(--bd);padding:12px 24px;position:sticky;top:0;z-index:5}
+.crumb{color:var(--ink2);font-size:13px}
+.crumb b{color:var(--ink)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bd);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--ink2);background:#fbfcfe}
+.pill.on{color:#137a4c;border-color:#b7e6cd;background:#eefaf3}
+.pill.off{color:#a11c1c;border-color:#f2c7c7;background:#fdf1f1}
+.content{padding:22px 24px 28px;max-width:1180px;width:100%}
+.section{display:none}
+.section.on{display:block}
+h1{font-size:26px;margin:0 0 14px;letter-spacing:.5px}
+h1 .info{font-size:13px;color:#9aa7bd;vertical-align:middle;margin-left:6px;font-weight:400}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:18px 20px;margin-bottom:16px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.card h2{display:flex;gap:8px;align-items:center;font-size:15px;margin:0 0 14px;color:var(--ink)}
+.card h2 .ico{width:22px;height:22px;border-radius:7px;background:#eaf3ff;color:#2f6fdc;display:flex;align-items:center;justify-content:center;font-size:12px}
+.grid{display:grid;gap:16px 20px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+label.f{display:block;font-size:13px;color:var(--ink2);margin-bottom:6px}
+input.f,select.f{width:100%;padding:9px 11px;border:1px solid var(--bd);border-radius:10px;background:#fff;color:var(--ink);font:inherit}
+input.f:focus,select.f:focus{outline:2px solid #cfe2ff;border-color:#9cc3fb}
+.hint{font-size:12px;color:#93a1b8;margin-top:6px}
+.opts{display:grid;gap:10px 24px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.opt{display:flex;gap:9px;align-items:flex-start;font-size:13.5px;color:#2b3752}
+.opt input{margin-top:3px;width:16px;height:16px;accent-color:#1f9d63}
+.opt .t{font-size:12px;color:#93a1b8;display:block}
+.opt.dis{opacity:.45}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:9px 15px;border-radius:10px;border:1px solid var(--bd);background:#fff;color:var(--ink);cursor:pointer;font:inherit}
+.btn:hover{background:#f7f9fd}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.primary:hover{background:var(--acc2)}
+.btn.danger{color:var(--red);border-color:#f2c7c7}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.between{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.saved{font-size:12px;color:#137a4c;min-height:16px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl td{padding:7px 6px;border-top:1px solid #eef1f7;vertical-align:top}
+.tbl td:first-child{color:#8794ab;width:120px;white-space:nowrap}
+code{background:#f2f5fb;border:1px solid #e3e8f2;border-radius:6px;padding:1px 6px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;word-break:break-all}
+pre.log{margin:0;background:#0f1728;color:#cfe0ff;border-radius:12px;padding:12px;font:12.5px/1.65 ui-monospace,Consolas,monospace;white-space:pre-wrap;max-height:420px;overflow:auto}
+.notice{border-left:3px solid var(--warn);background:#fffbeb;color:#8a5a00;padding:8px 12px;border-radius:0 10px 10px 0;font-size:13px;margin:10px 0}
+.notice.ok{border-color:var(--acc);background:#eefaf3;color:#126b45}
+.notice.err{border-color:var(--red);background:#fef2f2;color:#a11c1c}
+.shots img{max-height:460px;border:1px solid var(--bd);border-radius:12px;display:block}
+details summary{cursor:pointer;color:var(--ink2);font-size:13px}
+
+/* 底部日志条 */
+.dock{position:fixed;left:0;right:0;bottom:0;background:#0d1523;color:#b9c8de;border-top:1px solid #1b2942;font-size:12.5px;z-index:9}
+.dock .bar{display:flex;align-items:center;gap:10px;padding:8px 16px;cursor:pointer}
+.dock .bar .st{margin-left:auto;color:#8ea3c6}
+.dock .body{display:none;max-height:38vh;overflow:auto;padding:0 16px 12px;font:12px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;color:#a9c4ea}
+.dock.open .body{display:block}
+@media(max-width:820px){.side{display:none}.content{padding:16px}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="side">
+    <div class="brand"><span class="dot">✦</span> 星空助手</div>
+    <div class="grp">任务</div>
+    <a class="nav" data-sec="friends"><span>👥</span> 好友添加</a>
+    <a class="nav on" data-sec="farm"><span>🌱</span> 自动种植</a>
+    <a class="nav" data-sec="harvest"><span>🧺</span> 好友采集</a>
+    <a class="nav" data-sec="douyin"><span>🎵</span> 抖音 / WOL</a>
+    <div class="grp">管理</div>
+    <a class="nav" data-sec="notify"><span>🔔</span> 通知与推送</a>
+    <a class="nav" data-sec="settings"><span>⚙️</span> 设备与设置</a>
+    <div class="foot">
+      <a class="nav" data-sec="logs"><span>📄</span> 运行日志</a>
+      <div class="who">{{ user.email }}</div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="top">
+      <div class="crumb">任务 › <b id="crumb">自动种植</b></div>
+      <div class="row">
+        <span class="pill"><span id="modeDot">●</span> TCP 连接模式</span>
+        <span class="pill {% if wg_status and wg_status.connected %}on{% else %}off{% endif %}" id="tunnelPill">
+          {% if wg_status and wg_status.connected %}手机已入网{% else %}手机未入网{% endif %}
+        </span>
+        <a href="/dashboard"><button class="btn">连接向导</button></a>
+        <form method="post" action="/logout" style="margin:0"><button class="btn">退出</button></form>
+      </div>
+    </div>
+
+    <div class="content">
+      {% if err %}<div class="notice err">{{ err }}</div>{% endif %}
+
+      <!-- ============ 自动种植 ============ -->
+      <section class="section on" id="sec-farm">
+        <div class="between">
+          <h1>自动种植 <span class="info">ⓘ 参数改动即时保存，作物与启动模式在下次启动任务时生效</span></h1>
+          <div class="row">
+            <span class="pill" id="taskPill">状态：未启动</span>
+            <button class="btn primary" onclick="startTask(this)">▶ 开始种植</button>
+          </div>
+        </div>
+
+        <form id="farmForm" onsubmit="return false">
+        <div class="card">
+          <h2><span class="ico">🌱</span> 种植参数</h2>
+          <div class="grid">
+            <div>
+              <label class="f">运行设备</label>
+              <select class="f" name="device_id" id="devSel">
+                {% for d in devices %}<option value="{{ d.id }}" {% if prefs.device_id == d.id %}selected{% endif %}>{% if d.node_name == 'wireguard' %}我的手机（{{ d.ip }}）{% else %}{{ d.node_name }}{% endif %}</option>{% endfor %}
+                {% if not devices %}<option value="">（先绑定手机）</option>{% endif %}
+              </select>
+            </div>
+            <div>
+              <label class="f">循环作物 ⓘ</label>
+              <select class="f" name="crop" id="cropSel">
+                {% for c in crops %}<option value="{{ c.name }}" {% if prefs.crop == c.name %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+              </select>
+            </div>
+            <div>
+              <label class="f">成熟时间（分钟）ⓘ</label>
+              <input class="f" type="number" min="1" step="1" name="minutes" id="minutesInput" value="{{ prefs.minutes }}">
+            </div>
+            <div>
+              <label class="f">点击间隔（毫秒）ⓘ</label>
+              <input class="f" type="number" min="50" max="3000" step="10" name="interval_ms" id="intervalMs" value="{{ prefs.interval_ms }}">
+            </div>
+            <div>
+              <label class="f">作物栏滑动速度（像素/秒）ⓘ</label>
+              <input class="f" type="number" min="100" max="2000" step="10" name="seedbar_scroll_speed" id="scrollSpeed" value="{{ prefs.seedbar_scroll_speed }}">
+            </div>
+            <div>
+              <label class="f">自定义作物名称 ⓘ</label>
+              <input class="f" type="text" name="custom_name" id="customName" placeholder="自定义作物名称" value="{{ prefs.custom_name }}">
+              <div class="hint">填了就优先用这个名字找图标模板。</div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <span class="saved" id="savedTip">已保存。下次启动种植时使用。</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span class="ico">🎛</span> 运行选项</h2>
+          <div class="opts">
+            <label class="opt"><input type="checkbox" name="device_batch" {% if prefs.device_batch %}checked{% endif %}><span>设备端批量点击<span class="t">一条命令最多 24 次，暂停在本组结束后生效</span></span></label>
+            <label class="opt"><input type="checkbox" name="auto_open" {% if prefs.auto_open %}checked{% endif %}><span>自动打开鸿蒙星空<span class="t">检查前台并尝试拉起元服务，需要手机解锁</span></span></label>
+            <label class="opt"><input type="checkbox" name="auto_recover" {% if prefs.auto_recover %}checked{% endif %}><span>异常后自动恢复<span class="t">异常后重连重试，最多 3 轮</span></span></label>
+            <label class="opt"><input type="checkbox" name="grid_model_beta" {% if prefs.grid_model_beta %}checked{% endif %}><span>地块视觉补识别（Beta）<span class="t">地块识别失败时用网格模型兜底</span></span></label>
+            <label class="opt"><input type="checkbox" name="local_seedbar_model" {% if prefs.local_seedbar_model %}checked{% endif %}><span>定位失败时使用本地模型（作物栏）<span class="t">需要服务端已安装本地模型</span></span></label>
+            <label class="opt"><input type="checkbox" name="slow" {% if prefs.slow %}checked{% endif %}><span>慢速兼容模式<span class="t">等待手机画面稳定，适合卡顿机型</span></span></label>
+            <label class="opt"><input type="checkbox" name="friend" id="friendChk" {% if prefs.friend %}checked{% endif %}><span>等待时采集好友<span class="t">种植等待期间自动去好友家采集</span></span></label>
+            <label class="opt"><input type="checkbox" name="overlay_when_closed" {% if prefs.overlay_when_closed %}checked{% endif %}><span>关闭星空后恢复悬浮窗<span class="t">重新打开星空前临时透明隐藏</span></span></label>
+            <label class="opt dis" title="Web 版暂不支持"><input type="checkbox" disabled><span>Windows 定时运行<span class="t">Web 版没有本机 Windows 计划任务，改用「定时任务」（未移植）</span></span></label>
+            <label class="opt dis" title="Web 版暂不支持"><input type="checkbox" disabled><span>等待时关闭星空<span class="t">Web 版暂不支持元服务关闭/拉起编排</span></span></label>
+            <label class="opt dis" title="Web 版暂不支持"><input type="checkbox" disabled><span>防烧屏兼容模式<span class="t">依赖手机端 WOL 悬浮窗授权</span></span></label>
+          </div>
+        </div>
+
+        <div class="card" id="friendCard">
+          <h2><span class="ico">🧺</span> 好友采集参数</h2>
+          <div class="grid">
+            <div>
+              <label class="f">好友间隔（毫秒）ⓘ</label>
+              <input class="f" type="number" min="50" max="3000" step="10" name="friend_interval_ms" id="friendMs" value="{{ prefs.friend_interval_ms }}">
+              <div class="hint">识别小剪刀数量，先单点确认再按剩余数量连点。</div>
+            </div>
+            <div>
+              <label class="f">采集作物</label>
+              <select class="f" disabled><option>全部作物</option></select>
+              <div class="hint">Web 版暂只支持全部作物。</div>
+            </div>
+            <div>
+              <label class="f">快速模式</label>
+              <select class="f" disabled><option>关闭（暂不支持）</option></select>
+              <div class="hint">快速模式需框选识别范围，Web 版未移植。</div>
+            </div>
+          </div>
+        </div>
+        </form>
+
+        <div class="card">
+          <h2><span class="ico">🗓</span> 定时任务</h2>
+          <div class="between"><span class="hint">当前：未设置</span><button class="btn" disabled>设置定时</button></div>
+        </div>
+
+        <div class="card">
+          <h2><span class="ico">📦</span> 花园订单</h2>
+          <div class="between">
+            <span class="hint">订单数量尚未清点 · Web 版暂未接入订单识别</span>
+            <button class="btn" disabled>清点订单</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 好友添加 ============ -->
+      <section class="section" id="sec-friends">
+        <h1>好友添加</h1>
+        <div class="card">
+          <div class="notice">Web 版未移植：桌面端这一段是「按 ID 搜索 + 批量发送好友申请」，依赖手机端 UI 自动化脚本。远端已抓到 63 个鸿蒙星空好友 ID（<code>鸿蒙星空好友ID-1209.txt</code>），后续按同一套 hdc 点击逻辑补上。</div>
+          <p class="hint">当前可用替代：在手机端手动添加；或在「设备与设置」里用「看实时画面」辅助操作。</p>
+        </div>
+      </section>
+
+      <!-- ============ 好友采集 ============ -->
+      <section class="section" id="sec-harvest">
+        <h1>好友采集</h1>
+        <div class="card">
+          <h2><span class="ico">🧺</span> 采集参数</h2>
+          <div class="grid">
+            <div>
+              <label class="f">好友间隔（毫秒）</label>
+              <input class="f" type="number" id="friendMs2" min="50" max="3000" step="10" value="{{ prefs.friend_interval_ms }}">
+              <div class="hint">50～3000，默认 100。</div>
+            </div>
+            <div>
+              <label class="f">采集作物</label>
+              <select class="f" disabled><option>全部作物</option></select>
+            </div>
+          </div>
+          <div class="notice">单独的好友采集页（遍历好友列表逐个采集）暂未移植。目前好友采集作为「自动种植 → 等待时采集好友」的子流程运行，任务开始时生效。</div>
+        </div>
+      </section>
+
+      <!-- ============ 抖音/WOL ============ -->
+      <section class="section" id="sec-douyin">
+        <h1>抖音 / WOL</h1>
+        <div class="card">
+          <div class="notice">Web 版未移植：桌面端的抖音监控依赖本机窗口句柄（截屏 + 模板匹配）和局域网唤醒（WOL 魔术包），云端没有这台手机的窗口，也没有它所在局域网的广播权限。</div>
+          <p class="hint">保留这一页是为了和桌面版菜单对齐；如果后面要做，可行路径是「手机端 App 上报状态」或「只做 WOL 广播（需要用户本地有一台常开设备）」，与云端 hdc 无关。</p>
+        </div>
+      </section>
+
+      <!-- ============ 通知与推送 ============ -->
+      <section class="section" id="sec-notify">
+        <h1>通知与推送</h1>
+        <div class="card">
+          <div class="notice">Web 版未移植：桌面版是 Windows 本地推送 / 邮件 / 短信。云端更适合做「任务异常 / 收成提醒」的邮件或 Webhook，需要你确认收件方式后再接。</div>
+        </div>
+      </section>
+
+      <!-- ============ 设备与设置 ============ -->
+      <section class="section" id="sec-settings">
+        <h1>设备与设置</h1>
+        <div class="card">
+          <h2><span class="ico">⚙️</span> 入网与隧道</h2>
+          <table class="tbl">
+            <tr><td>手机隧道地址</td><td><code>{{ wg_ip or "—" }}</code></td></tr>
+            <tr><td>握手状态</td><td id="wgAge">{% if wg_status and wg_status.age is not none %}最近握手 {{ wg_status.age }} 秒前{% else %}还没有握手记录{% endif %}</td></tr>
+            <tr><td>连接模式</td><td>TCP（hdc over WireGuard）</td></tr>
+          </table>
+          <div class="hint">手机侧要同时满足：WireGuard 已连、鸿蒙「无线调试」开着、端口填对。端口每次重启或换网都会变。</div>
+        </div>
+
+        {% for d in devices %}
+        <div class="card">
+          <div class="between">
+            <h2 style="margin:0"><span class="ico">📱</span> {% if d.node_name == 'wireguard' %}我的手机（WireGuard）{% else %}{{ d.node_name }}{% endif %}
+              {% if d.online %}<span class="pill on" style="margin-left:8px">在线</span>{% else %}<span class="pill off" style="margin-left:8px">离线</span>{% endif %}
+            </h2>
+            <div class="row">
+              <button class="btn" onclick="shot({{ d.id }}, this)">看实时画面</button>
+              <button class="btn" onclick="diagnose({{ d.id }}, this)">一键自检</button>
+              <button class="btn" onclick="testConn({{ d.id }}, this)">测试连接</button>
+              <form method="post" action="/device/{{ d.id }}/delete" style="margin:0"><button class="btn danger">移除</button></form>
+            </div>
+          </div>
+          <div class="hint" style="margin:6px 0 12px">隧道地址 {{ d.ip or "—" }} · hdc 端口 {{ d.hdc_port or "未设置" }}</div>
+          <form method="post" action="/device/{{ d.id }}/port" class="row">
+            <input class="f" name="hdc_port" type="number" min="1" max="65535" placeholder="无线调试端口，如 42555" value="{{ d.hdc_port or '' }}" style="max-width:240px">
+            <button class="btn">保存端口</button>
+            <button class="btn" type="button" onclick="scanPort({{ d.id }}, this)">自动探测端口</button>
+            <span class="hint" id="r{{ d.id }}"></span>
+          </form>
+          <div class="hint" id="sc{{ d.id }}"></div>
+          <div class="shots" style="margin-top:12px"><img id="shot{{ d.id }}" style="display:none" alt="手机画面"><div class="hint" id="shottip{{ d.id }}"></div></div>
+          <div class="row" style="margin-top:12px;border-top:1px solid #eef1f7;padding-top:12px">
+            <input type="file" id="f{{ d.id }}" accept=".hap" style="max-width:260px">
+            <button class="btn" onclick="installHap({{ d.id }}, this)">上传并安装 hap</button>
+            <span class="hint" id="s{{ d.id }}"></span>
+          </div>
+          <pre class="log" id="log{{ d.id }}" style="display:none;margin-top:10px"></pre>
+        </div>
+        {% endfor %}
+
+        {% if not devices %}
+        <div class="card"><div class="notice">还没有绑定手机。回「连接向导」第 4 步点「绑定这台手机」。</div></div>
+        {% endif %}
+
+        <div class="card">
+          <h2><span class="ico">🔑</span> 入网配置</h2>
+          <div class="row">
+            <a href="/wg.conf"><button class="btn">下载 .conf</button></a>
+            <a href="/dashboard"><button class="btn">重新扫码入网</button></a>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 运行日志 ============ -->
+      <section class="section" id="sec-logs">
+        <div class="between">
+          <h1>运行日志</h1>
+          <div class="row">
+            <span class="pill" id="taskPill2">状态：未启动</span>
+            <form method="post" action="/task/stop" style="margin:0"><button class="btn danger">停止任务</button></form>
+          </div>
+        </div>
+        <div class="card">
+          <pre class="log" id="fullLog" style="max-height:64vh">暂无日志</pre>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="dock" id="dock">
+  <div class="bar" onclick="document.getElementById('dock').classList.toggle('open')">
+    <span>📄 运行日志</span>
+    <span class="st" id="dockLast">等待任务启动…</span>
+    <span>▲</span>
+  </div>
+  <div class="body" id="dockBody">暂无日志</div>
+</div>
+
+<script>
+const SECTIONS = {friends:"好友添加", farm:"自动种植", harvest:"好友采集", douyin:"抖音 / WOL", notify:"通知与推送", settings:"设备与设置", logs:"运行日志"};
+document.querySelectorAll('.side .nav').forEach(a => a.addEventListener('click', e => {
+  e.preventDefault();
+  const sec = a.dataset.sec;
+  document.querySelectorAll('.side .nav').forEach(x => x.classList.toggle('on', x === a));
+  document.querySelectorAll('.section').forEach(s => s.classList.toggle('on', s.id === 'sec-' + sec));
+  document.getElementById('crumb').innerText = SECTIONS[sec] || '';
+  document.getElementById('crumb').parentElement.innerHTML = (['farm','friends','harvest','douyin'].includes(sec) ? '任务' : '管理') + ' › <b id="crumb">' + (SECTIONS[sec]||'') + '</b>';
+}));
+
+// ---- 偏好自动保存 ----
+const form = document.getElementById('farmForm');
+const savedTip = document.getElementById('savedTip');
+let saveTimer = null;
+function collect(){
+  const f = form;
+  return {
+    crop: f.crop.value,
+    custom_name: f.custom_name.value,
+    minutes: Number(f.minutes.value || 0),
+    interval_ms: Number(f.interval_ms.value || 600),
+    seedbar_scroll_speed: Number(f.seedbar_scroll_speed.value || 600),
+    device_batch: f.device_batch.checked,
+    auto_open: f.auto_open.checked,
+    auto_recover: f.auto_recover.checked,
+    grid_model_beta: f.grid_model_beta.checked,
+    local_seedbar_model: f.local_seedbar_model.checked,
+    slow: f.slow.checked,
+    friend: f.friend.checked,
+    friend_interval_ms: Number(f.friend_interval_ms.value || 100),
+    overlay_when_closed: f.overlay_when_closed.checked,
+  };
+}
+async function persist(){
+  try{
+    const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(collect())});
+    const j = await r.json();
+    savedTip.innerText = j.ok ? '已保存。下次启动种植时使用。' : '保存失败：' + (j.msg || '');
+    savedTip.style.color = j.ok ? '#137a4c' : '#a11c1c';
+  }catch(e){ savedTip.innerText = '保存失败（网络）'; savedTip.style.color = '#a11c1c'; }
+  document.getElementById('friendMs2').value = collect().friend_interval_ms;
+}
+form.addEventListener('input', () => { savedTip.innerText = '保存中…'; clearTimeout(saveTimer); saveTimer = setTimeout(persist, 500); });
+form.addEventListener('change', () => { clearTimeout(saveTimer); saveTimer = setTimeout(persist, 200); });
+document.getElementById('cropSel').addEventListener('change', e => {
+  const opt = e.target.selectedOptions[0];
+  const m = {"黄色向日葵":1,"彩色向日葵":3,"白色初心蕊":15,"粉色初心蕊":15,"粉色筑梦花":30,"蓝色筑梦花":30,"紫色听海铃":60,"蓝色听海铃":60,"珊瑚星云球":120,"彩色星云球":120,"黄色时光珀":180,"红色时光珀":180,"草莓毛绒绒":240};
+  if(m[opt.value]) document.getElementById('minutesInput').value = m[opt.value];
+});
+document.getElementById('friendMs2').addEventListener('change', e => {
+  document.getElementById('friendMs').value = e.target.value;
+  persist();
+});
+
+// ---- 任务 ----
+const LABEL = {idle:"未启动", starting:"启动中", running:"运行中", stopping:"停止中", stopped:"已停止", error:"出错"};
+async function startTask(btn){
+  persist();
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "启动中…";
+  const data = new URLSearchParams();
+  const p = collect();
+  const devSel = document.querySelector('select[name=device_id]') || null;
+  data.set('device_id', (devSel ? devSel.value : (window.__deviceId || '')) || '');
+  data.set('crop', p.crop);
+  data.set('custom_name', p.custom_name);
+  data.set('minutes', p.minutes);
+  data.set('interval_ms', p.interval_ms);
+  data.set('seedbar_scroll_speed', p.seedbar_scroll_speed);
+  data.set('friend_interval_ms', p.friend_interval_ms);
+  ['device_batch','auto_open','auto_recover','grid_model_beta','local_seedbar_model','slow','overlay_when_closed'].forEach(k => { if(p[k]) data.set(k, '1'); });
+  if(p.friend) data.set('friend', '1');
+  try{
+    const r = await fetch('/task/start', {method:'POST', body: data});
+    if(!r.ok) { document.getElementById('dockLast').innerText = '启动失败：' + r.status; }
+  }catch(e){ document.getElementById('dockLast').innerText = '启动失败：' + e; }
+  btn.disabled = false; btn.innerText = old;
+  pollTask();
+}
+
+async function pollTask(){
+  try{
+    const j = await (await fetch('/api/task')).json();
+    const txt = '状态：' + (LABEL[j.state] || j.state || '未知') + (j.error ? ' · ' + j.error : '');
+    ['taskPill','taskPill2'].forEach(id => { const el = document.getElementById(id); if(el){ el.innerText = txt; } });
+    const logs = (j.logs || []).join('\n');
+    if(logs){
+      document.getElementById('fullLog').innerText = logs;
+      document.getElementById('dockBody').innerText = logs;
+      document.getElementById('fullLog').scrollTop = 1e9;
+      document.getElementById('dockBody').scrollTop = 1e9;
+      const last = (j.logs || []).slice(-1)[0] || '';
+      document.getElementById('dockLast').innerText = last;
+    }
+  }catch(e){}
+}
+setInterval(pollTask, 2500); pollTask();
+
+// ---- 设备操作 ----
+async function scanPort(id, btn){
+  const tip = document.getElementById("sc"+id);
+  const input = document.querySelector(`#sc${id}`).closest('.card').querySelector('input[name="hdc_port"]');
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "探测中…";
+  tip.innerText = "正在隧道里扫端口，大约 30 秒；手机要保持无线调试开着。";
+  try{
+    const r = await fetch(`/api/device/${id}/scan-ports`, {method:"POST"});
+    const j = await r.json();
+    if(!j.ok){ tip.innerText = "❌ " + (j.msg || "探测失败"); }
+    else if(!j.ports.length){
+      tip.innerText = "没扫到开放端口。请在手机「无线调试」页确认开关是开的，并且 WGate 隧道处于连接状态。";
+    } else {
+      tip.innerText = "发现端口：" + j.ports.join("、") + "（已填第一个，点「保存端口」）";
+      if(input) input.value = j.ports[0];
+    }
+  }catch(e){ tip.innerText = "❌ 请求失败"; }
+  btn.disabled = false; btn.innerText = old;
+}
+
+async function testConn(id, btn){
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "测试中…";
+  try{
+    const r = await fetch(`/api/device/${id}/test`, {method:"POST"});
+    const j = await r.json();
+    document.getElementById("r"+id).innerText = (j.ok ? "✅ " : "❌ ") + (j.msg || "");
+  }catch(e){ document.getElementById("r"+id).innerText = "❌ 请求失败"; }
+  btn.disabled = false; btn.innerText = old;
+}
+async function diagnose(id, btn){
+  const box = document.getElementById("log"+id);
+  box.style.display = "block"; box.innerText = "自检中…";
+  try{
+    const r = await fetch(`/api/device/${id}/diagnose`, {method:"POST"});
+    const j = await r.json();
+    box.innerText = (j.steps || []).map(s => `${s.ok ? "✅" : "❌"} ${s.name}：${s.detail}`).join("\n");
+  }catch(e){ box.innerText = "❌ 自检请求失败"; }
+}
+async function shot(id, btn){
+  const img = document.getElementById("shot"+id), tip = document.getElementById("shottip"+id);
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "取图中…"; tip.innerText = ""; img.style.display = "none";
+  try{
+    const r = await fetch(`/api/device/${id}/shot.jpg?t=${Date.now()}`);
+    if(!r.ok){ const j = await r.json().catch(()=>({})); tip.innerText = "❌ " + (j.msg || r.status); }
+    else { img.src = URL.createObjectURL(await r.blob()); img.style.display = "block"; tip.innerText = "刚刚截取"; }
+  }catch(e){ tip.innerText = "❌ 请求失败"; }
+  btn.disabled = false; btn.innerText = old;
+}
+async function installHap(id, btn){
+  const input = document.getElementById("f"+id), box = document.getElementById("log"+id), tip = document.getElementById("s"+id);
+  if(!input.files.length){ tip.innerText = "先选一个 .hap 文件"; return; }
+  const fd = new FormData(); fd.append("file", input.files[0]);
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "上传中…"; tip.innerText = "";
+  box.style.display = "block"; box.innerText = "上传中…";
+  try{
+    const r = await fetch(`/device/${id}/install`, {method:"POST", body: fd});
+    const j = await r.json();
+    if(!j.ok){ box.innerText = "❌ " + (j.msg || "上传失败"); btn.disabled = false; btn.innerText = old; return; }
+    btn.innerText = "安装中…";
+    for(let i=0;i<180;i++){
+      await new Promise(res => setTimeout(res, 2000));
+      const s = await (await fetch(`/api/job/${j.job}`)).json();
+      box.innerText = (s.log || []).join("\n"); box.scrollTop = box.scrollHeight;
+      if(s.state === "done" || s.state === "error"){ tip.innerText = s.state === "done" ? "✅ 已安装" : "❌ 失败"; break; }
+    }
+  }catch(e){ box.innerText = "❌ 请求失败：" + e; }
+  btn.disabled = false; btn.innerText = old;
+}
+</script>
+</body>
+</html>

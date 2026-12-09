@@ -82,10 +82,12 @@ def peer_status(pub: str) -> dict:
 
 
 def conf_text(peer: dict) -> str:
+    # 用 /24 而不是 /32：部分移动端客户端（含鸿蒙 vpnExtension 实现）只有拿到带前缀的
+    # 地址才会把 10.66.0.0/24 注册成 on-link 路由，否则云端主动发来的包会被直接丢掉。
     return "\n".join([
         "[Interface]",
         f"PrivateKey = {peer['priv']}",
-        f"Address = {peer['ip']}/32",
+        f"Address = {peer['ip']}/24",
         "DNS = 223.5.5.5",
         "",
         "[Peer]",

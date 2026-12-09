@@ -131,9 +131,12 @@
 <div class="card">
   <div class="row" style="justify-content:space-between">
     <h2 style="margin:0">4. 连接手机并开始运行</h2>
-    {% if not wg_bound %}
-    <form method="post" action="/device/bind-wg" style="margin:0"><button class="primary">绑定这台手机</button></form>
-    {% endif %}
+    <div class="row">
+      {% if wg_bound %}<a href="/console"><button class="primary">进入全功能控制台</button></a>{% endif %}
+      {% if not wg_bound %}
+      <form method="post" action="/device/bind-wg" style="margin:0"><button class="primary">绑定这台手机</button></form>
+      {% endif %}
+    </div>
   </div>
 
   {% if not wg_bound %}

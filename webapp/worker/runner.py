@@ -35,7 +35,32 @@ class TaskSession:
     def start(self) -> None:
         self.thread.start()
 
+    def _build(self, device):
+        s = self.settings
+        return FarmRunner(
+            device,
+            ASSETS,
+            self.paths["data"],
+            s["crop"],
+            float(s["minutes"]),
+            self.paths["seed_template"],
+            self.stop,
+            self.log,
+            click_interval=float(s.get("interval", 0.6)),
+            auto_open=bool(s.get("auto_open", True)),
+            device_batch=bool(s.get("device_batch", True)),
+            friend_harvest=bool(s.get("friend", False)),
+            overlay_when_star_closed=bool(s.get("overlay_when_closed", False)),
+            friend_interval_ms=int(s.get("friend_interval_ms", 100)),
+            grid_model_beta=bool(s.get("grid_model_beta", False)),
+            slow_mode=bool(s.get("slow", False)),
+            seedbar_scroll_speed=int(s.get("seedbar_scroll_speed", 600)),
+            local_seedbar_model=bool(s.get("local_seedbar_model", False)),
+        )
+
     def _run(self) -> None:
+        attempt = 0
+        max_attempts = 3 if self.settings.get("auto_recover") else 1
         try:
             address = f"{self.paths['ip']}:{self.device_row['hdc_port']}"
             self.log(f"连接设备 {address}")
@@ -43,23 +68,26 @@ class TaskSession:
             device.connect()
             self.log(f"连接成功，屏幕 {device.screen_size}")
 
-            runner = FarmRunner(
-                device,
-                ASSETS,
-                self.paths["data"],
-                self.settings["crop"],
-                float(self.settings["minutes"]),
-                self.paths["seed_template"],
-                self.stop,
-                self.log,
-                click_interval=float(self.settings["interval"]),
-                friend_harvest=bool(self.settings["friend"]),
-                slow_mode=bool(self.settings["slow"]),
-            )
-            self.state = "running"
-            runner.run()
-            self.state = "stopped"
-            self.log("任务已停止")
+            while True:
+                attempt += 1
+                if max_attempts > 1:
+                    self.log(f"第 {attempt}/{max_attempts} 轮")
+                runner = self._build(device)
+                self.state = "running"
+                try:
+                    runner.run()
+                    self.state = "stopped"
+                    self.log("任务已停止")
+                    return
+                except Exception as exc:
+                    if self.stop.is_set() or attempt >= max_attempts:
+                        raise
+                    self.log(f"本轮异常：{type(exc).__name__}: {exc}；{3} 秒后按「异常后自动恢复」重试")
+                    time.sleep(3)
+                    try:
+                        device.connect()
+                    except Exception as conn_exc:
+                        self.log(f"重连失败：{conn_exc}")
         except Exception as exc:
             self.state = "error"
             self.error = f"{type(exc).__name__}: {exc}"
@@ -71,7 +99,8 @@ class TaskSession:
             "state": self.state,
             "error": self.error,
             "started": self.started,
-            "logs": list(self.logs)[-200:],
+            "settings": self.settings,
+            "logs": list(self.logs)[-300:],
         }
 
 
