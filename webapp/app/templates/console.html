@@ -64,6 +64,8 @@ a{color:inherit;text-decoration:none}
 
 /* 左侧栏 */
 .rail{width:238px;flex:0 0 238px;display:flex;flex-direction:column;padding:16px 0 12px;
+  position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;box-sizing:border-box;
+  padding-bottom:54px;
   background:linear-gradient(180deg,rgba(9,13,30,.94),rgba(6,9,22,.96));
   border-right:1px solid var(--line);backdrop-filter:blur(8px)}
 .brand{display:flex;align-items:center;gap:11px;padding:4px 16px 20px;color:#fff;font-size:17px;font-weight:700;
@@ -114,7 +116,8 @@ a{color:inherit;text-decoration:none}
 .wiz-note.warn{background:rgba(255,212,121,.08);border-left-color:var(--warn)}
 .wiz-note b{color:#e8f6ff}
 .wiz-bind{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0}
-.wiz-qr{background:#fff;padding:10px;border-radius:12px;display:inline-block}
+.wiz-qr{background:#fff;padding:10px;border-radius:12px;display:inline-block;justify-self:start}
+.wiz-qr[hidden]{display:none}
 .wiz-qr img{width:168px;height:168px;display:block}
 .wiz-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px;
   border-top:1px solid var(--line);color:var(--dim);font-size:12.5px;flex-wrap:wrap}
@@ -257,6 +260,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 @media (max-width:860px){
   .shell{flex-direction:column}
   .rail{width:100%;flex:0 0 auto;flex-direction:row;flex-wrap:wrap;align-items:center;
+    position:static;height:auto;overflow:visible;
     padding:10px 8px;border-right:0;border-bottom:1px solid var(--line)}
   .brand{padding:2px 10px;font-size:15px}
   .group,.rail-rule,.spacer{display:none}
@@ -1027,8 +1031,9 @@ function downloadLog(){
   setTimeout(function(){ URL.revokeObjectURL(a.href); }, 3000);
 }
 async function poll(){
+  if(document.hidden) return;
   try{
-    const r = await fetch('/api/task');
+    const r = await fetch('/api/task?limit=' + (TAB === 'device' ? 300 : 30));
     const j = await r.json();
     const tag = document.getElementById('stateTag');
     const btn = document.getElementById('mainBtn');
