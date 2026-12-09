@@ -70,6 +70,11 @@
     {% endfor %}
   {% else %}
     <p class="dim">还没有绑定设备。</p>
+    <div class="dim" style="margin-top:10px;padding:12px;border:1px dashed var(--line);border-radius:10px;line-height:1.8">
+      「上传并安装 hap」「自检」按钮挂在每台设备卡片上，绑定设备后自动出现。<br>
+      <b style="color:#f6a623">首次安装</b>手机还没有任何通道，远程安装用不上 —— 请在电脑上插 USB 跑一次程序目录里的
+      <code>安装HarmoTail.bat</code>，装完用页面上的密钥登录入网，之后换版本就都能在网页上一键装。
+    </div>
   {% endif %}
 
   {% if unclaimed %}
