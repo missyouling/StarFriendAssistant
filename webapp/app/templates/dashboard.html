@@ -4,8 +4,8 @@
 
 <style>
   .stepper{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 18px}
-  .stepper .s{flex:1 1 150px;display:flex;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#101a2b;font-size:13px;color:var(--dim)}
-  .stepper .s b{display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;background:#1d2942;color:var(--fg);font-size:12px;flex:0 0 auto}
+  .stepper .s{flex:1 1 150px;display:flex;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(17,24,48,.72);font-size:13px;color:var(--dim)}
+  .stepper .s b{display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;background:rgba(30,40,78,.8);color:var(--fg);font-size:12px;flex:0 0 auto}
   .stepper .s.done{border-color:#2c6b45;background:#0f2318;color:#a8e9c3}
   .stepper .s.done b{background:#2c6b45;color:#fff}
   .stepper .s.now{border-color:var(--acc);color:var(--fg);box-shadow:0 0 0 1px rgba(79,141,253,.25) inset}
@@ -18,7 +18,7 @@
   .kv{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
   .kv td{border-top:1px solid var(--line);padding:7px 4px;vertical-align:top}
   .kv td:first-child{color:var(--dim);width:132px;white-space:nowrap}
-  .note{border-left:3px solid var(--line);padding:8px 12px;margin:10px 0;background:#101a2b;border-radius:0 10px 10px 0;font-size:13px;color:var(--dim)}
+  .note{border-left:3px solid var(--line);padding:8px 12px;margin:10px 0;background:rgba(17,24,48,.72);border-radius:0 10px 10px 0;font-size:13px;color:var(--dim)}
   .note code,td code{white-space:nowrap}
   .note.warn{border-color:#f6a623;color:#f2d9ae}
   .note.ok{border-color:#38c172;color:#b8ecc9}
@@ -27,7 +27,7 @@
   .big{width:100%;padding:12px;font-size:15px;border-radius:12px}
   details.card summary{cursor:pointer;color:var(--dim);font-size:14px}
   .shots{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}
-  .shots img{max-height:420px;border-radius:12px;border:1px solid var(--line);background:#0f1728;display:block}
+  .shots img{max-height:420px;border-radius:12px;border:1px solid var(--line);background:rgba(6,10,24,.86);display:block}
 </style>
 
 {% if request.query_params.get('err') %}
@@ -144,7 +144,7 @@
   {% endif %}
 
   {% for d in devices %}
-  <div class="card" style="margin:12px 0;background:#101a2b">
+  <div class="card" style="margin:12px 0;background:rgba(17,24,48,.72)">
     <div class="row" style="justify-content:space-between">
       <div>
         <b>{% if d.node_name == 'wireguard' %}我的手机（WireGuard）{% else %}{{ d.node_name }}{% endif %}</b>
@@ -198,12 +198,12 @@
   {% if devices %}
   <form method="post" action="/task/start" class="row" style="align-items:flex-end">
     <label class="dim">设备<br>
-      <select name="device_id" style="padding:9px;border-radius:10px;background:#0f1728;color:var(--fg);border:1px solid var(--line)">
+      <select name="device_id" style="padding:9px;border-radius:10px;background:rgba(6,10,24,.86);color:var(--fg);border:1px solid var(--line)">
         {% for d in devices %}<option value="{{ d.id }}">{% if d.node_name == 'wireguard' %}我的手机（{{ d.ip }}）{% else %}{{ d.node_name }}{% endif %}</option>{% endfor %}
       </select>
     </label>
     <label class="dim">作物<br>
-      <select name="crop" style="padding:9px;border-radius:10px;background:#0f1728;color:var(--fg);border:1px solid var(--line)">
+      <select name="crop" style="padding:9px;border-radius:10px;background:rgba(6,10,24,.86);color:var(--fg);border:1px solid var(--line)">
         {% for c in crops %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
       </select>
     </label>
@@ -220,7 +220,7 @@
     <form method="post" action="/task/stop" style="margin:0"><button>停止任务</button></form>
     <span class="dim" id="tstate">状态：未启动</span>
   </div>
-  <pre id="tlog" class="dim" style="white-space:pre-wrap;margin:10px 0 0;max-height:280px;overflow:auto;background:#0f1728;border:1px solid var(--line);border-radius:10px;padding:10px">暂无日志</pre>
+  <pre id="tlog" class="dim" style="white-space:pre-wrap;margin:10px 0 0;max-height:280px;overflow:auto;background:rgba(6,10,24,.86);border:1px solid var(--line);border-radius:10px;padding:10px">暂无日志</pre>
   <div class="note">任务跑起来后，手机要保持<strong>屏幕常亮、星友 App 在前台、WireGuard 后台常驻</strong>。断网、锁屏被杀、切后台都会让自动化停在原地等重连。</div>
 </div>
 
