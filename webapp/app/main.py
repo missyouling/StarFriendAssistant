@@ -1309,7 +1309,7 @@ def _wol_snapshot(user) -> dict:
         out["phone"] = dev.device or dev.address
         port = dev.ensure_wol_forward()
         out["forward_ok"] = True
-        out["forward"] = f"tcp:{port} → 手机 28766"
+        out["forward"] = f"tcp:{port} → 手机 {dev.WOL_REMOTE_PORT}"
         tcp = WolTcp(threading.Event(), port=int(port), timeout=4)
         ping = tcp.request("ping")
         ok = bool(ping.get("ok")) and ping.get("protocol") == 2
