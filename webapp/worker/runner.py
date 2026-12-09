@@ -79,6 +79,7 @@ class TaskSession:
         self.stop = threading.Event()
         self.logs = deque(maxlen=800)
         self.state = "starting"
+        self.idle_released = False
         self.error = ""
         self.started = time.time()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -174,6 +175,9 @@ class TaskSession:
         endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting"):
             time.sleep(45)
+            # 长等待期通道已回收，别让保活线程把它重新拉起来
+            if getattr(self, "idle_released", False):
+                continue
             try:
                 device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
                 device.command("shell", "power-shell", "timeout", "-o", "7200000", timeout=15,
@@ -184,19 +188,28 @@ class TaskSession:
                 pass
 
     def wait(self, seconds):
-        """长等待时把 hdc 会话放掉（frp 隧道常连，不影响手机侧），到点前再连回来。"""
+        """长等待时把本用户的 hdc server 停掉（frp 隧道常连，手机侧不受影响），到点再拉起。"""
         release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
-        if seconds < release_after or self.device is None:
+        endpoint = self.paths.get("endpoint")
+        if seconds < release_after or endpoint is None or self.device is None:
             return super().wait(seconds)
-        address = getattr(self.device, "device", None) or self.device.address
-        try:
-            self.device.command("tconn", "-d", address, timeout=20, check_output=False)
-            self.log(f"等待 {seconds:g} 秒，先断开 hdc 会话省资源（隧道保持，到点自动连回）")
-        except Exception as exc:
-            self.log(f"等待期断开 hdc 失败（不影响任务）：{exc}")
-            return super().wait(seconds)
-        if self.stop.wait(seconds):
+        if self.stop.is_set():
             raise FarmStopped('已暂停。')
+        released = False
+        try:
+            released = endpoint.release()
+        except Exception as exc:
+            self.log(f"等待期回收 hdc 通道失败（不影响任务）：{exc}")
+        if not released:
+            return super().wait(seconds)
+        self.idle_released = True
+        try:
+            self.log(f"等待 {seconds:g} 秒，已回收本账号 hdc 通道省内存（隧道保持，到点自动连回）")
+            if self.stop.wait(seconds):
+                raise FarmStopped('已暂停。')
+        finally:
+            self.idle_released = False
+        endpoint.ensure_server()
         self.device.connect()
         self.log("等待结束，已重新连接手机")
 

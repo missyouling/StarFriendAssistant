@@ -58,6 +58,25 @@ class Endpoint:
         finally:
             sock.close()
 
+    def release(self) -> bool:
+        """长等待期把本用户的 hdc server 停掉，真正释放内存；用时再 ensure_server 拉起。"""
+        with self.lock:
+            if not self._alive():
+                self._server = False
+                return True
+            try:
+                subprocess.run([self.hdc, "kill"], env=self.env, capture_output=True,
+                               text=True, timeout=20, check=False)
+            except Exception:
+                return False
+            for _ in range(30):
+                if not self._alive():
+                    self._server = False
+                    return True
+                time.sleep(0.1)
+            self._server = False
+            return not self._alive()
+
     def ensure_server(self) -> None:
         with self.lock:
             self.last_used = time.time()
