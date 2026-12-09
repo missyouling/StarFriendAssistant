@@ -50,6 +50,8 @@ def current_user(request: Request) -> dict | None:
 def render(request: Request, name: str, **ctx):
     ctx.setdefault("user", current_user(request))
     ctx.setdefault("harmotail_url", config.HARTAIL_URL)
+    ctx.setdefault("wgate_url", config.WGATE_URL)
+    ctx.setdefault("android_wg_url", config.ANDROID_WG_URL)
     return templates.TemplateResponse(request, name, ctx)
 
 
@@ -316,6 +318,22 @@ def harmotail_qr():
     from qrcode.image.svg import SvgPathImage
 
     img = qrcode.make(config.HARTAIL_URL, image_factory=SvgPathImage, box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(
+        buf.getvalue(),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/wgate-qr.svg")
+def wgate_qr():
+    """WGate（鸿蒙原生 WireGuard）应用市场详情页二维码。"""
+    import qrcode
+    from qrcode.image.svg import SvgPathImage
+
+    img = qrcode.make(config.WGATE_URL, image_factory=SvgPathImage, box_size=10, border=2)
     buf = io.BytesIO()
     img.save(buf)
     return Response(

@@ -38,3 +38,10 @@ USER_DATA_ROOT = Path(os.environ.get("SFA_USERS", str(Path.home() / ".local/shar
 
 # WireGuard 入网（服务端 wg0，手机侧只需导入 conf/扫码）
 WG_ENDPOINT = os.environ.get("SFA_WG_ENDPOINT", "129.225.138.42:51820")
+
+# 鸿蒙原生 WireGuard 客户端 WGate（维门），华为应用市场已上架
+WGATE_URL = os.environ.get(
+    "WGATE_URL", "https://appgallery.huawei.com/app/detail?id=com.wgate.app"
+)
+# 备用：安卓版 WireGuard 官方 APK（在卓易通里装）
+ANDROID_WG_URL = os.environ.get("ANDROID_WG_URL", "https://download.wireguard.com/android-client/")

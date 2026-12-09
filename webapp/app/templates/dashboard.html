@@ -19,6 +19,7 @@
   .kv td{border-top:1px solid var(--line);padding:7px 4px;vertical-align:top}
   .kv td:first-child{color:var(--dim);width:132px;white-space:nowrap}
   .note{border-left:3px solid var(--line);padding:8px 12px;margin:10px 0;background:#101a2b;border-radius:0 10px 10px 0;font-size:13px;color:var(--dim)}
+  .note code,td code{white-space:nowrap}
   .note.warn{border-color:#f6a623;color:#f2d9ae}
   .note.ok{border-color:#38c172;color:#b8ecc9}
   ol.how{margin:6px 0 0;padding-left:22px;font-size:14px}
@@ -43,42 +44,40 @@
 <!-- ================= 1. 客户端 ================= -->
 <div class="card">
   <h2>1. 手机装 WireGuard 客户端</h2>
-  <p class="dim">客户端只负责把手机接进云端内网（<code>10.66.0.0/24</code>），不接管你手机正常上网。下面按你的机型选一个标签。</p>
+  <p class="dim">客户端只负责把手机接进云端内网（<code>10.66.0.0/24</code>），不接管你手机正常上网。鸿蒙星空是鸿蒙专属元服务，被控手机只能是鸿蒙，所以这里只有一种主路径。</p>
 
-  <div class="tabs" data-group="client">
-    <button class="on" data-pane="c-harmony">鸿蒙 HarmonyOS NEXT</button>
-    <button data-pane="c-android">安卓</button>
-    <button data-pane="c-ios">苹果 iOS</button>
+  <div class="note ok">
+    <b>推荐：WGate（维门）· 鸿蒙原生 WireGuard 客户端</b><br>
+    已在华为应用市场上架，搜「WGate」或「维门」直接安装，<strong>不需要卓易通、不需要侧载</strong>。
+    支持扫码导入、<code>.conf</code> 文件导入、自动隧道（连上网络自动拉隧道）、通知栏与桌面卡片看状态。
   </div>
 
-  <div class="pane on" id="c-harmony">
-    <p class="dim">纯血鸿蒙没有官方 WireGuard 客户端，用「卓易通」装 Android 版即可，这是目前最省事的路子。</p>
-    <ol class="how">
-      <li>手机上打开<strong>卓易通</strong>（鸿蒙的安卓兼容环境）。</li>
-      <li>在卓易通里安装 <strong>WireGuard</strong>（应用市场搜不到就用 <code>wireguard.com/install</code> 的 APK 装）。</li>
-      <li>打开 WireGuard → 右下角 <code>+</code> → <strong>扫描二维码</strong> → 扫第 2 步的码。</li>
-      <li>给配置起个名字（比如「星友助手」）→ 保存 → 把开关打开。</li>
+  <div class="row" style="align-items:flex-start;gap:18px;margin-top:14px">
+    <div style="text-align:center">
+      <a href="{{ wgate_url }}" target="_blank" rel="noreferrer">
+        <img src="/wgate-qr.svg" alt="WGate 应用市场下载二维码" style="width:150px;height:150px;background:#fff;padding:8px;border-radius:12px;display:block">
+      </a>
+      <div class="dim" style="margin-top:6px">手机扫码打开应用市场</div>
+    </div>
+    <div class="dim" style="flex:1;min-width:240px">
+      <b style="color:var(--fg)">安装后怎么导入</b>
+      <ol class="how">
+        <li>打开 WGate → 底部「隧道」页 → 右上角 <code>+</code>。</li>
+        <li>选「<strong>扫描二维码</strong>」扫第 2 步的码；或用「<strong>从文件导入</strong>」选下载的 <code>.conf</code>。</li>
+        <li>导入时会问隧道名，随便填（比如「星友助手」），然后回到列表点这条隧道连上。</li>
+      </ol>
+      <div style="margin-top:8px;word-break:break-all"><a href="{{ wgate_url }}" target="_blank" rel="noreferrer">{{ wgate_url }}</a></div>
+    </div>
+  </div>
+
+  <details style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px">
+    <summary class="dim" style="cursor:pointer">备选路径：卓易通 + 安卓版 WireGuard（应用市场搜不到 WGate 时再用）</summary>
+    <ol class="how" style="margin-top:8px">
+      <li>打开<strong>卓易通</strong>，在里面装安卓版 WireGuard：官方 APK 直链 <a href="{{ android_wg_url }}" target="_blank" rel="noreferrer">{{ android_wg_url }}</a>。</li>
+      <li>打开 WireGuard → 右下角 <code>+</code> → 扫描二维码 → 保存 → 打开开关。</li>
     </ol>
-    <div class="note">卓易通里的应用要给它<strong>后台运行 / 自启动</strong>权限，否则锁屏一段时间会被杀掉，云端就连不上手机了。</div>
-  </div>
-
-  <div class="pane" id="c-android">
-    <ol class="how">
-      <li>应用市场搜 <strong>WireGuard</strong>，或到官网 <code>wireguard.com/install</code> 下载 APK。</li>
-      <li>打开 → 右下角 <code>+</code> → <strong>扫描二维码</strong>。</li>
-      <li>命名保存 → 打开开关 → 允许 VPN 连接请求。</li>
-    </ol>
-    <div class="note warn">安卓手机<strong>不能</strong>作为被控端：助手的自动化走的是鸿蒙的 hdc 调试协议，安卓没有这个通道。安卓只适合你自己验证入网是否通。</div>
-  </div>
-
-  <div class="pane" id="c-ios">
-    <ol class="how">
-      <li>App Store 搜 <strong>WireGuard</strong>（开发者 WireGuard Development Team，免费）。</li>
-      <li>打开 → 右上角 <code>+</code> → <strong>从二维码创建</strong> / 从文件导入。</li>
-      <li>首次添加会要求允许 VPN 配置，点允许 → 打开开关。</li>
-    </ol>
-    <div class="note warn">iPhone 同样<strong>不能</strong>作为被控端，助手依赖 hdc，iOS 没有对应通道。iPhone 只用于入网验证。</div>
-  </div>
+    <div class="note warn">卓易通跑的是安卓兼容层，耗电、被系统杀后台的概率都比原生 WGate 高，能用 WGate 就别用这条。</div>
+  </details>
 </div>
 
 <!-- ================= 2. 扫码入网 ================= -->
@@ -108,46 +107,24 @@
       <div class="row" style="margin-top:10px"><button onclick="pollWg(true)">刷新状态</button><span class="dim">连上后这里会自动变成「已连接」。</span></div>
     </div>
   </div>
-  <div class="note">扫完码别忘了<strong>把 WireGuard 的开关打开</strong>。开关打开后 30 秒内本页状态应变成「已连接」，没变就是没连上（检查手机是否能上网、是否装的是 Android 版客户端）。</div>
+  <div class="note">在 WGate 里扫这张码（或用「从文件导入」选 <code>.conf</code>），保存后<strong>点隧道把开关打开</strong>。开关打开后 30 秒内本页状态应变成「已连接」，没变就是没连上 —— 先看 WGate 里这条隧道的握手时间与日志，再回来刷新。</div>
 </div>
 
 <!-- ================= 3. 开发者调试 ================= -->
 <div class="card">
   <h2>3. 手机打开无线调试</h2>
-  <p class="dim">云端要靠 hdc 连手机，需要手机开启「无线调试」并保持屏幕外也能被连。</p>
+  <p class="dim">云端要靠 hdc 连手机，需要手机开启「无线调试」。</p>
 
-  <div class="tabs" data-group="dev">
-    <button class="on" data-pane="d-harmony">鸿蒙</button>
-    <button data-pane="d-android">安卓</button>
-    <button data-pane="d-ios">苹果 iOS</button>
-  </div>
+  <ol class="how">
+    <li>设置 → <strong>关于本机</strong> → 连续点击「软件版本」<strong>7 次</strong> → 输入锁屏密码，提示「已处于开发者模式」。</li>
+    <li>设置 → 系统 → <strong>开发者选项</strong> → 打开「<strong>USB 调试</strong>」和「<strong>无线调试</strong>」。</li>
+    <li>进入「无线调试」页，记下页面上显示的 <strong>IP 地址和端口</strong>（形如 <code>10.66.0.2:42555</code>）。</li>
+    <li>把<strong>端口号</strong>填到第 4 步的设备卡片里（IP 由云端自动取隧道地址，不用填）。</li>
+  </ol>
 
-  <div class="pane on" id="d-harmony">
-    <ol class="how">
-      <li>设置 → <strong>关于本机</strong> → 连续点击「软件版本」<strong>7 次</strong> → 输入锁屏密码，提示「已处于开发者模式」。</li>
-      <li>设置 → 系统 → <strong>开发者选项</strong> → 打开「<strong>USB 调试</strong>」和「<strong>无线调试</strong>」。</li>
-      <li>进入「无线调试」页，记下页面上显示的 <strong>IP 地址和端口</strong>（形如 <code>10.66.0.2:42555</code>）。</li>
-      <li>把<strong>端口号</strong>填到第 4 步的设备卡片里（IP 由云端自动取隧道地址，不用填）。</li>
-    </ol>
-    <div class="note warn">端口不是固定的：手机重启、切换网络、关掉再开无线调试，端口都会变，变了要回来重填一次。</div>
-    <div class="note">手机上「无线调试」页面显示的 IP 可能是手机自己的局域网地址，这没关系，只要 WireGuard 连着，云端用隧道地址 <code>{{ wg_ip or "10.66.0.x" }}</code> 就能连上同一个端口。</div>
-  </div>
-
-  <div class="pane" id="d-android">
-    <ol class="how">
-      <li>设置 → 关于手机 → 连点「版本号」7 次 → 开发者选项 → 打开「无线调试」。</li>
-      <li>安卓用的是 adb 协议，助手用的是 hdc，<strong>两者不通用</strong>。</li>
-    </ol>
-    <div class="note warn">结论：安卓可以按上面开无线调试，但助手<strong>连不上、也控制不了</strong>安卓手机。要跑种植/收获，被控手机必须是鸿蒙。</div>
-  </div>
-
-  <div class="pane" id="d-ios">
-    <ol class="how">
-      <li>iOS 的「开发者模式」在 设置 → 隐私与安全性 → 开发者模式，且需要连接 Xcode 才会出现。</li>
-      <li>iOS 没有 hdc / adb 这类可远程调试的通道。</li>
-    </ol>
-    <div class="note warn">结论：iPhone 只能入网，不能作为被控端。</div>
-  </div>
+  <div class="note warn">端口不是固定的：手机重启、切换网络、关掉再开无线调试，端口都会变，变了要回来重填一次。</div>
+  <div class="note">手机上「无线调试」页面显示的 IP 通常是手机自己的局域网地址，这没关系 —— 只要 WireGuard 连着，云端用隧道地址 <code>{{ wg_ip or "10.66.0.x" }}</code> 就能连上同一个端口。</div>
+  <div class="note warn">还要防系统杀 VPN：设置 → 应用和服务 → 应用管理 → WGate → 电池 → 选「允许后台活动」，并把 WGate 的隧道开关保持常开。VPN 一旦被挂起，云端就会连不上手机。</div>
 </div>
 
 <!-- ================= 4. 连接与功能 ================= -->
@@ -270,19 +247,6 @@
 </details>
 
 <script>
-// 标签页
-document.querySelectorAll('.tabs').forEach(box => {
-  box.addEventListener('click', e => {
-    const btn = e.target.closest('button[data-pane]');
-    if(!btn) return;
-    box.querySelectorAll('button[data-pane]').forEach(b => b.classList.toggle('on', b === btn));
-    const group = box.dataset.group;
-    document.querySelectorAll('.pane').forEach(p => {
-      if(p.id.startsWith(group === 'client' ? 'c-' : 'd-')) p.classList.toggle('on', p.id === btn.dataset.pane);
-    });
-  });
-});
-
 async function testConn(id, btn){
   btn.disabled = true; const old = btn.innerText; btn.innerText = "测试中…";
   try{
