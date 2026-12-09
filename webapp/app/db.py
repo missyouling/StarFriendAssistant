@@ -42,6 +42,23 @@ CREATE TABLE IF NOT EXISTS frp_ports (
     remote_port INTEGER NOT NULL,
     created_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_friends (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    friend_id  TEXT NOT NULL,
+    note       TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(user_id, friend_id)
+);
+CREATE TABLE IF NOT EXISTS friend_pool (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    friend_id  TEXT UNIQUE NOT NULL,
+    note       TEXT,
+    source     TEXT,
+    created_by INTEGER,
+    uses       INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
 """
 
 

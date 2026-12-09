@@ -27,6 +27,9 @@ TAILNET_NAME = os.environ.get("TAILNET_NAME", "arm-game.tailea6ed.ts.net")
 FRP_SERVER = os.environ.get("SFA_FRP_SERVER", "129.225.138.42")
 FRP_APP_HINT = os.environ.get("SFA_FRP_APP_HINT", "frp助手")
 
+# 好友仓库管理员（逗号分隔的注册邮箱）
+ADMIN_EMAILS = os.environ.get("SFA_ADMIN_EMAILS", "86756610@qq.com")
+
 SECRET_KEY = os.environ.get("SFA_SECRET_KEY", "dev-change-me")
 DB_PATH = os.environ.get("SFA_DB", str(Path.home() / ".local/share/sfa/sfa.db"))
 HDC_BIN = os.environ.get("SFA_HDC", "/opt/sfa/bin/hdc")

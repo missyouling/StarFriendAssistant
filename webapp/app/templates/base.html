@@ -5,23 +5,58 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}星友助手{% endblock %}</title>
 <style>
-:root{--bg:#0b1220;--card:#151d2e;--line:#243049;--fg:#e6ecf7;--dim:#8b9ab5;--acc:#4f8dfd;--ok:#38c172;--warn:#f6a623}
+:root{--bg:#05070f;--card:rgba(17,24,48,.72);--line:rgba(122,160,255,.16);--fg:#e8eeff;--dim:#93a1c9;--acc:#63e6ff;--ok:#5ff0c8;--warn:#ffd479}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;position:relative;min-height:100vh}
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(1000px 620px at 84% -14%, rgba(112,74,230,.34), transparent 68%),
+    radial-gradient(820px 560px at 4% 108%, rgba(0,168,196,.24), transparent 70%),
+    radial-gradient(1.4px 1.4px at 12% 18%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 34% 42%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.6px 1.6px at 58% 12%, #e8f3ff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 76% 34%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1.5px 1.5px at 88% 62%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 22% 74%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.6px 1.6px at 64% 84%, #dfefff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 42% 92%, rgba(255,255,255,.7), transparent 60%);
+  opacity:.8}
+body::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(520px 520px at 88% 88%, rgba(96,140,255,.18), rgba(96,140,255,.05) 62%, transparent 72%),
+    radial-gradient(760px 200px at 50% 50%, rgba(160,120,255,.10), transparent 70%),
+    radial-gradient(2px 2px at 8% 46%, #fff, transparent 62%),
+    radial-gradient(2px 2px at 92% 20%, #fff, transparent 62%),
+    radial-gradient(1.8px 1.8px at 46% 8%, #fff, transparent 62%),
+    radial-gradient(2px 2px at 70% 74%, #dff0ff, transparent 62%),
+    radial-gradient(1.8px 1.8px at 30% 62%, #fff, transparent 62%)}
+.planet-deco{position:fixed;right:-120px;bottom:-140px;width:460px;height:460px;border-radius:50%;z-index:0;pointer-events:none;
+  background:radial-gradient(circle at 32% 28%, #4a6ee0 0%, #2b3a86 42%, #131a3c 72%, #0a0f22 100%);
+  box-shadow:0 0 90px 10px rgba(90,130,255,.22), inset -26px -18px 60px rgba(0,0,0,.6)}
+.planet-deco::after{content:"";position:absolute;left:-16%;top:44%;width:132%;height:26%;border-radius:50%;
+  border:2px solid rgba(140,190,255,.34);transform:rotate(-18deg);filter:blur(.2px)}
+body>*{position:relative;z-index:1}
 a{color:var(--acc);text-decoration:none}
 .wrap{max-width:940px;margin:0 auto;padding:32px 20px 64px}
-.nav{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
+.nav{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line);
+  background:rgba(8,12,26,.6);backdrop-filter:blur(10px)}
 .brand{font-weight:700;letter-spacing:.5px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:16px 0}
+.card{background:linear-gradient(180deg,var(--card),rgba(11,16,34,.82));border:1px solid var(--line);border-radius:16px;
+  padding:22px;margin:16px 0;box-shadow:0 24px 48px -34px rgba(0,0,0,.95)}
 h1{font-size:24px;margin:0 0 8px}
 h2{font-size:17px;margin:0 0 12px}
 .dim{color:var(--dim);font-size:13px}
-input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0f1728;color:var(--fg);margin:6px 0 14px}
-button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:#1d2942;color:var(--fg);cursor:pointer}
-button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
-button.danger{background:#3a1e26;border-color:#5b2b36;color:#ff8b9a}
+input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid rgba(122,160,255,.24);background:rgba(6,10,24,.86);
+  color:var(--fg);margin:6px 0 14px;font-family:inherit}
+input:focus{outline:none;border-color:rgba(99,230,255,.7);box-shadow:0 0 0 3px rgba(99,230,255,.12)}
+button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.04);
+  color:var(--fg);cursor:pointer;font-family:inherit}
+button:hover{background:rgba(99,230,255,.1);border-color:rgba(99,230,255,.4)}
+button.primary{background:linear-gradient(180deg,#8af0ff,#4dded6);border-color:transparent;color:#04121c;font-weight:800}
+button.danger{background:rgba(255,128,152,.1);border-color:rgba(255,128,152,.4);color:#ff9db0}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-code,.key{font-family:ui-monospace,Consolas,monospace;background:#0f1728;border:1px solid var(--line);border-radius:8px;padding:2px 6px;font-size:13px;word-break:break-all}
+code,.key{font-family:ui-monospace,Consolas,monospace;background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);
+  border-radius:8px;padding:2px 6px;font-size:13px;word-break:break-all;color:#a9ecff}
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
 .tag.on{color:#9ff0bd;border-color:#2c6b45;background:#12291d}
 .tag.off{color:#ffb0b0;border-color:#6b2c2c;background:#2a1414}
@@ -31,6 +66,7 @@ code,.key{font-family:ui-monospace,Consolas,monospace;background:#0f1728;border:
 </style>
 </head>
 <body>
+<div class="planet-deco" aria-hidden="true"></div>
 <div class="nav">
   <div class="brand">星友助手 · Web</div>
   <div class="row">

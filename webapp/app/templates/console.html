@@ -3,115 +3,216 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>星空助手 · 自动种植</title>
+<title>星空助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</title>
 <style>
 :root{
-  --bg:#f2f5f9; --rail:#172238; --line:#e0e7ef; --card-line:#dce5ef; --rule:#e7edf4;
-  --ink:#203048; --ink-strong:#142238; --muted:#50627b; --small:#53657c;
-  --accent:#136c66; --accent-dark:#0e5954; --tag-ink:#17645f; --tag-bg:#e9f4f1;
-  --state-ink:#465a74; --state-bg:#edf1f6;
+  --bg:#05070f; --deep:#070b19;
+  --panel:rgba(17,24,48,.72); --panel-2:rgba(11,16,34,.82);
+  --line:rgba(122,160,255,.14); --line-2:rgba(122,160,255,.24);
+  --ink:#e8eeff; --ink-strong:#ffffff; --muted:#9aa9cf; --small:#7b8ab4;
+  --accent:#63e6ff; --accent-2:#a78bfa; --accent-ink:#04121c;
+  --ok:#5ff0c8; --warn:#ffd479; --bad:#ff8098;
+  --glow:0 0 26px rgba(99,230,255,.22);
+  --radius:16px;
 }
 *{box-sizing:border-box}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);
-  font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);position:relative;
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
 a{color:inherit;text-decoration:none}
-.shell{display:flex;min-height:100vh}
+
+/* 星空底：宇宙 / 银河 / 星球 */
+.stars{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;
+  background:
+    radial-gradient(1200px 720px at 84% -14%, rgba(112,74,230,.40), transparent 68%),
+    radial-gradient(980px 660px at 2% 110%, rgba(0,168,196,.28), transparent 70%),
+    radial-gradient(760px 500px at 46% 44%, rgba(56,78,178,.20), transparent 76%);}
+/* 星球：右上角带光环的大行星 */
+.stars::after{content:"";position:absolute;width:520px;height:520px;right:-120px;top:-170px;border-radius:50%;
+  background:radial-gradient(circle at 34% 30%, #9ad4ff 0%, #4d7fe0 32%, #1d2f72 62%, #070c1e 88%);
+  box-shadow:0 0 120px rgba(96,150,255,.35), inset -40px -52px 90px rgba(0,0,0,.75);
+  opacity:.42;transform:rotate(-12deg)}
+.planet-ring{position:fixed;z-index:0;pointer-events:none;right:-210px;top:20px;width:760px;height:240px;
+  border-radius:50%;border:2px solid rgba(167,139,250,.30);
+  box-shadow:0 0 40px rgba(167,139,250,.18), inset 0 0 30px rgba(99,230,255,.12);
+  transform:rotate(-22deg);opacity:.55}
+.moon{position:fixed;z-index:0;pointer-events:none;left:170px;bottom:80px;width:78px;height:78px;border-radius:50%;
+  background:radial-gradient(circle at 36% 32%, #cfe4ff, #6f8ec9 45%, #17213d 90%);
+  box-shadow:0 0 34px rgba(150,190,255,.28);opacity:.35}
+.stars::before{content:"";position:absolute;inset:-10%;
+  background-image:
+    radial-gradient(1.5px 1.5px at 8% 14%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 22% 32%, rgba(255,255,255,.85), transparent 60%),
+    radial-gradient(1.8px 1.8px at 35% 9%, #dff6ff, transparent 60%),
+    radial-gradient(1.1px 1.1px at 48% 26%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(1.7px 1.7px at 63% 16%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 76% 38%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.6px 1.6px at 88% 12%, #e7f2ff, transparent 60%),
+    radial-gradient(1.1px 1.1px at 92% 58%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1.5px 1.5px at 14% 62%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 30% 78%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.7px 1.7px at 55% 70%, #d9ecff, transparent 60%),
+    radial-gradient(1.1px 1.1px at 70% 86%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(1.6px 1.6px at 84% 74%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 4% 88%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(900px 520px at 68% 30%, rgba(167,139,250,.10), transparent 70%);
+  opacity:.9;animation:twinkle 9s ease-in-out infinite alternate}
+@keyframes twinkle{from{opacity:.45}to{opacity:.85}}
+@media (prefers-reduced-motion: reduce){.stars::before{animation:none;opacity:.7}}
+
+.shell{position:relative;z-index:1;display:flex;min-height:100vh}
 
 /* 左侧栏 */
-.rail{width:240px;flex:0 0 240px;background:var(--rail);display:flex;flex-direction:column;padding:14px 0 10px}
-.brand{display:flex;align-items:center;gap:10px;padding:6px 16px 18px;color:#fff;font-size:17px;font-weight:700}
-.mark{width:30px;height:30px;border-radius:9px;background:#cfe9e8;display:flex;align-items:center;justify-content:center;color:#136c66;font-size:15px;font-weight:700}
-.group{color:#aab9d0;font-size:12px;padding:14px 20px 6px;letter-spacing:.4px}
-.nav{display:flex;align-items:center;gap:10px;height:40px;margin:2px 8px;padding:0 11px;border-radius:8px;
-  border:1px solid transparent;color:#c0cee3;font-size:14px;cursor:pointer}
-.nav:hover{background:#25344e;border-color:#455d7b;color:#fff}
-.nav.on{background:#2b425a;border-color:#46637e;color:#fff;font-weight:700}
-.nav.off{opacity:.45;cursor:not-allowed}
+.rail{width:238px;flex:0 0 238px;display:flex;flex-direction:column;padding:16px 0 12px;
+  background:linear-gradient(180deg,rgba(9,13,30,.94),rgba(6,9,22,.96));
+  border-right:1px solid var(--line);backdrop-filter:blur(8px)}
+.brand{display:flex;align-items:center;gap:11px;padding:4px 16px 20px;color:#fff;font-size:17px;font-weight:700;
+  letter-spacing:.02em}
+.mark{width:32px;height:32px;border-radius:50%;position:relative;flex:0 0 32px;
+  background:radial-gradient(circle at 32% 28%, #b7f3ff 2%, #4aa8ff 38%, #1e46a8 68%, #0a1430 100%);
+  box-shadow:0 0 18px rgba(99,230,255,.35), inset -3px -4px 10px rgba(0,0,0,.55);
+  display:flex;align-items:center;justify-content:center;color:#04121c;font-size:12px;font-weight:800}
+.mark::after{content:"";position:absolute;inset:-6px;border-radius:50%;
+  border:1px solid rgba(167,139,250,.45);transform:rotate(-18deg);box-shadow:0 0 14px rgba(167,139,250,.3)}
+.group{color:var(--small);font-size:11.5px;padding:14px 20px 6px;letter-spacing:.14em}
+.nav{display:flex;align-items:center;gap:10px;height:40px;margin:2px 8px;padding:0 11px;border-radius:9px;
+  border:1px solid transparent;color:#a9badb;font-size:14px;cursor:pointer;transition:background .18s,color .18s}
+.nav:hover{background:rgba(99,230,255,.08);border-color:rgba(99,230,255,.18);color:#fff}
+.nav.on{background:linear-gradient(90deg,rgba(99,230,255,.16),rgba(99,230,255,.02));
+  border-color:rgba(99,230,255,.35);color:#fff;font-weight:700;box-shadow:inset 2px 0 0 var(--accent)}
+.nav .ico{width:18px;text-align:center;opacity:.9}
 .spacer{flex:1}
-.rail-rule{height:1px;background:#33415b;margin:10px 14px}
+.rail-rule{height:1px;background:var(--line);margin:10px 14px}
 
 /* 主区 */
 .main{flex:1;display:flex;flex-direction:column;min-width:0}
-.bar{height:56px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;
-  justify-content:space-between;padding:0 22px;flex:0 0 56px}
-.crumb{color:var(--ink-strong);font-weight:600;font-size:14px}
-.bar-right{display:flex;align-items:center;gap:10px}
-.state{color:var(--state-ink);background:var(--state-bg);border-radius:6px;padding:3px 8px;font-size:12px}
-.state.run{color:var(--tag-ink);background:var(--tag-bg)}
-.errbar{margin:0 0 16px;padding:10px 14px;border:1px solid #e6c9c9;background:#fdf3f3;color:#a83333;
-  border-radius:9px;font-size:13px;line-height:1.5}
+.bar{height:58px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;flex:0 0 58px;
+  background:rgba(8,12,26,.6);border-bottom:1px solid var(--line);backdrop-filter:blur(10px)}
+.crumb{color:var(--ink-strong);font-weight:600;font-size:14px;letter-spacing:.01em}
+.crumb .sep{color:var(--small);margin:0 6px;font-weight:400}
+.bar-right{display:flex;align-items:center;gap:9px}
+.state{color:#c9d6f2;background:rgba(120,150,220,.12);border:1px solid rgba(120,150,220,.2);
+  border-radius:999px;padding:3px 10px;font-size:12px;white-space:nowrap}
+.state.run{color:#0b2a26;background:linear-gradient(180deg,#7ff2d8,#4fdcc0);border-color:transparent;
+  font-weight:700;box-shadow:0 0 16px rgba(95,240,200,.35)}
+.state.warn{color:#2a1f00;background:linear-gradient(180deg,#ffe6a6,#ffce5c);border-color:transparent;font-weight:700}
+.errbar{margin:0 0 16px;padding:11px 14px;border:1px solid rgba(255,128,152,.4);border-radius:12px;
+  background:rgba(255,128,152,.08);color:#ffc3ce;font-size:13px;line-height:1.5}
 
-.btn{height:34px;border:1px solid #d8e2ec;border-radius:8px;background:#fff;color:#263b56;
-  padding:0 13px;font-size:14px;cursor:pointer;font-family:inherit;white-space:nowrap}
-.btn:hover{background:#edf5f6;border-color:#a7bfc9}
-.btn:active{background:#dcecec}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
-.btn.primary:hover{background:var(--accent-dark)}
-.btn.danger{color:#a83333;border-color:#e6c9c9}
-.btn.sm{height:30px;font-size:13px;padding:0 10px}
+.btn{height:34px;border:1px solid var(--line-2);border-radius:9px;background:rgba(255,255,255,.03);
+  color:#d7e3ff;padding:0 14px;font-size:13.5px;cursor:pointer;font-family:inherit;white-space:nowrap;
+  transition:background .16s,border-color .16s,transform .16s}
+.btn:hover{background:rgba(99,230,255,.1);border-color:rgba(99,230,255,.45);color:#fff}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:linear-gradient(180deg,#8af0ff,#4dded6);border-color:transparent;color:var(--accent-ink);
+  font-weight:800;box-shadow:0 0 20px rgba(99,230,255,.28)}
+.btn.primary:hover{background:linear-gradient(180deg,#a5f5ff,#63e8df)}
+.btn.danger{color:#ff9db0;border-color:rgba(255,128,152,.35)}
+.btn.danger:hover{background:rgba(255,128,152,.12)}
+.btn.sm{height:28px;font-size:12.5px;padding:0 10px;border-radius:8px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
 
-.page{flex:1;overflow:auto;padding:22px 26px 90px}
-.head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:18px}
-.title{font-size:31px;font-weight:700;color:var(--ink-strong);margin:0 0 6px}
-.sub{color:var(--small);font-size:12px}
+.page{flex:1;overflow:auto;padding:26px 28px 92px}
+.head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:20px;gap:16px}
+.title{font-size:30px;font-weight:800;color:var(--ink-strong);margin:0 0 8px;letter-spacing:-.01em;
+  text-shadow:0 0 28px rgba(99,230,255,.16)}
+.sub{color:var(--muted);font-size:12.5px;max-width:720px}
 .head-actions{display:flex;align-items:center;gap:10px;padding-top:6px;flex:0 0 auto;white-space:nowrap}
 
-.card{background:#fff;border:1px solid var(--card-line);border-radius:13px;padding:18px 22px 20px;margin-bottom:16px}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel-2));
+  border:1px solid var(--line);border-radius:var(--radius);padding:18px 22px 20px;margin-bottom:16px;
+  box-shadow:0 24px 48px -34px rgba(0,0,0,.95), inset 0 1px 0 rgba(255,255,255,.04);
+  backdrop-filter:blur(10px)}
 .card-head{display:flex;align-items:center;gap:10px;margin-bottom:16px}
-.glyph{width:32px;height:32px;border-radius:8px;background:#e6f2f1;display:flex;align-items:center;
-  justify-content:center;font-size:15px}
-.section{font-size:17px;font-weight:700;color:var(--ink-strong)}
-.rule{height:1px;background:var(--rule);margin:14px 0}
+.glyph{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+  font-size:15px;background:radial-gradient(circle at 30% 25%,rgba(99,230,255,.28),rgba(99,230,255,.06));
+  border:1px solid rgba(99,230,255,.24)}
+.section{font-size:16.5px;font-weight:700;color:var(--ink-strong);letter-spacing:.01em}
+.rule{height:1px;background:var(--line);margin:14px 0}
 
 .grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(196px,1fr));gap:18px 20px}
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px 24px}
-.field label{display:flex;align-items:center;gap:5px;color:#2a3d55;font-size:13px;margin-bottom:8px;white-space:nowrap}
-.dot{width:14px;height:14px;border-radius:50%;border:1px solid #b9c6d6;color:#8496ab;font-size:10px;
-  display:inline-flex;align-items:center;justify-content:center;cursor:help}
-input.f,select.f{width:100%;height:36px;background:#fbfcfe;border:1px solid var(--card-line);
-  border-radius:8px;padding:0 10px;color:#21344e;font-size:14px;font-family:inherit}
-input.f:focus,select.f:focus{border-color:#137a76;outline:none}
-.hint{color:var(--small);font-size:12px;margin-top:6px}
+.field label{display:flex;align-items:center;gap:5px;color:#b8c6e6;font-size:12.5px;margin-bottom:8px;
+  white-space:nowrap;letter-spacing:.02em}
+.dot{width:14px;height:14px;border-radius:50%;border:1px solid rgba(150,175,225,.45);color:#8fa2c8;
+  font-size:10px;display:inline-flex;align-items:center;justify-content:center;cursor:help}
+input.f,select.f,textarea.f{width:100%;background:rgba(6,10,24,.86);border:1px solid var(--line-2);
+  border-radius:9px;padding:0 11px;color:#e8eeff;font-size:13.5px;font-family:inherit;height:36px;
+  transition:border-color .16s, box-shadow .16s}
+textarea.f{height:auto;padding:9px 11px;line-height:1.5;resize:vertical}
+input.f::placeholder,textarea.f::placeholder{color:#5f6f96}
+input.f:focus,select.f:focus,textarea.f:focus{border-color:rgba(99,230,255,.7);outline:none;
+  box-shadow:0 0 0 3px rgba(99,230,255,.12)}
+select.f option{background:#0b1024;color:#e8eeff}
+.hint{color:var(--small);font-size:12px;margin-top:8px;line-height:1.5}
 
-.check{display:flex;gap:9px;align-items:flex-start;color:#253650;font-size:14px;cursor:pointer}
-.check input{width:16px;height:16px;margin:3px 0 0;accent-color:#136c66;flex:0 0 16px}
-.check .desc{display:block;color:#758396;font-size:12px;margin-top:3px;line-height:1.45}
-.check.off{color:#758396;cursor:not-allowed}
+.check{display:flex;gap:9px;align-items:flex-start;color:#cdd9f4;font-size:13.5px;cursor:pointer}
+.check input{width:16px;height:16px;margin:3px 0 0;flex:0 0 16px;appearance:none;-webkit-appearance:none;
+  border-radius:5px;border:1px solid rgba(130,165,235,.55);background:rgba(6,10,24,.9);position:relative;
+  cursor:pointer;transition:background .16s,border-color .16s,box-shadow .16s}
+.check input:checked{background:linear-gradient(180deg,#8af0ff,#4dded6);border-color:transparent;
+  box-shadow:0 0 12px rgba(99,230,255,.45)}
+.check input:checked::after{content:"✓";position:absolute;inset:0;display:flex;align-items:center;
+  justify-content:center;font-size:11px;font-weight:900;color:#03201c}
+.check input:disabled{border-color:rgba(120,140,180,.28);background:rgba(255,255,255,.04);cursor:not-allowed}
+.check .desc{display:block;color:#7b8ab4;font-size:12px;margin-top:3px;line-height:1.45}
+.check.off{color:#5f6f96;cursor:not-allowed}
 
-.dock{position:fixed;left:240px;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);
-  padding:8px 22px;display:flex;align-items:center;gap:12px;font-size:12.5px;color:#3d5069}
-.dock .dot-live{width:7px;height:7px;border-radius:50%;background:#136c66}
+.dock{position:fixed;left:238px;right:0;bottom:0;z-index:2;padding:9px 24px;display:flex;align-items:center;gap:12px;
+  font-size:12.5px;color:#b7c5e6;background:rgba(7,11,24,.86);border-top:1px solid var(--line);
+  backdrop-filter:blur(10px)}
+.dock .dot-live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
 .dock .msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table.settings{width:100%;border-collapse:collapse;font-size:13.5px}
-table.settings td{padding:8px 6px;border-bottom:1px solid var(--rule);color:#2a3d55}
+table.settings{width:100%;border-collapse:collapse;font-size:13px}
+table.settings td{padding:9px 6px;border-bottom:1px solid var(--line);color:#c9d6f2}
 table.settings td:first-child{color:var(--muted);width:150px}
-code{background:#f4f7fb;border:1px solid var(--card-line);border-radius:5px;padding:1px 6px;font-size:12.5px}
+code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border-radius:6px;
+  padding:1px 6px;font-size:12.5px;color:#a9ecff}
+
+/* 好友页 */
+.cols{display:grid;grid-template-columns:1.15fr .85fr;gap:16px;align-items:stretch}
+@media (max-width:1180px){.cols{grid-template-columns:1fr}}
+.list{display:flex;flex-direction:column}
+.frow{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line)}
+.frow:last-child{border-bottom:0}
+.fid{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;color:#eaf3ff;letter-spacing:.02em}
+.fsub{color:var(--small);font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.facts{display:flex;gap:7px;flex:0 0 auto}
+.empty{color:var(--small);font-size:12.5px;padding:16px 2px;border:1px dashed var(--line);border-radius:12px;
+  text-align:center;margin-top:6px}
+.searchrow{margin-bottom:8px}
+.list.scroll{max-height:430px;overflow:auto}
+.admin{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.admin-h{color:var(--warn);font-size:12px;letter-spacing:.08em;margin-bottom:9px}
+.tagline{color:var(--small);font-size:12px}
 </style>
 </head>
 <body>
+<div class="stars" aria-hidden="true"></div>
+<div class="planet-ring" aria-hidden="true"></div>
+<div class="moon" aria-hidden="true"></div>
 <div class="shell">
   <aside class="rail">
     <div class="brand"><span class="mark">星</span>星空助手</div>
     <div class="group">任务</div>
-    <a class="nav" href="/console?tab=friend"><span>👥</span>好友添加</a>
-    <a class="nav on" href="/console"><span>🌱</span>自动种植</a>
-    <a class="nav" href="/console?tab=collect"><span>🧺</span>好友采集</a>
-    <a class="nav" title="暂未移植" href="/console?tab=wol"><span>🎵</span>抖音 · WOL</a>
+    <a class="nav {% if tab == 'friend' %}on{% endif %}" href="/console?tab=friend"><span class="ico">👥</span>好友添加</a>
+    <a class="nav {% if tab == 'farm' %}on{% endif %}" href="/console"><span class="ico">🌱</span>自动种植</a>
+    <a class="nav {% if tab == 'collect' %}on{% endif %}" href="/console?tab=collect"><span class="ico">🧺</span>好友采集</a>
+    <a class="nav {% if tab == 'wol' %}on{% endif %}" href="/console?tab=wol"><span class="ico">🎵</span>抖音 · WOL</a>
     <div class="group">管理</div>
-    <a class="nav" href="/console?tab=notify"><span>🔔</span>通知与推送</a>
-    <a class="nav" href="/console?tab=device"><span>⚙️</span>设备与设置</a>
+    <a class="nav {% if tab == 'notify' %}on{% endif %}" href="/console?tab=notify"><span class="ico">🔔</span>通知与推送</a>
+    <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
     <div class="spacer"></div>
     <div class="rail-rule"></div>
-    <a class="nav" href="#log"><span>📋</span>运行日志</a>
+    <a class="nav" href="#log"><span class="ico">📋</span>运行日志</a>
   </aside>
 
   <div class="main">
     <div class="bar">
-      <div class="crumb">任务 › 自动种植</div>
+      <div class="crumb">任务<span class="sep">›</span>{% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</div>
       <div class="bar-right">
         <span class="state">● TCP 连接模式</span>
-        {% if devices %}<span class="tag-inline state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
+        {% if devices %}<span class="state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
         <span class="state" id="capacityTag" title="当前运行任务 / 服务端上限">并发 –</span>
         <a class="btn" href="/setup">连接向导</a>
         <a class="btn" href="/logout">退出</a>
@@ -120,6 +221,95 @@ code{background:#f4f7fb;border:1px solid var(--card-line);border-radius:5px;padd
 
     <div class="page">
       {% if err %}<div class="errbar">⚠️ {{ err }}</div>{% endif %}
+
+      {% if tab == 'friend' %}
+      <div class="head">
+        <div>
+          <h1 class="title">好友添加</h1>
+          <div class="sub">把好友 ID 收进自己的清单，同时自动沉淀到公共好友仓库；下一步再接手机端的「寻友 → 点加好友」自动化。</div>
+        </div>
+        <div class="head-actions">
+          <span class="state" id="myCountTag">我的好友 {{ friends|length }}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">👥</span><span class="section">添加好友</span></div>
+        <div class="grid3">
+          <div class="field">
+            <label>好友 ID</label>
+            <input class="f" id="friendIdIn" placeholder="3–24 位字母 / 数字 / 下划线" autocomplete="off">
+          </div>
+          <div class="field">
+            <label>备注（可选）</label>
+            <input class="f" id="friendNoteIn" placeholder="例如：群里分享 / 自己的小号">
+          </div>
+          <div class="field">
+            <label>&nbsp;</label>
+            <button class="btn primary" style="width:100%;height:36px" onclick="addFriend(this)">＋ 加入清单</button>
+          </div>
+        </div>
+        <div class="hint" id="friendMsg">当前版本先把 ID 记下来并共享到仓库；等手机端寻友流程移植完，这里会多一个「直接在手机上添加」。</div>
+      </div>
+
+      <div class="cols">
+        <div class="card">
+          <div class="card-head">
+            <span class="glyph">⭐</span><span class="section">我的好友</span>
+            <span class="spacer"></span><span class="state" id="myCount">{{ friends|length }} 个</span>
+          </div>
+          <div class="list scroll" id="myList">
+            {% for f in friends %}
+            <div class="frow">
+              <div class="fid">{{ f.friend_id }}</div>
+              <div class="fsub">{{ f.note or '无备注' }}</div>
+              <div class="facts">
+                <button class="btn sm" onclick="copyId('{{ f.friend_id }}')">复制</button>
+                <button class="btn sm danger" onclick="delFriend('{{ f.friend_id }}', this)">移除</button>
+              </div>
+            </div>
+            {% endfor %}
+            {% if not friends %}<div class="empty">还没有好友。上面加一个，或从右边的公共仓库挑一个。</div>{% endif %}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="glyph">🌌</span><span class="section">公共好友仓库</span>
+            <span class="spacer"></span><span class="state" id="poolCount">{{ pool_total }} 个</span>
+          </div>
+          <div class="searchrow">
+            <input class="f" id="poolQ" placeholder="搜 ID 或备注" oninput="queuePoolSearch()">
+          </div>
+          <div class="list scroll" id="poolList">
+            {% for p in pool %}
+            <div class="frow">
+              <div class="fid">{{ p.friend_id }}</div>
+              <div class="fsub">{{ p.note or '无备注' }} · 已用 {{ p.uses }} 次</div>
+              <div class="facts">
+                <button class="btn sm primary" onclick="claim('{{ p.friend_id }}', this)">加入</button>
+                {% if is_admin %}<button class="btn sm danger" onclick="poolDelete('{{ p.friend_id }}', this)">删</button>{% endif %}
+              </div>
+            </div>
+            {% endfor %}
+            {% if not pool %}<div class="empty">仓库还是空的。你添加的好友 ID 会自动出现在这里。</div>{% endif %}
+          </div>
+
+          {% if is_admin %}
+          <div class="admin">
+            <div class="admin-h">管理员 · 批量导入 / 清理</div>
+            <textarea class="f" id="bulkIds" rows="3" placeholder="一行一个，或用逗号分隔"></textarea>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <input class="f" id="bulkNote" placeholder="统一备注（可选）">
+              <button class="btn primary" onclick="bulkImport(this)">导入仓库</button>
+            </div>
+            <div class="hint" id="adminMsg">管理员：{{ user_email }}</div>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+
+      {% elif tab == 'farm' %}
       <div class="head">
         <div>
           <h1 class="title">自动种植</h1>
@@ -226,29 +416,30 @@ code{background:#f4f7fb;border:1px solid var(--card-line);border-radius:5px;padd
         </div>
       </div>
 
-      <div class="card" id="device">
-        <div class="card-head"><span class="glyph">📱</span><span class="section">设备与连接</span></div>
-        {% for d in devices %}
-        <table class="settings">
-          <tr><td>设备名称</td><td><b>{% if d.node_name == 'frp' %}我的手机（穿透）{% else %}{{ d.node_name }}{% endif %}</b>
-            <span class="state {% if d.online %}run{% endif %}">{% if d.online %}在线{% else %}离线{% endif %}</span></td></tr>
-          <tr><td>穿透地址</td><td><code>{{ d.ip or "—" }}:{{ d.hdc_port or "—" }}</code></td></tr>
-          <tr><td>连接模式</td><td>TCP（hdc over frp 穿透）</td></tr>
-        </table>
-        <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
-          <button class="btn" onclick="testConn({{ d.id }}, this)">测试连接</button>
-          <button class="btn" onclick="shot({{ d.id }}, this)">看实时画面</button>
-          <button class="btn" onclick="diagnose({{ d.id }}, this)">一键自检</button>
-          <button class="btn" onclick="scanPort({{ d.id }}, this)">自动探测端口</button>
+      {% include "_device_card.html" %}
+
+      {% elif tab == 'device' %}
+      <div class="head">
+        <div>
+          <h1 class="title">设备与设置</h1>
+          <div class="sub">手机连接、实时画面与自检都在这里；账号与偏好设置见「自动种植」页。</div>
         </div>
-        <div class="hint" id="r{{ d.id }}"></div>
-        <img id="shot{{ d.id }}" style="display:none;max-width:260px;border:1px solid var(--card-line);border-radius:10px;margin-top:12px" alt="手机画面">
-        <pre id="log{{ d.id }}" style="display:none;background:#f7f9fc;border:1px solid var(--card-line);border-radius:10px;padding:12px;font-size:12.5px;white-space:pre-wrap;margin-top:12px"></pre>
-        {% endfor %}
-        {% if not devices %}
-        <div class="hint">还没有绑定手机。回「连接向导」完成穿透绑定。</div>
-        {% endif %}
       </div>
+      {% include "_device_card.html" %}
+
+      {% else %}
+      <div class="head">
+        <div>
+          <h1 class="title">{% if tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}抖音 · WOL{% endif %}</h1>
+          <div class="sub">这一页还没移植到网页端，桌面版对应的功能仍然在本地可用。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="glyph">🛰️</span><span class="section">建设中</span></div>
+        <div class="hint">当前网页端完成的是「好友添加 + 公共好友仓库」和「自动种植」。这个模块排在后面，先回
+          <a href="/console" style="color:var(--accent)">自动种植</a> 可以正常使用。</div>
+      </div>
+      {% endif %}
     </div>
 
     <div class="dock" id="log">
@@ -261,6 +452,7 @@ code{background:#f4f7fb;border:1px solid var(--card-line);border-radius:5px;padd
 
 <script>
 const CROPS = {{ crops|tojson }};
+const TAB = {{ tab|tojson }};
 function cropMinutes(name){
   const c = CROPS.find(x => x.name === name);
   return c ? c.minutes : 3;
@@ -282,11 +474,8 @@ async function toggleTask(){
   const running = btn.textContent.includes('暂停');
   btn.disabled = true;
   try{
-    if(running){
-      await fetch('/task/stop', {method:'POST'});
-    } else {
-      await fetch('/task/start', {method:'POST'});
-    }
+    if(running){ await fetch('/task/stop', {method:'POST'}); }
+    else { await fetch('/task/start', {method:'POST'}); }
   }catch(e){}
   setTimeout(()=>location.reload(), 600);
 }
@@ -330,6 +519,112 @@ async function scanPort(id, btn){
   }catch(e){}
   btn.textContent = old; btn.disabled = false;
 }
+
+/* ---------- 好友 ---------- */
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function api(url, opts){
+  const r = await fetch(url, opts);
+  try{ return await r.json(); }catch(e){ return {ok:false, msg:'服务端返回异常'}; }
+}
+function renderMine(items){
+  const box = document.getElementById('myList');
+  if(!box) return;
+  if(!items.length){ box.innerHTML = '<div class="empty">还没有好友。上面加一个，或从右边的公共仓库挑一个。</div>'; }
+  else {
+    box.innerHTML = items.map(f => `<div class="frow">
+      <div class="fid">${esc(f.friend_id)}</div>
+      <div class="fsub">${esc(f.note || '无备注')}</div>
+      <div class="facts">
+        <button class="btn sm" onclick="copyId('${esc(f.friend_id)}')">复制</button>
+        <button class="btn sm danger" onclick="delFriend('${esc(f.friend_id)}', this)">移除</button>
+      </div></div>`).join('');
+  }
+  document.getElementById('myCount').textContent = items.length + ' 个';
+  document.getElementById('myCountTag').textContent = '我的好友 ' + items.length;
+}
+function renderPool(items, total, admin){
+  const box = document.getElementById('poolList');
+  if(!box) return;
+  if(!items.length){ box.innerHTML = '<div class="empty">仓库还是空的。你添加的好友 ID 会自动出现在这里。</div>'; }
+  else {
+    box.innerHTML = items.map(p => `<div class="frow">
+      <div class="fid">${esc(p.friend_id)}</div>
+      <div class="fsub">${esc(p.note || '无备注')} · 已用 ${p.uses || 0} 次</div>
+      <div class="facts">
+        <button class="btn sm primary" onclick="claim('${esc(p.friend_id)}', this)">加入</button>
+        ${admin ? `<button class="btn sm danger" onclick="poolDelete('${esc(p.friend_id)}', this)">删</button>` : ''}
+      </div></div>`).join('');
+  }
+  if(total != null) document.getElementById('poolCount').textContent = total + ' 个';
+}
+async function addFriend(btn){
+  const id = (document.getElementById('friendIdIn').value || '').trim();
+  const note = (document.getElementById('friendNoteIn').value || '').trim();
+  const msg = document.getElementById('friendMsg');
+  if(!id){ msg.textContent = '先填好友 ID'; return; }
+  btn.disabled = true;
+  const j = await api('/api/friends', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({friend_id:id, note})});
+  btn.disabled = false;
+  msg.textContent = (j.ok ? '✅ ' : '⚠️ ') + (j.msg || '');
+  if(j.ok){
+    document.getElementById('friendIdIn').value = '';
+    document.getElementById('friendNoteIn').value = '';
+    renderMine(j.items || []);
+    if(j.pool_total != null) document.getElementById('poolCount').textContent = j.pool_total + ' 个';
+    loadPool();
+  }
+}
+async function delFriend(id, btn){
+  btn.disabled = true;
+  const j = await api('/api/friends/' + encodeURIComponent(id), {method:'DELETE'});
+  if(j.ok) renderMine(j.items || []); else btn.disabled = false;
+}
+async function claim(id, btn){
+  btn.disabled = true;
+  const j = await api('/api/friend-pool/' + encodeURIComponent(id) + '/claim', {method:'POST'});
+  document.getElementById('friendMsg').textContent = (j.ok ? '✅ ' : '⚠️ ') + (j.msg || '');
+  if(j.ok){ renderMine(j.items || []); loadPool(); } else btn.disabled = false;
+}
+async function poolDelete(id, btn){
+  if(!confirm('从公共仓库删除 ' + id + '？')) return;
+  btn.disabled = true;
+  const j = await api('/api/friend-pool/' + encodeURIComponent(id), {method:'DELETE'});
+  if(j.ok) renderPool(j.items || [], j.total, window.__ADMIN__); else btn.disabled = false;
+}
+let poolTimer = null;
+function queuePoolSearch(){
+  clearTimeout(poolTimer);
+  poolTimer = setTimeout(loadPool, 220);
+}
+async function loadPool(){
+  const q = (document.getElementById('poolQ') || {}).value || '';
+  const j = await api('/api/friend-pool?q=' + encodeURIComponent(q));
+  if(j.ok) renderPool(j.items || [], j.total, window.__ADMIN__);
+}
+async function bulkImport(btn){
+  const ids = (document.getElementById('bulkIds').value || '').trim();
+  const note = (document.getElementById('bulkNote').value || '').trim();
+  const msg = document.getElementById('adminMsg');
+  if(!ids){ msg.textContent = '先粘 ID'; return; }
+  btn.disabled = true;
+  const j = await api('/api/friend-pool', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ids, note})});
+  btn.disabled = false;
+  msg.textContent = (j.ok ? '✅ ' : '⚠️ ') + (j.msg || '');
+  if(j.ok){ document.getElementById('bulkIds').value = ''; renderPool(j.items || [], j.total, window.__ADMIN__); }
+}
+function copyId(id){
+  navigator.clipboard.writeText(id).then(()=>{
+    document.getElementById('friendMsg').textContent = '已复制 ' + id;
+  }).catch(()=>{
+    document.getElementById('friendMsg').textContent = '复制失败，请手动选中';
+  });
+}
+
+/* ---------- 轮询 ---------- */
 async function pollCapacity(){
   try{
     const r = await fetch('/api/capacity');
@@ -337,7 +632,7 @@ async function pollCapacity(){
     const tag = document.getElementById('capacityTag');
     if(!tag || !j.ok) return;
     tag.textContent = `并发 ${j.running}/${j.max}`;
-    tag.className = 'state' + (j.left === 0 ? '' : ' run');
+    tag.className = 'state' + (j.left === 0 ? ' warn' : '');
     tag.title = j.left === 0 ? '服务器并发已满，新任务需要排队等待' : `还可启动 ${j.left} 个任务`;
   }catch(e){}
 }
@@ -345,20 +640,21 @@ async function poll(){
   try{
     const r = await fetch('/api/task');
     const j = await r.json();
-    if(j.state){
-      const tag = document.getElementById('stateTag');
-      const btn = document.getElementById('mainBtn');
+    const tag = document.getElementById('stateTag');
+    const btn = document.getElementById('mainBtn');
+    if(tag && j.state){
       const running = (j.state === 'running' || j.state === 'starting');
       tag.textContent = running ? '状态：运行中' : (j.state === 'error' ? '状态：出错' : '状态：待机');
       tag.className = 'state' + (running ? ' run' : '');
-      btn.textContent = running ? '⏸ 暂停' : '▶ 开始种植';
-      if(!btn.disabled){}
+      if(btn) btn.textContent = running ? '⏸ 暂停' : '▶ 开始种植';
     }
     if(j.logs && j.logs.length){
-      document.getElementById('dockMsg').textContent = j.logs[j.logs.length - 1];
+      const dock = document.getElementById('dockMsg');
+      if(dock) dock.textContent = j.logs[j.logs.length - 1];
     }
   }catch(e){}
 }
+window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
 poll();
 pollCapacity();
 setInterval(poll, 3000);

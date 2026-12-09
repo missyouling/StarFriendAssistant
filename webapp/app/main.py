@@ -1,6 +1,7 @@
 """星友助手 Web 服务端 —— 注册/登录、手机入网（WireGuard）、设备绑定、hdc 连通性检查。"""
 import io
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -194,6 +195,172 @@ def _dash_devices(user_id: int, peer: dict | None, wg_state: dict) -> list[dict]
     return mine
 
 
+# ---------- 好友清单 / 好友仓库 ----------
+FRIEND_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,24}$")
+
+
+def _is_admin(user: dict | None) -> bool:
+    if not user:
+        return False
+    emails = {e.strip().lower() for e in (config.ADMIN_EMAILS or "").split(",") if e.strip()}
+    return str(user.get("email") or "").strip().lower() in emails
+
+
+def _my_friends(user_id: int) -> list[dict]:
+    return db.q(
+        "SELECT friend_id, note, created_at FROM user_friends WHERE user_id = ? ORDER BY id DESC",
+        (user_id,),
+    )
+
+
+def _pool_list(q: str = "", limit: int = 300) -> list[dict]:
+    if q:
+        like = f"%{q}%"
+        return db.q(
+            "SELECT friend_id, note, source, uses, created_at FROM friend_pool "
+            "WHERE friend_id LIKE ? OR IFNULL(note,'') LIKE ? "
+            "ORDER BY uses DESC, id DESC LIMIT ?", (like, like, limit))
+    return db.q(
+        "SELECT friend_id, note, source, uses, created_at FROM friend_pool "
+        "ORDER BY uses DESC, id DESC LIMIT ?", (limit,))
+
+
+def _pool_count() -> int:
+    row = db.q1("SELECT COUNT(*) AS n FROM friend_pool")
+    return int(row["n"]) if row else 0
+
+
+def _contribute(friend_id: str, note: str, user_id: int) -> bool:
+    """用户收集到的 ID 自动进公共仓库（已存在就不动），返回是否是新增。"""
+    exists = db.q1("SELECT id FROM friend_pool WHERE friend_id = ?", (friend_id,))
+    if exists:
+        return False
+    db.ex(
+        "INSERT INTO friend_pool(friend_id, note, source, created_by, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (friend_id, note or "", "用户收集", user_id, db.now()),
+    )
+    return True
+
+
+@app.get("/api/friends")
+def api_friends(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    return JSONResponse({"ok": True, "items": _my_friends(user["id"])})
+
+
+@app.post("/api/friends")
+async def api_add_friend(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求体不是 JSON"})
+    fid = str((body or {}).get("friend_id") or "").strip()
+    note = str((body or {}).get("note") or "").strip()[:40]
+    if not FRIEND_ID_RE.fullmatch(fid):
+        return JSONResponse({"ok": False, "msg": "ID 只能是 3–24 位字母、数字、下划线或短横线"})
+    existed = db.q1("SELECT id FROM user_friends WHERE user_id = ? AND friend_id = ?",
+                    (user["id"], fid))
+    if existed:
+        return JSONResponse({"ok": False, "msg": "这个 ID 已经在你的好友清单里了"})
+    db.ex("INSERT INTO user_friends(user_id, friend_id, note, created_at) VALUES (?,?,?,?)",
+          (user["id"], fid, note, db.now()))
+    added = _contribute(fid, note, user["id"])
+    return JSONResponse({"ok": True, "items": _my_friends(user["id"]),
+                         "pool_contributed": added, "pool_total": _pool_count(),
+                         "msg": "已加入好友清单" + ("，并同步进公共好友仓库" if added else "")})
+
+
+@app.delete("/api/friends/{friend_id}")
+def api_del_friend(request: Request, friend_id: str):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    db.ex("DELETE FROM user_friends WHERE user_id = ? AND friend_id = ?", (user["id"], friend_id))
+    return JSONResponse({"ok": True, "items": _my_friends(user["id"])})
+
+
+@app.get("/api/friend-pool")
+def api_friend_pool(request: Request, q: str = ""):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    return JSONResponse({"ok": True, "items": _pool_list(q.strip()), "total": _pool_count()})
+
+
+@app.post("/api/friend-pool")
+async def api_pool_import(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员可以往公共仓库导 ID"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求体不是 JSON"})
+    raw = str((body or {}).get("ids") or "")
+    note = str((body or {}).get("note") or "").strip()[:40]
+    tokens = [t for t in re.split(r"[\s,，;；\n\r]+", raw) if t]
+    if not tokens:
+        return JSONResponse({"ok": False, "msg": "没有识别到 ID"})
+    good, bad = 0, []
+    for fid in tokens:
+        if not FRIEND_ID_RE.fullmatch(fid):
+            bad.append(fid)
+            continue
+        if _contribute(fid, note, user["id"]):
+            good += 1
+        else:
+            bad.append(fid)
+    return JSONResponse({"ok": True, "added": good, "skipped": bad[:20],
+                         "items": _pool_list(), "total": _pool_count(),
+                         "msg": f"新增 {good} 个" + (f"，{len(bad)} 个重复或格式不对" if bad else "")})
+
+
+@app.delete("/api/friend-pool/{friend_id}")
+def api_pool_delete(request: Request, friend_id: str):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员可以删除仓库条目"})
+    db.ex("DELETE FROM friend_pool WHERE friend_id = ?", (friend_id,))
+    return JSONResponse({"ok": True, "items": _pool_list(), "total": _pool_count()})
+
+
+@app.post("/api/friend-pool/{friend_id}/claim")
+def api_pool_claim(request: Request, friend_id: str):
+    """把仓库里的 ID 加到自己清单，并给这个 ID 记一次使用。"""
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    row = db.q1("SELECT * FROM friend_pool WHERE friend_id = ?", (friend_id,))
+    if not row:
+        return JSONResponse({"ok": False, "msg": "仓库里没有这个 ID"})
+    mine = db.q1("SELECT id FROM user_friends WHERE user_id = ? AND friend_id = ?",
+                 (user["id"], friend_id))
+    if not mine:
+        db.ex("INSERT INTO user_friends(user_id, friend_id, note, created_at) VALUES (?,?,?,?)",
+              (user["id"], friend_id, row["note"] or "", db.now()))
+    db.ex("UPDATE friend_pool SET uses = uses + 1 WHERE friend_id = ?", (friend_id,))
+    return JSONResponse({"ok": True, "items": _my_friends(user["id"]),
+                         "already": bool(mine), "msg": "已在你的清单里" if mine else "已加入好友清单"})
+
+
+@app.get("/api/whoami")
+def api_whoami(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    return JSONResponse({"ok": True, "email": user["email"], "admin": _is_admin(user)})
+
+
 @app.get("/console", response_class=HTMLResponse)
 def console(request: Request):
     """连接自检通过后的全功能控制台：布局与桌面版对齐（侧栏 + 顶栏 + 底部日志）。"""
@@ -204,6 +371,7 @@ def console(request: Request):
     wg_state = wg.peer_status(peer["pub"]) if peer else {"connected": False, "age": None}
     devices = _dash_devices(user["id"], peer, wg_state)
     session = task_manager.get(user["id"])
+    tab = (request.query_params.get("tab") or "farm").strip() or "farm"
     return render(
         request,
         "console.html",
@@ -215,6 +383,12 @@ def console(request: Request):
         task=session.snapshot() if session else None,
         version=config.VERSION if hasattr(config, "VERSION") else "",
         err=request.query_params.get("err", ""),
+        tab=tab,
+        user_email=user["email"],
+        is_admin=_is_admin(user),
+        friends=_my_friends(user["id"]) if tab == "friend" else [],
+        pool=_pool_list() if tab == "friend" else [],
+        pool_total=_pool_count() if tab == "friend" else 0,
     )
 
 

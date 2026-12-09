@@ -1,0 +1,23 @@
+<div class="card" id="device">
+  <div class="card-head"><span class="glyph">📱</span><span class="section">设备与连接</span></div>
+  {% for d in devices %}
+  <table class="settings">
+    <tr><td>设备名称</td><td><b>{% if d.node_name == 'frp' %}我的手机（穿透）{% else %}{{ d.node_name }}{% endif %}</b>
+      <span class="state {% if d.online %}run{% endif %}">{% if d.online %}在线{% else %}离线{% endif %}</span></td></tr>
+    <tr><td>穿透地址</td><td><code>{{ d.ip or "—" }}:{{ d.hdc_port or "—" }}</code></td></tr>
+    <tr><td>连接模式</td><td>TCP（hdc over frp 穿透）</td></tr>
+  </table>
+  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+    <button class="btn" onclick="testConn({{ d.id }}, this)">测试连接</button>
+    <button class="btn" onclick="shot({{ d.id }}, this)">看实时画面</button>
+    <button class="btn" onclick="diagnose({{ d.id }}, this)">一键自检</button>
+    <button class="btn" onclick="scanPort({{ d.id }}, this)">自动探测端口</button>
+  </div>
+  <div class="hint" id="r{{ d.id }}"></div>
+  <img id="shot{{ d.id }}" style="display:none;max-width:260px;border:1px solid var(--line-2);border-radius:12px;margin-top:14px" alt="手机画面">
+  <pre id="log{{ d.id }}" style="display:none;background:rgba(6,10,24,.8);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:12.5px;white-space:pre-wrap;margin-top:14px;color:#bcd0f0"></pre>
+  {% endfor %}
+  {% if not devices %}
+  <div class="hint">还没有绑定手机。回「<a href="/setup" style="color:var(--accent)">连接向导</a>」完成穿透绑定。</div>
+  {% endif %}
+</div>
