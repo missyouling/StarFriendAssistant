@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS devices (
     created_at INTEGER NOT NULL,
     UNIQUE(user_id, node_name)
 );
+CREATE TABLE IF NOT EXISTS wg_peers (
+    user_id    INTEGER PRIMARY KEY,
+    priv       TEXT NOT NULL,
+    pub        TEXT NOT NULL,
+    ip         TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS auth_keys (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL,
@@ -66,3 +73,4 @@ def ex(sql: str, params: tuple = ()) -> int:
 
 def now() -> int:
     return int(time.time())
+

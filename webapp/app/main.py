@@ -1,5 +1,7 @@
-"""星友助手 Web 服务端 —— 注册/登录、Tailscale 密钥签发、设备认领、hdc 连通性检查。"""
+"""星友助手 Web 服务端 —— 注册/登录、手机入网（WireGuard）、设备绑定、hdc 连通性检查。"""
+import io
 import subprocess
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -11,11 +13,23 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, tailscale
+from . import config, db, tailscale, wg
+
+# 让 worker 能 import 仓库根目录的 farm.py / page_positions.py
+WEBAPP_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = WEBAPP_ROOT.parent
+for _p in (str(WEBAPP_ROOT), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from worker.runner import manager as task_manager  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 ph = PasswordHasher()
+
+# WireGuard 入网的设备在 devices 表里用这个固定 node_name 标记
+WG_NODE = "wireguard"
 
 app = FastAPI(title="星友助手")
 app.add_middleware(SessionMiddleware, secret_key=config.SECRET_KEY, max_age=86400 * 7)
@@ -111,9 +125,17 @@ def dashboard(request: Request):
     key_row = db.q1(
         "SELECT * FROM auth_keys WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user["id"],)
     )
+    peer = wg.ensure_peer(user["id"]) if config.WG_ENDPOINT else None
+    wg_status = wg.peer_status(peer["pub"]) if peer else {"connected": False, "age": None}
+
     mine = db.q("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC", (user["id"],))
     live = {d["name"]: d for d in tailscale.phone_devices()}
     for d in mine:
+        if d["node_name"] == WG_NODE and peer:
+            d["ip"] = peer["ip"]
+            d["online"] = bool(wg_status.get("connected"))
+            d["live"] = True
+            continue
         info = live.get(d["node_name"]) or {}
         d["online"] = info.get("online", False)
         d["ip"] = info.get("ip") or d["node_ip"] or ""
@@ -122,9 +144,17 @@ def dashboard(request: Request):
     claimed = {d["node_name"] for d in mine}
     unclaimed = [d for n, d in live.items() if n not in claimed]
 
+    crops = sorted(p.stem for p in (Path(config.ASSETS_DIR) / "farm").glob("*.png"))
     return render(
         request,
         "dashboard.html",
+        crops=crops,
+        wg_ip=peer["ip"] if peer else None,
+        wg_pub=peer["pub"] if peer else None,
+        wg_server_pub=wg.server_pubkey() if peer else None,
+        wg_status=wg_status,
+        wg_bound=WG_NODE in claimed,
+        wg_endpoint=config.WG_ENDPOINT,
         key=key_row["key_text"] if key_row else None,
         key_time=key_row["created_at"] if key_row else None,
         devices=mine,
@@ -173,6 +203,28 @@ def set_port(request: Request, device_id: int, hdc_port: int = Form(...)):
     return RedirectResponse("/dashboard", status_code=303)
 
 
+@app.post("/device/bind-wg")
+def bind_wg(request: Request):
+    """把当前账号的 WireGuard 入网设备绑成一台可操作的手机。"""
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not config.WG_ENDPOINT:
+        return RedirectResponse("/dashboard?err=服务端未启用WireGuard", status_code=303)
+    peer = wg.ensure_peer(user["id"])
+    row = db.q1(
+        "SELECT * FROM devices WHERE user_id = ? AND node_name = ?", (user["id"], WG_NODE)
+    )
+    if row:
+        db.ex("UPDATE devices SET node_ip = ? WHERE id = ?", (peer["ip"], row["id"]))
+    else:
+        db.ex(
+            "INSERT INTO devices(user_id, node_name, node_ip, created_at) VALUES (?,?,?,?)",
+            (user["id"], WG_NODE, peer["ip"], db.now()),
+        )
+    return RedirectResponse("/dashboard", status_code=303)
+
+
 @app.post("/device/{device_id}/delete")
 def delete_device(request: Request, device_id: int):
     user = current_user(request)
@@ -190,12 +242,13 @@ def test_conn(request: Request, device_id: int):
     d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
     if not d or not d["hdc_port"]:
         return JSONResponse({"ok": False, "msg": "请先填写 hdc 端口"})
-    info = next((x for x in tailscale.phone_devices() if x["name"] == d["node_name"]), None)
-    if not info:
-        return JSONResponse({"ok": False, "msg": "设备不在线或已离开 tailnet"})
     if not Path(config.HDC_BIN).exists():
         return JSONResponse({"ok": False, "msg": "服务端 hdc 尚未就绪"})
-    target = f"{info['ip']}:{d['hdc_port']}"
+    try:
+        ip = _live_ip(d)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "msg": f"手机不在线：{exc}"})
+    target = f"{ip}:{d['hdc_port']}"
     try:
         out = subprocess.run(
             [config.HDC_BIN, "tconn", target], capture_output=True, text=True, timeout=20
@@ -204,6 +257,46 @@ def test_conn(request: Request, device_id: int):
         return JSONResponse({"ok": ok, "msg": (out.stdout + out.stderr).strip()[:300], "target": target})
     except Exception as exc:
         return JSONResponse({"ok": False, "msg": f"执行失败: {exc}"})
+
+
+@app.get("/api/wg-status")
+def wg_status_api(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    peer = db.q1("SELECT * FROM wg_peers WHERE user_id = ?", (user["id"],))
+    if not peer:
+        return JSONResponse({"ok": True, "connected": False, "age": None, "ip": None})
+    st = wg.peer_status(peer["pub"])
+    return JSONResponse({"ok": True, "ip": peer["ip"], **st})
+
+
+@app.get("/api/device/{device_id}/shot.jpg")
+def device_shot(request: Request, device_id: int):
+    """实时画面：云端 hdc 截一张图回给前端。"""
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "未登录"}, status_code=401)
+    d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
+    if not d:
+        return JSONResponse({"ok": False, "msg": "设备不存在"})
+    try:
+        from worker.device import Device
+
+        dev = Device(
+            config.HDC_BIN,
+            config.OCR_BIN,
+            f"{_live_ip(d)}:{d['hdc_port'] or 0}",
+            config.USER_DATA_ROOT / str(user["id"]),
+        )
+        dev.connect()
+        im = dev.screenshot("web-preview")
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=80)
+        return Response(buf.getvalue(), media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "msg": str(exc)[:300]}, status_code=502)
 
 
 @app.get("/api/devices")
@@ -238,9 +331,13 @@ JOBS: dict[str, dict] = {}
 
 
 def _live_ip(device_row: dict) -> str:
+    """优先用 WireGuard 分配的地址，没有则回落到 tailnet。"""
+    peer = db.q1("SELECT ip FROM wg_peers WHERE user_id = ?", (device_row["user_id"],))
+    if peer:
+        return peer["ip"]
     info = next((x for x in tailscale.phone_devices() if x["name"] == device_row["node_name"]), None)
     if not info:
-        raise RuntimeError("设备不在线或已离开 tailnet")
+        raise RuntimeError("设备不在线：WireGuard 未连接，tailnet 里也找不到")
     return info["ip"]
 
 
@@ -344,9 +441,9 @@ def diagnose(request: Request, device_id: int):
     steps = []
     try:
         ip = _live_ip(d)
-        steps.append({"name": "tailnet 在线", "ok": True, "detail": ip})
+        steps.append({"name": "手机入网在线", "ok": True, "detail": ip})
     except Exception as exc:
-        steps.append({"name": "tailnet 在线", "ok": False, "detail": str(exc)})
+        steps.append({"name": "手机入网在线", "ok": False, "detail": str(exc)})
         return JSONResponse({"ok": True, "steps": steps})
     if not d["hdc_port"]:
         steps.append({"name": "hdc 端口", "ok": False, "detail": "未填写无线调试端口"})
@@ -366,6 +463,85 @@ def diagnose(request: Request, device_id: int):
     return JSONResponse({"ok": True, "steps": steps})
 
 
+# ---------- WireGuard 入网 ----------
+@app.get("/wg.conf")
+def wg_conf(request: Request):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    peer = wg.ensure_peer(user["id"])
+    return Response(
+        wg.conf_text(peer),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="sfa-phone.conf"'},
+    )
+
+
+@app.get("/wg-qr.svg")
+def wg_qr(request: Request):
+    user = current_user(request)
+    if not user:
+        return Response(status_code=401)
+    peer = wg.ensure_peer(user["id"])
+    return Response(wg.conf_qr_svg(peer), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
+
+
+# ---------- 种植任务 ----------
+@app.post("/task/start")
+def task_start(request: Request, device_id: int = Form(...), crop: str = Form("blue_tinghai"),
+               minutes: float = Form(60), interval: float = Form(0.6),
+               friend: str = Form(""), slow: str = Form("")):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
+    if not d:
+        return RedirectResponse("/dashboard?err=设备不存在", status_code=303)
+    if not d["hdc_port"]:
+        return RedirectResponse("/dashboard?err=请先填写hdc端口", status_code=303)
+    try:
+        ip = _live_ip(d)
+    except Exception as exc:
+        return RedirectResponse(f"/dashboard?err={exc}", status_code=303)
+
+    data_dir = config.USER_DATA_ROOT / str(user["id"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    seed = Path(config.ASSETS_DIR) / "farm" / f"{crop}.png"
+    settings = {"crop": crop, "minutes": minutes, "interval": interval,
+                "friend": bool(friend), "slow": bool(slow)}
+    paths = {"hdc": config.HDC_BIN, "ocr": config.OCR_BIN, "data": data_dir,
+             "ip": ip, "seed_template": str(seed) if seed.is_file() else ""}
+    try:
+        task_manager.start(user["id"], d, settings, paths)
+    except Exception as exc:
+        return RedirectResponse(f"/dashboard?err={exc}", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
+
+
+@app.post("/task/stop")
+def task_stop(request: Request):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    task_manager.stop(user["id"])
+    return RedirectResponse("/dashboard", status_code=303)
+
+
+@app.get("/api/task")
+def task_status(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    session = task_manager.get(user["id"])
+    if not session:
+        return JSONResponse({"ok": True, "state": "idle", "logs": []})
+    return JSONResponse({"ok": True, **session.snapshot()})
+
+
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
+
+
+

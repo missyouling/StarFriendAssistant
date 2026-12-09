@@ -2,83 +2,205 @@
 {% block title %}控制台 · 星友助手{% endblock %}
 {% block body %}
 
-<div class="card">
-  <div class="row" style="justify-content:space-between">
-    <h2 style="margin:0">1. 手机入网密钥</h2>
-    <form method="post" action="/key/regenerate" style="margin:0"><button>重新生成</button></form>
-  </div>
-  {% if key %}
-    <p class="dim">一次性密钥，只在生成时显示，请立刻复制到 HarmoTail。有效期约 2 小时。</p>
-    <div class="key" id="keybox">{{ key }}</div>
-    <div class="row" style="margin-top:10px">
-      <button onclick="navigator.clipboard.writeText(document.getElementById('keybox').innerText);this.innerText='已复制'">复制</button>
-      <span class="dim">tailnet: {{ tailnet }}</span>
-    </div>
-  {% else %}
-    <p class="err">尚未生成密钥，点右上「重新生成」。</p>
-  {% endif %}
-  <ol class="steps" style="margin-top:12px">
-    <li>手机安装 HarmoTail（HarmonyOS NEXT 的 Tailscale 客户端，需侧载）。</li>
-    <li>打开 HarmoTail → 用上面的密钥登录 → 设备会出现在下面「待认领」里。</li>
-    <li>手机设置里打开「开发者选项 → 无线调试」，记下 IP 与端口。</li>
-  </ol>
+<style>
+  .stepper{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 18px}
+  .stepper .s{flex:1 1 150px;display:flex;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#101a2b;font-size:13px;color:var(--dim)}
+  .stepper .s b{display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;background:#1d2942;color:var(--fg);font-size:12px;flex:0 0 auto}
+  .stepper .s.done{border-color:#2c6b45;background:#0f2318;color:#a8e9c3}
+  .stepper .s.done b{background:#2c6b45;color:#fff}
+  .stepper .s.now{border-color:var(--acc);color:var(--fg);box-shadow:0 0 0 1px rgba(79,141,253,.25) inset}
+  .stepper .s.now b{background:var(--acc);color:#fff}
+  .tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:6px 0 14px;flex-wrap:wrap}
+  .tabs button{border:none;border-bottom:2px solid transparent;background:transparent;border-radius:0;padding:8px 12px;color:var(--dim)}
+  .tabs button.on{color:var(--fg);border-bottom-color:var(--acc)}
+  .pane{display:none}
+  .pane.on{display:block}
+  .kv{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+  .kv td{border-top:1px solid var(--line);padding:7px 4px;vertical-align:top}
+  .kv td:first-child{color:var(--dim);width:132px;white-space:nowrap}
+  .note{border-left:3px solid var(--line);padding:8px 12px;margin:10px 0;background:#101a2b;border-radius:0 10px 10px 0;font-size:13px;color:var(--dim)}
+  .note.warn{border-color:#f6a623;color:#f2d9ae}
+  .note.ok{border-color:#38c172;color:#b8ecc9}
+  ol.how{margin:6px 0 0;padding-left:22px;font-size:14px}
+  ol.how li{margin:7px 0;line-height:1.65}
+  .big{width:100%;padding:12px;font-size:15px;border-radius:12px}
+  details.card summary{cursor:pointer;color:var(--dim);font-size:14px}
+  .shots{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}
+  .shots img{max-height:420px;border-radius:12px;border:1px solid var(--line);background:#0f1728;display:block}
+</style>
 
-  <div class="row" style="align-items:flex-start;gap:18px;margin-top:16px;border-top:1px solid var(--line);padding-top:16px">
-    <div style="text-align:center;flex:0 0 auto">
-      <a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">
-        <img src="/harmotail-qr.svg" alt="HarmoTail 下载二维码" style="width:140px;height:140px;background:#fff;padding:6px;border-radius:10px;display:block">
-      </a>
-      <div class="dim" style="margin-top:6px">手机扫码下载</div>
-    </div>
-    <div class="dim" style="flex:1;min-width:200px">
-      <b style="color:var(--fg)">HarmoTail 下载</b><br>
-      鸿蒙 NEXT 没有官方 Tailscale 客户端，用 HarmoTail 侧载版接入 tailnet。扫码或点二维码打开下载页，装好后回到本页复制密钥登录。
-      <div style="margin-top:8px;word-break:break-all"><a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">{{ harmotail_url }}</a></div>
-    </div>
+{% if request.query_params.get('err') %}
+<div class="card" style="border-color:#6b2c2c;background:#2a1414"><span class="err">{{ request.query_params.get('err') }}</span></div>
+{% endif %}
+
+<div class="stepper">
+  <div class="s done"><b>✓</b><span>1 · 装客户端</span></div>
+  <div class="s {% if wg_status and wg_status.connected %}done{% else %}now{% endif %}"><b>{% if wg_status and wg_status.connected %}✓{% else %}2{% endif %}</b><span>2 · 扫码入网</span></div>
+  <div class="s {% if not (wg_status and wg_status.connected) %}{% elif wg_bound %}done{% else %}now{% endif %}"><b>{% if wg_bound and wg_status and wg_status.connected %}✓{% else %}3{% endif %}</b><span>3 · 开调试</span></div>
+  <div class="s {% if wg_bound and wg_status and wg_status.connected %}now{% endif %}"><b>4</b><span>4 · 连手机开跑</span></div>
+</div>
+
+<!-- ================= 1. 客户端 ================= -->
+<div class="card">
+  <h2>1. 手机装 WireGuard 客户端</h2>
+  <p class="dim">客户端只负责把手机接进云端内网（<code>10.66.0.0/24</code>），不接管你手机正常上网。下面按你的机型选一个标签。</p>
+
+  <div class="tabs" data-group="client">
+    <button class="on" data-pane="c-harmony">鸿蒙 HarmonyOS NEXT</button>
+    <button data-pane="c-android">安卓</button>
+    <button data-pane="c-ios">苹果 iOS</button>
+  </div>
+
+  <div class="pane on" id="c-harmony">
+    <p class="dim">纯血鸿蒙没有官方 WireGuard 客户端，用「卓易通」装 Android 版即可，这是目前最省事的路子。</p>
+    <ol class="how">
+      <li>手机上打开<strong>卓易通</strong>（鸿蒙的安卓兼容环境）。</li>
+      <li>在卓易通里安装 <strong>WireGuard</strong>（应用市场搜不到就用 <code>wireguard.com/install</code> 的 APK 装）。</li>
+      <li>打开 WireGuard → 右下角 <code>+</code> → <strong>扫描二维码</strong> → 扫第 2 步的码。</li>
+      <li>给配置起个名字（比如「星友助手」）→ 保存 → 把开关打开。</li>
+    </ol>
+    <div class="note">卓易通里的应用要给它<strong>后台运行 / 自启动</strong>权限，否则锁屏一段时间会被杀掉，云端就连不上手机了。</div>
+  </div>
+
+  <div class="pane" id="c-android">
+    <ol class="how">
+      <li>应用市场搜 <strong>WireGuard</strong>，或到官网 <code>wireguard.com/install</code> 下载 APK。</li>
+      <li>打开 → 右下角 <code>+</code> → <strong>扫描二维码</strong>。</li>
+      <li>命名保存 → 打开开关 → 允许 VPN 连接请求。</li>
+    </ol>
+    <div class="note warn">安卓手机<strong>不能</strong>作为被控端：助手的自动化走的是鸿蒙的 hdc 调试协议，安卓没有这个通道。安卓只适合你自己验证入网是否通。</div>
+  </div>
+
+  <div class="pane" id="c-ios">
+    <ol class="how">
+      <li>App Store 搜 <strong>WireGuard</strong>（开发者 WireGuard Development Team，免费）。</li>
+      <li>打开 → 右上角 <code>+</code> → <strong>从二维码创建</strong> / 从文件导入。</li>
+      <li>首次添加会要求允许 VPN 配置，点允许 → 打开开关。</li>
+    </ol>
+    <div class="note warn">iPhone 同样<strong>不能</strong>作为被控端，助手依赖 hdc，iOS 没有对应通道。iPhone 只用于入网验证。</div>
   </div>
 </div>
 
+<!-- ================= 2. 扫码入网 ================= -->
 <div class="card">
-  <h2>2. 我的设备</h2>
-  {% if devices %}
-    {% for d in devices %}
-    <div class="card" style="margin:10px 0;background:#101a2b">
-      <div class="row" style="justify-content:space-between">
-        <div>
-          <b>{{ d.node_name }}</b>
-          {% if d.online %}<span class="tag on">在线</span>{% else %}<span class="tag off">离线</span>{% endif %}
-          <div class="dim">tailnet IP: {{ d.ip or "—" }} · hdc 端口: {{ d.hdc_port or "未设置" }}</div>
-        </div>
-        <div class="row">
-          <button onclick="diagnose({{ d.id }}, this)">自检</button>
-          <button onclick="testConn({{ d.id }}, this)">测试连接</button>
-          <form method="post" action="/device/{{ d.id }}/delete" style="margin:0"><button class="danger">移除</button></form>
-        </div>
-      </div>
-      <form method="post" action="/device/{{ d.id }}/port" class="row" style="margin-top:10px">
-        <input name="hdc_port" type="number" min="1" max="65535" placeholder="hdc 端口，如 42555" value="{{ d.hdc_port or '' }}" style="max-width:240px;margin:0">
-        <button>保存端口</button>
-        <span class="dim" id="r{{ d.id }}"></span>
-      </form>
-      <div class="row" style="margin-top:10px;align-items:flex-start">
-        <input type="file" id="f{{ d.id }}" accept=".hap" style="max-width:260px;margin:0;padding:6px">
-        <button onclick="installHap({{ d.id }}, this)">上传并安装 hap</button>
-        <span class="dim" id="s{{ d.id }}" style="max-width:100%"></span>
-      </div>
-      <pre id="log{{ d.id }}" class="dim" style="display:none;white-space:pre-wrap;margin:8px 0 0;max-height:220px;overflow:auto"></pre>
+  <div class="row" style="justify-content:space-between">
+    <h2 style="margin:0">2. 扫码导入配置</h2>
+    <div class="row">
+      <span id="wgBadge" class="tag {% if wg_status and wg_status.connected %}on{% else %}off{% endif %}">
+        {% if wg_status and wg_status.connected %}已连接{% else %}未连接{% endif %}
+      </span>
+      <a href="/wg.conf"><button>下载 .conf</button></a>
     </div>
-    {% endfor %}
-  {% else %}
-    <p class="dim">还没有绑定设备。</p>
-    <div class="dim" style="margin-top:10px;padding:12px;border:1px dashed var(--line);border-radius:10px;line-height:1.8">
-      「上传并安装 hap」「自检」按钮挂在每台设备卡片上，绑定设备后自动出现。<br>
-      <b style="color:#f6a623">首次安装</b>手机还没有任何通道，远程安装用不上 —— 请在电脑上插 USB 跑一次程序目录里的
-      <code>安装HarmoTail.bat</code>，装完用页面上的密钥登录入网，之后换版本就都能在网页上一键装。
+  </div>
+  <div class="row" style="align-items:flex-start;gap:20px;margin-top:12px">
+    <div style="text-align:center">
+      <img src="/wg-qr.svg" alt="WireGuard 配置二维码" style="width:190px;height:190px;background:#fff;padding:10px;border-radius:12px;display:block">
+      <div class="dim" style="margin-top:6px">手机扫码即可导入</div>
     </div>
+    <div style="flex:1;min-width:260px">
+      <table class="kv">
+        <tr><td>本机隧道地址</td><td><code>{{ wg_ip or "—" }}/32</code></td></tr>
+        <tr><td>服务端 Endpoint</td><td><code>{{ wg_endpoint }}</code></td></tr>
+        <tr><td>AllowedIPs</td><td><code>10.66.0.0/24</code><span class="dim">（只走内网，不影响手机上网）</span></td></tr>
+        <tr><td>服务端公钥</td><td><code>{{ wg_server_pub or "—" }}</code></td></tr>
+        <tr><td>握手状态</td><td id="wgAge" class="dim">{% if wg_status and wg_status.age is not none %}最近握手 {{ wg_status.age }} 秒前{% else %}还没有握手记录{% endif %}</td></tr>
+      </table>
+      <div class="row" style="margin-top:10px"><button onclick="pollWg(true)">刷新状态</button><span class="dim">连上后这里会自动变成「已连接」。</span></div>
+    </div>
+  </div>
+  <div class="note">扫完码别忘了<strong>把 WireGuard 的开关打开</strong>。开关打开后 30 秒内本页状态应变成「已连接」，没变就是没连上（检查手机是否能上网、是否装的是 Android 版客户端）。</div>
+</div>
+
+<!-- ================= 3. 开发者调试 ================= -->
+<div class="card">
+  <h2>3. 手机打开无线调试</h2>
+  <p class="dim">云端要靠 hdc 连手机，需要手机开启「无线调试」并保持屏幕外也能被连。</p>
+
+  <div class="tabs" data-group="dev">
+    <button class="on" data-pane="d-harmony">鸿蒙</button>
+    <button data-pane="d-android">安卓</button>
+    <button data-pane="d-ios">苹果 iOS</button>
+  </div>
+
+  <div class="pane on" id="d-harmony">
+    <ol class="how">
+      <li>设置 → <strong>关于本机</strong> → 连续点击「软件版本」<strong>7 次</strong> → 输入锁屏密码，提示「已处于开发者模式」。</li>
+      <li>设置 → 系统 → <strong>开发者选项</strong> → 打开「<strong>USB 调试</strong>」和「<strong>无线调试</strong>」。</li>
+      <li>进入「无线调试」页，记下页面上显示的 <strong>IP 地址和端口</strong>（形如 <code>10.66.0.2:42555</code>）。</li>
+      <li>把<strong>端口号</strong>填到第 4 步的设备卡片里（IP 由云端自动取隧道地址，不用填）。</li>
+    </ol>
+    <div class="note warn">端口不是固定的：手机重启、切换网络、关掉再开无线调试，端口都会变，变了要回来重填一次。</div>
+    <div class="note">手机上「无线调试」页面显示的 IP 可能是手机自己的局域网地址，这没关系，只要 WireGuard 连着，云端用隧道地址 <code>{{ wg_ip or "10.66.0.x" }}</code> 就能连上同一个端口。</div>
+  </div>
+
+  <div class="pane" id="d-android">
+    <ol class="how">
+      <li>设置 → 关于手机 → 连点「版本号」7 次 → 开发者选项 → 打开「无线调试」。</li>
+      <li>安卓用的是 adb 协议，助手用的是 hdc，<strong>两者不通用</strong>。</li>
+    </ol>
+    <div class="note warn">结论：安卓可以按上面开无线调试，但助手<strong>连不上、也控制不了</strong>安卓手机。要跑种植/收获，被控手机必须是鸿蒙。</div>
+  </div>
+
+  <div class="pane" id="d-ios">
+    <ol class="how">
+      <li>iOS 的「开发者模式」在 设置 → 隐私与安全性 → 开发者模式，且需要连接 Xcode 才会出现。</li>
+      <li>iOS 没有 hdc / adb 这类可远程调试的通道。</li>
+    </ol>
+    <div class="note warn">结论：iPhone 只能入网，不能作为被控端。</div>
+  </div>
+</div>
+
+<!-- ================= 4. 连接与功能 ================= -->
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <h2 style="margin:0">4. 连接手机并开始运行</h2>
+    {% if not wg_bound %}
+    <form method="post" action="/device/bind-wg" style="margin:0"><button class="primary">绑定这台手机</button></form>
+    {% endif %}
+  </div>
+
+  {% if not wg_bound %}
+    <p class="dim">先把这台手机绑定成你的设备（隧道地址 <code>{{ wg_ip or "—" }}</code>），绑定后才会出现端口填写、测试连接和任务面板。</p>
   {% endif %}
 
+  {% for d in devices %}
+  <div class="card" style="margin:12px 0;background:#101a2b">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <b>{% if d.node_name == 'wireguard' %}我的手机（WireGuard）{% else %}{{ d.node_name }}{% endif %}</b>
+        {% if d.online %}<span class="tag on">在线</span>{% else %}<span class="tag off">离线</span>{% endif %}
+        <div class="dim">隧道地址：{{ d.ip or "—" }} · hdc 端口：{{ d.hdc_port or "未设置" }}</div>
+      </div>
+      <div class="row">
+        <button onclick="shot({{ d.id }}, this)">看实时画面</button>
+        <button onclick="diagnose({{ d.id }}, this)">一键自检</button>
+        <button onclick="testConn({{ d.id }}, this)">测试连接</button>
+        <form method="post" action="/device/{{ d.id }}/delete" style="margin:0"><button class="danger">移除</button></form>
+      </div>
+    </div>
+
+    <form method="post" action="/device/{{ d.id }}/port" class="row" style="margin-top:10px">
+      <input name="hdc_port" type="number" min="1" max="65535" placeholder="无线调试端口，如 42555" value="{{ d.hdc_port or '' }}" style="max-width:260px;margin:0">
+      <button>保存端口</button>
+      <span class="dim" id="r{{ d.id }}"></span>
+    </form>
+
+    <div class="shots" style="margin-top:12px">
+      <img id="shot{{ d.id }}" alt="点「看实时画面」取一张当前手机屏幕" style="display:none">
+      <div class="dim" id="shottip{{ d.id }}"></div>
+    </div>
+
+    <div class="row" style="margin-top:12px;align-items:flex-start;border-top:1px solid var(--line);padding-top:12px">
+      <input type="file" id="f{{ d.id }}" accept=".hap" style="max-width:260px;margin:0;padding:6px">
+      <button onclick="installHap({{ d.id }}, this)">上传并安装 hap</button>
+      <span class="dim" id="s{{ d.id }}" style="max-width:100%"></span>
+    </div>
+    <pre id="log{{ d.id }}" class="dim" style="display:none;white-space:pre-wrap;margin:8px 0 0;max-height:220px;overflow:auto"></pre>
+  </div>
+  {% endfor %}
+
   {% if unclaimed %}
-  <h2 style="margin-top:18px">待认领的 tag:phone 设备</h2>
+  <h2 style="margin-top:18px">待认领的远程设备</h2>
   {% for d in unclaimed %}
   <form method="post" action="/device/claim" class="row" style="margin:6px 0">
     <input type="hidden" name="node_name" value="{{ d.name }}">
@@ -90,12 +212,77 @@
   {% endif %}
 </div>
 
+<!-- ================= 功能面板 ================= -->
 <div class="card">
-  <h2>3. 种植任务</h2>
-  <p class="dim">下一步上线：任务参数（种植/收获节奏、好友互访、元服务重启策略）、启停控制与实时日志。当前先打通 hdc 链路。</p>
+  <h2>5. 种植任务</h2>
+  {% if devices %}
+  <form method="post" action="/task/start" class="row" style="align-items:flex-end">
+    <label class="dim">设备<br>
+      <select name="device_id" style="padding:9px;border-radius:10px;background:#0f1728;color:var(--fg);border:1px solid var(--line)">
+        {% for d in devices %}<option value="{{ d.id }}">{% if d.node_name == 'wireguard' %}我的手机（{{ d.ip }}）{% else %}{{ d.node_name }}{% endif %}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="dim">作物<br>
+      <select name="crop" style="padding:9px;border-radius:10px;background:#0f1728;color:var(--fg);border:1px solid var(--line)">
+        {% for c in crops %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="dim">运行分钟<br><input name="minutes" type="number" value="60" min="1" style="width:100px;margin:0"></label>
+    <label class="dim">点击间隔(秒)<br><input name="interval" type="number" value="0.6" step="0.05" min="0.05" max="3" style="width:110px;margin:0"></label>
+    <label class="dim" style="padding-bottom:10px"><input type="checkbox" name="friend" value="1"> 好友采集</label>
+    <label class="dim" style="padding-bottom:10px"><input type="checkbox" name="slow" value="1"> 慢速</label>
+    <button class="primary">启动任务</button>
+  </form>
+  {% else %}
+    <p class="dim">先在第 4 步绑定设备并填好端口，才能启动任务。</p>
+  {% endif %}
+  <div class="row" style="margin-top:10px">
+    <form method="post" action="/task/stop" style="margin:0"><button>停止任务</button></form>
+    <span class="dim" id="tstate">状态：未启动</span>
+  </div>
+  <pre id="tlog" class="dim" style="white-space:pre-wrap;margin:10px 0 0;max-height:280px;overflow:auto;background:#0f1728;border:1px solid var(--line);border-radius:10px;padding:10px">暂无日志</pre>
+  <div class="note">任务跑起来后，手机要保持<strong>屏幕常亮、星友 App 在前台、WireGuard 后台常驻</strong>。断网、锁屏被杀、切后台都会让自动化停在原地等重连。</div>
 </div>
 
+<details class="card">
+  <summary>备用方案：Tailscale（HarmoTail）入网</summary>
+  <div style="margin-top:14px">
+    <div class="row" style="justify-content:space-between">
+      <p class="dim" style="margin:0">鸿蒙侧载客户端 HarmoTail，用一次性密钥加入 tailnet。</p>
+      <form method="post" action="/key/regenerate" style="margin:0"><button>重新生成密钥</button></form>
+    </div>
+    {% if key %}
+      <div class="key" id="keybox" style="margin-top:10px">{{ key }}</div>
+      <div class="row" style="margin-top:10px">
+        <button onclick="navigator.clipboard.writeText(document.getElementById('keybox').innerText);this.innerText='已复制'">复制</button>
+        <span class="dim">tailnet: {{ tailnet }} · 有效期约 2 小时</span>
+      </div>
+    {% else %}
+      <p class="err">尚未生成密钥，点「重新生成密钥」。</p>
+    {% endif %}
+    <div class="row" style="margin-top:14px;align-items:flex-start;gap:16px">
+      <a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">
+        <img src="/harmotail-qr.svg" alt="HarmoTail 下载二维码" style="width:132px;height:132px;background:#fff;padding:6px;border-radius:10px;display:block">
+      </a>
+      <div class="dim" style="flex:1;min-width:200px">扫码下载 HarmoTail（需侧载）→ 用上面的密钥登录 → 设备会出现在「待认领」里。<div style="margin-top:6px;word-break:break-all"><a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">{{ harmotail_url }}</a></div></div>
+    </div>
+  </div>
+</details>
+
 <script>
+// 标签页
+document.querySelectorAll('.tabs').forEach(box => {
+  box.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-pane]');
+    if(!btn) return;
+    box.querySelectorAll('button[data-pane]').forEach(b => b.classList.toggle('on', b === btn));
+    const group = box.dataset.group;
+    document.querySelectorAll('.pane').forEach(p => {
+      if(p.id.startsWith(group === 'client' ? 'c-' : 'd-')) p.classList.toggle('on', p.id === btn.dataset.pane);
+    });
+  });
+});
+
 async function testConn(id, btn){
   btn.disabled = true; const old = btn.innerText; btn.innerText = "测试中…";
   try{
@@ -114,6 +301,18 @@ async function diagnose(id, btn){
     const j = await r.json();
     box.innerText = (j.steps || []).map(s => `${s.ok ? "✅" : "❌"} ${s.name}：${s.detail}`).join("\n");
   }catch(e){ box.innerText = "❌ 自检请求失败"; }
+}
+
+async function shot(id, btn){
+  const img = document.getElementById("shot"+id), tip = document.getElementById("shottip"+id);
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "取图中…"; tip.innerText = "";
+  img.style.display = "none";
+  try{
+    const r = await fetch(`/api/device/${id}/shot.jpg?t=${Date.now()}`);
+    if(!r.ok){ const j = await r.json().catch(()=>({})); tip.innerText = "❌ " + (j.msg || r.status); }
+    else{ img.src = URL.createObjectURL(await r.blob()); img.style.display = "block"; tip.innerText = "刚刚截取"; }
+  }catch(e){ tip.innerText = "❌ 请求失败"; }
+  btn.disabled = false; btn.innerText = old;
 }
 
 async function installHap(id, btn){
@@ -140,5 +339,32 @@ async function installHap(id, btn){
   }catch(e){ box.innerText = "❌ 请求失败：" + e; }
   btn.disabled = false; btn.innerText = old;
 }
+
+async function pollWg(force){
+  try{
+    const j = await (await fetch("/api/wg-status")).json();
+    const badge = document.getElementById("wgBadge"), age = document.getElementById("wgAge");
+    if(!badge) return;
+    badge.className = "tag " + (j.connected ? "on" : "off");
+    badge.innerText = j.connected ? "已连接" : "未连接";
+    if(age) age.innerText = (j.age === null || j.age === undefined) ? "还没有握手记录" : `最近握手 ${j.age} 秒前（连上后约每 25 秒刷新一次）`;
+  }catch(e){}
+}
+
+const TASK_LABEL = {idle:"未启动", starting:"启动中", running:"运行中", stopping:"停止中", stopped:"已停止", error:"出错"};
+async function pollTask(){
+  try{
+    const j = await (await fetch("/api/task")).json();
+    const st = document.getElementById("tstate"), lg = document.getElementById("tlog");
+    if(!st || !lg) return;
+    st.innerText = "状态：" + (TASK_LABEL[j.state] || j.state || "未知") + (j.error ? " · " + j.error : "");
+    if(j.logs && j.logs.length){
+      lg.innerText = j.logs.join("\n");
+      lg.scrollTop = lg.scrollHeight;
+    }
+  }catch(e){}
+}
+setInterval(pollTask, 2500); pollTask();
+setInterval(pollWg, 5000); pollWg();
 </script>
 {% endblock %}

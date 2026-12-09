@@ -29,3 +29,12 @@ HDC_BIN = os.environ.get("SFA_HDC", "/opt/sfa/bin/hdc")
 
 # 手机端 Tailscale 客户端（HarmoTail）下载地址，页面二维码指向它
 HARTAIL_URL = os.environ.get("HARTAIL_URL", "https://file.mozuiapp.com/f/sgvnfno53l")
+
+# 服务端 OCR 与素材根目录
+OCR_BIN = os.environ.get("SFA_OCR", "/usr/bin/tesseract")
+ASSETS_DIR = os.environ.get("SFA_ASSETS", str(Path.home() / "sfa" / "assets"))
+USER_DATA_ROOT = Path(os.environ.get("SFA_USERS", str(Path.home() / ".local/share/sfa/users")))
+
+
+# WireGuard 入网（服务端 wg0，手机侧只需导入 conf/扫码）
+WG_ENDPOINT = os.environ.get("SFA_WG_ENDPOINT", "129.225.138.42:51820")
