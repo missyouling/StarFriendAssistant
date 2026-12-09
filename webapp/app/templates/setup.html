@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星友助手 · 连接向导</title>
+<style>
+  :root{
+    --bg:#0f1420; --panel:#161d2c; --panel2:#1d2637; --line:#26303f;
+    --txt:#e6ecf5; --dim:#8896ab; --accent:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.65 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  a{color:#7fb0ff}
+  .wrap{max-width:980px;margin:0 auto;padding:28px 20px 60px}
+  .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}
+  .logo{font-weight:700;font-size:18px;letter-spacing:.5px}
+  .logo span{color:var(--accent)}
+  .who{color:var(--dim);font-size:13px}
+  .steps{display:flex;gap:10px;margin:0 0 22px;flex-wrap:wrap}
+  .s{flex:1;min-width:170px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--dim);font-size:13px}
+  .s b{display:block;color:var(--txt);font-size:14px;margin-bottom:2px}
+  .s.now{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+  .s.done b{color:var(--ok)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:16px}
+  .card h2{margin:0 0 12px;font-size:16px}
+  .card p{margin:8px 0;color:#c3ccda}
+  .dim{color:var(--dim)}
+  code,kbd{background:#0b1220;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#9fd0ff}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+  td{border-bottom:1px solid var(--line);padding:9px 6px;vertical-align:top}
+  td:first-child{color:var(--dim);width:150px;white-space:nowrap}
+  .btn{appearance:none;border:1px solid var(--line);background:var(--panel2);color:var(--txt);padding:9px 16px;border-radius:9px;cursor:pointer;font-size:14px}
+  .btn:hover{border-color:#3a4a63}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .btn.ghost{background:transparent}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+  .tag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
+  .tag.on{color:var(--ok);border-color:#1d4a30;background:#10231a}
+  .tag.off{color:var(--warn);border-color:#4a3a12;background:#231d10}
+  pre{background:#0b1220;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font-size:13px;color:#b8cadf}
+  .qr{background:#fff;padding:10px;border-radius:12px;display:inline-block}
+  .qr img{width:180px;height:180px;display:block}
+  .note{background:#141b28;border-left:3px solid var(--accent);padding:10px 14px;border-radius:8px;color:#b9c6d8;font-size:13.5px;margin:12px 0}
+  .warn{border-left-color:var(--warn)}
+  details summary{cursor:pointer;color:var(--dim);margin-top:10px}
+  input.f{background:#0b1220;border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:9px 12px;font-size:14px;width:200px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="logo">星友<span>助手</span> · 云端版</div>
+    <div class="who">{{ user.email if user else "" }} · <a href="/logout">退出</a>{% if dev %} · <a href="/console">进控制台</a>{% endif %}</div>
+  </div>
+
+  <div class="steps">
+    <div class="s done"><b>1 · 装穿透客户端</b>手机装 frp 客户端</div>
+    <div class="s {% if not online %}now{% else %}done{% endif %}"><b>2 · 填穿透参数</b>让手机连上云端</div>
+    <div class="s {% if online and not dev %}now{% endif %}"><b>3 · 开无线调试</b>手机须连 Wi-Fi</div>
+    <div class="s {% if dev %}done{% else %}now{% endif %}"><b>4 · 绑定并开跑</b>进入全功能控制台</div>
+  </div>
+
+  <div class="card">
+    <h2>1. 手机装「{{ frp_app_hint }}」</h2>
+    <p>华为应用市场搜 <strong>{{ frp_app_hint }}</strong> 安装（鸿蒙原生 frp 客户端，可视化填表，不需要命令行）。搜不到就用<strong>卓易通</strong>装安卓版 frpc 图形客户端，填的参数完全一样。</p>
+    <div class="note">为什么是 frp 而不是 VPN：鸿蒙的 <code>hdc</code> 只在 Wi-Fi 网卡上监听，也不接受从 VPN 隧道发起的新连接。所以改成<strong>手机主动连云</strong>——手机拨一条到服务器的连接，云端顺着这条连接回来找手机，鸿蒙不会拦。</div>
+  </div>
+
+  <div class="card">
+    <h2>2. 把这几个参数填进去 <span class="tag {% if online %}on{% else %}off{% endif %}">{% if online %}穿透已上线{% else %}等待手机连入{% endif %}</span></h2>
+    <table>
+      <tr><td>服务器地址</td><td><code>{{ params.server }}</code></td></tr>
+      <tr><td>服务器端口</td><td><code>{{ params.server_port }}</code></td></tr>
+      <tr><td>Token</td><td><code>{{ params.token }}</code></td></tr>
+      <tr><td>代理类型</td><td><code>tcp</code></td></tr>
+      <tr><td>本地 IP</td><td><code>{{ params.local_ip }}</code>（先试 <code>127.0.0.1</code>，连不上再换手机上的 Wi-Fi 地址）</td></tr>
+      <tr><td>本地端口</td><td>手机「无线调试」页显示的端口，如 <code>42555</code>（下一步拿）</td></tr>
+      <tr><td>远程端口</td><td><code>{{ params.remote_port }}</code>（这个是你专属的，别改）</td></tr>
+    </table>
+    <div class="row">
+      <button class="btn" onclick="copyConf(this)">复制 TOML 配置</button>
+      <button class="btn ghost" onclick="refresh()">刷新状态</button>
+      <span class="dim" id="hint">填完启动代理，这一行会自动变绿。</span>
+    </div>
+    <pre id="conf">{{ default_conf }}</pre>
+    <details>
+      <summary>也可以用二维码导入（配置文本的二维码）</summary>
+      <div class="qr" style="margin-top:10px"><img src="/frp-qr.svg" alt="frp 配置二维码"></div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>3. 打开手机的「无线调试」</h2>
+    <p>路径：<strong>设置 → 系统和更新 → 开发人员选项 → 无线调试</strong>。打开后页面会显示 <code>IP 地址:端口</code>，<strong>只有端口那个数字有用</strong>。</p>
+    <div class="note warn">鸿蒙的无线调试<strong>必须先连上 Wi-Fi 才有端口</strong>（连任何一个 Wi-Fi 都行，哪怕没有外网）。纯移动数据时它不启动，云端也就没有东西可连。</div>
+  </div>
+
+  <div class="card">
+    <h2>4. 绑定这台手机</h2>
+    {% if dev %}
+      <p>已绑定：<code>127.0.0.1:{{ dev.hdc_port }}</code> <span class="tag {% if online %}on{% else %}off{% endif %}">{% if online %}在线{% else %}离线{% endif %}</span></p>
+      <div class="row">
+        <a href="/console"><button class="btn primary">进入全功能控制台</button></a>
+        <a href="/console"><button class="btn">重新测试连接</button></a>
+      </div>
+    {% else %}
+      <p>确认第 2 步已经变绿，然后点下面按钮。绑定后控制台里就能「测试连接 / 看实时画面 / 开始任务」。</p>
+      <form method="post" action="/device/bind-frp">
+        <div class="row">
+          <input class="f" name="hdc_port" placeholder="远程端口，默认 {{ remote_port }}" value="">
+          <button class="btn primary">绑定并进入控制台</button>
+        </div>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+async function refresh(){
+  const r = await fetch("/api/frp-status");
+  const j = await r.json();
+  const badge = document.querySelector(".card .tag");
+  if(j.online){
+    location.reload();
+  } else {
+    document.getElementById("hint").textContent = "还没检测到手机连入（端口 " + j.remote_port + "），检查代理是否已启动。";
+  }
+}
+function copyConf(btn){
+  const t = document.getElementById("conf").innerText;
+  navigator.clipboard.writeText(t).then(()=>{ const o=btn.innerText; btn.innerText="已复制"; setTimeout(()=>btn.innerText=o,1500); });
+}
+setInterval(async ()=>{
+  try{
+    const r = await fetch("/api/frp-status"); const j = await r.json();
+    if(j.online && !document.querySelector(".tag.on")) location.reload();
+  }catch(e){}
+}, 5000);
+</script>
+</body>
+</html>

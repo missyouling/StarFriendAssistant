@@ -23,6 +23,10 @@ TAILSCALE_TAILNET = os.environ.get("TAILSCALE_TAILNET", "-") or "-"
 PHONE_TAG = os.environ.get("TAILSCALE_TAG", "tag:phone")
 TAILNET_NAME = os.environ.get("TAILNET_NAME", "arm-game.tailea6ed.ts.net")
 
+# frp 内网穿透（主线方案：手机侧 frpc 主动外连，云端本地端口直连）
+FRP_SERVER = os.environ.get("SFA_FRP_SERVER", "129.225.138.42")
+FRP_APP_HINT = os.environ.get("SFA_FRP_APP_HINT", "frp助手")
+
 SECRET_KEY = os.environ.get("SFA_SECRET_KEY", "dev-change-me")
 DB_PATH = os.environ.get("SFA_DB", str(Path.home() / ".local/share/sfa/sfa.db"))
 HDC_BIN = os.environ.get("SFA_HDC", "/opt/sfa/bin/hdc")

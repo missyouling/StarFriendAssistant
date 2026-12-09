@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS auth_keys (
     key_text   TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS frp_ports (
+    user_id     INTEGER PRIMARY KEY,
+    remote_port INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL
+);
 """
 
 

@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, tailscale, wg
+from . import config, db, frp, tailscale, wg
 
 # 让 worker 能 import 仓库根目录的 farm.py / page_positions.py
 WEBAPP_ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +123,11 @@ def logout(request: Request):
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request):
+    # 旧的 WireGuard 向导已退役，统一走 frp 向导
+    return RedirectResponse("/setup", status_code=303)
+
+
+def _legacy_dashboard(request: Request):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
@@ -172,6 +177,10 @@ def _dash_devices(user_id: int, peer: dict | None, wg_state: dict) -> list[dict]
     mine = db.q("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC", (user_id,))
     live = {d["name"]: d for d in tailscale.phone_devices()}
     for d in mine:
+        if d["node_name"] == frp.FRP_NODE:
+            d["ip"] = d["node_ip"] or "127.0.0.1"
+            d["online"] = frp.online(d["hdc_port"] or 0)
+            continue
         if d["node_name"] == WG_NODE and peer:
             d["ip"] = peer["ip"]
             d["online"] = bool(wg_state.get("connected"))
@@ -275,6 +284,74 @@ def delete_device(request: Request, device_id: int):
         return RedirectResponse("/login", status_code=303)
     db.ex("DELETE FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
     return RedirectResponse("/dashboard", status_code=303)
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup(request: Request):
+    """frp 主线向导：装客户端 → 填穿透参数 → 开无线调试 → 绑定并测试。"""
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    port = frp.alloc_port(user["id"])
+    dev = db.q1(
+        "SELECT * FROM devices WHERE user_id = ? AND node_name = ?", (user["id"], frp.FRP_NODE)
+    )
+    return render(
+        request,
+        "setup.html",
+        params=frp.params(port["remote_port"]),
+        remote_port=port["remote_port"],
+        dev=dev,
+        online=frp.online(port["remote_port"]),
+        default_conf=frp.config_text(port["remote_port"]),
+        frp_app_hint=config.FRP_APP_HINT,
+    )
+
+
+@app.post("/device/bind-frp")
+def bind_frp(request: Request, hdc_port: str = Form(default="")):
+    """把「手机 frpc 已上线」这一事实绑成一台可操作的设备：本地 127.0.0.1:远程端口。"""
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    port = frp.alloc_port(user["id"])
+    row = db.q1(
+        "SELECT * FROM devices WHERE user_id = ? AND node_name = ?", (user["id"], frp.FRP_NODE)
+    )
+    hp = int(hdc_port) if hdc_port.strip().isdigit() else port["remote_port"]
+    if row:
+        db.ex(
+            "UPDATE devices SET node_ip = '127.0.0.1', hdc_port = ? WHERE id = ?",
+            (hp, row["id"]),
+        )
+    else:
+        db.ex(
+            "INSERT INTO devices(user_id, node_name, node_ip, hdc_port, created_at) VALUES (?,?,?,?,?)",
+            (user["id"], frp.FRP_NODE, "127.0.0.1", hp, db.now()),
+        )
+    return RedirectResponse("/console", status_code=303)
+
+
+@app.get("/api/frp-status")
+def frp_status(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False}, status_code=401)
+    port = frp.alloc_port(user["id"])
+    return JSONResponse({"ok": True, "remote_port": port["remote_port"], "online": frp.online(port["remote_port"])})
+
+
+@app.get("/frp-qr.svg")
+def frp_qr(request: Request):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    port = frp.alloc_port(user["id"])
+    return Response(
+        frp.qr_svg(frp.config_text(port["remote_port"])),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/device/{device_id}/test")
@@ -423,7 +500,9 @@ JOBS: dict[str, dict] = {}
 
 
 def _live_ip(device_row: dict) -> str:
-    """优先用 WireGuard 分配的地址，没有则回落到 tailnet。"""
+    """frp 设备固定走 127.0.0.1 上的远程端口；其余回落到 WireGuard / tailnet。"""
+    if device_row.get("node_name") == frp.FRP_NODE:
+        return device_row.get("node_ip") or "127.0.0.1"
     peer = db.q1("SELECT ip FROM wg_peers WHERE user_id = ?", (device_row["user_id"],))
     if peer:
         return peer["ip"]
@@ -561,18 +640,18 @@ def diagnose(request: Request, device_id: int):
     except Exception as exc:
         steps.append({"name": "手机入网在线", "ok": False, "detail": str(exc)})
         return JSONResponse({"ok": True, "steps": steps})
-    # 入站是否真的能到达手机：拿一个肯定没人监听的端口做探针，看有没有 RST
+    # 探针端口：鸿蒙对没有程序监听的端口通常不回 RST，所以这里只作为参考信息，
+    # 真正判断“入站是否通”要看手机能否打开云端页面（出站成功即证明隧道双向可用）。
     state = _tcp_state(ip, 9, timeout=4)
     if state == "unreachable":
         steps.append({
-            "name": "手机入站可达",
-            "ok": False,
-            "detail": "隧道里发出的包没有任何回应（连 RST 都没有），说明入站包在手机侧被丢弃。"
-                      "先在手机浏览器打开 http://10.66.0.1:8100 验证出站；出站正常而入站不通，"
-                      "就是 VPN 客户端不转发入站流量。",
+            "name": "手机入站参考",
+            "ok": True,
+            "detail": "探针端口无响应（鸿蒙对未监听端口静默丢弃，属正常）。判断依据：手机浏览器能打开 "
+                      "http://10.66.0.1:8100 就说明隧道双向可用。",
         })
     else:
-        steps.append({"name": "手机入站可达", "ok": True, "detail": "手机协议栈有响应，入站通路正常"})
+        steps.append({"name": "手机入站参考", "ok": True, "detail": "手机协议栈有响应"})
 
     if not d["hdc_port"]:
         steps.append({"name": "hdc 端口", "ok": False, "detail": "未填写无线调试端口"})
@@ -588,7 +667,12 @@ def diagnose(request: Request, device_id: int):
             "detail": "手机有响应但该端口没人监听：无线调试没开，或端口已变（点「自动探测端口」重扫）",
         })
     else:
-        steps.append({"name": "hdc 端口", "ok": False, "detail": f"{target} 无任何响应，入站不通"})
+        steps.append({
+            "name": "hdc 端口",
+            "ok": False,
+            "detail": f"{target} 无响应，端口上没有服务在监听。鸿蒙的无线调试只有连上 Wi-Fi 才会启动监听，"
+                      "请先连 Wi-Fi 拿到端口，再点「自动探测端口」。",
+        })
     try:
         rc, out = _hdc(["tconn", target], timeout=30)
         steps.append({"name": "hdc tconn", "ok": "Connect OK" in out, "detail": out or "无输出"})

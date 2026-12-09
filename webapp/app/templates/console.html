@@ -273,15 +273,15 @@ details summary{cursor:pointer;color:var(--ink2);font-size:13px}
           <table class="tbl">
             <tr><td>手机隧道地址</td><td><code>{{ wg_ip or "—" }}</code></td></tr>
             <tr><td>握手状态</td><td id="wgAge">{% if wg_status and wg_status.age is not none %}最近握手 {{ wg_status.age }} 秒前{% else %}还没有握手记录{% endif %}</td></tr>
-            <tr><td>连接模式</td><td>TCP（hdc over WireGuard）</td></tr>
+            <tr><td>连接模式</td><td>TCP（hdc over 穿透）</td></tr>
           </table>
-          <div class="hint">手机侧要同时满足：WireGuard 已连、鸿蒙「无线调试」开着、端口填对。端口每次重启或换网都会变。</div>
+          <div class="hint">手机侧要同时满足：frp 客户端在线、鸿蒙「无线调试」开着（需连 Wi-Fi）、端口填对。端口每次重启或换网都会变。</div>
         </div>
 
         {% for d in devices %}
         <div class="card">
           <div class="between">
-            <h2 style="margin:0"><span class="ico">📱</span> {% if d.node_name == 'wireguard' %}我的手机（WireGuard）{% else %}{{ d.node_name }}{% endif %}
+            <h2 style="margin:0"><span class="ico">📱</span> {% if d.node_name == 'frp' %}我的手机（穿透）{% elif d.node_name == 'wireguard' %}我的手机（WireGuard）{% else %}{{ d.node_name }}{% endif %}
               {% if d.online %}<span class="pill on" style="margin-left:8px">在线</span>{% else %}<span class="pill off" style="margin-left:8px">离线</span>{% endif %}
             </h2>
             <div class="row">
@@ -291,7 +291,7 @@ details summary{cursor:pointer;color:var(--ink2);font-size:13px}
               <form method="post" action="/device/{{ d.id }}/delete" style="margin:0"><button class="btn danger">移除</button></form>
             </div>
           </div>
-          <div class="hint" style="margin:6px 0 12px">隧道地址 {{ d.ip or "—" }} · hdc 端口 {{ d.hdc_port or "未设置" }}</div>
+          <div class="hint" style="margin:6px 0 12px">穿透地址 {{ d.ip or "—" }} · hdc 端口 {{ d.hdc_port or "未设置" }}</div>
           <form method="post" action="/device/{{ d.id }}/port" class="row">
             <input class="f" name="hdc_port" type="number" min="1" max="65535" placeholder="无线调试端口，如 42555" value="{{ d.hdc_port or '' }}" style="max-width:240px">
             <button class="btn">保存端口</button>
