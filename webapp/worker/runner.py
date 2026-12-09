@@ -69,12 +69,15 @@ class TaskSession:
 
     def _awake_watchdog(self, device) -> None:
         """每 45 秒补一次唤醒：鸿蒙的 timeout 覆盖会被系统重置，只设一次不够。"""
+        endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting"):
             time.sleep(45)
             try:
                 device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
                 device.command("shell", "power-shell", "timeout", "-o", "7200000", timeout=15,
                                check_output=False)
+                if endpoint is not None:
+                    endpoint.touch()
             except Exception:
                 pass
 
@@ -88,10 +91,17 @@ class TaskSession:
         attempt = 0
         max_attempts = 3 if self.settings.get("auto_recover") else 1
         device = None
+        endpoint = self.paths.get("endpoint")
         try:
             address = f"{self.paths['ip']}:{self.device_row['hdc_port']}"
+            if endpoint is not None:
+                endpoint.ensure_server()
+                self.log(f"已为本账号启动独立 hdc 通道（端口 {endpoint.port}）")
             self.log(f"连接设备 {address}")
-            device = Device(self.paths["hdc"], self.paths["ocr"], address, self.paths["data"], self.log)
+            device = Device(self.paths["hdc"], self.paths["ocr"], address, self.paths["data"], self.log,
+                            env=endpoint.env if endpoint else None,
+                            lock=endpoint.lock if endpoint else None,
+                            tag=f"-{self.user_id}")
             device.connect()
             self.log(f"连接成功，屏幕 {device.screen_size}")
             self._keep_awake(device)
@@ -139,19 +149,50 @@ class TaskSession:
         }
 
 
+class ServerBusy(RuntimeError):
+    """并发任务已满：直接告诉用户排队，而不是全部一起跑拖死机器。"""
+
+
 class TaskManager:
+    ACTIVE = ("starting", "running", "stopping")
     def __init__(self) -> None:
         self.sessions: dict[int, TaskSession] = {}
         self._lock = threading.Lock()
 
+    # ---------- 名额 ----------
+    @staticmethod
+    def _active_of(session: TaskSession) -> bool:
+        return session.state in TaskManager.ACTIVE
+
+    def active_count(self) -> int:
+        return sum(1 for s in self.sessions.values() if self._active_of(s))
+
+    def capacity(self) -> dict:
+        from . import limits
+
+        running = self.active_count()
+        return {"max": limits.MAX_TASKS, "running": running,
+                "left": max(0, limits.MAX_TASKS - running)}
+
     def get(self, user_id: int) -> TaskSession | None:
         return self.sessions.get(user_id)
 
-    def start(self, user_id: int, device_row: dict, settings: dict, paths: dict) -> TaskSession:
+    def start(self, user_id: int, device_row: dict, settings: dict, paths: dict) -> "TaskSession":
+        from . import limits
+
         with self._lock:
             old = self.sessions.get(user_id)
-            if old and old.state in ("running", "starting"):
+            if old and self._active_of(old):
                 raise RuntimeError("任务已在运行，请先停止")
+            # 顺手清理早就结束的会话，避免几十个用户的日志一直挂在内存里
+            for uid, s in list(self.sessions.items()):
+                if not self._active_of(s) and time.time() - s.started > 3600:
+                    self.sessions.pop(uid, None)
+            running = sum(1 for s in self.sessions.values() if self._active_of(s))
+            if running >= limits.MAX_TASKS:
+                raise ServerBusy(
+                    f"服务器繁忙：同时最多 {limits.MAX_TASKS} 个任务在跑（当前 {running} 个），"
+                    "请过几分钟再启动")
             session = TaskSession(user_id, device_row, settings, paths)
             self.sessions[user_id] = session
             session.start()

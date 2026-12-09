@@ -39,6 +39,8 @@ a{color:inherit;text-decoration:none}
 .bar-right{display:flex;align-items:center;gap:10px}
 .state{color:var(--state-ink);background:var(--state-bg);border-radius:6px;padding:3px 8px;font-size:12px}
 .state.run{color:var(--tag-ink);background:var(--tag-bg)}
+.errbar{margin:0 0 16px;padding:10px 14px;border:1px solid #e6c9c9;background:#fdf3f3;color:#a83333;
+  border-radius:9px;font-size:13px;line-height:1.5}
 
 .btn{height:34px;border:1px solid #d8e2ec;border-radius:8px;background:#fff;color:#263b56;
   padding:0 13px;font-size:14px;cursor:pointer;font-family:inherit;white-space:nowrap}
@@ -110,12 +112,14 @@ code{background:#f4f7fb;border:1px solid var(--card-line);border-radius:5px;padd
       <div class="bar-right">
         <span class="state">● TCP 连接模式</span>
         {% if devices %}<span class="tag-inline state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
+        <span class="state" id="capacityTag" title="当前运行任务 / 服务端上限">并发 –</span>
         <a class="btn" href="/setup">连接向导</a>
         <a class="btn" href="/logout">退出</a>
       </div>
     </div>
 
     <div class="page">
+      {% if err %}<div class="errbar">⚠️ {{ err }}</div>{% endif %}
       <div class="head">
         <div>
           <h1 class="title">自动种植</h1>
@@ -326,6 +330,17 @@ async function scanPort(id, btn){
   }catch(e){}
   btn.textContent = old; btn.disabled = false;
 }
+async function pollCapacity(){
+  try{
+    const r = await fetch('/api/capacity');
+    const j = await r.json();
+    const tag = document.getElementById('capacityTag');
+    if(!tag || !j.ok) return;
+    tag.textContent = `并发 ${j.running}/${j.max}`;
+    tag.className = 'state' + (j.left === 0 ? '' : ' run');
+    tag.title = j.left === 0 ? '服务器并发已满，新任务需要排队等待' : `还可启动 ${j.left} 个任务`;
+  }catch(e){}
+}
 async function poll(){
   try{
     const r = await fetch('/api/task');
@@ -345,7 +360,9 @@ async function poll(){
   }catch(e){}
 }
 poll();
+pollCapacity();
 setInterval(poll, 3000);
+setInterval(pollCapacity, 5000);
 </script>
 </body>
 </html>

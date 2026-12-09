@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -23,7 +24,9 @@ for _p in (str(WEBAPP_ROOT), str(REPO_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from worker.runner import ServerBusy  # noqa: E402
 from worker.runner import manager as task_manager  # noqa: E402
+from worker import hdcpool, limits  # noqa: E402
 from crops import PRESETS as CROP_PRESETS  # noqa: E402
 from crops import canonical_crop_name  # noqa: E402
 
@@ -436,11 +439,14 @@ def device_shot(request: Request, device_id: int):
     try:
         from worker.device import Device
 
+        endpoint = hdcpool.endpoint_for(user["id"], config.HDC_BIN)
+        endpoint.ensure_server()
         dev = Device(
             config.HDC_BIN,
             config.OCR_BIN,
             f"{_live_ip(d)}:{d['hdc_port'] or 0}",
             config.USER_DATA_ROOT / str(user["id"]),
+            env=endpoint.env, lock=endpoint.lock, tag=f"-{user['id']}",
         )
         dev.connect()
         im = dev.screenshot("web-preview")
@@ -512,15 +518,13 @@ def _live_ip(device_row: dict) -> str:
     return info["ip"]
 
 
-def _hdc(args: list[str], timeout: int = 60) -> tuple[int, str]:
-    p = subprocess.run(
-        [config.HDC_BIN] + args, capture_output=True, text=True, timeout=timeout,
-        encoding="utf-8", errors="replace",
-    )
-    return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+def _hdc(user_id: int, args: list[str], timeout: int = 60) -> tuple[int, str]:
+    """走该用户自己的 hdc server，不和其他用户共用 8710 上的同一份会话表。"""
+    endpoint = hdcpool.endpoint_for(user_id, config.HDC_BIN)
+    return endpoint.run(args, timeout=timeout)
 
 
-def _install_worker(job_id: str, target: str, hap_path: str) -> None:
+def _install_worker(job_id: str, target: str, hap_path: str, user_id: int) -> None:
     job = JOBS[job_id]
 
     def log(msg: str) -> None:
@@ -530,19 +534,19 @@ def _install_worker(job_id: str, target: str, hap_path: str) -> None:
         job["state"] = "running"
         log(f"目标设备 {target}")
         log("1/3 建立 hdc TCP 连接…")
-        rc, out = _hdc(["tconn", target], timeout=30)
+        out = _hdc_connect(user_id, target)
         log(f"    {out or '无输出'}")
-        if not _tconn_ok(out):
+        if not (_tconn_ok(out) or target in out):
             raise RuntimeError(f"hdc tconn 失败：{out or '无输出'}")
 
         log("2/3 校验目标…")
-        rc, out = _hdc(["-t", target, "shell", "echo", "sfa-online"], timeout=30)
+        rc, out = _hdc(user_id, ["-t", target, "shell", "echo", "sfa-online"], timeout=30)
         log(f"    {out or '无输出'}")
         if "sfa-online" not in out:
             raise RuntimeError("设备无响应 hdc shell")
 
         log(f"3/3 安装 {Path(hap_path).name}（{Path(hap_path).stat().st_size / 1048576:.1f} MB）…")
-        rc, out = _hdc(["-t", target, "install", "-r", hap_path], timeout=900)
+        rc, out = _hdc(user_id, ["-t", target, "install", "-r", hap_path], timeout=900)
         for line in out.splitlines()[-8:]:
             log(f"    {line}")
         low = out.lower()
@@ -588,8 +592,10 @@ def install_hap(request: Request, device_id: int, file: UploadFile = File(...)):
         return JSONResponse({"ok": False, "msg": str(exc)})
 
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"state": "queued", "log": [], "started": db.now(), "name": name}
-    threading.Thread(target=_install_worker, args=(job_id, target, str(dest)), daemon=True).start()
+    JOBS[job_id] = {"state": "queued", "log": [], "started": db.now(), "name": name,
+                    "user_id": user["id"]}
+    threading.Thread(target=_install_worker,
+                     args=(job_id, target, str(dest), user["id"]), daemon=True).start()
     return JSONResponse({"ok": True, "job": job_id})
 
 
@@ -605,6 +611,20 @@ def _tconn_ok(out: str) -> bool:
     """hdc 重复连接时会返回 [Info]Target is connected, repeat operation，这同样算成功。"""
     o = (out or "").lower()
     return "connect ok" in o or "target is connected" in o
+
+
+def _hdc_connect(user_id: int, target: str) -> str:
+    """连手机。全新 server 上第一次 tconn 常回 [Fail]Connect failed，
+    但设备其实已经挂上了（随后 shell 就能通），所以再用 list targets 确认一次。"""
+    rc, out = _hdc(user_id, ["tconn", target], timeout=30)
+    if _tconn_ok(out):
+        return out
+    for _ in range(12):
+        rc, targets = _hdc(user_id, ["list", "targets"], timeout=15)
+        if target in targets:
+            return f"{out} → 设备已挂载：{targets}".strip()
+        time.sleep(0.4)
+    return out
 
 
 def _tcp_state(ip: str, port: int, timeout: float = 3.0) -> str:
@@ -680,12 +700,13 @@ def diagnose(request: Request, device_id: int):
                       "请先连 Wi-Fi 拿到端口，再点「自动探测端口」。",
         })
     try:
-        rc, out = _hdc(["tconn", target], timeout=30)
-        steps.append({"name": "hdc tconn", "ok": _tconn_ok(out), "detail": out or "无输出"})
+        out = _hdc_connect(user["id"], target)
+        ok = _tconn_ok(out) or target in out
+        steps.append({"name": "hdc tconn", "ok": ok, "detail": out or "无输出"})
     except Exception as exc:
         steps.append({"name": "hdc tconn", "ok": False, "detail": str(exc)})
     try:
-        rc, out = _hdc(["-t", target, "shell", "echo", "sfa-online"], timeout=30)
+        rc, out = _hdc(user["id"], ["-t", target, "shell", "echo", "sfa-online"], timeout=30)
         steps.append({"name": "shell 通道", "ok": "sfa-online" in out, "detail": out[:200]})
     except Exception as exc:
         steps.append({"name": "shell 通道", "ok": False, "detail": str(exc)})
@@ -839,12 +860,23 @@ async def task_start(request: Request):
     template_name = CROP_PRESETS.get(canonical_crop_name(crop_name), (0, ""))[1]
     seed = Path(config.ASSETS_DIR) / "farm" / template_name if template_name else None
     paths = {"hdc": config.HDC_BIN, "ocr": config.OCR_BIN, "data": data_dir,
-             "ip": ip, "seed_template": str(seed) if seed and seed.is_file() else ""}
+             "ip": ip, "seed_template": str(seed) if seed and seed.is_file() else "",
+             "endpoint": hdcpool.endpoint_for(user["id"], config.HDC_BIN)}
     try:
         task_manager.start(user["id"], d, settings, paths)
+    except ServerBusy as exc:
+        return RedirectResponse(f"/console?err={exc}", status_code=303)
     except Exception as exc:
         return RedirectResponse(f"/console?err={exc}", status_code=303)
     return RedirectResponse("/console", status_code=303)
+
+
+@app.get("/api/capacity")
+def api_capacity():
+    """当前并发名额：给前端显示「并发 3/8」，也方便直接看服务有没有满。"""
+    info = task_manager.capacity()
+    info["hdc_channels"] = hdcpool.stats()
+    return JSONResponse({"ok": True, **info})
 
 
 @app.get("/api/farm-settings")

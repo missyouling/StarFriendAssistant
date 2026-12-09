@@ -3,10 +3,12 @@
 桌面版的 tkinter / PySide6 / WOL 悬浮窗相关能力在这里不实现（网页端用不到），
 FarmRunner 需要的截图、点击、滑动、OCR、前台窗口判断都保留。
 """
+import contextlib
 import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +19,9 @@ from page_positions import REFERENCE_SIZE, PagePositions, map_point
 STAR_BUNDLE = "com.atomicservice.6917586830203553346"
 VIRTUAL = (852, 1920)
 
+# OCR 是纯 CPU 活，几十个任务同时跑会互相抢核；正常情况下 4 个并发就够了。
+OCR_SLOTS = threading.BoundedSemaphore(int(os.environ.get("SFA_OCR_WORKERS", "4")))
+
 
 class DeviceNotReady(RuntimeError):
     pass
@@ -24,7 +29,7 @@ class DeviceNotReady(RuntimeError):
 
 class Device:
     def __init__(self, hdc: str, ocr: str, address: str, data_dir: Path, log=None,
-                 bundle: str = STAR_BUNDLE):
+                 bundle: str = STAR_BUNDLE, env: dict | None = None, lock=None, tag: str = ""):
         self.hdc = hdc
         self.ocr = ocr
         self.address = (address or "").strip()
@@ -37,14 +42,21 @@ class Device:
         self.garden_capture = None
         self.last_screenshot_timing = None
         self._page_positions = {}
+        # 每个用户一个独立 hdc server：env 里带 OHOS_HDC_SERVER_PORT，lock 保证
+        # 同一用户的命令串行（任务线程 + 保活线程 + 网页截图预览会并发调 hdc）
+        self.env = env
+        self.lock = lock or contextlib.nullcontext()
+        self.tag = tag
 
     # ---------- 基础 ----------
     def command(self, *args, timeout=25, check_output=True):
         cmd = [self.hdc]
         if self.device:
             cmd += ["-t", self.device]
-        p = subprocess.run(cmd + list(args), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+        with self.lock:
+            p = subprocess.run(cmd + list(args), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=timeout,
+                               env=self.env)
         output = "\n".join(x for x in (p.stdout, p.stderr) if x).strip()
         if check_output and re.search(r"\b(fail(?:ed)?|error)\b", re.sub("No Error", "", output, flags=re.I), re.I):
             raise RuntimeError(output or "HDC 命令失败")
@@ -58,17 +70,30 @@ class Device:
             raise DeviceNotReady("没有配置设备地址")
         if not re.fullmatch(r"[A-Za-z0-9._-]+:\d{1,5}", self.address):
             raise DeviceNotReady(f"设备地址格式不对：{self.address}")
-        out = self.command("tconn", self.address, timeout=30)
-        if "Connect OK" not in out and "connected" not in out.lower():
-            raise DeviceNotReady(f"hdc tconn 失败：{out}")
-        targets = [x.strip() for x in self.command("list", "targets").splitlines()
+        out = self.command("tconn", self.address, timeout=30, check_output=False)
+        # 全新 hdc server 上的第一次 tconn 经常先回 [Fail]Connect failed，
+        # 但连接其实正在建立（随后 shell 就通了），所以不能只看这一句。
+        if "connect ok" not in out.lower() and "target is connected" not in out.lower():
+            out = self._wait_target(8.0) or out
+        targets = [x.strip() for x in self.command("list", "targets", check_output=False).splitlines()
                    if x.strip() and "[Empty]" not in x]
         if self.address not in targets:
-            raise DeviceNotReady(f"目标 {self.address} 不在设备列表：{targets}")
+            raise DeviceNotReady(f"hdc tconn 失败：{out}")
         self.device = self.address
         image = self.screenshot("connection", raw=True)
         self.set_screen_size(image.size)
         return self.device
+
+    def _wait_target(self, deadline_s: float) -> str:
+        """反复看 list targets，等设备出现在本用户自己的 server 里。"""
+        end = time.time() + deadline_s
+        out = ""
+        while time.time() < end:
+            out = self.command("list", "targets", timeout=10, check_output=False)
+            if self.address in out:
+                return out
+            time.sleep(0.4)
+        return out
 
     def set_screen_size(self, size):
         if size[0] >= size[1]:
@@ -103,7 +128,7 @@ class Device:
     # ---------- 截图 / OCR ----------
     def screenshot(self, label="shot", *, raw=False):
         started = time.perf_counter()
-        remote = "/data/local/tmp/sfa_shot.jpeg"
+        remote = "/data/local/tmp/sfa_shot%s.jpeg" % (self.tag or "")
         local = self.data / (label + ".jpg")
         self.command("shell", "snapshot_display", "-f", remote, timeout=30)
         captured = time.perf_counter()
@@ -127,13 +152,13 @@ class Device:
         tessdata = Path(self.ocr).resolve().parent / "tessdata"
         if tessdata.is_dir():
             env["TESSDATA_PREFIX"] = str(tessdata)
-        p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, env=env)
+        with OCR_SLOTS:
+            p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=60, env=env)
         if p.returncode:
             raise RuntimeError("OCR 失败：" + (p.stderr or p.stdout or "无详情"))
         return p.stdout or ""
-
-    # ---------- 前台窗口 ----------
+        # ---------- 前台窗口 ----------
     def window_layout(self):
         result = self.command("shell", "uitest", "dumpLayout")
         match = re.search(r"DumpLayout saved to:?\s*(/[^\s]+\.json)", result)
