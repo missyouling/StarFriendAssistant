@@ -459,6 +459,7 @@ def console(request: Request):
         pool=_pool_list() if tab == "friend" else [],
         pool_total=_pool_count() if tab == "friend" else 0,
         local_model=_local_model_status(),
+        logs=_tail_log(user["id"], 300) if tab == "device" else [],
     )
 
 
@@ -1168,15 +1169,42 @@ def task_stop(request: Request):
     return RedirectResponse("/console", status_code=303)
 
 
+def _tail_log(user_id: int, limit: int = 300) -> list:
+    """任务没在跑的时候也要能看到上一次的日志，不然刷新页面就全空了。"""
+    path = config.USER_DATA_ROOT / str(user_id) / "task.log"
+    if not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            # 只读尾部 128KB，日志涨到几十 MB 也不会拖慢接口
+            if size > 131072:
+                fh.seek(size - 131072)
+                fh.readline()  # 丢掉被截断的半行
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = [line for line in raw.splitlines() if line.strip()]
+    cleaned = lines[-limit:]
+    # 落盘的行带日期，网页上只留时间，跟内存里的格式对齐
+    return [re.sub(r"^\[\d{4}-\d{2}-\d{2} ", "[", line) for line in cleaned]
+
+
 @app.get("/api/task")
-def task_status(request: Request):
+def task_status(request: Request, limit: int = 300):
     user = current_user(request)
     if not user:
         return JSONResponse({"ok": False}, status_code=401)
+    limit = max(20, min(2000, int(limit)))
     session = task_manager.get(user["id"])
     if not session:
-        return JSONResponse({"ok": True, "state": "idle", "logs": []})
-    return JSONResponse({"ok": True, **session.snapshot()})
+        logs = _tail_log(user["id"], limit)
+        return JSONResponse({"ok": True, "state": "idle" if not logs else "stopped",
+                             "error": "", "logs": logs, "saved": bool(logs)})
+    snapshot = session.snapshot()
+    snapshot["logs"] = snapshot.get("logs", [])[-limit:]
+    snapshot["saved"] = True
+    return JSONResponse({"ok": True, **snapshot})
 
 
 @app.get("/healthz")

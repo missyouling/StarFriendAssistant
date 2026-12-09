@@ -158,11 +158,22 @@ select.f option{background:#0b1024;color:#e8eeff}
 .check .desc{display:block;color:#7b8ab4;font-size:12px;margin-top:3px;line-height:1.45}
 .check.off{color:#5f6f96;cursor:not-allowed}
 
-.dock{position:fixed;left:238px;right:0;bottom:0;z-index:2;padding:9px 24px;display:flex;align-items:center;gap:12px;
-  font-size:12.5px;color:#b7c5e6;background:rgba(7,11,24,.86);border-top:1px solid var(--line);
-  backdrop-filter:blur(10px)}
-.dock .dot-live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
-.dock .msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 运行日志 */
+.logbox{height:380px;overflow:auto;padding:12px 14px;border:1px solid var(--line-2);border-radius:12px;
+  background:rgba(5,9,20,.92);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;line-height:1.72;color:#c3d2f2;white-space:pre-wrap;word-break:break-word;
+  scrollbar-width:thin}
+.logbox .ln{padding:1px 0;border-bottom:1px solid rgba(122,160,255,.05)}
+.logbox .ln:last-child{border-bottom:0}
+.logbox .ln.warn{color:#ffd39b}
+.logbox .ln.err{color:#ff9fae}
+.logbox .ln.ok{color:#8df3d2}
+.logbox .ln.placeholder{color:var(--small);border-bottom:0}
+.logtools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.logtools .btn{flex:0 0 auto}
+.log-opt{font-size:12.5px}
+#logTip{font-size:12px;color:var(--small);margin-left:auto}
+@media (max-width:760px){.logbox{height:300px}}
 table.settings{width:100%;border-collapse:collapse;font-size:13px}
 table.settings td{padding:9px 6px;border-bottom:1px solid var(--line);color:#c9d6f2}
 table.settings td:first-child{color:var(--muted);width:150px}
@@ -204,7 +215,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
     <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
     <div class="spacer"></div>
     <div class="rail-rule"></div>
-    <a class="nav" href="#log"><span class="ico">📋</span>运行日志</a>
+    <a class="nav" href="/console?tab=device#log"><span class="ico">📋</span>运行日志</a>
   </aside>
 
   <div class="main">
@@ -438,6 +449,26 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       </div>
       {% include "_device_card.html" %}
 
+      <div class="card" id="log">
+        <div class="card-head">
+          <span class="glyph">📋</span><span class="section">运行日志</span>
+          <span class="state" id="logState" style="margin-left:auto">待机</span>
+        </div>
+        <div class="logtools">
+          <button class="btn sm" onclick="refreshLog(true)">⟳ 刷新</button>
+          <label class="check log-opt">
+            <input type="checkbox" id="logFollow" checked>
+            <span>自动滚动</span>
+          </label>
+          <button class="btn sm" onclick="clearLogView()">清空显示</button>
+          <button class="btn sm" onclick="downloadLog()">下载日志</button>
+          <span id="logTip">暂停或重启后仍保留最近 300 行</span>
+        </div>
+        <div class="logbox" id="logBox" aria-live="polite">
+          {% if logs %}{% for line in logs %}<div class="ln{% if '⚠' in line or '失败' in line or '异常' in line %} warn{% elif '✅' in line or '完成' in line %} ok{% endif %}">{{ line }}</div>{% endfor %}{% else %}<div class="ln placeholder">还没有日志：先在「自动种植」页点一次「开始种植」。</div>{% endif %}
+        </div>
+      </div>
+
       {% else %}
       <div class="head">
         <div>
@@ -451,12 +482,6 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           <a href="/console" style="color:var(--accent)">自动种植</a> 可以正常使用。</div>
       </div>
       {% endif %}
-    </div>
-
-    <div class="dock" id="log">
-      <span class="dot-live"></span>
-      <b style="font-weight:600">运行日志</b>
-      <span class="msg" id="dockMsg">等待任务启动…</span>
     </div>
   </div>
 </div>
@@ -665,6 +690,78 @@ async function pollCapacity(){
     tag.title = j.left === 0 ? '服务器并发已满，新任务需要排队等待' : `还可启动 ${j.left} 个任务`;
   }catch(e){}
 }
+let LOGS = [];
+let logSig = '';
+function logClass(line){
+  if(line.includes('⚠') || line.includes('失败') || line.includes('异常') || line.includes('未确认')) return 'warn';
+  if(line.includes('✅') || line.includes('完成')) return 'ok';
+  return '';
+}
+function renderLog(lines, forceBottom){
+  const box = document.getElementById('logBox');
+  if(!box) return;
+  LOGS = lines || [];
+  const sig = LOGS.length + '|' + (LOGS[LOGS.length - 1] || '');
+  if(sig === logSig) return;
+  logSig = sig;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  box.textContent = '';
+  if(!LOGS.length){
+    const d = document.createElement('div');
+    d.className = 'ln placeholder';
+    d.textContent = '还没有日志：先在「自动种植」页点一次「开始种植」。';
+    box.appendChild(d);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  LOGS.forEach(function(line){
+    const d = document.createElement('div');
+    d.className = ('ln ' + logClass(line)).trim();
+    d.textContent = line;
+    frag.appendChild(d);
+  });
+  box.appendChild(frag);
+  const follow = document.getElementById('logFollow');
+  if(forceBottom || (follow && follow.checked && nearBottom)) box.scrollTop = box.scrollHeight;
+}
+function parseState(j){
+  if(!j || !j.ok) return '未知';
+  if(j.state === 'running' || j.state === 'starting') return '运行中';
+  if(j.state === 'error') return '上次任务出错';
+  if(j.state === 'stopped') return '未运行（历史日志）';
+  return '待机';
+}
+async function refreshLog(force){
+  try{
+    const r = await fetch('/api/task?limit=500');
+    const j = await r.json();
+    const ls = document.getElementById('logState');
+    if(ls && j && j.ok) ls.textContent = parseState(j);
+    if(j && j.ok && Array.isArray(j.logs)) renderLog(j.logs, force === true || !logSig);
+  }catch(e){
+    const ls = document.getElementById('logState');
+    if(ls) ls.textContent = '连接失败';
+  }
+}
+function clearLogView(){
+  const box = document.getElementById('logBox');
+  if(!box) return;
+  box.textContent = '';
+  const d = document.createElement('div');
+  d.className = 'ln placeholder';
+  d.textContent = '显示已清空，服务端日志仍在（点「刷新」可重新拉取）。';
+  box.appendChild(d);
+  logSig = '__cleared__';
+}
+function downloadLog(){
+  if(!LOGS.length){ return; }
+  const blob = new Blob([LOGS.join('\n') + '\n'], {type:'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'sfa-task-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'') + '.log';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 3000);
+}
 async function poll(){
   try{
     const r = await fetch('/api/task');
@@ -677,10 +774,9 @@ async function poll(){
       tag.className = 'state' + (running ? ' run' : '');
       if(btn) btn.textContent = running ? '⏸ 暂停' : '▶ 开始种植';
     }
-    if(j.logs && j.logs.length){
-      const dock = document.getElementById('dockMsg');
-      if(dock) dock.textContent = j.logs[j.logs.length - 1];
-    }
+    const ls = document.getElementById('logState');
+    if(ls && j.ok) ls.textContent = parseState(j);
+    if(j && j.ok && Array.isArray(j.logs)) renderLog(j.logs, !logSig);
   }catch(e){}
 }
 window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
