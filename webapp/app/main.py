@@ -762,20 +762,43 @@ def save_farm_settings(user_id: int, patch: dict) -> dict:
 
 # ---------- 种植任务 ----------
 @app.post("/task/start")
-def task_start(request: Request, device_id: int = Form(...), crop: str = Form("blue_tinghai"),
-               custom_name: str = Form(""), minutes: float = Form(60),
-               interval_ms: float = Form(600), seedbar_scroll_speed: int = Form(600),
-               device_batch: str = Form(""), auto_open: str = Form(""),
-               auto_recover: str = Form(""), grid_model_beta: str = Form(""),
-               local_seedbar_model: str = Form(""), friend: str = Form(""),
-               friend_interval_ms: int = Form(100), slow: str = Form(""),
-               overlay_when_closed: str = Form("")):
+async def task_start(request: Request):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
+
+    form = await request.form()
+    prefs = load_farm_settings(user["id"])
+
+    def pick(name, default, cast=str):
+        """表单里没这个字段就用已保存的偏好；有就用表单的值。"""
+        if name in form:
+            raw = str(form.get(name) or "")
+            if raw == "":
+                return default
+            try:
+                return cast(raw)
+            except (TypeError, ValueError):
+                return default
+        saved = prefs.get(name)
+        return default if saved is None else saved
+
+    def flag(name):
+        if name in form:
+            return bool(str(form.get(name) or ""))
+        return bool(prefs.get(name))
+
+    device_id = pick("device_id", 0, int)
+    crop = pick("crop", prefs.get("crop") or "blue_tinghai")
+    custom_name = pick("custom_name", prefs.get("custom_name") or "")
+    minutes = float(pick("minutes", prefs.get("minutes") or 60, float))
+    interval_ms = float(pick("interval_ms", prefs.get("interval_ms") or 600, float))
+    seedbar_scroll_speed = int(pick("seedbar_scroll_speed", prefs.get("seedbar_scroll_speed") or 600, int))
+    friend_interval_ms = int(pick("friend_interval_ms", prefs.get("friend_interval_ms") or 100, int))
+
     d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
     if not d:
-        return RedirectResponse("/console?err=设备不存在", status_code=303)
+        return RedirectResponse("/console?err=设备不存在，请先在连接向导里绑定手机", status_code=303)
     if not d["hdc_port"]:
         return RedirectResponse("/console?err=请先填写hdc端口", status_code=303)
     try:
@@ -790,15 +813,15 @@ def task_start(request: Request, device_id: int = Form(...), crop: str = Form("b
         "crop": crop_name,
         "minutes": minutes,
         "interval": interval,
-        "device_batch": bool(device_batch),
-        "auto_open": bool(auto_open),
-        "auto_recover": bool(auto_recover),
-        "grid_model_beta": bool(grid_model_beta),
-        "local_seedbar_model": bool(local_seedbar_model),
-        "friend": bool(friend),
+        "device_batch": flag("device_batch"),
+        "auto_open": flag("auto_open"),
+        "auto_recover": flag("auto_recover"),
+        "grid_model_beta": flag("grid_model_beta"),
+        "local_seedbar_model": flag("local_seedbar_model"),
+        "friend": flag("friend"),
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
-        "slow": bool(slow),
-        "overlay_when_closed": bool(overlay_when_closed),
+        "slow": flag("slow"),
+        "overlay_when_closed": flag("overlay_when_closed"),
         "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
     }
     save_farm_settings(user["id"], {
