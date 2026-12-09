@@ -68,7 +68,7 @@
   <div class="steps">
     <div class="s done"><b>1 · 装穿透客户端</b>手机装 frp 客户端</div>
     <div class="s {% if not online %}now{% else %}done{% endif %}"><b>2 · 填穿透参数</b>让手机连上云端</div>
-    <div class="s {% if online and not dev %}now{% endif %}"><b>3 · 开无线调试</b>手机须连 Wi-Fi</div>
+    <div class="s {% if online and not dev %}now{% endif %}"><b>3 · 开无线调试</b>拿到端口号</div>
     <div class="s {% if dev %}done{% else %}now{% endif %}"><b>4 · 绑定并开跑</b>进入全功能控制台</div>
   </div>
 
@@ -95,6 +95,7 @@
       <span class="dim" id="hint">填完启动代理，这一行会自动变绿。</span>
     </div>
     <pre id="conf">{{ default_conf }}</pre>
+    <p class="dim" style="font-size:13px;margin-top:8px">TOML 里的 <code>localPort</code> 默认是 <code>42555</code>，记得改成你手机无线调试页显示的那个端口再启动。</p>
     <details>
       <summary>也可以用二维码导入（配置文本的二维码）</summary>
       <div class="qr" style="margin-top:10px"><img src="/frp-qr.svg" alt="frp 配置二维码"></div>
@@ -104,7 +105,7 @@
   <div class="card">
     <h2>3. 打开手机的「无线调试」</h2>
     <p>路径：<strong>设置 → 系统和更新 → 开发人员选项 → 无线调试</strong>。打开后页面会显示 <code>IP 地址:端口</code>，<strong>只有端口那个数字有用</strong>。</p>
-    <div class="note warn">鸿蒙的无线调试<strong>必须先连上 Wi-Fi 才有端口</strong>（连任何一个 Wi-Fi 都行，哪怕没有外网）。纯移动数据时它不启动，云端也就没有东西可连。</div>
+    <div class="note warn">纯移动数据、没有 Wi-Fi 时，无线调试页面可能不显示端口。实机跑过：这种状态下 <code>hdc</code> 其实还在监听，隧道能连、任务能跑几个小时，把<strong>上次记下的端口</strong>填进去就行。只有确实连不上时，才需要连任意一个 Wi-Fi（不需要外网）重新打开一次无线调试。</div>
   </div>
 
   <div class="card">

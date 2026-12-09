@@ -83,6 +83,42 @@ a{color:inherit;text-decoration:none}
 .nav .ico{width:18px;text-align:center;opacity:.9}
 .spacer{flex:1}
 .rail-rule{height:1px;background:var(--line);margin:10px 14px}
+.nav.exit{color:#ffb6c4}
+.nav.exit:hover{background:linear-gradient(90deg,rgba(255,128,152,.18),rgba(255,128,152,.02));color:#ffd7de}
+.nav.exit .ico{filter:none}
+/* 连接向导弹窗 */
+.wiz-mask{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+  padding:26px;background:rgba(3,6,16,.74);backdrop-filter:blur(7px)}
+.wiz-mask[hidden]{display:none}
+.wiz{width:min(720px,100%);max-height:86vh;display:flex;flex-direction:column;border-radius:18px;
+  background:linear-gradient(180deg,rgba(22,30,58,.97),rgba(9,13,28,.99));
+  border:1px solid rgba(122,160,255,.3);
+  box-shadow:0 44px 90px -46px #000,0 0 0 1px rgba(99,230,255,.06) inset,0 0 60px -30px rgba(99,230,255,.35)}
+.wiz-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 18px;border-bottom:1px solid var(--line)}
+.wiz-title{font-size:16px;font-weight:700;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.wiz-sub{font-size:12px;font-weight:400;color:var(--dim)}
+.wiz-steps{display:flex;gap:8px;padding:12px 18px 0;flex-wrap:wrap}
+.ws{font-size:12px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:3px 10px;white-space:nowrap}
+.ws.on{color:#0b2a26;background:linear-gradient(180deg,#7ff2d8,#4fdcc0);border-color:transparent;font-weight:700}
+.ws.warn{color:#2a1f00;background:linear-gradient(180deg,#ffe6a6,#ffce5c);border-color:transparent;font-weight:700}
+.wiz-body{padding:14px 18px 18px;overflow:auto;display:grid;gap:12px}
+.wiz-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13.5px}
+.wiz-row .k{width:82px;flex:0 0 82px;color:var(--dim)}
+.wiz-row code,.wiz code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border-radius:7px;
+  padding:2px 8px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:#a9ecff;word-break:break-all}
+.wiz-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+.wiz-conf{max-height:150px;overflow:auto;margin:0;padding:12px 14px;border-radius:12px;font-size:12.5px;
+  line-height:1.5;background:rgba(6,10,24,.9);border:1px solid var(--line);color:#b8cadf;white-space:pre-wrap}
+.wiz-note{font-size:13px;line-height:1.6;color:#b9c6d8;background:rgba(99,230,255,.07);
+  border-left:3px solid var(--accent);border-radius:10px;padding:10px 13px}
+.wiz-note.warn{background:rgba(255,212,121,.08);border-left-color:var(--warn)}
+.wiz-note b{color:#e8f6ff}
+.wiz-bind{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0}
+.wiz-qr{background:#fff;padding:10px;border-radius:12px;display:inline-block}
+.wiz-qr img{width:168px;height:168px;display:block}
+.wiz-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px;
+  border-top:1px solid var(--line);color:var(--dim);font-size:12.5px;flex-wrap:wrap}
+.wiz-loading{color:var(--dim);font-size:13.5px;padding:6px 0}
 
 /* 主区 */
 .main{flex:1;display:flex;flex-direction:column;min-width:0}
@@ -99,7 +135,7 @@ a{color:inherit;text-decoration:none}
 .errbar{margin:0 0 16px;padding:11px 14px;border:1px solid rgba(255,128,152,.4);border-radius:12px;
   background:rgba(255,128,152,.08);color:#ffc3ce;font-size:13px;line-height:1.5}
 
-.btn{height:34px;border:1px solid var(--line-2);border-radius:9px;background:rgba(255,255,255,.03);
+.btn{display:inline-flex;align-items:center;justify-content:center;height:34px;border:1px solid var(--line-2);border-radius:9px;background:rgba(255,255,255,.03);
   color:#d7e3ff;padding:0 14px;font-size:13.5px;cursor:pointer;font-family:inherit;white-space:nowrap;
   transition:background .16s,border-color .16s,transform .16s}
 .btn:hover{background:rgba(99,230,255,.1);border-color:rgba(99,230,255,.45);color:#fff}
@@ -250,6 +286,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
     <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
     <div class="spacer"></div>
     <div class="rail-rule"></div>
+    <a class="nav exit" href="/logout"><span class="ico">⏻</span>退出系统</a>
   </aside>
 
   <div class="main">
@@ -259,8 +296,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
         <span class="state">● TCP 连接模式</span>
         {% if devices %}<span class="state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
         <span class="state" id="capacityTag" title="当前运行任务 / 服务端上限">并发 –</span>
-        <a class="btn" href="/setup">连接向导</a>
-        <a class="btn" href="/logout">退出</a>
+        <button class="btn" onclick="openWizard()">连接向导</button>
       </div>
     </div>
 
@@ -524,6 +560,28 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       <b style="font-weight:600">实时日志</b>
       <span class="msg" id="dockMsg">等待任务启动…</span>
       <a class="dock-link" href="/console?tab=device#log">查看全部</a>
+    </div>
+  </div>
+</div>
+
+<div class="wiz-mask" id="wizMask" hidden onclick="if(event.target===this)closeWizard()">
+  <div class="wiz" role="dialog" aria-modal="true" aria-labelledby="wizTitle">
+    <div class="wiz-head">
+      <div class="wiz-title" id="wizTitle">连接向导<span class="wiz-sub">手机 → 云端穿透 → 绑定</span></div>
+      <button class="btn sm" onclick="closeWizard()">关闭</button>
+    </div>
+    <div class="wiz-steps">
+      <span class="ws" id="ws1">1 · 装穿透客户端</span>
+      <span class="ws" id="ws2">2 · 填穿透参数</span>
+      <span class="ws" id="ws3">3 · 开无线调试</span>
+      <span class="ws" id="ws4">4 · 绑定手机</span>
+    </div>
+    <div class="wiz-body" id="wizBody">
+      <div class="wiz-loading">正在读取本账号的穿透参数…</div>
+    </div>
+    <div class="wiz-foot">
+      <span>参数按账号分配，换账号不会串线；隧道只走手机主动发起的连接。</span>
+      <a class="btn sm" href="/setup" target="_blank" rel="noopener">完整说明页</a>
     </div>
   </div>
 </div>
@@ -992,6 +1050,153 @@ async function poll(){
     }
   }catch(e){}
 }
+/* ---------- 连接向导弹窗 ---------- */
+var WIZ = { conf: '', remote: 0, online: false, bound: false, hint: 'frp 客户端' };
+
+function esc2(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+  });
+}
+function parseToml(text){
+  const pick = function(re){ const m = text.match(re); return m ? m[1].trim() : ''; };
+  return {
+    serverAddr: pick(/serverAddr\s*=\s*"([^"]*)"/),
+    serverPort: pick(/serverPort\s*=\s*(\d+)/),
+    token: pick(/token\s*=\s*"([^"]*)"/)
+  };
+}
+async function openWizard(){
+  document.getElementById('wizMask').hidden = false;
+  document.body.style.overflow = 'hidden';
+  await loadWizard();
+}
+function closeWizard(){
+  document.getElementById('wizMask').hidden = true;
+  document.body.style.overflow = '';
+}
+document.addEventListener('keydown', function(e){
+  if(e.key === 'Escape' && !document.getElementById('wizMask').hidden) closeWizard();
+});
+
+async function loadWizard(){
+  const body = document.getElementById('wizBody');
+  body.innerHTML = '<div class="wiz-loading">正在读取本账号的穿透参数…</div>';
+  try{
+    const html = await fetch('/setup', { credentials: 'same-origin' }).then(function(r){ return r.text(); });
+    const st = await fetch('/api/frp-status').then(function(r){ return r.json(); });
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const conf = (doc.getElementById('conf') || {}).textContent || '';
+    const head = doc.querySelector('.card h2');
+    WIZ.conf = conf.trim();
+    WIZ.hint = head ? head.textContent.replace(/^\s*\d+\.\s*/, '').trim() : 'frp 客户端';
+    WIZ.remote = (st && st.remote_port) || 0;
+    WIZ.online = !!(st && st.online);
+    WIZ.bound = !doc.querySelector('form[action="/device/bind-frp"]');
+    renderWizard();
+  }catch(e){
+    body.innerHTML = '<div class="wiz-note warn">读取穿透参数失败：' + esc2(e && e.message) +
+      '。可以先点右下角「完整说明页」查看。</div>';
+  }
+}
+
+function renderWizard(){
+  const t = parseToml(WIZ.conf);
+  const body = document.getElementById('wizBody');
+  const host = (t.serverAddr || '—') + (t.serverPort ? ':' + t.serverPort : '');
+  const setStep = function(id, cls){
+    const el = document.getElementById(id);
+    if(el) el.className = 'ws ' + (cls || '');
+  };
+  setStep('ws2', WIZ.online ? 'on' : '');
+  setStep('ws4', WIZ.bound ? 'on' : '');
+  body.innerHTML =
+    '<div class="wiz-row"><span class="k">客户端</span><span>' + esc2(WIZ.hint) + '</span></div>' +
+    '<div class="wiz-row"><span class="k">服务器</span><code>' + esc2(host) + '</code>' +
+      '<span class="ws ' + (WIZ.online ? 'on' : 'warn') + '">' + (WIZ.online ? '手机已连入' : '等待手机连入') + '</span></div>' +
+    '<div class="wiz-row"><span class="k">Token</span>' +
+      '<code id="wizToken" data-v="' + esc2(t.token) + '">••••••••</code>' +
+      '<button class="btn sm" type="button" onclick="toggleToken(this)">显示</button></div>' +
+    '<div class="wiz-row"><span class="k">代理类型</span><code>tcp</code>' +
+      '<span style="color:var(--dim)">保持 tcp，不要改成 xtcp</span></div>' +
+    '<div class="wiz-row"><span class="k">远程端口</span><code>' + esc2(WIZ.remote) + '</code>' +
+      '<span style="color:var(--dim)">账号专属，别改</span></div>' +
+    '<div class="wiz-actions">' +
+      '<button class="btn sm" type="button" onclick="copyWizConf(this)">复制 TOML 配置</button>' +
+      '<button class="btn sm" type="button" onclick="refreshWizardStatus()">刷新状态</button>' +
+      '<button class="btn sm" type="button" onclick="toggleQr(this)">二维码导入</button>' +
+    '</div>' +
+    '<pre class="wiz-conf" id="wizConf">' + esc2(WIZ.conf) + '</pre>' +
+    '<div class="wiz-row" style="font-size:12.5px;color:var(--dim)">' +
+      'TOML 里的 <code>localPort</code> 默认 42555，记得改成手机无线调试页显示的那个端口再启动。</div>' +
+    '<div id="wizQr" class="wiz-qr" hidden><img src="/frp-qr.svg" alt="frp 配置二维码"></div>' +
+    '<div class="wiz-note"><b>无线调试：</b>设置 → 系统和更新 → 开发人员选项 → <b>无线调试</b>，' +
+      '页面上的「IP 地址:端口」只取<b>端口</b>那串数字。纯移动数据时这个页面可能不显示端口，' +
+      '实测隧道照样能连，沿用上次记下的端口即可；实在起不来，再连任意一个 Wi-Fi（不需要外网）重新打开一次。</div>' +
+    (WIZ.bound
+      ? '<div class="wiz-row"><span class="k">绑定状态</span><span class="ws on">已绑定</span>' +
+        '<a class="btn sm" href="/console?tab=device">去设备页测试</a></div>'
+      : '<form class="wiz-bind" onsubmit="bindWizard(event)">' +
+          '<span class="k">远程端口</span>' +
+          '<input id="wizPort" inputmode="numeric" placeholder="留空用 ' + esc2(WIZ.remote) + '"' +
+            ' style="width:220px;height:34px;border-radius:9px;border:1px solid var(--line-2);' +
+            'background:rgba(6,10,24,.86);color:var(--txt);padding:0 12px;font:inherit">' +
+          '<button class="btn primary" type="submit">绑定这台手机</button>' +
+        '</form>');
+}
+
+function toggleToken(btn){
+  const el = document.getElementById('wizToken');
+  if(!el) return;
+  const shown = btn.dataset.on === '1';
+  el.textContent = shown ? '••••••••' : (el.dataset.v || '(未配置)');
+  btn.dataset.on = shown ? '0' : '1';
+  btn.textContent = shown ? '显示' : '隐藏';
+}
+function toggleQr(btn){
+  const box = document.getElementById('wizQr');
+  if(!box) return;
+  box.hidden = !box.hidden;
+  btn.textContent = box.hidden ? '二维码导入' : '收起二维码';
+}
+function copyWizConf(btn){
+  const text = WIZ.conf || '';
+  if(!text){ toast('没有读到配置', 'err'); return; }
+  const done = function(){
+    const old = btn.textContent;
+    btn.textContent = '已复制';
+    setTimeout(function(){ btn.textContent = old; }, 1500);
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(function(){ toast('复制失败，请手动选择文本', 'err'); });
+  }else{
+    toast('当前浏览器不支持自动复制', 'err');
+  }
+}
+async function refreshWizardStatus(){
+  try{
+    const st = await fetch('/api/frp-status').then(function(r){ return r.json(); });
+    const was = WIZ.online;
+    WIZ.online = !!(st && st.online);
+    renderWizard();
+    toast(WIZ.online ? '穿透已上线，可以绑定手机了' : '还没检测到手机连入，检查代理是否已启动',
+          WIZ.online ? 'ok' : 'err');
+    if(!was && WIZ.online){ setTimeout(loadWizard, 800); }
+  }catch(e){ toast('刷新失败', 'err'); }
+}
+async function bindWizard(ev){
+  ev.preventDefault();
+  const input = document.getElementById('wizPort');
+  const fd = new FormData();
+  fd.append('hdc_port', (input && input.value.trim()) || String(WIZ.remote || ''));
+  try{
+    const r = await fetch('/device/bind-frp', { method: 'POST', body: fd, credentials: 'same-origin' });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    toast('已绑定，正在刷新…', 'ok');
+    setTimeout(function(){ location.reload(); }, 700);
+  }catch(e){ toast('绑定失败：' + (e && e.message), 'err'); }
+}
+
 window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
 poll();
 pollCapacity();

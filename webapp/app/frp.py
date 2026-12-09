@@ -63,7 +63,7 @@ def params(remote_port: int) -> dict:
         "server": server_addr(),
         "server_port": server_port(),
         "token": token(),
-        "local_ip": "192.168.2.70",
+        "local_ip": "127.0.0.1",
         "local_port": "见手机无线调试页",
         "remote_port": remote_port,
     }

@@ -699,8 +699,12 @@ def device_shot(request: Request, device_id: int):
         )
         dev.connect()
         im = dev.screenshot("web-preview")
+        # 预览只给人眼看，按 720 宽重压：一张从 ~350KB 降到 ~70KB，
+        # 云主机的出站流量（唯一计费方向）随之降 4~5 倍
+        if im.width > 720:
+            im = im.resize((720, max(1, round(im.height * 720 / im.width))))
         buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=80)
+        im.save(buf, format="JPEG", quality=72, optimize=True)
         return Response(buf.getvalue(), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})
     except Exception as exc:
