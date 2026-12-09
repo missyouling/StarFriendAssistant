@@ -5,7 +5,7 @@ from pathlib import Path
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -33,6 +33,7 @@ def current_user(request: Request) -> dict | None:
 
 def render(request: Request, name: str, **ctx):
     ctx.setdefault("user", current_user(request))
+    ctx.setdefault("harmotail_url", config.HARTAIL_URL)
     return templates.TemplateResponse(request, name, ctx)
 
 
@@ -209,6 +210,24 @@ def api_devices(request: Request):
     if not user:
         return JSONResponse({"ok": False}, status_code=401)
     return JSONResponse({"ok": True, "devices": tailscale.phone_devices()})
+
+
+@app.get("/harmotail-qr.svg")
+def harmotail_qr():
+    """HarmoTail 下载二维码：现场生成 SVG，不依赖外网 CDN 和图片文件。"""
+    import io
+
+    import qrcode
+    from qrcode.image.svg import SvgPathImage
+
+    img = qrcode.make(config.HARTAIL_URL, image_factory=SvgPathImage, box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(
+        buf.getvalue(),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/healthz")

@@ -22,6 +22,20 @@
     <li>打开 HarmoTail → 用上面的密钥登录 → 设备会出现在下面「待认领」里。</li>
     <li>手机设置里打开「开发者选项 → 无线调试」，记下 IP 与端口。</li>
   </ol>
+
+  <div class="row" style="align-items:flex-start;gap:18px;margin-top:16px;border-top:1px solid var(--line);padding-top:16px">
+    <div style="text-align:center;flex:0 0 auto">
+      <a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">
+        <img src="/harmotail-qr.svg" alt="HarmoTail 下载二维码" style="width:140px;height:140px;background:#fff;padding:6px;border-radius:10px;display:block">
+      </a>
+      <div class="dim" style="margin-top:6px">手机扫码下载</div>
+    </div>
+    <div class="dim" style="flex:1;min-width:200px">
+      <b style="color:var(--fg)">HarmoTail 下载</b><br>
+      鸿蒙 NEXT 没有官方 Tailscale 客户端，用 HarmoTail 侧载版接入 tailnet。扫码或点二维码打开下载页，装好后回到本页复制密钥登录。
+      <div style="margin-top:8px;word-break:break-all"><a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">{{ harmotail_url }}</a></div>
+    </div>
+  </div>
 </div>
 
 <div class="card">

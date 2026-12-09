@@ -26,3 +26,6 @@ TAILNET_NAME = os.environ.get("TAILNET_NAME", "arm-game.tailea6ed.ts.net")
 SECRET_KEY = os.environ.get("SFA_SECRET_KEY", "dev-change-me")
 DB_PATH = os.environ.get("SFA_DB", str(Path.home() / ".local/share/sfa/sfa.db"))
 HDC_BIN = os.environ.get("SFA_HDC", "/opt/sfa/bin/hdc")
+
+# 手机端 Tailscale 客户端（HarmoTail）下载地址，页面二维码指向它
+HARTAIL_URL = os.environ.get("HARTAIL_URL", "https://file.mozuiapp.com/f/sgvnfno53l")

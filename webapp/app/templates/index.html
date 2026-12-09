@@ -12,9 +12,13 @@
   <h2>怎么用</h2>
   <ol class="steps">
     <li>注册账号，页面会给出一次性 Tailscale 密钥（tskey-auth-…）。</li>
-    <li>手机安装 HarmoTail，用该密钥登录入网（自动打上 <code>tag:phone</code>）。</li>
+    <li>手机扫码下载 HarmoTail，用该密钥登录入网（自动打上 <code>tag:phone</code>）。</li>
     <li>手机打开「无线调试」，记下 IP:端口，在控制台填入。</li>
     <li>点「测试连接」验证 hdc 通，再启动种植任务。</li>
   </ol>
+  <div class="row" style="align-items:center;gap:16px;margin-top:14px">
+    <img src="/harmotail-qr.svg" alt="HarmoTail 下载二维码" style="width:110px;height:110px;background:#fff;padding:5px;border-radius:10px">
+    <div class="dim">HarmoTail 下载（手机扫码）<br><a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">{{ harmotail_url }}</a></div>
+  </div>
 </div>
 {% endblock %}
