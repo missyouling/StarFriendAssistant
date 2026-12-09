@@ -28,7 +28,7 @@ class DeviceNotReady(RuntimeError):
 
 
 class Device:
-    WOL_REMOTE_PORT = 28766  # 手机端 WOL 通知桥的固定端口，本地端口按用户错开
+    WOL_REMOTE_PORT = 18766  # 手机端 WOL 通知桥监听 127.0.0.1:18766，本机端口按用户错开
 
     def __init__(self, hdc: str, ocr: str, address: str, data_dir: Path, log=None,
                  bundle: str = STAR_BUNDLE, env: dict | None = None, lock=None, tag: str = "",
@@ -328,7 +328,7 @@ class Device:
         return False
 
     def ensure_wol_forward(self, timeout=15) -> int:
-        """把本机专属端口转发到手机端 WOL 通知桥的 28766。
+        """把本机专属端口转发到手机端 WOL 通知桥（手机侧 127.0.0.1:18766）。
 
         每个用户一条独立 hdc server，但本机 TCP 端口是全局的：上一个 server
         没退干净时端口会被占着，fport 会直接失败。所以这里对候选端口逐个重试，
@@ -339,6 +339,10 @@ class Device:
         for offset in (0, 1000, 2000, 3000):
             local = int(self.wol_port) + offset
             rule = (f"tcp:{local}", remote)
+            # 旧版本误把远端写成 28766，这里顺手清掉这类空壳规则
+            if self._forward_rule((f"tcp:{local}", "tcp:28766")):
+                self.command("fport", "rm", f"tcp:{local}", "tcp:28766",
+                             timeout=timeout, check_output=False)
             for attempt in range(3):
                 if self._forward_rule(rule):
                     if self._port_alive(local):

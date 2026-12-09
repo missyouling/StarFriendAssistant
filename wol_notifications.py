@@ -54,7 +54,7 @@ def ensure_wol_forward(hdc, target, *, port=NOTIFICATION_FORWARD_PORT, timeout=1
     # 网页端本地端口由账号决定（31000+uid），远端端口必须显式给 28766，
     # 否则会套用 HDC 默认端口并和已有转发打架。
     local_port = f'tcp:{port}'
-    remote_port = f'tcp:{NOTIFICATION_FORWARD_PORT}'
+    remote_port = f'tcp:{PORT}'
     try:
         listing = hdc.run('fport', 'ls', timeout=timeout)
     except (OSError, RuntimeError):
@@ -66,7 +66,7 @@ def ensure_wol_forward(hdc, target, *, port=NOTIFICATION_FORWARD_PORT, timeout=1
             _require_loopback(port)
             return
     created = hdc.forward(target, timeout=timeout,
-                          local_port=port, remote_port=NOTIFICATION_FORWARD_PORT)
+                          local_port=port, remote_port=PORT)
     try:
         _require_loopback(port)
     except PhoneRejected:
@@ -294,10 +294,12 @@ class FaultDelivery:
             return False, bool(fault)
 
 
-def pair_phone(data, hdc, selected, key, stop, env=None, local_port=NOTIFICATION_FORWARD_PORT):
+def pair_phone(data, hdc, selected, key, stop, env=None, local_port=NOTIFICATION_FORWARD_PORT,
+               timeout=30):
     if not PAIRING_KEY.fullmatch(key):
         raise PhoneRejected('配对密钥须为 32 位小写十六进制字符。')
-    phone = WolPhone(hdc, selected, stop, env=env, local_port=local_port)
+    # 手机登记备用推送要等华为 Push Kit 回执，走 frp 隧道时 4 秒必然超时
+    phone = WolPhone(hdc, selected, stop, timeout=timeout, env=env, local_port=local_port)
     capabilities = phone.connect()
     if 'push-fallback-v1' not in capabilities or 'system-notification-v1' not in capabilities:
         raise PhoneRejected('手机端 WOL 缺少备用推送能力，请升级 WOL。')
@@ -307,6 +309,8 @@ def pair_phone(data, hdc, selected, key, stop, env=None, local_port=NOTIFICATION
         PairingStore(data).save(Pairing(phone.target, key, token))
         return
     code = reply.get('errorCode')
+    if code == 'INVALID_PAIRING_KEY':
+        raise PhoneRejected('配对密钥与手机「通知设置」里显示的不一致，请重新复制当前密钥再试。')
     if code in PAIR_AGAIN:
         raise PhoneRejected('配对密钥无效，或手机尚未启用华为备用推送。')
     if code in DISABLED:
