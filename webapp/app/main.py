@@ -1319,6 +1319,11 @@ def _wol_snapshot(user) -> dict:
         out["error"] = str(exc)
         if not out["phone"]:
             out["phone"] = str(exc)
+        if out["phone_ok"] and not out["protocol_ok"]:
+            # 转发通了但手机把连接重置，基本是 WOL 应用不在前台/没开通知服务
+            low = str(exc).lower()
+            if any(k in low for k in ("reset", "refused", "timed out", "timeout", "回执")):
+                out["protocol"] = "未响应（手机端 WOL 应用需在前台）"
     return out
 
 
@@ -1352,7 +1357,9 @@ async def api_wol_pair(request: Request):
     def work():
         try:
             dev = _user_device(user)
-            pair_phone(data_dir, dev.hdc, dev.device or "", key, stop)
+            port = dev.ensure_wol_forward()
+            pair_phone(data_dir, dev.hdc, dev.device or "", key, stop,
+                       env=getattr(dev, "env", None), local_port=port)
             box["ok"] = True
         except Exception as exc:
             box["error"] = str(exc)

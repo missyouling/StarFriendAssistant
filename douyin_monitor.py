@@ -255,9 +255,10 @@ def parse_targets(output: str) -> list[str]:
 
 
 class HdcClient:
-    def __init__(self, path: str, stop: threading.Event):
+    def __init__(self, path: str, stop: threading.Event, env=None):
         self.path = find_hdc(path)
         self.stop = stop
+        self.env = env
         self._guard = threading.RLock()
         self._process = None
         self.deadline = None
@@ -274,7 +275,7 @@ class HdcClient:
             if self.stop.is_set():
                 raise InterruptedError('监听已停止')
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    creationflags=NO_WINDOW)
+                                    creationflags=NO_WINDOW, env=self.env)
             self._process = proc
         try:
             try:

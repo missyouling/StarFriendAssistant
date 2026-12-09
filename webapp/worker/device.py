@@ -134,12 +134,27 @@ class Device:
         started = time.perf_counter()
         remote = "/data/local/tmp/sfa_shot%s.jpeg" % (self.tag or "")
         local = self.data / (label + ".jpg")
-        self.command("shell", "snapshot_display", "-f", remote, timeout=30)
         captured = time.perf_counter()
-        self.command("file", "recv", remote, str(local), timeout=60)
-        with Image.open(local) as im:
-            self.set_screen_size(im.size)
-            image = im.convert("RGB")
+        image = None
+        last_exc = None
+        # file recv 偶发只拿到半截文件（设备忙/传输被掐），重拍一次即可，
+        # 不能让一张坏图把整个连接和 WOL 状态打成异常。
+        for attempt in range(3):
+            self.command("shell", "snapshot_display", "-f", remote, timeout=30)
+            captured = time.perf_counter()
+            if local.exists():
+                local.unlink()
+            self.command("file", "recv", remote, str(local), timeout=60)
+            try:
+                with Image.open(local) as im:
+                    self.set_screen_size(im.size)
+                    image = im.convert("RGB")
+                break
+            except Exception as exc:
+                last_exc = exc
+                time.sleep(0.6 if attempt < 2 else 0)
+        if image is None:
+            raise RuntimeError(f"截图文件损坏：{last_exc}")
         self.last_screenshot_timing = (
             f"截图 {(captured - started) * 1000:.0f}ms / 传回 {(time.perf_counter() - captured) * 1000:.0f}ms")
         return image
@@ -293,32 +308,54 @@ class Device:
     def _forward_lines(self) -> str:
         return self.command("fport", "ls", timeout=15, check_output=False)
 
+    def _port_alive(self, port: int) -> bool:
+        import socket
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=0.6):
+                return True
+        except OSError:
+            return False
+
+    def _forward_rule(self, rule) -> bool:
+        # hdc fport ls 每行是「目标设备 本地节点 远端节点 [Forward]」，
+        # 目标列存在与否因版本而异，所以按字段成员判断，不按下标。
+        for line in self._forward_lines().splitlines():
+            fields = line.split()
+            if rule[0] in fields and rule[1] in fields:
+                return True
+        return False
+
     def ensure_wol_forward(self, timeout=15) -> int:
         """把本机专属端口转发到手机端 WOL 通知桥的 28766。
 
-        每个用户一条独立 hdc server，但本机 TCP 端口是全局的，所以本地端口按
-        用户错开（默认 31000+uid），远端端口固定不变。
+        每个用户一条独立 hdc server，但本机 TCP 端口是全局的：上一个 server
+        没退干净时端口会被占着，fport 会直接失败。所以这里对候选端口逐个重试，
+        实在抢不到就往后顺延一个端口（调用方一律用返回值，不写死端口号）。
         """
-        local, remote = int(self.wol_port), self.WOL_REMOTE_PORT
-        rule = (f"tcp:{local}", f"tcp:{remote}")
-        # 端口已经在监听，说明转发还在（可能是同一账号的另一个 hdc server 建的），
-        # 直接复用，避免重复 fport 触发 "TCP Port listen failed"
-        import socket
-        try:
-            with socket.create_connection(("127.0.0.1", local), timeout=0.6):
-                return local
-        except OSError:
-            pass
-        for line in self._forward_lines().splitlines():
-            fields = line.split()
-            if len(fields) >= 2 and fields[0] == rule[0] and fields[1] == rule[1]:
-                return local
-        self.command("fport", *rule, timeout=timeout)
-        for line in self._forward_lines().splitlines():
-            fields = line.split()
-            if len(fields) >= 2 and fields[0] == rule[0] and fields[1] == rule[1]:
-                return local
-        raise RuntimeError(f"hdc fport 建立后未生效：{rule[0]} → {rule[1]}")
+        remote = f"tcp:{self.WOL_REMOTE_PORT}"
+        last_error = ""
+        for offset in (0, 1000, 2000, 3000):
+            local = int(self.wol_port) + offset
+            rule = (f"tcp:{local}", remote)
+            for attempt in range(3):
+                if self._forward_rule(rule):
+                    if self._port_alive(local):
+                        return local
+                    # 规则还在但监听没了（服务端进程重启留下的空壳），删掉重建
+                    self.command("fport", "rm", rule[0], remote, timeout=timeout, check_output=False)
+                try:
+                    self.command("fport", rule[0], remote, timeout=timeout)
+                except Exception as exc:
+                    last_error = str(exc)
+                    time.sleep(0.8)
+                    continue
+                for _ in range(6):
+                    if self._forward_rule(rule) and self._port_alive(local):
+                        return local
+                    time.sleep(0.3)
+                last_error = "hdc fport 建立后未生效"
+            time.sleep(0.5)
+        raise RuntimeError(f"hdc 端口转发建立失败（已试 4 个端口）：{last_error or '端口被占用'}")
 
     def set_overlay_visibility(self, visible):
         """对应桌面版 app.Device.set_overlay_visibility：移开/恢复手机上的悬浮窗。

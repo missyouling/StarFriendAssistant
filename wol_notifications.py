@@ -51,7 +51,22 @@ def _require_loopback(port):
 
 
 def ensure_wol_forward(hdc, target, *, port=NOTIFICATION_FORWARD_PORT, timeout=12):
-    created = hdc.forward(target, timeout=timeout, local_port=port)
+    # 网页端本地端口由账号决定（31000+uid），远端端口必须显式给 28766，
+    # 否则会套用 HDC 默认端口并和已有转发打架。
+    local_port = f'tcp:{port}'
+    remote_port = f'tcp:{NOTIFICATION_FORWARD_PORT}'
+    try:
+        listing = hdc.run('fport', 'ls', timeout=timeout)
+    except (OSError, RuntimeError):
+        listing = ''
+    for line in str(listing or '').splitlines():
+        fields = line.split()
+        if local_port in fields and remote_port in fields and (
+                not target or target in fields):
+            _require_loopback(port)
+            return
+    created = hdc.forward(target, timeout=timeout,
+                          local_port=port, remote_port=NOTIFICATION_FORWARD_PORT)
     try:
         _require_loopback(port)
     except PhoneRejected:
@@ -64,10 +79,12 @@ def ensure_wol_forward(hdc, target, *, port=NOTIFICATION_FORWARD_PORT, timeout=1
 
 
 class WolPhone:
-    def __init__(self, hdc, selected, stop, timeout=4):
+    def __init__(self, hdc, selected, stop, timeout=4, env=None, local_port=NOTIFICATION_FORWARD_PORT):
         self.hdc_path, self.selected, self.stop = hdc, selected, stop
         self.timeout = timeout
-        self.tcp = WolTcp(stop, port=NOTIFICATION_FORWARD_PORT, timeout=timeout)
+        self.env = env
+        # 网页端每个账号的本地转发端口是错开的（31000+uid），不能写死 28766
+        self.tcp = WolTcp(stop, port=int(local_port), timeout=timeout)
         self.target = selected
 
     def connect(self, paired_target=''):
@@ -75,7 +92,7 @@ class WolPhone:
         # to another phone just because it is now the only visible device.
         if not self.hdc_path or not Path(str(self.hdc_path)).is_file():
             raise PhoneRejected('找不到任务配置的 HDC 工具。')
-        hdc = HdcClient(self.hdc_path, self.stop)
+        hdc = HdcClient(self.hdc_path, self.stop, env=self.env)
         try:
             targets = parse_targets(hdc.run('list', 'targets', timeout=self.timeout))
             if not self.target and not targets:
@@ -97,7 +114,7 @@ class WolPhone:
                 raise
             if is_connection_failure(exc):
                 raise PhoneUnavailable('HDC 连接失败') from exc
-            raise PhoneRejected('HDC 转发验证失败，请检查端口和设备。') from exc
+            raise PhoneRejected(f'HDC 转发验证失败：{exc}') from exc
         ping = self.request('ping')
         if (not ping['ok'] or ping.get('protocol') != 2 or
                 not isinstance(ping.get('capabilities'), list)):
@@ -277,10 +294,10 @@ class FaultDelivery:
             return False, bool(fault)
 
 
-def pair_phone(data, hdc, selected, key, stop):
+def pair_phone(data, hdc, selected, key, stop, env=None, local_port=NOTIFICATION_FORWARD_PORT):
     if not PAIRING_KEY.fullmatch(key):
         raise PhoneRejected('配对密钥须为 32 位小写十六进制字符。')
-    phone = WolPhone(hdc, selected, stop)
+    phone = WolPhone(hdc, selected, stop, env=env, local_port=local_port)
     capabilities = phone.connect()
     if 'push-fallback-v1' not in capabilities or 'system-notification-v1' not in capabilities:
         raise PhoneRejected('手机端 WOL 缺少备用推送能力，请升级 WOL。')
