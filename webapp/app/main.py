@@ -373,7 +373,7 @@ def test_conn(request: Request, device_id: int):
         out = subprocess.run(
             [config.HDC_BIN, "tconn", target], capture_output=True, text=True, timeout=20
         )
-        ok = "Connect OK" in (out.stdout + out.stderr)
+        ok = _tconn_ok(out.stdout + out.stderr)
         return JSONResponse({"ok": ok, "msg": (out.stdout + out.stderr).strip()[:300], "target": target})
     except Exception as exc:
         return JSONResponse({"ok": False, "msg": f"执行失败: {exc}"})
@@ -532,7 +532,7 @@ def _install_worker(job_id: str, target: str, hap_path: str) -> None:
         log("1/3 建立 hdc TCP 连接…")
         rc, out = _hdc(["tconn", target], timeout=30)
         log(f"    {out or '无输出'}")
-        if "Connect OK" not in out and "connected" not in out.lower():
+        if not _tconn_ok(out):
             raise RuntimeError(f"hdc tconn 失败：{out or '无输出'}")
 
         log("2/3 校验目标…")
@@ -599,6 +599,12 @@ def job_status(job_id: str):
     if not job:
         return JSONResponse({"ok": False, "msg": "任务不存在"})
     return JSONResponse({"ok": True, "state": job["state"], "log": job["log"]})
+
+
+def _tconn_ok(out: str) -> bool:
+    """hdc 重复连接时会返回 [Info]Target is connected, repeat operation，这同样算成功。"""
+    o = (out or "").lower()
+    return "connect ok" in o or "target is connected" in o
 
 
 def _tcp_state(ip: str, port: int, timeout: float = 3.0) -> str:
@@ -675,7 +681,7 @@ def diagnose(request: Request, device_id: int):
         })
     try:
         rc, out = _hdc(["tconn", target], timeout=30)
-        steps.append({"name": "hdc tconn", "ok": "Connect OK" in out, "detail": out or "无输出"})
+        steps.append({"name": "hdc tconn", "ok": _tconn_ok(out), "detail": out or "无输出"})
     except Exception as exc:
         steps.append({"name": "hdc tconn", "ok": False, "detail": str(exc)})
     try:

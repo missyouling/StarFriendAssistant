@@ -39,7 +39,7 @@ class TaskSession:
         s = self.settings
         return FarmRunner(
             device,
-            ASSETS,
+            ASSETS / "farm",
             self.paths["data"],
             s["crop"],
             float(s["minutes"]),
