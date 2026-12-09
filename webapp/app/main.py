@@ -1268,7 +1268,7 @@ def task_status(request: Request, limit: int = 300):
 
 
 # ---------- 好友采集 / WOL / 通知 ----------
-def _user_device(user):
+def _user_device(user, *, snapshot=True):
     """按用户当前绑定的手机临时建一个 Device（用于 WOL 检测/配对，不进任务队列）。"""
     d = db.q1("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user["id"],))
     if not d:
@@ -1281,7 +1281,7 @@ def _user_device(user):
                  config.USER_DATA_ROOT / str(user["id"]),
                  env=endpoint.env, lock=endpoint.lock, tag=f"-{user['id']}",
                  wol_port=WOL_PORT_BASE + user["id"] % 500)
-    dev.connect()
+    dev.connect(snapshot=snapshot)
     return dev
 
 
@@ -1304,7 +1304,7 @@ def _wol_snapshot(user) -> dict:
 
     dev = None
     try:
-        dev = _user_device(user)
+        dev = _user_device(user, snapshot=False)
         out["phone_ok"] = True
         out["phone"] = dev.device or dev.address
         port = dev.ensure_wol_forward()
@@ -1356,7 +1356,7 @@ async def api_wol_pair(request: Request):
 
     def work():
         try:
-            dev = _user_device(user)
+            dev = _user_device(user, snapshot=False)
             port = dev.ensure_wol_forward()
             pair_phone(data_dir, dev.hdc, dev.device or "", key, stop,
                        env=getattr(dev, "env", None), local_port=port)

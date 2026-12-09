@@ -66,7 +66,7 @@ class Device:
             raise RuntimeError(output or "HDC 命令失败")
         return output
 
-    def connect(self):
+    def connect(self, *, snapshot=True):
         self.device = None
         self.screen_size = None
         self._page_positions.clear()
@@ -84,8 +84,10 @@ class Device:
         if self.address not in targets:
             raise DeviceNotReady(f"hdc tconn 失败：{out}")
         self.device = self.address
-        image = self.screenshot("connection", raw=True)
-        self.set_screen_size(image.size)
+        if snapshot:
+            # 只查状态/建转发时不需要截图，省一次 300KB 级别的传输
+            image = self.screenshot("connection", raw=True)
+            self.set_screen_size(image.size)
         return self.device
 
     def _wait_target(self, deadline_s: float) -> str:
