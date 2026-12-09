@@ -1,15 +1,72 @@
 """服务端任务引擎：每个用户一条线程跑 FarmRunner，日志与状态留给网页轮询。"""
+import os
 import threading
 import time
 from collections import deque
 from pathlib import Path
 
-from farm import FarmRunner
+from farm import STAR_BUNDLE, FarmRunner, FarmStopped, runner_next_check_seconds
 
 from .device import Device
 
 ROOT = Path(__file__).resolve().parents[2]  # ~/sfa
 ASSETS = ROOT / "assets"
+WOL_PORT_BASE = int(os.environ.get("SFA_WOL_PORT_BASE", "31000"))
+
+
+class WebFarmRunner(FarmRunner):
+    """FarmRunner + 「等待时关闭星空」的关闭/拉起编排。
+
+    桌面版的这段编排在 app.py 里（调度模式下一轮一进程），网页端是常驻循环，
+    所以把同样的动作挂到每轮播种结束、进入等待之前：
+    播种成功 → aa force-stop 元服务 →（可选）恢复悬浮窗 → 等成熟 → 下一轮
+    prepare_garden 自动把元服务拉回来。
+    """
+
+    close_star = False
+
+    def run(self):
+        expected = getattr(self.device, "device", None)
+        first = True
+        while not self.stop.is_set():
+            try:
+                if not first and expected and hasattr(self.device, "reconnect_expected"):
+                    self.device.reconnect_expected(expected)
+                    self.log("已确认手机连接。")
+                first = False
+                _, planted = self.run_cycle()
+                seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
+                deadline = time.monotonic() + seconds
+                self.log(f"等待 {seconds:g} 秒后再次检查；可随时暂停。")
+                if planted and self.close_star and not self.retry_soon:
+                    self.close_star_while_waiting()
+                if self.friend_harvest and not self.retry_soon:
+                    from friend_harvest import FriendHarvester
+
+                    FriendHarvester(self).run(deadline)
+                self.wait(max(0, deadline - time.monotonic()))
+            except FarmStopped as exc:
+                if not self.stop.is_set():
+                    self.diagnostic(str(exc))
+                raise
+            except Exception as exc:
+                self.diagnostic(str(exc))
+                raise
+
+    def close_star_while_waiting(self) -> None:
+        try:
+            self.device.command("shell", "aa", "force-stop", STAR_BUNDLE, check_output=False)
+            self.log("已关闭鸿蒙星空（等待期间省电），下次检查前会自动拉起。")
+        except Exception as exc:
+            self.log(f"关闭鸿蒙星空失败（不影响继续）：{exc}")
+            return
+        if not self.overlay_when_star_closed:
+            return
+        try:
+            state = self.device.set_overlay_visibility(True)
+            self.log(f"星空关闭后悬浮窗：{state}。")
+        except Exception as exc:
+            self.log(f"悬浮窗恢复未确认：{exc}；种植任务仍会继续。")
 
 
 class TaskSession:
@@ -37,7 +94,7 @@ class TaskSession:
 
     def _build(self, device):
         s = self.settings
-        return FarmRunner(
+        runner = WebFarmRunner(
             device,
             ASSETS / "farm",
             self.paths["data"],
@@ -57,6 +114,8 @@ class TaskSession:
             seedbar_scroll_speed=int(s.get("seedbar_scroll_speed", 600)),
             local_seedbar_model=bool(s.get("local_seedbar_model", False)),
         )
+        runner.close_star = bool(s.get("close_star", False))
+        return runner
 
     def _keep_awake(self, device) -> None:
         """云端没人守着手机：唤醒屏幕并把息屏时间拉长，否则一轮跑完就锁屏。"""
@@ -101,7 +160,8 @@ class TaskSession:
             device = Device(self.paths["hdc"], self.paths["ocr"], address, self.paths["data"], self.log,
                             env=endpoint.env if endpoint else None,
                             lock=endpoint.lock if endpoint else None,
-                            tag=f"-{self.user_id}")
+                            tag=f"-{self.user_id}",
+                            wol_port=WOL_PORT_BASE + self.user_id % 500)
             device.connect()
             self.log(f"连接成功，屏幕 {device.screen_size}")
             self._keep_awake(device)

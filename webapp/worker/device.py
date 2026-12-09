@@ -28,8 +28,11 @@ class DeviceNotReady(RuntimeError):
 
 
 class Device:
+    WOL_REMOTE_PORT = 28766  # 手机端 WOL 通知桥的固定端口，本地端口按用户错开
+
     def __init__(self, hdc: str, ocr: str, address: str, data_dir: Path, log=None,
-                 bundle: str = STAR_BUNDLE, env: dict | None = None, lock=None, tag: str = ""):
+                 bundle: str = STAR_BUNDLE, env: dict | None = None, lock=None, tag: str = "",
+                 wol_port: int = 28766):
         self.hdc = hdc
         self.ocr = ocr
         self.address = (address or "").strip()
@@ -47,6 +50,7 @@ class Device:
         self.env = env
         self.lock = lock or contextlib.nullcontext()
         self.tag = tag
+        self.wol_port = wol_port
 
     # ---------- 基础 ----------
     def command(self, *args, timeout=25, check_output=True):
@@ -247,13 +251,89 @@ class Device:
         return found
 
     def start_star_service(self):
-        return self.command("shell", "aa", "start", "-a", "EntryAbility", "-b", self.bundle)
+        from farm import FarmDeviceLocked
+
+        try:
+            return self.command("shell", "aa", "start", "-a", "EntryAbility", "-b", self.bundle)
+        except RuntimeError as exc:
+            # 与桌面版一致：10106102 表示设备锁屏，交给上层的补救流程处理。
+            if re.search(r"\b10106102\b", str(exc)):
+                raise FarmDeviceLocked(10106102) from exc
+            raise
 
     def desktop_star_card(self):
-        return None  # 网页端不做桌面卡片点击，交由元服务自身启动
+        """桌面卡片兜底：元服务拉不起来时，点手机桌面上的星空卡片。
+
+        与桌面版 app.Device.desktop_star_card 同一套判定：卡片节点 id 以
+        FormStackView_<bundle>_ 开头，尺寸要够大，且只允许唯一一张。
+        """
+        data = self.window_layout()
+        roots = self.focused_desktop_roots(data)
+        if len(roots) != 1:
+            raise RuntimeError("当前不是可确认的手机桌面，不能点击星空卡片")
+        cards = []
+        width, height = self.screen_size or VIRTUAL
+        for node in self.layout_nodes(roots[0]):
+            attrs = node.get("attributes") or {}
+            if (not str(attrs.get("id", "")).startswith("FormStackView_" + self.bundle + "_")
+                    or str(attrs.get("visible", "true")).lower() == "false"):
+                continue
+            box = self.node_box(attrs)
+            if box is None:
+                continue
+            x1, y1, x2, y2 = box
+            if (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height
+                    and x2 - x1 >= width * .08 and y2 - y1 >= height * .035):
+                cards.append(((x1 + x2) // 2, (y1 + y2) // 2))
+        if len(cards) > 1:
+            raise RuntimeError("桌面发现多个星空卡片，无法安全选择")
+        return cards[0] if cards else None
+
+    # ---------- 悬浮窗（手机端 WOL 通知桥） ----------
+    def _forward_lines(self) -> str:
+        return self.command("fport", "ls", timeout=15, check_output=False)
+
+    def ensure_wol_forward(self, timeout=15) -> int:
+        """把本机专属端口转发到手机端 WOL 通知桥的 28766。
+
+        每个用户一条独立 hdc server，但本机 TCP 端口是全局的，所以本地端口按
+        用户错开（默认 31000+uid），远端端口固定不变。
+        """
+        local, remote = int(self.wol_port), self.WOL_REMOTE_PORT
+        rule = (f"tcp:{local}", f"tcp:{remote}")
+        for line in self._forward_lines().splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == rule[0] and fields[1] == rule[1]:
+                return local
+        self.command("fport", *rule, timeout=timeout)
+        for line in self._forward_lines().splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == rule[0] and fields[1] == rule[1]:
+                return local
+        raise RuntimeError(f"hdc fport 建立后未生效：{rule[0]} → {rule[1]}")
 
     def set_overlay_visibility(self, visible):
-        return "web-mode"  # 网页端不控制悬浮窗
+        """对应桌面版 app.Device.set_overlay_visibility：移开/恢复手机上的悬浮窗。
+
+        协议来自 douyin_monitor.WolTcp（JSON 行协议 + prepare 租约 + setPlacement）。
+        手机没装或没开 WOL 通知桥时会抛异常，由调用方记录后继续跑。
+        """
+        if type(visible) is not bool:
+            raise ValueError("悬浮窗显示目标必须为布尔值")
+        from douyin_monitor import (WolTcp, placement_label, placement_matches,
+                                    require_placement_capabilities, validate_placement)
+
+        port = self.ensure_wol_forward()
+        tcp = WolTcp(threading.Event(), port=port, timeout=6)
+        require_placement_capabilities(tcp.request("ping"))
+        response = tcp.request("status")
+        validate_placement(response)
+        if not response["enabledCount"]:
+            return placement_label(response)
+        placement = "restored" if visible else "offscreen"
+        if not placement_matches(response, placement):
+            response = tcp.request("setPlacement", placement=placement)
+        return placement_label(response)
 
     def reconnect_expected(self, expected):
         actual = self.connect()

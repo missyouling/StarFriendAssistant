@@ -362,6 +362,75 @@ def api_whoami(request: Request):
 
 
 @app.get("/console", response_class=HTMLResponse)
+def console_route(request: Request):
+    return console(request)
+
+
+# ---------- 本地作物栏模型（可选，全站共用一份） ----------
+LOCAL_MODEL = {"busy": False, "percent": 0, "message": "", "error": "", "cancel": None}
+
+
+def _local_model_status() -> dict:
+    """页面用的模型状态：装没装、多大、下载到哪一步。"""
+    try:
+        from local_model_install import BINARY, installation, installed
+
+        root = installation(config.USER_DATA_ROOT)
+        ready = installed(config.USER_DATA_ROOT)
+        size = 0
+        if root.is_dir():
+            for path in root.rglob("*"):
+                if path.is_file():
+                    size += path.stat().st_size
+        return {"installed": ready, "size": size, "path": str(root), "binary": BINARY,
+                "busy": LOCAL_MODEL["busy"], "percent": LOCAL_MODEL["percent"],
+                "message": LOCAL_MODEL["message"], "error": LOCAL_MODEL["error"]}
+    except Exception as exc:
+        return {"installed": False, "size": 0, "path": "", "binary": "",
+                "busy": False, "percent": 0, "message": "", "error": str(exc)}
+
+
+@app.get("/api/local-model")
+def api_local_model(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "请先登录"}, status_code=401)
+    return JSONResponse({"ok": True, "admin": _is_admin(user), **_local_model_status()})
+
+
+@app.post("/api/local-model/install")
+def api_local_model_install(request: Request):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not _is_admin(user):
+        return RedirectResponse("/console?err=只有管理员可以安装服务端模型", status_code=303)
+    if LOCAL_MODEL["busy"]:
+        return RedirectResponse("/console?err=模型正在下载中", status_code=303)
+    from local_model_install import install
+
+    cancel = threading.Event()
+    LOCAL_MODEL.update(busy=True, percent=0, message="准备下载…", error="", cancel=cancel)
+
+    def report(message: str) -> None:
+        LOCAL_MODEL["message"] = message
+        match = re.search(r"(\d+)%", message)
+        if match:
+            LOCAL_MODEL["percent"] = int(match.group(1))
+
+    def work() -> None:
+        try:
+            install(config.USER_DATA_ROOT, cancel, report)
+            LOCAL_MODEL.update(percent=100, message="本地模型已就绪")
+        except Exception as exc:
+            LOCAL_MODEL.update(error=f"{type(exc).__name__}: {exc}", message="安装失败")
+        finally:
+            LOCAL_MODEL.update(busy=False, cancel=None)
+
+    threading.Thread(target=work, daemon=True).start()
+    return RedirectResponse("/console", status_code=303)
+
+
 def console(request: Request):
     """连接自检通过后的全功能控制台：布局与桌面版对齐（侧栏 + 顶栏 + 底部日志）。"""
     user = current_user(request)
@@ -389,6 +458,7 @@ def console(request: Request):
         friends=_my_friends(user["id"]) if tab == "friend" else [],
         pool=_pool_list() if tab == "friend" else [],
         pool_total=_pool_count() if tab == "friend" else 0,
+        local_model=_local_model_status(),
     )
 
 
@@ -927,6 +997,7 @@ FARM_DEFAULTS = {
     "friend": False,
     "friend_interval_ms": 100,
     "overlay_when_closed": False,
+    "close_star": False,
     "device_id": None,
 }
 
@@ -1004,6 +1075,17 @@ async def task_start(request: Request):
     interval = max(0.05, min(3.0, float(interval_ms) / 1000.0))
     crop_name = (custom_name or "").strip() or crop
 
+    close_star = flag("close_star")
+    friend_on = flag("friend")
+    if close_star and not flag("auto_open"):
+        return RedirectResponse(
+            "/console?err=等待时关闭星空需要同时开启「自动打开鸿蒙星空」，否则下一轮没人拉起元服务",
+            status_code=303)
+    if close_star and friend_on:
+        return RedirectResponse(
+            "/console?err=等待时关闭星空与「等待时采集好友」互斥：采集好友需要元服务在前台",
+            status_code=303)
+
     settings = {
         "crop": crop_name,
         "minutes": minutes,
@@ -1013,10 +1095,11 @@ async def task_start(request: Request):
         "auto_recover": flag("auto_recover"),
         "grid_model_beta": flag("grid_model_beta"),
         "local_seedbar_model": flag("local_seedbar_model"),
-        "friend": flag("friend"),
+        "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
         "overlay_when_closed": flag("overlay_when_closed"),
+        "close_star": close_star,
         "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
     }
     save_farm_settings(user["id"], {
@@ -1026,7 +1109,8 @@ async def task_start(request: Request):
         "auto_recover": settings["auto_recover"], "grid_model_beta": settings["grid_model_beta"],
         "local_seedbar_model": settings["local_seedbar_model"], "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
-        "overlay_when_closed": settings["overlay_when_closed"], "device_id": device_id,
+        "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
+        "device_id": device_id,
     })
 
     data_dir = config.USER_DATA_ROOT / str(user["id"])

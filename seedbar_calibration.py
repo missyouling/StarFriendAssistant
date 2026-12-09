@@ -37,7 +37,9 @@ def propose_seedbar(image, *, port=8080, key=None):
             'required': ['box'], 'additionalProperties': False,
         }}},
     }
-    connection = HTTPConnection('127.0.0.1', port, timeout=30)
+    # 云端 CPU 只有两核，视觉推理一次要一两分钟；桌面默认 30 秒不变。
+    timeout = float(os.environ.get('SFA_LOCAL_MODEL_TIMEOUT', '30'))
+    connection = HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
         headers = {'Content-Type': 'application/json'}
         if key is not None:

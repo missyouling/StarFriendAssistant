@@ -377,14 +377,16 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
         <div class="grid3">
           {% set opts = [
             ('device_batch','设备端批量点击','一条命令最多 24 次，暂停在本组结束后生效', false),
-            ('auto_open','自动打开鸿蒙星空','检查前台并尝试拉起元服务，需要手机解锁', false),
+            ('auto_open','自动打开鸿蒙星空','检查前台并尝试拉起元服务，拉不起来会点桌面卡片兜底', false),
             ('auto_recover','异常后自动恢复','异常后重连重试，最多 3 轮', false),
-            ('grid_model_beta','地块视觉补识别（Beta）','地块识别失败时用网络模型兜底', true),
-            ('local_seedbar_model','定位失败时使用本地模型（作物栏）','需要服务端已安装本地模型', true),
-            ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', true),
-            ('friend','等待时采集好友','种植等待期间自动去好友家采集', true),
-            ('overlay_when_closed','关闭星空后恢复悬浮窗','重新打开星空前临时隐藏', true),
-            ('friend_kw','等待时关闭星空','Web 版暂不支持元服务关闭/拉起编排', true)
+            ('grid_model_beta','地块视觉补识别（Beta）','地块识别失败时用本地分类模型兜底', false),
+            ('local_seedbar_model','定位失败时使用本地模型（作物栏）',
+             '已安装，定位失败时用视觉模型校准作物栏' if local_model.installed else '未安装：管理员可在下方安装（约 3.1 GB）',
+             not local_model.installed),
+            ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false),
+            ('friend','等待时采集好友','种植等待期间自动去好友家采集', false),
+            ('close_star','等待时关闭星空','播种后关掉元服务省电，下一轮检查自动拉起（需开启自动打开，且不与采集好友同开）', false),
+            ('overlay_when_closed','关闭星空后恢复悬浮窗','关闭星空后把手机上的悬浮窗恢复原位（需手机端 WOL 通知桥）', false)
           ] %}
           {% for key,label,desc,dim in opts %}
           <label class="check {% if dim %}off{% endif %}">
@@ -394,6 +396,15 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             <span>{{ label }}<span class="desc">{{ desc }}</span></span>
           </label>
           {% endfor %}
+        </div>
+        <div class="hint" id="localModelRow" style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <span>本地作物栏模型：<b id="lmState">{% if local_model.installed %}已就绪 {{ (local_model.size / 1048576) | round(0) | int }} MB{% elif local_model.busy %}下载中 {{ local_model.percent }}%{% else %}未安装{% endif %}</b>
+            <span class="desc" id="lmMsg">{{ local_model.message if local_model.busy else ('约 3.1 GB，装在服务端共用；不装则该项保持置灰' if not local_model.installed else '') }}</span>
+          </span>
+          {% if is_admin and not local_model.installed and not local_model.busy %}
+          <button class="btn sm" onclick="installLocalModel(this)">下载并安装</button>
+          {% endif %}
+          <span class="dim" id="lmErr">{{ local_model.error }}</span>
         </div>
       </div>
 
@@ -478,6 +489,24 @@ async function toggleTask(){
     else { await fetch('/task/start', {method:'POST'}); }
   }catch(e){}
   setTimeout(()=>location.reload(), 600);
+}
+async function installLocalModel(btn){
+  btn.disabled = true; btn.textContent = '已提交…';
+  try{ await fetch('/api/local-model/install', {method:'POST'}); }catch(e){}
+  const state = document.getElementById('lmState');
+  const msg = document.getElementById('lmMsg');
+  const tick = async ()=>{
+    try{
+      const r = await fetch('/api/local-model'); const j = await r.json();
+      if(j.ok){
+        if(j.installed){ state.textContent = `已就绪 ${Math.round(j.size/1048576)} MB`; msg.textContent = '刷新页面后即可勾选本地模型选项'; return; }
+        if(j.busy){ state.textContent = `下载中 ${j.percent}%`; msg.textContent = j.message || ''; }
+        else { state.textContent = '未安装'; msg.textContent = j.error || ''; return; }
+      }
+    }catch(e){}
+    setTimeout(tick, 3000);
+  };
+  tick();
 }
 async function testConn(id, btn){
   btn.disabled = true; const old = btn.textContent; btn.textContent = '测试中…';
