@@ -198,7 +198,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 .tagline{color:var(--small);font-size:12px}
 
 /* 底部实时日志条 + toast */
-.dock{position:fixed;left:0;right:0;bottom:0;z-index:30;height:38px;display:flex;align-items:center;gap:12px;
+.dock{position:fixed;left:238px;right:0;bottom:0;z-index:30;height:38px;display:flex;align-items:center;gap:12px;
   padding:0 20px;font-size:12.5px;color:#b7c5e6;background:rgba(6,10,22,.94);
   border-top:1px solid var(--line-2);backdrop-filter:blur(12px)}
 .dock .dot-live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);flex:0 0 7px}
@@ -215,7 +215,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 .toast.out{opacity:0;transform:translateY(6px);transition:all .25s ease}
 @keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px}
-@media (max-width:860px){.grid2{grid-template-columns:1fr}}
+@media (max-width:860px){.grid2{grid-template-columns:1fr} .dock{left:0;padding:0 12px}}
 
 /* 窄屏：侧栏改成顶部横条，避免内容被挤成一列字 */
 @media (max-width:860px){
@@ -481,6 +481,10 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           <label class="check log-opt">
             <input type="checkbox" id="logFollow" checked>
             <span>自动滚动</span>
+          </label>
+          <label class="check log-opt">
+            <input type="checkbox" id="logAll" onchange="logSig=''; renderLog(LOGS_ALL, true)">
+            <span>显示调试日志</span>
           </label>
           <button class="btn sm" onclick="clearLogView()">清空显示</button>
           <button class="btn sm" onclick="downloadLog()">下载日志</button>
@@ -860,22 +864,41 @@ async function notifyTest(btn){
   }
 }
 let LOGS = [];
-let logSig = '';function logClass(line){
-  if(line.indexOf('❌') === 0) return 'err';
+let LOGS_ALL = [];
+let logSig = '';
+// 桌面版的日志面板只保留"人要看"的行；纯节奏等待、截图耗时、HDC 诊断属于调试噪声
+const LOG_NOISE = [
+  /等待 [\d.]+ 秒（界面动画或操作间隔）/,
+  /手机截图获取完成，耗时/,
+  /^\[[^\]]*\] HDC 设备｜/,
+  /^\[[^\]]*\] HDC 连接检查｜/,
+  /^\s*$/
+];
+function isNoise(line){
+  return LOG_NOISE.some(function(re){ return re.test(line); });
+}
+function visibleLogs(){
+  const all = document.getElementById('logAll');
+  if(all && all.checked) return LOGS_ALL;
+  return LOGS_ALL.filter(function(line){ return !isNoise(line); });
+}
+function logClass(line){  if(line.indexOf('❌') === 0) return 'err';
   if(line.includes('⚠') || line.includes('失败') || line.includes('异常') || line.includes('未确认')) return 'warn';
   if(line.includes('✅') || line.includes('完成')) return 'ok';
   return '';
 }
 function renderLog(lines, forceBottom){
   const box = document.getElementById('logBox');
-  if(!box) return;
-  LOGS = lines || [];
-  const sig = LOGS.length + '|' + (LOGS[LOGS.length - 1] || '');
+  LOGS_ALL = lines || [];
+  const shown = visibleLogs();
+  if(!box){ LOGS = shown; return; }
+  LOGS = shown;
+  const sig = shown.length + '|' + (shown[shown.length - 1] || '');
   if(sig === logSig) return;
   logSig = sig;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
   box.textContent = '';
-  if(!LOGS.length){
+  if(!shown.length){
     const d = document.createElement('div');
     d.className = 'ln placeholder';
     d.textContent = '还没有日志：先在「自动种植」页点一次「开始种植」。';
@@ -883,7 +906,7 @@ function renderLog(lines, forceBottom){
     return;
   }
   const frag = document.createDocumentFragment();
-  LOGS.forEach(function(line){
+  shown.forEach(function(line){
     const d = document.createElement('div');
     d.className = ('ln ' + logClass(line)).trim();
     d.textContent = line;
@@ -960,8 +983,12 @@ async function poll(){
     if(j && j.ok){ try{ applyLogState(j); }catch(e){} renderLog(withError(j), !logSig); }
     const dock = document.getElementById('dockMsg');
     if(dock){
-      const list = withError(j);
-      dock.textContent = list.length ? list.slice(-3).join('  ·  ') : '等待任务启动…';
+      const list = visibleLogs();
+      let line = list.length ? list[list.length - 1] : '';
+      if(!line){
+        line = (j && (j.state === 'running' || j.state === 'starting')) ? '任务运行中，等待下一条状态…' : '等待任务启动…';
+      }
+      dock.textContent = line;
     }
   }catch(e){}
 }

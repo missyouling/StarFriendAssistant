@@ -191,7 +191,10 @@ class TaskSession:
 
     def _run(self) -> None:
         attempt = 0
-        max_attempts = 3 if self.settings.get("auto_recover") else 1
+        auto_recover = bool(self.settings.get("auto_recover"))
+        # 云端任务要扛住手机断网：给一个时间窗持续重连，而不是失败 3 次就退出
+        recover_window = float(os.environ.get("SFA_RECONNECT_MINUTES", "30")) * 60
+        recover_deadline = None
         device = None
         endpoint = self.paths.get("endpoint")
         try:
@@ -212,8 +215,7 @@ class TaskSession:
 
             while True:
                 attempt += 1
-                if max_attempts > 1:
-                    self.log(f"第 {attempt}/{max_attempts} 轮")
+                self.log(f"第 {attempt} 轮")
                 runner = self._build(device)
                 self.state = "running"
                 try:
@@ -222,12 +224,22 @@ class TaskSession:
                     self.log("任务已停止")
                     return
                 except Exception as exc:
-                    if self.stop.is_set() or attempt >= max_attempts:
+                    if self.stop.is_set() or not auto_recover:
                         raise
-                    self.log(f"本轮异常：{type(exc).__name__}: {exc}；{3} 秒后按「异常后自动恢复」重试")
-                    time.sleep(3)
+                    now = time.monotonic()
+                    if recover_deadline is None:
+                        recover_deadline = now + recover_window
+                    left = int(recover_deadline - now)
+                    if left <= 0:
+                        self.log(f"已连续重连 {recover_window / 60:.0f} 分钟仍未恢复，停止任务")
+                        raise
+                    delay = min(30, 3 * attempt)
+                    self.log(f"本轮异常：{type(exc).__name__}: {exc}；{delay} 秒后重连（恢复窗口剩 {left} 秒）")
+                    time.sleep(delay)
                     try:
                         device.connect()
+                        self.log("已重新连接手机，继续本轮任务")
+                        recover_deadline = None
                     except Exception as conn_exc:
                         self.log(f"重连失败：{conn_exc}")
         except Exception as exc:

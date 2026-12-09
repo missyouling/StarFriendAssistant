@@ -301,6 +301,14 @@ class Device:
         """
         local, remote = int(self.wol_port), self.WOL_REMOTE_PORT
         rule = (f"tcp:{local}", f"tcp:{remote}")
+        # 端口已经在监听，说明转发还在（可能是同一账号的另一个 hdc server 建的），
+        # 直接复用，避免重复 fport 触发 "TCP Port listen failed"
+        import socket
+        try:
+            with socket.create_connection(("127.0.0.1", local), timeout=0.6):
+                return local
+        except OSError:
+            pass
         for line in self._forward_lines().splitlines():
             fields = line.split()
             if len(fields) >= 2 and fields[0] == rule[0] and fields[1] == rule[1]:
