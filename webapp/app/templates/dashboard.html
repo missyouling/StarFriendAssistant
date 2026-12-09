@@ -50,6 +50,7 @@
           <div class="dim">tailnet IP: {{ d.ip or "—" }} · hdc 端口: {{ d.hdc_port or "未设置" }}</div>
         </div>
         <div class="row">
+          <button onclick="diagnose({{ d.id }}, this)">自检</button>
           <button onclick="testConn({{ d.id }}, this)">测试连接</button>
           <form method="post" action="/device/{{ d.id }}/delete" style="margin:0"><button class="danger">移除</button></form>
         </div>
@@ -59,6 +60,12 @@
         <button>保存端口</button>
         <span class="dim" id="r{{ d.id }}"></span>
       </form>
+      <div class="row" style="margin-top:10px;align-items:flex-start">
+        <input type="file" id="f{{ d.id }}" accept=".hap" style="max-width:260px;margin:0;padding:6px">
+        <button onclick="installHap({{ d.id }}, this)">上传并安装 hap</button>
+        <span class="dim" id="s{{ d.id }}" style="max-width:100%"></span>
+      </div>
+      <pre id="log{{ d.id }}" class="dim" style="display:none;white-space:pre-wrap;margin:8px 0 0;max-height:220px;overflow:auto"></pre>
     </div>
     {% endfor %}
   {% else %}
@@ -91,6 +98,41 @@ async function testConn(id, btn){
     const j = await r.json();
     document.getElementById("r"+id).innerText = (j.ok ? "✅ " : "❌ ") + (j.msg || "");
   }catch(e){ document.getElementById("r"+id).innerText = "❌ 请求失败"; }
+  btn.disabled = false; btn.innerText = old;
+}
+
+async function diagnose(id, btn){
+  const box = document.getElementById("log"+id);
+  box.style.display = "block"; box.innerText = "自检中…";
+  try{
+    const r = await fetch(`/api/device/${id}/diagnose`, {method:"POST"});
+    const j = await r.json();
+    box.innerText = (j.steps || []).map(s => `${s.ok ? "✅" : "❌"} ${s.name}：${s.detail}`).join("\n");
+  }catch(e){ box.innerText = "❌ 自检请求失败"; }
+}
+
+async function installHap(id, btn){
+  const input = document.getElementById("f"+id);
+  const box = document.getElementById("log"+id);
+  const tip = document.getElementById("s"+id);
+  if(!input.files.length){ tip.innerText = "先选一个 .hap 文件"; return; }
+  const fd = new FormData(); fd.append("file", input.files[0]);
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "上传中…";
+  tip.innerText = "";
+  box.style.display = "block"; box.innerText = "上传中…";
+  try{
+    const r = await fetch(`/device/${id}/install`, {method:"POST", body: fd});
+    const j = await r.json();
+    if(!j.ok){ box.innerText = "❌ " + (j.msg || "上传失败"); btn.disabled = false; btn.innerText = old; return; }
+    btn.innerText = "安装中…";
+    for(let i=0;i<180;i++){
+      await new Promise(res => setTimeout(res, 2000));
+      const s = await (await fetch(`/api/job/${j.job}`)).json();
+      box.innerText = (s.log || []).join("\n");
+      box.scrollTop = box.scrollHeight;
+      if(s.state === "done" || s.state === "error"){ tip.innerText = s.state === "done" ? "✅ 已安装" : "❌ 失败"; break; }
+    }
+  }catch(e){ box.innerText = "❌ 请求失败：" + e; }
   btn.disabled = false; btn.innerText = old;
 }
 </script>

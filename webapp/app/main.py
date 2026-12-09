@@ -1,10 +1,12 @@
 """星友助手 Web 服务端 —— 注册/登录、Tailscale 密钥签发、设备认领、hdc 连通性检查。"""
 import subprocess
+import threading
+import uuid
 from pathlib import Path
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -228,6 +230,140 @@ def harmotail_qr():
         media_type="image/svg+xml",
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+# ---------- hap 远程安装 / 设备自检 ----------
+HAP_DIR = Path.home() / ".local/share/sfa/hap"
+JOBS: dict[str, dict] = {}
+
+
+def _live_ip(device_row: dict) -> str:
+    info = next((x for x in tailscale.phone_devices() if x["name"] == device_row["node_name"]), None)
+    if not info:
+        raise RuntimeError("设备不在线或已离开 tailnet")
+    return info["ip"]
+
+
+def _hdc(args: list[str], timeout: int = 60) -> tuple[int, str]:
+    p = subprocess.run(
+        [config.HDC_BIN] + args, capture_output=True, text=True, timeout=timeout,
+        encoding="utf-8", errors="replace",
+    )
+    return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+
+
+def _install_worker(job_id: str, target: str, hap_path: str) -> None:
+    job = JOBS[job_id]
+
+    def log(msg: str) -> None:
+        job["log"].append(msg)
+
+    try:
+        job["state"] = "running"
+        log(f"目标设备 {target}")
+        log("1/3 建立 hdc TCP 连接…")
+        rc, out = _hdc(["tconn", target], timeout=30)
+        log(f"    {out or '无输出'}")
+        if "Connect OK" not in out and "connected" not in out.lower():
+            raise RuntimeError(f"hdc tconn 失败：{out or '无输出'}")
+
+        log("2/3 校验目标…")
+        rc, out = _hdc(["-t", target, "shell", "echo", "sfa-online"], timeout=30)
+        log(f"    {out or '无输出'}")
+        if "sfa-online" not in out:
+            raise RuntimeError("设备无响应 hdc shell")
+
+        log(f"3/3 安装 {Path(hap_path).name}（{Path(hap_path).stat().st_size / 1048576:.1f} MB）…")
+        rc, out = _hdc(["-t", target, "install", "-r", hap_path], timeout=900)
+        for line in out.splitlines()[-8:]:
+            log(f"    {line}")
+        low = out.lower()
+        if rc != 0 or "failed" in low or "error" in low:
+            if "9568320" in out or "signature" in low:
+                raise RuntimeError(
+                    "签名校验失败：这个 hap 的调试证书里没有该设备，需要先用 DevEco Studio 生成自动签名包"
+                )
+            raise RuntimeError(f"安装失败：{out[-400:]}")
+        log("✅ 安装成功")
+        job["state"] = "done"
+    except Exception as exc:
+        log(f"❌ {exc}")
+        job["state"] = "error"
+        job["error"] = str(exc)
+    finally:
+        job["ended"] = db.now()
+
+
+@app.post("/device/{device_id}/install")
+def install_hap(request: Request, device_id: int, file: UploadFile = File(...)):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "未登录"}, status_code=401)
+    d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
+    if not d:
+        return JSONResponse({"ok": False, "msg": "设备不存在"})
+    if not Path(config.HDC_BIN).exists():
+        return JSONResponse({"ok": False, "msg": "服务端 hdc 未就绪"})
+    name = Path(file.filename or "app.hap").name
+    if not name.lower().endswith(".hap"):
+        return JSONResponse({"ok": False, "msg": "只接受 .hap 文件"})
+
+    HAP_DIR.mkdir(parents=True, exist_ok=True)
+    dest = HAP_DIR / f"{user['id']}-{name}"
+    with dest.open("wb") as fh:
+        while chunk := file.file.read(1024 * 1024):
+            fh.write(chunk)
+
+    try:
+        target = f"{_live_ip(d)}:{d['hdc_port']}"
+    except Exception as exc:
+        return JSONResponse({"ok": False, "msg": str(exc)})
+
+    job_id = uuid.uuid4().hex[:12]
+    JOBS[job_id] = {"state": "queued", "log": [], "started": db.now(), "name": name}
+    threading.Thread(target=_install_worker, args=(job_id, target, str(dest)), daemon=True).start()
+    return JSONResponse({"ok": True, "job": job_id})
+
+
+@app.get("/api/job/{job_id}")
+def job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        return JSONResponse({"ok": False, "msg": "任务不存在"})
+    return JSONResponse({"ok": True, "state": job["state"], "log": job["log"]})
+
+
+@app.post("/api/device/{device_id}/diagnose")
+def diagnose(request: Request, device_id: int):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "未登录"}, status_code=401)
+    d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
+    if not d:
+        return JSONResponse({"ok": False, "msg": "设备不存在"})
+    steps = []
+    try:
+        ip = _live_ip(d)
+        steps.append({"name": "tailnet 在线", "ok": True, "detail": ip})
+    except Exception as exc:
+        steps.append({"name": "tailnet 在线", "ok": False, "detail": str(exc)})
+        return JSONResponse({"ok": True, "steps": steps})
+    if not d["hdc_port"]:
+        steps.append({"name": "hdc 端口", "ok": False, "detail": "未填写无线调试端口"})
+        return JSONResponse({"ok": True, "steps": steps})
+    target = f"{ip}:{d['hdc_port']}"
+    steps.append({"name": "hdc 端口", "ok": True, "detail": target})
+    try:
+        rc, out = _hdc(["tconn", target], timeout=30)
+        steps.append({"name": "hdc tconn", "ok": "Connect OK" in out, "detail": out or "无输出"})
+    except Exception as exc:
+        steps.append({"name": "hdc tconn", "ok": False, "detail": str(exc)})
+    try:
+        rc, out = _hdc(["-t", target, "shell", "echo", "sfa-online"], timeout=30)
+        steps.append({"name": "shell 通道", "ok": "sfa-online" in out, "detail": out[:200]})
+    except Exception as exc:
+        steps.append({"name": "shell 通道", "ok": False, "detail": str(exc)})
+    return JSONResponse({"ok": True, "steps": steps})
 
 
 @app.get("/healthz")
