@@ -1,0 +1,52 @@
+<div class="head">
+  <div>
+    <h1 class="title">通知与推送</h1>
+    <div class="sub">种植受阻、连接异常、任务暂停时推到手机；通道走 WOL 通知桥，不需要公网回调地址。</div>
+  </div>
+  <div class="head-actions">
+    <span class="state" id="notifyState">未检测</span>
+    <button class="btn" onclick="checkWol(this)">检测通道</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🔔</span><span class="section">推送开关</span></div>
+  <div class="grid2">
+    {% set nopts = [
+      ('notify_planting_blocked','种植受阻','地块定位失败、种子不足、弹窗挡屏等需要人处理的情况'),
+      ('notify_disconnect','种植连接异常','hdc 断开、手机离线、连续重连失败'),
+      ('notify_paused','种植已暂停','任务被手动暂停或到时结束'),
+      ('notify_harvest','外出收获提醒','作物成熟、可以收菜时提醒')
+    ] %}
+    {% for key,label,desc in nopts %}
+    <label class="check">
+      <input type="checkbox" {% if prefs[key] %}checked{% endif %}
+             onchange="saveOption(this,'{{ key }}','bool')">
+      <span>{{ label }}<span class="desc">{{ desc }}</span></span>
+    </label>
+    {% endfor %}
+  </div>
+  <div class="hint" style="margin-top:12px">开关即时保存；推送失败不会中断种植，只在日志里留一行原因。</div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">📶</span><span class="section">通道</span></div>
+  <table class="settings">
+    <tr><td>WOL 配对</td><td id="notifyPair">检测中…</td></tr>
+    <tr><td>手机连接</td><td id="notifyPhone">检测中…</td></tr>
+  </table>
+  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center">
+    <button class="btn primary" id="notifyTestBtn" onclick="notifyTest(this)">发送测试推送</button>
+    <a class="btn" href="/console?tab=wol">去配对</a>
+    <span class="hint" id="notifyMsg" style="margin:0"></span>
+  </div>
+  <div class="hint" style="margin-top:10px">测试推送会发一条「种植受阻 · 网页端测试推送」，手机上不弹就检查 WOL 的系统通知与渠道开关。</div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🌙</span><span class="section">外出模式</span></div>
+  <div class="hint" style="line-height:1.9">
+    网页版任务跑在服务端，出门关掉电脑也不影响；手机只要保持解锁、亮屏、WOL 通知权限开着就能收推送。<br>
+    用 frp 反向穿透时不需要手机连同一个 Wi-Fi，实测脱离无线网络也能连续运行。
+  </div>
+</div>

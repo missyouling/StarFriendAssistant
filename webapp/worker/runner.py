@@ -1,4 +1,5 @@
 """服务端任务引擎：每个用户一条线程跑 FarmRunner，日志与状态留给网页轮询。"""
+import json
 import os
 import threading
 import time
@@ -83,14 +84,55 @@ class TaskSession:
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     # 给 FarmRunner 的 log 回调
+    LOG_MAX_BYTES = 5 * 1024 * 1024
+    LOG_KEEP_LINES = 2000
+
     def log(self, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
         self.logs.append(f"[{ts}] {message}")
-        with (self.paths["data"] / "task.log").open("a", encoding="utf-8") as fh:
+        path = self.paths["data"] / "task.log"
+        with path.open("a", encoding="utf-8") as fh:
             fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
+            self._trim_log(path)
+
+    def _trim_log(self, path) -> None:
+        """日志涨到 5MB 就只留最后 2000 行，长时间挂机不会把磁盘写满。"""
+        try:
+            if path.stat().st_size <= self.LOG_MAX_BYTES:
+                return
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            tail = lines[-self.LOG_KEEP_LINES:]
+            tmp = path.with_suffix(".log.tmp")
+            tmp.write_text("\n".join(tail) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            pass
 
     def start(self) -> None:
         self.thread.start()
+
+    def _live_settings(self) -> dict:
+        """每轮都重新读一次偏好文件：好友作物/快速模式/间隔改完立刻生效。"""
+        data = {}
+        path = self.paths.get("prefs")
+        if path:
+            try:
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        s = self.settings
+        return {
+            "click_interval_ms": float(data.get("interval_ms", s.get("interval", 0.6) * 1000)),
+            "device_batch": bool(data.get("device_batch", s.get("device_batch", True))),
+            "grid_model_beta": bool(data.get("grid_model_beta", s.get("grid_model_beta", False))),
+            "slow_mode": bool(data.get("slow", s.get("slow", False))),
+            "local_seedbar_model": bool(data.get("local_seedbar_model", s.get("local_seedbar_model", False))),
+            "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
+            "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
+            "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
+            "friend_crop": data.get("friend_crop") or "全部作物",
+            "friend_refresh_speed": int(data.get("friend_refresh_speed", 500)),
+        }
 
     def _build(self, device):
         s = self.settings
@@ -113,6 +155,7 @@ class TaskSession:
             slow_mode=bool(s.get("slow", False)),
             seedbar_scroll_speed=int(s.get("seedbar_scroll_speed", 600)),
             local_seedbar_model=bool(s.get("local_seedbar_model", False)),
+            settings_provider=self._live_settings,
         )
         runner.close_star = bool(s.get("close_star", False))
         return runner

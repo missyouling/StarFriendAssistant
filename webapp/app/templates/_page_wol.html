@@ -1,0 +1,50 @@
+<div class="head">
+  <div>
+    <h1 class="title">抖音 · WOL</h1>
+    <div class="sub">手机端「电脑唤醒」的通知桥：先配对，种植时才推得了状态；悬浮窗需要先在手机上手动开启。</div>
+  </div>
+  <div class="head-actions">
+    <span class="state" id="wolState">未检测</span>
+    <button class="btn" onclick="checkWol(this)">重新检测</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">📡</span><span class="section">通道状态</span></div>
+  <div id="wolStatusBox">
+    <table class="settings">
+      <tr><td>HDC 手机</td><td id="wolPhone">检测中…</td></tr>
+      <tr><td>HDC 转发</td><td id="wolFwd">检测中…</td></tr>
+      <tr><td>WOL 协议</td><td id="wolProto">检测中…</td></tr>
+      <tr><td>配对状态</td><td id="wolPair">检测中…</td></tr>
+    </table>
+  </div>
+  <div class="hint" style="margin-top:10px">检测会占用一次 hdc 转发（本地端口按账号错开），不会打断正在跑的种植任务。</div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🔗</span><span class="section">配对推送</span></div>
+  <div class="grid2" style="grid-template-columns:1.6fr 1fr">
+    <div class="field">
+      <label>配对密钥</label>
+      <input class="f" id="wolKey" placeholder="手机 WOL「工具 → 通知设置」里的 32 位密钥" autocomplete="off">
+      <div class="hint">手机端：打开「电脑唤醒 / WOL」→ 工具 → 通知设置 → 扫码绑定电脑，密钥在页面下方。</div>
+    </div>
+    <div class="field">
+      <label>&nbsp;</label>
+      <div style="display:flex;gap:8px">
+        <button class="btn primary" style="height:36px" onclick="wolPair(this)">配对</button>
+        <button class="btn danger" style="height:36px" onclick="wolUnpair(this)">取消配对</button>
+      </div>
+      <div class="hint" id="wolPairMsg">配对需手机解锁、WOL 在前台，过程中会临时占用一次 hdc 转发。</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🪟</span><span class="section">悬浮窗</span></div>
+  <div class="hint" style="line-height:1.9">
+    悬浮窗只能在手机上手动开启：抖音前台时解除外部隐藏，离开抖音时临时隐藏。<br>
+    网页端点「关闭星空后恢复悬浮窗」时，会通过这条 WOL 通道把悬浮窗复位；通道没配对就会在日志里报「悬浮窗恢复未确认」。
+  </div>
+</div>

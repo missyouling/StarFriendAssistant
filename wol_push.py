@@ -67,7 +67,12 @@ def _dpapi(data, decrypt=False):
         _fields_ = [('size', wintypes.DWORD), ('data', ctypes.c_void_p)]
 
     if os.name != 'nt':
-        raise OSError('WOL 配对需要 Windows DPAPI')
+        # 云主机没有 DPAPI：改用 0600 权限 + 明确前缀，别把它当成加密数据
+        if decrypt:
+            if not data.startswith(b'SFA1\n'):
+                raise OSError('WOL 配对信息格式不支持')
+            return data[5:]
+        return b'SFA1\n' + data
     buffer = ctypes.create_string_buffer(data)
     source = Blob(len(data), ctypes.cast(buffer, ctypes.c_void_p))
     result = Blob()
@@ -120,6 +125,7 @@ class PairingStore:
             try:
                 temp.write_bytes(_dpapi(json.dumps(asdict(record)).encode('utf-8')))
                 temp.replace(self.path)
+                os.chmod(self.path, 0o600)
             finally:
                 temp.unlink(missing_ok=True)
             return True

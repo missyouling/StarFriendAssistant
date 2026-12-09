@@ -28,7 +28,10 @@ for _p in (str(WEBAPP_ROOT), str(REPO_ROOT)):
 from worker.runner import ServerBusy  # noqa: E402
 from worker.runner import manager as task_manager  # noqa: E402
 from worker import hdcpool, limits  # noqa: E402
+from worker.device import Device  # noqa: E402
+from worker.runner import WOL_PORT_BASE  # noqa: E402
 from crops import PRESETS as CROP_PRESETS  # noqa: E402
+from crops import ALL_FRIEND_CROPS, FRIEND_CROP_CHOICES  # noqa: E402
 from crops import canonical_crop_name  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -448,6 +451,7 @@ def console(request: Request):
         wg_ip=peer["ip"] if peer else None,
         wg_status=wg_state,
         crops=[{"name": n, "minutes": m} for n, (m, _f) in CROP_PRESETS.items()],
+        friend_crops=list(FRIEND_CROP_CHOICES),
         prefs=load_farm_settings(user["id"]),
         task=session.snapshot() if session else None,
         version=config.VERSION if hasattr(config, "VERSION") else "",
@@ -997,6 +1001,12 @@ FARM_DEFAULTS = {
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
+    "friend_crop": ALL_FRIEND_CROPS,
+    "friend_fast_mode": False,
+    "notify_planting_blocked": True,
+    "notify_disconnect": True,
+    "notify_paused": False,
+    "notify_harvest": True,
     "overlay_when_closed": False,
     "close_star": False,
     "device_id": None,
@@ -1116,11 +1126,13 @@ async def task_start(request: Request):
 
     data_dir = config.USER_DATA_ROOT / str(user["id"])
     data_dir.mkdir(parents=True, exist_ok=True)
+    prefs_path = _farm_pref_path(user["id"])
     template_name = CROP_PRESETS.get(canonical_crop_name(crop_name), (0, ""))[1]
     seed = Path(config.ASSETS_DIR) / "farm" / template_name if template_name else None
     paths = {"hdc": config.HDC_BIN, "ocr": config.OCR_BIN, "data": data_dir,
              "ip": ip, "seed_template": str(seed) if seed and seed.is_file() else "",
-             "endpoint": hdcpool.endpoint_for(user["id"], config.HDC_BIN)}
+             "endpoint": hdcpool.endpoint_for(user["id"], config.HDC_BIN),
+             "prefs": str(prefs_path)}
     try:
         task_manager.start(user["id"], d, settings, paths)
     except ServerBusy as exc:
@@ -1205,6 +1217,232 @@ def task_status(request: Request, limit: int = 300):
     snapshot["logs"] = snapshot.get("logs", [])[-limit:]
     snapshot["saved"] = True
     return JSONResponse({"ok": True, **snapshot})
+
+
+# ---------- 好友采集 / WOL / 通知 ----------
+def _user_device(user):
+    """按用户当前绑定的手机临时建一个 Device（用于 WOL 检测/配对，不进任务队列）。"""
+    d = db.q1("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user["id"],))
+    if not d:
+        raise RuntimeError("还没有绑定手机，先去连接向导绑定")
+    if not d["hdc_port"]:
+        raise RuntimeError("设备还没填 hdc 端口")
+    ip = _live_ip(d)
+    endpoint = hdcpool.endpoint_for(user["id"], config.HDC_BIN)
+    dev = Device(config.HDC_BIN, config.OCR_BIN, f"{ip}:{int(d['hdc_port'])}",
+                 config.USER_DATA_ROOT / str(user["id"]),
+                 env=endpoint.env, lock=endpoint.lock, tag=f"-{user['id']}",
+                 wol_port=WOL_PORT_BASE + user["id"] % 500)
+    dev.connect()
+    return dev
+
+
+def _wol_snapshot(user) -> dict:
+    from wol_push import PairingStore
+    from douyin_monitor import WolTcp
+
+    data_dir = config.USER_DATA_ROOT / str(user["id"])
+    out = {"ok": True, "phone_ok": False, "phone": "", "forward_ok": False, "forward": "",
+           "protocol_ok": False, "protocol": "", "paired": False, "paired_phone": "",
+           "pair_hint": ""}
+    try:
+        pairing = PairingStore(data_dir).load()
+        out["paired"] = bool(pairing)
+        out["paired_phone"] = pairing.target if pairing else ""
+    except Exception as exc:
+        out["pair_hint"] = f"配对信息读取失败：{exc}"
+    if not out["paired"] and not out["pair_hint"]:
+        out["pair_hint"] = "未配对：填入手机 WOL 的 32 位密钥"
+
+    dev = None
+    try:
+        dev = _user_device(user)
+        out["phone_ok"] = True
+        out["phone"] = dev.device or dev.address
+        port = dev.ensure_wol_forward()
+        out["forward_ok"] = True
+        out["forward"] = f"tcp:{port} → 手机 28766"
+        tcp = WolTcp(threading.Event(), port=int(port), timeout=4)
+        ping = tcp.request("ping")
+        ok = bool(ping.get("ok")) and ping.get("protocol") == 2
+        out["protocol_ok"] = ok
+        out["protocol"] = "protocol 2" if ok else str(ping.get("errorCode") or "不支持安全协议")
+    except Exception as exc:
+        out["error"] = str(exc)
+        if not out["phone"]:
+            out["phone"] = str(exc)
+    return out
+
+
+@app.get("/api/wol/status")
+def api_wol_status(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "请先登录"}, status_code=401)
+    return JSONResponse(_wol_snapshot(user))
+
+
+@app.post("/api/wol/pair")
+async def api_wol_pair(request: Request):
+    from wol_notifications import pair_phone
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    key = str((body or {}).get("key") or "").strip().lower()
+    if not key:
+        return JSONResponse({"ok": False, "msg": "请填写配对密钥"})
+
+    data_dir = config.USER_DATA_ROOT / str(user["id"])
+    stop = threading.Event()
+    box: dict = {}
+
+    def work():
+        try:
+            dev = _user_device(user)
+            pair_phone(data_dir, dev.hdc, dev.device or "", key, stop)
+            box["ok"] = True
+        except Exception as exc:
+            box["error"] = str(exc)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(45)
+    if thread.is_alive():
+        stop.set()
+        return JSONResponse({"ok": False, "msg": "配对超时（45 秒），请确认手机解锁、WOL 在前台后重试"})
+    if box.get("ok"):
+        return JSONResponse({"ok": True, "msg": "配对成功，手机应开始接收推送"})
+    return JSONResponse({"ok": False, "msg": box.get("error") or "配对失败"})
+
+
+@app.post("/api/wol/unpair")
+def api_wol_unpair(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    path = config.USER_DATA_ROOT / str(user["id"]) / "wol_pairing.bin"
+    try:
+        path.unlink(missing_ok=True)
+        return JSONResponse({"ok": True, "msg": "已清除本机配对"})
+    except OSError as exc:
+        return JSONResponse({"ok": False, "msg": str(exc)})
+
+
+@app.post("/api/notify/test")
+def api_notify_test(request: Request):
+    from wol_notifications import WolGardenAlerts
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    data_dir = config.USER_DATA_ROOT / str(user["id"])
+    dev = None
+    alerts = None
+    try:
+        dev = _user_device(user)
+        alerts = WolGardenAlerts(data_dir, lambda m: print("[notify]", m))
+        alerts.bind(dev.hdc, dev.device or "")
+        alerts.warn("种植受阻", "网页端测试推送：收到说明推送通道正常。")
+        delivered = alerts.flush(40)
+        if not delivered:
+            return JSONResponse({"ok": False, "msg": "手机未在 40 秒内确认收到，检查 WOL 通知权限与配对"})
+        return JSONResponse({"ok": True, "msg": "手机已确认收到测试推送"})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "msg": str(exc)})
+    finally:
+        if alerts is not None:
+            try:
+                alerts.close()
+            except Exception:
+                pass
+
+
+
+# ---------- 磁盘清理：日志与诊断图 ----------
+DIAG_KEEP_FILES = 60          # 每用户最多留 60 个诊断图（含标注图/JSON）
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_KEEP_LINES = 2000
+
+
+def _trim_user_dir(uid_dir: Path) -> dict:
+    """裁剪一个用户目录：日志封顶、诊断图只留最近 60 个。返回删了多少字节。"""
+    freed = 0
+    log = uid_dir / "task.log"
+    try:
+        if log.is_file() and log.stat().st_size > LOG_MAX_BYTES:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            tmp = log.with_suffix(".log.tmp")
+            tmp.write_text("\n".join(lines[-LOG_KEEP_LINES:]) + "\n", encoding="utf-8")
+            before = log.stat().st_size
+            tmp.replace(log)
+            freed += max(0, before - log.stat().st_size)
+    except OSError:
+        pass
+
+    diag = uid_dir / "farm_diagnostics"
+    if diag.is_dir():
+        try:
+            files = sorted((f for f in diag.iterdir() if f.is_file()),
+                           key=lambda f: f.stat().st_mtime, reverse=True)
+            for old in files[DIAG_KEEP_FILES:]:
+                try:
+                    size = old.stat().st_size
+                    old.unlink()
+                    freed += size
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    for pattern in ("*.tmp", "*.bak"):
+        for stale in uid_dir.rglob(pattern):
+            try:
+                freed += stale.stat().st_size
+                stale.unlink()
+            except OSError:
+                pass
+    return {"freed": freed}
+
+
+def _janitor_once() -> int:
+    root = config.USER_DATA_ROOT
+    total = 0
+    if not root.is_dir():
+        return 0
+    for uid_dir in root.iterdir():
+        if uid_dir.is_dir() and uid_dir.name.isdigit():
+            total += _trim_user_dir(uid_dir)["freed"]
+    return total
+
+
+def _janitor_loop(interval: int = 6 * 3600) -> None:
+    while True:
+        try:
+            freed = _janitor_once()
+            if freed:
+                print(f"[janitor] 清理 {freed / 1048576:.1f} MB")
+        except Exception as exc:
+            print(f"[janitor] 失败：{exc}")
+        time.sleep(interval)
+
+
+@app.on_event("startup")
+def _start_janitor() -> None:
+    threading.Thread(target=_janitor_loop, name="sfa-janitor", daemon=True).start()
+
+
+@app.post("/api/storage/cleanup")
+def api_storage_cleanup(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    freed = _trim_user_dir(config.USER_DATA_ROOT / str(user["id"]))["freed"]
+    return JSONResponse({"ok": True, "freed": freed, "msg": f"已清理 {freed / 1048576:.1f} MB"})
 
 
 @app.get("/healthz")

@@ -1,0 +1,65 @@
+<div class="head">
+  <div>
+    <h1 class="title">好友采集</h1>
+    <div class="sub">识别好友家里的小剪刀，先单点确认，再按剩余数量连点；默认间隔 100 毫秒，每组截图核验。</div>
+  </div>
+  <div class="head-actions">
+    <span class="state" id="collectState">未运行</span>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🧺</span><span class="section">采集参数</span></div>
+  <div class="grid3">
+    <div class="field">
+      <label>采集作物</label>
+      <select class="f" id="friendCropSel" onchange="saveOption(this,'friend_crop','value')">
+        {% for name in friend_crops %}
+        <option value="{{ name }}" {% if prefs.friend_crop == name %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+      <div class="hint">指定作物前要先录入成熟作物样本；「全部作物」按当前花园作物识别。</div>
+    </div>
+    <div class="field">
+      <label>好友间隔（毫秒） <span class="dot">i</span></label>
+      <input class="f" type="number" step="50" min="50" max="3000" value="{{ prefs.friend_interval_ms }}"
+             onchange="saveOption(this,'friend_interval_ms','int')">
+      <div class="hint">50～3000，低于 100 先观察实机是否漏点。</div>
+    </div>
+    <div class="field">
+      <label>快速模式</label>
+      <label class="check" style="margin-top:6px">
+        <input type="checkbox" {% if prefs.friend_fast_mode %}checked{% endif %}
+               onchange="saveOption(this,'friend_fast_mode','bool')">
+        <span>优先在确认过的种植区找剪刀<span class="desc">比普通模式范围小、速度更快；识别不到时回落普通范围。</span></span>
+      </label>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🌱</span><span class="section">运行方式</span></div>
+  <div class="frow" style="border-bottom:1px solid var(--line);padding:6px 0 14px">
+    <label class="check" style="flex:1">
+      <input type="checkbox" {% if prefs.friend %}checked{% endif %}
+             onchange="saveOption(this,'friend','bool')">
+      <span>种植等待时自动采集好友<span class="desc">开关打开后，种植任务每轮等待期间去好友家采集；连续无可采集好友时等待 2 分钟。</span></span>
+    </label>
+  </div>
+  <div class="hint" style="margin-top:12px">
+    好友采集依附在种植任务里运行：在「自动种植」页点「开始种植」后生效。单独跑采集需要桌面版（网页版常驻循环暂不支持只跑采集）。
+  </div>
+  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+    <a class="btn primary" href="/console">去自动种植页启动</a>
+    <a class="btn" href="/console?tab=device#log">查看运行日志</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">ⓘ</span><span class="section">识别说明</span></div>
+  <div class="hint" style="line-height:1.9">
+    采集走「好友 → 打开好友家 → 找小剪刀 → 单点确认 → 连点」，每轮结束会重新截图核对。<br>
+    组内仍可能误触，第一次用建议把间隔设大一点（200～300 毫秒）观察实际效果。<br>
+    采集作物与快速模式在下一轮采集生效，不需要重开任务。
+  </div>
+</div>

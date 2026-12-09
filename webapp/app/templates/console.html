@@ -197,6 +197,26 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 .admin-h{color:var(--warn);font-size:12px;letter-spacing:.08em;margin-bottom:9px}
 .tagline{color:var(--small);font-size:12px}
 
+/* 底部实时日志条 + toast */
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:30;height:38px;display:flex;align-items:center;gap:12px;
+  padding:0 20px;font-size:12.5px;color:#b7c5e6;background:rgba(6,10,22,.94);
+  border-top:1px solid var(--line-2);backdrop-filter:blur(12px)}
+.dock .dot-live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);flex:0 0 7px}
+.dock .msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#a8bcdc}
+.dock-link{color:var(--accent);text-decoration:none;flex:0 0 auto;font-size:12.5px}
+.dock-link:hover{text-decoration:underline}
+.page{padding-bottom:64px}
+.toasts{position:fixed;right:22px;bottom:56px;z-index:60;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast{min-width:150px;max-width:340px;padding:10px 14px;border-radius:10px;font-size:13px;color:#eaf3ff;
+  background:rgba(12,20,40,.96);border:1px solid rgba(99,230,255,.35);
+  box-shadow:0 10px 30px rgba(0,0,0,.45);animation:toastIn .18s ease-out}
+.toast.err{border-color:rgba(255,120,140,.5);color:#ffd7de}
+.toast.out{opacity:0;transform:translateY(6px);transition:all .25s ease}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px}
+@media (max-width:860px){.grid2{grid-template-columns:1fr}}
+
 /* 窄屏：侧栏改成顶部横条，避免内容被挤成一列字 */
 @media (max-width:860px){
   .shell{flex-direction:column}
@@ -230,7 +250,6 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
     <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
     <div class="spacer"></div>
     <div class="rail-rule"></div>
-    <a class="nav" href="/console?tab=device#log"><span class="ico">📋</span>运行日志</a>
   </aside>
 
   <div class="main">
@@ -417,8 +436,9 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           {% for key,label,desc,dim in opts %}
           <label class="check {% if dim %}off{% endif %}">
             <input type="checkbox" {% if dim %}disabled{% endif %}
+                   data-label="{{ label }}"
                    {% if prefs[key] and not dim %}checked{% endif %}
-                   onchange="saveSettings({{ '{' }}{{ key }}:this.checked{{ '}' }})">
+                   onchange="saveOption(this,'{{ key }}','bool')">
             <span>{{ label }}<span class="desc">{{ desc }}</span></span>
           </label>
           {% endfor %}
@@ -435,22 +455,9 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       </div>
 
       <div class="card">
-        <div class="card-head"><span class="glyph">🧺</span><span class="section">好友采集参数</span></div>
-        <div class="grid3">
-          <div class="field">
-            <label>好友间隔（毫秒） <span class="dot">i</span></label>
-            <input class="f" type="number" step="50" min="50" value="{{ prefs.friend_interval_ms }}"
-                   onchange="saveSettings({friend_interval_ms:+this.value})">
-          </div>
-          <div class="field">
-            <label>采集作物</label>
-            <select class="f"><option>全部作物</option></select>
-          </div>
-          <div class="field">
-            <label>快速模式</label>
-            <select class="f"><option>关闭（暂不支持）</option></select>
-          </div>
-        </div>
+        <div class="card-head"><span class="glyph">🧺</span><span class="section">好友采集</span></div>
+        <div class="hint">采集作物、快速模式、好友间隔已经拆到独立的「好友采集」页；运行开关仍在这里的「等待时采集好友」。</div>
+        <div style="margin-top:12px"><a class="btn" href="/console?tab=collect">打开好友采集设置</a></div>
       </div>
 
       {% include "_device_card.html" %}
@@ -484,6 +491,15 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
         </div>
       </div>
 
+      {% elif tab == 'collect' %}
+      {% include "_page_collect.html" %}
+
+      {% elif tab == 'wol' %}
+      {% include "_page_wol.html" %}
+
+      {% elif tab == 'notify' %}
+      {% include "_page_notify.html" %}
+
       {% else %}
       <div class="head">
         <div>
@@ -498,8 +514,17 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       </div>
       {% endif %}
     </div>
+
+    <div class="dock" id="logDock">
+      <span class="dot-live"></span>
+      <b style="font-weight:600">实时日志</b>
+      <span class="msg" id="dockMsg">等待任务启动…</span>
+      <a class="dock-link" href="/console?tab=device#log">查看全部</a>
+    </div>
   </div>
 </div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script>
 const CROPS = {{ crops|tojson }};
@@ -509,16 +534,55 @@ function cropMinutes(name){
   return c ? c.minutes : 3;
 }
 let saveTimer = null;
-function saveSettings(patch){
+let pendingPatch = {};
+function toast(msg, type){
+  const box = document.getElementById('toasts');
+  if(!box){ return; }
+  const el = document.createElement('div');
+  el.className = 'toast' + (type === 'err' ? ' err' : '');
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(()=>{ el.classList.add('out'); setTimeout(()=>el.remove(), 260); }, 2200);
+}
+function saveSettings(patch, okText){
+  Object.assign(pendingPatch, patch);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
+    const body = pendingPatch; pendingPatch = {};
     try{
-      await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify(patch)});
+      const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(body)});
+      const j = await r.json();
+      if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
       const tip = document.getElementById('saveTip');
       if(tip){ tip.textContent = '已保存。下次启动种植时使用。'; }
-    }catch(e){}
-  }, 200);
+      toast(okText || '设置已保存');
+    }catch(e){
+      toast('保存失败：' + (e.message || e), 'err');
+    }
+  }, 220);
+}
+// 运行选项 / 下拉 / 数字：改完即存，失败回滚并提示
+async function saveOption(el, key, kind){
+  let value;
+  if(kind === 'bool'){ value = !!el.checked; }
+  else if(kind === 'int'){ value = Math.round(Number(el.value)); if(!Number.isFinite(value)){ toast('请输入数字', 'err'); return; } }
+  else { value = el.value; }
+  const label = el.getAttribute('data-label') || el.closest('.field')?.querySelector('label')?.textContent?.trim()
+              || el.closest('.check')?.querySelector('span')?.childNodes[0]?.textContent?.trim() || '设置';
+  el.disabled = true;
+  try{
+    const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({[key]: value})});
+    const j = await r.json();
+    if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
+    toast(`${label.replace(/ *ⓘ$/, '')} · ${kind === 'bool' ? (value ? '已开启' : '已关闭') : '已保存'}`);
+  }catch(e){
+    if(kind === 'bool'){ el.checked = !value; }
+    toast('保存失败：' + (e.message || e), 'err');
+  }finally{
+    el.disabled = false;
+  }
 }
 async function toggleTask(){
   const btn = document.getElementById('mainBtn');
@@ -705,9 +769,98 @@ async function pollCapacity(){
     tag.title = j.left === 0 ? '服务器并发已满，新任务需要排队等待' : `还可启动 ${j.left} 个任务`;
   }catch(e){}
 }
+function paintWol(j){
+  const set = (id, ok, text) => {
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.textContent = (ok === null ? '' : (ok ? '✅ ' : '❌ ')) + text;
+    el.style.color = ok === null ? '' : (ok ? '#8df3d2' : '#ff9fae');
+  };
+  set('wolPhone', j.phone_ok, j.phone || '未连接');
+  set('wolFwd', j.forward_ok, j.forward || '未建立');
+  set('wolProto', j.protocol_ok, j.protocol || '未响应');
+  set('wolPair', j.paired, j.paired ? '已配对（' + (j.paired_phone || '当前手机') + '）' : (j.pair_hint || '未配对'));
+  const st = document.getElementById('wolState');
+  if(st){
+    const ready = j.phone_ok && j.protocol_ok;
+    st.textContent = ready ? '通道可用' : '通道不可用';
+    st.className = 'state' + (ready ? ' run' : '');
+  }
+  set('notifyPair', j.paired, j.paired ? '已配对' : '未配对，去「抖音 · WOL」配对');
+  set('notifyPhone', j.phone_ok, j.phone || '未连接');
+  const ns = document.getElementById('notifyState');
+  if(ns){
+    const ready = j.paired && j.phone_ok;
+    ns.textContent = ready ? '可以推送' : '暂不可推送';
+    ns.className = 'state' + (ready ? ' run' : '');
+  }
+}
+async function checkWol(btn){
+  if(btn){ btn.disabled = true; }
+  const st = document.getElementById('wolState');
+  if(st){ st.textContent = '检测中…'; }
+  try{
+    const r = await fetch('/api/wol/status');
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.error || '检测失败');
+    paintWol(j);
+    toast(j.phone_ok && j.protocol_ok ? 'WOL 通道可用' : (j.error || '通道暂不可用'), j.phone_ok && j.protocol_ok ? '' : 'err');
+  }catch(e){
+    if(st){ st.textContent = '检测失败'; }
+    toast('检测失败：' + (e.message || e), 'err');
+  }finally{
+    if(btn){ btn.disabled = false; }
+  }
+}
+async function wolPair(btn){
+  const key = (document.getElementById('wolKey')?.value || '').trim();
+  const msg = document.getElementById('wolPairMsg');
+  if(!/^[0-9a-f]{32}$/.test(key)){ toast('配对密钥须为 32 位小写十六进制', 'err'); return; }
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '配对中…';
+  if(msg){ msg.textContent = '正在连接手机 WOL，请保持解锁…'; }
+  try{
+    const r = await fetch('/api/wol/pair', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({key})});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.msg || '配对失败');
+    toast('配对成功');
+    if(msg){ msg.textContent = '✅ ' + (j.msg || '配对成功'); }
+    checkWol(null);
+  }catch(e){
+    toast('配对失败：' + (e.message || e), 'err');
+    if(msg){ msg.textContent = '❌ ' + (e.message || e); }
+  }finally{
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+async function wolUnpair(btn){
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/wol/unpair', {method:'POST'});
+    const j = await r.json();
+    toast(j.ok ? '已取消配对' : ('取消失败：' + (j.msg || '')), j.ok ? '' : 'err');
+    checkWol(null);
+  }catch(e){ toast('取消失败：' + (e.message || e), 'err'); }
+  btn.disabled = false;
+}
+async function notifyTest(btn){
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '发送中…';
+  const msg = document.getElementById('notifyMsg');
+  try{
+    const r = await fetch('/api/notify/test', {method:'POST'});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.msg || '发送失败');
+    toast('测试推送已提交');
+    if(msg){ msg.textContent = '✅ ' + (j.msg || '已提交，几秒内手机应弹出通知'); }
+  }catch(e){
+    toast('推送失败：' + (e.message || e), 'err');
+    if(msg){ msg.textContent = '❌ ' + (e.message || e); }
+  }finally{
+    btn.disabled = false; btn.textContent = old;
+  }
+}
 let LOGS = [];
-let logSig = '';
-function logClass(line){
+let logSig = '';function logClass(line){
   if(line.indexOf('❌') === 0) return 'err';
   if(line.includes('⚠') || line.includes('失败') || line.includes('异常') || line.includes('未确认')) return 'warn';
   if(line.includes('✅') || line.includes('完成')) return 'ok';
@@ -805,6 +958,11 @@ async function poll(){
       if(btn) btn.textContent = running ? '⏸ 暂停' : '▶ 开始种植';
     }
     if(j && j.ok){ try{ applyLogState(j); }catch(e){} renderLog(withError(j), !logSig); }
+    const dock = document.getElementById('dockMsg');
+    if(dock){
+      const list = withError(j);
+      dock.textContent = list.length ? list.slice(-3).join('  ·  ') : '等待任务启动…';
+    }
   }catch(e){}
 }
 window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
@@ -812,6 +970,7 @@ poll();
 pollCapacity();
 setInterval(poll, 3000);
 setInterval(pollCapacity, 5000);
+if(TAB === 'wol' || TAB === 'notify'){ setTimeout(function(){ checkWol(null); }, 250); }
 </script>
 </body>
 </html>
