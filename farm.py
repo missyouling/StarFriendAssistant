@@ -1441,7 +1441,9 @@ class FarmRunner:
             label = PHASE_LABELS[phase]
             valid = ('empty',) if batch == '收获' else ('growing', 'mature')
         preparation_label = batch or '恢复抽查'
-        sample_count = min(2, len(expected))
+        # 收获误判代价低（重收一次），抽查 1 块即可；播种误判会白等一整个周期，仍查 2 块。
+        hard_check = batch in (None, '播种')
+        sample_count = min(2 if hard_check else 1, len(expected))
         self.phase = phase
         points = self.prepare_batch_probe(image, preparation_label, expected)
         cx = sum(x for x, _ in points) / len(points)

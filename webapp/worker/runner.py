@@ -183,6 +183,23 @@ class TaskSession:
             except Exception:
                 pass
 
+    def wait(self, seconds):
+        """长等待时把 hdc 会话放掉（frp 隧道常连，不影响手机侧），到点前再连回来。"""
+        release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
+        if seconds < release_after or self.device is None:
+            return super().wait(seconds)
+        address = getattr(self.device, "device", None) or self.device.address
+        try:
+            self.device.command("tconn", "-d", address, timeout=20, check_output=False)
+            self.log(f"等待 {seconds:g} 秒，先断开 hdc 会话省资源（隧道保持，到点自动连回）")
+        except Exception as exc:
+            self.log(f"等待期断开 hdc 失败（不影响任务）：{exc}")
+            return super().wait(seconds)
+        if self.stop.wait(seconds):
+            raise FarmStopped('已暂停。')
+        self.device.connect()
+        self.log("等待结束，已重新连接手机")
+
     def _restore_awake(self, device) -> None:
         try:
             device.command("shell", "power-shell", "timeout", "-r", check_output=False)
@@ -192,8 +209,11 @@ class TaskSession:
     def _run(self) -> None:
         attempt = 0
         auto_recover = bool(self.settings.get("auto_recover"))
-        # 云端任务要扛住手机断网：给一个时间窗持续重连，而不是失败 3 次就退出
-        recover_window = float(os.environ.get("SFA_RECONNECT_MINUTES", "30")) * 60
+        # 云端任务要扛住手机断网：给一个时间窗持续重连，而不是失败 3 次就退出。
+        # 白天 30 分钟，凌晨 0-7 点按 2 小时算（夜里手机断网往往更久）。
+        night = time.localtime().tm_hour < 7
+        default_window = "120" if night else "30"
+        recover_window = float(os.environ.get("SFA_RECONNECT_MINUTES", default_window)) * 60
         recover_deadline = None
         device = None
         endpoint = self.paths.get("endpoint")
@@ -231,9 +251,11 @@ class TaskSession:
                         recover_deadline = now + recover_window
                     left = int(recover_deadline - now)
                     if left <= 0:
-                        self.log(f"已连续重连 {recover_window / 60:.0f} 分钟仍未恢复，停止任务")
-                        raise
-                    delay = min(30, 3 * attempt)
+                        self.state = "stopped"
+                        self.log(f"已连续重连 {recover_window / 60:.0f} 分钟仍未恢复，任务已暂停；"
+                                 "手机恢复后在「自动种植」页点一次开始就能续跑")
+                        return
+                    delay = min(60, 3 * attempt)
                     self.log(f"本轮异常：{type(exc).__name__}: {exc}；{delay} 秒后重连（恢复窗口剩 {left} 秒）")
                     time.sleep(delay)
                     try:

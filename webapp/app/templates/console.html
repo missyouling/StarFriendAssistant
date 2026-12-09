@@ -3,6 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#05070f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="星空助手">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
 <title>星空助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</title>
 <style>
 :root{
@@ -1202,6 +1210,7 @@ async function bindWizard(ev){
   }catch(e){ toast('绑定失败：' + (e && e.message), 'err'); }
 }
 
+if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}
 window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
 poll();
 pollCapacity();

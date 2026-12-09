@@ -41,7 +41,14 @@ _RUNTIMES = {
                           23819006, '97afa2b9ca26cbec258f5dccd9f1dc05a0d3ec2b498fef13df67a8ab12a16831'),
 }
 _INSTALL_LOCK = threading.Lock()
-_MODEL_LOCK = threading.Lock()  # 一个模型进程约 4 GB，同一时间只允许一个任务用
+def _model_slots() -> int:
+    try:
+        return max(1, int(os.environ.get("SFA_LOCAL_MODEL_SLOTS", "3")))
+    except ValueError:
+        return 3
+
+
+_MODEL_LOCK = threading.BoundedSemaphore(_model_slots())  # 一个模型进程约 4 GB，同一时间只允许一个任务用
 _CHUNK = 32 * 1024 * 1024
 
 
@@ -187,9 +194,9 @@ def model_endpoint(data, stop, log):
     if not installed(data):
         yield 8080, None
         return
-    wait = float(os.environ.get('SFA_LOCAL_MODEL_WAIT', '45'))
+    wait = float(os.environ.get('SFA_LOCAL_MODEL_WAIT', '90'))
     if not _MODEL_LOCK.acquire(timeout=max(1.0, wait)):
-        raise OSError('本地模型正在被其他任务使用，请稍后重试')
+        raise OSError('本地模型并发已满，请稍后重试')
     try:
         with _running_endpoint(data, stop, log) as endpoint:
             yield endpoint

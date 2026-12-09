@@ -36,6 +36,8 @@ from crops import canonical_crop_name  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
 ph = PasswordHasher()
 
 # WireGuard 入网的设备在 devices 表里用这个固定 node_name 标记
@@ -43,6 +45,48 @@ WG_NODE = "wireguard"
 
 app = FastAPI(title="星友助手")
 app.add_middleware(SessionMiddleware, secret_key=config.SECRET_KEY, max_age=86400 * 7)
+
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    """手机端「添加到主屏幕」用的清单：独立窗口打开、深空底、星环图标。"""
+    return JSONResponse(
+        {
+            "name": "星空助手",
+            "short_name": "星空助手",
+            "description": "手机挂机 · 云端种植",
+            "lang": "zh-CN",
+            "start_url": "/console",
+            "scope": "/",
+            "display": "standalone",
+            "orientation": "portrait",
+            "background_color": "#05070f",
+            "theme_color": "#05070f",
+            "icons": [
+                {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                {"src": "/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png",
+                 "purpose": "maskable"},
+            ],
+        },
+        media_type="application/manifest+json",
+    )
+
+
+@app.get("/sw.js")
+def service_worker():
+    """只为了让浏览器认为站点可安装；不缓存任何内容，避免控制台读到旧页面。"""
+    body = (
+        "self.addEventListener('install', e => self.skipWaiting());\n"
+        "self.addEventListener('activate', e => self.clients.claim());\n"
+        "self.addEventListener('fetch', () => {});\n"
+    )
+    return Response(body, media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
 @app.on_event("startup")
