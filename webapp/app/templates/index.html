@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="hero">
+  <h1>鸿蒙星空，跑在服务端</h1>
+  <p class="dim">注册后自动签发 Tailscale 入网密钥，手机装 HarmoTail 入网，服务端通过 tailnet 用 hdc 连接你的手机，网页端配置与运行种植任务。</p>
+  <div class="row" style="margin-top:20px">
+    <a href="/register"><button class="primary">注册并生成密钥</button></a>
+    <a href="/login"><button>已有账号登录</button></a>
+  </div>
+</div>
+<div class="card">
+  <h2>怎么用</h2>
+  <ol class="steps">
+    <li>注册账号，页面会给出一次性 Tailscale 密钥（tskey-auth-…）。</li>
+    <li>手机安装 HarmoTail，用该密钥登录入网（自动打上 <code>tag:phone</code>）。</li>
+    <li>手机打开「无线调试」，记下 IP:端口，在控制台填入。</li>
+    <li>点「测试连接」验证 hdc 通，再启动种植任务。</li>
+  </ol>
+</div>
+{% endblock %}

@@ -1,0 +1,28 @@
+"""配置：优先读环境变量，其次读 ~/.config/sfa/secrets.env"""
+import os
+from pathlib import Path
+
+SECRETS = Path(os.environ.get("SFA_SECRETS", str(Path.home() / ".config/sfa/secrets.env")))
+
+
+def _load_secrets() -> None:
+    if not SECRETS.exists():
+        return
+    for line in SECRETS.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_secrets()
+
+TAILSCALE_API_KEY = os.environ.get("TAILSCALE_API_KEY", "")
+TAILSCALE_TAILNET = os.environ.get("TAILSCALE_TAILNET", "-") or "-"
+PHONE_TAG = os.environ.get("TAILSCALE_TAG", "tag:phone")
+TAILNET_NAME = os.environ.get("TAILNET_NAME", "arm-game.tailea6ed.ts.net")
+
+SECRET_KEY = os.environ.get("SFA_SECRET_KEY", "dev-change-me")
+DB_PATH = os.environ.get("SFA_DB", str(Path.home() / ".local/share/sfa/sfa.db"))
+HDC_BIN = os.environ.get("SFA_HDC", "/opt/sfa/bin/hdc")

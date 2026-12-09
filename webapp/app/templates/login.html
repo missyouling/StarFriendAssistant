@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}登录 · 星友助手{% endblock %}
+{% block body %}
+<div class="card" style="max-width:420px;margin:40px auto">
+  <h2>登录</h2>
+  <form method="post" action="/login">
+    <label class="dim">邮箱</label>
+    <input name="email" type="email" required autocomplete="username">
+    <label class="dim">密码</label>
+    <input name="password" type="password" required autocomplete="current-password">
+    {% if error %}<p class="err">{{ error }}</p>{% endif %}
+    <button class="primary" style="width:100%">登录</button>
+  </form>
+  <p class="dim" style="margin-top:14px">还没账号？<a href="/register">注册</a></p>
+</div>
+{% endblock %}

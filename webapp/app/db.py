@@ -1,0 +1,68 @@
+"""极简 SQLite 数据层（WAL + 行工厂），够用不引入 ORM。"""
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    email         TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS devices (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    node_name  TEXT NOT NULL,
+    node_ip    TEXT,
+    hdc_port   INTEGER,
+    key_id     TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(user_id, node_name)
+);
+CREATE TABLE IF NOT EXISTS auth_keys (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    key_id     TEXT,
+    key_text   TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+"""
+
+
+def connect() -> sqlite3.Connection:
+    Path(config.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(config.DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init() -> None:
+    with connect() as conn:
+        conn.executescript(SCHEMA)
+
+
+def q(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+    with connect() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def q1(sql: str, params: tuple = ()) -> dict[str, Any] | None:
+    rows = q(sql, params)
+    return rows[0] if rows else None
+
+
+def ex(sql: str, params: tuple = ()) -> int:
+    with connect() as conn:
+        cur = conn.execute(sql, params)
+        conn.commit()
+        return cur.lastrowid
+
+
+def now() -> int:
+    return int(time.time())

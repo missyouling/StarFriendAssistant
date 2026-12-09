@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}星友助手{% endblock %}</title>
+<style>
+:root{--bg:#0b1220;--card:#151d2e;--line:#243049;--fg:#e6ecf7;--dim:#8b9ab5;--acc:#4f8dfd;--ok:#38c172;--warn:#f6a623}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}
+.wrap{max-width:940px;margin:0 auto;padding:32px 20px 64px}
+.nav{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
+.brand{font-weight:700;letter-spacing:.5px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:16px 0}
+h1{font-size:24px;margin:0 0 8px}
+h2{font-size:17px;margin:0 0 12px}
+.dim{color:var(--dim);font-size:13px}
+input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0f1728;color:var(--fg);margin:6px 0 14px}
+button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:#1d2942;color:var(--fg);cursor:pointer}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.danger{background:#3a1e26;border-color:#5b2b36;color:#ff8b9a}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+code,.key{font-family:ui-monospace,Consolas,monospace;background:#0f1728;border:1px solid var(--line);border-radius:8px;padding:2px 6px;font-size:13px;word-break:break-all}
+.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
+.tag.on{color:#9ff0bd;border-color:#2c6b45;background:#12291d}
+.tag.off{color:#ffb0b0;border-color:#6b2c2c;background:#2a1414}
+.err{color:#ff9aa6}
+.hero{padding:56px 0 24px}
+.steps{color:var(--dim);font-size:13px;padding-left:18px}
+</style>
+</head>
+<body>
+<div class="nav">
+  <div class="brand">星友助手 · Web</div>
+  <div class="row">
+    {% if user %}<span class="dim">{{ user.email }}</span>
+    <form method="post" action="/logout" style="margin:0"><button>退出</button></form>
+    {% else %}<a href="/login">登录</a><a href="/register">注册</a>{% endif %}
+  </div>
+</div>
+<div class="wrap">{% block body %}{% endblock %}</div>
+</body>
+</html>

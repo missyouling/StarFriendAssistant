@@ -1,0 +1,16 @@
+[Unit]
+Description=SFA Web (StarFriendAssistant web console)
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/sfa/webapp
+EnvironmentFile=/home/ubuntu/.config/sfa/secrets.env
+Environment=SFA_DB=/home/ubuntu/.local/share/sfa/sfa.db
+ExecStart=/opt/sfa-venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8100 --proxy-headers
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

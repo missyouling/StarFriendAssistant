@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}控制台 · 星友助手{% endblock %}
+{% block body %}
+
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <h2 style="margin:0">1. 手机入网密钥</h2>
+    <form method="post" action="/key/regenerate" style="margin:0"><button>重新生成</button></form>
+  </div>
+  {% if key %}
+    <p class="dim">一次性密钥，只在生成时显示，请立刻复制到 HarmoTail。有效期约 2 小时。</p>
+    <div class="key" id="keybox">{{ key }}</div>
+    <div class="row" style="margin-top:10px">
+      <button onclick="navigator.clipboard.writeText(document.getElementById('keybox').innerText);this.innerText='已复制'">复制</button>
+      <span class="dim">tailnet: {{ tailnet }}</span>
+    </div>
+  {% else %}
+    <p class="err">尚未生成密钥，点右上「重新生成」。</p>
+  {% endif %}
+  <ol class="steps" style="margin-top:12px">
+    <li>手机安装 HarmoTail（HarmonyOS NEXT 的 Tailscale 客户端，需侧载）。</li>
+    <li>打开 HarmoTail → 用上面的密钥登录 → 设备会出现在下面「待认领」里。</li>
+    <li>手机设置里打开「开发者选项 → 无线调试」，记下 IP 与端口。</li>
+  </ol>
+</div>
+
+<div class="card">
+  <h2>2. 我的设备</h2>
+  {% if devices %}
+    {% for d in devices %}
+    <div class="card" style="margin:10px 0;background:#101a2b">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <b>{{ d.node_name }}</b>
+          {% if d.online %}<span class="tag on">在线</span>{% else %}<span class="tag off">离线</span>{% endif %}
+          <div class="dim">tailnet IP: {{ d.ip or "—" }} · hdc 端口: {{ d.hdc_port or "未设置" }}</div>
+        </div>
+        <div class="row">
+          <button onclick="testConn({{ d.id }}, this)">测试连接</button>
+          <form method="post" action="/device/{{ d.id }}/delete" style="margin:0"><button class="danger">移除</button></form>
+        </div>
+      </div>
+      <form method="post" action="/device/{{ d.id }}/port" class="row" style="margin-top:10px">
+        <input name="hdc_port" type="number" min="1" max="65535" placeholder="hdc 端口，如 42555" value="{{ d.hdc_port or '' }}" style="max-width:240px;margin:0">
+        <button>保存端口</button>
+        <span class="dim" id="r{{ d.id }}"></span>
+      </form>
+    </div>
+    {% endfor %}
+  {% else %}
+    <p class="dim">还没有绑定设备。</p>
+  {% endif %}
+
+  {% if unclaimed %}
+  <h2 style="margin-top:18px">待认领的 tag:phone 设备</h2>
+  {% for d in unclaimed %}
+  <form method="post" action="/device/claim" class="row" style="margin:6px 0">
+    <input type="hidden" name="node_name" value="{{ d.name }}">
+    <code>{{ d.name }}</code>
+    <span class="dim">{{ d.ip }}{% if d.online %} · 在线{% else %} · 离线{% endif %}</span>
+    <button>这是我的设备</button>
+  </form>
+  {% endfor %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>3. 种植任务</h2>
+  <p class="dim">下一步上线：任务参数（种植/收获节奏、好友互访、元服务重启策略）、启停控制与实时日志。当前先打通 hdc 链路。</p>
+</div>
+
+<script>
+async function testConn(id, btn){
+  btn.disabled = true; const old = btn.innerText; btn.innerText = "测试中…";
+  try{
+    const r = await fetch(`/api/device/${id}/test`, {method:"POST"});
+    const j = await r.json();
+    document.getElementById("r"+id).innerText = (j.ok ? "✅ " : "❌ ") + (j.msg || "");
+  }catch(e){ document.getElementById("r"+id).innerText = "❌ 请求失败"; }
+  btn.disabled = false; btn.innerText = old;
+}
+</script>
+{% endblock %}
