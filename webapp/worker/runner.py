@@ -426,13 +426,17 @@ class TaskSession:
         """
         endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting", "stopping"):
-            time.sleep(45)
+            time.sleep(10)
             if getattr(self, "sleeping", False) or getattr(self, "waiting", False):
                 continue
-            if getattr(self, "screen_off", False):
-                # 熄屏托管：屏幕只由每轮开工/收工各动一次，watchdog 不插手
-                continue
             try:
+                # 执行期屏幕必须一直亮着且解锁：系统息屏只有十几秒，批次中途一黑，
+                # 后面每次点击都落在锁屏上，就成了「点击响应未确认」连环失败。
+                ensure = getattr(device, "ensure_awake", None)
+                if ensure is not None:
+                    if ensure():
+                        self.log("执行期屏幕被系统关掉，已自动唤醒并解锁。")
+                    continue
                 device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
                 device.command("shell", "power-shell", "timeout", "-o", "1800000", timeout=15,
                                check_output=False)

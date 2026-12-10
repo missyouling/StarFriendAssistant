@@ -265,6 +265,26 @@ class Device:
             self._wake_and_unlock()
             return self._foreground_once()
 
+    def is_locked(self):
+        """锁屏/黑屏判定：读不到窗口或只有锁屏根组件。"""
+        try:
+            return self.focused_sceneboard_roots(self.window_layout(), "ScreenLockRootComponent")
+        except Exception:
+            return True
+
+    def ensure_awake(self):
+        """执行期把屏幕保持在解锁状态：系统息屏只有十几秒，批次中途一黑就要重新解锁。"""
+        try:
+            if self.is_locked():
+                self._wake_and_unlock()
+                return True
+            self.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
+            self.command("shell", "power-shell", "timeout", "-o", "1800000", timeout=15,
+                         check_output=False)
+        except Exception:
+            return False
+        return False
+
     def _wake_and_unlock(self):
         try:
             self.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)

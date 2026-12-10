@@ -680,7 +680,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             <input type="radio" name="screenMode" data-screen="off"
                    {% if prefs.screen_mode == 'off' or (not prefs.screen_mode and prefs.screen_off) %}checked{% endif %}
                    onchange="saveScreen('off', this)">
-            <span>种植时手机熄屏<span class="desc">等待期熄屏，需要读界面时靠自愈点亮一次</span></span>
+            <span>等待期熄屏（执行时亮屏）<span class="desc">等待期关元服务、关屏断连省电；到点执行时会自动点亮，不用手动解锁</span></span>
           </label>
           <label class="check">
             <input type="radio" name="screenMode" data-screen="blink"

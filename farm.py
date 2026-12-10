@@ -1356,10 +1356,14 @@ class FarmRunner:
 
     def calibrate_seedbar(self, image):
         positions = getattr(self.vision, 'seedbar_positions', None)
-        if (self.seedbar_model_attempted or positions is None or
-                not self.live_setting('local_seedbar_model', self.local_seedbar_model)):
+        # 一次任务里只试一次：模型冷启动要 45~180 秒，每轮重试会白烧几分钟。
+        session = getattr(self, 'session', None)
+        if (self.seedbar_model_attempted or getattr(session, 'seedbar_model_attempted', False) or
+                positions is None or not self.live_setting('local_seedbar_model', self.local_seedbar_model)):
             return None
         self.seedbar_model_attempted = True
+        if session is not None:
+            session.seedbar_model_attempted = True
         size = getattr(self.device, 'screen_size', image.size)
         context = f'作物栏（{size[0]}×{size[1]}）'
         hint = '请在自己的花园点击空地打开作物栏，关闭遮挡后重试。'
