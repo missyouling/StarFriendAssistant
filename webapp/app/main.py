@@ -1,6 +1,7 @@
 """星友助手 Web 服务端 —— 注册/登录、手机入网（WireGuard）、设备绑定、hdc 连通性检查。"""
 import io
 import json
+import secrets
 import re
 import subprocess
 import sys
@@ -56,8 +57,8 @@ def manifest():
     """手机端「添加到主屏幕」用的清单：独立窗口打开、深空底、星环图标。"""
     return JSONResponse(
         {
-            "name": "星空助手",
-            "short_name": "星空助手",
+            "name": "星友助手",
+            "short_name": "星友助手",
             "description": "手机挂机 · 云端种植",
             "lang": "zh-CN",
             "start_url": "/console",
@@ -1373,6 +1374,101 @@ async def api_wol_pair(request: Request):
     if box.get("ok"):
         return JSONResponse({"ok": True, "msg": "配对成功，手机应开始接收推送"})
     return JSONResponse({"ok": False, "msg": box.get("error") or "配对失败"})
+
+
+_QR_JOBS: dict = {}
+_QR_LOCK = threading.Lock()
+
+
+def _qr_gc() -> None:
+    now = time.time()
+    with _QR_LOCK:
+        for sid, job in list(_QR_JOBS.items()):
+            if now - job["started"] > 900:
+                job["stop"].set()
+                _QR_JOBS.pop(sid, None)
+
+
+@app.post("/api/wol/pair/qr/start")
+def api_wol_qr_start(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    _qr_gc()
+    from wol_qr_pairing import pair_phone_with_qr
+
+    sid = secrets.token_hex(8)
+    stop = threading.Event()
+    job = {"user": user["id"], "state": "starting", "payload": "", "error": "",
+           "stop": stop, "started": time.time(), "mono_deadline": time.monotonic() + 130}
+    with _QR_LOCK:
+        _QR_JOBS[sid] = job
+
+    def work() -> None:
+        try:
+            dev = _user_device(user, snapshot=False)
+            port = dev.ensure_wol_forward()
+
+            def on_ready(payload, deadline):
+                job["payload"] = payload
+                job["mono_deadline"] = deadline
+                job["state"] = "ready"
+
+            pair_phone_with_qr(config.USER_DATA_ROOT / str(user["id"]), dev.hdc,
+                               dev.device or "", stop, on_ready,
+                               env=getattr(dev, "env", None), local_port=port, timeout=20)
+            job["state"] = "approved"
+        except InterruptedError:
+            job["state"] = "cancelled"
+        except Exception as exc:
+            if stop.is_set():
+                job["state"] = "cancelled"
+            else:
+                job["state"] = "failed"
+                job["error"] = str(exc)
+
+    threading.Thread(target=work, daemon=True).start()
+    return JSONResponse({"ok": True, "sid": sid})
+
+
+@app.get("/api/wol/pair/qr/{sid}")
+def api_wol_qr_status(sid: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    job = _QR_JOBS.get(sid)
+    if not job or job["user"] != user["id"]:
+        return JSONResponse({"ok": False, "state": "expired", "error": "配对会话已失效，请重新生成"})
+    ttl = int(max(0, job["mono_deadline"] - time.monotonic()))
+    return JSONResponse({"ok": True, "state": job["state"], "error": job.get("error", ""), "ttl": ttl})
+
+
+@app.get("/api/wol/pair/qr/{sid}/qr.png")
+def api_wol_qr_png(sid: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return Response(status_code=401)
+    job = _QR_JOBS.get(sid)
+    if not job or job["user"] != user["id"] or not job["payload"]:
+        return Response(status_code=404)
+    from wol_qr_pairing import qr_image
+
+    buf = io.BytesIO()
+    qr_image(job["payload"]).save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/wol/pair/qr/{sid}/cancel")
+def api_wol_qr_cancel(sid: str, request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    job = _QR_JOBS.get(sid)
+    if job and job["user"] == user["id"]:
+        job["stop"].set()
+        job["state"] = "cancelled"
+    return JSONResponse({"ok": True})
 
 
 @app.post("/api/wol/unpair")

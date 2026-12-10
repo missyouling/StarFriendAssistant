@@ -49,10 +49,13 @@ def _check_reply(reply, session_id):
         raise PhoneRejected(message or '手机未能完成扫码配对，请检查 WOL 的通知设置。')
 
 
-def pair_phone_with_qr(data, hdc, selected, stop, on_ready):
+def pair_phone_with_qr(data, hdc, selected, stop, on_ready, *,
+                       env=None, local_port=28766, timeout=10):
     """Notify the UI when the QR is ready. Complete only after credentials are saved."""
     # Keep I/O cancellation separate so closing the dialog can still send a bounded cancel.
-    phone = WolPhone(hdc, selected, threading.Event(), timeout=2)
+    # 网页端点每个账号的本地转发端口不同，必须显式传入，否则连不上隧道。
+    phone = WolPhone(hdc, selected, threading.Event(), timeout=timeout,
+                     env=env, local_port=local_port)
     if stop.is_set():
         raise InterruptedError('已取消配对。')
     capabilities = phone.connect()
@@ -115,7 +118,8 @@ def pair_phone_with_qr(data, hdc, selected, stop, on_ready):
         raise PhoneRejected(ERROR_MESSAGES['PAIRING_EXPIRED'])
     finally:
         if time.monotonic() < deadline:
-            phone.tcp.deadline = min(deadline, time.monotonic() + 1)
+            # 取消/确认要留足往返时间，否则手机侧会留下“配对中”把下一次挡住
+            phone.tcp.deadline = max(deadline, time.monotonic() + 6)
             try:
                 phone.request('pushPairingAck' if saved else 'pushPairingCancel', **proof)
             except (OSError, RuntimeError, ValueError):

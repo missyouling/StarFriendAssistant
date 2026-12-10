@@ -24,19 +24,41 @@
 
 <div class="card">
   <div class="card-head"><span class="glyph">🔗</span><span class="section">配对推送</span></div>
-  <div class="grid2" style="grid-template-columns:1.6fr 1fr">
-    <div class="field">
-      <label>配对密钥</label>
-      <input class="f" id="wolKey" placeholder="手机 WOL「工具 → 通知设置」里的 32 位密钥" autocomplete="off">
-      <div class="hint">手机端：打开「电脑唤醒 / WOL」→ 工具 → 通知设置 → 扫码绑定电脑，密钥在页面下方。</div>
+
+  <div id="wolPairedBox" hidden>
+    <div class="paired-line">✅ 已配对：<b id="wolPairedPhone">当前手机</b></div>
+    <div class="hint" style="margin-top:6px">已配对后不用再输密钥；手机才收得到种植状态与悬浮窗复位。</div>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn" style="height:36px" onclick="wolOpenPair()">重新配对</button>
+      <button class="btn danger" style="height:36px" onclick="wolUnpair(this)">取消配对</button>
     </div>
-    <div class="field">
-      <label>&nbsp;</label>
-      <div style="display:flex;gap:8px">
-        <button class="btn primary" style="height:36px" onclick="wolPair(this)">配对</button>
-        <button class="btn danger" style="height:36px" onclick="wolUnpair(this)">取消配对</button>
+  </div>
+
+  <div id="wolPairForm">
+    <div class="hint" style="margin-bottom:12px">推荐用手机扫二维码配对：无需抄密钥，手机确认一次即可。</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button class="btn primary" style="height:36px" onclick="wolStartQr(this)">扫码配对</button>
+      <button class="btn" style="height:36px" onclick="wolToggleKey(this)">手动输入密钥</button>
+      <span class="hint" id="wolPairMsg"></span>
+    </div>
+
+    <div id="wolQrBox" hidden style="margin-top:16px;display:flex;gap:18px;align-items:flex-start">
+      <img id="wolQrImg" alt="配对二维码" width="188" height="188"
+           style="width:188px;height:188px;background:#fff;padding:8px;border-radius:12px">
+      <div style="max-width:420px">
+        <div class="hint" style="line-height:1.9">手机：打开「电脑唤醒 / WOL」→ 工具 →「扫码绑定电脑」→ 扫这张码，然后在手机上点确认。</div>
+        <div class="hint" id="wolQrState" style="margin-top:8px">正在生成二维码…</div>
+        <button class="btn" style="height:32px;margin-top:10px" onclick="wolCancelQr()">取消扫码</button>
       </div>
-      <div class="hint" id="wolPairMsg">配对需手机解锁、WOL 在前台，过程中会临时占用一次 hdc 转发。</div>
+    </div>
+
+    <div id="wolKeyBox" hidden style="margin-top:16px;max-width:560px">
+      <label>配对密钥</label>
+      <input class="f" id="wolKey" placeholder="手机「通知设置」→「显示配对密钥」里的 32 位密钥" autocomplete="off">
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn primary" style="height:36px" onclick="wolPair(this)">配对</button>
+      </div>
+      <div class="hint" style="margin-top:8px">密钥以手机当前显示为准：点过「显示配对密钥」后，早先抄的旧密钥就失效了。</div>
     </div>
   </div>
 </div>

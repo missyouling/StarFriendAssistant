@@ -8,10 +8,10 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="星空助手">
+<meta name="apple-mobile-web-app-title" content="星友助手">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="/static/icon-192.png">
-<title>星空助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</title>
+<title>星友助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</title>
 <style>
 :root{
   --bg:#05070f; --deep:#070b19;
@@ -287,7 +287,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 <div class="moon" aria-hidden="true"></div>
 <div class="shell">
   <aside class="rail">
-    <div class="brand"><span class="mark">星</span>星空助手</div>
+    <div class="brand"><span class="mark">星</span>星友助手</div>
     <div class="group">任务</div>
     <a class="nav {% if tab == 'friend' %}on{% endif %}" href="/console?tab=friend"><span class="ico">👥</span>好友添加</a>
     <a class="nav {% if tab == 'farm' %}on{% endif %}" href="/console"><span class="ico">🌱</span>自动种植</a>
@@ -854,6 +854,7 @@ function paintWol(j){
   set('wolFwd', j.forward_ok, j.forward || ('未建立' + (j.error ? '（' + j.error + '）' : '')));
   set('wolProto', j.protocol_ok, j.protocol || '未响应');
   set('wolPair', j.paired, j.paired ? '已配对（' + (j.paired_phone || '当前手机') + '）' : (j.pair_hint || '未配对'));
+  if(!window.wolRepair){ wolShowPaired(!!j.paired, j.paired_phone); }
   const st = document.getElementById('wolState');
   if(st){
     const ready = j.phone_ok && j.protocol_ok;
@@ -906,6 +907,100 @@ async function wolPair(btn){
   }finally{
     btn.disabled = false; btn.textContent = old;
   }
+}
+let wolQrSid = null, wolQrTimer = null;
+function wolShowPaired(paired, phone){
+  const box = document.getElementById('wolPairedBox');
+  const form = document.getElementById('wolPairForm');
+  if(box){ box.hidden = !paired; }
+  if(form){ form.hidden = !!paired; }
+  const el = document.getElementById('wolPairedPhone');
+  if(el && phone){ el.textContent = phone; }
+  if(paired){ window.wolRepair = false; wolCancelQr(); }
+}
+function wolOpenPair(){
+  window.wolRepair = true;
+  const box = document.getElementById('wolPairedBox');
+  const form = document.getElementById('wolPairForm');
+  if(box){ box.hidden = true; }
+  if(form){ form.hidden = false; }
+}
+function wolToggleKey(btn){
+  const kb = document.getElementById('wolKeyBox');
+  if(!kb) return;
+  kb.hidden = !kb.hidden;
+  if(btn){ btn.classList.toggle('primary', !kb.hidden); }
+  if(!kb.hidden){ const i = document.getElementById('wolKey'); if(i){ i.focus(); } }
+}
+async function wolStartQr(btn){
+  if(btn){ btn.disabled = true; }
+  const st = document.getElementById('wolQrState');
+  const box = document.getElementById('wolQrBox');
+  try{
+    const r = await fetch('/api/wol/pair/qr/start', {method:'POST'});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.msg || j.error || '无法开始扫码配对');
+    wolQrSid = j.sid;
+    const img = document.getElementById('wolQrImg');
+    if(img){ img.src = '/api/wol/pair/qr/' + wolQrSid + '/qr.png?t=' + Date.now(); }
+    if(box){ box.hidden = false; }
+    if(st){ st.textContent = '正在生成二维码…'; }
+    wolPollQr();
+  }catch(e){
+    toast('扫码配对无法开始：' + (e.message || e), 'err');
+    if(st){ st.textContent = '❌ ' + (e.message || e); }
+  }finally{
+    if(btn){ btn.disabled = false; }
+  }
+}
+function wolPollQr(){
+  clearTimeout(wolQrTimer);
+  if(!wolQrSid) return;
+  wolQrTimer = setTimeout(async function(){
+    const st = document.getElementById('wolQrState');
+    try{
+      const r = await fetch('/api/wol/pair/qr/' + wolQrSid);
+      const j = await r.json();
+      if(j.state === 'approved'){
+        if(st){ st.textContent = '✅ 配对已写入，手机开始接收推送。'; }
+        toast('配对成功');
+        wolQrSid = null;
+        const box = document.getElementById('wolQrBox'); if(box){ box.hidden = true; }
+        wolShowPaired(true);
+        checkWol(null);
+        return;
+      }
+      if(j.state === 'starting'){ if(st){ st.textContent = '正在建立二维码…'; } }
+      else if(j.state === 'ready'){
+        if(st){ st.textContent = '等待手机扫码并确认（剩余 ' + j.ttl + ' 秒）'; }
+        const img = document.getElementById('wolQrImg');
+        // 二维码要等手机端握手完成才出图，首帧 404 过就再拉一次
+        if(img && !img.naturalWidth){
+          img.src = '/api/wol/pair/qr/' + wolQrSid + '/qr.png?t=' + Date.now();
+        }
+      }
+      else if(j.state === 'failed'){
+        if(st){ st.textContent = '❌ ' + (j.error || '配对失败'); }
+        toast('扫码配对失败：' + (j.error || ''), 'err');
+        wolQrSid = null; return;
+      }
+      else if(j.state === 'cancelled' || j.state === 'expired'){
+        if(st){ st.textContent = j.state === 'expired' ? '二维码已过期，请重新生成' : '已取消'; }
+        wolQrSid = null; return;
+      }
+      wolPollQr();
+    }catch(e){
+      wolQrTimer = setTimeout(wolPollQr, 2500);
+    }
+  }, 1500);
+}
+async function wolCancelQr(){
+  const sid = wolQrSid;
+  wolQrSid = null;
+  clearTimeout(wolQrTimer);
+  const box = document.getElementById('wolQrBox');
+  if(box){ box.hidden = true; }
+  if(sid){ fetch('/api/wol/pair/qr/' + sid + '/cancel', {method:'POST'}).catch(function(){}); }
 }
 async function wolUnpair(btn){
   btn.disabled = true;
