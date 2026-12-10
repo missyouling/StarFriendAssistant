@@ -340,88 +340,244 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       <div class="head">
         <div>
           <h1 class="title">好友添加</h1>
-          <div class="sub">把好友 ID 收进自己的清单，同时自动沉淀到公共好友仓库；下一步再接手机端的「寻友 → 点加好友」自动化。</div>
+          <div class="sub">把星空 ID 排进队列，在手机上逐个搜索并发送好友申请；成功的好友可按开关沉淀到公共仓库。</div>
         </div>
         <div class="head-actions">
-          <span class="state" id="myCountTag">我的好友 {{ friends|length }}</span>
+          <span class="state" id="jobCountTag">队列 {{ job_total }} 个</span>
+          <button class="btn primary" id="jobRunBtn" onclick="fStart(this)">▶ 开始添加</button>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><span class="glyph">👥</span><span class="section">添加好友</span></div>
-        <div class="grid3">
+        <div class="card-head"><span class="glyph">👥</span><span class="section">添加好友 ID</span></div>
+        <div class="grid2">
           <div class="field">
-            <label>好友 ID</label>
-            <input class="f" id="friendIdIn" placeholder="3–24 位字母 / 数字 / 下划线" autocomplete="off">
+            <label>好友 ID（一行一个，也可用逗号分隔）</label>
+            <textarea class="f" id="jobIds" rows="3" placeholder="例如 4084249950&#10;1137413999"></textarea>
           </div>
           <div class="field">
-            <label>备注（可选）</label>
-            <input class="f" id="friendNoteIn" placeholder="例如：群里分享 / 自己的小号">
-          </div>
-          <div class="field">
-            <label>&nbsp;</label>
-            <button class="btn primary" style="width:100%;height:36px" onclick="addFriend(this)">＋ 加入清单</button>
+            <label>备注（可选，写进我的好友）</label>
+            <input class="f" id="jobNote" placeholder="例如：群里分享 / 自己的小号">
+            <button class="btn primary" style="width:100%;height:36px;margin-top:16px" onclick="fAddJobs(this)">＋ 加入队列</button>
           </div>
         </div>
-        <div class="hint" id="friendMsg">当前版本先把 ID 记下来并共享到仓库；等手机端寻友流程移植完，这里会多一个「直接在手机上添加」。</div>
+        <div class="hint" id="jobMsg" style="margin-top:10px">执行前请先在手机上打开「星空 → 好友 → 添加好友（星空寻友）」页。</div>
       </div>
 
       <div class="cols">
         <div class="card">
           <div class="card-head">
-            <span class="glyph">⭐</span><span class="section">我的好友</span>
-            <span class="spacer"></span><span class="state" id="myCount">{{ friends|length }} 个</span>
+            <span class="glyph">📋</span><span class="section">队列</span>
+            <span class="spacer"></span>
+            <span class="state" id="jobState">未运行</span>
           </div>
-          <div class="list scroll" id="myList">
-            {% for f in friends %}
-            <div class="frow">
-              <div class="fid">{{ f.friend_id }}</div>
-              <div class="fsub">{{ f.note or '无备注' }}</div>
-              <div class="facts">
-                <button class="btn sm" onclick="copyId('{{ f.friend_id }}')">复制</button>
-                <button class="btn sm danger" onclick="delFriend('{{ f.friend_id }}', this)">移除</button>
-              </div>
-            </div>
-            {% endfor %}
-            {% if not friends %}<div class="empty">还没有好友。上面加一个，或从右边的公共仓库挑一个。</div>{% endif %}
+          <div class="ftabs" id="jobTabs">
+            <button class="ftab on" data-jtab="pending" onclick="fTab('pending')">待处理 <b id="nPending">0</b></button>
+            <button class="ftab" data-jtab="error" onclick="fTab('error')">异常待重试 <b id="nError">0</b></button>
+            <button class="ftab" data-jtab="uncertain" onclick="fTab('uncertain')">结果待确认 <b id="nUncertain">0</b></button>
+            <button class="ftab" data-jtab="done" onclick="fTab('done')">处理历史 <b id="nDone">0</b></button>
           </div>
+          <div class="list scroll" id="jobList"><div class="hint">加载中…</div></div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <span class="glyph">🌌</span><span class="section">公共好友仓库</span>
-            <span class="spacer"></span><span class="state" id="poolCount">{{ pool_total }} 个</span>
-          </div>
-          <div class="searchrow">
-            <input class="f" id="poolQ" placeholder="搜 ID 或备注" oninput="queuePoolSearch()">
-          </div>
-          <div class="list scroll" id="poolList">
-            {% for p in pool %}
-            <div class="frow">
-              <div class="fid">{{ p.friend_id }}</div>
-              <div class="fsub">{{ p.note or '无备注' }} · 已用 {{ p.uses }} 次</div>
-              <div class="facts">
-                <button class="btn sm primary" onclick="claim('{{ p.friend_id }}', this)">加入</button>
-                {% if is_admin %}<button class="btn sm danger" onclick="poolDelete('{{ p.friend_id }}', this)">删</button>{% endif %}
-              </div>
+        <div>
+          <div class="card" style="margin-bottom:16px">
+            <div class="card-head">
+              <span class="glyph">⭐</span><span class="section">我的好友</span>
+              <span class="spacer"></span><span class="state" id="myCount">{{ friends|length }} 个</span>
             </div>
-            {% endfor %}
-            {% if not pool %}<div class="empty">仓库还是空的。你添加的好友 ID 会自动出现在这里。</div>{% endif %}
+            <div class="list scroll" id="myList" style="max-height:220px">
+              {% for f in friends %}
+              <div class="frow">
+                <div class="fid">{{ f.friend_id }}</div>
+                <div class="fsub">{{ f.note or '无备注' }}</div>
+                <div class="facts">
+                  <button class="btn sm" onclick="copyId('{{ f.friend_id }}')">复制</button>
+                  <button class="btn sm danger" onclick="delFriend('{{ f.friend_id }}', this)">移除</button>
+                </div>
+              </div>
+              {% endfor %}
+              {% if not friends %}<div class="empty">还没有好友。上面加一个，或从右边的公共仓库挑一个。</div>{% endif %}
+            </div>
           </div>
 
-          {% if is_admin %}
-          <div class="admin">
-            <div class="admin-h">管理员 · 批量导入 / 清理</div>
-            <textarea class="f" id="bulkIds" rows="3" placeholder="一行一个，或用逗号分隔"></textarea>
-            <div style="display:flex;gap:8px;margin-top:8px">
-              <input class="f" id="bulkNote" placeholder="统一备注（可选）">
-              <button class="btn primary" onclick="bulkImport(this)">导入仓库</button>
+          <div class="card">
+            <div class="card-head">
+              <span class="glyph">🌌</span><span class="section">公共好友仓库</span>
+              <span class="spacer"></span><span class="state" id="poolCount">{{ pool_total }} 个</span>
             </div>
-            <div class="hint" id="adminMsg">管理员：{{ user_email }}</div>
+            <label class="check" style="margin-bottom:10px">
+              <input type="checkbox" id="shareSwitch" {% if user_share %}checked{% endif %}
+                     onchange="fShare(this)">
+              <span>允许共享我的好友 ID<span class="desc">只有开启后，加成功的好友才会进入公共仓库；关闭则只留在我的好友里。</span></span>
+            </label>
+            <div class="searchrow">
+              <input class="f" id="poolQ" placeholder="搜 ID 或备注" oninput="queuePoolSearch()">
+            </div>
+            <div class="list scroll" id="poolList" style="max-height:240px">
+              {% for p in pool %}
+              <div class="frow">
+                <div class="fid">{{ p.friend_id }}</div>
+                <div class="fsub">{{ p.note or '无备注' }} · 已用 {{ p.uses }} 次</div>
+                <div class="facts">
+                  <button class="btn sm primary" onclick="claim('{{ p.friend_id }}', this)">加入</button>
+                  {% if is_admin %}<button class="btn sm danger" onclick="poolDelete('{{ p.friend_id }}', this)">删</button>{% endif %}
+                </div>
+              </div>
+              {% endfor %}
+              {% if not pool %}<div class="empty">仓库还是空的。开启上面的共享后，加成功的好友会自动进来。</div>{% endif %}
+            </div>
+            {% if is_admin %}
+            <details class="chadd" style="margin-top:10px">
+              <summary>管理员 · 批量导入</summary>
+              <textarea class="f" id="bulkIds" rows="3" placeholder="一行一个，或用逗号分隔"></textarea>
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <input class="f" id="bulkNote" placeholder="统一备注（可选）">
+                <button class="btn primary" onclick="bulkImport(this)">导入仓库</button>
+              </div>
+              <div class="hint" id="adminMsg">管理员：{{ user_email }}</div>
+            </details>
+            {% endif %}
           </div>
-          {% endif %}
         </div>
       </div>
+
+      <style>
+      .ftabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+      .ftab{background:rgba(12,20,40,.7);border:1px solid var(--line-2);color:var(--small);
+        border-radius:999px;padding:6px 12px;font-size:12.5px;cursor:pointer}
+      .ftab.on{background:rgba(120,235,255,.16);border-color:rgba(120,235,255,.6);color:#eaf6ff}
+      .ftab b{font-weight:600;margin-left:4px}
+      </style>
+
+      <script>
+      let fJobs = {pending:[], error:[], uncertain:[], done:[]};
+      let fCur = 'pending';
+      let fRunning = false;
+      const F_LABEL = {pending:'待处理', error:'异常待重试', uncertain:'结果待确认', done:'处理历史'};
+
+      async function fjobsLoad(){
+        try{
+          const j = await api('/api/friend/jobs');
+          if(!j.ok){ return; }
+          fJobs = j.groups;
+          const sw = document.getElementById('shareSwitch');
+          if(sw) sw.checked = !!j.share_friends;
+          document.getElementById('nPending').textContent = fJobs.pending.length;
+          document.getElementById('nError').textContent = fJobs.error.length;
+          document.getElementById('nUncertain').textContent = fJobs.uncertain.length;
+          document.getElementById('nDone').textContent = fJobs.done.length;
+          const tag = document.getElementById('jobCountTag');
+          if(tag) tag.textContent = '队列 ' + j.total + ' 个';
+          fRender();
+        }catch(e){ }
+      }
+      function fTab(name){
+        fCur = name;
+        document.querySelectorAll('.ftab').forEach(b => b.classList.toggle('on', b.dataset.jtab === name));
+        fRender();
+      }
+      function fRender(){
+        const box = document.getElementById('jobList');
+        if(!box) return;
+        const rows = fJobs[fCur] || [];
+        if(!rows.length){
+          box.innerHTML = '<div class="empty">' + esc(F_LABEL[fCur]) + '里是空的。</div>';
+          return;
+        }
+        box.innerHTML = rows.map(r => {
+          const res = r.result ? esc(r.result) : (fCur === 'done' ? '已完成' : '等待执行');
+          let ops = '';
+          if(fCur === 'pending'){
+            ops = '<button class="btn sm primary" onclick="fRunOne(' + r.id + ',this)">执行</button>';
+          }else if(fCur === 'error'){
+            ops = '<button class="btn sm" onclick="fReset(' + r.id + ',this)">重试</button>';
+          }else if(fCur === 'uncertain'){
+            ops = '<button class="btn sm" onclick="fReset(' + r.id + ',this)">已确认，重排队列</button>';
+          }
+          ops += '<button class="btn sm danger" onclick="fDel(' + r.id + ',this)">删</button>';
+          return '<div class="frow">'
+            + '<div class="fid">' + esc(r.account) + '</div>'
+            + '<div class="fsub">' + res + '</div>'
+            + '<div class="facts">' + ops + '</div>'
+            + '</div>';
+        }).join('');
+      }
+      async function fAddJobs(btn){
+        const ids = (document.getElementById('jobIds').value || '').trim();
+        if(!ids){ toast('先填好友 ID', 'err'); return; }
+        btn.disabled = true;
+        try{
+          const j = await api('/api/friend/jobs', {method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({ids: ids})});
+          if(!j.ok) throw new Error(j.msg || '加入失败');
+          document.getElementById('jobIds').value = '';
+          document.getElementById('jobMsg').textContent = j.msg;
+          toast(j.msg);
+          await fjobsLoad();
+        }catch(e){
+          toast('加入失败：' + (e.message || e), 'err');
+        }finally{ btn.disabled = false; }
+      }
+      async function fRunOne(id, btn){
+        if(btn) btn.disabled = true;
+        const state = document.getElementById('jobState');
+        if(state) state.textContent = '执行中';
+        try{
+          const j = await api('/api/friend/jobs/' + id + '/run', {method:'POST'});
+          document.getElementById('jobMsg').textContent = (j.status || 'error') + '：' + (j.result || '');
+          await fjobsLoad();
+          return j;
+        }catch(e){
+          toast('执行失败：' + (e.message || e), 'err');
+          return null;
+        }finally{
+          if(state) state.textContent = fRunning ? '运行中' : '未运行';
+        }
+      }
+      async function fStart(btn){
+        if(fRunning){ fRunning = false; btn.textContent = '▶ 开始添加'; return; }
+        if(!fJobs.pending.length){ toast('待处理是空的', 'err'); return; }
+        fRunning = true;
+        btn.textContent = '⏸ 暂停添加';
+        const state = document.getElementById('jobState');
+        if(state) state.textContent = '运行中';
+        try{
+          while(fRunning){
+            const next = fJobs.pending[0];
+            if(!next) break;
+            const j = await fRunOne(next.id, null);
+            if(!j || !j.ok) break;
+            await new Promise(r => setTimeout(r, 1000));
+          }
+        }finally{
+          fRunning = false;
+          btn.textContent = '▶ 开始添加';
+          if(state) state.textContent = '未运行';
+          await fjobsLoad();
+        }
+      }
+      async function fReset(id, btn){
+        btn.disabled = true;
+        await api('/api/friend/jobs/' + id + '/reset', {method:'POST'});
+        await fjobsLoad();
+      }
+      async function fDel(id, btn){
+        btn.disabled = true;
+        await api('/api/friend/jobs/' + id, {method:'DELETE'});
+        await fjobsLoad();
+      }
+      async function fShare(box){
+        const j = await api('/api/friend/share', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({on: box.checked})});
+        toast(j.ok ? (j.msg || '已保存') : (j.msg || '保存失败'), j.ok ? '' : 'err');
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', fjobsLoad);
+      } else {
+        setTimeout(fjobsLoad, 0);
+      }
+      </script>
 
       {% elif tab == 'farm' %}
       <div class="head">
@@ -879,8 +1035,10 @@ function renderMine(items){
         <button class="btn sm danger" onclick="delFriend('${esc(f.friend_id)}', this)">移除</button>
       </div></div>`).join('');
   }
-  document.getElementById('myCount').textContent = items.length + ' 个';
-  document.getElementById('myCountTag').textContent = '我的好友 ' + items.length;
+  const cnt = document.getElementById('myCount');
+  if(cnt) cnt.textContent = items.length + ' 个';
+  const tag = document.getElementById('myCountTag');
+  if(tag) tag.textContent = '我的好友 ' + items.length;
 }
 function renderPool(items, total, admin){
   const box = document.getElementById('poolList');

@@ -84,7 +84,27 @@ CREATE TABLE IF NOT EXISTS notify_channels (
     last_ok    INTEGER NOT NULL DEFAULT 0,
     last_msg   TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS friend_jobs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    account    TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',
+    result     TEXT NOT NULL DEFAULT '',
+    tries      INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(user_id, account)
+);
 """
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """给老库补列：分享好友开关默认关闭。"""
+    for ddl in ("ALTER TABLE users ADD COLUMN share_friends INTEGER NOT NULL DEFAULT 0",):
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError:
+            pass
+    conn.commit()
 
 
 
@@ -100,6 +120,7 @@ def connect() -> sqlite3.Connection:
 def init() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
 
 
 def q(sql: str, params: tuple = ()) -> list[dict[str, Any]]:

@@ -530,6 +530,9 @@ def console(request: Request):
         friends=_my_friends(user["id"]) if tab == "friend" else [],
         pool=_pool_list() if tab == "friend" else [],
         pool_total=_pool_count() if tab == "friend" else 0,
+        job_total=(db.q1("SELECT COUNT(*) AS n FROM friend_jobs WHERE user_id=?",
+                         (user["id"],)) or {"n": 0})["n"] if tab == "friend" else 0,
+        user_share=bool(user.get("share_friends")),
         local_model=_local_model_status(),
         logs=_tail_log(user["id"], 300) if tab == "device" else [],
     )
@@ -1412,6 +1415,151 @@ def _user_device(user, *, snapshot=True):
                  wol_port=WOL_PORT_BASE + user["id"] % 500)
     dev.connect(snapshot=snapshot)
     return dev
+
+
+_FRIEND_DEVICES = {}
+
+
+def _friend_device(user):
+    """好友添加要连着跑好几个账号，别每次都新建 hdc 连接（冷启动要 20 多秒）。"""
+    cached = _FRIEND_DEVICES.get(user["id"])
+    if cached is not None:
+        try:
+            cached.check_connection(cached.device or cached.address, timeout=5)
+            return cached
+        except Exception:
+            _FRIEND_DEVICES.pop(user["id"], None)
+    dev = _user_device(user, snapshot=False)
+    _FRIEND_DEVICES[user["id"]] = dev
+    return dev
+
+
+def _job_view(row):
+    return {"id": row["id"], "account": row["account"], "status": row["status"],
+            "result": row["result"], "tries": row["tries"], "updated_at": row["updated_at"]}
+
+
+@app.get("/api/friend/jobs")
+def api_friend_jobs(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    rows = db.q("SELECT * FROM friend_jobs WHERE user_id=? ORDER BY id", (user["id"],))
+    groups = {"pending": [], "error": [], "uncertain": [], "done": []}
+    for row in rows:
+        groups.setdefault(row["status"], []).append(_job_view(row))
+    shared = bool(user.get("share_friends"))
+    return JSONResponse({"ok": True, "groups": groups, "total": len(rows),
+                         "share_friends": shared})
+
+
+@app.post("/api/friend/jobs")
+async def api_friend_jobs_add(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
+    raw = str(body.get("ids") or "")
+    rows_in = [item for item in re.split(r"[\s,，;；]+", raw) if item]
+    if not rows_in:
+        return JSONResponse({"ok": False, "msg": "先填好友 ID"})
+    added = 0
+    skipped = []
+    for account in rows_in[:200]:
+        if not re.fullmatch(r"\d{6,14}", account):
+            skipped.append(account)
+            continue
+        exists = db.q1("SELECT id FROM friend_jobs WHERE user_id=? AND account=?",
+                       (user["id"], account))
+        if exists:
+            db.ex("UPDATE friend_jobs SET status='pending', result='', updated_at=? WHERE id=?",
+                  (db.now(), exists["id"]))
+            added += 1
+            continue
+        db.ex("INSERT INTO friend_jobs (user_id, account, status, result, tries, updated_at) "
+              "VALUES (?,?,'pending','',0,?)", (user["id"], account, db.now()))
+        added += 1
+    # 同时留在「我的好友」清单里，公共仓库按需沉淀
+    for account in rows_in[:200]:
+        if re.fullmatch(r"\d{6,14}", account):
+            db.ex("INSERT INTO user_friends (user_id, friend_id, note, created_at) "
+                  "VALUES (?,?,?,?) ON CONFLICT(user_id, friend_id) DO NOTHING",
+                  (user["id"], account, "", db.now()))
+    msg = f"已加入 {added} 个"
+    if skipped:
+        msg += f"，{len(skipped)} 个格式不对已跳过"
+    return JSONResponse({"ok": True, "msg": msg, "added": added, "skipped": skipped})
+
+
+@app.post("/api/friend/jobs/{jid}/run")
+def api_friend_job_run(jid: int, request: Request):
+    """在手机上真正执行一次加好友；同步返回结果，前端逐个排队调用。"""
+    from worker.friend_add import AccountProblem, ConfirmationUncertain, FriendAdder
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    row = db.q1("SELECT * FROM friend_jobs WHERE id=? AND user_id=?", (jid, user["id"]))
+    if not row:
+        return JSONResponse({"ok": False, "msg": "记录不存在"})
+    current = task_manager.get(user["id"])
+    if current is not None and current.snapshot().get("state") in ("running", "starting"):
+        return JSONResponse({"ok": False, "msg": "种植任务正在占用手机，先暂停再添加好友"})
+    status, verdict = "error", ""
+    try:
+        dev = _friend_device(user)
+        verdict = FriendAdder(dev).add(row["account"])
+        status = "done"
+    except ConfirmationUncertain as exc:
+        status, verdict = "uncertain", f"结果待确认：{exc}"
+    except AccountProblem as exc:
+        status, verdict = "error", f"异常跳过：{exc}"
+    except Exception as exc:
+        status, verdict = "error", f"异常跳过：{exc}"
+    db.ex("UPDATE friend_jobs SET status=?, result=?, tries=tries+1, updated_at=? WHERE id=?",
+          (status, verdict[:300], db.now(), jid))
+    if status == "done" and user.get("share_friends"):
+        db.ex("INSERT INTO friend_pool (friend_id, note, source, created_by, uses, created_at) "
+              "VALUES (?,?,?,?,0,?) ON CONFLICT(friend_id) DO NOTHING",
+              (row["account"], "好友添加成功", "friend_add", user["id"], db.now()))
+    return JSONResponse({"ok": status == "done", "status": status, "result": verdict})
+
+
+@app.post("/api/friend/jobs/{jid}/reset")
+def api_friend_job_reset(jid: int, request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    db.ex("UPDATE friend_jobs SET status='pending', result='', updated_at=? WHERE id=? AND user_id=?",
+          (db.now(), jid, user["id"]))
+    return JSONResponse({"ok": True, "msg": "已放回待处理"})
+
+
+@app.delete("/api/friend/jobs/{jid}")
+def api_friend_job_del(jid: int, request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    db.ex("DELETE FROM friend_jobs WHERE id=? AND user_id=?", (jid, user["id"]))
+    return JSONResponse({"ok": True, "msg": "已删除"})
+
+
+@app.post("/api/friend/share")
+async def api_friend_share(request: Request):
+    """共享好友开关：只有打开的账号，加成功的好友才会进公共仓库。"""
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
+    on = bool(body.get("on"))
+    db.ex("UPDATE users SET share_friends=? WHERE id=?", (1 if on else 0, user["id"]))
+    return JSONResponse({"ok": True, "msg": "已开启共享" if on else "已关闭共享"})
 
 
 def _wol_snapshot(user) -> dict:
