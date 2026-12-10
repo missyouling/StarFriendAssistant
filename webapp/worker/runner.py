@@ -29,7 +29,10 @@ class WebFarmRunner(FarmRunner):
     harvest_first = False
     blink = False
     sleeping = False
+    screen_off = False
+    idle_released = False
     notify_hook = None
+    session = None
 
     def _emit_notify(self, event, title, text=""):
         """转发给会话层的推送实现；没有挂载时静默跳过。"""
@@ -130,21 +133,15 @@ class WebFarmRunner(FarmRunner):
         except Exception as exc:
             self.log(f"关屏未确认（不影响下一轮）：{exc}")
         # 关屏后立刻断开本账号 hdc：调试连接会让手机保持唤醒，屏幕一直亮着耗电。
-        paths = getattr(self, "paths", None)
-        endpoint = (paths or {}).get("endpoint")
-        if endpoint is not None:
-            try:
-                if endpoint.release():
-                    try:
-                        self.idle_released = True
-                    except Exception:
-                        pass
-                    self.log("已断开本账号 hdc 通道，等待期手机不再被连接唤醒。")
-            except Exception as exc:
-                self.log(f"断开 hdc 通道失败（不影响下一轮）：{exc}")
+        self._release_link()
 
     def _wake_cycle(self) -> None:
-        """新一轮开始：把上一轮休眠时的关屏动作恢复，需要亮屏的策略再保活。"""
+        """到点开工：唤醒屏幕并延长息屏时间。
+
+        之前这里在熄屏策略下直接 return，屏幕仍是黑的，截图全黑后 device 层再兜底唤醒，
+        等于「关了又开」；而 self._keep_awake 在这个类上根本不存在，被调用时直接抛
+        AttributeError，把整轮任务打成异常并重连，于是出现反复唤醒 / 反复开关元服务。
+        """
         if not getattr(self, "sleeping", False):
             return
         self.sleeping = False
@@ -152,16 +149,95 @@ class WebFarmRunner(FarmRunner):
         if device is None:
             return
         try:
-            device.auto_wake_on_dark = bool(getattr(self, "screen_off", False))
+            device.auto_wake_on_dark = True
         except Exception:
             pass
-        if getattr(self, "screen_off", False):
-            self.log("新一轮开始，按熄屏策略继续（不常亮）。")
-            return
+        self.log("到点开工：唤醒屏幕，恢复本轮检查。")
         self._keep_awake(device)
 
+    def _keep_awake(self, device) -> None:
+        """唤醒屏幕并把息屏时间拉长，够跑完这一轮检查。"""
+        try:
+            device.command("shell", "power-shell", "wakeup", check_output=False)
+            device.command("shell", "power-shell", "timeout", "-o", "1800000", check_output=False)
+        except Exception as exc:
+            self.log(f"保持亮屏失败（不影响继续）：{exc}")
+
+    def _sleep_screen(self, device) -> None:
+        try:
+            device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
+        except Exception as exc:
+            self.log(f"息屏失败（不影响继续）：{exc}")
+
+    def _release_link(self) -> None:
+        """断开本账号 hdc：调试连接会让手机保持唤醒，屏幕一直亮着耗电。"""
+        paths = getattr(self, "paths", None) or {}
+        endpoint = paths.get("endpoint")
+        if endpoint is None:
+            return
+        try:
+            if endpoint.release():
+                self.idle_released = True
+                self.log("已断开本账号 hdc 通道，等待期手机不再被连接唤醒。")
+        except Exception as exc:
+            self.log(f"断开 hdc 通道失败（不影响下一轮）：{exc}")
+
+    def _mark_waiting(self, flag: bool) -> None:
+        """等待期把并发名额让出来：只留服务器上的计时器，不占后台并发。"""
+        session = getattr(self, "session", None)
+        if session is not None:
+            session.waiting = bool(flag)
+
+    def _relink(self) -> None:
+        """等待结束：先拉起本账号 hdc，再连回手机。"""
+        paths = getattr(self, "paths", None) or {}
+        endpoint = paths.get("endpoint")
+        if endpoint is not None:
+            try:
+                endpoint.ensure_server()
+            except Exception as exc:
+                self.log(f"重新拉起 hdc 通道失败：{exc}")
+        self.idle_released = False
+        last_error = None
+        for attempt in range(3):
+            try:
+                self.device.connect()
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                self.log(f"到点重连第 {attempt + 1} 次未成功：{exc}")
+                if attempt < 2:
+                    time.sleep(2)
+        if last_error is not None:
+            raise last_error
+        self.log("等待结束，已重新连接手机")
+
+    def wait(self, seconds):
+        """等待期只有计时器：不连手机、不截图、不唤醒、不打开元服务。
+
+        休眠（关元服务 + 关屏 + 断 hdc）之后如果还按普通 wait 走，下一轮会在通道已
+        断开的状态下直接截图，报错→重连→整轮重跑，手机就被反复唤醒。
+        """
+        if self.stop.is_set():
+            raise FarmStopped('已暂停。')
+        if not getattr(self, "sleeping", False):
+            return super().wait(seconds)
+        if not getattr(self, "idle_released", False):
+            # 收工那一步没断（例如这轮异常收场）时，等待前补一次，保证等待期没有连接
+            self._release_link()
+        self._mark_waiting(True)
+        try:
+            self.log(f"纯计时等待 {seconds:g} 秒：不连手机、不唤醒、不打开元服务。")
+            if self.stop.wait(max(0, seconds)):
+                raise FarmStopped('已暂停。')
+        finally:
+            self._mark_waiting(False)
+        self._relink()
+        self._wake_cycle()
+
     def _blink_if_needed(self) -> None:
-        """每轮短暂点亮：等待期是熄屏的，检查前把屏幕点亮一小会儿再读界面。"""
+        """短周期作物每轮短暂点亮：等待期是熄屏的，检查前把屏幕点亮一小会儿再读界面。"""
         if not self.blink or self.device is None or getattr(self, "sleeping", False):
             return
         try:
@@ -224,6 +300,7 @@ class TaskSession:
         self.idle_released = False
         self.screen_off = False
         self.blink = False
+        self.waiting = False
         self.error = ""
         self.started = time.time()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -313,6 +390,9 @@ class TaskSession:
             settings_provider=self._live_settings,
         )
         runner.paths = self.paths  # 休眠时要拿 endpoint 断 hdc 通道
+        runner.session = self      # 等待期把并发名额让出来
+        runner.screen_off = bool(self.screen_off)
+        runner.blink = bool(self.blink)
         runner.harvest_first = bool(s.get("harvest_first", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
@@ -337,22 +417,18 @@ class TaskSession:
             self.log(f"保持亮屏失败（不影响继续）：{exc}")
 
     def _awake_watchdog(self, device) -> None:
-        """每 45 秒补一次唤醒：鸿蒙的 timeout 覆盖会被系统重置，只设一次不够。"""
+        """每 45 秒续一次亮屏，只在「常亮」模式下工作。
+
+        等待期（waiting）或休眠（sleeping）时一条命令都不发：连 hdc 调试连接本身都会
+        让手机保持唤醒，反复下发 wakeup/suspend 正是屏幕「关了又亮」的来源。
+        """
         endpoint = self.paths.get("endpoint")
-        while not self.stop.is_set() and self.state in ("running", "starting"):
+        while not self.stop.is_set() and self.state in ("running", "starting", "stopping"):
             time.sleep(45)
-            # 元服务已退出进入休眠：屏幕必须保持关闭，这里一次都不能点亮
-            if getattr(self, "sleeping", False):
+            if getattr(self, "sleeping", False) or getattr(self, "waiting", False):
                 continue
-            if getattr(self, "screen_off", False) and not getattr(self, "blink", False):
-                # 熄屏托管下不要再把屏幕点亮
-                try:
-                    device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
-                except Exception:
-                    pass
-                continue
-            # 长等待期通道已回收，别让保活线程把它重新拉起来
-            if getattr(self, "idle_released", False):
+            if getattr(self, "screen_off", False):
+                # 熄屏托管：屏幕只由每轮开工/收工各动一次，watchdog 不插手
                 continue
             try:
                 device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
@@ -364,51 +440,8 @@ class TaskSession:
                 pass
 
     def wait(self, seconds):
-        """长等待时把本用户的 hdc server 停掉（frp 隧道常连，手机侧不受影响），到点再拉起。"""
-        if getattr(self, "screen_off", False) and self.device is not None:
-            # 已关屏就不要再发指令：重复的 shell 会让手机端保活，屏幕也可能被点亮。
-            # 只把本账号 hdc 通道断掉（调试连接同样会阻止真正黑屏）。
-            release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
-        else:
-            release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
-        endpoint = self.paths.get("endpoint")
-        if seconds < release_after or endpoint is None or self.device is None:
-            return super().wait(seconds)
-        if self.stop.is_set():
-            raise FarmStopped('已暂停。')
-        released = False
-        try:
-            released = endpoint.release()
-        except Exception as exc:
-            self.log(f"等待期回收 hdc 通道失败（不影响任务）：{exc}")
-        if not released:
-            return super().wait(seconds)
-        self.idle_released = True
-        try:
-            self.log(f"等待 {seconds:g} 秒，已回收本账号 hdc 通道省内存（隧道保持，到点自动连回）")
-            if self.stop.wait(seconds):
-                raise FarmStopped('已暂停。')
-        finally:
-            self.idle_released = False
-        endpoint.ensure_server()
-        last_error = None
-        for attempt in range(3):
-            try:
-                self.device.connect()
-                last_error = None
-                break
-            except Exception as exc:
-                last_error = exc
-                self.log(f"等待后重连第 {attempt + 1} 次未成功：{exc}")
-                if attempt < 2:
-                    time.sleep(2)
-                    try:
-                        endpoint.ensure_server()
-                    except Exception:
-                        pass
-        if last_error is not None:
-            raise last_error
-        self.log("等待结束，已重新连接手机")
+        """兜底等待：只在非休眠路径被调用（休眠路径见 WebFarmRunner.wait）。"""
+        return super().wait(seconds)
 
     EVENT_SWITCH = {
         "blocked": "notify_planting_blocked",
@@ -473,8 +506,9 @@ class TaskSession:
             self.screen_off = mode in ("off", "blink")
             self.blink = mode == "blink"
             if self.screen_off:
+                # 开工这一轮屏幕必须是亮的：这里只登记策略，不主动关屏。
+                # 之前启动就 suspend，第一轮截图全黑 → device 兜底唤醒 → 每轮重复一遍。
                 device.auto_wake_on_dark = True
-                self._sleep_screen(device)
                 self.log("屏幕策略：等待期熄屏，元服务照常截图与点击。"
                          if mode == "off" else "屏幕策略：等待期熄屏，每轮检查前短暂点亮。")
             else:
@@ -505,7 +539,7 @@ class TaskSession:
                         self._notify("paused", "任务已暂停",
                                      f"连续重连 {recover_window / 60:.0f} 分钟仍未恢复，请在网页端重新开始。")
                         return
-                    delay = min(60, 3 * attempt)
+                    delay = retry_delay_seconds(exc, attempt)
                     self.log(f"本轮异常：{type(exc).__name__}: {exc}；{delay} 秒后重连（恢复窗口剩 {left} 秒）")
                     time.sleep(delay)
                     try:
@@ -536,6 +570,7 @@ class TaskSession:
         return {
             "user_id": self.user_id,
             "state": self.state,
+            "waiting": bool(getattr(self, "waiting", False)),
             "error": self.error,
             "started": self.started,
             "settings": self.settings,
@@ -547,6 +582,26 @@ class ServerBusy(RuntimeError):
     """并发任务已满：直接告诉用户排队，而不是全部一起跑拖死机器。"""
 
 
+# 画面/批次类异常：重开一轮只会重复「拉起元服务→截图→失败→关元服务」，
+# 手机被反复唤醒。这类错误最少等 1 分钟，让画面和花园状态稳定下来。
+CONTENT_ERRORS = {
+    "GardenPositionUnavailable",
+    "PostBatchGardenUnavailable",
+    "PlotResponseUnconfirmed",
+    "SeedBarUnavailable",
+    "FarmNeedsReview",
+    "CaptureUnavailable",
+    "FarmForegroundUnavailable",
+}
+
+
+def retry_delay_seconds(exc: BaseException, attempt: int) -> float:
+    """两轮之间的重试间隔：连接类逐步退避，画面类给足稳定时间。"""
+    if type(exc).__name__ in CONTENT_ERRORS:
+        return 60.0
+    return float(min(60, 5 * max(1, attempt)))
+
+
 class TaskManager:
     ACTIVE = ("starting", "running", "stopping")
     def __init__(self) -> None:
@@ -556,6 +611,9 @@ class TaskManager:
     # ---------- 名额 ----------
     @staticmethod
     def _active_of(session: TaskSession) -> bool:
+        """等待期（只留计时器）不占并发名额。"""
+        if getattr(session, "waiting", False):
+            return False
         return session.state in TaskManager.ACTIVE
 
     def active_count(self) -> int:
@@ -565,7 +623,8 @@ class TaskManager:
         from . import limits
 
         running = self.active_count()
-        return {"max": limits.MAX_TASKS, "running": running,
+        waiting = sum(1 for s in self.sessions.values() if getattr(s, "waiting", False))
+        return {"max": limits.MAX_TASKS, "running": running, "waiting": waiting,
                 "left": max(0, limits.MAX_TASKS - running)}
 
     def get(self, user_id: int) -> TaskSession | None:
@@ -576,7 +635,7 @@ class TaskManager:
 
         with self._lock:
             old = self.sessions.get(user_id)
-            if old and self._active_of(old):
+            if old and old.state in TaskManager.ACTIVE:
                 raise RuntimeError("任务已在运行，请先停止")
             # 顺手清理早就结束的会话，避免几十个用户的日志一直挂在内存里
             for uid, s in list(self.sessions.items()):
