@@ -655,7 +655,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             <input type="radio" name="waitMode" data-wait="sleep"
                    {% if prefs.close_star and not prefs.harvest_first %}checked{% endif %}
                    onchange="saveWait('sleep', this)">
-            <span>成熟前休眠（关掉元服务）<span class="desc">作物成熟时间 ≥30 分钟才真正退出元服务；更短就留在后台，免得反复开关</span></span>
+            <span>主要靠自动休眠<span class="desc">除 1/3 分钟的向日葵外，作物播完就自动关元服务、关屏锁屏、回收连接；到点再拉起收获播种</span></span>
           </label>
           <label class="check">
             <input type="radio" name="waitMode" data-wait="harvest"
