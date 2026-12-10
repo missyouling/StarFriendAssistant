@@ -14,7 +14,7 @@
 <div class="guide-steps">
   <div class="step">
     <b>1 · 装 frp 客户端</b>
-    <span>手机装「{{ guide.app_hint }}」</span>
+    <span>打开鸿蒙应用市场搜「{{ guide.app_hint }}」安装</span>
   </div>
   <div class="step {% if guide.online %}done{% else %}now{% endif %}">
     <b>2 · 填穿透参数</b>
@@ -48,12 +48,12 @@
         <tr><td>远程端口</td><td><code>{{ guide.params.remote_port }}</code>（专属，别改）</td></tr>
       </table>
       <div class="hint" style="margin-top:10px">
-        华为应用市场搜 <b>{{ guide.app_hint }}</b>；搜不到就用卓易通装安卓版 frpc，参数完全一样。
+        打开鸿蒙应用市场搜 <b>{{ guide.app_hint }}</b> 安装；搜不到就用卓易通装安卓版 frpc，参数完全一样。
       </div>
     </div>
     <div>
       <div class="hint" style="margin-bottom:8px">TOML 配置（改 localPort 后启动）</div>
-      <pre id="frpConf" style="max-height:230px">{{ guide.conf }}</pre>
+      <pre id="frpConf">{{ guide.conf }}</pre>
       <div class="head-actions" style="margin-top:10px">
         <button class="btn sm" onclick="copyFrp(this)">复制配置</button>
         <button class="btn sm" onclick="refreshGuide()">刷新状态</button>

@@ -54,13 +54,63 @@
     </label>
   </div>
   <div class="hint" style="margin-top:12px">
-    好友采集依附在种植任务里运行：在「自动种植」页点「开始种植」后生效。
-  </div>
-  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
-    <a class="btn primary" href="/console">去自动种植页启动</a>
-    <a class="btn" href="/console?tab=device#log">查看运行日志</a>
+    采集参数都在本页配置并即时保存，下一轮采集直接生效，不用跳页面。
   </div>
 </div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🎯</span><span class="section">指定作物的样本</span></div>
+  <div class="hint">
+    选了具体作物后，采集要拿这个作物的成熟图做比对，没有样本这一项就不生效。<br>
+    先把手机停在好友花园，点「截取当前画面」，再点一下目标作物的花心。
+  </div>
+  <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center">
+    <button class="btn" onclick="sampleShot(this)">截取当前画面</button>
+    <span class="dim" id="sampleMsg">还没有画面</span>
+  </div>
+  <div id="sampleBox" style="display:none;margin-top:12px">
+    <img id="sampleImg" style="width:300px;border-radius:10px;cursor:crosshair;border:1px solid var(--line-2)">
+    <div class="hint" style="margin-top:8px">在图里点目标作物（花心）一下即可保存。</div>
+  </div>
+</div>
+
+<script>
+let sampleSize = null;
+async function sampleShot(btn){
+  const msg = document.getElementById('sampleMsg');
+  btn.disabled = true;
+  msg.textContent = '取画面中…';
+  try{
+    const j = await api('/api/friend/sample/frame', {method:'POST'});
+    if(!j.ok) throw new Error(j.msg || '取画面失败');
+    sampleSize = {w: j.w, h: j.h};
+    document.getElementById('sampleImg').src = j.image;
+    document.getElementById('sampleBox').style.display = 'block';
+    msg.textContent = '已取画面 ' + j.w + '×' + j.h + '，点图里的作物';
+  }catch(e){
+    msg.textContent = '失败：' + (e.message || e);
+  }finally{
+    btn.disabled = false;
+  }
+}
+document.addEventListener('click', async (e) => {
+  const img = document.getElementById('sampleImg');
+  if(!img || e.target !== img || !sampleSize) return;
+  const r = img.getBoundingClientRect();
+  const x = Math.round((e.clientX - r.left) / r.width * sampleSize.w);
+  const y = Math.round((e.clientY - r.top) / r.height * sampleSize.h);
+  const crop = document.getElementById('friendCropSel').value;
+  const msg = document.getElementById('sampleMsg');
+  try{
+    const j = await api('/api/friend/sample/save', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({crop: crop, x: x, y: y})});
+    msg.textContent = j.ok ? '✅ ' + j.msg : '⚠️ ' + (j.msg || '保存失败');
+    toast(j.ok ? '样本已保存' : (j.msg || '保存失败'), j.ok ? '' : 'err');
+  }catch(err){
+    msg.textContent = '保存失败：' + (err.message || err);
+  }
+});
+</script>
 
 <div class="card">
   <div class="card-head"><span class="glyph">ⓘ</span><span class="section">识别说明</span></div>

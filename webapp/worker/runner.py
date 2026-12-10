@@ -28,6 +28,7 @@ class WebFarmRunner(FarmRunner):
     close_star = False
     harvest_first = False
     blink = False
+    sleeping = False
     notify_hook = None
 
     def _emit_notify(self, event, title, text=""):
@@ -42,6 +43,10 @@ class WebFarmRunner(FarmRunner):
         first = True
         while not self.stop.is_set():
             try:
+                self._wake_cycle()
+                if getattr(self, "keep_star_short", False) and not getattr(self, "_said_short", False):
+                    self._said_short = True
+                    self.log("成熟时间不足 30 分钟：等待期元服务留在后台，不关闭也不反复唤醒。")
                 if not first and expected and hasattr(self.device, "reconnect_expected"):
                     self.device.reconnect_expected(expected)
                     self.log("已确认手机连接。")
@@ -101,9 +106,47 @@ class WebFarmRunner(FarmRunner):
         except Exception as exc:
             self.log(f"重置元服务失败（不影响下一轮重试）：{exc}")
 
+    def _enter_sleep(self) -> None:
+        """元服务已退出、本轮不再需要屏幕：恢复系统息屏并主动关屏。
+
+        之前只设了 2 小时息屏超时，元服务一退出手机就停在锁屏界面上长亮；
+        watchdog 还每 45 秒补一次 wakeup。这里把两件事一起停掉。
+        """
+        self.sleeping = True
+        device = self.device
+        if device is None:
+            return
+        try:
+            device.auto_wake_on_dark = False
+        except Exception:
+            pass
+        try:
+            device.command("shell", "power-shell", "timeout", "-r", timeout=15, check_output=False)
+            device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
+            self.log("已恢复系统息屏并关屏，等待期不会再点亮屏幕。")
+        except Exception as exc:
+            self.log(f"关屏未确认（不影响下一轮）：{exc}")
+
+    def _wake_cycle(self) -> None:
+        """新一轮开始：把上一轮休眠时的关屏动作恢复，需要亮屏的策略再保活。"""
+        if not getattr(self, "sleeping", False):
+            return
+        self.sleeping = False
+        device = self.device
+        if device is None:
+            return
+        try:
+            device.auto_wake_on_dark = bool(getattr(self, "screen_off", False))
+        except Exception:
+            pass
+        if getattr(self, "screen_off", False):
+            self.log("新一轮开始，按熄屏策略继续（不常亮）。")
+            return
+        self._keep_awake(device)
+
     def _blink_if_needed(self) -> None:
         """每轮短暂点亮：等待期是熄屏的，检查前把屏幕点亮一小会儿再读界面。"""
-        if not self.blink or self.device is None:
+        if not self.blink or self.device is None or getattr(self, "sleeping", False):
             return
         try:
             self.device.command("shell", "power-shell", "wakeup", check_output=False)
@@ -119,6 +162,7 @@ class WebFarmRunner(FarmRunner):
         except Exception as exc:
             self.log(f"关闭鸿蒙星空失败（不影响继续）：{exc}")
             return
+        self._enter_sleep()
         if not self.overlay_when_star_closed:
             return
         try:
@@ -254,6 +298,16 @@ class TaskSession:
         )
         runner.close_star = bool(s.get("close_star", False))
         runner.harvest_first = bool(s.get("harvest_first", False))
+        runner.keep_star_short = False
+        # 短周期作物不值得每轮开关一次元服务：成熟时间不足 30 分钟就留在后台
+        if runner.close_star:
+            try:
+                short = float(s.get("minutes", 0) or 0) < 30
+            except (TypeError, ValueError):
+                short = False
+            if short:
+                runner.close_star = False
+                runner.keep_star_short = True
         runner.notify_hook = self._notify
         return runner
 
@@ -261,8 +315,8 @@ class TaskSession:
         """云端没人守着手机：唤醒屏幕并把息屏时间拉长，否则一轮跑完就锁屏。"""
         try:
             device.command("shell", "power-shell", "wakeup", check_output=False)
-            device.command("shell", "power-shell", "timeout", "-o", "7200000", check_output=False)
-            self.log("已唤醒屏幕并把息屏时间临时设为 2 小时。")
+            device.command("shell", "power-shell", "timeout", "-o", "1800000", check_output=False)
+            self.log("已唤醒屏幕并把息屏时间临时设为 30 分钟（watchdog 每 45 秒续）。")
         except Exception as exc:
             self.log(f"保持亮屏失败（不影响继续）：{exc}")
 
@@ -271,6 +325,9 @@ class TaskSession:
         endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting"):
             time.sleep(45)
+            # 元服务已退出进入休眠：屏幕必须保持关闭，这里一次都不能点亮
+            if getattr(self, "sleeping", False):
+                continue
             if getattr(self, "screen_off", False) and not getattr(self, "blink", False):
                 # 熄屏托管下不要再把屏幕点亮
                 try:
@@ -283,7 +340,7 @@ class TaskSession:
                 continue
             try:
                 device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
-                device.command("shell", "power-shell", "timeout", "-o", "7200000", timeout=15,
+                device.command("shell", "power-shell", "timeout", "-o", "1800000", timeout=15,
                                check_output=False)
                 if endpoint is not None:
                     endpoint.touch()

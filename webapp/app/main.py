@@ -125,8 +125,8 @@ def register_page(request: Request):
     return render(request, "register.html", error=None, smtp_ready=mailer.configured())
 
 
-def _code_row(email: str):
-    return db.q1("SELECT * FROM email_codes WHERE email = ? AND purpose = 'register'", (email,))
+def _code_row(email: str, purpose: str = "register"):
+    return db.q1("SELECT * FROM email_codes WHERE email = ? AND purpose = ?", (email, purpose))
 
 
 @app.post("/api/register/code")
@@ -185,6 +185,10 @@ def register(request: Request, email: str = Form(...), password: str = Form(...)
         (email, ph.hash(password), db.now()),
     )
     db.ex("DELETE FROM email_codes WHERE email = ?", (email,))
+    # 一个账号只留一个收件邮箱，默认就是注册时验证过的这个
+    db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
+          "VALUES (?,?,?,?,?,1,?)",
+          (uid, "email", email, "", json.dumps(DEFAULT_EVENTS), db.now()))
     request.session["uid"] = uid
     # 新账号还没有绑定手机，直接落到连接向导
     return RedirectResponse("/console?tab=guide", status_code=303)
@@ -489,6 +493,7 @@ def console(request: Request):
     if tab != "guide" and not devices:
         # 还没绑手机，先把连接向导摆在面前，否则后面每页都是空的
         return RedirectResponse("/console?tab=guide", status_code=303)
+    _ensure_default_email_channel(user)
     guide = None
     if tab == "guide":
         port = frp.alloc_port(user["id"])
@@ -1669,6 +1674,32 @@ async def api_admin_smtp_test(request: Request):
 
 # ---------- 外部推送渠道（只保留邮件） ----------
 CHANNEL_KINDS = ("email",)
+DEFAULT_EVENTS = ["blocked", "disconnect", "paused", "harvest"]
+
+
+def _ensure_default_email_channel(user):
+    """一个账号只有一个收件邮箱：没有就补注册邮箱，多出来的清掉。"""
+    rows = db.q("SELECT * FROM notify_channels WHERE user_id=? AND kind='email' ORDER BY id",
+                (user["id"],))
+    email = (user["email"] if user is not None else "") or ""
+    email = email.strip().lower()
+    live = [r for r in rows if (r.get("endpoint") or "").strip().lower() == email]
+    if live:
+        for extra in rows:
+            if extra is not live[0]:
+                db.ex("DELETE FROM notify_channels WHERE id=?", (extra["id"],))
+        return
+    if not email:
+        return
+    if rows:
+        db.ex("UPDATE notify_channels SET endpoint=?, enabled=1 WHERE id=?",
+              (email, rows[0]["id"]))
+        for extra in rows[1:]:
+            db.ex("DELETE FROM notify_channels WHERE id=?", (extra["id"],))
+        return
+    db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
+          "VALUES (?,?,?,?,?,1,?)",
+          (user["id"], "email", email, "", json.dumps(DEFAULT_EVENTS), db.now()))
 
 
 @app.get("/api/notify/channels")
@@ -1678,6 +1709,8 @@ def api_notify_channels(request: Request):
     user = current_user(request)
     if not user:
         return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    rows = db.q("SELECT * FROM notify_channels WHERE user_id=? ORDER BY id", (user["id"],))
+    _ensure_default_email_channel(user)
     rows = db.q("SELECT * FROM notify_channels WHERE user_id=? ORDER BY id", (user["id"],))
     items = []
     for row in rows:
@@ -1696,7 +1729,8 @@ def api_notify_channels(request: Request):
             "last_ok": bool(row["last_ok"]),
             "last_msg": row["last_msg"],
         })
-    return JSONResponse({"ok": True, "items": items, "kinds": notify_hub.KINDS, "events": notify_hub.EVENTS})
+    return JSONResponse({"ok": True, "items": items, "kinds": notify_hub.KINDS,
+                         "events": notify_hub.EVENTS, "user_email": user.get("email") or ""})
 
 
 @app.post("/api/notify/channels")
@@ -1717,12 +1751,157 @@ async def api_notify_channel_add(request: Request):
     if kind == "email" and ("@" not in endpoint or "." not in endpoint.split("@")[-1]):
         return JSONResponse({"ok": False, "msg": "收件邮箱格式不正确"})
     events = [e for e in events if e in ("blocked", "disconnect", "paused", "harvest")]
+    if kind == "email":
+        if db.q1("SELECT id FROM notify_channels WHERE user_id=? AND kind='email'", (user["id"],)):
+            return JSONResponse({"ok": False,
+                                 "msg": "一个账号只保留一个收件邮箱，换绑请用下面的「换绑邮箱」并验证"})
     count = db.q1("SELECT COUNT(*) AS n FROM notify_channels WHERE user_id=?", (user["id"],))
     if count and count["n"] >= 8:
         return JSONResponse({"ok": False, "msg": "最多 8 个渠道"})
     cid = db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
                 "VALUES (?,?,?,?,?,1,?)", (user["id"], kind, endpoint, secret, json.dumps(events), db.now()))
     return JSONResponse({"ok": True, "id": cid, "msg": "已添加"})
+
+
+@app.post("/api/friend/sample/frame")
+def api_friend_sample_frame(request: Request):
+    """截一张手机当前画面，供用户在网页上点选目标作物、生成采集样本。"""
+    import base64
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        dev = _user_device(user, snapshot=False)
+        image = dev.screenshot("friend_sample_src")
+    except Exception as exc:
+        return JSONResponse({"ok": False, "msg": f"取手机画面失败：{exc}"})
+    data_dir = config.USER_DATA_ROOT / str(user["id"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = data_dir / "friend_sample_src.png"
+    image.save(src)
+    width, height = image.size
+    small = image.resize((720, int(height * 720 / width)))
+    buffer = io.BytesIO()
+    small.save(buffer, "JPEG", quality=82)
+    return JSONResponse({
+        "ok": True, "w": width, "h": height,
+        "image": "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode(),
+    })
+
+
+@app.post("/api/friend/sample/save")
+async def api_friend_sample_save(request: Request):
+    """把用户点选位置周围的成熟作物裁成 36×28 样本，采集作物选择才会真正生效。"""
+    from PIL import Image
+    import numpy as np
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
+    crop = str(body.get("crop") or "").strip()
+    if crop not in CROP_PRESETS:
+        return JSONResponse({"ok": False, "msg": "先选一个具体作物（不能是「全部作物」）"})
+    data_dir = config.USER_DATA_ROOT / str(user["id"])
+    src = data_dir / "friend_sample_src.png"
+    if not src.is_file():
+        return JSONResponse({"ok": False, "msg": "先取一张手机画面"})
+    try:
+        cx = int(round(float(body.get("x"))))
+        cy = int(round(float(body.get("y"))))
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "msg": "点击位置无效"})
+    with Image.open(src) as image:
+        image = image.convert("RGB")
+        width, height = image.size
+        if not (0 <= cx < width and 0 <= cy < height):
+            return JSONResponse({"ok": False, "msg": "点击位置超出画面"})
+        box = (cx - 18, cy - 14, cx + 18, cy + 14)
+        if box[0] < 0 or box[1] < 0 or box[2] > width or box[3] > height:
+            return JSONResponse({"ok": False, "msg": "太靠边了，点作物中心再试"})
+        sample = image.crop(box)
+    arr = np.asarray(sample)
+    if float(arr.std(axis=(0, 1)).max()) < 12:
+        return JSONResponse({"ok": False, "msg": "这一小块几乎是纯色，没对准作物，重新点一次"})
+    out_dir = data_dir / "friend_crop_templates"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / CROP_PRESETS[crop][1]
+    sample.save(target)
+    return JSONResponse({"ok": True, "msg": f"已保存「{crop}」的采集样本，下一轮采集生效",
+                         "file": target.name})
+
+
+@app.post("/api/notify/email/code")
+async def api_notify_email_code(request: Request):
+    """换绑收件邮箱：先给新邮箱发验证码，验证通过才换。"""
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
+    email = (body.get("email") or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return JSONResponse({"ok": False, "msg": "邮箱格式不正确"})
+    if email == (user.get("email") or "").strip().lower():
+        return JSONResponse({"ok": False, "msg": "这就是当前的收件邮箱"})
+    if db.q1("SELECT id FROM users WHERE email=? AND id<>?", (email, user["id"])):
+        return JSONResponse({"ok": False, "msg": "该邮箱已被其他账号使用"})
+    if not mailer.configured():
+        return JSONResponse({"ok": False, "msg": "管理员还没有配置发信邮箱"})
+    row = _code_row(email, "rebind")
+    now = db.now()
+    if row and now - int(row["created_at"]) < 60:
+        return JSONResponse({"ok": False, "msg": f"发得太快了，{60 - (now - int(row['created_at']))} 秒后再试"})
+    code = f"{secrets.randbelow(900000) + 100000}"
+    db.ex(
+        "INSERT INTO email_codes(email, code, purpose, expires_at, tries, created_at) "
+        "VALUES (?,?,'rebind',?,0,?) "
+        "ON CONFLICT(email) DO UPDATE SET code=excluded.code, purpose='rebind', "
+        "expires_at=excluded.expires_at, tries=0, created_at=excluded.created_at",
+        (email, code, now + 600, now),
+    )
+    ok, msg = mailer.send_code(email, code)
+    if not ok:
+        return JSONResponse({"ok": False, "msg": f"发信失败：{msg}"})
+    return JSONResponse({"ok": True, "msg": "验证码已发到新邮箱，10 分钟内有效"})
+
+
+@app.post("/api/notify/email/rebind")
+async def api_notify_email_rebind(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
+    email = (body.get("email") or "").strip().lower()
+    code = str(body.get("code") or "").strip()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return JSONResponse({"ok": False, "msg": "邮箱格式不正确"})
+    if db.q1("SELECT id FROM users WHERE email=? AND id<>?", (email, user["id"])):
+        return JSONResponse({"ok": False, "msg": "该邮箱已被其他账号使用"})
+    row = _code_row(email, "rebind")
+    if not row:
+        return JSONResponse({"ok": False, "msg": "请先获取验证码"})
+    if int(row["expires_at"]) < db.now():
+        return JSONResponse({"ok": False, "msg": "验证码已过期，请重新获取"})
+    if int(row["tries"]) >= 6:
+        return JSONResponse({"ok": False, "msg": "验证码错误次数过多，请重新获取"})
+    if not secrets.compare_digest(str(row["code"]), code):
+        db.ex("UPDATE email_codes SET tries = tries + 1 WHERE email = ?", (email,))
+        return JSONResponse({"ok": False, "msg": "验证码不正确"})
+    db.ex("UPDATE users SET email=? WHERE id=?", (email, user["id"]))
+    db.ex("DELETE FROM email_codes WHERE email=?", (email,))
+    fresh = db.q1("SELECT * FROM users WHERE id=?", (user["id"],))
+    _ensure_default_email_channel(fresh)
+    return JSONResponse({"ok": True, "msg": "收件邮箱已换绑，后续推送发到新邮箱"})
 
 
 @app.post("/api/notify/channels/{cid}/test")

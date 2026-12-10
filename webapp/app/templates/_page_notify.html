@@ -14,18 +14,16 @@
   <div class="chlist" id="chList"><div class="hint">加载中…</div></div>
   <div class="hint" id="chMsg" style="margin-top:10px"></div>
   <details class="chadd">
-    <summary>+ 添加收件邮箱</summary>
+    <summary>换绑邮箱（需验证码）</summary>
     <div class="chform">
-      <input id="chEmail" type="email" placeholder="收件邮箱，例如 you@qq.com" autocomplete="off">
-      <div class="chevents">
-        <label><input type="checkbox" value="blocked" checked>种植受阻</label>
-        <label><input type="checkbox" value="disconnect" checked>连接异常</label>
-        <label><input type="checkbox" value="paused" checked>任务暂停</label>
-        <label><input type="checkbox" value="harvest" checked>播种 / 收获</label>
+      <input id="chEmail" type="email" placeholder="新邮箱，例如 you@qq.com" autocomplete="off">
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <input class="f" id="chCode" placeholder="6 位验证码" autocomplete="off" style="flex:1">
+        <button class="btn" id="chCodeBtn" onclick="chSendCode(this)">获取验证码</button>
       </div>
-      <button class="btn primary" onclick="chAdd(this)">添加并测试</button>
+      <button class="btn primary" onclick="chRebind(this)" style="margin-top:8px">确认换绑</button>
     </div>
-    <div class="hint">最多 8 个收件邮箱；发信服务器由管理员在下面统一配置。</div>
+    <div class="hint">一个账号只保留一个收件邮箱，默认就是注册时验证过的那个；换绑必须验证新邮箱。</div>
   </details>
 </div>
 
@@ -117,7 +115,7 @@ async function chLoad(){
   const j = await api('/api/notify/channels');
   if(!j.ok){ box.innerHTML = '<div class="hint">' + esc(j.msg || '读取失败') + '</div>'; return; }
   if(!j.items.length){
-    box.innerHTML = '<div class="hint">还没有收件邮箱。点下面的「+ 添加收件邮箱」填一个就能收推送。</div>';
+    box.innerHTML = '<div class="hint">还没有收件邮箱。默认用注册邮箱，重新登录一次就会自动补上。</div>';
     return;
   }
   box.innerHTML = j.items.map(item => {
@@ -130,27 +128,49 @@ async function chLoad(){
       + '<span class="chState">' + esc(ev) + '</span>'
       + '<span class="chState ' + cls + '">' + esc(state) + '</span>'
       + '<button class="btn" onclick="chTest(' + item.id + ',this)">测试</button>'
-      + '<button class="btn" onclick="chDel(' + item.id + ',this)">删除</button>'
       + '</div>';
   }).join('');
 }
-async function chAdd(btn){
+async function chSendCode(btn){
   const email = (document.getElementById('chEmail').value || '').trim();
-  const msg = document.getElementById('chMsg');
-  if(!email){ toast('先填收件邮箱', 'err'); return; }
-  const events = Array.from(document.querySelectorAll('.chevents input:checked')).map(x => x.value);
+  if(!email){ toast('先填新邮箱', 'err'); return; }
   btn.disabled = true;
   try{
-    const j = await api('/api/notify/channels', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({kind:'email', endpoint: email, events: events})});
-    if(!j.ok) throw new Error(j.msg || '添加失败');
-    document.getElementById('chEmail').value = '';
-    await chLoad();
-    const t = await api('/api/notify/channels/' + j.id + '/test', {method:'POST'});
-    if(msg){ msg.textContent = t.ok ? '✅ 已添加，测试邮件已发出。' : '⚠️ 已添加，但测试失败：' + (t.msg || ''); }
-    toast(t.ok ? '已添加并测试成功' : '已添加，测试失败', t.ok ? '' : 'err');
+    const j = await api('/api/notify/email/code', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email: email})});
+    toast(j.ok ? '验证码已发到新邮箱' : (j.msg || '发送失败'), j.ok ? '' : 'err');
+    if(j.ok){
+      let left = 60;
+      const timer = setInterval(() => {
+        left -= 1;
+        btn.textContent = left > 0 ? (left + ' 秒后重发') : '获取验证码';
+        if(left <= 0){ clearInterval(timer); btn.disabled = false; }
+      }, 1000);
+      btn.textContent = left + ' 秒后重发';
+      return;
+    }
   }catch(e){
-    toast('添加失败：' + (e.message || e), 'err');
+    toast('发送失败：' + (e.message || e), 'err');
+  }
+  btn.disabled = false;
+}
+async function chRebind(btn){
+  const email = (document.getElementById('chEmail').value || '').trim();
+  const code = (document.getElementById('chCode').value || '').trim();
+  const msg = document.getElementById('chMsg');
+  if(!email || !code){ toast('新邮箱和验证码都要填', 'err'); return; }
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/email/rebind', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email: email, code: code})});
+    if(!j.ok) throw new Error(j.msg || '换绑失败');
+    document.getElementById('chEmail').value = '';
+    document.getElementById('chCode').value = '';
+    if(msg) msg.textContent = '✅ 已换绑到 ' + email;
+    await chLoad();
+    toast('换绑成功');
+  }catch(e){
+    toast('换绑失败：' + (e.message || e), 'err');
   }finally{
     btn.disabled = false;
   }

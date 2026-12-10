@@ -17,6 +17,7 @@ PRESETS = {
     '黄色时光珀': (180, 'gold_butterfly.png'),
     '红色时光珀': (180, 'red_butterfly.png'),
     '草莓毛绒绒': (240, 'pink_cat_flower.png'),
+    '芋泥毛绒绒': (240, 'taro_fluffy.png'),
 }
 CUSTOM = '自定义作物'
 CHOICES = (*PRESETS, CUSTOM)
@@ -45,7 +46,14 @@ def template_path(root, data, crop):
         raise ValueError('未知作物：' + str(crop))
     filename = PRESETS[crop][1]
     override = data / 'farm_crop_templates' / filename
-    return override if override.is_file() else root / 'assets' / 'farm' / filename
+    if override.is_file():
+        return override
+    path = root / 'assets' / 'farm' / filename
+    if path.is_file():
+        return path
+    # 新作物还没截到图标时先退回同周期旧图标，别让整轮任务直接崩
+    fallback = root / 'assets' / 'farm' / 'pink_cat_flower.png'
+    return fallback if fallback.is_file() else path
 
 def save_template(image, data, crop, x, y, *, bar=(80, 1620, 790, 1750), path=None):
     if crop not in CHOICES:
