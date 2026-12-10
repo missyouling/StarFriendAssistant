@@ -1,16 +1,55 @@
 {% extends "base.html" %}
 {% block title %}注册 · 星友助手{% endblock %}
 {% block body %}
-<div class="card" style="max-width:420px;margin:40px auto">
-  <h2>注册</h2>
+<div class="card" style="max-width:440px;margin:40px auto">
+  <h2>用邮箱注册</h2>
+  <p class="dim" style="margin-top:-4px">验证码 10 分钟内有效，注册后直接进入控制台的连接向导。</p>
+  {% if not smtp_ready %}
+  <div class="card" style="border-color:rgba(255,212,121,.4);background:rgba(255,212,121,.06);margin:12px 0">
+    <div class="dim" style="color:#ffd479">管理员还没有配置发信邮箱（SMTP），暂时无法发送验证码。已有账号可以直接登录。</div>
+  </div>
+  {% endif %}
   <form method="post" action="/register">
     <label class="dim">邮箱</label>
-    <input name="email" type="email" required autocomplete="username">
+    <input name="email" id="emailIn" type="email" required autocomplete="username" placeholder="you@example.com">
+    <label class="dim">验证码</label>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input name="code" id="codeIn" inputmode="numeric" maxlength="6" required placeholder="6 位数字" style="flex:1">
+      <button type="button" id="codeBtn" onclick="sendCode()" style="white-space:nowrap">获取验证码</button>
+    </div>
+    <div class="dim" id="codeMsg" style="min-height:18px;margin:2px 0 8px"></div>
     <label class="dim">密码（至少 8 位）</label>
     <input name="password" type="password" required minlength="8" autocomplete="new-password">
     {% if error %}<p class="err">{{ error }}</p>{% endif %}
-    <button class="primary" style="width:100%">注册并生成 Tailscale 密钥</button>
+    <button class="primary" style="width:100%" {% if not smtp_ready %}disabled{% endif %}>注册并进入控制台</button>
   </form>
   <p class="dim" style="margin-top:14px">已有账号？<a href="/login">去登录</a></p>
 </div>
+<script>
+let left = 0, timer = null;
+async function sendCode(){
+  const email = (document.getElementById('emailIn').value || '').trim();
+  const msg = document.getElementById('codeMsg');
+  const btn = document.getElementById('codeBtn');
+  if(!email){ msg.textContent = '先填邮箱'; return; }
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/register/code', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email})});
+    const j = await r.json();
+    msg.textContent = j.msg || (j.ok ? '已发送' : '发送失败');
+    if(!j.ok){ btn.disabled = false; return; }
+    left = 60;
+    timer = setInterval(()=>{
+      left -= 1;
+      if(left <= 0){ clearInterval(timer); btn.disabled = false; btn.textContent = '获取验证码'; }
+      else { btn.textContent = left + ' 秒后重发'; }
+    }, 1000);
+    btn.textContent = left + ' 秒后重发';
+  }catch(e){
+    msg.textContent = '请求失败：' + e.message;
+    btn.disabled = false;
+  }
+}
+</script>
 {% endblock %}

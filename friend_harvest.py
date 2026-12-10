@@ -17,7 +17,7 @@ from page_positions import around, locate_template
 SIZE = (630, 1422)
 # The return button only appears near the lower-right corner of a friend's garden.
 # Constraining this match prevents another similar astronaut icon from proving a visit.
-RETURN_HOME_REGION = (475, 950, 630, 1210)
+RETURN_HOME_REGION = (455, 1040, 630, 1350)
 FRIEND_HEADER_REGION = (25, 145, 290, 220)
 SMALL_SCISSORS_REGION = (65, 545, 630, 1035)
 FAST_SCISSORS_REGION = (17, 656, 615, 1000)
@@ -156,7 +156,7 @@ class FriendHarvester:
         default = RETURN_HOME_REGION if name == 'return_home' else (0, 0, *SIZE)
         candidates = ('return_home', 'return_home_v2') if name == 'return_home' else (name,)
         positions = self.positions.get(name) if region is None else None
-        threshold = .78 if name == 'friends_button' else .84
+        threshold = .78 if name == 'friends_button' else .76 if name == 'return_home' else .84
         attempts = [(region or default, (1.,))]
         if positions is not None:
             cached = None if force else positions.box(name)
@@ -201,6 +201,9 @@ class FriendHarvester:
         self.runner.click((x, y), reference=SIZE)
 
     def await_screen(self, name, threshold=.84, attempts=4):
+        if name == 'return_home':
+            # 回家按钮在深色背景上对比度低，0.84 经常差一点
+            threshold = min(threshold, .76)
         best_score, best_pos = -1., (0, 0)
         for attempt in range(attempts):
             frame = self.frame()
@@ -281,7 +284,7 @@ class FriendHarvester:
 
     def next_friend(self, frame):
         layout = self.card_layout(frame)
-        if layout is None or self.match(frame, 'return_home')[0] < .84:
+        if layout is None or self.match(frame, 'return_home')[0] < .76:
             self.stop_for_frame(frame, '好友采集：未能定位好友栏。请打开好友花园、关闭遮挡面板后重新识别。')
         current, row = layout
         target = self.adjacent_card(current, row)
@@ -305,7 +308,7 @@ class FriendHarvester:
                 self.runner.wait(.45)
                 frame = self.frame()
                 layout = self.card_layout(frame)
-                if layout is None or self.match(frame, 'return_home')[0] < .84:
+                if layout is None or self.match(frame, 'return_home')[0] < .76:
                     pending_target = None
                     continue
                 if (self.friend_similarity(previous, frame) < .98 or
@@ -323,7 +326,7 @@ class FriendHarvester:
                     break
                 pending_target = candidate[0], identity
             if target is None:
-                if (layout is None or self.match(frame, 'return_home')[0] < .84 or
+                if (layout is None or self.match(frame, 'return_home')[0] < .76 or
                         not self.same_card(selected_identity, self.card_identity(frame, layout[0])) or
                         self.adjacent_card(*layout) is not None):
                     self.stop_for_frame(frame, '好友采集：左滑后未能确认好友栏稳定，请检查手机。')
@@ -336,7 +339,7 @@ class FriendHarvester:
         for attempt in range(8):
             frame = self.frame()
             layout = self.card_layout(frame)
-            if (layout is not None and self.match(frame, 'return_home')[0] >= .84 and
+            if (layout is not None and self.match(frame, 'return_home')[0] >= .76 and
                     self.friend_similarity(original, frame) <= .98 and
                     self.same_card(identity, self.card_identity(frame, layout[0]))):
                 return frame
@@ -607,12 +610,12 @@ class FriendHarvester:
                     raise FarmStopped('好友采集：复查标记时弹层重新出现，已停止点击。')
                 self.tap(550, 250)
                 current = self.await_screen('return_home', attempts=5)
-            elif self.match(current, 'return_home')[0] < .84:
+            elif self.match(current, 'return_home')[0] < .76:
                 current = self.await_screen('return_home', attempts=5)
             current = self.confirm_friend_identity(reference, current)
             if self.match(current, 'large_scissors')[0] >= .80:
                 raise FarmStopped('好友采集：关闭剪刀弹层后仍有弹层遮挡，未确认好友身份，已停止。')
-            if self.match(current, 'return_home')[0] < .84:
+            if self.match(current, 'return_home')[0] < .76:
                 raise FarmStopped('好友采集：未确认好友花园，已停止点击。')
             return current
 
@@ -748,7 +751,7 @@ class FriendHarvester:
             self.tap(550, 250)
             frame = self.await_screen('return_home', attempts=5)
         frame = self.confirm_friend_identity(reference, frame)
-        if self.match(frame, 'large_scissors')[0] >= .80 or self.match(frame, 'return_home')[0] < .84:
+        if self.match(frame, 'large_scissors')[0] >= .80 or self.match(frame, 'return_home')[0] < .76:
             self.stop_for_frame(frame, '好友采集：未确认回到同一位好友的花园。')
         return frame
 
@@ -767,7 +770,7 @@ class FriendHarvester:
         if self.match(frame, 'large_scissors')[0] >= .80:
             self.tap(550, 250)
             frame = self.await_screen('return_home', attempts=5)
-        if self.match(frame, 'return_home')[0] >= .84:
+        if self.match(frame, 'return_home')[0] >= .76:
             self.go_home()
             return
         if self.match(frame, 'list_title')[0] >= .84:

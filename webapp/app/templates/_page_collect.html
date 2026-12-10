@@ -41,13 +41,20 @@
   <div class="card-head"><span class="glyph">🌱</span><span class="section">运行方式</span></div>
   <div class="frow" style="border-bottom:1px solid var(--line);padding:6px 0 14px">
     <label class="check" style="flex:1">
-      <input type="checkbox" {% if prefs.friend %}checked{% endif %}
-             onchange="saveOption(this,'friend','bool')">
-      <span>种植等待时自动采集好友<span class="desc">开关打开后，种植任务每轮等待期间去好友家采集；连续无可采集好友时等待 2 分钟。</span></span>
+      <input type="checkbox" data-wait="friend" {% if prefs.friend and not prefs.close_star %}checked{% endif %}
+             onchange="saveWait('friend', this)">
+      <span>种植等待时自动采集好友<span class="desc">每轮等待期间去好友家采集；与「成熟前休眠」二选一，勾这里会自动关掉休眠。</span></span>
+    </label>
+  </div>
+  <div class="frow" style="padding:12px 0 6px">
+    <label class="check" style="flex:1">
+      <input type="checkbox" data-wait="harvest" {% if prefs.harvest_first %}checked{% endif %}
+             onchange="saveWait('harvest', this)">
+      <span>先采集好友、再休眠<span class="desc">采集结束才关掉元服务；既省电又不漏采集，适合手机长期放家里。</span></span>
     </label>
   </div>
   <div class="hint" style="margin-top:12px">
-    好友采集依附在种植任务里运行：在「自动种植」页点「开始种植」后生效。单独跑采集需要桌面版（网页版常驻循环暂不支持只跑采集）。
+    好友采集依附在种植任务里运行：在「自动种植」页点「开始种植」后生效。
   </div>
   <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
     <a class="btn primary" href="/console">去自动种植页启动</a>

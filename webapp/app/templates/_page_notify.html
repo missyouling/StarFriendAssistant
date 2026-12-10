@@ -1,30 +1,22 @@
 <div class="head">
   <div>
     <h1 class="title">通知与推送</h1>
-    <div class="sub">播种、收获、异常都推到飞书 / 钉钉 / 企微群，手机不用装常驻应用。</div>
+    <div class="sub">播种、收获、断连、受阻都发邮件；手机不用装常驻应用，出门也能收。</div>
   </div>
   <div class="head-actions">
     <span class="state" id="notifyState">未检测</span>
-    <button class="btn" onclick="notifyTest(this)">发送测试推送</button>
+    <button class="btn" onclick="notifyTest(this)">发送测试邮件</button>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><span class="glyph">📮</span><span class="section">推送渠道</span></div>
+  <div class="card-head"><span class="glyph">📮</span><span class="section">收件邮箱</span></div>
   <div class="chlist" id="chList"><div class="hint">加载中…</div></div>
   <div class="hint" id="chMsg" style="margin-top:10px"></div>
   <details class="chadd">
-    <summary>+ 添加渠道</summary>
+    <summary>+ 添加收件邮箱</summary>
     <div class="chform">
-      <select id="chKind">
-        <option value="feishu">飞书群机器人</option>
-        <option value="dingtalk">钉钉群机器人</option>
-        <option value="wecom">企业微信群机器人</option>
-        <option value="ntfy">ntfy 推送</option>
-        <option value="webhook">通用 Webhook</option>
-      </select>
-      <input id="chUrl" placeholder="Webhook 地址（https://…）" autocomplete="off">
-      <input id="chSecret" placeholder="可选：钉钉加签密钥 / ntfy Token" autocomplete="off">
+      <input id="chEmail" type="email" placeholder="收件邮箱，例如 you@qq.com" autocomplete="off">
       <div class="chevents">
         <label><input type="checkbox" value="blocked" checked>种植受阻</label>
         <label><input type="checkbox" value="disconnect" checked>连接异常</label>
@@ -33,7 +25,7 @@
       </div>
       <button class="btn primary" onclick="chAdd(this)">添加并测试</button>
     </div>
-    <div class="hint">飞书：群设置 → 群机器人 → 添加「自定义机器人」→ 复制 Webhook 地址。消息由机器人在群里发，不需要公网回调。</div>
+    <div class="hint">最多 8 个收件邮箱；发信服务器由管理员在下面统一配置。</div>
   </details>
 </div>
 
@@ -54,13 +46,47 @@
     </label>
     {% endfor %}
   </div>
-  <div class="hint" style="margin-top:12px">这些开关只控制是否推送，不影响种植。</div>
+  <div class="hint" style="margin-top:12px">这些开关只控制发不发，不影响种植。</div>
 </div>
+
+{% if is_admin %}
+<div class="card" id="smtpCard">
+  <div class="card-head">
+    <span class="glyph">🧰</span><span class="section">管理员 · 发信服务器（SMTP）</span>
+    <span class="spacer"></span>
+    <span class="state" id="smtpState">读取中…</span>
+  </div>
+  <div class="hint">所有账号的验证码和推送都从这里发。QQ 邮箱用「授权码」而不是登录密码。</div>
+  <div class="grid3" style="margin-top:12px">
+    <div class="field"><label>服务器</label>
+      <input class="f" id="smtpHost" placeholder="smtp.qq.com" autocomplete="off"></div>
+    <div class="field"><label>端口</label>
+      <input class="f" id="smtpPort" placeholder="465" autocomplete="off"></div>
+    <div class="field"><label>加密方式</label>
+      <select class="f" id="smtpTls">
+        <option value="ssl">SSL（465）</option>
+        <option value="starttls">STARTTLS（587）</option>
+        <option value="none">不加密（仅内网）</option>
+      </select></div>
+    <div class="field"><label>发信账号</label>
+      <input class="f" id="smtpUser" placeholder="you@qq.com" autocomplete="off"></div>
+    <div class="field"><label>授权码 / 密码</label>
+      <input class="f" id="smtpPass" type="password" placeholder="留空表示不改" autocomplete="new-password"></div>
+    <div class="field"><label>发件人（可选）</label>
+      <input class="f" id="smtpFrom" placeholder="默认与发信账号相同" autocomplete="off"></div>
+  </div>
+  <div class="head-actions" style="margin-top:12px">
+    <button class="btn primary" onclick="smtpSave(this)">保存</button>
+    <button class="btn" onclick="smtpTest(this)">发一封测试邮件到我的邮箱</button>
+    <span class="hint" id="smtpMsg"></span>
+  </div>
+</div>
+{% endif %}
 
 <div class="card">
   <div class="card-head"><span class="glyph">🌙</span><span class="section">外出模式</span></div>
   <div class="hint" style="line-height:1.9">
-    任务跑在服务端，出门关电脑不影响；推送走群机器人，手机只要后台能收飞书/钉钉消息即可。
+    任务跑在服务端，出门关电脑不影响；推送走邮件，手机只要有邮件客户端就能收到。
   </div>
 </div>
 
@@ -83,7 +109,7 @@
 </style>
 
 <script>
-const CH_KINDS = {feishu:'飞书群机器人', dingtalk:'钉钉群机器人', wecom:'企业微信群机器人', ntfy:'ntfy 推送', webhook:'通用 Webhook'};
+const CH_KINDS = {email:'邮件'};
 const CH_EVENTS = {blocked:'种植受阻', disconnect:'连接异常', paused:'任务暂停', harvest:'播种/收获'};
 async function chLoad(){
   const box = document.getElementById('chList');
@@ -91,7 +117,7 @@ async function chLoad(){
   const j = await api('/api/notify/channels');
   if(!j.ok){ box.innerHTML = '<div class="hint">' + esc(j.msg || '读取失败') + '</div>'; return; }
   if(!j.items.length){
-    box.innerHTML = '<div class="hint">还没有渠道。点下面的「+ 添加渠道」，粘一条飞书群机器人地址就能收推送。</div>';
+    box.innerHTML = '<div class="hint">还没有收件邮箱。点下面的「+ 添加收件邮箱」填一个就能收推送。</div>';
     return;
   }
   box.innerHTML = j.items.map(item => {
@@ -109,22 +135,20 @@ async function chLoad(){
   }).join('');
 }
 async function chAdd(btn){
-  const url = document.getElementById('chUrl').value.trim();
+  const email = (document.getElementById('chEmail').value || '').trim();
   const msg = document.getElementById('chMsg');
-  if(!url){ toast('先粘 Webhook 地址', 'err'); return; }
+  if(!email){ toast('先填收件邮箱', 'err'); return; }
   const events = Array.from(document.querySelectorAll('.chevents input:checked')).map(x => x.value);
   btn.disabled = true;
   try{
     const j = await api('/api/notify/channels', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({kind: document.getElementById('chKind').value, endpoint: url,
-        secret: document.getElementById('chSecret').value.trim(), events: events})});
+      body: JSON.stringify({kind:'email', endpoint: email, events: events})});
     if(!j.ok) throw new Error(j.msg || '添加失败');
-    document.getElementById('chUrl').value = '';
-    document.getElementById('chSecret').value = '';
+    document.getElementById('chEmail').value = '';
     await chLoad();
     const t = await api('/api/notify/channels/' + j.id + '/test', {method:'POST'});
-    if(msg){ msg.textContent = t.ok ? '✅ 已添加，测试消息已发出，群里应该能看到。' : '⚠️ 已添加，但测试失败：' + (t.msg || ''); }
-    toast(t.ok ? '渠道已添加并测试成功' : '渠道已添加，测试失败', t.ok ? '' : 'err');
+    if(msg){ msg.textContent = t.ok ? '✅ 已添加，测试邮件已发出。' : '⚠️ 已添加，但测试失败：' + (t.msg || ''); }
+    toast(t.ok ? '已添加并测试成功' : '已添加，测试失败', t.ok ? '' : 'err');
   }catch(e){
     toast('添加失败：' + (e.message || e), 'err');
   }finally{
@@ -135,7 +159,7 @@ async function chTest(id, btn){
   btn.disabled = true;
   try{
     const j = await api('/api/notify/channels/' + id + '/test', {method:'POST'});
-    toast(j.ok ? '测试消息已发送' : '测试失败：' + (j.msg || ''), j.ok ? '' : 'err');
+    toast(j.ok ? '测试邮件已发送' : '测试失败：' + (j.msg || ''), j.ok ? '' : 'err');
     await chLoad();
   }finally{ btn.disabled = false; }
 }
@@ -147,5 +171,54 @@ async function chDel(id, btn){
     await chLoad();
   }finally{ btn.disabled = false; }
 }
-document.addEventListener('DOMContentLoaded', chLoad);
+
+// 管理员 SMTP
+async function smtpLoad(){
+  const host = document.getElementById('smtpHost');
+  if(!host) return;
+  try{
+    const j = await api('/api/admin/smtp');
+    if(!j.ok){ document.getElementById('smtpState').textContent = j.msg || '读取失败'; return; }
+    const c = j.config || {};
+    host.value = c.smtp_host || '';
+    document.getElementById('smtpPort').value = c.smtp_port || '465';
+    document.getElementById('smtpTls').value = c.smtp_tls || 'ssl';
+    document.getElementById('smtpUser').value = c.smtp_user || '';
+    document.getElementById('smtpPass').value = '';
+    document.getElementById('smtpPass').placeholder = c.smtp_pass_set ? '已设置，留空不改' : '授权码';
+    document.getElementById('smtpFrom').value = c.smtp_from || '';
+    const st = document.getElementById('smtpState');
+    st.className = 'state ' + (j.ready ? 'run' : 'bad');
+    st.textContent = j.ready ? '已配置' : '未配置';
+  }catch(e){}
+}
+async function smtpSave(btn){
+  btn.disabled = true;
+  try{
+    const patch = {
+      smtp_host: document.getElementById('smtpHost').value.trim(),
+      smtp_port: document.getElementById('smtpPort').value.trim(),
+      smtp_tls: document.getElementById('smtpTls').value,
+      smtp_user: document.getElementById('smtpUser').value.trim(),
+      smtp_pass: document.getElementById('smtpPass').value,
+      smtp_from: document.getElementById('smtpFrom').value.trim(),
+    };
+    const j = await api('/api/admin/smtp', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(patch)});
+    toast(j.ok ? (j.msg || '已保存') : ('保存失败：' + (j.msg || '')), j.ok ? '' : 'err');
+    document.getElementById('smtpMsg').textContent = j.ok ? '已保存，验证码与推送立即生效。' : '';
+    smtpLoad();
+  }finally{ btn.disabled = false; }
+}
+async function smtpTest(btn){
+  btn.disabled = true;
+  try{
+    const j = await api('/api/admin/smtp/test', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({})});
+    document.getElementById('smtpMsg').textContent = j.msg || '';
+    toast(j.ok ? '测试邮件已发出' : ('测试失败：' + (j.msg || '')), j.ok ? '' : 'err');
+  }finally{ btn.disabled = false; }
+}
+
+document.addEventListener('DOMContentLoaded', ()=>{ chLoad(); smtpLoad(); });
 </script>

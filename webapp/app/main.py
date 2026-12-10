@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, frp, tailscale, wg
+from . import config, db, frp, mailer
 
 # 让 worker 能 import 仓库根目录的 farm.py / page_positions.py
 WEBAPP_ROOT = Path(__file__).resolve().parents[1]
@@ -114,43 +114,86 @@ def render(request: Request, name: str, **ctx):
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     if current_user(request):
-        return RedirectResponse("/dashboard", status_code=303)
-    return render(request, "index.html")
+        return RedirectResponse("/console", status_code=303)
+    return render(request, "index.html", error=None, smtp_ready=mailer.configured())
 
 
 @app.get("/register", response_class=HTMLResponse)
 def register_page(request: Request):
-    return render(request, "register.html", error=None)
+    if current_user(request):
+        return RedirectResponse("/console", status_code=303)
+    return render(request, "register.html", error=None, smtp_ready=mailer.configured())
+
+
+def _code_row(email: str):
+    return db.q1("SELECT * FROM email_codes WHERE email = ? AND purpose = 'register'", (email,))
+
+
+@app.post("/api/register/code")
+async def api_register_code(request: Request):
+    """发注册验证码：同一邮箱 60 秒内只能发一次，10 分钟有效。"""
+    body = await request.json()
+    email = (body.get("email") or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return JSONResponse({"ok": False, "msg": "邮箱格式不正确"})
+    if db.q1("SELECT id FROM users WHERE email = ?", (email,)):
+        return JSONResponse({"ok": False, "msg": "该邮箱已注册，直接登录即可"})
+    if not mailer.configured():
+        return JSONResponse({"ok": False, "msg": "管理员还没有配置发信邮箱，暂时无法注册"})
+    row = _code_row(email)
+    now = db.now()
+    if row and now - int(row["created_at"]) < 60:
+        left = 60 - (now - int(row["created_at"]))
+        return JSONResponse({"ok": False, "msg": f"发得太快了，{left} 秒后再试"})
+    code = f"{secrets.randbelow(900000) + 100000}"
+    db.ex(
+        "INSERT INTO email_codes(email, code, purpose, expires_at, tries, created_at) VALUES (?,?,'register',?,0,?) "
+        "ON CONFLICT(email) DO UPDATE SET code=excluded.code, expires_at=excluded.expires_at, "
+        "tries=0, created_at=excluded.created_at",
+        (email, code, now + 600, now),
+    )
+    ok, msg = mailer.send_code(email, code)
+    if not ok:
+        return JSONResponse({"ok": False, "msg": f"发信失败：{msg}"})
+    return JSONResponse({"ok": True, "msg": "验证码已发送，10 分钟内有效"})
 
 
 @app.post("/register", response_class=HTMLResponse)
-def register(request: Request, email: str = Form(...), password: str = Form(...)):
+def register(request: Request, email: str = Form(...), password: str = Form(...),
+             code: str = Form(default="")):
     email = email.strip().lower()
+    code = (code or "").strip()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return render(request, "register.html", error="邮箱格式不正确", smtp_ready=mailer.configured())
     if len(password) < 8:
-        return render(request, "register.html", error="密码至少 8 位")
-    if "@" not in email:
-        return render(request, "register.html", error="邮箱格式不正确")
+        return render(request, "register.html", error="密码至少 8 位", smtp_ready=mailer.configured())
     if db.q1("SELECT id FROM users WHERE email = ?", (email,)):
-        return render(request, "register.html", error="该邮箱已注册")
+        return render(request, "register.html", error="该邮箱已注册", smtp_ready=mailer.configured())
+    row = _code_row(email)
+    if not row:
+        return render(request, "register.html", error="请先获取邮箱验证码", smtp_ready=mailer.configured())
+    if int(row["expires_at"]) < db.now():
+        return render(request, "register.html", error="验证码已过期，请重新获取", smtp_ready=mailer.configured())
+    if int(row["tries"]) >= 6:
+        return render(request, "register.html", error="验证码错误次数过多，请重新获取", smtp_ready=mailer.configured())
+    if not secrets.compare_digest(str(row["code"]), code):
+        db.ex("UPDATE email_codes SET tries = tries + 1 WHERE email = ?", (email,))
+        return render(request, "register.html", error="验证码不正确", smtp_ready=mailer.configured())
 
     uid = db.ex(
         "INSERT INTO users(email, password_hash, created_at) VALUES (?,?,?)",
         (email, ph.hash(password), db.now()),
     )
+    db.ex("DELETE FROM email_codes WHERE email = ?", (email,))
     request.session["uid"] = uid
-    try:
-        key_id, key_text = tailscale.create_phone_key(f"user-{uid} {email}")
-        db.ex(
-            "INSERT INTO auth_keys(user_id, key_id, key_text, created_at) VALUES (?,?,?,?)",
-            (uid, key_id, key_text, db.now()),
-        )
-    except Exception as exc:  # 密钥签发失败不阻塞注册
-        print("create_phone_key failed:", exc)
-    return RedirectResponse("/dashboard", status_code=303)
+    # 新账号还没有绑定手机，直接落到连接向导
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
+    if current_user(request):
+        return RedirectResponse("/console", status_code=303)
     return render(request, "login.html", error=None)
 
 
@@ -164,7 +207,14 @@ def login(request: Request, email: str = Form(...), password: str = Form(...)):
     except VerifyMismatchError:
         return render(request, "login.html", error="账号或密码错误")
     request.session["uid"] = row["id"]
-    return RedirectResponse("/dashboard", status_code=303)
+    return RedirectResponse("/console", status_code=303)
+
+
+@app.get("/logout")
+def logout_get(request: Request):
+    """侧栏是一个普通链接，必须支持 GET；表单 POST 也保留。"""
+    request.session.clear()
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post("/logout")
@@ -175,71 +225,17 @@ def logout(request: Request):
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request):
-    # 旧的 WireGuard 向导已退役，统一走 frp 向导
-    return RedirectResponse("/setup", status_code=303)
+    # 连接流程统一在控制台的「连接向导」里
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
-def _legacy_dashboard(request: Request):
-    user = current_user(request)
-    if not user:
-        return RedirectResponse("/login", status_code=303)
 
-    key_row = db.q1(
-        "SELECT * FROM auth_keys WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user["id"],)
-    )
-    peer = wg.ensure_peer(user["id"]) if config.WG_ENDPOINT else None
-    wg_status = wg.peer_status(peer["pub"]) if peer else {"connected": False, "age": None}
-
-    mine = db.q("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC", (user["id"],))
-    live = {d["name"]: d for d in tailscale.phone_devices()}
-    for d in mine:
-        if d["node_name"] == WG_NODE and peer:
-            d["ip"] = peer["ip"]
-            d["online"] = bool(wg_status.get("connected"))
-            d["live"] = True
-            continue
-        info = live.get(d["node_name"]) or {}
-        d["online"] = info.get("online", False)
-        d["ip"] = info.get("ip") or d["node_ip"] or ""
-        d["live"] = bool(info)
-
-    claimed = {d["node_name"] for d in mine}
-    unclaimed = [d for n, d in live.items() if n not in claimed]
-
-    crops = sorted(p.stem for p in (Path(config.ASSETS_DIR) / "farm").glob("*.png"))
-    return render(
-        request,
-        "dashboard.html",
-        crops=crops,
-        wg_ip=peer["ip"] if peer else None,
-        wg_pub=peer["pub"] if peer else None,
-        wg_server_pub=wg.server_pubkey() if peer else None,
-        wg_status=wg_status,
-        wg_bound=WG_NODE in claimed,
-        wg_endpoint=config.WG_ENDPOINT,
-        key=key_row["key_text"] if key_row else None,
-        key_time=key_row["created_at"] if key_row else None,
-        devices=mine,
-        unclaimed=unclaimed,
-        tailnet=config.TAILNET_NAME,
-    )
-
-
-def _dash_devices(user_id: int, peer: dict | None, wg_state: dict) -> list[dict]:
+def _dash_devices(user_id: int) -> list[dict]:
+    """设备只有一种接法：手机 frpc 主动连到本机远程端口。"""
     mine = db.q("SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC", (user_id,))
-    live = {d["name"]: d for d in tailscale.phone_devices()}
     for d in mine:
-        if d["node_name"] == frp.FRP_NODE:
-            d["ip"] = d["node_ip"] or "127.0.0.1"
-            d["online"] = frp.online(d["hdc_port"] or 0)
-            continue
-        if d["node_name"] == WG_NODE and peer:
-            d["ip"] = peer["ip"]
-            d["online"] = bool(wg_state.get("connected"))
-            continue
-        info = live.get(d["node_name"]) or {}
-        d["online"] = info.get("online", False)
-        d["ip"] = info.get("ip") or d["node_ip"] or ""
+        d["ip"] = d.get("node_ip") or "127.0.0.1"
+        d["online"] = frp.online(d.get("hdc_port") or 0)
     return mine
 
 
@@ -480,24 +476,42 @@ def api_local_model_install(request: Request):
 
 
 def console(request: Request):
-    """连接自检通过后的全功能控制台：布局与桌面版对齐（侧栏 + 顶栏 + 底部日志）。"""
+    """全功能控制台：侧栏 + 顶栏 + 底部日志；第一项是连接向导。"""
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
-    peer = db.q1("SELECT * FROM wg_peers WHERE user_id = ?", (user["id"],))
-    wg_state = wg.peer_status(peer["pub"]) if peer else {"connected": False, "age": None}
-    devices = _dash_devices(user["id"], peer, wg_state)
+    devices = _dash_devices(user["id"])
     session = task_manager.get(user["id"])
     tab = (request.query_params.get("tab") or "farm").strip() or "farm"
     if tab == "wol":
-        # 电脑唤醒（WOL）已弃用：推送改走群机器人，悬浮窗不再是必需。
+        # 电脑唤醒（WOL）已弃用：推送改走邮件，悬浮窗不再是必需。
         return RedirectResponse("/console", status_code=303)
+    if tab != "guide" and not devices:
+        # 还没绑手机，先把连接向导摆在面前，否则后面每页都是空的
+        return RedirectResponse("/console?tab=guide", status_code=303)
+    guide = None
+    if tab == "guide":
+        port = frp.alloc_port(user["id"])
+        dev = db.q1(
+            "SELECT * FROM devices WHERE user_id = ? AND node_name = ?",
+            (user["id"], frp.FRP_NODE),
+        )
+        tcp_port = (dev or {}).get("hdc_port") or port["remote_port"]
+        guide = {
+            "params": frp.params(port["remote_port"]),
+            "remote_port": port["remote_port"],
+            "online": frp.online(port["remote_port"]),
+            "dev": dev,
+            "conf": frp.config_text(port["remote_port"]),
+            "app_hint": config.FRP_APP_HINT,
+            "server": config.FRP_SERVER,
+            "tcp_port": tcp_port,
+            "tcp": _tcp_state("127.0.0.1", int(tcp_port), 1.5) if tcp_port else "closed",
+        }
     return render(
         request,
         "console.html",
         devices=devices,
-        wg_ip=peer["ip"] if peer else None,
-        wg_status=wg_state,
         crops=[{"name": n, "minutes": m} for n, (m, _f) in CROP_PRESETS.items()],
         friend_crops=list(FRIEND_CROP_CHOICES),
         prefs=load_farm_settings(user["id"]),
@@ -505,6 +519,7 @@ def console(request: Request):
         version=config.VERSION if hasattr(config, "VERSION") else "",
         err=request.query_params.get("err", ""),
         tab=tab,
+        guide=guide,
         user_email=user["email"],
         is_admin=_is_admin(user),
         friends=_my_friends(user["id"]) if tab == "friend" else [],
@@ -521,26 +536,16 @@ def regenerate(request: Request):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
-    key_id, key_text = tailscale.create_phone_key(f"user-{user['id']} {user['email']}")
-    db.ex(
-        "INSERT INTO auth_keys(user_id, key_id, key_text, created_at) VALUES (?,?,?,?)",
-        (user["id"], key_id, key_text, db.now()),
-    )
-    return RedirectResponse("/dashboard", status_code=303)
+    # 连接只走 frp，不再签发入网密钥
+    return RedirectResponse("/console?tab=guide&err=现在只走 frp 穿透，不需要入网密钥", status_code=303)
 
 
 @app.post("/device/claim")
-def claim(request: Request, node_name: str = Form(...)):
+def claim(request: Request, node_name: str = Form(default="")):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
-    info = next((d for d in tailscale.phone_devices() if d["name"] == node_name), None)
-    if info:
-        db.ex(
-            "INSERT OR IGNORE INTO devices(user_id, node_name, node_ip, created_at) VALUES (?,?,?,?)",
-            (user["id"], node_name, info["ip"], db.now()),
-        )
-    return RedirectResponse("/dashboard", status_code=303)
+    return RedirectResponse("/console?tab=guide&err=请在连接向导里绑定手机", status_code=303)
 
 
 @app.post("/device/{device_id}/port")
@@ -552,29 +557,13 @@ def set_port(request: Request, device_id: int, hdc_port: int = Form(...)):
         "UPDATE devices SET hdc_port = ? WHERE id = ? AND user_id = ?",
         (hdc_port, device_id, user["id"]),
     )
-    return RedirectResponse("/dashboard", status_code=303)
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
 @app.post("/device/bind-wg")
 def bind_wg(request: Request):
-    """把当前账号的 WireGuard 入网设备绑成一台可操作的手机。"""
-    user = current_user(request)
-    if not user:
-        return RedirectResponse("/login", status_code=303)
-    if not config.WG_ENDPOINT:
-        return RedirectResponse("/dashboard?err=服务端未启用WireGuard", status_code=303)
-    peer = wg.ensure_peer(user["id"])
-    row = db.q1(
-        "SELECT * FROM devices WHERE user_id = ? AND node_name = ?", (user["id"], WG_NODE)
-    )
-    if row:
-        db.ex("UPDATE devices SET node_ip = ? WHERE id = ?", (peer["ip"], row["id"]))
-    else:
-        db.ex(
-            "INSERT INTO devices(user_id, node_name, node_ip, created_at) VALUES (?,?,?,?)",
-            (user["id"], WG_NODE, peer["ip"], db.now()),
-        )
-    return RedirectResponse("/dashboard", status_code=303)
+    # WireGuard 接入方式已移除，保留路由只做跳转，避免旧书签 404
+    return RedirectResponse("/console?tab=guide&err=已取消 WireGuard 接入，请按 frp 向导连接", status_code=303)
 
 
 @app.post("/device/{device_id}/delete")
@@ -583,7 +572,7 @@ def delete_device(request: Request, device_id: int):
     if not user:
         return RedirectResponse("/login", status_code=303)
     db.ex("DELETE FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
-    return RedirectResponse("/dashboard", status_code=303)
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
 @app.get("/setup", response_class=HTMLResponse)
@@ -680,16 +669,74 @@ def test_conn(request: Request, device_id: int):
         return JSONResponse({"ok": False, "msg": f"执行失败: {exc}"})
 
 
-@app.get("/api/wg-status")
-def wg_status_api(request: Request):
+@app.get("/api/link/status")
+def link_status(request: Request):
+    """顶栏用的实时连接状态：frp 在线 + 本机端口可连 + hdc 是否已连上。"""
     user = current_user(request)
     if not user:
         return JSONResponse({"ok": False}, status_code=401)
-    peer = db.q1("SELECT * FROM wg_peers WHERE user_id = ?", (user["id"],))
-    if not peer:
-        return JSONResponse({"ok": True, "connected": False, "age": None, "ip": None})
-    st = wg.peer_status(peer["pub"])
-    return JSONResponse({"ok": True, "ip": peer["ip"], **st})
+    dev = db.q1(
+        "SELECT * FROM devices WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user["id"],)
+    )
+    if not dev or not dev.get("hdc_port"):
+        return JSONResponse({
+            "ok": True, "mode": "frp", "bound": False,
+            "frp_online": frp.online(frp.alloc_port(user["id"])["remote_port"]),
+            "tcp": "closed", "hdc": False, "label": "未绑定手机",
+        })
+    port = int(dev["hdc_port"])
+    tcp = _tcp_state("127.0.0.1", port, 1.2)
+    hdc_ok = False
+    try:
+        code, out = _hdc(user["id"], ["list", "targets"], timeout=6)
+        hdc_ok = f"127.0.0.1:{port}" in (out or "")
+    except Exception:
+        hdc_ok = False
+    if tcp == "open" and hdc_ok:
+        label = "在线"
+    elif tcp == "open":
+        label = "隧道在线 · hdc 未连"
+    else:
+        label = "离线"
+    return JSONResponse({
+        "ok": True, "mode": "frp", "bound": True, "port": port,
+        "frp_online": frp.online(port), "tcp": tcp, "hdc": hdc_ok,
+        "online": tcp == "open" and hdc_ok, "label": label,
+    })
+
+
+@app.post("/api/device/{device_id}/lock-state")
+def lock_state(request: Request, device_id: int):
+    """点亮屏幕看前台是不是锁屏：设了密码时云端注入会被拦，这里给个明确结论。"""
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "未登录"}, status_code=401)
+    d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
+    if not d or not d["hdc_port"]:
+        return JSONResponse({"ok": False, "msg": "请先绑定手机"})
+    endpoint = hdcpool.endpoint_for(user["id"], config.HDC_BIN)
+    try:
+        endpoint.ensure_server()
+        dev = Device(config.HDC_BIN, config.OCR_BIN, f"{_live_ip(d)}:{d['hdc_port']}",
+                      config.USER_DATA_ROOT / str(user["id"]), env=endpoint.env,
+                      lock=endpoint.lock, tag=f"-{user['id']}")
+        dev.connect()
+        dev.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
+        time.sleep(1.5)
+        code, out = _hdc(user["id"], ["shell", "aa", "dump", "-l"], timeout=20)
+        text = out or ""
+        locked = ("ScreenLock" in text) or ("screenlock" in text.lower())
+        # 兼容：部分机型把锁屏记在 settings 里，1 表示已禁用锁屏
+        code2, out2 = _hdc(user["id"], ["shell", "settings", "get", "secure", "lockscreen.disabled"],
+                           timeout=12)
+        if (out2 or "").strip() == "1":
+            locked = False
+        if locked:
+            return JSONResponse({"ok": True, "locked": True,
+                                 "msg": "还停在锁屏界面：到 设置 → 生物识别和密码 关掉锁屏密码"})
+        return JSONResponse({"ok": True, "locked": False, "msg": "没有锁屏拦截，云端可以直接注入点击"})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "locked": None, "msg": f"检测失败：{_zh_hdc(str(exc))}"})
 
 
 @app.post("/api/device/{device_id}/scan-ports")
@@ -765,41 +812,19 @@ def api_devices(request: Request):
     user = current_user(request)
     if not user:
         return JSONResponse({"ok": False}, status_code=401)
-    return JSONResponse({"ok": True, "devices": tailscale.phone_devices()})
+    return JSONResponse({"ok": True, "devices": _dash_devices(user["id"])})
 
 
 @app.get("/harmotail-qr.svg")
 def harmotail_qr():
-    """HarmoTail 下载二维码：现场生成 SVG，不依赖外网 CDN 和图片文件。"""
-    import io
-
-    import qrcode
-    from qrcode.image.svg import SvgPathImage
-
-    img = qrcode.make(config.HARTAIL_URL, image_factory=SvgPathImage, box_size=10, border=2)
-    buf = io.BytesIO()
-    img.save(buf)
-    return Response(
-        buf.getvalue(),
-        media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    # 旧的 Tailscale 客户端二维码已下线，指向连接向导
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
 @app.get("/wgate-qr.svg")
 def wgate_qr():
-    """WGate（鸿蒙原生 WireGuard）应用市场详情页二维码。"""
-    import qrcode
-    from qrcode.image.svg import SvgPathImage
-
-    img = qrcode.make(config.WGATE_URL, image_factory=SvgPathImage, box_size=10, border=2)
-    buf = io.BytesIO()
-    img.save(buf)
-    return Response(
-        buf.getvalue(),
-        media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    # 旧的 WireGuard 客户端二维码已下线
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
 # ---------- hap 远程安装 / 设备自检 ----------
@@ -808,16 +833,8 @@ JOBS: dict[str, dict] = {}
 
 
 def _live_ip(device_row: dict) -> str:
-    """frp 设备固定走 127.0.0.1 上的远程端口；其余回落到 WireGuard / tailnet。"""
-    if device_row.get("node_name") == frp.FRP_NODE:
-        return device_row.get("node_ip") or "127.0.0.1"
-    peer = db.q1("SELECT ip FROM wg_peers WHERE user_id = ?", (device_row["user_id"],))
-    if peer:
-        return peer["ip"]
-    info = next((x for x in tailscale.phone_devices() if x["name"] == device_row["node_name"]), None)
-    if not info:
-        raise RuntimeError("设备不在线：WireGuard 未连接，tailnet 里也找不到")
-    return info["ip"]
+    """只有 frp 一种接法：手机主动连进来，云端走 127.0.0.1 的远程端口。"""
+    return device_row.get("node_ip") or "127.0.0.1"
 
 
 def _hdc(user_id: int, args: list[str], timeout: int = 60) -> tuple[int, str]:
@@ -1041,28 +1058,15 @@ def diagnose(request: Request, device_id: int):
     return JSONResponse({"ok": True, "steps": steps})
 
 
-# ---------- WireGuard 入网 ----------
+# ---------- WireGuard 入网（已下线，只保留跳转） ----------
 @app.get("/wg.conf")
 def wg_conf(request: Request):
-    user = current_user(request)
-    if not user:
-        return RedirectResponse("/login", status_code=303)
-    peer = wg.ensure_peer(user["id"])
-    return Response(
-        wg.conf_text(peer),
-        media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="sfa-phone.conf"'},
-    )
+    return RedirectResponse("/console?tab=guide&err=WireGuard 接入已取消，请改用 frp", status_code=303)
 
 
 @app.get("/wg-qr.svg")
 def wg_qr(request: Request):
-    user = current_user(request)
-    if not user:
-        return Response(status_code=401)
-    peer = wg.ensure_peer(user["id"])
-    return Response(wg.conf_qr_svg(peer), media_type="image/svg+xml",
-                    headers={"Cache-Control": "no-store"})
+    return RedirectResponse("/console?tab=guide", status_code=303)
 
 
 # ---------- 种植偏好（对齐桌面端「已保存」行为） ----------
@@ -1082,7 +1086,11 @@ FARM_DEFAULTS = {
     "friend_interval_ms": 100,
     "friend_crop": ALL_FRIEND_CROPS,
     "friend_fast_mode": False,
-    "screen_off": False,
+    "screen_mode": "awake",  # awake 保持常亮 / off 种植时熄屏 / blink 每轮短暂点亮
+    "screen_off": False,     # 兼容旧偏好，由 screen_mode 派生
+    "keep_awake": True,
+    "blink": False,
+    "harvest_first": False,  # 先采集好友、再休眠（close_star + friend 同时开）
     "notify_planting_blocked": True,
     "notify_disconnect": True,
     "notify_paused": False,
@@ -1105,15 +1113,89 @@ def load_farm_settings(user_id: int) -> dict:
             data.update(json.loads(path.read_text(encoding="utf-8")))
         except Exception:
             pass
+    # 老数据里可能同时开了采集和休眠：没有 harvest_first 就按「二选一」收敛到休眠
+    if data.get("close_star") and data.get("friend") and not data.get("harvest_first"):
+        data["friend"] = False
+    mode = str(data.get("screen_mode") or "").lower()
+    if mode not in ("awake", "off", "blink"):
+        mode = "off" if data.get("screen_off") else "awake"
+        data["screen_mode"] = mode
+    data["screen_off"] = mode in ("off", "blink")
+    data["blink"] = mode == "blink"
+    data["keep_awake"] = mode == "awake"
+    # 指定作物必须有样本图；网页端没有录样本的入口，缺样本时回落到「全部作物」，
+    # 否则采集每轮都会以「请先录入样本」停住。
+    crop = data.get("friend_crop")
+    if crop not in (None, "", ALL_FRIEND_CROPS):
+        try:
+            from friend_harvest import friend_crop_sample_path
+
+            sample = friend_crop_sample_path(config.USER_DATA_ROOT / str(user_id), crop)
+            if not sample.is_file():
+                data["friend_crop"] = ALL_FRIEND_CROPS
+        except Exception:
+            data["friend_crop"] = ALL_FRIEND_CROPS
     return data
 
 
+def _apply_wait_rules(data: dict, patch: dict) -> tuple[dict, str]:
+    """等待策略是三选一，屏幕策略也是三选一，这里把互相冲突的勾选纠正掉。
+
+    返回 (新偏好, 给用户的提示)。前端勾选后立刻按返回的 settings 重绘。
+    """
+    tip = ""
+    # 1) 等待策略：采集 / 休眠 / 先采集再休眠
+    if patch.get("harvest_first"):
+        data["harvest_first"] = True
+        data["close_star"] = True
+        data["friend"] = True
+        tip = "已切到「先采集好友、再休眠」"
+    elif "close_star" in patch and patch.get("close_star") and not patch.get("friend"):
+        # 点「成熟前休眠」就把「等待时采集好友」关掉，两者二选一
+        data["close_star"] = True
+        data["friend"] = False
+        data["harvest_first"] = False
+        tip = "已关闭「等待时采集好友」：它与成熟前休眠二选一；想两样都要就用「先采集好友、再休眠」"
+    elif "friend" in patch and patch.get("friend") and not patch.get("close_star"):
+        data["friend"] = True
+        data["close_star"] = False
+        data["harvest_first"] = False
+        tip = "已关闭「成熟前休眠」：它与等待时采集好友二选一"
+    if not data.get("close_star"):
+        data["harvest_first"] = False
+    if patch.get("harvest_first") is False and data.get("close_star"):
+        data["harvest_first"] = False
+
+    # 2) 屏幕策略：常亮 / 熄屏 / 每轮短暂点亮
+    mode = (patch.get("screen_mode") or "").strip().lower()
+    if mode in ("awake", "off", "blink"):
+        data["screen_mode"] = mode
+        data["keep_awake"] = mode == "awake"
+        data["screen_off"] = mode in ("off", "blink")
+        data["blink"] = mode == "blink"
+        tip = {"awake": "手机将保持常亮",
+               "off": "手机将在种植时熄屏",
+               "blink": "手机将在每轮检查时短暂点亮"}[mode]
+    elif "screen_off" in patch and not mode:
+        # 老版本前端只发 screen_off 布尔
+        if patch.get("screen_off"):
+            data.update(screen_mode="off", keep_awake=False, screen_off=True, blink=False)
+        else:
+            data.update(screen_mode="awake", keep_awake=True, screen_off=False, blink=False)
+    return data, tip
+
+
 def save_farm_settings(user_id: int, patch: dict) -> dict:
+    """保存偏好；返回里带 settings 与 tip（前端据此 toast + 重绘）。"""
     data = load_farm_settings(user_id)
     data.update({k: v for k, v in patch.items() if k in FARM_DEFAULTS})
+    data, _tip = _apply_wait_rules(data, patch)
+    data["_tip"] = _tip
     path = _farm_pref_path(user_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    clean = {k: v for k, v in data.items() if not k.startswith("_")}
+    path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+    data.update(clean)
     return data
 
 
@@ -1168,11 +1250,15 @@ async def task_start(request: Request):
 
     close_star = flag("close_star")
     friend_on = flag("friend")
+    harvest_first = bool(flag("harvest_first")) and close_star and friend_on
     # 成熟前休眠必须能自己把元服务拉回来，这里自动带上「自动打开」，不再要求用户手动勾。
     auto_open = flag("auto_open") or close_star
-    if close_star and friend_on:
-        # 休眠期间元服务是关掉的，采集好友跑不了：以休眠为准，不阻塞任务启动。
+    if close_star and friend_on and not harvest_first:
+        # 二选一：只看休眠。想两样都要，用户会勾「先采集好友、再休眠」。
         friend_on = False
+    screen_mode = (prefs.get("screen_mode") or "").strip().lower()
+    if screen_mode not in ("awake", "off", "blink"):
+        screen_mode = "off" if prefs.get("screen_off") else "awake"
 
     settings = {
         "crop": crop_name,
@@ -1188,6 +1274,11 @@ async def task_start(request: Request):
         "slow": flag("slow"),
         "overlay_when_closed": False,
         "close_star": close_star,
+        "harvest_first": harvest_first,
+        "screen_mode": screen_mode,
+        "keep_awake": screen_mode == "awake",
+        "blink": screen_mode == "blink",
+        "screen_off": screen_mode in ("off", "blink"),
         "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
     }
     save_farm_settings(user["id"], {
@@ -1198,6 +1289,9 @@ async def task_start(request: Request):
         "local_seedbar_model": settings["local_seedbar_model"], "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
+        "harvest_first": settings["harvest_first"], "screen_mode": screen_mode,
+        "keep_awake": settings["keep_awake"], "blink": settings["blink"],
+        "screen_off": settings["screen_off"],
         "device_id": device_id,
     })
 
@@ -1246,7 +1340,8 @@ async def api_save_farm_settings(request: Request):
         return JSONResponse({"ok": False, "msg": "请求体不是 JSON"})
     if not isinstance(patch, dict):
         return JSONResponse({"ok": False, "msg": "请求体不是对象"})
-    return JSONResponse({"ok": True, "settings": save_farm_settings(user["id"], patch)})
+    saved = save_farm_settings(user["id"], patch)
+    return JSONResponse({"ok": True, "settings": saved, "tip": saved.get("_tip") or ""})
 
 
 @app.post("/task/stop")
@@ -1514,8 +1609,6 @@ def api_wol_unpair(request: Request):
 
 @app.post("/api/notify/test")
 def api_notify_test(request: Request):
-    from wol_notifications import WolGardenAlerts
-
     user = current_user(request)
     if not user:
         return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
@@ -1523,42 +1616,59 @@ def api_notify_test(request: Request):
 
     rows = db.q("SELECT * FROM notify_channels WHERE user_id=? AND enabled=1 ORDER BY id", (user["id"],))
     if not rows:
-        return JSONResponse({"ok": False, "msg": "还没有推送渠道，先在下面添加一个群机器人地址"})
-    if rows:
-        sent = []
-        for row in rows:
-            ok, msg = notify_hub.send(row, "星友助手 · 测试推送", "收到这条说明渠道可用。")
-            db.ex("UPDATE notify_channels SET last_at=?, last_ok=?, last_msg=? WHERE id=?",
-                  (db.now(), 1 if ok else 0, msg[:180], row["id"]))
-            sent.append(f"{notify_hub.KINDS.get(row['kind'], row['kind'])}：{'成功' if ok else msg}")
-        ok_all = all("成功" in item for item in sent)
-        return JSONResponse({"ok": ok_all, "msg": "；".join(sent)})
-
-    data_dir = config.USER_DATA_ROOT / str(user["id"])
-    dev = None
-    alerts = None
-    try:
-        dev = _user_device(user)
-        alerts = WolGardenAlerts(data_dir, lambda m: print("[notify]", m))
-        alerts.bind(dev.hdc, dev.device or "")
-        alerts.warn("种植受阻", "网页端测试推送：收到说明推送通道正常。")
-        delivered = alerts.flush(40)
-        if not delivered:
-            return JSONResponse({"ok": False, "msg": "手机未在 40 秒内确认收到，检查 WOL 通知权限与配对"})
-        return JSONResponse({"ok": True, "msg": "手机已确认收到测试推送"})
-    except Exception as exc:
-        return JSONResponse({"ok": False, "msg": str(exc)})
-    finally:
-        if alerts is not None:
-            try:
-                alerts.close()
-            except Exception:
-                pass
+        return JSONResponse({"ok": False, "msg": "还没有收件邮箱，先在下面添加一个"})
+    sent = []
+    for row in rows:
+        ok, msg = notify_hub.send(row, "星友助手 · 测试推送", "收到这条说明邮件通道可用。")
+        db.ex("UPDATE notify_channels SET last_at=?, last_ok=?, last_msg=? WHERE id=?",
+              (db.now(), 1 if ok else 0, msg[:180], row["id"]))
+        sent.append(f"{notify_hub.KINDS.get(row['kind'], row['kind'])}：{'成功' if ok else msg}")
+    ok_all = all("成功" in item for item in sent)
+    return JSONResponse({"ok": ok_all, "msg": "；".join(sent)})
 
 
+# ---------- 管理员：SMTP ----------
+@app.get("/api/admin/smtp")
+def api_admin_smtp_get(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员能改发信设置"}, status_code=403)
+    return JSONResponse({"ok": True, "config": mailer.settings(), "ready": mailer.configured()})
 
-# ---------- 外部推送渠道（飞书 / 钉钉 / 企微 / ntfy / Webhook） ----------
-CHANNEL_KINDS = ("feishu", "dingtalk", "wecom", "ntfy", "webhook")
+
+@app.post("/api/admin/smtp")
+async def api_admin_smtp_save(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员能改发信设置"}, status_code=403)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "msg": "请求体不是对象"})
+    cfg = mailer.save(body)
+    return JSONResponse({"ok": True, "config": cfg, "ready": mailer.configured(),
+                         "msg": "已保存，立即生效"})
+
+
+@app.post("/api/admin/smtp/test")
+async def api_admin_smtp_test(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员能发测试邮件"}, status_code=403)
+    body = await request.json()
+    to = (body.get("to") or user["email"] or "").strip()
+    ok, msg = mailer.send(to, "星友助手 · SMTP 测试", "收到这条说明 SMTP 配置可用。")
+    return JSONResponse({"ok": ok, "msg": msg if not ok else f"已发送到 {to}"})
+
+
+
+# ---------- 外部推送渠道（只保留邮件） ----------
+CHANNEL_KINDS = ("email",)
 
 
 @app.get("/api/notify/channels")
@@ -1603,9 +1713,9 @@ async def api_notify_channel_add(request: Request):
     secret = str(body.get("secret") or "").strip()
     events = body.get("events") or []
     if kind not in CHANNEL_KINDS:
-        return JSONResponse({"ok": False, "msg": "不支持的渠道类型"})
-    if not endpoint.lower().startswith(("http://", "https://")):
-        return JSONResponse({"ok": False, "msg": "地址要以 http:// 或 https:// 开头"})
+        return JSONResponse({"ok": False, "msg": "现在只支持邮件推送"})
+    if kind == "email" and ("@" not in endpoint or "." not in endpoint.split("@")[-1]):
+        return JSONResponse({"ok": False, "msg": "收件邮箱格式不正确"})
     events = [e for e in events if e in ("blocked", "disconnect", "paused", "harvest")]
     count = db.q1("SELECT COUNT(*) AS n FROM notify_channels WHERE user_id=?", (user["id"],))
     if count and count["n"] >= 8:

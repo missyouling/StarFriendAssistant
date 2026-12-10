@@ -1,24 +1,185 @@
-{% extends "base.html" %}
-{% block body %}
-<div class="hero">
-  <h1>鸿蒙星空，跑在服务端</h1>
-  <p class="dim">注册后自动签发 Tailscale 入网密钥，手机装 HarmoTail 入网，服务端通过 tailnet 用 hdc 连接你的手机，网页端配置与运行种植任务。</p>
-  <div class="row" style="margin-top:20px">
-    <a href="/register"><button class="primary">注册并生成密钥</button></a>
-    <a href="/login"><button>已有账号登录</button></a>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#05070f">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<title>星友助手 · 鸿蒙星空托管</title>
+<style>
+:root{--bg:#05070f;--card:rgba(17,24,48,.72);--line:rgba(122,160,255,.16);--line2:rgba(122,160,255,.28);
+  --fg:#e8eeff;--dim:#93a1c9;--small:#7f8db3;--acc:#63e6ff;--ok:#5ff0c8;--warn:#ffd479}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  position:relative;min-height:100vh;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(1080px 660px at 82% -16%, rgba(112,74,230,.36), transparent 66%),
+    radial-gradient(880px 600px at 2% 104%, rgba(0,168,196,.22), transparent 70%),
+    radial-gradient(1.4px 1.4px at 11% 16%, #fff, transparent 60%),
+    radial-gradient(1.3px 1.3px at 31% 44%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.7px 1.7px at 54% 10%, #e8f3ff, transparent 60%),
+    radial-gradient(1.3px 1.3px at 71% 32%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1.6px 1.6px at 86% 58%, #fff, transparent 60%),
+    radial-gradient(1.3px 1.3px at 20% 72%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.7px 1.7px at 62% 82%, #dfefff, transparent 60%),
+    radial-gradient(1.3px 1.3px at 40% 94%, rgba(255,255,255,.7), transparent 60%);
+  opacity:.85}
+body::after{content:"";position:fixed;right:-160px;bottom:-190px;width:560px;height:560px;border-radius:50%;
+  z-index:0;pointer-events:none;
+  background:radial-gradient(circle at 32% 28%, #4a6ee0 0%, #2b3a86 44%, #121a3c 74%, #0a0f22 100%);
+  box-shadow:0 0 110px 14px rgba(90,130,255,.22), inset -30px -20px 70px rgba(0,0,0,.62)}
+body>*{position:relative;z-index:1}
+a{color:var(--acc);text-decoration:none}
+.top{display:flex;align-items:center;justify-content:space-between;padding:18px 34px;max-width:1180px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.4px;font-size:16px}
+.mark{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;font-size:14px;
+  background:linear-gradient(150deg,#8af0ff,#4dded6);color:#04121c;font-weight:900}
+.top nav{display:flex;gap:22px;font-size:13.5px;color:var(--dim)}
+.top nav a{color:var(--dim)} .top nav a:hover{color:#fff}
+.shell{max-width:1180px;margin:0 auto;padding:26px 34px 20px;display:grid;
+  grid-template-columns:1.18fr .82fr;gap:56px;align-items:center}
+h1{font-size:44px;line-height:1.18;margin:0 0 16px;letter-spacing:-.5px}
+h1 em{font-style:normal;background:linear-gradient(100deg,#8af0ff,#9f8bff 68%);-webkit-background-clip:text;
+  background-clip:text;color:transparent}
+.lede{color:#b6c3e0;font-size:15.5px;margin:0 0 26px;max-width:520px}
+.points{list-style:none;padding:0;margin:0 0 26px;display:grid;gap:12px;max-width:520px}
+.points li{display:flex;gap:11px;align-items:flex-start;color:#c7d3ec;font-size:14px}
+.points b{color:#fff;font-weight:600}
+.dot{flex:0 0 22px;height:22px;border-radius:7px;display:grid;place-items:center;font-size:12px;
+  background:rgba(99,230,255,.12);border:1px solid rgba(99,230,255,.3);color:var(--acc)}
+.shot{margin-top:8px;border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  background:rgba(6,10,24,.7);box-shadow:0 30px 60px -40px #000}
+.shot img{display:block;width:100%;height:auto}
+.shot .cap{padding:9px 14px;font-size:12px;color:var(--small);border-top:1px solid var(--line)}
+
+.login{background:linear-gradient(180deg,rgba(20,28,56,.92),rgba(11,16,34,.94));
+  border:1px solid var(--line2);border-radius:20px;padding:26px 24px 22px;
+  box-shadow:0 34px 70px -40px rgba(0,0,0,.95), 0 0 0 1px rgba(99,230,255,.05) inset}
+.login h2{margin:0 0 4px;font-size:19px}
+.login .sub{color:var(--small);font-size:12.5px;margin-bottom:18px}
+.field{margin-bottom:13px}
+.field label{display:block;font-size:12.5px;color:var(--dim);margin-bottom:6px}
+.field input{width:100%;height:42px;padding:0 13px;border-radius:11px;color:var(--fg);font-size:14px;
+  border:1px solid rgba(122,160,255,.22);background:rgba(6,10,24,.9);font-family:inherit}
+.field input:focus{outline:none;border-color:rgba(99,230,255,.72);box-shadow:0 0 0 3px rgba(99,230,255,.12)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 18px;
+  border-radius:11px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--fg);
+  font-size:14px;font-family:inherit;cursor:pointer}
+.btn:hover{border-color:rgba(99,230,255,.4);background:rgba(99,230,255,.1)}
+.btn.primary{width:100%;background:linear-gradient(180deg,#8af0ff,#4dded6);border-color:transparent;
+  color:#04121c;font-weight:800}
+.btn.primary:hover{filter:brightness(1.05)}
+.errbar{background:rgba(255,120,140,.1);border:1px solid rgba(255,120,140,.4);color:#ffc7d0;
+  border-radius:10px;padding:8px 12px;font-size:12.5px;margin-bottom:12px}
+.split{display:flex;align-items:center;gap:12px;color:var(--small);font-size:12px;margin:16px 0 12px}
+.split::before,.split::after{content:"";flex:1;height:1px;background:var(--line)}
+.mini{font-size:12.5px;color:var(--small);text-align:center;line-height:1.8}
+.mini a{color:var(--acc)}
+
+.sect{max-width:1180px;margin:0 auto;padding:36px 34px 70px}
+.sect h3{font-size:13px;letter-spacing:.16em;color:var(--small);font-weight:600;margin:0 0 18px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.c{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 18px 16px}
+.c b{display:block;font-size:15px;margin-bottom:6px}
+.c p{margin:0;color:var(--dim);font-size:13px;line-height:1.75}
+.c .n{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--acc);letter-spacing:.1em}
+.foot{max-width:1180px;margin:0 auto;padding:0 34px 44px;color:var(--small);font-size:12px;
+  display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media (max-width:980px){
+  .shell{grid-template-columns:1fr;gap:34px;padding:14px 20px 8px}
+  h1{font-size:34px}
+  .top{padding:14px 20px}
+  .sect{padding:26px 20px 50px}
+  .cards{grid-template-columns:1fr}
+  .foot{padding:0 20px 36px}
+}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand"><span class="mark">星</span>星友助手</div>
+  <nav>
+    <a href="#how">怎么用</a>
+    <a href="#why">能力</a>
+    <a href="/register">注册</a>
+    <a href="#login">登录</a>
+  </nav>
+</div>
+
+<div class="shell">
+  <div>
+    <h1>手机放在家里，<br><em>鸿蒙星空在云端跑</em></h1>
+    <p class="lede">星友助手把「种地、收菜、加好友、采集好友」这些重复动作搬到服务器上。
+      手机只负责开着元服务，其余交给云端调度，熄屏也能跑。</p>
+
+    <ul class="points">
+      <li><span class="dot">1</span><span><b>手机主动连云</b> · 一条 frp 隧道穿到服务器，不用公网 IP，也不用改路由器。</span></li>
+      <li><span class="dot">2</span><span><b>成熟前自动休眠</b> · 播种完关掉元服务省电，到点自己拉起、收获、再关。</span></li>
+      <li><span class="dot">3</span><span><b>结果推到邮箱</b> · 播种、收获、断连、受阻都发邮件，出门也能知道进度。</span></li>
+    </ul>
+
+    <div class="shot">
+      <img src="/static/hero-console.jpg" alt="星友助手控制台">
+      <div class="cap">控制台 · 实时画面、运行选项与底部实时日志</div>
+    </div>
+  </div>
+
+  <div>
+    <div class="login" id="login">
+      <h2>登录控制台</h2>
+      <div class="sub">用注册邮箱和密码登录，登录后直接进控制台</div>
+      {% if error %}<div class="errbar">{{ error }}</div>{% endif %}
+      <form method="post" action="/login">
+        <div class="field">
+          <label>邮箱</label>
+          <input name="email" type="email" autocomplete="username" placeholder="you@example.com" required>
+        </div>
+        <div class="field">
+          <label>密码</label>
+          <input name="password" type="password" autocomplete="current-password" placeholder="至少 8 位" required>
+        </div>
+        <button class="btn primary" type="submit">登录</button>
+      </form>
+      <div class="split">还没有账号</div>
+      <a class="btn" href="/register" style="width:100%">用邮箱注册</a>
+      <div class="mini" style="margin-top:14px">
+        注册需要邮箱验证码{% if not smtp_ready %} · <span style="color:var(--warn)">管理员还没配置发信邮箱</span>{% endif %}
+      </div>
+    </div>
   </div>
 </div>
-<div class="card">
-  <h2>怎么用</h2>
-  <ol class="steps">
-    <li>注册账号，页面会给出一次性 Tailscale 密钥（tskey-auth-…）。</li>
-    <li>手机扫码下载 HarmoTail，用该密钥登录入网（自动打上 <code>tag:phone</code>）。</li>
-    <li>手机打开「无线调试」，记下 IP:端口，在控制台填入。</li>
-    <li>点「测试连接」验证 hdc 通，再启动种植任务。</li>
-  </ol>
-  <div class="row" style="align-items:center;gap:16px;margin-top:14px">
-    <img src="/harmotail-qr.svg" alt="HarmoTail 下载二维码" style="width:110px;height:110px;background:#fff;padding:5px;border-radius:10px">
-    <div class="dim">HarmoTail 下载（手机扫码）<br><a href="{{ harmotail_url }}" target="_blank" rel="noreferrer">{{ harmotail_url }}</a></div>
+
+<div class="sect" id="how">
+  <h3>怎么用</h3>
+  <div class="cards">
+    <div class="c"><span class="n">STEP 01</span><b>注册并登录</b>
+      <p>邮箱收验证码完成注册，登录后直接落在控制台的「连接向导」，不用到处找入口。</p></div>
+    <div class="c"><span class="n">STEP 02</span><b>手机装 frp 客户端</b>
+      <p>按向导把服务器地址、Token、远程端口填进手机端；手机连上后，向导里的状态会自己变绿。</p></div>
+    <div class="c"><span class="n">STEP 03</span><b>绑手机、开跑</b>
+      <p>填无线调试端口绑定设备，选作物和成熟时间就能启动；顶栏实时显示在线/离线。</p></div>
   </div>
 </div>
-{% endblock %}
+
+<div class="sect" id="why" style="padding-top:0">
+  <h3>它能做什么</h3>
+  <div class="cards">
+    <div class="c"><span class="n">FARM</span><b>自动种植</b>
+      <p>识别地块、读倒计时、批量点击，按作物自动同步成熟时间；异常自动重连。</p></div>
+    <div class="c"><span class="n">FRIEND</span><b>好友添加与采集</b>
+      <p>好友 ID 清单 + 公共仓库；等待期去好友家找剪刀采集，可设只采集或先采集再休眠。</p></div>
+    <div class="c"><span class="n">POWER</span><b>屏幕与省电</b>
+      <p>保持常亮、等待期熄屏、每轮短暂点亮三种策略，按手机放家里还是随身带来选。</p></div>
+  </div>
+</div>
+
+<div class="foot">
+  <span>星友助手 · 个人自建，跑在自己的服务器上</span>
+  <span>只连接你自己授权的手机</span>
+</div>
+</body>
+</html>

@@ -26,6 +26,8 @@ class WebFarmRunner(FarmRunner):
     """
 
     close_star = False
+    harvest_first = False
+    blink = False
     notify_hook = None
 
     def _emit_notify(self, event, title, text=""):
@@ -55,14 +57,33 @@ class WebFarmRunner(FarmRunner):
                                      f"预计 {seconds / 60:.0f} 分钟后成熟并检查。")
                 deadline = time.monotonic() + seconds
                 self.log(f"等待 {seconds:g} 秒后再次检查；可随时暂停。")
-                # 休眠调度：只要进入等待就关掉元服务，不限于刚播种的那一轮。
-                if self.close_star and not self.retry_soon:
-                    self.close_star_while_waiting()
+                # 采集与休眠的顺序：先采集（元服务还在前台），采集完再关星空；
+                # 只开休眠时不采集，只开采集时不休眠。
                 if self.friend_harvest and not self.retry_soon:
                     from friend_harvest import FriendHarvester
 
-                    FriendHarvester(self).run(deadline)
+                    if self.harvest_first:
+                        # 采集要按页面走十几步，别让很短的等待把它截断
+                        deadline = max(deadline, time.monotonic() + 180)
+                    try:
+                        FriendHarvester(self).run(deadline)
+                    except FarmStopped as exc:
+                        if self.stop.is_set():
+                            raise
+                        # 采集自己停住（额度用完、找不到返回按钮等）：不能把任务一起带走
+                        self.log(f"好友采集没跑完：{exc}")
+                        self._reset_to_garden()
+                    except Exception as exc:
+                        self.log(f"好友采集异常：{exc}")
+                        self._reset_to_garden()
+                if self.close_star and not self.retry_soon:
+                    if self.harvest_first and self.friend_harvest and deadline - time.monotonic() < 30:
+                        # 采集把等待时间吃掉了：补一段休眠，否则关了立刻又拉起
+                        deadline = time.monotonic() + 60
+                        self.log("采集结束，补 1 分钟休眠缓冲。")
+                    self.close_star_while_waiting()
                 self.wait(max(0, deadline - time.monotonic()))
+                self._blink_if_needed()
             except FarmStopped as exc:
                 if not self.stop.is_set():
                     self.diagnostic(str(exc))
@@ -70,6 +91,26 @@ class WebFarmRunner(FarmRunner):
             except Exception as exc:
                 self.diagnostic(str(exc))
                 raise
+
+    def _reset_to_garden(self) -> None:
+        """采集停在好友页/好友花园时，关掉元服务让下一轮重新拉起，回到自己的花园首页。"""
+        try:
+            self.device.command("shell", "aa", "force-stop", STAR_BUNDLE, check_output=False)
+            time.sleep(1)
+            self.log("已重置元服务：下一轮会重新拉起并回到自己的花园。")
+        except Exception as exc:
+            self.log(f"重置元服务失败（不影响下一轮重试）：{exc}")
+
+    def _blink_if_needed(self) -> None:
+        """每轮短暂点亮：等待期是熄屏的，检查前把屏幕点亮一小会儿再读界面。"""
+        if not self.blink or self.device is None:
+            return
+        try:
+            self.device.command("shell", "power-shell", "wakeup", check_output=False)
+            time.sleep(2)
+            self.log("已点亮屏幕，准备本轮检查。")
+        except Exception as exc:
+            self.log(f"点亮屏幕失败（不影响继续）：{exc}")
 
     def close_star_while_waiting(self) -> None:
         try:
@@ -122,6 +163,7 @@ class TaskSession:
         self.state = "starting"
         self.idle_released = False
         self.screen_off = False
+        self.blink = False
         self.error = ""
         self.started = time.time()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -164,6 +206,16 @@ class TaskSession:
             except Exception:
                 data = {}
         s = self.settings
+        friend_crop = data.get("friend_crop") or "全部作物"
+        if friend_crop != "全部作物":
+            # 网页端没有录样本的入口：样本缺失就按「全部作物」跑，别整轮停住
+            try:
+                from friend_harvest import friend_crop_sample_path
+
+                if not friend_crop_sample_path(self.paths["data"], friend_crop).is_file():
+                    friend_crop = "全部作物"
+            except Exception:
+                friend_crop = "全部作物"
         return {
             "click_interval_ms": float(data.get("interval_ms", s.get("interval", 0.6) * 1000)),
             "device_batch": bool(data.get("device_batch", s.get("device_batch", True))),
@@ -173,7 +225,7 @@ class TaskSession:
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
             "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
             "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
-            "friend_crop": data.get("friend_crop") or "全部作物",
+            "friend_crop": friend_crop,
             "friend_refresh_speed": int(data.get("friend_refresh_speed", 500)),
         }
 
@@ -201,6 +253,7 @@ class TaskSession:
             settings_provider=self._live_settings,
         )
         runner.close_star = bool(s.get("close_star", False))
+        runner.harvest_first = bool(s.get("harvest_first", False))
         runner.notify_hook = self._notify
         return runner
 
@@ -218,7 +271,7 @@ class TaskSession:
         endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting"):
             time.sleep(45)
-            if getattr(self, "screen_off", False):
+            if getattr(self, "screen_off", False) and not getattr(self, "blink", False):
                 # 熄屏托管下不要再把屏幕点亮
                 try:
                     device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
@@ -338,11 +391,16 @@ class TaskSession:
                             wol_port=WOL_PORT_BASE + self.user_id % 500)
             device.connect()
             self.log(f"连接成功，屏幕 {device.screen_size}")
-            self.screen_off = bool(self.settings.get("screen_off"))
+            mode = str(self.settings.get("screen_mode") or "").lower()
+            if mode not in ("awake", "off", "blink"):
+                mode = "off" if self.settings.get("screen_off") else "awake"
+            self.screen_off = mode in ("off", "blink")
+            self.blink = mode == "blink"
             if self.screen_off:
                 device.auto_wake_on_dark = True
                 self._sleep_screen(device)
-                self.log("息屏托管已开启：屏幕关闭，元服务照常截图与点击。")
+                self.log("屏幕策略：等待期熄屏，元服务照常截图与点击。"
+                         if mode == "off" else "屏幕策略：等待期熄屏，每轮检查前短暂点亮。")
             else:
                 self._keep_awake(device)
             threading.Thread(target=self._awake_watchdog, args=(device,), daemon=True).start()

@@ -1,0 +1,135 @@
+<div class="head">
+  <div>
+    <h1 class="title">连接向导</h1>
+    <div class="sub">手机装 frp 客户端 → 填参数连上云端 → 关掉锁屏密码 → 绑定手机开跑。全部在这一页。</div>
+  </div>
+  <div class="head-actions">
+    <span class="state {% if guide.online %}run{% endif %}" id="guideOnline">
+      {% if guide.online %}隧道已上线{% else %}等待手机连入{% endif %}
+    </span>
+    <span class="state" id="guideTcp">端口 {{ guide.tcp_port }} · {% if guide.tcp == 'open' %}可连{% else %}未监听{% endif %}</span>
+  </div>
+</div>
+
+<div class="guide-steps">
+  <div class="step">
+    <b>1 · 装 frp 客户端</b>
+    <span>手机装「{{ guide.app_hint }}」</span>
+  </div>
+  <div class="step {% if guide.online %}done{% else %}now{% endif %}">
+    <b>2 · 填穿透参数</b>
+    <span>{% if guide.online %}已连上云端{% else %}照抄下面的参数{% endif %}</span>
+  </div>
+  <div class="step {% if guide.tcp == 'open' %}done{% else %}now{% endif %}">
+    <b>3 · 关锁屏密码</b>
+    <span>不然云端点不动屏幕</span>
+  </div>
+  <div class="step {% if guide.dev %}done{% else %}now{% endif %}">
+    <b>4 · 绑定手机</b>
+    <span>{% if guide.dev %}已绑定 {{ guide.dev.hdc_port }}{% else %}填端口后绑定{% endif %}</span>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <span class="glyph">🛰️</span><span class="section">① frp 穿透参数</span>
+    <span class="spacer"></span>
+    <span class="state {% if guide.online %}run{% endif %}">{% if guide.online %}在线{% else %}离线{% endif %}</span>
+  </div>
+  <div class="grid2">
+    <div>
+      <table class="kv">
+        <tr><td>服务器地址</td><td><code>{{ guide.params.server }}</code></td></tr>
+        <tr><td>服务器端口</td><td><code>{{ guide.params.server_port }}</code></td></tr>
+        <tr><td>Token</td><td><code>{{ guide.params.token }}</code></td></tr>
+        <tr><td>代理类型</td><td><code>tcp</code></td></tr>
+        <tr><td>本地 IP</td><td><code>{{ guide.params.local_ip }}</code></td></tr>
+        <tr><td>本地端口</td><td>手机「无线调试」页显示的端口</td></tr>
+        <tr><td>远程端口</td><td><code>{{ guide.params.remote_port }}</code>（专属，别改）</td></tr>
+      </table>
+      <div class="hint" style="margin-top:10px">
+        华为应用市场搜 <b>{{ guide.app_hint }}</b>；搜不到就用卓易通装安卓版 frpc，参数完全一样。
+      </div>
+    </div>
+    <div>
+      <div class="hint" style="margin-bottom:8px">TOML 配置（改 localPort 后启动）</div>
+      <pre id="frpConf" style="max-height:230px">{{ guide.conf }}</pre>
+      <div class="head-actions" style="margin-top:10px">
+        <button class="btn sm" onclick="copyFrp(this)">复制配置</button>
+        <button class="btn sm" onclick="refreshGuide()">刷新状态</button>
+        <a class="btn sm" href="/frp-qr.svg" target="_blank" rel="noopener">配置二维码</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card" style="border-color:rgba(255,212,121,.35)">
+  <div class="card-head">
+    <span class="glyph">🔓</span><span class="section">② 关掉锁屏密码（重要）</span>
+    <span class="spacer"></span>
+    <span class="state" id="lockState">未检测</span>
+  </div>
+  <div class="hint" style="line-height:1.9">
+    云端点击、滑动都靠 hdc 注入。手机一旦锁屏且设了密码，注入会被安全键盘拦下，
+    表现就是「命令成功但屏幕没反应」。把锁屏密码关掉，是无人值守能跑通的前提。
+  </div>
+  <ol class="steps" style="margin:12px 0 0;line-height:2">
+    <li>手机：设置 → 生物识别和密码 → 关闭锁屏密码（会提示清除指纹/人脸，确认即可）。</li>
+    <li>回到这里点「检测锁屏状态」，显示「已关闭」就对了。</li>
+    <li>不想关密码也可以：每次跑任务前手动解锁并停在星空界面，任务会尽量不熄屏。</li>
+  </ol>
+  <div class="head-actions" style="margin-top:12px">
+    {% if guide.dev %}
+    <button class="btn sm" onclick="checkLock(this)">检测锁屏状态</button>
+    {% else %}
+    <span class="hint">先绑定手机，才能检测。</span>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <span class="glyph">📶</span><span class="section">③ 无线调试端口与绑定</span>
+    <span class="spacer"></span>
+    <span class="state {% if guide.dev %}run{% endif %}">{% if guide.dev %}已绑定{% else %}未绑定{% endif %}</span>
+  </div>
+  <div class="hint" style="line-height:1.9">
+    路径：设置 → 系统和更新 → 开发人员选项 → 无线调试，打开后页面会显示 <code>IP:端口</code>，
+    <b>只取端口那个数字</b>。纯移动数据下可能不显示端口，填上次记下的端口也能连。
+  </div>
+  <form method="post" action="/device/bind-frp" style="margin-top:12px">
+    <div class="grid3">
+      <div class="field">
+        <label>无线调试端口</label>
+        <input class="f" name="hdc_port" placeholder="例如 42555" value="{{ guide.dev.hdc_port if guide.dev else '' }}">
+      </div>
+      <div class="field">
+        <label>远程端口（服务端分配）</label>
+        <input class="f" value="{{ guide.remote_port }}" readonly>
+      </div>
+      <div class="field">
+        <label>&nbsp;</label>
+        <button class="btn primary" style="width:100%;height:36px">{% if guide.dev %}更新绑定{% else %}绑定并进入控制台{% endif %}</button>
+      </div>
+    </div>
+  </form>
+  <div class="head-actions" style="margin-top:6px">
+    {% if guide.dev %}
+    <button class="btn sm" onclick="testConn({{ guide.dev.id }}, this)">测试连接</button>
+    <button class="btn sm" onclick="shot({{ guide.dev.id }}, this)">看一眼手机画面</button>
+    <span class="hint" id="r{{ guide.dev.id }}"></span>
+    {% endif %}
+  </div>
+  {% if guide.dev %}
+  <img id="shot{{ guide.dev.id }}" alt="手机实时画面" style="display:none;margin-top:12px;max-width:260px;border-radius:12px;border:1px solid var(--line)">
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🧩</span><span class="section">常见问题</span></div>
+  <div class="hint" style="line-height:1.9">
+    <b>端口填了但连不上</b>：确认手机端代理显示「运行中」，且 localPort 与无线调试页一致。<br>
+    <b>远程端口能连但 hdc 报未授权</b>：手机上重新点一次「允许调试」。<br>
+    <b>手机重启后</b>：无线调试端口会变，回到本页改端口再保存，不用重新注册。
+  </div>
+</div>

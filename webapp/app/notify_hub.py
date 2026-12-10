@@ -17,11 +17,7 @@ TIMEOUT = 8
 UA = "StarFriendAssistant/1.0"
 
 KINDS = {
-    "feishu": "飞书群机器人",
-    "dingtalk": "钉钉群机器人",
-    "wecom": "企业微信群机器人",
-    "ntfy": "ntfy 推送",
-    "webhook": "通用 Webhook",
+    "email": "邮件",
 }
 
 EVENTS = {
@@ -74,13 +70,17 @@ def _signed_dingtalk(url, secret):
 
 def send(channel, title, text=""):
     """发一条消息，返回 (ok, 说明)，不抛异常。"""
-    kind = (channel.get("kind") or "webhook").strip().lower()
+    kind = (channel.get("kind") or "email").strip().lower()
     url = (channel.get("endpoint") or "").strip()
     secret = (channel.get("secret") or "").strip()
     body = (title + "\n" + text).strip() if text else title
     if not url:
-        return False, "未填地址"
+        return False, "未填收件邮箱"
     try:
+        if kind == "email":
+            from . import mailer
+
+            return mailer.send(url, title, text or title)
         if kind == "feishu":
             _, resp = _post(url, {"msg_type": "text", "content": {"text": body}})
             return _verdict(resp, ("code", "StatusCode"), ("msg", "StatusMessage"))
@@ -101,6 +101,9 @@ def send(channel, title, text=""):
 
 def mask(url):
     url = (url or "").strip()
+    if "@" in url:
+        # 收件邮箱是用户自己的，原样显示才方便核对
+        return url
     if len(url) <= 24:
         return url
     return url[:18] + "…" + url[-6:]

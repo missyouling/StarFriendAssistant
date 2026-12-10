@@ -264,6 +264,23 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 .toast.out{opacity:0;transform:translateY(6px);transition:all .25s ease}
 @keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px}
+
+/* 连接向导 */
+.guide-steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 16px}
+.guide-steps .step{background:linear-gradient(180deg,rgba(18,26,52,.9),rgba(10,15,32,.9));
+  border:1px solid var(--line);border-radius:12px;padding:10px 12px;color:var(--small);font-size:12px;line-height:1.5}
+.guide-steps .step b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px;font-weight:600}
+.guide-steps .step.now{border-color:rgba(99,230,255,.5);box-shadow:0 0 0 1px rgba(99,230,255,.28) inset}
+.guide-steps .step.done b{color:#4fdcc0}
+.kv{width:100%;border-collapse:collapse;font-size:13px}
+.kv td{border-bottom:1px solid var(--line);padding:7px 4px;vertical-align:top}
+.kv td:first-child{color:var(--small);width:96px;white-space:nowrap}
+.kv code{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#a9ecff;
+  background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border-radius:6px;padding:1px 6px}
+.card pre{background:rgba(6,10,24,.9);border:1px solid var(--line);border-radius:10px;padding:12px;
+  overflow:auto;margin:0;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.6;color:#b8cadf}
+.state.bad{color:#2a0d12;background:linear-gradient(180deg,#ff9db0,#ff7089);border-color:transparent;font-weight:700}
+@media(max-width:860px){.guide-steps{grid-template-columns:1fr 1fr}}
 @media (max-width:860px){.grid2{grid-template-columns:1fr} .dock{left:0;padding:0 12px}}
 
 /* 窄屏：侧栏改成顶部横条，避免内容被挤成一列字 */
@@ -290,6 +307,8 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 <div class="shell">
   <aside class="rail">
     <div class="brand"><span class="mark">星</span>星友助手</div>
+    <div class="group">开始</div>
+    <a class="nav {% if tab == 'guide' %}on{% endif %}" href="/console?tab=guide"><span class="ico">🧭</span>连接向导</a>
     <div class="group">任务</div>
     <a class="nav {% if tab == 'farm' %}on{% endif %}" href="/console"><span class="ico">🌱</span>自动种植</a>
     <a class="nav {% if tab == 'friend' %}on{% endif %}" href="/console?tab=friend"><span class="ico">👥</span>好友添加</a>
@@ -304,19 +323,21 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 
   <div class="main">
     <div class="bar">
-      <div class="crumb">任务<span class="sep">›</span>{% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</div>
+      <div class="crumb">{% if tab == 'guide' %}开始{% else %}任务{% endif %}<span class="sep">›</span>{% if tab == 'guide' %}连接向导{% elif tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</div>
       <div class="bar-right">
-        <span class="state">● TCP 连接模式</span>
-        {% if devices %}<span class="state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
+        <span class="state" id="linkTag" title="frp 隧道 + hdc 连接状态，每 5 秒刷新一次">● TCP 连接模式 · 检测中</span>
         <span class="state" id="capacityTag" title="当前运行任务 / 服务端上限">并发 –</span>
-        <button class="btn" onclick="openWizard()">连接向导</button>
+        <a class="btn" href="/console?tab=guide">连接向导</a>
       </div>
     </div>
 
     <div class="page">
       {% if err %}<div class="errbar">⚠️ {{ err }}</div>{% endif %}
 
-      {% if tab == 'friend' %}
+      {% if tab == 'guide' %}
+      {% include "_page_guide.html" %}
+
+      {% elif tab == 'friend' %}
       <div class="head">
         <div>
           <h1 class="title">好友添加</h1>
@@ -467,7 +488,57 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       </div>
 
       <div class="card">
-        <div class="card-head"><span class="glyph">🧩</span><span class="section">运行选项</span></div>
+        <div class="card-head"><span class="glyph">⏳</span><span class="section">等待时做什么（三选一）</span></div>
+        <div class="grid3">
+          <label class="check">
+            <input type="radio" name="waitMode" data-wait="friend"
+                   {% if prefs.friend and not prefs.close_star %}checked{% endif %}
+                   onchange="saveWait('friend', this)">
+            <span>等待时采集好友<span class="desc">种植等待期间去好友家找剪刀采集；与休眠互斥</span></span>
+          </label>
+          <label class="check">
+            <input type="radio" name="waitMode" data-wait="sleep"
+                   {% if prefs.close_star and not prefs.harvest_first %}checked{% endif %}
+                   onchange="saveWait('sleep', this)">
+            <span>成熟前休眠（关掉元服务）<span class="desc">播种后关掉元服务省电，到点自动拉起、收获、再关</span></span>
+          </label>
+          <label class="check">
+            <input type="radio" name="waitMode" data-wait="harvest"
+                   {% if prefs.harvest_first %}checked{% endif %}
+                   onchange="saveWait('harvest', this)">
+            <span>先采集好友、再休眠<span class="desc">采集结束才关元服务，两样都要就选这个</span></span>
+          </label>
+        </div>
+        <div class="hint" id="waitTip">采集与休眠二选一：点「成熟前休眠」会自动关掉「等待时采集好友」。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">🔆</span><span class="section">手机屏幕（三选一）</span></div>
+        <div class="grid3">
+          <label class="check">
+            <input type="radio" name="screenMode" data-screen="awake"
+                   {% if prefs.screen_mode == 'awake' or (not prefs.screen_mode and not prefs.screen_off) %}checked{% endif %}
+                   onchange="saveScreen('awake', this)">
+            <span>保持常亮<span class="desc">唤醒并临时把息屏时间拉长，适合插着电放在桌上</span></span>
+          </label>
+          <label class="check">
+            <input type="radio" name="screenMode" data-screen="off"
+                   {% if prefs.screen_mode == 'off' or (not prefs.screen_mode and prefs.screen_off) %}checked{% endif %}
+                   onchange="saveScreen('off', this)">
+            <span>种植时手机熄屏<span class="desc">等待期熄屏，需要读界面时靠自愈点亮一次</span></span>
+          </label>
+          <label class="check">
+            <input type="radio" name="screenMode" data-screen="blink"
+                   {% if prefs.screen_mode == 'blink' %}checked{% endif %}
+                   onchange="saveScreen('blink', this)">
+            <span>每轮短暂点亮<span class="desc">等待期熄屏，每轮检查前点亮几秒再读界面，最省电也最稳</span></span>
+          </label>
+        </div>
+        <div class="hint" id="screenTip">三选一，切换后下一轮生效。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">🧩</span><span class="section">其它运行选项</span></div>
         <div class="grid3">
           {% set opts = [
             ('device_batch','设备端批量点击','一条命令最多 24 次，暂停在本组结束后生效', false),
@@ -477,10 +548,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('local_seedbar_model','定位失败时使用本地模型（作物栏）',
              '已安装，定位失败时用视觉模型校准作物栏' if local_model.installed else '未安装：管理员可在下方安装（约 3.1 GB）',
              not local_model.installed),
-            ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false),
-            ('friend','等待时采集好友','种植等待期间自动去好友家采集；与「成熟前休眠」互斥，两者都开时按休眠处理', false),
-            ('close_star','成熟前休眠（关掉元服务）','播种成功后直接关掉元服务，不占 CPU；到点自动拉起、收获、再关掉，循环往复', false),
-            ('screen_off','种植时手机熄屏','屏幕熄灭也能驱动元服务；每轮检查会短暂点亮一次读取界面，其余时间保持熄屏', false)
+            ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
           ] %}
           {% for key,label,desc,dim in opts %}
           <label class="check {% if dim %}off{% endif %}">
@@ -568,28 +636,6 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
   </div>
 </div>
 
-<div class="wiz-mask" id="wizMask" hidden onclick="if(event.target===this)closeWizard()">
-  <div class="wiz" role="dialog" aria-modal="true" aria-labelledby="wizTitle">
-    <div class="wiz-head">
-      <div class="wiz-title" id="wizTitle">连接向导<span class="wiz-sub">手机 → 云端穿透 → 绑定</span></div>
-      <button class="btn sm" onclick="closeWizard()">关闭</button>
-    </div>
-    <div class="wiz-steps">
-      <span class="ws" id="ws1">1 · 装穿透客户端</span>
-      <span class="ws" id="ws2">2 · 填穿透参数</span>
-      <span class="ws" id="ws3">3 · 开无线调试</span>
-      <span class="ws" id="ws4">4 · 绑定手机</span>
-    </div>
-    <div class="wiz-body" id="wizBody">
-      <div class="wiz-loading">正在读取本账号的穿透参数…</div>
-    </div>
-    <div class="wiz-foot">
-      <span>参数按账号分配，换账号不会串线；隧道只走手机主动发起的连接。</span>
-      <a class="btn sm" href="/setup" target="_blank" rel="noopener">完整说明页</a>
-    </div>
-  </div>
-</div>
-
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script>
@@ -605,6 +651,95 @@ function onCropChange(sel){
 function cropMinutes(name){
   const c = CROPS.find(x => x.name === name);
   return c ? c.minutes : 3;
+}
+
+// 等待策略 / 屏幕策略：单选即保存，服务端会纠正冲突并回 tip
+async function postSettings(patch){
+  try{
+    const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(patch)});
+    const j = await r.json();
+    if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
+    applySettings(j.settings || {});
+    return j;
+  }catch(e){
+    toast('保存失败：' + (e.message || e), 'err');
+    return null;
+  }
+}
+function applySettings(s){
+  document.querySelectorAll('[data-wait]').forEach(el=>{
+    const k = el.dataset.wait;
+    el.checked = k === 'harvest' ? !!s.harvest_first
+               : k === 'sleep' ? (!!s.close_star && !s.harvest_first)
+               : (!!s.friend && !s.close_star);
+  });
+  document.querySelectorAll('[data-screen]').forEach(el=>{
+    const mode = s.screen_mode || (s.screen_off ? 'off' : 'awake');
+    el.checked = el.dataset.screen === mode;
+  });
+}
+async function saveWait(mode, el){
+  const patch = mode === 'harvest' ? {harvest_first: true}
+    : mode === 'sleep' ? {close_star: true, friend: false, harvest_first: false}
+    : {friend: true, close_star: false, harvest_first: false};
+  el.disabled = true;
+  const j = await postSettings(patch);
+  el.disabled = false;
+  if(j) toast(j.tip || '已切换');
+}
+async function saveScreen(mode, el){
+  el.disabled = true;
+  const j = await postSettings({screen_mode: mode});
+  el.disabled = false;
+  if(j) toast(j.tip || '已切换屏幕策略');
+}
+
+// 顶栏：frp + hdc 实时状态，5 秒一次
+async function pollLink(){
+  const el = document.getElementById('linkTag');
+  if(!el) return;
+  try{
+    const r = await fetch('/api/link/status', {cache:'no-store'});
+    const j = await r.json();
+    if(!j.ok) return;
+    if(!j.bound){ el.className = 'state'; el.textContent = '● TCP 连接模式 · 未绑定手机'; return; }
+    el.className = 'state ' + (j.online ? 'run' : (j.tcp === 'open' ? 'warn' : 'bad'));
+    el.textContent = `● TCP 连接模式 · ${j.label} · 端口 ${j.port}`;
+    el.title = `传输隧道 ${j.frp_online ? '在线' : '离线'}；本机端口 ${j.tcp === 'open' ? '可连' : '未监听'}；hdc ${j.hdc ? '已连' : '未连'}`;
+  }catch(e){}
+}
+function copyFrp(btn){
+  const box = document.getElementById('frpConf');
+  if(!box) return;
+  navigator.clipboard.writeText(box.innerText).then(()=>{
+    const old = btn.textContent; btn.textContent = '已复制';
+    setTimeout(()=>btn.textContent = old, 1500);
+  });
+}
+async function refreshGuide(){
+  try{
+    const r = await fetch('/api/frp-status', {cache:'no-store'});
+    const j = await r.json();
+    if(!j.ok) return;
+    toast(j.online ? '隧道在线' : `还没检测到手机连入（端口 ${j.remote_port}）`, j.online ? '' : 'err');
+    if(j.online) setTimeout(()=>location.reload(), 800);
+  }catch(e){ toast('刷新失败', 'err'); }
+}
+async function checkLock(btn){
+  btn.disabled = true;
+  const badge = document.getElementById('lockState');
+  badge.className = 'state'; badge.textContent = '检测中…';
+  try{
+    const r = await fetch('/api/device/{{ guide.dev.id if guide.dev else 0 }}/lock-state', {method:'POST'});
+    const j = await r.json();
+    badge.className = 'state ' + (j.ok && j.locked === false ? 'run' : 'bad');
+    badge.textContent = j.ok ? (j.locked ? '仍开着锁屏' : '已关闭') : '检测失败';
+    toast(j.msg || '');
+  }catch(e){
+    badge.className = 'state bad'; badge.textContent = '检测失败';
+  }
+  btn.disabled = false;
 }
 let saveTimer = null;
 let pendingPatch = {};
@@ -1306,8 +1441,10 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 window.__ADMIN__ = {{ 'true' if is_admin else 'false' }};
 poll();
 pollCapacity();
+pollLink();
 setInterval(poll, 3000);
 setInterval(pollCapacity, 5000);
+setInterval(pollLink, 5000);
 </script>
 </body>
 </html>
