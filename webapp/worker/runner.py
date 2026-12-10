@@ -35,8 +35,15 @@ class WebFarmRunner(FarmRunner):
                     self.device.reconnect_expected(expected)
                     self.log("已确认手机连接。")
                 first = False
-                _, planted = self.run_cycle()
+                harvested, planted = self.run_cycle()
                 seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
+                if not self.retry_soon:
+                    if harvested and not planted:
+                        self._notify("harvest", f"已收获 {harvested} 个作物",
+                                     f"下一轮检查在 {seconds / 60:.0f} 分钟后。")
+                    elif planted:
+                        self._notify("harvest", f"已播种 {getattr(self, 'crop_name', None) or self.settings.get('crop') or '作物'}",
+                                     f"预计 {seconds / 60:.0f} 分钟后成熟并检查。")
                 deadline = time.monotonic() + seconds
                 self.log(f"等待 {seconds:g} 秒后再次检查；可随时暂停。")
                 if planted and self.close_star and not self.retry_soon:
@@ -223,6 +230,27 @@ class TaskSession:
         self.device.connect()
         self.log("等待结束，已重新连接手机")
 
+    EVENT_SWITCH = {
+        "blocked": "notify_planting_blocked",
+        "disconnect": "notify_disconnect",
+        "paused": "notify_paused",
+        "harvest": "notify_harvest",
+    }
+
+    def _notify(self, event: str, title: str, text: str = "") -> None:
+        """按事件推送到用户配置的外部渠道；失败只记日志，不影响任务。"""
+        switch = self.EVENT_SWITCH.get(event)
+        if switch and not self.settings.get(switch, True):
+            return
+        try:
+            from app.notify_hub import emit
+
+            for item in emit(self.user_id, event, title, text):
+                state = "成功" if item["ok"] else item["msg"]
+                self.log(f"推送 {item['kind']}：{state}")
+        except Exception as exc:
+            self.log(f"推送失败（不影响任务）：{exc}")
+
     def _sleep_screen(self, device) -> None:
         try:
             device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
@@ -289,6 +317,8 @@ class TaskSession:
                         self.state = "stopped"
                         self.log(f"已连续重连 {recover_window / 60:.0f} 分钟仍未恢复，任务已暂停；"
                                  "手机恢复后在「自动种植」页点一次开始就能续跑")
+                        self._notify("paused", "任务已暂停",
+                                     f"连续重连 {recover_window / 60:.0f} 分钟仍未恢复，请在网页端重新开始。")
                         return
                     delay = min(60, 3 * attempt)
                     self.log(f"本轮异常：{type(exc).__name__}: {exc}；{delay} 秒后重连（恢复窗口剩 {left} 秒）")
@@ -303,6 +333,10 @@ class TaskSession:
             self.state = "error"
             self.error = f"{type(exc).__name__}: {exc}"
             self.log(f"任务异常：{self.error}")
+            text = str(exc)
+            offline = any(key in text for key in ("连接", "connect", "HDC", "hdc", "超时", "timeout"))
+            self._notify("disconnect" if offline else "blocked",
+                         "手机连接异常" if offline else "种植受阻", self.error)
         finally:
             try:
                 if device is not None:

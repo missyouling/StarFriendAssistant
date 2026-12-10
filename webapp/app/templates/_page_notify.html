@@ -1,22 +1,50 @@
 <div class="head">
   <div>
     <h1 class="title">通知与推送</h1>
-    <div class="sub">种植受阻、连接异常、任务暂停时推到手机；通道走 WOL 通知桥，不需要公网回调地址。</div>
+    <div class="sub">播种、收获、异常都推到飞书 / 钉钉 / 企微群，手机不用装常驻应用。</div>
   </div>
   <div class="head-actions">
     <span class="state" id="notifyState">未检测</span>
-    <button class="btn" onclick="checkWol(this)">检测通道</button>
+    <button class="btn" onclick="notifyTest(this)">发送测试推送</button>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><span class="glyph">🔔</span><span class="section">推送开关</span></div>
+  <div class="card-head"><span class="glyph">📮</span><span class="section">推送渠道</span></div>
+  <div class="chlist" id="chList"><div class="hint">加载中…</div></div>
+  <div class="hint" id="chMsg" style="margin-top:10px"></div>
+  <details class="chadd">
+    <summary>+ 添加渠道</summary>
+    <div class="chform">
+      <select id="chKind">
+        <option value="feishu">飞书群机器人</option>
+        <option value="dingtalk">钉钉群机器人</option>
+        <option value="wecom">企业微信群机器人</option>
+        <option value="ntfy">ntfy 推送</option>
+        <option value="webhook">通用 Webhook</option>
+      </select>
+      <input id="chUrl" placeholder="Webhook 地址（https://…）" autocomplete="off">
+      <input id="chSecret" placeholder="可选：钉钉加签密钥 / ntfy Token" autocomplete="off">
+      <div class="chevents">
+        <label><input type="checkbox" value="blocked" checked>种植受阻</label>
+        <label><input type="checkbox" value="disconnect" checked>连接异常</label>
+        <label><input type="checkbox" value="paused" checked>任务暂停</label>
+        <label><input type="checkbox" value="harvest" checked>播种 / 收获</label>
+      </div>
+      <button class="btn primary" onclick="chAdd(this)">添加并测试</button>
+    </div>
+    <div class="hint">飞书：群设置 → 群机器人 → 添加「自定义机器人」→ 复制 Webhook 地址。消息由机器人在群里发，不需要公网回调。</div>
+  </details>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🔔</span><span class="section">事件开关</span></div>
   <div class="grid2">
     {% set nopts = [
       ('notify_planting_blocked','种植受阻','地块定位失败、种子不足、弹窗挡屏等需要人处理的情况'),
       ('notify_disconnect','种植连接异常','hdc 断开、手机离线、连续重连失败'),
-      ('notify_paused','种植已暂停','任务被手动暂停或到时结束'),
-      ('notify_harvest','外出收获提醒','作物成熟、可以收菜时提醒')
+      ('notify_paused','种植已暂停','连续重连超时，任务停下等你处理'),
+      ('notify_harvest','播种与收获','每轮播种成功、收到作物时各推一条')
     ] %}
     {% for key,label,desc in nopts %}
     <label class="check">
@@ -26,27 +54,109 @@
     </label>
     {% endfor %}
   </div>
-  <div class="hint" style="margin-top:12px">开关即时保存；推送失败只记日志，不中断种植。</div>
+  <div class="hint" style="margin-top:12px">这些开关只控制是否推送，不影响种植。</div>
 </div>
 
 <div class="card">
-  <div class="card-head"><span class="glyph">📶</span><span class="section">通道</span></div>
+  <div class="card-head"><span class="glyph">📶</span><span class="section">手机端通道（可选）</span></div>
   <table class="settings">
     <tr><td>WOL 配对</td><td id="notifyPair">检测中…</td></tr>
     <tr><td>手机连接</td><td id="notifyPhone">检测中…</td></tr>
   </table>
-  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center">
-    <button class="btn primary" id="notifyTestBtn" onclick="notifyTest(this)">发送测试推送</button>
-    <a class="btn" href="/console?tab=wol">去配对</a>
-    <span class="hint" id="notifyMsg" style="margin:0"></span>
+  <div class="hint" style="margin-top:10px">
+    这条路走手机「电脑唤醒」应用的本地通知桥，应用被系统冻结就收不到，只在需要手机端悬浮窗复位时用。
   </div>
-  <div class="hint" style="margin-top:10px">测试推送会发一条「种植受阻 · 网页端测试推送」，手机上不弹就检查 WOL 的系统通知与渠道开关。</div>
 </div>
 
 <div class="card">
   <div class="card-head"><span class="glyph">🌙</span><span class="section">外出模式</span></div>
   <div class="hint" style="line-height:1.9">
-    网页版任务跑在服务端，出门关掉电脑也不影响；手机只要保持解锁、亮屏、WOL 通知权限开着就能收推送。<br>
-    用 frp 反向穿透时不需要手机连同一个 Wi-Fi，实测脱离无线网络也能连续运行。
+    任务跑在服务端，出门关电脑不影响；推送走群机器人，手机只要后台能收飞书/钉钉消息即可。
   </div>
 </div>
+
+<style>
+.chlist{display:flex;flex-direction:column;gap:10px}
+.chrow{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:11px 13px;
+  border:1px solid rgba(255,255,255,.09);border-radius:12px;background:rgba(255,255,255,.02)}
+.chrow .chName{font-weight:600;color:var(--ink)}
+.chrow .chUrl{color:var(--muted);font-size:12.5px;word-break:break-all;flex:1;min-width:180px}
+.chrow .chState{font-size:12.5px;color:var(--muted)}
+.chrow .chState.ok{color:#4ade80}
+.chrow .chState.bad{color:#f87171}
+.chadd{margin-top:14px}
+.chadd summary{cursor:pointer;color:var(--muted);font-size:13px;padding:6px 0}
+.chform{display:flex;flex-direction:column;gap:10px;margin-top:10px;max-width:560px}
+.chform select,.chform input{padding:9px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.12);
+  background:rgba(0,0,0,.22);color:var(--ink);font-size:13px}
+.chevents{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.chevents label{display:flex;gap:6px;align-items:center;cursor:pointer}
+</style>
+
+<script>
+const CH_KINDS = {feishu:'飞书群机器人', dingtalk:'钉钉群机器人', wecom:'企业微信群机器人', ntfy:'ntfy 推送', webhook:'通用 Webhook'};
+const CH_EVENTS = {blocked:'种植受阻', disconnect:'连接异常', paused:'任务暂停', harvest:'播种/收获'};
+async function chLoad(){
+  const box = document.getElementById('chList');
+  if(!box){ return; }
+  const j = await api('/api/notify/channels');
+  if(!j.ok){ box.innerHTML = '<div class="hint">' + esc(j.msg || '读取失败') + '</div>'; return; }
+  if(!j.items.length){
+    box.innerHTML = '<div class="hint">还没有渠道。点下面的「+ 添加渠道」，粘一条飞书群机器人地址就能收推送。</div>';
+    return;
+  }
+  box.innerHTML = j.items.map(item => {
+    const ev = (item.events || []).map(k => CH_EVENTS[k] || k).join('、') || '全部事件';
+    const cls = item.last_at ? (item.last_ok ? 'ok' : 'bad') : '';
+    const state = item.last_at ? (item.last_ok ? '上次成功' : '上次失败：' + (item.last_msg || '')) : '还没发过';
+    return '<div class="chrow">'
+      + '<span class="chName">' + esc(CH_KINDS[item.kind] || item.kind) + '</span>'
+      + '<span class="chUrl">' + esc(item.endpoint) + '</span>'
+      + '<span class="chState">' + esc(ev) + '</span>'
+      + '<span class="chState ' + cls + '">' + esc(state) + '</span>'
+      + '<button class="btn" onclick="chTest(' + item.id + ',this)">测试</button>'
+      + '<button class="btn" onclick="chDel(' + item.id + ',this)">删除</button>'
+      + '</div>';
+  }).join('');
+}
+async function chAdd(btn){
+  const url = document.getElementById('chUrl').value.trim();
+  const msg = document.getElementById('chMsg');
+  if(!url){ toast('先粘 Webhook 地址', 'err'); return; }
+  const events = Array.from(document.querySelectorAll('.chevents input:checked')).map(x => x.value);
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/channels', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({kind: document.getElementById('chKind').value, endpoint: url,
+        secret: document.getElementById('chSecret').value.trim(), events: events})});
+    if(!j.ok) throw new Error(j.msg || '添加失败');
+    document.getElementById('chUrl').value = '';
+    document.getElementById('chSecret').value = '';
+    await chLoad();
+    const t = await api('/api/notify/channels/' + j.id + '/test', {method:'POST'});
+    if(msg){ msg.textContent = t.ok ? '✅ 已添加，测试消息已发出，群里应该能看到。' : '⚠️ 已添加，但测试失败：' + (t.msg || ''); }
+    toast(t.ok ? '渠道已添加并测试成功' : '渠道已添加，测试失败', t.ok ? '' : 'err');
+  }catch(e){
+    toast('添加失败：' + (e.message || e), 'err');
+  }finally{
+    btn.disabled = false;
+  }
+}
+async function chTest(id, btn){
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/channels/' + id + '/test', {method:'POST'});
+    toast(j.ok ? '测试消息已发送' : '测试失败：' + (j.msg || ''), j.ok ? '' : 'err');
+    await chLoad();
+  }finally{ btn.disabled = false; }
+}
+async function chDel(id, btn){
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/channels/' + id, {method:'DELETE'});
+    toast(j.ok ? '已删除' : '删除失败', j.ok ? '' : 'err');
+    await chLoad();
+  }finally{ btn.disabled = false; }
+}
+document.addEventListener('DOMContentLoaded', chLoad);
+</script>

@@ -59,7 +59,21 @@ CREATE TABLE IF NOT EXISTS friend_pool (
     uses       INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notify_channels (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    endpoint   TEXT NOT NULL,
+    secret     TEXT NOT NULL DEFAULT '',
+    events     TEXT NOT NULL DEFAULT '[]',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    last_at    INTEGER NOT NULL DEFAULT 0,
+    last_ok    INTEGER NOT NULL DEFAULT 0,
+    last_msg   TEXT NOT NULL DEFAULT ''
+);
 """
+
 
 
 def connect() -> sqlite3.Connection:

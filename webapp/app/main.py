@@ -1492,6 +1492,21 @@ def api_notify_test(request: Request):
     user = current_user(request)
     if not user:
         return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    from . import notify_hub
+
+    rows = db.q("SELECT * FROM notify_channels WHERE user_id=? AND enabled=1 ORDER BY id", (user["id"],))
+    if not rows:
+        return JSONResponse({"ok": False, "msg": "还没有推送渠道，先在下面添加一个群机器人地址"})
+    if rows:
+        sent = []
+        for row in rows:
+            ok, msg = notify_hub.send(row, "星友助手 · 测试推送", "收到这条说明渠道可用。")
+            db.ex("UPDATE notify_channels SET last_at=?, last_ok=?, last_msg=? WHERE id=?",
+                  (db.now(), 1 if ok else 0, msg[:180], row["id"]))
+            sent.append(f"{notify_hub.KINDS.get(row['kind'], row['kind'])}：{'成功' if ok else msg}")
+        ok_all = all("成功" in item for item in sent)
+        return JSONResponse({"ok": ok_all, "msg": "；".join(sent)})
+
     data_dir = config.USER_DATA_ROOT / str(user["id"])
     dev = None
     alerts = None
@@ -1513,6 +1528,89 @@ def api_notify_test(request: Request):
             except Exception:
                 pass
 
+
+
+# ---------- 外部推送渠道（飞书 / 钉钉 / 企微 / ntfy / Webhook） ----------
+CHANNEL_KINDS = ("feishu", "dingtalk", "wecom", "ntfy", "webhook")
+
+
+@app.get("/api/notify/channels")
+def api_notify_channels(request: Request):
+    from . import notify_hub
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    rows = db.q("SELECT * FROM notify_channels WHERE user_id=? ORDER BY id", (user["id"],))
+    items = []
+    for row in rows:
+        try:
+            events = json.loads(row.get("events") or "[]")
+        except ValueError:
+            events = []
+        items.append({
+            "id": row["id"],
+            "kind": row["kind"],
+            "kind_name": notify_hub.KINDS.get(row["kind"], row["kind"]),
+            "endpoint": notify_hub.mask(row["endpoint"]),
+            "events": events,
+            "enabled": bool(row["enabled"]),
+            "last_at": row["last_at"],
+            "last_ok": bool(row["last_ok"]),
+            "last_msg": row["last_msg"],
+        })
+    return JSONResponse({"ok": True, "items": items, "kinds": notify_hub.KINDS, "events": notify_hub.EVENTS})
+
+
+@app.post("/api/notify/channels")
+async def api_notify_channel_add(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
+    kind = str(body.get("kind") or "").strip().lower()
+    endpoint = str(body.get("endpoint") or "").strip()
+    secret = str(body.get("secret") or "").strip()
+    events = body.get("events") or []
+    if kind not in CHANNEL_KINDS:
+        return JSONResponse({"ok": False, "msg": "不支持的渠道类型"})
+    if not endpoint.lower().startswith(("http://", "https://")):
+        return JSONResponse({"ok": False, "msg": "地址要以 http:// 或 https:// 开头"})
+    events = [e for e in events if e in ("blocked", "disconnect", "paused", "harvest")]
+    count = db.q1("SELECT COUNT(*) AS n FROM notify_channels WHERE user_id=?", (user["id"],))
+    if count and count["n"] >= 8:
+        return JSONResponse({"ok": False, "msg": "最多 8 个渠道"})
+    cid = db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
+                "VALUES (?,?,?,?,?,1,?)", (user["id"], kind, endpoint, secret, json.dumps(events), db.now()))
+    return JSONResponse({"ok": True, "id": cid, "msg": "已添加"})
+
+
+@app.post("/api/notify/channels/{cid}/test")
+def api_notify_channel_test(cid: int, request: Request):
+    from . import notify_hub
+
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    row = db.q1("SELECT * FROM notify_channels WHERE id=? AND user_id=?", (cid, user["id"]))
+    if not row:
+        return JSONResponse({"ok": False, "msg": "渠道不存在"})
+    ok, msg = notify_hub.send(row, "星友助手 · 测试推送", "收到这条说明渠道可用。")
+    db.ex("UPDATE notify_channels SET last_at=?, last_ok=?, last_msg=? WHERE id=?",
+          (db.now(), 1 if ok else 0, msg[:180], cid))
+    return JSONResponse({"ok": ok, "msg": msg})
+
+
+@app.delete("/api/notify/channels/{cid}")
+def api_notify_channel_del(cid: int, request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    db.ex("DELETE FROM notify_channels WHERE id=? AND user_id=?", (cid, user["id"]))
+    return JSONResponse({"ok": True, "msg": "已删除"})
 
 
 # ---------- 磁盘清理：日志与诊断图 ----------
