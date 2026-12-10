@@ -509,6 +509,7 @@ class TaskSession:
                 # 开工这一轮屏幕必须是亮的：这里只登记策略，不主动关屏。
                 # 之前启动就 suspend，第一轮截图全黑 → device 兜底唤醒 → 每轮重复一遍。
                 device.auto_wake_on_dark = True
+                self._keep_awake(device)
                 self.log("屏幕策略：等待期熄屏，元服务照常截图与点击。"
                          if mode == "off" else "屏幕策略：等待期熄屏，每轮检查前短暂点亮。")
             else:
