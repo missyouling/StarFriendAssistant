@@ -1052,6 +1052,7 @@ FARM_DEFAULTS = {
     "friend_interval_ms": 100,
     "friend_crop": ALL_FRIEND_CROPS,
     "friend_fast_mode": False,
+    "screen_off": False,
     "notify_planting_blocked": True,
     "notify_disconnect": True,
     "notify_paused": False,

@@ -1,7 +1,7 @@
 <div class="head">
   <div>
-    <h1 class="title">抖音 · WOL</h1>
-    <div class="sub">手机端「电脑唤醒」的通知桥：先配对，种植时才推得了状态；悬浮窗需要先在手机上手动开启。</div>
+    <h1 class="title">电脑唤醒</h1>
+    <div class="sub">连接手机端「电脑唤醒」：配对后推送种植状态，并可按需复位悬浮窗。</div>
   </div>
   <div class="head-actions">
     <span class="state" id="wolState">未检测</span>
@@ -19,7 +19,7 @@
       <tr><td>配对状态</td><td id="wolPair">检测中…</td></tr>
     </table>
   </div>
-  <div class="hint" style="margin-top:10px">检测会占用一次 hdc 转发（本地端口按账号错开），不会打断正在跑的种植任务。</div>
+  <div class="hint" style="margin-top:10px">检测会短暂占用一次 hdc 转发，不影响正在跑的任务。</div>
 </div>
 
 <div class="card">
@@ -35,7 +35,7 @@
   </div>
 
   <div id="wolPairForm">
-    <div class="hint" style="margin-bottom:12px">推荐用手机扫二维码配对：无需抄密钥，手机确认一次即可。</div>
+    <div class="hint" style="margin-bottom:12px">手机扫码确认一次即可，不用抄密钥。</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button class="btn primary" style="height:36px" onclick="wolStartQr(this)">扫码配对</button>
       <button class="btn" style="height:36px" onclick="wolToggleKey(this)">手动输入密钥</button>
@@ -46,7 +46,7 @@
       <img id="wolQrImg" alt="配对二维码" width="188" height="188"
            style="width:188px;height:188px;background:#fff;padding:8px;border-radius:12px">
       <div style="max-width:420px">
-        <div class="hint" style="line-height:1.9">手机：打开「电脑唤醒 / WOL」→ 工具 →「扫码绑定电脑」→ 扫这张码，然后在手机上点确认。</div>
+        <div class="hint" style="line-height:1.9">手机：电脑唤醒 → 工具 →「扫码绑定电脑」→ 扫码 → 确认。</div>
         <div class="hint" id="wolQrState" style="margin-top:8px">正在生成二维码…</div>
         <button class="btn" style="height:32px;margin-top:10px" onclick="wolCancelQr()">取消扫码</button>
       </div>
@@ -58,15 +58,19 @@
       <div style="display:flex;gap:8px;margin-top:10px">
         <button class="btn primary" style="height:36px" onclick="wolPair(this)">配对</button>
       </div>
-      <div class="hint" style="margin-top:8px">密钥以手机当前显示为准：点过「显示配对密钥」后，早先抄的旧密钥就失效了。</div>
+      <div class="hint" style="margin-top:8px">密钥以手机当前显示为准，点过「显示配对密钥」后旧密钥即失效。</div>
     </div>
   </div>
 </div>
 
 <div class="card">
   <div class="card-head"><span class="glyph">🪟</span><span class="section">悬浮窗</span></div>
-  <div class="hint" style="line-height:1.9">
-    悬浮窗只能在手机上手动开启：抖音前台时解除外部隐藏，离开抖音时临时隐藏。<br>
-    网页端点「关闭星空后恢复悬浮窗」时，会通过这条 WOL 通道把悬浮窗复位；通道没配对就会在日志里报「悬浮窗恢复未确认」。
+  <ol class="steps">
+    <li><b>应用内开启</b>：电脑唤醒 → 工具 →「07 控制模块」→ 打开悬浮窗。</li>
+    <li><b>系统授权</b>：设置 → 应用和元服务 → 电脑唤醒 → 权限 → 悬浮窗（显示在其他应用上层）→ 允许。</li>
+    <li><b>防冻结</b>：设置 → 应用和元服务 → 电脑唤醒 → 应用启动管理 → 手动管理，允许后台活动与关联启动。</li>
+  </ol>
+  <div class="hint" style="margin-top:10px">
+    完成上面三步后，手机切到抖音时悬浮窗才不会被系统收起；网页端「关闭星空后恢复悬浮窗」通过 WOL 通道下发复位，没配对时日志会记「悬浮窗恢复未确认」。
   </div>
 </div>

@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-title" content="星友助手">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="/static/icon-192.png">
-<title>星友助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</title>
+<title>星友助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}电脑唤醒{% else %}自动种植{% endif %}</title>
 <style>
 :root{
   --bg:#05070f; --deep:#070b19;
@@ -73,7 +73,7 @@ a{color:inherit;text-decoration:none}
 /* 左侧栏 */
 .rail{width:238px;flex:0 0 238px;display:flex;flex-direction:column;padding:16px 0 12px;
   position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;box-sizing:border-box;
-  padding-bottom:54px;
+  padding-bottom:12px;
   background:linear-gradient(180deg,rgba(9,13,30,.94),rgba(6,9,22,.96));
   border-right:1px solid var(--line);backdrop-filter:blur(8px)}
 .brand{display:flex;align-items:center;gap:11px;padding:4px 16px 20px;color:#fff;font-size:17px;font-weight:700;
@@ -93,7 +93,9 @@ a{color:inherit;text-decoration:none}
 .nav .ico{width:18px;text-align:center;opacity:.9}
 .spacer{flex:1}
 .rail-rule{height:1px;background:var(--line);margin:10px 14px}
-.nav.exit{color:#ffb6c4}
+.nav.exit{color:#ffb6c4;margin-top:auto}
+.steps{margin:2px 0 0;padding-left:20px;color:var(--muted);font-size:12.5px;line-height:1.95}
+.steps b{color:var(--ink);font-weight:600}
 .nav.exit:hover{background:linear-gradient(90deg,rgba(255,128,152,.18),rgba(255,128,152,.02));color:#ffd7de}
 .nav.exit .ico{filter:none;display:inline-flex;align-items:center;justify-content:center}
 /* 连接向导弹窗 */
@@ -292,7 +294,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
     <a class="nav {% if tab == 'friend' %}on{% endif %}" href="/console?tab=friend"><span class="ico">👥</span>好友添加</a>
     <a class="nav {% if tab == 'farm' %}on{% endif %}" href="/console"><span class="ico">🌱</span>自动种植</a>
     <a class="nav {% if tab == 'collect' %}on{% endif %}" href="/console?tab=collect"><span class="ico">🧺</span>好友采集</a>
-    <a class="nav {% if tab == 'wol' %}on{% endif %}" href="/console?tab=wol"><span class="ico">🎵</span>抖音 · WOL</a>
+    <a class="nav {% if tab == 'wol' %}on{% endif %}" href="/console?tab=wol"><span class="ico">📶</span>电脑唤醒</a>
     <div class="group">管理</div>
     <a class="nav {% if tab == 'notify' %}on{% endif %}" href="/console?tab=notify"><span class="ico">🔔</span>通知与推送</a>
     <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
@@ -303,7 +305,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 
   <div class="main">
     <div class="bar">
-      <div class="crumb">任务<span class="sep">›</span>{% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}抖音 · WOL{% else %}自动种植{% endif %}</div>
+      <div class="crumb">任务<span class="sep">›</span>{% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}电脑唤醒{% else %}自动种植{% endif %}</div>
       <div class="bar-right">
         <span class="state">● TCP 连接模式</span>
         {% if devices %}<span class="state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
@@ -479,7 +481,8 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false),
             ('friend','等待时采集好友','种植等待期间自动去好友家采集', false),
             ('close_star','等待时关闭星空','播种后关掉元服务省电，下一轮检查自动拉起（需开启自动打开，且不与采集好友同开）', false),
-            ('overlay_when_closed','关闭星空后恢复悬浮窗','关闭星空后把手机上的悬浮窗恢复原位（需手机端 WOL 通知桥）', false)
+            ('overlay_when_closed','关闭星空后恢复悬浮窗','关闭星空后把手机上的悬浮窗恢复原位（需手机端 WOL 通知桥）', false),
+            ('screen_off','种植时手机熄屏','元服务在息屏下仍能截图与点击；实测可省电，需在手机设置里允许后台活动', false)
           ] %}
           {% for key,label,desc,dim in opts %}
           <label class="check {% if dim %}off{% endif %}">
@@ -555,7 +558,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       {% else %}
       <div class="head">
         <div>
-          <h1 class="title">{% if tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}抖音 · WOL{% endif %}</h1>
+          <h1 class="title">{% if tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}电脑唤醒{% endif %}</h1>
           <div class="sub">这一页还没移植到网页端，桌面版对应的功能仍然在本地可用。</div>
         </div>
       </div>
@@ -861,7 +864,7 @@ function paintWol(j){
     st.textContent = ready ? '通道可用' : '通道不可用';
     st.className = 'state' + (ready ? ' run' : '');
   }
-  set('notifyPair', j.paired, j.paired ? '已配对' : '未配对，去「抖音 · WOL」配对');
+  set('notifyPair', j.paired, j.paired ? '已配对' : '未配对，去「电脑唤醒」配对');
   set('notifyPhone', j.phone_ok, j.phone || '未连接');
   const ns = document.getElementById('notifyState');
   if(ns){

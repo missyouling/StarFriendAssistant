@@ -80,6 +80,7 @@ class TaskSession:
         self.logs = deque(maxlen=800)
         self.state = "starting"
         self.idle_released = False
+        self.screen_off = False
         self.error = ""
         self.started = time.time()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -175,6 +176,13 @@ class TaskSession:
         endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting"):
             time.sleep(45)
+            if getattr(self, "screen_off", False):
+                # 熄屏托管下不要再把屏幕点亮
+                try:
+                    device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
+                except Exception:
+                    pass
+                continue
             # 长等待期通道已回收，别让保活线程把它重新拉起来
             if getattr(self, "idle_released", False):
                 continue
@@ -189,6 +197,8 @@ class TaskSession:
 
     def wait(self, seconds):
         """长等待时把本用户的 hdc server 停掉（frp 隧道常连，手机侧不受影响），到点再拉起。"""
+        if getattr(self, "screen_off", False) and self.device is not None:
+            self._sleep_screen(self.device)
         release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
         endpoint = self.paths.get("endpoint")
         if seconds < release_after or endpoint is None or self.device is None:
@@ -212,6 +222,12 @@ class TaskSession:
         endpoint.ensure_server()
         self.device.connect()
         self.log("等待结束，已重新连接手机")
+
+    def _sleep_screen(self, device) -> None:
+        try:
+            device.command("shell", "power-shell", "suspend", timeout=15, check_output=False)
+        except Exception as exc:
+            self.log(f"息屏失败（不影响继续）：{exc}")
 
     def _restore_awake(self, device) -> None:
         try:
@@ -243,7 +259,13 @@ class TaskSession:
                             wol_port=WOL_PORT_BASE + self.user_id % 500)
             device.connect()
             self.log(f"连接成功，屏幕 {device.screen_size}")
-            self._keep_awake(device)
+            self.screen_off = bool(self.settings.get("screen_off"))
+            if self.screen_off:
+                device.auto_wake_on_dark = True
+                self._sleep_screen(device)
+                self.log("息屏托管已开启：屏幕关闭，元服务照常截图与点击。")
+            else:
+                self._keep_awake(device)
             threading.Thread(target=self._awake_watchdog, args=(device,), daemon=True).start()
 
             while True:
@@ -284,7 +306,10 @@ class TaskSession:
         finally:
             try:
                 if device is not None:
-                    self._restore_awake(device)
+                    if getattr(self, "screen_off", False):
+                        self._sleep_screen(device)
+                    else:
+                        self._restore_awake(device)
             except Exception:
                 pass
 

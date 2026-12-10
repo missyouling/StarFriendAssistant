@@ -70,6 +70,8 @@ class Device:
         self.device = None
         self.screen_size = None
         self._page_positions.clear()
+        self.auto_wake_on_dark = False   # 熄屏托管时由截图自动纠偏
+        self._dark_hits = 0
         if not self.address:
             raise DeviceNotReady("没有配置设备地址")
         if not re.fullmatch(r"[A-Za-z0-9._-]+:\d{1,5}", self.address):
@@ -157,6 +159,18 @@ class Device:
                 time.sleep(0.6 if attempt < 2 else 0)
         if image is None:
             raise RuntimeError(f"截图文件损坏：{last_exc}")
+        # 熄屏托管下画面正常是亮的；连续两帧全黑说明系统真的睡了，自动唤醒兜底
+        mean = sum(image.convert("L").resize((16, 16)).tobytes()) / 256
+        self.last_dark = mean < 4
+        self._dark_hits = self._dark_hits + 1 if self.last_dark else 0
+        if self._dark_hits >= 2 and self.auto_wake_on_dark:
+            self._dark_hits = 0
+            try:
+                self.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
+                self.log("截图全黑，已自动唤醒屏幕（本次任务暂停熄屏托管）")
+            except Exception:
+                pass
+            self.auto_wake_on_dark = False
         self.last_screenshot_timing = (
             f"截图 {(captured - started) * 1000:.0f}ms / 传回 {(time.perf_counter() - captured) * 1000:.0f}ms")
         return image
