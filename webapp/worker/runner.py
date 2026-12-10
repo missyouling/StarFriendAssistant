@@ -130,11 +130,15 @@ class WebFarmRunner(FarmRunner):
         except Exception as exc:
             self.log(f"关屏未确认（不影响下一轮）：{exc}")
         # 关屏后立刻断开本账号 hdc：调试连接会让手机保持唤醒，屏幕一直亮着耗电。
-        endpoint = self.paths.get("endpoint")
+        paths = getattr(self, "paths", None)
+        endpoint = (paths or {}).get("endpoint")
         if endpoint is not None:
             try:
                 if endpoint.release():
-                    self.idle_released = True
+                    try:
+                        self.idle_released = True
+                    except Exception:
+                        pass
                     self.log("已断开本账号 hdc 通道，等待期手机不再被连接唤醒。")
             except Exception as exc:
                 self.log(f"断开 hdc 通道失败（不影响下一轮）：{exc}")
@@ -308,6 +312,7 @@ class TaskSession:
             local_seedbar_model=bool(s.get("local_seedbar_model", False)),
             settings_provider=self._live_settings,
         )
+        runner.paths = self.paths  # 休眠时要拿 endpoint 断 hdc 通道
         runner.harvest_first = bool(s.get("harvest_first", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
