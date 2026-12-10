@@ -1003,20 +1003,33 @@ class FarmRunner:
             previous_state = None
             clock = self.vision.countdown_popup_score(image)
 
-    def recover_garden_page(self, step):
+    def recover_garden_page(self, step, launched_here=False):
         """花园定位失败时别干等：背包/面板挡住就按返回，跑到负一屏就回桌面重开。
 
         这两种情况前台 bundle 仍然是鸿蒙星空（或桌面），原来的循环只会每 2 秒
         重拍一张同样的画面，直到 40 秒超时，看起来像「定位坏了」。
+
+        launched_here：本轮是脚本自己刚拉起的元服务。新开的元服务不会带背包/图鉴/
+        好友/负一屏遮挡，此时按返回只会把应用退掉，白白多一轮「关了再开」。所以
+        刚拉起时先只静置重拍，把返回键留给第二次恢复。
         """
         device = self.device
         try:
             if step == 1:
+                if launched_here:
+                    self.log('元服务是刚拉起的，画面无面板，先静置重拍再定位（不按返回）。')
+                    self.wait(1.5)
+                    return True
                 self.log('花园被面板挡住，发送返回键关闭面板后重新定位。')
                 device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
                 self.wait(1.5)
                 return True
             if step == 2:
+                if launched_here:
+                    self.log('重拍后仍无法定位，发送返回键关闭可能的面板。')
+                    device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+                    self.wait(1.5)
+                    return True
                 self.log('返回键后仍未恢复，回桌面重新打开鸿蒙星空。')
                 device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
                 self.wait(1)
@@ -1094,6 +1107,7 @@ class FarmRunner:
                 self.log(f'星空打开前悬浮窗：{state}；准备检查并打开鸿蒙星空。')
             except Exception as exc:
                 self.log(f'悬浮窗临时隐藏未确认：{exc}；继续检查鸿蒙星空。')
+        launched_here = False
         if self.auto_open:
             try:
                 current = self.device.foreground_bundles()
@@ -1107,6 +1121,7 @@ class FarmRunner:
                 except FarmDeviceLocked:
                     raise
                 except Exception as exc: self.log(f'直接启动未成功，将检查桌面卡片：{exc}')
+                else: launched_here = True
                 current = None
             else:
                 self.log('已检测到鸿蒙星空在前台。')
@@ -1133,7 +1148,8 @@ class FarmRunner:
                             # Recovery was already attempted on the original frame.
                             raise
                         # 背包/面板/负一屏：先做一次页面恢复，别只会重拍
-                        if recoveries < 2 and self.recover_garden_page(recoveries + 1):
+                        if recoveries < 3 and self.recover_garden_page(
+                                recoveries + 1, launched_here=launched_here):
                             recoveries += 1
                             current = None
                             continue
@@ -1163,6 +1179,7 @@ class FarmRunner:
                         if card and 'com.ohos.sceneboard.desktop' in self.device.foreground_bundles():
                             self.log('已确认桌面上的鸿蒙星空卡片，尝试打开。')
                             self.device.click(*card)
+                            launched_here = True
                         elif not card:
                             raise FarmStopped('桌面未找到鸿蒙星空卡片，请放置到桌面首页或手动打开。')
                     except FarmStopped:

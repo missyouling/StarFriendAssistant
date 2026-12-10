@@ -129,6 +129,15 @@ class WebFarmRunner(FarmRunner):
             self.log("已恢复系统息屏并关屏，等待期不会再点亮屏幕。")
         except Exception as exc:
             self.log(f"关屏未确认（不影响下一轮）：{exc}")
+        # 关屏后立刻断开本账号 hdc：调试连接会让手机保持唤醒，屏幕一直亮着耗电。
+        endpoint = self.paths.get("endpoint")
+        if endpoint is not None:
+            try:
+                if endpoint.release():
+                    self.idle_released = True
+                    self.log("已断开本账号 hdc 通道，等待期手机不再被连接唤醒。")
+            except Exception as exc:
+                self.log(f"断开 hdc 通道失败（不影响下一轮）：{exc}")
 
     def _wake_cycle(self) -> None:
         """新一轮开始：把上一轮休眠时的关屏动作恢复，需要亮屏的策略再保活。"""
@@ -165,14 +174,14 @@ class WebFarmRunner(FarmRunner):
         except Exception as exc:
             self.log(f"关闭鸿蒙星空失败（不影响继续）：{exc}")
             return
+        if self.overlay_when_star_closed:
+            try:
+                state = self.device.set_overlay_visibility(True)
+                self.log(f"星空关闭后悬浮窗：{state}。")
+            except Exception as exc:
+                self.log(f"悬浮窗恢复未确认：{exc}；种植任务仍会继续。")
+        # 关屏必须放在最后：恢复悬浮窗还要用一次设备，先关屏再发指令会把它点亮。
         self._enter_sleep()
-        if not self.overlay_when_star_closed:
-            return
-        try:
-            state = self.device.set_overlay_visibility(True)
-            self.log(f"星空关闭后悬浮窗：{state}。")
-        except Exception as exc:
-            self.log(f"悬浮窗恢复未确认：{exc}；种植任务仍会继续。")
 
 
 HDC_ZH = (
@@ -352,8 +361,11 @@ class TaskSession:
     def wait(self, seconds):
         """长等待时把本用户的 hdc server 停掉（frp 隧道常连，手机侧不受影响），到点再拉起。"""
         if getattr(self, "screen_off", False) and self.device is not None:
-            self._sleep_screen(self.device)
-        release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
+            # 已关屏就不要再发指令：重复的 shell 会让手机端保活，屏幕也可能被点亮。
+            # 只把本账号 hdc 通道断掉（调试连接同样会阻止真正黑屏）。
+            release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
+        else:
+            release_after = float(os.environ.get("SFA_IDLE_RELEASE_SECONDS", "300"))
         endpoint = self.paths.get("endpoint")
         if seconds < release_after or endpoint is None or self.device is None:
             return super().wait(seconds)
