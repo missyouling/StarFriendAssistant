@@ -1456,9 +1456,11 @@ async function poll(){
     const btn = document.getElementById('mainBtn');
     if(tag && j.state){
       const running = (j.state === 'running' || j.state === 'starting');
-      tag.textContent = running ? '状态：运行中' : (j.state === 'error' ? '状态：出错' : '状态：待机');
-      tag.className = 'state' + (running ? ' run' : '');
-      if(btn) btn.textContent = running ? '⏸ 暂停' : '▶ 开始种植';
+      const waiting = (j.state === 'waiting');
+      tag.textContent = waiting ? '状态：等待中'
+        : (running ? '状态：运行中' : (j.state === 'error' ? '状态：出错' : '状态：待机'));
+      tag.className = 'state' + ((running || waiting) ? ' run' : '');
+      if(btn) btn.textContent = (running || waiting) ? '⏸ 暂停' : '▶ 开始种植';
     }
     if(j && j.ok){ try{ applyLogState(j); }catch(e){} renderLog(withError(j), !logSig); }
     const dock = document.getElementById('dockMsg');
