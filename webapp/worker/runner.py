@@ -46,7 +46,10 @@ class WebFarmRunner(FarmRunner):
                 self._wake_cycle()
                 if getattr(self, "keep_star_short", False) and not getattr(self, "_said_short", False):
                     self._said_short = True
-                    self.log("成熟时间不足 30 分钟：等待期元服务留在后台，不关闭也不反复唤醒。")
+                    self.log("1/3 分钟短周期作物：等待期留在后台常亮，不关闭元服务。")
+                elif getattr(self, "close_star", False) and not getattr(self, "_said_sleep", False):
+                    self._said_sleep = True
+                    self.log("本轮作物成熟时间较长：播完即休眠（关元服务、关屏锁屏、等待期回收连接）。")
                 if not first and expected and hasattr(self.device, "reconnect_expected"):
                     self.device.reconnect_expected(expected)
                     self.log("已确认手机连接。")
@@ -296,18 +299,17 @@ class TaskSession:
             local_seedbar_model=bool(s.get("local_seedbar_model", False)),
             settings_provider=self._live_settings,
         )
-        runner.close_star = bool(s.get("close_star", False))
         runner.harvest_first = bool(s.get("harvest_first", False))
         runner.keep_star_short = False
-        # 短周期作物不值得每轮开关一次元服务：成熟时间不足 30 分钟就留在后台
-        if runner.close_star:
-            try:
-                short = float(s.get("minutes", 0) or 0) < 30
-            except (TypeError, ValueError):
-                short = False
-            if short:
-                runner.close_star = False
-                runner.keep_star_short = True
+        # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
+        # 关元服务 → 关屏锁屏 → 等待期回收 hdc 通道，到点自动拉起再种。
+        try:
+            minutes = float(s.get("minutes", 0) or 0)
+        except (TypeError, ValueError):
+            minutes = 0.0
+        short = 0 < minutes <= 3
+        runner.close_star = (not short) or bool(s.get("close_star", False))
+        runner.keep_star_short = short
         runner.notify_hook = self._notify
         return runner
 
