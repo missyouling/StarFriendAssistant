@@ -735,6 +735,63 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       </div>
       {% include "_device_card.html" %}
 
+      <div class="card" id="visionCard">
+        <div class="card-head">
+          <span class="glyph">🧠</span><span class="section">视觉模型（作物栏识别）</span>
+          <span class="state" id="visionState" style="margin-left:auto">读取中…</span>
+        </div>
+        <div class="hint">配一个 OpenAI 兼容的多模态接口，读不出作物栏时由它给范围；留空则跳过校准，不再启动本地模型。</div>
+        <div style="display:grid;grid-template-columns:2fr 1.2fr 1.2fr;gap:12px;margin:12px 0">
+          <label>接口地址<input class="f" id="visionBase" placeholder="https://api.example.com/v1" autocomplete="off"></label>
+          <label>模型<input class="f" id="visionModel" placeholder="qwen-vl-max" autocomplete="off"></label>
+          <label>密钥<input class="f" id="visionKey" type="password" placeholder="留空表示不改" autocomplete="new-password"></label>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <button class="btn primary" onclick="visionSave(this)">保存</button>
+          <button class="btn" onclick="visionTest(this)">测试接口</button>
+          <span class="hint" id="visionTip" style="margin:0"></span>
+        </div>
+      </div>
+      <script>
+      function visionFill(cfg){
+        document.getElementById('visionBase').value = cfg.vision_base_url || '';
+        document.getElementById('visionModel').value = cfg.vision_model || '';
+        document.getElementById('visionKey').value = '';
+        document.getElementById('visionKey').placeholder = cfg.vision_api_key_set ? '已设置，留空不改' : 'sk-...';
+      }
+      async function visionLoad(){
+        try{
+          const r = await (await fetch('/api/admin/vision')).json();
+          if(!r.ok){ document.getElementById('visionState').textContent = r.msg || '不可用'; return; }
+          visionFill(r.config);
+          document.getElementById('visionState').textContent = r.ready ? '已配置' : '未配置';
+        }catch(e){ document.getElementById('visionState').textContent = '读取失败'; }
+      }
+      async function visionSave(btn){
+        btn.disabled = true;
+        try{
+          const body = {vision_base_url: document.getElementById('visionBase').value.trim(),
+                        vision_model: document.getElementById('visionModel').value.trim(),
+                        vision_api_key: document.getElementById('visionKey').value.trim()};
+          const r = await (await fetch('/api/admin/vision', {method:'POST', headers:{'Content-Type':'application/json'},
+                                                             body: JSON.stringify(body)})).json();
+          document.getElementById('visionTip').textContent = r.msg || (r.ok ? '已保存' : '保存失败');
+          if(r.ok){ visionFill(r.config); document.getElementById('visionState').textContent = r.ready ? '已配置' : '未配置'; }
+        }catch(e){ document.getElementById('visionTip').textContent = '保存失败'; }
+        btn.disabled = false;
+      }
+      async function visionTest(btn){
+        btn.disabled = true;
+        document.getElementById('visionTip').textContent = '正在测试…';
+        try{
+          const r = await (await fetch('/api/admin/vision/test', {method:'POST'})).json();
+          document.getElementById('visionTip').textContent = r.msg || (r.ok ? '接口可用' : '测试失败');
+        }catch(e){ document.getElementById('visionTip').textContent = '测试失败'; }
+        btn.disabled = false;
+      }
+      visionLoad();
+      </script>
+
       <div class="card" id="log">
         <div class="card-head">
           <span class="glyph">📋</span><span class="section">运行日志</span>

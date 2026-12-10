@@ -1819,6 +1819,50 @@ async def api_admin_smtp_test(request: Request):
     return JSONResponse({"ok": ok, "msg": msg if not ok else f"已发送到 {to}"})
 
 
+# ---------- 视觉模型（作物栏识别） ----------
+@app.get("/api/admin/vision")
+def api_admin_vision_get(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员能改视觉模型"}, status_code=403)
+    import vision_api
+
+    return JSONResponse({"ok": True, "config": vision_api.settings(),
+                         "ready": vision_api.configured()})
+
+
+@app.post("/api/admin/vision")
+async def api_admin_vision_save(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员能改视觉模型"}, status_code=403)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "msg": "请求体不是对象"})
+    import vision_api
+
+    cfg = vision_api.save(body)
+    return JSONResponse({"ok": True, "config": cfg, "ready": vision_api.configured(),
+                         "msg": "已保存，下一轮校准生效"})
+
+
+@app.post("/api/admin/vision/test")
+def api_admin_vision_test(request: Request):
+    user = current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
+    if not _is_admin(user):
+        return JSONResponse({"ok": False, "msg": "只有管理员能测视觉模型"}, status_code=403)
+    import vision_api
+
+    ok, msg = vision_api.probe()
+    return JSONResponse({"ok": ok, "msg": msg})
+
+
 
 # ---------- 外部推送渠道（只保留邮件） ----------
 CHANNEL_KINDS = ("email",)

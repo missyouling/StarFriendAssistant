@@ -1,0 +1,125 @@
+"""可配置的视觉模型 API：作物栏范围改由远端多模态模型给出。
+
+本地 llama.cpp 模型在 2 核 ARM 上冷启动要 45~180 秒，一次校准比一整轮种植还慢，
+所以这里改成「管理员配一个 OpenAI 兼容接口，不配就不校准」。
+"""
+import base64
+import io
+import json
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from PIL import Image
+
+FIELDS = ("vision_base_url", "vision_api_key", "vision_model", "vision_timeout")
+DEFAULTS = {"vision_base_url": "", "vision_api_key": "", "vision_model": "qwen-vl-max",
+            "vision_timeout": "20"}
+
+PROMPT = (
+    'Find the horizontal scrollable seed selection tray in this garden screenshot. '
+    'It contains a single row of large plant icons and their small inventory counts underneath. '
+    'Return the full outer frame including the top and bottom edges, in (left, top, right, bottom) '
+    'coordinates from 0 to 1000 relative to the image. If absent, obscured or uncertain, return an empty box. '
+    'Return only a JSON object with the integer array field box.'
+)
+
+SCHEMA = {
+    "type": "object",
+    "properties": {"box": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["box"],
+    "additionalProperties": False,
+}
+
+
+def settings(with_secret: bool = False) -> dict:
+    from webapp.app import db
+
+    rows = {r["key"]: r["value"]
+            for r in db.q("SELECT key, value FROM app_settings WHERE key LIKE 'vision_%'")}
+    data = dict(DEFAULTS)
+    data.update({k: v for k, v in rows.items() if k in FIELDS})
+    if not with_secret and data["vision_api_key"]:
+        data["vision_api_key"] = "••••••"
+        data["vision_api_key_set"] = "1"
+    return data
+
+
+def save(patch: dict) -> dict:
+    from webapp.app import db
+
+    for key, value in patch.items():
+        if key not in FIELDS:
+            continue
+        value = str(value or "").strip()
+        if key == "vision_api_key" and (not value or value == "••••••"):
+            continue
+        db.ex("INSERT INTO app_settings(key, value) VALUES (?, ?) "
+              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+    return settings()
+
+
+def configured() -> bool:
+    cfg = settings(with_secret=True)
+    return bool(cfg["vision_base_url"] and cfg["vision_model"])
+
+
+def _payload(data_url: str) -> dict:
+    return {
+        "model": None,  # 调用时填
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": data_url}},
+            {"type": "text", "text": PROMPT},
+        ]}],
+        "temperature": 0,
+        "max_tokens": 96,
+        "response_format": {"type": "json_schema",
+                            "json_schema": {"name": "seed_tray", "schema": SCHEMA}},
+    }
+
+
+def _post(cfg: dict, data_url: str) -> dict:
+    url = cfg["vision_base_url"].rstrip("/") + "/chat/completions"
+    body = _payload(data_url)
+    body["model"] = cfg["vision_model"]
+    request = Request(url, data=json.dumps(body).encode("utf-8"),
+                      headers={"Content-Type": "application/json",
+                               "Authorization": "Bearer " + cfg["vision_api_key"]})
+    with urlopen(request, timeout=float(cfg.get("vision_timeout") or 20)) as reply:
+        return json.loads(reply.read(65536))
+
+
+def propose_seedbar(image, **_) -> tuple | None:
+    """返回 0~1000 归一化的 (left, top, right, bottom)；拿不到就返回 None。"""
+    cfg = settings(with_secret=True)
+    if not configured():
+        return None
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    try:
+        data = _post(cfg, data_url)
+        box = json.loads(data["choices"][0]["message"]["content"])["box"]
+    except (HTTPError, URLError, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ValueError(f"视觉模型请求失败：{exc}") from exc
+    if (not isinstance(box, list) or len(box) != 4 or
+            any(type(edge) is not int or not 0 <= edge <= 1000 for edge in box)):
+        return None
+    return tuple(box)
+
+
+def probe() -> tuple[bool, str]:
+    """连通性自检：发一张纯色小图，只看接口是否能按约定回包。"""
+    cfg = settings(with_secret=True)
+    if not configured():
+        return False, "还没配置接口地址和模型"
+    image = Image.new("RGB", (64, 64), (20, 30, 40))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    started = time.monotonic()
+    try:
+        _post(cfg, data_url)
+    except Exception as exc:  # noqa: BLE001 - 自检要把任何原因回报给管理员
+        return False, f"调用失败：{exc}"
+    return True, f"接口可用，耗时 {time.monotonic() - started:.1f} 秒"
