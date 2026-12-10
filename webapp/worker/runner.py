@@ -221,6 +221,8 @@ class WebFarmRunner(FarmRunner):
         """
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
+        if seconds <= 0:
+            return super().wait(seconds)
         if not getattr(self, "sleeping", False):
             return super().wait(seconds)
         if not getattr(self, "idle_released", False):
