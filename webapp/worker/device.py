@@ -80,7 +80,8 @@ class Device:
         # 全新 hdc server 上的第一次 tconn 经常先回 [Fail]Connect failed，
         # 但连接其实正在建立（随后 shell 就通了），所以不能只看这一句。
         if "connect ok" not in out.lower() and "target is connected" not in out.lower():
-            out = self._wait_target(8.0) or out
+            # 长等待后 hdc server 是冷的，握手要十几秒，8 秒不够会误报 [Empty]
+            out = self._wait_target(22.0) or out
         targets = [x.strip() for x in self.command("list", "targets", check_output=False).splitlines()
                    if x.strip() and "[Empty]" not in x]
         if self.address not in targets:
@@ -254,6 +255,30 @@ class Device:
         return found
 
     def foreground_bundles(self):
+        from farm import FarmDeviceLocked
+
+        try:
+            return self._foreground_once()
+        except FarmDeviceLocked:
+            # 手机黑屏/锁屏时读不到前台：短暂点亮并上滑一次，未设锁屏密码时可直接进桌面。
+            # 设了密码的话会停在密码界面，第二次仍判锁屏，由上层提示用户手动解锁。
+            self._wake_and_unlock()
+            return self._foreground_once()
+
+    def _wake_and_unlock(self):
+        try:
+            self.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
+            time.sleep(0.8)
+            width, height = self.screen_size or (1280, 2832)
+            self.command("shell", "uitest", "uiInput", "swipe",
+                         str(width // 2), str(int(height * 0.86)),
+                         str(width // 2), str(int(height * 0.45)), "300",
+                         timeout=20, check_output=False)
+            time.sleep(0.8)
+        except Exception:
+            pass
+
+    def _foreground_once(self):
         from farm import FarmDeviceLocked
 
         data = self.window_layout()

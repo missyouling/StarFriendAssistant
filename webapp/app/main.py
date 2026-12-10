@@ -489,6 +489,9 @@ def console(request: Request):
     devices = _dash_devices(user["id"], peer, wg_state)
     session = task_manager.get(user["id"])
     tab = (request.query_params.get("tab") or "farm").strip() or "farm"
+    if tab == "wol":
+        # 电脑唤醒（WOL）已弃用：推送改走群机器人，悬浮窗不再是必需。
+        return RedirectResponse("/console", status_code=303)
     return render(
         request,
         "console.html",
@@ -667,11 +670,12 @@ def test_conn(request: Request, device_id: int):
         return JSONResponse({"ok": False, "msg": f"手机不在线：{exc}"})
     target = f"{ip}:{d['hdc_port']}"
     try:
-        out = subprocess.run(
+        raw = subprocess.run(
             [config.HDC_BIN, "tconn", target], capture_output=True, text=True, timeout=20
         )
-        ok = _tconn_ok(out.stdout + out.stderr)
-        return JSONResponse({"ok": ok, "msg": (out.stdout + out.stderr).strip()[:300], "target": target})
+        raw_text = (raw.stdout + raw.stderr).strip()
+        ok = _tconn_ok(raw_text)
+        return JSONResponse({"ok": ok, "msg": _zh_hdc(raw_text), "raw": raw_text[:300], "target": target})
     except Exception as exc:
         return JSONResponse({"ok": False, "msg": f"执行失败: {exc}"})
 
@@ -905,6 +909,31 @@ def job_status(job_id: str):
     return JSONResponse({"ok": True, "state": job["state"], "log": job["log"]})
 
 
+HDC_PHRASES = (
+    ("target is connected, repeat operation", "设备已在连接状态（无需重复连接）"),
+    ("connect ok", "连接成功"),
+    ("connect failed", "连接失败：设备刚上线或端口未就绪，重试即可"),
+    ("executecommand need connect-key", "命令没绑定到设备：hdc 连接已断开，需要重连"),
+    ("execute command need connect-key", "命令没绑定到设备：hdc 连接已断开，需要重连"),
+    ("device not found or connected", "找不到设备，或设备已断开"),
+    ("no target available", "没有可用设备"),
+    ("send isdead", "连接已失效，需要重连"),
+    ("[empty]", "没有设备"),
+)
+
+
+def _zh_hdc(out: str) -> str:
+    """把 hdc 的英文回显转成中文，原始输出只在括号里保留关键片段。"""
+    text = (out or "").strip()
+    if not text:
+        return "无输出"
+    low = text.lower()
+    for key, zh in HDC_PHRASES:
+        if key in low:
+            return zh
+    return text[:300]
+
+
 def _tconn_ok(out: str) -> bool:
     """hdc 重复连接时会返回 [Info]Target is connected, repeat operation，这同样算成功。"""
     o = (out or "").lower()
@@ -1000,12 +1029,13 @@ def diagnose(request: Request, device_id: int):
     try:
         out = _hdc_connect(user["id"], target)
         ok = _tconn_ok(out) or target in out
-        steps.append({"name": "hdc tconn", "ok": ok, "detail": out or "无输出"})
+        steps.append({"name": "hdc 连接", "ok": ok, "detail": _zh_hdc(out)})
     except Exception as exc:
         steps.append({"name": "hdc tconn", "ok": False, "detail": str(exc)})
     try:
         rc, out = _hdc(user["id"], ["-t", target, "shell", "echo", "sfa-online"], timeout=30)
-        steps.append({"name": "shell 通道", "ok": "sfa-online" in out, "detail": out[:200]})
+        steps.append({"name": "shell 通道", "ok": "sfa-online" in out,
+                      "detail": "命令通道正常" if "sfa-online" in out else _zh_hdc(out)})
     except Exception as exc:
         steps.append({"name": "shell 通道", "ok": False, "detail": str(exc)})
     return JSONResponse({"ok": True, "steps": steps})
@@ -1138,28 +1168,25 @@ async def task_start(request: Request):
 
     close_star = flag("close_star")
     friend_on = flag("friend")
-    if close_star and not flag("auto_open"):
-        return RedirectResponse(
-            "/console?err=等待时关闭星空需要同时开启「自动打开鸿蒙星空」，否则下一轮没人拉起元服务",
-            status_code=303)
+    # 成熟前休眠必须能自己把元服务拉回来，这里自动带上「自动打开」，不再要求用户手动勾。
+    auto_open = flag("auto_open") or close_star
     if close_star and friend_on:
-        return RedirectResponse(
-            "/console?err=等待时关闭星空与「等待时采集好友」互斥：采集好友需要元服务在前台",
-            status_code=303)
+        # 休眠期间元服务是关掉的，采集好友跑不了：以休眠为准，不阻塞任务启动。
+        friend_on = False
 
     settings = {
         "crop": crop_name,
         "minutes": minutes,
         "interval": interval,
         "device_batch": flag("device_batch"),
-        "auto_open": flag("auto_open"),
+        "auto_open": auto_open,
         "auto_recover": flag("auto_recover"),
         "grid_model_beta": flag("grid_model_beta"),
         "local_seedbar_model": flag("local_seedbar_model"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
-        "overlay_when_closed": flag("overlay_when_closed"),
+        "overlay_when_closed": False,
         "close_star": close_star,
         "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
     }

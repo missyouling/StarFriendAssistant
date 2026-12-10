@@ -1,6 +1,7 @@
 """服务端任务引擎：每个用户一条线程跑 FarmRunner，日志与状态留给网页轮询。"""
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -25,6 +26,14 @@ class WebFarmRunner(FarmRunner):
     """
 
     close_star = False
+    notify_hook = None
+
+    def _emit_notify(self, event, title, text=""):
+        """转发给会话层的推送实现；没有挂载时静默跳过。"""
+        hook = self.notify_hook
+        if hook is None:
+            return
+        hook(event, title, text)
 
     def run(self):
         expected = getattr(self.device, "device", None)
@@ -39,14 +48,15 @@ class WebFarmRunner(FarmRunner):
                 seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
                 if not self.retry_soon:
                     if harvested and not planted:
-                        self._notify("harvest", f"已收获 {harvested} 个作物",
+                        self._emit_notify("harvest", f"已收获 {harvested} 个作物",
                                      f"下一轮检查在 {seconds / 60:.0f} 分钟后。")
                     elif planted:
-                        self._notify("harvest", f"已播种 {getattr(self, 'crop_name', None) or self.settings.get('crop') or '作物'}",
+                        self._emit_notify("harvest", f"已播种 {getattr(self, 'crop_name', '') or '作物'}",
                                      f"预计 {seconds / 60:.0f} 分钟后成熟并检查。")
                 deadline = time.monotonic() + seconds
                 self.log(f"等待 {seconds:g} 秒后再次检查；可随时暂停。")
-                if planted and self.close_star and not self.retry_soon:
+                # 休眠调度：只要进入等待就关掉元服务，不限于刚播种的那一轮。
+                if self.close_star and not self.retry_soon:
                     self.close_star_while_waiting()
                 if self.friend_harvest and not self.retry_soon:
                     from friend_harvest import FriendHarvester
@@ -75,6 +85,30 @@ class WebFarmRunner(FarmRunner):
             self.log(f"星空关闭后悬浮窗：{state}。")
         except Exception as exc:
             self.log(f"悬浮窗恢复未确认：{exc}；种植任务仍会继续。")
+
+
+HDC_ZH = (
+    ("need connect-key? please confirm a device by help info", "命令未绑定设备（hdc 连接已断开）"),
+    ("target is connected, repeat operation", "设备已在连接状态"),
+    ("executecommand need connect-key", "命令未绑定设备（hdc 连接已断开）"),
+    ("execute command need connect-key", "命令未绑定设备（hdc 连接已断开）"),
+    ("connect failed", "连接失败"),
+    ("send isdead", "连接已失效"),
+    ("device not found or connected", "设备已断开"),
+    ("executecommand", ""),
+    ("[fail]", ""),
+    ("no error", ""),
+)
+
+
+def _humanize(text: str) -> str:
+    """把异常里残留的 hdc 英文回显换成中文。"""
+    out = str(text)
+    low = out.lower()
+    for key, zh in HDC_ZH:
+        if key in low:
+            out = re.sub(re.escape(key), zh, out, flags=re.I)
+    return out
 
 
 class TaskSession:
@@ -155,7 +189,7 @@ class TaskSession:
             self.stop,
             self.log,
             click_interval=float(s.get("interval", 0.6)),
-            auto_open=bool(s.get("auto_open", True)),
+            auto_open=bool(s.get("auto_open", True) or s.get("close_star")),
             device_batch=bool(s.get("device_batch", True)),
             friend_harvest=bool(s.get("friend", False)),
             overlay_when_star_closed=bool(s.get("overlay_when_closed", False)),
@@ -167,6 +201,7 @@ class TaskSession:
             settings_provider=self._live_settings,
         )
         runner.close_star = bool(s.get("close_star", False))
+        runner.notify_hook = self._notify
         return runner
 
     def _keep_awake(self, device) -> None:
@@ -227,7 +262,23 @@ class TaskSession:
         finally:
             self.idle_released = False
         endpoint.ensure_server()
-        self.device.connect()
+        last_error = None
+        for attempt in range(3):
+            try:
+                self.device.connect()
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                self.log(f"等待后重连第 {attempt + 1} 次未成功：{exc}")
+                if attempt < 2:
+                    time.sleep(2)
+                    try:
+                        endpoint.ensure_server()
+                    except Exception:
+                        pass
+        if last_error is not None:
+            raise last_error
         self.log("等待结束，已重新连接手机")
 
     EVENT_SWITCH = {
@@ -331,7 +382,7 @@ class TaskSession:
                         self.log(f"重连失败：{conn_exc}")
         except Exception as exc:
             self.state = "error"
-            self.error = f"{type(exc).__name__}: {exc}"
+            self.error = _humanize(f"{type(exc).__name__}：{exc}")
             self.log(f"任务异常：{self.error}")
             text = str(exc)
             offline = any(key in text for key in ("连接", "connect", "HDC", "hdc", "超时", "timeout"))

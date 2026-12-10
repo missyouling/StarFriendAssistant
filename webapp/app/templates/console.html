@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-title" content="星友助手">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="/static/icon-192.png">
-<title>星友助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}电脑唤醒{% else %}自动种植{% endif %}</title>
+<title>星友助手 · {% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</title>
 <style>
 :root{
   --bg:#05070f; --deep:#070b19;
@@ -291,11 +291,10 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
   <aside class="rail">
     <div class="brand"><span class="mark">星</span>星友助手</div>
     <div class="group">任务</div>
-    <a class="nav {% if tab == 'friend' %}on{% endif %}" href="/console?tab=friend"><span class="ico">👥</span>好友添加</a>
     <a class="nav {% if tab == 'farm' %}on{% endif %}" href="/console"><span class="ico">🌱</span>自动种植</a>
+    <a class="nav {% if tab == 'friend' %}on{% endif %}" href="/console?tab=friend"><span class="ico">👥</span>好友添加</a>
     <a class="nav {% if tab == 'collect' %}on{% endif %}" href="/console?tab=collect"><span class="ico">🧺</span>好友采集</a>
-    <a class="nav {% if tab == 'wol' %}on{% endif %}" href="/console?tab=wol"><span class="ico">📶</span>电脑唤醒</a>
-    <div class="group">管理</div>
+    <div class="group">设置</div>
     <a class="nav {% if tab == 'notify' %}on{% endif %}" href="/console?tab=notify"><span class="ico">🔔</span>通知与推送</a>
     <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
     <div class="spacer"></div>
@@ -305,7 +304,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 
   <div class="main">
     <div class="bar">
-      <div class="crumb">任务<span class="sep">›</span>{% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% elif tab == 'wol' %}电脑唤醒{% else %}自动种植{% endif %}</div>
+      <div class="crumb">任务<span class="sep">›</span>{% if tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</div>
       <div class="bar-right">
         <span class="state">● TCP 连接模式</span>
         {% if devices %}<span class="state run">设备在线</span>{% else %}<span class="state">手机未入网</span>{% endif %}
@@ -436,7 +435,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           </div>
           <div class="field">
             <label>循环作物 <span class="dot">i</span></label>
-            <select class="f" id="cropSel" onchange="saveSettings({crop:this.value,minutes:+cropMinutes(this.value)})">
+            <select class="f" id="cropSel" onchange="onCropChange(this)">
               {% for c in crops %}
               <option value="{{ c.name }}" {% if prefs.crop == c.name %}selected{% endif %}>{{ c.name }}</option>
               {% endfor %}
@@ -479,10 +478,9 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
              '已安装，定位失败时用视觉模型校准作物栏' if local_model.installed else '未安装：管理员可在下方安装（约 3.1 GB）',
              not local_model.installed),
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false),
-            ('friend','等待时采集好友','种植等待期间自动去好友家采集', false),
-            ('close_star','等待时关闭星空','播种后关掉元服务省电，下一轮检查自动拉起（需开启自动打开，且不与采集好友同开）', false),
-            ('overlay_when_closed','关闭星空后恢复悬浮窗','关闭星空后把手机上的悬浮窗恢复原位（需手机端 WOL 通知桥）', false),
-            ('screen_off','种植时手机熄屏','元服务在息屏下仍能截图与点击；实测可省电，需在手机设置里允许后台活动', false)
+            ('friend','等待时采集好友','种植等待期间自动去好友家采集；与「成熟前休眠」互斥，两者都开时按休眠处理', false),
+            ('close_star','成熟前休眠（关掉元服务）','播种成功后直接关掉元服务，不占 CPU；到点自动拉起、收获、再关掉，循环往复', false),
+            ('screen_off','种植时手机熄屏','屏幕熄灭也能驱动元服务；每轮检查会短暂点亮一次读取界面，其余时间保持熄屏', false)
           ] %}
           {% for key,label,desc,dim in opts %}
           <label class="check {% if dim %}off{% endif %}">
@@ -503,12 +501,6 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           {% endif %}
           <span class="dim" id="lmErr">{{ local_model.error }}</span>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span class="glyph">🧺</span><span class="section">好友采集</span></div>
-        <div class="hint">采集作物、快速模式、好友间隔已经拆到独立的「好友采集」页；运行开关仍在这里的「等待时采集好友」。</div>
-        <div style="margin-top:12px"><a class="btn" href="/console?tab=collect">打开好友采集设置</a></div>
       </div>
 
       {% include "_device_card.html" %}
@@ -549,16 +541,13 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       {% elif tab == 'collect' %}
       {% include "_page_collect.html" %}
 
-      {% elif tab == 'wol' %}
-      {% include "_page_wol.html" %}
-
       {% elif tab == 'notify' %}
       {% include "_page_notify.html" %}
 
       {% else %}
       <div class="head">
         <div>
-          <h1 class="title">{% if tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}电脑唤醒{% endif %}</h1>
+          <h1 class="title">建设中</h1>
           <div class="sub">这一页还没移植到网页端，桌面版对应的功能仍然在本地可用。</div>
         </div>
       </div>
@@ -606,6 +595,13 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 <script>
 const CROPS = {{ crops|tojson }};
 const TAB = {{ tab|tojson }};
+function onCropChange(sel){
+  const minutes = +cropMinutes(sel.value);
+  const box = document.getElementById('minutesIn');
+  if(box){ box.value = minutes; }
+  saveSettings({crop: sel.value, minutes: minutes}, '作物已切换，成熟时间同步为 ' + minutes + ' 分钟');
+}
+
 function cropMinutes(name){
   const c = CROPS.find(x => x.name === name);
   return c ? c.minutes : 3;
@@ -864,8 +860,6 @@ function paintWol(j){
     st.textContent = ready ? '通道可用' : '通道不可用';
     st.className = 'state' + (ready ? ' run' : '');
   }
-  set('notifyPair', j.paired, j.paired ? '已配对' : '未配对，去「电脑唤醒」配对');
-  set('notifyPhone', j.phone_ok, j.phone || '未连接');
   const ns = document.getElementById('notifyState');
   if(ns){
     const ready = j.paired && j.phone_ok;
@@ -1314,7 +1308,6 @@ poll();
 pollCapacity();
 setInterval(poll, 3000);
 setInterval(pollCapacity, 5000);
-if(TAB === 'wol' || TAB === 'notify'){ setTimeout(function(){ checkWol(null); }, 250); }
 </script>
 </body>
 </html>
