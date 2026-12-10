@@ -27,6 +27,48 @@ EVENTS = {
     "harvest": "收获提醒",
 }
 
+# 每条都是「谁、发生了什么、下一步」，不用营销腔，也别像系统告警。
+# 同一个事件准备几套说法，按 5 分钟一档轮换，长期挂机不会每天收到同一句话。
+COPY = {
+    "sow": [
+        ("🌱 种子入土", "刚把{crop}种下，{minutes}分钟后回来看一眼。"),
+        ("🌱 这轮种好了", "{crop}已经下地，预计{minutes}分钟后成熟。"),
+        ("🌱 播种完成", "{crop}种好啦，{minutes}分钟后见。"),
+    ],
+    "harvest": [
+        ("🧺 收菜时间", "这一轮收了{count}个作物，仓库又鼓了一点。下一轮{minutes}分钟后。"),
+        ("🧺 丰收啦", "收到{count}个作物，{minutes}分钟后继续。"),
+        ("🧺 篮子满了", "刚收走{count}个作物，下一轮{minutes}分钟后。"),
+    ],
+    "blocked": [
+        ("🙋 需要你搭把手", "花园这边卡住了。{reason}"),
+        ("🙋 卡在一半", "这轮没种下去。{reason}处理好后点一次开始。"),
+    ],
+    "disconnect": [
+        ("📴 手机暂时联系不上", "{reason}\n\n网络恢复后会自动接着跑，不用管。"),
+        ("📴 连接断了", "和手机断开：{reason}\n\n会自己重连，连续失败才会停。"),
+    ],
+    "paused": [
+        ("⏸ 先歇一会儿", "连续重连{minutes}分钟没成功，任务停了。手机恢复后在页面上点开始。"),
+        ("⏸ 任务暂停", "手机一直没回来，先停在这里。恢复后点「开始种植」继续。"),
+    ],
+}
+
+
+def compose(event: str, title: str = "", text: str = "", **fields) -> tuple[str, str]:
+    """按事件挑一条现成文案；字段缺失或没有模板时保留调用方给的标题和正文。"""
+    variants = COPY.get(fields.pop("kind", "") or event) or []
+    if not variants:
+        return title, text
+    head, body = variants[int(time.time() // 300) % len(variants)]
+    values = dict(fields)
+    values.setdefault("title", title)
+    values.setdefault("text", text)
+    try:
+        return head.format(**values), body.format(**values)
+    except (KeyError, IndexError):
+        return title, text
+
 
 def _post(url, payload=None, raw=None, headers=None):
     data = raw if raw is not None else json.dumps(payload or {}, ensure_ascii=False).encode()

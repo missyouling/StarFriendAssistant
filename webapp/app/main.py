@@ -1125,8 +1125,8 @@ FARM_DEFAULTS = {
     "harvest_first": False,  # 先采集好友、再休眠（close_star + friend 同时开）
     "notify_planting_blocked": True,
     "notify_disconnect": True,
-    "notify_paused": False,
-    "notify_harvest": True,
+    "notify_paused": True,
+    "notify_harvest": False,
     "overlay_when_closed": False,
     "close_star": False,
     "device_id": None,

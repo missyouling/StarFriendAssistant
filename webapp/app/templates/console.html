@@ -318,7 +318,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
     <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
     <div class="spacer"></div>
     <div class="rail-rule"></div>
-    <a class="nav exit" href="/logout"><span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3.2v8.4"/><path d="M7.1 6.2a7.2 7.2 0 1 0 9.8 0"/></svg></span>退出系统</a>
+    <a class="nav exit" href="/logout"><span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3.2v8.4"/><path d="M7.1 6.2a7.2 7.2 0 1 0 9.8 0"/></svg></span>退出</a>
   </aside>
 
   <div class="main">
@@ -340,7 +340,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       <div class="head">
         <div>
           <h1 class="title">好友添加</h1>
-          <div class="sub">把星空 ID 排进队列，在手机上逐个搜索并发送好友申请；成功的好友可按开关沉淀到公共仓库。</div>
+          <div class="sub">把星空 ID 排成队列，手机上逐个搜索并发送好友申请。</div>
         </div>
         <div class="head-actions">
           <span class="state" id="jobCountTag">队列 {{ job_total }} 个</span>
@@ -583,7 +583,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       <div class="head">
         <div>
           <h1 class="title">自动种植</h1>
-          <div class="sub">参数改动即时保存，作物与启动模式在下次启动任务时生效</div>
+          <div class="sub">参数改动即时保存，下次启动任务生效。</div>
         </div>
         <div class="head-actions">
           <span class="state {% if task and task.state in ['running','starting','waiting'] %}run{% endif %}" id="stateTag">
@@ -699,7 +699,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('device_batch','设备端批量点击','一条命令最多 24 次，暂停在本组结束后生效', false),
             ('auto_open','自动打开鸿蒙星空','检查前台并尝试拉起元服务，拉不起来会点桌面卡片兜底', false),
             ('auto_recover','异常后自动恢复','异常后重连重试，最多 3 轮', false),
-            ('grid_model_beta','地块视觉补识别（Beta）','地块被遮挡时用本机小分类器补识别，与视觉模型 API 无关', false),
+            ('grid_model_beta','地块视觉补识别（Beta）','先用视觉模型 API 判定，失败再用本地分类器兜底', false),
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
           ] %}
           {% for key,label,desc,dim in opts %}
@@ -718,22 +718,23 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       <div class="head">
         <div>
           <h1 class="title">设备与设置</h1>
-          <div class="sub">手机连接、实时画面与自检都在这里；账号与偏好设置见「自动种植」页。</div>
+          <div class="sub">手机连接、实时画面、自检和运行日志。</div>
         </div>
       </div>
       {% include "_device_card.html" %}
 
       <div class="card" id="visionCard">
         <div class="card-head">
-          <span class="glyph">🧠</span><span class="section">视觉模型（作物栏识别）</span>
+          <span class="glyph">🧠</span><span class="section">视觉模型</span>
           <span class="state" id="visionState" style="margin-left:auto">读取中…</span>
         </div>
-        <div class="hint">配一个 OpenAI 兼容的多模态接口，读不出作物栏时由它给范围；留空则跳过校准，不再启动本地模型。</div>
+        <div class="hint">OpenAI 兼容接口，作物栏校准和地块补识别都用它；没配就跳过校准，补识别退回本地分类器。</div>
         <div style="display:grid;grid-template-columns:2fr 1.2fr 1.2fr;gap:12px;margin:12px 0">
           <label>接口地址<input class="f" id="visionBase" placeholder="https://api.example.com/v1" autocomplete="off"></label>
           <label>模型<input class="f" id="visionModel" placeholder="qwen-vl-max" autocomplete="off"></label>
           <label>密钥<input class="f" id="visionKey" type="password" placeholder="留空表示不改" autocomplete="new-password"></label>
         </div>
+        <div class="hint" id="visionKeyHint" hidden>密钥由服务端环境变量 SFA_VISION_API_KEY 提供，页面不保存、不回显。</div>
         <div style="display:flex;gap:10px;align-items:center">
           <button class="btn primary" onclick="visionSave(this)">保存</button>
           <button class="btn" onclick="visionTest(this)">测试接口</button>
@@ -744,8 +745,14 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
       function visionFill(cfg){
         document.getElementById('visionBase').value = cfg.vision_base_url || '';
         document.getElementById('visionModel').value = cfg.vision_model || '';
-        document.getElementById('visionKey').value = '';
-        document.getElementById('visionKey').placeholder = cfg.vision_api_key_set ? '已设置，留空不改' : 'sk-...';
+        const key = document.getElementById('visionKey');
+        const fromEnv = !!cfg.vision_api_key_from_env;
+        key.value = '';
+        key.placeholder = fromEnv ? '由服务端环境变量提供'
+          : (cfg.vision_api_key_set ? '已设置，留空不改' : 'sk-...');
+        key.disabled = fromEnv;
+        const hint = document.getElementById('visionKeyHint');
+        if(hint) hint.hidden = !fromEnv;
       }
       async function visionLoad(){
         try{

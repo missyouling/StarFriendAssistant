@@ -34,12 +34,12 @@ class WebFarmRunner(FarmRunner):
     notify_hook = None
     session = None
 
-    def _emit_notify(self, event, title, text=""):
+    def _emit_notify(self, event, title="", text="", **fields):
         """转发给会话层的推送实现；没有挂载时静默跳过。"""
         hook = self.notify_hook
         if hook is None:
             return
-        hook(event, title, text)
+        hook(event, title, text, **fields)
 
     def run(self):
         expected = getattr(self.device, "device", None)
@@ -61,11 +61,12 @@ class WebFarmRunner(FarmRunner):
                 seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
                 if not self.retry_soon:
                     if harvested and not planted:
-                        self._emit_notify("harvest", f"已收获 {harvested} 个作物",
-                                     f"下一轮检查在 {seconds / 60:.0f} 分钟后。")
+                        self._emit_notify("harvest", kind="harvest", count=harvested,
+                                          minutes=round(seconds / 60))
                     elif planted:
-                        self._emit_notify("harvest", f"已播种 {getattr(self, 'crop_name', '') or '作物'}",
-                                     f"预计 {seconds / 60:.0f} 分钟后成熟并检查。")
+                        self._emit_notify("harvest", kind="sow",
+                                          crop=getattr(self, "crop_name", "") or "作物",
+                                          minutes=round(seconds / 60))
                 deadline = time.monotonic() + seconds
                 self.log(f"等待 {seconds:g} 秒后再次检查；可随时暂停。")
                 # 采集与休眠的顺序：先采集（元服务还在前台），采集完再关星空；
@@ -486,14 +487,34 @@ class TaskSession:
         "harvest": "notify_harvest",
     }
 
-    def _notify(self, event: str, title: str, text: str = "") -> None:
+    # 偏好文件里没有这个键时的缺省：只报异常，播种/收获默认不打扰。
+    EVENT_DEFAULT = {
+        "notify_planting_blocked": True,
+        "notify_disconnect": True,
+        "notify_paused": True,
+        "notify_harvest": False,
+    }
+
+    def _notify_enabled(self, switch: str) -> bool:
+        """开关在用户偏好里，不在启动任务的种植参数里；每次现读，改完立刻生效。"""
+        prefs = {}
+        path = self.paths.get("prefs")
+        if path:
+            try:
+                prefs = json.loads(Path(path).read_text(encoding="utf-8"))
+            except Exception:
+                prefs = {}
+        return bool(prefs.get(switch, self.EVENT_DEFAULT.get(switch, False)))
+
+    def _notify(self, event: str, title: str = "", text: str = "", **fields) -> None:
         """按事件推送到用户配置的外部渠道；失败只记日志，不影响任务。"""
         switch = self.EVENT_SWITCH.get(event)
-        if switch and not self.settings.get(switch, True):
+        if switch and not self._notify_enabled(switch):
             return
         try:
-            from app.notify_hub import emit
+            from app.notify_hub import compose, emit
 
+            title, text = compose(event, title, text, **fields)
             for item in emit(self.user_id, event, title, text):
                 state = "成功" if item["ok"] else item["msg"]
                 self.log(f"推送 {item['kind']}：{state}")
@@ -600,8 +621,7 @@ class TaskSession:
                         self.clear_resume()
                         self.log(f"已连续重连 {recover_window / 60:.0f} 分钟仍未恢复，任务已暂停；"
                                  "手机恢复后在「自动种植」页点一次开始就能续跑")
-                        self._notify("paused", "任务已暂停",
-                                     f"连续重连 {recover_window / 60:.0f} 分钟仍未恢复，请在网页端重新开始。")
+                        self._notify("paused", minutes=round(recover_window / 60))
                         return
                     delay = retry_delay_seconds(exc, attempt)
                     self.log(f"本轮异常：{type(exc).__name__}: {exc}；{delay} 秒后重连（恢复窗口剩 {left} 秒）")
@@ -619,8 +639,7 @@ class TaskSession:
             self.log(f"任务异常：{self.error}")
             text = str(exc)
             offline = any(key in text for key in ("连接", "connect", "HDC", "hdc", "超时", "timeout"))
-            self._notify("disconnect" if offline else "blocked",
-                         "手机连接异常" if offline else "种植受阻", self.error)
+            self._notify("disconnect" if offline else "blocked", reason=self.error)
         finally:
             try:
                 if device is not None:

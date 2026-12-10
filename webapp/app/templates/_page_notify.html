@@ -1,7 +1,7 @@
 <div class="head">
   <div>
     <h1 class="title">通知与推送</h1>
-    <div class="sub">播种、收获、断连、受阻都发邮件；手机不用装常驻应用，出门也能收。</div>
+    <div class="sub">任务进展和异常发到邮箱，手机上直接看。</div>
   </div>
   <div class="head-actions">
     <span class="state" id="notifyState">未检测</span>
@@ -31,10 +31,10 @@
   <div class="card-head"><span class="glyph">🔔</span><span class="section">事件开关</span></div>
   <div class="grid2">
     {% set nopts = [
-      ('notify_planting_blocked','种植受阻','地块定位失败、种子不足、弹窗挡屏等需要人处理的情况'),
-      ('notify_disconnect','种植连接异常','hdc 断开、手机离线、连续重连失败'),
-      ('notify_paused','种植已暂停','连续重连超时，任务停下等你处理'),
-      ('notify_harvest','播种与收获','每轮播种成功、收到作物时各推一条')
+      ('notify_planting_blocked','种植受阻','地块定位失败、种子不足、弹窗挡屏'),
+      ('notify_disconnect','种植连接异常','hdc 断开、手机离线'),
+      ('notify_paused','种植已暂停','连续重连失败，任务停下'),
+      ('notify_harvest','播种与收获','每轮播种成功、收到作物')
     ] %}
     {% for key,label,desc in nopts %}
     <label class="check">
@@ -44,7 +44,7 @@
     </label>
     {% endfor %}
   </div>
-  <div class="hint" style="margin-top:12px">这些开关只控制发不发，不影响种植。</div>
+  <div class="hint" style="margin-top:12px">只控制发不发，不影响种植。</div>
 </div>
 
 {% if is_admin %}
@@ -76,6 +76,7 @@
       <div class="field"><label>发件人（可选）</label>
         <input class="f" id="smtpFrom" placeholder="默认与发信账号相同" autocomplete="off"></div>
     </div>
+    <div class="hint" id="smtpPassHint" hidden>授权码由服务端环境变量 SFA_SMTP_PASS 提供，页面不保存、不回显。</div>
     <div class="head-actions" style="margin-top:12px">
       <button class="btn primary" onclick="smtpSave(this)">保存</button>
       <button class="btn" onclick="smtpTest(this)">发一封测试邮件到我的邮箱</button>
@@ -93,7 +94,7 @@
 <div class="card">
   <div class="card-head"><span class="glyph">🌙</span><span class="section">外出模式</span></div>
   <div class="hint" style="line-height:1.9">
-    任务跑在服务端，出门关电脑不影响；推送走邮件，手机只要有邮件客户端就能收到。
+    任务跑在服务端，关掉电脑也照常运行。
   </div>
 </div>
 
@@ -117,7 +118,6 @@
 
 <script>
 const CH_KINDS = {email:'邮件'};
-const CH_EVENTS = {blocked:'种植受阻', disconnect:'连接异常', paused:'任务暂停', harvest:'播种/收获'};
 async function chLoad(){
   const box = document.getElementById('chList');
   if(!box){ return; }
@@ -128,7 +128,7 @@ async function chLoad(){
     return;
   }
   box.innerHTML = j.items.map(item => {
-    const ev = (item.events || []).map(k => CH_EVENTS[k] || k).join('、') || '全部事件';
+    const ev = '按事件开关';
     const cls = item.last_at ? (item.last_ok ? 'ok' : 'bad') : '';
     const state = item.last_at ? (item.last_ok ? '上次成功' : '上次失败：' + (item.last_msg || '')) : '还没发过';
     return '<div class="chrow">'
@@ -214,7 +214,13 @@ async function smtpLoad(){
     document.getElementById('smtpTls').value = c.smtp_tls || 'ssl';
     document.getElementById('smtpUser').value = c.smtp_user || '';
     document.getElementById('smtpPass').value = '';
-    document.getElementById('smtpPass').placeholder = c.smtp_pass_set ? '已设置，留空不改' : '授权码';
+    const pass = document.getElementById('smtpPass');
+    const fromEnv = !!c.smtp_pass_from_env;
+    pass.placeholder = fromEnv ? '由服务端环境变量提供'
+      : (c.smtp_pass_set ? '已设置，留空不改' : '授权码');
+    pass.disabled = fromEnv;
+    const passHint = document.getElementById('smtpPassHint');
+    if(passHint) passHint.hidden = !fromEnv;
     document.getElementById('smtpFrom').value = c.smtp_from || '';
     const st = document.getElementById('smtpState');
     st.className = 'state ' + (j.ready ? 'run' : 'bad');

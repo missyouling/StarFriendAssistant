@@ -1,7 +1,7 @@
 <div class="head">
   <div>
     <h1 class="title">好友采集</h1>
-    <div class="sub">识别好友家里的小剪刀，先单点确认，再按剩余数量连点；默认间隔 100 毫秒，每组截图核验。</div>
+    <div class="sub">识别好友花园的小剪刀，先单点确认，再按剩余数量连点，每组截图核验。</div>
   </div>
   <div class="head-actions">
     <span class="state" id="collectState">未运行</span>
@@ -54,15 +54,15 @@
     </label>
   </div>
   <div class="hint" style="margin-top:12px">
-    采集参数都在本页配置并即时保存，下一轮采集直接生效，不用跳页面。
+    采集参数在本页配置并即时保存，下一轮直接生效。
   </div>
 </div>
 
 <div class="card">
   <div class="card-head"><span class="glyph">🎯</span><span class="section">指定作物的样本</span></div>
   <div class="hint">
-    选了具体作物后，采集要拿这个作物的成熟图做比对，没有样本这一项就不生效。<br>
-    先把手机停在好友花园，点「截取当前画面」，再点一下目标作物的花心。
+    选了具体作物后，采集要拿这个作物的成熟图比对，没有样本这项不生效。<br>
+    先把手机停在好友花园，点「截取当前画面」，再点目标作物的花心。
   </div>
   <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center">
     <button class="btn" onclick="sampleShot(this)">截取当前画面</button>

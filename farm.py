@@ -371,6 +371,37 @@ class FarmVision:
             raise GardenPositionUnavailable('部分已解锁地块超出屏幕，请复位花园画面。')
         return points
 
+    def grid_assist(self, image, board):
+        """Beta 补识别：先用视觉模型 API 判定，不可用或回包含糊时退回本地分类器。
+
+        返回 (视觉模型认出的地块集合或 None, 本地分类器或 None)，两者最多只有一个非空。
+        """
+        try:
+            points = self.vision.plot_points(image, board)
+        except GardenPositionUnavailable as exc:
+            self.log(f'地块补识别拿不到全部点位：{exc}')
+            points = None
+        if points:
+            try:
+                import vision_api
+
+                labels = vision_api.classify_plots(image, points)
+            except Exception as exc:  # noqa: BLE001 - 补识别失败不能打断整轮
+                self.log(f'视觉模型补识别失败，改用本地分类器兜底：{exc}')
+                labels = None
+            if labels and len(labels) < len(board):
+                self.log(f'地块视觉补识别（Beta）：视觉模型认出 {len(labels)} 块可用地。')
+                return {point for number, point in enumerate(board, 1) if number in labels}, None
+            if labels:
+                self.log('视觉模型把所有地块都判成可用，结果不可信，改用本地分类器兜底。')
+        from farm_grid_model import PlotClassifier
+
+        try:
+            return None, PlotClassifier(self.vision.assets)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.log(f'本地分类器也不可用，继续常规检测：{exc}')
+            return None, None
+
     def locate_countdown(self, frame):
         left, top, right, bottom = COUNTDOWN_ROI
         region = cv2.resize(frame[top:bottom, left:right], None, fx=2, fy=2)
@@ -806,13 +837,9 @@ class FarmRunner:
             evidence = {point: set() for point in board}
             model_hits = {}
             model = None
+            api_visible = None
             if not force and self.live_setting('grid_model_beta', self.grid_model_beta):
-                from farm_grid_model import PlotClassifier
-
-                try:
-                    model = PlotClassifier(self.vision.assets)
-                except (OSError, ValueError, TypeError, KeyError) as exc:
-                    self.log(f'地块视觉补识别（Beta）不可用，继续常规检测：{exc}')
+                api_visible, model = self.grid_assist(image, board)
             for attempt in range(4):
                 positions, uncertain = self.vision.detect_grid(image, allow_uncertain=True, known=known)
                 positions, uncertain = set(positions), set(uncertain)
@@ -824,7 +851,12 @@ class FarmRunner:
                 if all(len(states) == 1 for states in evidence.values()):
                     break
                 candidates = sorted(point for point in uncertain if not evidence[point])
-                if model is not None and candidates:
+                if api_visible is not None and candidates:
+                    # 视觉模型的结论同样要跨帧重复命中才算数，单次判断不作数。
+                    for point in candidates:
+                        if point in api_visible:
+                            model_hits[point] = model_hits.get(point, 0) + 1
+                elif model is not None and candidates:
                     frame = self.vision.bgr(image)
                     for point, (x, y) in zip(candidates, self.vision.plot_points(image, candidates)):
                         if model.unlocked(frame, x, y):

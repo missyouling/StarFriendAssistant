@@ -1,9 +1,11 @@
 """邮件：管理员配置 SMTP，注册验证码与推送都走这里。
 
-配置存在 app_settings 表（smtp_*），改完立即生效，不需要重启进程。
+地址、账号存 app_settings（smtp_*），授权码只从服务端环境变量读（systemd EnvironmentFile），
+改完立即生效，不需要重启进程。
 """
 from __future__ import annotations
 
+import os
 import smtplib
 import ssl
 from email.header import Header
@@ -11,6 +13,7 @@ from email.mime.text import MIMEText
 from email.utils import formataddr
 
 FIELDS = ("smtp_host", "smtp_port", "smtp_user", "smtp_pass", "smtp_from", "smtp_tls")
+ENV_PASS = "SFA_SMTP_PASS"
 DEFAULTS = {
     "smtp_host": "",
     "smtp_port": "465",
@@ -22,12 +25,21 @@ DEFAULTS = {
 }
 
 
+def _env_pass() -> str:
+    return os.environ.get(ENV_PASS, "").strip()
+
+
 def settings(with_secret: bool = False) -> dict:
     from . import db
 
     rows = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM app_settings WHERE key LIKE 'smtp_%'")}
     data = dict(DEFAULTS)
     data.update({k: v for k, v in rows.items() if k in FIELDS})
+    env_pass = _env_pass()
+    if env_pass:
+        data["smtp_pass"] = env_pass
+        data["smtp_pass_set"] = "1"
+        data["smtp_pass_from_env"] = "1"
     if not with_secret and data["smtp_pass"]:
         data["smtp_pass"] = "••••••"
         data["smtp_pass_set"] = "1"
@@ -41,8 +53,10 @@ def save(patch: dict) -> dict:
         if key not in FIELDS:
             continue
         value = str(value or "").strip()
-        if key == "smtp_pass" and (not value or value == "••••••"):
-            continue  # 留空表示不改密码
+        if key == "smtp_pass":
+            # 环境变量优先；留空或只剩掩码都不改密码。
+            if _env_pass() or not value or value == "••••••":
+                continue
         db.ex(
             "INSERT INTO app_settings(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
