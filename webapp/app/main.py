@@ -28,6 +28,7 @@ for _p in (str(WEBAPP_ROOT), str(REPO_ROOT)):
 
 from worker.runner import ServerBusy  # noqa: E402
 from worker.runner import manager as task_manager  # noqa: E402
+from worker.runner import pending_resumes  # noqa: E402
 from worker import hdcpool, limits  # noqa: E402
 from worker.device import Device  # noqa: E402
 from worker.runner import WOL_PORT_BASE  # noqa: E402
@@ -93,6 +94,31 @@ def service_worker():
 @app.on_event("startup")
 def _startup() -> None:
     db.init()
+    _resume_tasks()
+
+
+def _resume_tasks() -> None:
+    """服务重启后接回上次的种植任务；还没到点的只留服务器上的计时器。"""
+    for uid, next_ts in pending_resumes(config.USER_DATA_ROOT):
+        if not db.q1("SELECT id FROM users WHERE id = ?", (uid,)):
+            (config.USER_DATA_ROOT / str(uid) / "resume.json").unlink(missing_ok=True)
+            continue
+        _resume_task(uid, next_ts)
+
+
+def _resume_task(user_id: int, resume_at: float = 0.0) -> None:
+    """真正恢复一个用户的任务；用户已经手动停掉或删号就放弃。"""
+    path = config.USER_DATA_ROOT / str(user_id) / "resume.json"
+    if not path.is_file():
+        return
+    user = db.q1("SELECT id, email, created_at FROM users WHERE id = ?", (user_id,))
+    if not user:
+        path.unlink(missing_ok=True)
+        return
+    err = _begin_farm_task(user, {}, resumed=True, resume_at=resume_at)
+    if err:
+        # 手机没上线之类的临时问题：记录留着，下次重启还会再试
+        print(f"[resume] 用户 {user_id} 自动恢复失败：{err}", flush=True)
 
 
 def current_user(request: Request) -> dict | None:
@@ -533,7 +559,6 @@ def console(request: Request):
         job_total=(db.q1("SELECT COUNT(*) AS n FROM friend_jobs WHERE user_id=?",
                          (user["id"],)) or {"n": 0})["n"] if tab == "friend" else 0,
         user_share=bool(user.get("share_friends")),
-        local_model=_local_model_status(),
         logs=_tail_log(user["id"], 300) if tab == "device" else [],
     )
 
@@ -1088,7 +1113,6 @@ FARM_DEFAULTS = {
     "auto_open": True,
     "auto_recover": True,
     "grid_model_beta": False,
-    "local_seedbar_model": False,
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
@@ -1208,13 +1232,8 @@ def save_farm_settings(user_id: int, patch: dict) -> dict:
 
 
 # ---------- 种植任务 ----------
-@app.post("/task/start")
-async def task_start(request: Request):
-    user = current_user(request)
-    if not user:
-        return RedirectResponse("/login", status_code=303)
-
-    form = await request.form()
+def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float = 0.0) -> str | None:
+    """按表单（缺省用已保存偏好）启动任务；成功返回 None，失败返回错误文案。"""
     prefs = load_farm_settings(user["id"])
 
     def pick(name, default, cast=str):
@@ -1245,13 +1264,13 @@ async def task_start(request: Request):
 
     d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
     if not d:
-        return RedirectResponse("/console?err=设备不存在，请先在连接向导里绑定手机", status_code=303)
+        return "设备不存在，请先在连接向导里绑定手机"
     if not d["hdc_port"]:
-        return RedirectResponse("/console?err=请先填写hdc端口", status_code=303)
+        return "请先填写hdc端口"
     try:
         ip = _live_ip(d)
     except Exception as exc:
-        return RedirectResponse(f"/console?err={exc}", status_code=303)
+        return str(exc)
 
     interval = max(0.05, min(3.0, float(interval_ms) / 1000.0))
     crop_name = (custom_name or "").strip() or crop
@@ -1276,7 +1295,6 @@ async def task_start(request: Request):
         "auto_open": auto_open,
         "auto_recover": flag("auto_recover"),
         "grid_model_beta": flag("grid_model_beta"),
-        "local_seedbar_model": flag("local_seedbar_model"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
@@ -1294,7 +1312,7 @@ async def task_start(request: Request):
         "interval_ms": interval_ms, "seedbar_scroll_speed": settings["seedbar_scroll_speed"],
         "device_batch": settings["device_batch"], "auto_open": settings["auto_open"],
         "auto_recover": settings["auto_recover"], "grid_model_beta": settings["grid_model_beta"],
-        "local_seedbar_model": settings["local_seedbar_model"], "friend": settings["friend"],
+        "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
         "harvest_first": settings["harvest_first"], "screen_mode": screen_mode,
@@ -1313,11 +1331,22 @@ async def task_start(request: Request):
              "endpoint": hdcpool.endpoint_for(user["id"], config.HDC_BIN),
              "prefs": str(prefs_path)}
     try:
-        task_manager.start(user["id"], d, settings, paths)
+        task_manager.start(user["id"], d, settings, paths, resumed=resumed, resume_at=resume_at)
     except ServerBusy as exc:
-        return RedirectResponse(f"/console?err={exc}", status_code=303)
+        return str(exc)
     except Exception as exc:
-        return RedirectResponse(f"/console?err={exc}", status_code=303)
+        return str(exc)
+    return None
+
+
+@app.post("/task/start")
+async def task_start(request: Request):
+    user = current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    err = _begin_farm_task(user, dict(await request.form()))
+    if err:
+        return RedirectResponse(f"/console?err={err}", status_code=303)
     return RedirectResponse("/console", status_code=303)
 
 

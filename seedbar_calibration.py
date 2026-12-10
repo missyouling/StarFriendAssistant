@@ -60,13 +60,13 @@ def propose_seedbar(image, *, port=8080, key=None):
     return tuple(round(edge * image.size[index % 2] / 1000) for index, edge in enumerate(box))
 
 
-def suggest_tray(image, **endpoint):
+def suggest_tray(image, propose=propose_seedbar, **endpoint):
     # The tray belongs to the lower part of the garden. Keep the request small
     # enough for CPU inference and keep all verification at the original scale.
     top = round(image.height * 1300 / 1920)
     view = image.crop((0, top, image.width, image.height))
     view = view.resize((426, round(view.height * 426 / view.width)), Image.Resampling.LANCZOS)
-    box = propose_seedbar(view, **endpoint)
+    box = propose(view, **endpoint)
     if box is None:
         return None
     return tuple(top + round(edge * (image.height - top) / view.height) if i % 2 else

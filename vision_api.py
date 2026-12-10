@@ -90,7 +90,7 @@ def _post(cfg: dict, data_url: str) -> dict:
 
 
 def propose_seedbar(image, **_) -> tuple | None:
-    """返回 0~1000 归一化的 (left, top, right, bottom)；拿不到就返回 None。"""
+    """把模型给的 0~1000 归一化框换算成这张图上的像素 (left, top, right, bottom)。"""
     cfg = settings(with_secret=True)
     if not configured():
         return None
@@ -105,7 +105,9 @@ def propose_seedbar(image, **_) -> tuple | None:
     if (not isinstance(box, list) or len(box) != 4 or
             any(type(edge) is not int or not 0 <= edge <= 1000 for edge in box)):
         return None
-    return tuple(box)
+    width, height = image.size
+    return tuple(round(edge * (width if index % 2 == 0 else height) / 1000)
+                 for index, edge in enumerate(box))
 
 
 def probe() -> tuple[bool, str]:

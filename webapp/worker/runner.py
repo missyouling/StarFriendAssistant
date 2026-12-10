@@ -225,6 +225,11 @@ class WebFarmRunner(FarmRunner):
             return super().wait(seconds)
         if not getattr(self, "sleeping", False):
             return super().wait(seconds)
+        session = getattr(self, "session", None)
+        save = getattr(session, "save_resume", None)
+        if save is not None:
+            # 先把「几点开工」落盘，再断链关屏：服务重启也能按原计划接上
+            save(time.time() + max(0, seconds))
         if not getattr(self, "idle_released", False):
             # 收工那一步没断（例如这轮异常收场）时，等待前补一次，保证等待期没有连接
             self._release_link()
@@ -237,6 +242,8 @@ class WebFarmRunner(FarmRunner):
             self._mark_waiting(False)
         self._relink()
         self._wake_cycle()
+        if save is not None:
+            save(0)
 
     def _blink_if_needed(self) -> None:
         """短周期作物每轮短暂点亮：等待期是熄屏的，检查前把屏幕点亮一小会儿再读界面。"""
@@ -291,11 +298,14 @@ def _humanize(text: str) -> str:
 
 
 class TaskSession:
-    def __init__(self, user_id: int, device_row: dict, settings: dict, paths: dict):
+    def __init__(self, user_id: int, device_row: dict, settings: dict, paths: dict,
+                 resumed: bool = False, resume_at: float = 0.0):
         self.user_id = user_id
         self.device_row = device_row
         self.settings = settings
         self.paths = paths
+        self.resumed = resumed
+        self.resume_at = float(resume_at or 0)
         self.stop = threading.Event()
         self.logs = deque(maxlen=800)
         self.state = "starting"
@@ -335,6 +345,28 @@ class TaskSession:
     def start(self) -> None:
         self.thread.start()
 
+    # ---------- 断点续跑 ----------
+    # 服务重启会带走内存里的任务。这里把「下次该开工的绝对时间」写到用户目录，
+    # 启动时读回来：到点了立刻接着跑，没到点只留服务器计时器。
+    RESUME_FILE = "resume.json"
+
+    def _resume_path(self) -> Path:
+        return self.paths["data"] / self.RESUME_FILE
+
+    def save_resume(self, next_ts: float) -> None:
+        try:
+            self._resume_path().write_text(
+                json.dumps({"next_ts": float(next_ts), "saved_at": time.time()}),
+                encoding="utf-8")
+        except OSError:
+            pass
+
+    def clear_resume(self) -> None:
+        try:
+            self._resume_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _live_settings(self) -> dict:
         """每轮都重新读一次偏好文件：好友作物/快速模式/间隔改完立刻生效。"""
         data = {}
@@ -360,7 +392,6 @@ class TaskSession:
             "device_batch": bool(data.get("device_batch", s.get("device_batch", True))),
             "grid_model_beta": bool(data.get("grid_model_beta", s.get("grid_model_beta", False))),
             "slow_mode": bool(data.get("slow", s.get("slow", False))),
-            "local_seedbar_model": bool(data.get("local_seedbar_model", s.get("local_seedbar_model", False))),
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
             "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
             "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
@@ -388,7 +419,6 @@ class TaskSession:
             grid_model_beta=bool(s.get("grid_model_beta", False)),
             slow_mode=bool(s.get("slow", False)),
             seedbar_scroll_speed=int(s.get("seedbar_scroll_speed", 600)),
-            local_seedbar_model=bool(s.get("local_seedbar_model", False)),
             settings_provider=self._live_settings,
         )
         runner.paths = self.paths  # 休眠时要拿 endpoint 断 hdc 通道
@@ -482,8 +512,33 @@ class TaskSession:
         except Exception:
             pass
 
+    def _hold_until_resume(self) -> bool:
+        """重启后还没到开工时间：只等服务器上的计时器，不碰手机。返回 True 表示被停掉。"""
+        delay = self.resume_at - time.time()
+        if delay <= 5:
+            return False
+        self.state = "waiting"
+        self.waiting = True
+        self.log(f"距下次检查还有 {delay / 60:.0f} 分钟，只保留服务器计时器，不连手机。")
+        stopped = self.stop.wait(delay)
+        self.waiting = False
+        if stopped:
+            return True
+        self.state = "starting"
+        self.log("等待结束，开始本轮检查。")
+        return False
+
     def _run(self) -> None:
         attempt = 0
+        if self.resumed:
+            self.log("服务重启后自动恢复上次任务")
+        if self._hold_until_resume():
+            self.clear_resume()
+            self.state = "stopped"
+            return
+        # 任务活着就留一个「随时可达」的记录：进程在某一轮里被杀，下次开机立刻接着跑；
+        # 进入等待后再把记录改成具体的开工时间。
+        self.save_resume(0)
         auto_recover = bool(self.settings.get("auto_recover"))
         # 云端任务要扛住手机断网：给一个时间窗持续重连，而不是失败 3 次就退出。
         # 白天 30 分钟，凌晨 0-7 点按 2 小时算（夜里手机断网往往更久）。
@@ -530,6 +585,7 @@ class TaskSession:
                 try:
                     runner.run()
                     self.state = "stopped"
+                    self.clear_resume()
                     self.log("任务已停止")
                     return
                 except Exception as exc:
@@ -541,6 +597,7 @@ class TaskSession:
                     left = int(recover_deadline - now)
                     if left <= 0:
                         self.state = "stopped"
+                        self.clear_resume()
                         self.log(f"已连续重连 {recover_window / 60:.0f} 分钟仍未恢复，任务已暂停；"
                                  "手机恢复后在「自动种植」页点一次开始就能续跑")
                         self._notify("paused", "任务已暂停",
@@ -557,6 +614,7 @@ class TaskSession:
                         self.log(f"重连失败：{conn_exc}")
         except Exception as exc:
             self.state = "error"
+            self.clear_resume()
             self.error = _humanize(f"{type(exc).__name__}：{exc}")
             self.log(f"任务异常：{self.error}")
             text = str(exc)
@@ -587,6 +645,20 @@ class TaskSession:
 
 class ServerBusy(RuntimeError):
     """并发任务已满：直接告诉用户排队，而不是全部一起跑拖死机器。"""
+
+
+def pending_resumes(root) -> list[tuple[int, float]]:
+    """扫描所有用户的 resume.json，返回 (user_id, 下次开工时间)；坏文件顺手删掉。"""
+    items = []
+    for path in sorted(Path(root).glob("*/resume.json")):
+        try:
+            uid = int(path.parent.name)
+            next_ts = float(json.loads(path.read_text(encoding="utf-8")).get("next_ts") or 0)
+        except Exception:
+            path.unlink(missing_ok=True)
+            continue
+        items.append((uid, next_ts))
+    return items
 
 
 # 画面/批次类异常：重开一轮只会重复「拉起元服务→截图→失败→关元服务」，
@@ -637,13 +709,17 @@ class TaskManager:
     def get(self, user_id: int) -> TaskSession | None:
         return self.sessions.get(user_id)
 
-    def start(self, user_id: int, device_row: dict, settings: dict, paths: dict) -> "TaskSession":
+    def start(self, user_id: int, device_row: dict, settings: dict, paths: dict,
+              resumed: bool = False, resume_at: float = 0.0) -> "TaskSession":
         from . import limits
 
         with self._lock:
             old = self.sessions.get(user_id)
             if old and old.state in TaskManager.ACTIVE:
                 raise RuntimeError("任务已在运行，请先停止")
+            if old is not None:
+                # 等待中的旧计时器作废，避免重启后两个线程抢同一台手机
+                old.stop.set()
             # 顺手清理早就结束的会话，避免几十个用户的日志一直挂在内存里
             for uid, s in list(self.sessions.items()):
                 if not self._active_of(s) and time.time() - s.started > 3600:
@@ -653,7 +729,8 @@ class TaskManager:
                 raise ServerBusy(
                     f"服务器繁忙：同时最多 {limits.MAX_TASKS} 个任务在跑（当前 {running} 个），"
                     "请过几分钟再启动")
-            session = TaskSession(user_id, device_row, settings, paths)
+            session = TaskSession(user_id, device_row, settings, paths,
+                                  resumed=resumed, resume_at=resume_at)
             self.sessions[user_id] = session
             session.start()
             return session
@@ -663,6 +740,7 @@ class TaskManager:
         if not session:
             return False
         session.stop.set()
+        session.clear_resume()
         session.state = "stopping"
         session.log("收到停止指令")
         return True

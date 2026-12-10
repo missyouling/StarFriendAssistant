@@ -14,7 +14,6 @@ from farm_board import (BoardLayout, CalibratedBoard, board_centers_are_safe, bo
                         fit_open_board, plot_center_is_safe, seam_evidence, soil_pixels, soil_support)
 from garden_capture import CaptureUnavailable
 from page_positions import REFERENCE_SIZE, around, locate_template, map_point
-from local_model_install import model_endpoint
 from seedbar_calibration import refine_tray, seed_template_path, suggest_tray, verified_tray
 
 VIRTUAL = (852, 1920)
@@ -693,7 +692,7 @@ class FarmRunner:
             raise ValueError('好友采集点击间隔必须为 50 至 3000 毫秒。')
         self.friend_interval_ms = friend_interval_ms
         self.seedbar_scroll_speed = seedbar_scroll_speed
-        self.local_seedbar_model = local_seedbar_model
+        # local_seedbar_model 仅为兼容旧调用方保留，作物栏校准已改走视觉模型 API。
         self.seedbar_model_attempted = False
         self.device_seed = (None, None, None)
         self.settings_provider = settings_provider
@@ -1114,7 +1113,10 @@ class FarmRunner:
             except FarmDeviceLocked:
                 raise
             except Exception as exc:
-                raise FarmForegroundUnavailable(f'无法确认前台应用：{exc}') from exc
+                # 某些第三方应用（购物、视频）的界面读不到 focused root，dump 不出前台，
+                # 这不是锁屏也不是致命错误：按「星空不在前台」处理，直接拉起元服务。
+                self.log(f'无法确认前台应用（{exc}），按星空不在前台处理并尝试拉起。')
+                current = set()
             if STAR_BUNDLE not in current:
                 self.log('鸿蒙星空不在前台，尝试打开其元服务。')
                 try: self.device.start_star_service()
@@ -1355,11 +1357,24 @@ class FarmRunner:
 
 
     def calibrate_seedbar(self, image):
+        """读不出作物栏时，由管理员配置的视觉模型给范围，再按当前画面复核。
+
+        本地 llama.cpp 模型在 2 核 ARM 上冷启动要 45~180 秒，比一整轮种植还慢，
+        已彻底弃用；没配视觉模型 API 就直接跳过，不碰手机。
+        """
         positions = getattr(self.vision, 'seedbar_positions', None)
-        # 一次任务里只试一次：模型冷启动要 45~180 秒，每轮重试会白烧几分钟。
+        if positions is None:
+            return None
         session = getattr(self, 'session', None)
-        if (self.seedbar_model_attempted or getattr(session, 'seedbar_model_attempted', False) or
-                positions is None or not self.live_setting('local_seedbar_model', self.local_seedbar_model)):
+        if self.seedbar_model_attempted or getattr(session, 'seedbar_model_attempted', False):
+            return None
+        try:
+            import vision_api
+        except Exception as exc:  # 桌面端没有 webapp，按未配置处理
+            self.log(f'视觉模型不可用，跳过作物栏校准：{exc}')
+            return None
+        if not vision_api.configured():
+            self.log('未配置视觉模型 API，跳过作物栏校准')
             return None
         self.seedbar_model_attempted = True
         if session is not None:
@@ -1369,8 +1384,7 @@ class FarmRunner:
         hint = '请在自己的花园点击空地打开作物栏，关闭遮挡后重试。'
         try:
             preview = image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)
-            with model_endpoint(self.data, self.stop, self.log) as (port, key):
-                candidate = suggest_tray(preview, port=port, key=key)
+            candidate = suggest_tray(preview, propose=vision_api.propose_seedbar)
             frame = self.vision.bgr(image)
             tray = (verified_tray(frame, candidate) or refine_tray(frame, candidate)) if candidate is not None else None
             if tray is not None:
@@ -1382,12 +1396,12 @@ class FarmRunner:
                         self.vision.basket_position(fresh) is None and
                         self.vision.countdown_popup_score(fresh) < .80):
                     positions.save(tray=confirmed)
-                    self.log(f'{context}：已复核并保存本机模型校准范围 {confirmed}。')
+                    self.log(f'{context}：视觉模型给出的范围已复核并保存 {confirmed}。')
                     return fresh
         except (OSError, ValueError) as exc:
             self.log(f'{context}：校准失败。{exc} {hint}')
             return None
-        self.log(f'{context}：模型给出的范围未通过当前画面复核。{hint}')
+        self.log(f'{context}：视觉模型给出的范围未通过当前画面复核。{hint}')
         return None
 
     def device_seed_path(self):

@@ -586,11 +586,11 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           <div class="sub">参数改动即时保存，作物与启动模式在下次启动任务时生效</div>
         </div>
         <div class="head-actions">
-          <span class="state {% if task and task.state in ['running','starting'] %}run{% endif %}" id="stateTag">
-            {% if task and task.state in ['running','starting'] %}状态：运行中{% elif task and task.state == 'error' %}状态：出错{% else %}状态：待机{% endif %}
+          <span class="state {% if task and task.state in ['running','starting','waiting'] %}run{% endif %}" id="stateTag">
+            {% if task and task.state == 'waiting' %}状态：等待中{% elif task and task.state in ['running','starting'] %}状态：运行中{% elif task and task.state == 'error' %}状态：出错{% else %}状态：待机{% endif %}
           </span>
           <button class="btn primary" id="mainBtn" onclick="toggleTask()">
-            {% if task and task.state in ['running','starting'] %}⏸ 暂停{% else %}▶ 开始种植{% endif %}
+            {% if task and task.state in ['running','starting','waiting'] %}⏸ 暂停{% else %}▶ 开始种植{% endif %}
           </button>
         </div>
       </div>
@@ -699,10 +699,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('device_batch','设备端批量点击','一条命令最多 24 次，暂停在本组结束后生效', false),
             ('auto_open','自动打开鸿蒙星空','检查前台并尝试拉起元服务，拉不起来会点桌面卡片兜底', false),
             ('auto_recover','异常后自动恢复','异常后重连重试，最多 3 轮', false),
-            ('grid_model_beta','地块视觉补识别（Beta）','地块识别失败时用本地分类模型兜底', false),
-            ('local_seedbar_model','定位失败时使用本地模型（作物栏）',
-             '已安装，定位失败时用视觉模型校准作物栏' if local_model.installed else '未安装：管理员可在下方安装（约 3.1 GB）',
-             not local_model.installed),
+            ('grid_model_beta','地块视觉补识别（Beta）','地块被遮挡时用本机小分类器补识别，与视觉模型 API 无关', false),
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
           ] %}
           {% for key,label,desc,dim in opts %}
@@ -714,15 +711,6 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             <span>{{ label }}<span class="desc">{{ desc }}</span></span>
           </label>
           {% endfor %}
-        </div>
-        <div class="hint" id="localModelRow" style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <span>本地作物栏模型：<b id="lmState">{% if local_model.installed %}已就绪 {{ (local_model.size / 1048576) | round(0) | int }} MB{% elif local_model.busy %}下载中 {{ local_model.percent }}%{% else %}未安装{% endif %}</b>
-            <span class="desc" id="lmMsg">{{ local_model.message if local_model.busy else ('约 3.1 GB，装在服务端共用；不装则该项保持置灰' if not local_model.installed else '') }}</span>
-          </span>
-          {% if is_admin and not local_model.installed and not local_model.busy %}
-          <button class="btn sm" onclick="installLocalModel(this)">下载并安装</button>
-          {% endif %}
-          <span class="dim" id="lmErr">{{ local_model.error }}</span>
         </div>
       </div>
 
@@ -1011,24 +999,6 @@ async function toggleTask(){
     else { await fetch('/task/start', {method:'POST'}); }
   }catch(e){}
   setTimeout(()=>location.reload(), 600);
-}
-async function installLocalModel(btn){
-  btn.disabled = true; btn.textContent = '已提交…';
-  try{ await fetch('/api/local-model/install', {method:'POST'}); }catch(e){}
-  const state = document.getElementById('lmState');
-  const msg = document.getElementById('lmMsg');
-  const tick = async ()=>{
-    try{
-      const r = await fetch('/api/local-model'); const j = await r.json();
-      if(j.ok){
-        if(j.installed){ state.textContent = `已就绪 ${Math.round(j.size/1048576)} MB`; msg.textContent = '刷新页面后即可勾选本地模型选项'; return; }
-        if(j.busy){ state.textContent = `下载中 ${j.percent}%`; msg.textContent = j.message || ''; }
-        else { state.textContent = '未安装'; msg.textContent = j.error || ''; return; }
-      }
-    }catch(e){}
-    setTimeout(tick, 3000);
-  };
-  tick();
 }
 async function testConn(id, btn){
   btn.disabled = true; const old = btn.textContent; btn.textContent = '测试中…';

@@ -52,9 +52,10 @@ class VisionApiTest(unittest.TestCase):
         vision_api.settings = self._settings
         vision_api.configured = self._configured
 
-    def test_parses_box_from_openai_style_reply(self):
-        box = vision_api.propose_seedbar(Image.new("RGB", (64, 64)))
-        self.assertEqual((100, 200, 900, 800), box)
+    def test_parses_box_and_maps_to_pixels(self):
+        # 模型给的是 0~1000 归一化框，suggest_tray 要的是这张图上的像素
+        box = vision_api.propose_seedbar(Image.new("RGB", (200, 100)))
+        self.assertEqual((20, 20, 180, 80), box)
 
     def test_empty_box_means_no_candidate(self):
         Handler.reply = {"choices": [{"message": {"content": '{"box": []}'}}]}
@@ -64,6 +65,16 @@ class VisionApiTest(unittest.TestCase):
         Handler.status = 500
         with self.assertRaises(ValueError):
             vision_api.propose_seedbar(Image.new("RGB", (64, 64)))
+
+    def test_suggest_tray_maps_view_box_back_to_full_image(self):
+        from seedbar_calibration import suggest_tray
+
+        image = Image.new("RGB", (1000, 1920))
+
+        def propose(view, **_):
+            return (0, 0, view.width, view.height)
+
+        self.assertEqual((0, 1300, 1000, 1920), suggest_tray(image, propose=propose))
 
 
 if __name__ == "__main__":
