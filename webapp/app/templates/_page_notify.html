@@ -53,30 +53,39 @@
     <span class="glyph">🧰</span><span class="section">管理员 · 发信服务器（SMTP）</span>
     <span class="spacer"></span>
     <span class="state" id="smtpState">读取中…</span>
+    <button class="btn sm" id="smtpEditBtn" onclick="smtpEdit()" style="display:none">编辑</button>
   </div>
-  <div class="hint">所有账号的验证码和推送都从这里发。QQ 邮箱用「授权码」而不是登录密码。</div>
-  <div class="grid3" style="margin-top:12px">
-    <div class="field"><label>服务器</label>
-      <input class="f" id="smtpHost" placeholder="smtp.qq.com" autocomplete="off"></div>
-    <div class="field"><label>端口</label>
-      <input class="f" id="smtpPort" placeholder="465" autocomplete="off"></div>
-    <div class="field"><label>加密方式</label>
-      <select class="f" id="smtpTls">
-        <option value="ssl">SSL（465）</option>
-        <option value="starttls">STARTTLS（587）</option>
-        <option value="none">不加密（仅内网）</option>
-      </select></div>
-    <div class="field"><label>发信账号</label>
-      <input class="f" id="smtpUser" placeholder="you@qq.com" autocomplete="off"></div>
-    <div class="field"><label>授权码 / 密码</label>
-      <input class="f" id="smtpPass" type="password" placeholder="留空表示不改" autocomplete="new-password"></div>
-    <div class="field"><label>发件人（可选）</label>
-      <input class="f" id="smtpFrom" placeholder="默认与发信账号相同" autocomplete="off"></div>
+  <div class="hint" id="smtpBrief">配置好后这里会折叠成一行，需要改再点「编辑」。</div>
+  <div id="smtpForm" hidden>
+    <div class="hint">所有账号的验证码和推送都从这里发。QQ 邮箱用「授权码」而不是登录密码。</div>
+    <div class="grid3" style="margin-top:12px">
+      <div class="field"><label>服务器</label>
+        <input class="f" id="smtpHost" placeholder="smtp.qq.com" autocomplete="off"></div>
+      <div class="field"><label>端口</label>
+        <input class="f" id="smtpPort" placeholder="465" autocomplete="off"></div>
+      <div class="field"><label>加密方式</label>
+        <select class="f" id="smtpTls">
+          <option value="ssl">SSL（465）</option>
+          <option value="starttls">STARTTLS（587）</option>
+          <option value="none">不加密（仅内网）</option>
+        </select></div>
+      <div class="field"><label>发信账号</label>
+        <input class="f" id="smtpUser" placeholder="you@qq.com" autocomplete="off"></div>
+      <div class="field"><label>授权码 / 密码</label>
+        <input class="f" id="smtpPass" type="password" placeholder="留空表示不改" autocomplete="new-password"></div>
+      <div class="field"><label>发件人（可选）</label>
+        <input class="f" id="smtpFrom" placeholder="默认与发信账号相同" autocomplete="off"></div>
+    </div>
+    <div class="head-actions" style="margin-top:12px">
+      <button class="btn primary" onclick="smtpSave(this)">保存</button>
+      <button class="btn" onclick="smtpTest(this)">发一封测试邮件到我的邮箱</button>
+      <button class="btn" onclick="smtpCollapse()">收起</button>
+      <span class="hint" id="smtpMsg"></span>
+    </div>
   </div>
-  <div class="head-actions" style="margin-top:12px">
-    <button class="btn primary" onclick="smtpSave(this)">保存</button>
+  <div class="head-actions" id="smtpQuick" style="margin-top:12px" hidden>
     <button class="btn" onclick="smtpTest(this)">发一封测试邮件到我的邮箱</button>
-    <span class="hint" id="smtpMsg"></span>
+    <span class="hint" id="smtpQuickMsg"></span>
   </div>
 </div>
 {% endif %}
@@ -210,7 +219,35 @@ async function smtpLoad(){
     const st = document.getElementById('smtpState');
     st.className = 'state ' + (j.ready ? 'run' : 'bad');
     st.textContent = j.ready ? '已配置' : '未配置';
+    const brief = document.getElementById('smtpBrief');
+    const editBtn = document.getElementById('smtpEditBtn');
+    if(j.ready){
+      brief.textContent = (c.smtp_host || '') + (c.smtp_port ? ':' + c.smtp_port : '')
+        + ' · ' + (c.smtp_user || '未填账号') + ' · 需要修改时点右侧「编辑」';
+      editBtn.style.display = '';
+      if(!document.getElementById('smtpForm').dataset.open){ smtpCollapse(); }
+    }else{
+      brief.textContent = '还没配置发信服务器，验证码和推送都发不出去。';
+      editBtn.style.display = '';
+      smtpEdit();
+    }
   }catch(e){}
+}
+function smtpEdit(){
+  const form = document.getElementById('smtpForm');
+  form.hidden = false;
+  form.dataset.open = '1';
+  document.getElementById('smtpQuick').hidden = true;
+  document.getElementById('smtpBrief').hidden = true;
+}
+function smtpCollapse(){
+  const form = document.getElementById('smtpForm');
+  form.hidden = true;
+  form.dataset.open = '';
+  document.getElementById('smtpQuick').hidden = false;
+  document.getElementById('smtpBrief').hidden = false;
+  const editBtn = document.getElementById('smtpEditBtn');
+  if(editBtn) editBtn.style.display = '';
 }
 async function smtpSave(btn){
   btn.disabled = true;
@@ -227,6 +264,11 @@ async function smtpSave(btn){
       body: JSON.stringify(patch)});
     toast(j.ok ? (j.msg || '已保存') : ('保存失败：' + (j.msg || '')), j.ok ? '' : 'err');
     document.getElementById('smtpMsg').textContent = j.ok ? '已保存，验证码与推送立即生效。' : '';
+    if(j.ok){
+      const brief = document.getElementById('smtpBrief');
+      if(brief) brief.textContent = '已保存，配置已折叠；需要修改再点「编辑」。';
+      smtpCollapse();
+    }
     smtpLoad();
   }finally{ btn.disabled = false; }
 }
@@ -235,8 +277,12 @@ async function smtpTest(btn){
   try{
     const j = await api('/api/admin/smtp/test', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({})});
-    document.getElementById('smtpMsg').textContent = j.msg || '';
-    toast(j.ok ? '测试邮件已发出' : ('测试失败：' + (j.msg || '')), j.ok ? '' : 'err');
+    const msg = j.msg || '';
+    const a = document.getElementById('smtpMsg');
+    const b = document.getElementById('smtpQuickMsg');
+    if(a) a.textContent = msg;
+    if(b) b.textContent = msg;
+    toast(j.ok ? '测试邮件已发出' : ('测试失败：' + msg), j.ok ? '' : 'err');
   }finally{ btn.disabled = false; }
 }
 

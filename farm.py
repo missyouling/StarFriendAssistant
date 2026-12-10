@@ -1003,6 +1003,37 @@ class FarmRunner:
             previous_state = None
             clock = self.vision.countdown_popup_score(image)
 
+    def recover_garden_page(self, step):
+        """花园定位失败时别干等：背包/面板挡住就按返回，跑到负一屏就回桌面重开。
+
+        这两种情况前台 bundle 仍然是鸿蒙星空（或桌面），原来的循环只会每 2 秒
+        重拍一张同样的画面，直到 40 秒超时，看起来像「定位坏了」。
+        """
+        device = self.device
+        try:
+            if step == 1:
+                self.log('花园被面板挡住，发送返回键关闭面板后重新定位。')
+                device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+                self.wait(1.5)
+                return True
+            if step == 2:
+                self.log('返回键后仍未恢复，回桌面重新打开鸿蒙星空。')
+                device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
+                self.wait(1)
+                try:
+                    device.start_star_service()
+                except FarmDeviceLocked:
+                    raise
+                except Exception as exc:
+                    self.log(f'重新打开元服务未成功：{exc}')
+                self.wait(3)
+                return True
+        except FarmStopped:
+            raise
+        except Exception as exc:
+            self.log(f'页面恢复动作失败：{exc}')
+        return False
+
     def close_overlay(self, image, force=False):
         self.vision.board_position(image)
         basket, bar = self.vision.overlay_scores(image)
@@ -1082,6 +1113,7 @@ class FarmRunner:
             deadline = time.monotonic() + 40
             card_attempted = False
             last_boundary_error = None
+            recoveries = 0
             while time.monotonic() < deadline:
                 if current is None:
                     try:
@@ -1100,12 +1132,25 @@ class FarmRunner:
                         if self.last_image is not image:
                             # Recovery was already attempted on the original frame.
                             raise
+                        # 背包/面板/负一屏：先做一次页面恢复，别只会重拍
+                        if recoveries < 2 and self.recover_garden_page(recoveries + 1):
+                            recoveries += 1
+                            current = None
+                            continue
                     else:
                         break
-                elif 'com.ohos.sceneboard.desktop' in current and not card_attempted:
+                elif not card_attempted and (not current or any('sceneboard' in b for b in current)):
                     card_attempted = True
                     if getattr(self.device, 'garden_capture', None) is not None:
                         raise CaptureUnavailable('未能自动打开鸿蒙星空。请打开花园后重新启动种植。')
+                    # 负一屏也落在 sceneboard 上，先回桌面首页再找卡片。
+                    if not current or 'com.ohos.sceneboard.desktop' not in current:
+                        self.log('当前不在桌面首页（可能在负一屏），先回桌面。')
+                        try:
+                            self.device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
+                            self.wait(1)
+                        except Exception as exc:
+                            self.log(f'回桌面失败：{exc}')
                     # Check the current screen dimensions before using desktop card bounds.
                     self.screenshot()
                     try:

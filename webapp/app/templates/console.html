@@ -323,7 +323,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
 
   <div class="main">
     <div class="bar">
-      <div class="crumb">{% if tab == 'guide' %}开始{% else %}任务{% endif %}<span class="sep">›</span>{% if tab == 'guide' %}连接向导{% elif tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</div>
+      <div class="crumb">{% if tab in ['notify', 'device'] %}设置{% elif tab == 'guide' %}开始{% else %}任务{% endif %}<span class="sep">›</span>{% if tab == 'guide' %}连接向导{% elif tab == 'friend' %}好友添加{% elif tab == 'device' %}设备与设置{% elif tab == 'collect' %}好友采集{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</div>
       <div class="bar-right">
         <span class="state" id="linkTag" title="frp 隧道 + hdc 连接状态，每 5 秒刷新一次">● TCP 连接模式 · 检测中</span>
         <span class="state" id="capacityTag" title="当前运行任务 / 服务端上限">并发 –</span>
