@@ -3,14 +3,22 @@
 {% block body %}
 <div class="card" style="max-width:420px;margin:40px auto">
   <h2>登录</h2>
-  <form method="post" action="/login">
-    <label class="dim">邮箱</label>
-    <input name="email" type="email" required autocomplete="username">
-    <label class="dim">密码</label>
-    <input name="password" type="password" required autocomplete="current-password">
-    {% if error %}<p class="err">{{ error }}</p>{% endif %}
-    <button class="primary" style="width:100%">登录</button>
-  </form>
-  <p class="dim" style="margin-top:14px">还没账号？<a href="/register">注册</a></p>
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  <a href="/auth/casdoor/login"
+     style="display:block;text-align:center;padding:10px 12px;margin:12px 0;text-decoration:none;border-radius:10px;background:linear-gradient(180deg,#8af0ff,#4dded6);color:#04121c;font-weight:800">
+    用 Casdoor 账号登录
+  </a>
+  <p class="dim">还没有账号？<a href="/auth/casdoor/signup">注册一个</a></p>
+  <details style="margin-top:18px">
+    <summary class="dim" style="cursor:pointer">旧账号用本地密码登录</summary>
+    <form method="post" action="/login" style="margin-top:10px">
+      <label class="dim">邮箱</label>
+      <input name="email" type="email" required autocomplete="username">
+      <label class="dim">密码</label>
+      <input name="password" type="password" required autocomplete="current-password">
+      <button style="width:100%">登录</button>
+    </form>
+    <p class="dim" style="margin-top:8px">本地密码只对注册迁移前的老账号有效。</p>
+  </details>
 </div>
 {% endblock %}

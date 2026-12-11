@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     email         TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
+    casdoor_sub   TEXT NOT NULL DEFAULT '',
     created_at    INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS devices (
@@ -98,8 +99,11 @@ CREATE TABLE IF NOT EXISTS friend_jobs (
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """给老库补列：分享好友开关默认关闭。"""
-    for ddl in ("ALTER TABLE users ADD COLUMN share_friends INTEGER NOT NULL DEFAULT 0",):
+    """给老库补列：分享好友开关默认关闭；casdoor_sub 记录 Casdoor 用户标识。"""
+    for ddl in (
+        "ALTER TABLE users ADD COLUMN share_friends INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN casdoor_sub TEXT NOT NULL DEFAULT ''",
+    ):
         try:
             conn.execute(ddl)
         except sqlite3.OperationalError:

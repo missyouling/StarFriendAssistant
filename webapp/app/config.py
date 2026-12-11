@@ -34,6 +34,16 @@ SECRET_KEY = os.environ.get("SFA_SECRET_KEY", "dev-change-me")
 DB_PATH = os.environ.get("SFA_DB", str(Path.home() / ".local/share/sfa/sfa.db"))
 HDC_BIN = os.environ.get("SFA_HDC", "/opt/sfa/bin/hdc")
 
+# Casdoor 身份服务：注册、登录都走 auth.mozuiapp.com
+CASDOOR_ISSUER = os.environ.get("SFA_CASDOOR_ISSUER", "https://auth.mozuiapp.com")
+CASDOOR_CLIENT_ID = os.environ.get("SFA_CASDOOR_CLIENT_ID", "")
+CASDOOR_CLIENT_SECRET = os.environ.get("SFA_CASDOOR_CLIENT_SECRET", "")
+CASDOOR_REDIRECT_URI = os.environ.get(
+    "SFA_CASDOOR_REDIRECT_URI", "http://129.225.138.42:8100/auth/casdoor/callback"
+)
+# 服务端换 token / 取用户信息可走本机，避开 Cloudflare 对脚本请求的拦截；留空则用 issuer
+CASDOOR_API_BASE = os.environ.get("SFA_CASDOOR_API_BASE", "")
+
 # 手机端 Tailscale 客户端（HarmoTail）下载地址，页面二维码指向它
 HARTAIL_URL = os.environ.get("HARTAIL_URL", "https://file.mozuiapp.com/f/sgvnfno53l")
 

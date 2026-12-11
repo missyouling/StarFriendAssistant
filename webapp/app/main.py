@@ -11,13 +11,13 @@ import uuid
 from pathlib import Path
 
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import VerificationError
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, frp, mailer
+from . import casdoor, config, db, frp, mailer
 
 # 让 worker 能 import 仓库根目录的 farm.py / page_positions.py
 WEBAPP_ROOT = Path(__file__).resolve().parents[1]
@@ -146,78 +146,89 @@ def index(request: Request):
 
 @app.get("/register", response_class=HTMLResponse)
 def register_page(request: Request):
+    """注册统一走 Casdoor。"""
     if current_user(request):
         return RedirectResponse("/console", status_code=303)
-    return render(request, "register.html", error=None, smtp_ready=mailer.configured())
+    return _casdoor_start(request, signup=True)
 
 
-def _code_row(email: str, purpose: str = "register"):
-    return db.q1("SELECT * FROM email_codes WHERE email = ? AND purpose = ?", (email, purpose))
+def _safe_next(target: str) -> str:
+    """回跳只允许站内路径。"""
+    target = (target or "").strip()
+    if target.startswith("/") and not target.startswith("//") and "\\" not in target:
+        return target
+    return "/console"
 
 
-@app.post("/api/register/code")
-async def api_register_code(request: Request):
-    """发注册验证码：同一邮箱 60 秒内只能发一次，10 分钟有效。"""
-    body = await request.json()
-    email = (body.get("email") or "").strip().lower()
-    if "@" not in email or "." not in email.split("@")[-1]:
-        return JSONResponse({"ok": False, "msg": "邮箱格式不正确"})
-    if db.q1("SELECT id FROM users WHERE email = ?", (email,)):
-        return JSONResponse({"ok": False, "msg": "该邮箱已注册，直接登录即可"})
-    if not mailer.configured():
-        return JSONResponse({"ok": False, "msg": "管理员还没有配置发信邮箱，暂时无法注册"})
-    row = _code_row(email)
-    now = db.now()
-    if row and now - int(row["created_at"]) < 60:
-        left = 60 - (now - int(row["created_at"]))
-        return JSONResponse({"ok": False, "msg": f"发得太快了，{left} 秒后再试"})
-    code = f"{secrets.randbelow(900000) + 100000}"
-    db.ex(
-        "INSERT INTO email_codes(email, code, purpose, expires_at, tries, created_at) VALUES (?,?,'register',?,0,?) "
-        "ON CONFLICT(email) DO UPDATE SET code=excluded.code, expires_at=excluded.expires_at, "
-        "tries=0, created_at=excluded.created_at",
-        (email, code, now + 600, now),
-    )
-    ok, msg = mailer.send_code(email, code)
-    if not ok:
-        return JSONResponse({"ok": False, "msg": f"发信失败：{msg}"})
-    return JSONResponse({"ok": True, "msg": "验证码已发送，10 分钟内有效"})
+def _casdoor_start(request: Request, signup: bool = False, next_url: str = "/console"):
+    if not casdoor.configured():
+        return render(request, "login.html", error="管理员还没有配置 Casdoor 登录")
+    state = secrets.token_urlsafe(24)
+    request.session["casdoor_state"] = state
+    request.session["casdoor_next"] = _safe_next(next_url)
+    request.session["casdoor_signup"] = bool(signup)
+    return RedirectResponse(casdoor.authorize_url(state, signup=signup), status_code=303)
 
 
-@app.post("/register", response_class=HTMLResponse)
-def register(request: Request, email: str = Form(...), password: str = Form(...),
-             code: str = Form(default="")):
-    email = email.strip().lower()
-    code = (code or "").strip()
-    if "@" not in email or "." not in email.split("@")[-1]:
-        return render(request, "register.html", error="邮箱格式不正确", smtp_ready=mailer.configured())
-    if len(password) < 8:
-        return render(request, "register.html", error="密码至少 8 位", smtp_ready=mailer.configured())
-    if db.q1("SELECT id FROM users WHERE email = ?", (email,)):
-        return render(request, "register.html", error="该邮箱已注册", smtp_ready=mailer.configured())
-    row = _code_row(email)
-    if not row:
-        return render(request, "register.html", error="请先获取邮箱验证码", smtp_ready=mailer.configured())
-    if int(row["expires_at"]) < db.now():
-        return render(request, "register.html", error="验证码已过期，请重新获取", smtp_ready=mailer.configured())
-    if int(row["tries"]) >= 6:
-        return render(request, "register.html", error="验证码错误次数过多，请重新获取", smtp_ready=mailer.configured())
-    if not secrets.compare_digest(str(row["code"]), code):
-        db.ex("UPDATE email_codes SET tries = tries + 1 WHERE email = ?", (email,))
-        return render(request, "register.html", error="验证码不正确", smtp_ready=mailer.configured())
+@app.get("/auth/casdoor/login")
+def casdoor_login(request: Request, next: str = "/console"):
+    if current_user(request):
+        return RedirectResponse("/console", status_code=303)
+    return _casdoor_start(request, signup=False, next_url=next)
 
-    uid = db.ex(
-        "INSERT INTO users(email, password_hash, created_at) VALUES (?,?,?)",
-        (email, ph.hash(password), db.now()),
-    )
-    db.ex("DELETE FROM email_codes WHERE email = ?", (email,))
-    # 一个账号只留一个收件邮箱，默认就是注册时验证过的这个
-    db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
-          "VALUES (?,?,?,?,?,1,?)",
-          (uid, "email", email, "", json.dumps(DEFAULT_EVENTS), db.now()))
+
+@app.get("/auth/casdoor/signup")
+def casdoor_signup(request: Request):
+    if current_user(request):
+        return RedirectResponse("/console", status_code=303)
+    return _casdoor_start(request, signup=True, next_url="/console?tab=guide")
+
+
+@app.get("/auth/casdoor/callback")
+def casdoor_callback(request: Request, code: str = "", state: str = "",
+                     error: str = "", error_description: str = ""):
+    """Casdoor 授权码回调：换 token、取用户信息，再映射到本地账号。"""
+    expect = request.session.pop("casdoor_state", "")
+    next_url = _safe_next(request.session.pop("casdoor_next", "/console"))
+    signup = bool(request.session.pop("casdoor_signup", False))
+    if error:
+        return render(request, "login.html", error=f"Casdoor：{error_description or error}")
+    if not code:
+        return render(request, "login.html", error="Casdoor 没有返回授权码")
+    if not expect or not state or not secrets.compare_digest(str(state), str(expect)):
+        return render(request, "login.html", error="登录状态已失效，请重新试一次")
+    try:
+        info = casdoor.profile(code)
+    except casdoor.CasdoorError as exc:
+        return render(request, "login.html", error=str(exc))
+
+    sub = str(info.get("sub") or "").strip()
+    email = str(info.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        return render(request, "login.html", error="这个 Casdoor 账号没有邮箱，无法对应本地账号")
+
+    user = db.q1("SELECT * FROM users WHERE casdoor_sub = ?", (sub,)) if sub else None
+    if not user:
+        user = db.q1("SELECT * FROM users WHERE lower(email) = ?", (email,))
+    created = False
+    if user:
+        if sub and not user.get("casdoor_sub"):
+            db.ex("UPDATE users SET casdoor_sub = ? WHERE id = ?", (sub, user["id"]))
+        uid = user["id"]
+    else:
+        uid = db.ex(
+            "INSERT INTO users(email, password_hash, created_at, casdoor_sub) VALUES (?,?,?,?)",
+            (email, "!", db.now(), sub),
+        )
+        db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
+              "VALUES (?,?,?,?,?,1,?)",
+              (uid, "email", email, "", json.dumps(DEFAULT_EVENTS), db.now()))
+        created = True
+
     request.session["uid"] = uid
-    # 新账号还没有绑定手机，直接落到连接向导
-    return RedirectResponse("/console?tab=guide", status_code=303)
+    if created or signup:
+        next_url = "/console?tab=guide"
+    return RedirectResponse(next_url, status_code=303)
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -229,12 +240,16 @@ def login_page(request: Request):
 
 @app.post("/login", response_class=HTMLResponse)
 def login(request: Request, email: str = Form(...), password: str = Form(...)):
-    row = db.q1("SELECT * FROM users WHERE email = ?", (email.strip().lower(),))
+    """本地密码只为旧账号保留，新注册一律走 Casdoor。"""
+    email = email.strip().lower()
+    row = db.q1("SELECT * FROM users WHERE email = ?", (email,))
     if not row:
         return render(request, "login.html", error="账号或密码错误")
+    if not row.get("password_hash") or row["password_hash"] == "!":
+        return render(request, "login.html", error="这个账号已改为 Casdoor 登录，请用上面的按钮")
     try:
         ph.verify(row["password_hash"], password)
-    except VerifyMismatchError:
+    except VerificationError:
         return render(request, "login.html", error="账号或密码错误")
     request.session["uid"] = row["id"]
     return RedirectResponse("/console", status_code=303)
