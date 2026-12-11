@@ -1415,9 +1415,15 @@ async def task_start(request: Request):
     user = current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=303)
+    wants_json = "application/json" in (request.headers.get("accept") or "")
     err = _begin_farm_task(user, dict(await request.form()))
     if err:
+        if wants_json:
+            return JSONResponse({"ok": False, "msg": err}, status_code=409)
         return RedirectResponse(f"/console?err={err}", status_code=303)
+    if wants_json:
+        session = task_manager.get(user["id"])
+        return JSONResponse({"ok": True, "state": session.state if session else "starting"})
     return RedirectResponse("/console", status_code=303)
 
 
@@ -1458,6 +1464,9 @@ def task_stop(request: Request):
     if not user:
         return RedirectResponse("/login", status_code=303)
     task_manager.stop(user["id"])
+    if "application/json" in (request.headers.get("accept") or ""):
+        session = task_manager.get(user["id"])
+        return JSONResponse({"ok": True, "state": session.state if session else "stopped"})
     return RedirectResponse("/console", status_code=303)
 
 

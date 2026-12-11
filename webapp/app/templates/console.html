@@ -586,11 +586,11 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
           <div class="sub">参数改动即时保存，下次启动任务生效。</div>
         </div>
         <div class="head-actions">
-          <span class="state {% if task and task.state in ['running','starting','waiting'] %}run{% endif %}" id="stateTag">
-            {% if task and task.state == 'waiting' %}状态：等待中{% elif task and task.state in ['running','starting'] %}状态：运行中{% elif task and task.state == 'error' %}状态：出错{% else %}状态：待机{% endif %}
+          <span class="state {% if task and task.state in ['running','starting','waiting','stopping'] %}run{% endif %}" id="stateTag">
+            {% if task and task.state == 'waiting' %}状态：等待中{% elif task and task.state == 'stopping' %}状态：正在停止{% elif task and task.state in ['running','starting'] %}状态：运行中{% elif task and task.state == 'error' %}状态：出错{% else %}状态：待机{% endif %}
           </span>
-          <button class="btn primary" id="mainBtn" onclick="toggleTask()">
-            {% if task and task.state in ['running','starting','waiting'] %}⏸ 暂停{% else %}▶ 开始种植{% endif %}
+          <button class="btn primary" id="mainBtn" onclick="toggleTask()" {% if task and task.state == 'stopping' %}disabled{% endif %}>
+            {% if task and task.state == 'stopping' %}正在停止…{% elif task and task.state in ['running','starting','waiting'] %}⏸ 暂停{% else %}▶ 开始种植{% endif %}
           </button>
         </div>
       </div>
@@ -1000,12 +1000,22 @@ async function saveOption(el, key, kind){
 async function toggleTask(){
   const btn = document.getElementById('mainBtn');
   const running = btn.textContent.includes('暂停');
+  const oldText = btn.textContent;
   btn.disabled = true;
+  btn.textContent = running ? '正在暂停…' : '正在启动…';
   try{
-    if(running){ await fetch('/task/stop', {method:'POST'}); }
-    else { await fetch('/task/start', {method:'POST'}); }
-  }catch(e){}
-  setTimeout(()=>location.reload(), 600);
+    const r = await fetch(running ? '/task/stop' : '/task/start', {
+      method:'POST', headers:{'Accept':'application/json'}
+    });
+    const j = await r.json().catch(() => ({ok:r.ok}));
+    if(!r.ok || !j.ok) throw new Error(j.msg || (running ? '暂停失败' : '启动失败'));
+    toast(running ? '已暂停' : '已启动');
+    setTimeout(()=>location.reload(), 500);
+  }catch(e){
+    toast((running ? '暂停失败：' : '启动失败：') + (e.message || e), 'err');
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
 }
 async function testConn(id, btn){
   btn.disabled = true; const old = btn.textContent; btn.textContent = '测试中…';
@@ -1464,10 +1474,15 @@ async function poll(){
     if(tag && j.state){
       const running = (j.state === 'running' || j.state === 'starting');
       const waiting = (j.state === 'waiting');
+      const stopping = (j.state === 'stopping');
       tag.textContent = waiting ? '状态：等待中'
-        : (running ? '状态：运行中' : (j.state === 'error' ? '状态：出错' : '状态：待机'));
-      tag.className = 'state' + ((running || waiting) ? ' run' : '');
-      if(btn) btn.textContent = (running || waiting) ? '⏸ 暂停' : '▶ 开始种植';
+        : (stopping ? '状态：正在停止'
+          : (running ? '状态：运行中' : (j.state === 'error' ? '状态：出错' : '状态：待机')));
+      tag.className = 'state' + ((running || waiting || stopping) ? ' run' : '');
+      if(btn){
+        btn.textContent = stopping ? '正在停止…' : ((running || waiting) ? '⏸ 暂停' : '▶ 开始种植');
+        btn.disabled = stopping;
+      }
     }
     if(j && j.ok){ try{ applyLogState(j); }catch(e){} renderLog(withError(j), !logSig); }
     const dock = document.getElementById('dockMsg');

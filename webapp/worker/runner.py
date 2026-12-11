@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import socket
 import threading
 import time
 from collections import deque
@@ -189,29 +190,81 @@ class WebFarmRunner(FarmRunner):
         if session is not None:
             session.waiting = bool(flag)
 
+    def _tunnel_online(self) -> bool:
+        """只对 frp 设备检查本地远程端口；其他接法不做这个判断。"""
+        row = getattr(self, "device_row", None) or {}
+        if row.get("node_name") != "frp":
+            return True
+        try:
+            port = int(row.get("hdc_port") or 0)
+        except (TypeError, ValueError):
+            return False
+        if port <= 0:
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.8):
+                return True
+        except OSError:
+            return False
+
+    def _wait_for_tunnel(self, timeout: float | None) -> bool:
+        """等 frp 隧道恢复；只记一次「离线/恢复」，不在里面反复 tconn。"""
+        if self._tunnel_online():
+            return True
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        offline = False
+        while not self.stop.is_set():
+            if self._tunnel_online():
+                if offline:
+                    self.log("手机穿透隧道已恢复。")
+                return True
+            if not offline:
+                self.log("手机端 frp 隧道离线：先确认手机上的 frp 客户端还在后台运行。")
+                offline = True
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            remain = 3.0 if deadline is None else min(3.0, max(0.1, deadline - time.monotonic()))
+            if self.stop.wait(remain):
+                return False
+        return False
+
+    def _connect_hint(self, exc: BaseException) -> None:
+        """隧道在线但 hdc 连不上时，给一次能直接照做的排查提示。"""
+        if not self._tunnel_online():
+            return
+        text = str(exc).lower()
+        if not any(key in text for key in ("connect failed", "[empty]", "tconn",
+                                           "device not founded", "device not found")):
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_last_connect_hint", 0) < 120:
+            return
+        self._last_connect_hint = now
+        self.log("穿透隧道在线，但手机 hdc 没有响应：检查手机「无线调试」是否开启，"
+                 "以及 frp 客户端的本地端口是否等于无线调试页显示的端口。")
+
+    def _connect_device(self, device, initial: bool = False) -> None:
+        """连接手机；首次启动允许等隧道一会儿，重连由外层控制节奏。"""
+        if not self._wait_for_tunnel(45 if initial else 20):
+            if self.stop.is_set():
+                raise FarmStopped("已暂停。")
+            raise RuntimeError("手机端 frp 隧道未上线：请确认 frp 客户端在后台运行")
+        if self.stop.is_set():
+            raise FarmStopped("已暂停。")
+        endpoint = (getattr(self, "paths", None) or {}).get("endpoint")
+        try:
+            if endpoint is not None:
+                endpoint.ensure_server()
+            device.connect()
+        except Exception as exc:
+            self.log(f"连接手机未成功：{exc}")
+            self._connect_hint(exc)
+            raise
+
     def _relink(self) -> None:
         """等待结束：先拉起本账号 hdc，再连回手机。"""
-        paths = getattr(self, "paths", None) or {}
-        endpoint = paths.get("endpoint")
-        if endpoint is not None:
-            try:
-                endpoint.ensure_server()
-            except Exception as exc:
-                self.log(f"重新拉起 hdc 通道失败：{exc}")
         self.idle_released = False
-        last_error = None
-        for attempt in range(3):
-            try:
-                self.device.connect()
-                last_error = None
-                break
-            except Exception as exc:
-                last_error = exc
-                self.log(f"到点重连第 {attempt + 1} 次未成功：{exc}")
-                if attempt < 2:
-                    time.sleep(2)
-        if last_error is not None:
-            raise last_error
+        self._connect_device(self.device, initial=False)
         self.log("等待结束，已重新连接手机")
 
     def wait(self, seconds):
@@ -299,6 +352,13 @@ def _humanize(text: str) -> str:
 
 
 class TaskSession:
+    # 复用 WebFarmRunner 的隧道/重连实现：两边都只用 self.device_row / stop / log / paths，
+    # 避免各写一份后行为逐渐分叉。
+    _tunnel_online = WebFarmRunner._tunnel_online
+    _wait_for_tunnel = WebFarmRunner._wait_for_tunnel
+    _connect_hint = WebFarmRunner._connect_hint
+    _connect_device = WebFarmRunner._connect_device
+
     def __init__(self, user_id: int, device_row: dict, settings: dict, paths: dict,
                  resumed: bool = False, resume_at: float = 0.0):
         self.user_id = user_id
@@ -424,6 +484,7 @@ class TaskSession:
         )
         runner.paths = self.paths  # 休眠时要拿 endpoint 断 hdc 通道
         runner.session = self      # 等待期把并发名额让出来
+        runner.device_row = self.device_row  # frp 隧道判断要用 hdc_port/node_name
         runner.screen_off = bool(self.screen_off)
         runner.blink = bool(self.blink)
         runner.harvest_first = bool(s.get("harvest_first", False))
@@ -456,20 +517,29 @@ class TaskSession:
         让手机保持唤醒，反复下发 wakeup/suspend 正是屏幕「关了又亮」的来源。
         """
         endpoint = self.paths.get("endpoint")
+        last_wake_log = 0.0
         while not self.stop.is_set() and self.state in ("running", "starting", "stopping"):
-            time.sleep(10)
-            # 睡这 10 秒里用户可能已经按了暂停：醒来先复查，别再唤醒手机。
-            if self.stop.is_set() or self.state not in ("running", "starting", "stopping"):
+            # 用 stop.wait 代替 sleep：用户按暂停后立刻退出，不再拖 10 秒。
+            if self.stop.wait(10):
+                break
+            if self.state not in ("running", "starting", "stopping"):
                 break
             if getattr(self, "sleeping", False) or getattr(self, "waiting", False):
+                continue
+            # 连接已经断了：读不到界面时不要再判断「锁屏」，否则只会刷假日志。
+            if not getattr(device, "device", None):
                 continue
             try:
                 # 执行期屏幕必须一直亮着且解锁：系统息屏只有十几秒，批次中途一黑，
                 # 后面每次点击都落在锁屏上，就成了「点击响应未确认」连环失败。
                 ensure = getattr(device, "ensure_awake", None)
                 if ensure is not None:
-                    if ensure():
-                        self.log("执行期屏幕被系统关掉，已自动唤醒并解锁。")
+                    woke = ensure()
+                    if woke:
+                        now = time.monotonic()
+                        if now - last_wake_log >= 60:
+                            last_wake_log = now
+                            self.log("检测到手机锁屏，已自动唤醒并解锁。")
                     continue
                 device.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
                 device.command("shell", "power-shell", "timeout", "-o", "1800000", timeout=15,
@@ -582,8 +652,9 @@ class TaskSession:
                             env=endpoint.env if endpoint else None,
                             lock=endpoint.lock if endpoint else None,
                             tag=f"-{self.user_id}",
-                            wol_port=WOL_PORT_BASE + self.user_id % 500)
-            device.connect()
+                            wol_port=WOL_PORT_BASE + self.user_id % 500,
+                            endpoint=endpoint)
+            self._connect_device(device, initial=True)
             self.log(f"连接成功，屏幕 {device.screen_size}")
             mode = str(self.settings.get("screen_mode") or "").lower()
             if mode not in ("awake", "off", "blink"):
@@ -628,9 +699,17 @@ class TaskSession:
                         return
                     delay = retry_delay_seconds(exc, attempt)
                     self.log(f"本轮异常：{type(exc).__name__}: {exc}；{delay} 秒后重连（恢复窗口剩 {left} 秒）")
-                    time.sleep(delay)
+                    if self.stop.wait(delay):
+                        raise FarmStopped("已暂停。")
+                    # frp 客户端退出时，tconn 只会一直回 [Empty]。先等隧道回来，
+                    # 最多等到恢复窗口耗尽；不要在断链期间反复唤醒手机。
+                    if not self._wait_for_tunnel(max(1, left)):
+                        if self.stop.is_set():
+                            raise FarmStopped("已暂停。")
+                        continue
                     try:
-                        device.connect()
+                        device.reset_link(restart_server=True)
+                        self._connect_device(device, initial=False)
                         self.log("已重新连接手机，继续本轮任务")
                         recover_deadline = None
                     except Exception as conn_exc:
@@ -648,7 +727,8 @@ class TaskSession:
             self.error = _humanize(f"{type(exc).__name__}：{exc}")
             self.log(f"任务异常：{self.error}")
             text = str(exc)
-            offline = any(key in text for key in ("连接", "connect", "HDC", "hdc", "超时", "timeout"))
+            offline = any(key in text for key in (
+                "连接", "connect", "HDC", "hdc", "超时", "timeout", "frp", "隧道"))
             self._notify("disconnect" if offline else "blocked", reason=self.error)
         finally:
             if self.stop.is_set():
@@ -756,14 +836,27 @@ class TaskManager:
         with self._lock:
             old = self.sessions.get(user_id)
             if old and old.state in TaskManager.ACTIVE:
-                if old.thread.is_alive():
+                alive = old.thread.is_alive()
+                if alive and not old.stop.is_set() and old.state != "stopping":
                     raise RuntimeError("任务已在运行，请先停止")
-                # 线程早就退了、状态没落地：按已停止处理，别把用户永久挡在门外
+                # 用户刚按过暂停：等旧线程真正退出再启动，避免两个线程抢同一台手机。
+                # 旧线程可能在执行一条 hdc 批量命令，最多给它 20 秒。
+                if alive:
+                    join = getattr(old.thread, "join", None)
+                    if join is not None:
+                        join(timeout=20)
+                if old.thread.is_alive():
+                    raise RuntimeError("上一个任务正在停止，请稍候再试")
+                # 线程退了、状态没落地：按已停止处理，别把用户永久挡在门外
                 old.state = "stopped"
                 old.error = ""
             if old is not None:
                 # 等待中的旧计时器作废，避免重启后两个线程抢同一台手机
                 old.stop.set()
+                if old.thread.is_alive():
+                    join = getattr(old.thread, "join", None)
+                    if join is not None:
+                        join(timeout=5)
             # 顺手清理早就结束的会话，避免几十个用户的日志一直挂在内存里
             for uid, s in list(self.sessions.items()):
                 if not self._active_of(s) and time.time() - s.started > 3600:
@@ -788,8 +881,8 @@ class TaskManager:
         if session.thread.is_alive():
             session.state = "stopping"
             session.log("收到停止指令")
-            # 等待期只是计时器，通常立刻退出；执行期最多等一组批量点击跑完。
-            session.thread.join(timeout=5)
+            # 等待期只是计时器，通常立刻退出；执行期最多等一条 hdc 命令跑完。
+            session.thread.join(timeout=10)
         if not session.thread.is_alive() and session.state != "stopped":
             # 线程已退出但状态没落地（例如刚好停在异常分支）：这里收尾，别占并发名额
             session.state = "stopped"

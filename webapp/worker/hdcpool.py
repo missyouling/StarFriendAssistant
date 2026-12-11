@@ -77,6 +77,34 @@ class Endpoint:
             self._server = False
             return not self._alive()
 
+    def alive(self) -> bool:
+        """轻量探活：设备层每条命令前都可以问一次，不启动新进程。"""
+        return self._alive()
+
+    def restart(self) -> bool:
+        """重置本账号的 hdc server，清掉已经失效的目标 session。
+
+        手机侧 frp/hdc 抖动后，旧 server 里可能留着半死的 target；只反复
+        tconn 会一直回 [Empty]。这里先 kill 再拉起，给重连一个干净起点。
+        """
+        with self.lock:
+            try:
+                subprocess.run([self.hdc, "kill"], env=self.env, capture_output=True,
+                               text=True, timeout=20, check=False)
+            except Exception:
+                pass
+            for _ in range(30):
+                if not self._alive():
+                    break
+                time.sleep(0.1)
+            self._server = False
+            self.last_used = time.time()
+            try:
+                self.ensure_server()
+            except Exception:
+                return False
+            return self._alive()
+
     def ensure_server(self) -> None:
         with self.lock:
             self.last_used = time.time()

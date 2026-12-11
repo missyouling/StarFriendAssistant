@@ -32,7 +32,7 @@ class Device:
 
     def __init__(self, hdc: str, ocr: str, address: str, data_dir: Path, log=None,
                  bundle: str = STAR_BUNDLE, env: dict | None = None, lock=None, tag: str = "",
-                 wol_port: int = 28766):
+                 wol_port: int = 28766, endpoint=None):
         self.hdc = hdc
         self.ocr = ocr
         self.address = (address or "").strip()
@@ -51,17 +51,38 @@ class Device:
         self.lock = lock or contextlib.nullcontext()
         self.tag = tag
         self.wol_port = wol_port
+        self.endpoint = endpoint
 
     # ---------- 基础 ----------
+    @staticmethod
+    def _transport_lost(text: str) -> bool:
+        """只认「目标/会话丢了」这类错误，别把普通业务报错当成断线。"""
+        low = (text or "").lower()
+        return any(key in low for key in (
+            "need connect-key", "device not founded", "device not found",
+            "connect failed", "send isdead", "[empty]"))
+
     def command(self, *args, timeout=25, check_output=True):
         cmd = [self.hdc]
         if self.device:
             cmd += ["-t", self.device]
+        # hdc server 被空闲回收或异常退出时，命令会直接报 need connect-key。
+        # 每次命令前做一次轻量探活，server 不在就原地拉起，避免整轮任务被拖死。
+        if self.endpoint is not None:
+            try:
+                if not self.endpoint.alive():
+                    self.endpoint.ensure_server()
+            except Exception:
+                pass
         with self.lock:
             p = subprocess.run(cmd + list(args), capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=timeout,
                                env=self.env)
         output = "\n".join(x for x in (p.stdout, p.stderr) if x).strip()
+        if self._transport_lost(output):
+            # 目标已经不可用：清掉 -t，下一次调用从 list targets 重新开始。
+            # 不要在这里自动重连，交给上层决定重试节奏。
+            self.device = None
         if check_output and re.search(r"\b(fail(?:ed)?|error)\b", re.sub("No Error", "", output, flags=re.I), re.I):
             raise RuntimeError(output or "HDC 命令失败")
         return output
@@ -76,22 +97,53 @@ class Device:
             raise DeviceNotReady("没有配置设备地址")
         if not re.fullmatch(r"[A-Za-z0-9._-]+:\d{1,5}", self.address):
             raise DeviceNotReady(f"设备地址格式不对：{self.address}")
-        out = self.command("tconn", self.address, timeout=30, check_output=False)
-        # 全新 hdc server 上的第一次 tconn 经常先回 [Fail]Connect failed，
-        # 但连接其实正在建立（随后 shell 就通了），所以不能只看这一句。
-        if "connect ok" not in out.lower() and "target is connected" not in out.lower():
-            # 长等待后 hdc server 是冷的，握手要十几秒，8 秒不够会误报 [Empty]
-            out = self._wait_target(22.0) or out
-        targets = [x.strip() for x in self.command("list", "targets", check_output=False).splitlines()
-                   if x.strip() and "[Empty]" not in x]
-        if self.address not in targets:
-            raise DeviceNotReady(f"hdc tconn 失败：{out}")
-        self.device = self.address
-        if snapshot:
-            # 只查状态/建转发时不需要截图，省一次 300KB 级别的传输
-            image = self.screenshot("connection", raw=True)
-            self.set_screen_size(image.size)
-        return self.device
+        if self.endpoint is not None:
+            try:
+                self.endpoint.ensure_server()
+            except Exception:
+                pass
+        last_out = ""
+        for attempt in range(2):
+            out = self.command("tconn", self.address, timeout=20, check_output=False)
+            # 全新 hdc server 上的第一次 tconn 经常先回 [Fail]Connect failed，
+            # 但连接其实正在建立（随后 shell 就通了），所以不能只看这一句。
+            if "connect ok" not in out.lower() and "target is connected" not in out.lower():
+                # 长等待后 hdc server 是冷的，握手要十几秒，8 秒不够会误报 [Empty]
+                out = self._wait_target(12.0) or out
+            targets = [x.strip() for x in self.command("list", "targets", check_output=False).splitlines()
+                       if x.strip() and "[Empty]" not in x]
+            if self.address in targets:
+                self.device = self.address
+                if snapshot:
+                    try:
+                        # 只查状态/建转发时不需要截图，省一次 300KB 级别的传输
+                        image = self.screenshot("connection", raw=True)
+                        self.set_screen_size(image.size)
+                    except Exception:
+                        self.device = None
+                        raise
+                return self.device
+            last_out = out or "未发现设备"
+            if attempt == 0 and self.endpoint is not None:
+                # 旧 server 里可能留着半死的 target：重启一次通道再试，
+                # 比重连十几次都回 [Empty] 有效。
+                if self.log:
+                    self.log("hdc 目标未就绪，重置本账号通道后重试。")
+                self.endpoint.restart()
+                continue
+            break
+        raise DeviceNotReady(f"hdc tconn 失败：{last_out}")
+
+    def reset_link(self, *, restart_server: bool = False) -> None:
+        """丢掉当前 target；需要时连本账号 hdc server 一起重启。"""
+        self.device = None
+        self.screen_size = None
+        self._page_positions.clear()
+        if restart_server and self.endpoint is not None:
+            try:
+                self.endpoint.restart()
+            except Exception:
+                pass
 
     def _wait_target(self, deadline_s: float) -> str:
         """反复看 list targets，等设备出现在本用户自己的 server 里。"""
@@ -266,26 +318,38 @@ class Device:
             return self._foreground_once()
 
     def is_locked(self):
-        """锁屏/黑屏判定：读不到窗口或只有锁屏根组件。"""
+        """锁屏判定：只返回真实结果；读不到界面时抛 DeviceNotReady。
+
+        旧实现把任何异常都当成「锁屏」，链路一断 watchdog 就每 10 秒报一次
+        「屏幕被系统关掉」，还会重复发无效的 wakeup。把「读不到」和「锁屏」
+        分开，才不会在断线时制造假日志和无效唤醒。
+        """
         try:
-            return self.focused_sceneboard_roots(self.window_layout(), "ScreenLockRootComponent")
-        except Exception:
-            return True
+            data = self.window_layout()
+        except Exception as exc:
+            raise DeviceNotReady(f"无法读取手机界面：{exc}") from exc
+        return bool(self.focused_sceneboard_roots(data, "ScreenLockRootComponent"))
 
     def ensure_awake(self):
-        """执行期把屏幕保持在解锁状态：系统息屏只有十几秒，批次中途一黑就要重新解锁。"""
+        """执行期把屏幕保持在解锁状态。
+
+        返回 True 仅表示这次真的检测到锁屏并执行了唤醒；断线、截图失败、
+        无法读取界面都返回 False，让 watchdog 安静等待重连，而不是刷假日志。
+        """
         try:
             if self.is_locked():
-                self._wake_and_unlock()
-                return True
+                return self._wake_and_unlock()
+            # 没锁屏也要续一次息屏超时，并轻点一次 wakeup：部分鸿蒙机型
+            # 只改 timeout 不会重置已经开始的息屏计时。
             self.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
-            self.command("shell", "power-shell", "timeout", "-o", "1800000", timeout=15,
-                         check_output=False)
+            self.command("shell", "power-shell", "timeout", "-o", "1800000",
+                         timeout=15, check_output=True)
         except Exception:
             return False
         return False
 
-    def _wake_and_unlock(self):
+    def _wake_and_unlock(self) -> bool:
+        """唤醒并上滑解锁；返回解锁后是否真的离开了锁屏。"""
         try:
             self.command("shell", "power-shell", "wakeup", timeout=15, check_output=False)
             time.sleep(0.8)
@@ -295,8 +359,12 @@ class Device:
                          str(width // 2), str(int(height * 0.45)), "300",
                          timeout=20, check_output=False)
             time.sleep(0.8)
+            try:
+                return not self.is_locked()
+            except Exception:
+                return False
         except Exception:
-            pass
+            return False
 
     def _foreground_once(self):
         from farm import FarmDeviceLocked

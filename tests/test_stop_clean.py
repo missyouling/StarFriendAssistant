@@ -69,10 +69,7 @@ class StopCleanTest(unittest.TestCase):
                 calls.append(1)
                 return True
 
-        def fake_sleep(_seconds):
-            session.stop.set()
-
-        with mock.patch.object(runner_mod.time, "sleep", side_effect=fake_sleep):
+        with mock.patch.object(session.stop, "wait", side_effect=lambda _seconds: True):
             session._awake_watchdog(Device())
         self.assertEqual(calls, [])
 
