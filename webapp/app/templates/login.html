@@ -9,16 +9,16 @@
     用 Casdoor 账号登录
   </a>
   <p class="dim">还没有账号？<a href="/auth/casdoor/signup">注册一个</a></p>
-  <details style="margin-top:18px">
-    <summary class="dim" style="cursor:pointer">旧账号用本地密码登录</summary>
-    <form method="post" action="/login" style="margin-top:10px">
+  <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
+    <p class="dim" style="margin-bottom:8px">迁移前的老账号（含管理员）可用本地密码登录：</p>
+    <form method="post" action="/login">
       <label class="dim">邮箱</label>
       <input name="email" type="email" required autocomplete="username">
       <label class="dim">密码</label>
       <input name="password" type="password" required autocomplete="current-password">
-      <button style="width:100%">登录</button>
+      <button style="width:100%">本地密码登录</button>
     </form>
-    <p class="dim" style="margin-top:8px">本地密码只对注册迁移前的老账号有效。</p>
-  </details>
+    <p class="dim" style="margin-top:8px">Casdoor 提示账号不存在或忘记 Casdoor 密码时，用这里进入。</p>
+  </div>
 </div>
 {% endblock %}
