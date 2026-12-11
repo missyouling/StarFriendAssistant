@@ -43,6 +43,11 @@ CASDOOR_REDIRECT_URI = os.environ.get(
 )
 # 服务端换 token / 取用户信息可走本机，避开 Cloudflare 对脚本请求的拦截；留空则用 issuer
 CASDOOR_API_BASE = os.environ.get("SFA_CASDOOR_API_BASE", "")
+CASDOOR_APP = os.environ.get("SFA_CASDOOR_APP", "app-sfa")
+CASDOOR_ORG = os.environ.get("SFA_CASDOOR_ORG", "sfa")
+# 站内注册建号用的 Casdoor 管理账号（只在本机 API 使用）
+CASDOOR_ADMIN_USER = os.environ.get("SFA_CASDOOR_ADMIN_USER", "admin")
+CASDOOR_ADMIN_PASSWORD = os.environ.get("SFA_CASDOOR_ADMIN_PASSWORD", "")
 
 # 手机端 Tailscale 客户端（HarmoTail）下载地址，页面二维码指向它
 HARTAIL_URL = os.environ.get("HARTAIL_URL", "https://file.mozuiapp.com/f/sgvnfno53l")

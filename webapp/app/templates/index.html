@@ -131,7 +131,7 @@ h1 em{font-style:normal;background:linear-gradient(100deg,#8af0ff,#9f8bff 68%);-
   <div>
     <div class="login" id="login">
       <h2>登录控制台</h2>
-      <div class="sub">用注册邮箱和密码登录，登录后直接进控制台</div>
+      <div class="sub">邮箱和密码由 Casdoor 校验，登录后直接进控制台</div>
       {% if error %}<div class="errbar">{{ error }}</div>{% endif %}
       <form method="post" action="/login">
         <div class="field">
@@ -140,14 +140,14 @@ h1 em{font-style:normal;background:linear-gradient(100deg,#8af0ff,#9f8bff 68%);-
         </div>
         <div class="field">
           <label>密码</label>
-          <input name="password" type="password" autocomplete="current-password" placeholder="至少 8 位" required>
+          <input name="password" type="password" autocomplete="current-password" placeholder="输入密码" required>
         </div>
         <button class="btn primary" type="submit">登录</button>
       </form>
       <div class="split">还没有账号</div>
       <a class="btn" href="/register" style="width:100%">用邮箱注册</a>
       <div class="mini" style="margin-top:14px">
-        注册需要邮箱验证码{% if not smtp_ready %} · <span style="color:var(--warn)">管理员还没配置发信邮箱</span>{% endif %}
+        注册需要邮箱验证码{% if not smtp_ready %} · <span style="color:var(--warn)">暂时无法发送验证码</span>{% endif %}
       </div>
     </div>
   </div>
