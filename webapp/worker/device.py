@@ -75,9 +75,14 @@ class Device:
             except Exception:
                 pass
         with self.lock:
-            p = subprocess.run(cmd + list(args), capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=timeout,
-                               env=self.env)
+            try:
+                p = subprocess.run(cmd + list(args), capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=timeout,
+                                   env=self.env)
+            except subprocess.TimeoutExpired:
+                # 命令都超时了，目标大概率已经不健康；让上层走重连。
+                self.device = None
+                raise
         output = "\n".join(x for x in (p.stdout, p.stderr) if x).strip()
         if self._transport_lost(output):
             # 目标已经不可用：清掉 -t，下一次调用从 list targets 重新开始。
