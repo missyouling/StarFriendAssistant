@@ -458,6 +458,9 @@ class TaskSession:
         endpoint = self.paths.get("endpoint")
         while not self.stop.is_set() and self.state in ("running", "starting", "stopping"):
             time.sleep(10)
+            # 睡这 10 秒里用户可能已经按了暂停：醒来先复查，别再唤醒手机。
+            if self.stop.is_set() or self.state not in ("running", "starting", "stopping"):
+                break
             if getattr(self, "sleeping", False) or getattr(self, "waiting", False):
                 continue
             try:
@@ -633,6 +636,13 @@ class TaskSession:
                     except Exception as conn_exc:
                         self.log(f"重连失败：{conn_exc}")
         except Exception as exc:
+            if self.stop.is_set():
+                # 用户自己按的暂停不算故障：不报错、不发邮件、不留断点。
+                self.state = "stopped"
+                self.error = ""
+                self.clear_resume()
+                self.log("任务已停止（手动）")
+                return
             self.state = "error"
             self.clear_resume()
             self.error = _humanize(f"{type(exc).__name__}：{exc}")
@@ -641,14 +651,25 @@ class TaskSession:
             offline = any(key in text for key in ("连接", "connect", "HDC", "hdc", "超时", "timeout"))
             self._notify("disconnect" if offline else "blocked", reason=self.error)
         finally:
-            try:
-                if device is not None:
-                    if getattr(self, "screen_off", False):
-                        self._sleep_screen(device)
-                    else:
-                        self._restore_awake(device)
-            except Exception:
-                pass
+            if self.stop.is_set():
+                # 手动停止后手机保持原样：不再唤醒、不再关屏、不再续亮屏。
+                self.state = "stopped"
+                self.error = ""
+                endpoint = (self.paths or {}).get("endpoint")
+                try:
+                    if endpoint is not None and endpoint.release():
+                        self.log("已断开本账号 hdc 通道，任务停止后手机不再被连接唤醒。")
+                except Exception as exc:
+                    self.log(f"断开 hdc 通道失败（不影响停止）：{exc}")
+            else:
+                try:
+                    if device is not None:
+                        if getattr(self, "screen_off", False):
+                            self._sleep_screen(device)
+                        else:
+                            self._restore_awake(device)
+                except Exception:
+                    pass
 
     def snapshot(self) -> dict:
         return {
@@ -735,7 +756,11 @@ class TaskManager:
         with self._lock:
             old = self.sessions.get(user_id)
             if old and old.state in TaskManager.ACTIVE:
-                raise RuntimeError("任务已在运行，请先停止")
+                if old.thread.is_alive():
+                    raise RuntimeError("任务已在运行，请先停止")
+                # 线程早就退了、状态没落地：按已停止处理，别把用户永久挡在门外
+                old.state = "stopped"
+                old.error = ""
             if old is not None:
                 # 等待中的旧计时器作废，避免重启后两个线程抢同一台手机
                 old.stop.set()
@@ -760,8 +785,16 @@ class TaskManager:
             return False
         session.stop.set()
         session.clear_resume()
-        session.state = "stopping"
-        session.log("收到停止指令")
+        if session.thread.is_alive():
+            session.state = "stopping"
+            session.log("收到停止指令")
+            # 等待期只是计时器，通常立刻退出；执行期最多等一组批量点击跑完。
+            session.thread.join(timeout=5)
+        if not session.thread.is_alive() and session.state != "stopped":
+            # 线程已退出但状态没落地（例如刚好停在异常分支）：这里收尾，别占并发名额
+            session.state = "stopped"
+            session.error = ""
+            session.log("任务已停止（手动）")
         return True
 
 
