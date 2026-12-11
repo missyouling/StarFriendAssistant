@@ -37,3 +37,8 @@ SFA_CASDOOR_API_BASE=http://127.0.0.1:8000
 - 回调目前是明文 HTTP（SFA 还没有独立域名和反代），授权码会经过公网明文传输。
 - 旧账号仍可用本地密码登录；Casdoor 自动开通的新账号 `password_hash` 写 `!`，不能再走本地密码。
 - Casdoor 组织 `sfa` 与 `built-in` 的账号不互通；`built-in` 的老账号（如管理员）暂时继续用本地密码。
+
+## 管理员账号
+
+- `built-in/koujiang`（86756610@qq.com）已克隆为 `sfa/koujiang`，密码哈希保持一致；SFA `users.id=8` 的 `casdoor_sub` 已指向克隆用户。
+- 如果 Casdoor 密码遗失，用 SFA `/login` 页下方的本地密码入口；本地密码只对迁移前的老账号有效。
