@@ -153,11 +153,6 @@ class Fertilizer:
     def _close(self):
         """把作物弹窗收掉，别把面板留给后续步骤。"""
         try:
-            self.runner.close_overlay(None, force=True)
-        except TypeError:
-            try:
-                self.runner.close_overlay()
-            except Exception:
-                pass
+            self.runner.close_overlay(self.runner.screenshot(), force=True)
         except Exception:
             pass
