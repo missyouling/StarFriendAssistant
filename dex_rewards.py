@@ -72,6 +72,7 @@ class DexVision:
             for name in ('dex_title', 'reward_title')
         }
         self._orders = None
+        self.home_hint = None
 
     def _load_template(self, name):
         path = self.assets / name
@@ -141,11 +142,21 @@ class DexVision:
         score, _ = _match(edges, self.templates['reward_title'], REWARD_TITLE_ROI)
         return score >= REWARD_TITLE_SCORE
 
+    @staticmethod
+    def _virtual(frame):
+        """订单锚点是按 852x1920 做的，本模块的帧是 1260x2844，先缩放再比。"""
+        if frame.shape[0] == 1920 and frame.shape[1] == 852:
+            return frame
+        return cv2.resize(frame, (852, 1920), interpolation=cv2.INTER_AREA)
+
     def home(self, frame):
         """自己的花园首页：订单锚点齐，且没有图鉴的两个面板挡着。"""
         if self.dex_page(frame) or self.reward_page(frame):
             return False
-        return self._orders_vision().home_layout(frame) is not None
+        if self._orders_vision().home_layout(self._virtual(frame)) is not None:
+            return True
+        # 图标带红点时订单锚点会失配，退回种植模块的地块定位兜底。
+        return bool(self.home_hint and self.home_hint(frame))
 
     def activated_rows(self, frame):
         """图鉴等级奖励里黄色（激活）的奖励条，按从上到下排序。"""

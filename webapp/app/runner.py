@@ -170,6 +170,74 @@ class WebFarmRunner(FarmRunner):
             self.log(f"蒙蒙果树摘星未完成（不影响种植/订单）：{exc}")
             return False
 
+    def _home_orders_vision(self):
+        vision = getattr(self, "_home_orders", None)
+        if vision is None:
+            from garden_orders import OrderVision
+
+            vision = self._home_orders = OrderVision(ASSETS / "orders")
+        return vision
+
+    def at_garden_home(self, image):
+        """这一帧是不是自己的花园首页。
+
+        只靠订单锚点，在好友／图鉴图标带红点或界面小改版时会整条失配
+        （实测锚点分只有 0.32，三处后置步骤因此全被跳过），所以再用地块定位兜一次底。
+        同一帧只判一次，反复调用不重复算。
+        """
+        cached = getattr(self, "_home_check", None)
+        if cached is not None and cached[0] is image:
+            return cached[1]
+        ok = False
+        try:
+            if hasattr(image, "shape"):
+                import cv2 as _cv2
+                from PIL import Image as _Image
+
+                frame = image
+                pil = _Image.fromarray(_cv2.cvtColor(image, _cv2.COLOR_BGR2RGB))
+            else:
+                pil, frame = image, self.vision.bgr(image)
+            ok = self.vision.board_layout(pil) is not None
+            if not ok:
+                ok = self._home_orders_vision().home_layout(frame) is not None
+        except Exception:
+            ok = False
+        self._home_check = (image, ok)
+        return ok
+
+    def ensure_home(self, image):
+        """好友 / 图鉴 / 许愿三步之前的「回首页」兜底。
+
+        已经在首页时零成本，直接用手里这一帧，不多拍一张。判断失败才依次
+        重拍、点空白收面板、按返回键，三次都不行才放弃这一步。
+        返回可用的帧；放弃时返回 None。
+        """
+        if image is not None:
+            try:
+                if self.at_garden_home(image):
+                    return image
+            except Exception:
+                return image
+        self.log("后置步骤：当前不在花园首页，尝试自动回到首页。")
+        for label, point in (("重拍一张再判断", None),
+                             ("点空白处收面板", (790, 500)),
+                             ("按一次返回键", (84, 251))):
+            try:
+                if point is not None:
+                    self.click(point)
+                self.log(f"后置步骤：{label}。")
+                self.wait(1.0)
+                frame = self.screenshot()
+            except Exception as exc:
+                self.log(f"后置步骤：{label}失败（{exc}），本轮跳过。")
+                return None
+            if self.at_garden_home(frame):
+                self.log("后置步骤：已回到花园首页。")
+                return frame
+        self.log("后置步骤：多次尝试仍不在花园首页，本次跳过。")
+        return None
+
     def _friends_enabled(self):
         return bool(self.live_setting("auto_friends", getattr(self, "auto_friends", False)))
 
@@ -178,6 +246,7 @@ class WebFarmRunner(FarmRunner):
             from friend_approve import FriendApprovals
 
             self.friends = FriendApprovals(self, ASSETS / "friend_approve", self.log)
+            self.friends.vision.home_hint = self.at_garden_home
             self.log("自动批准星空好友申请已启用：每轮收菜和提交订单后检查好友红点。")
         return self.friends
 
@@ -194,7 +263,10 @@ class WebFarmRunner(FarmRunner):
                     self._wake_cycle()
                 image = self.prepare_garden()
                 started = self.last_capture_started
-            return friends.check(image, started)
+            image = self.ensure_home(image)
+            if image is None:
+                return False
+            return friends.check(image, self.last_capture_started or started)
         except FarmStopped:
             if self.stop.is_set():
                 raise
@@ -212,6 +284,7 @@ class WebFarmRunner(FarmRunner):
             from dex_rewards import DexRewards
 
             self.dex = DexRewards(self, ASSETS / "dex", self.log)
+            self.dex.vision.home_hint = self.at_garden_home
             self.log("自动领取图鉴等级奖励已启用：每轮收菜和提交订单后检查图鉴红点。")
         return self.dex
 
@@ -228,7 +301,10 @@ class WebFarmRunner(FarmRunner):
                     self._wake_cycle()
                 image = self.prepare_garden()
                 started = self.last_capture_started
-            return dex.check(image, started)
+            image = self.ensure_home(image)
+            if image is None:
+                return False
+            return dex.check(image, self.last_capture_started or started)
         except FarmStopped:
             if self.stop.is_set():
                 raise
@@ -264,7 +340,10 @@ class WebFarmRunner(FarmRunner):
                     self._wake_cycle()
                 image = self.prepare_garden()
                 started = self.last_capture_started
-            return wish.check(image, started)
+            image = self.ensure_home(image)
+            if image is None:
+                return False
+            return wish.check(image, self.last_capture_started or started)
         except FarmStopped:
             if self.stop.is_set():
                 raise

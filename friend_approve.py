@@ -89,6 +89,7 @@ class FriendVision:
             for name in ('tabs', 'list_x', 'add_button', 'search_title', 'search_id', 'search_x')
         }
         self._orders = None
+        self.home_hint = None
 
     def _load_template(self, name):
         path = self.assets / name
@@ -175,13 +176,23 @@ class FriendVision:
             boxes.append(box)
         return sorted(boxes, key=lambda item: (item[1], item[0]))
 
+    @staticmethod
+    def _virtual(frame):
+        """订单锚点是按 852x1920 做的，本模块的帧是 1260x2844，先缩放再比。"""
+        if frame.shape[0] == 1920 and frame.shape[1] == 852:
+            return frame
+        return cv2.resize(frame, (852, 1920), interpolation=cv2.INTER_AREA)
+
     def home(self, frame):
         """是不是自己的花园首页（复用订单模块的锚点，避免在别人花园误点）。"""
         if self._orders is None:
             from garden_orders import OrderVision
 
             self._orders = OrderVision(self.assets.parent / 'orders')
-        return self._orders.home_layout(frame) is not None
+        if self._orders.home_layout(self._virtual(frame)) is not None:
+            return True
+        # 好友图标带红点时订单锚点会失配，退回种植模块的地块定位兜底。
+        return bool(self.home_hint and self.home_hint(frame))
 
     def home_box(self, frame):
         """首页好友按钮的实际位置；锚点不齐时返回 None，改用固定坐标。"""
