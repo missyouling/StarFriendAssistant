@@ -1298,6 +1298,9 @@ def save_farm_settings(user_id: int, patch: dict) -> dict:
     """保存偏好；返回里带 settings 与 tip（前端据此 toast + 重绘）。"""
     data = load_farm_settings(user_id)
     data.update({k: v for k, v in patch.items() if k in FARM_DEFAULTS})
+    # 许愿一次 / 十次互斥：前端已经互斥，这里再兜一层，别让旧数据两个都开着
+    if data.get("auto_wish_once") and data.get("auto_wish_ten"):
+        data["auto_wish_once"] = False
     data, _tip = _apply_wait_rules(data, patch)
     data["_tip"] = _tip
     path = _farm_pref_path(user_id)
@@ -1390,6 +1393,9 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "screen_off": screen_mode in ("off", "blink"),
         "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
     }
+    # 许愿一次 / 十次互斥：两个都开着时保留十次，避免语义打架
+    if settings["auto_wish_once"] and settings["auto_wish_ten"]:
+        settings["auto_wish_once"] = False
     save_farm_settings(user["id"], {
         "crop": crop, "custom_name": custom_name.strip(), "minutes": minutes,
         "interval_ms": interval_ms, "seedbar_scroll_speed": settings["seedbar_scroll_speed"],

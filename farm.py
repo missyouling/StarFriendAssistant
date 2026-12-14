@@ -1175,6 +1175,29 @@ class FarmRunner:
             raise GardenPositionUnavailable(str(error)) from error
         return self.locate_open_garden(image)
 
+    def _leave_negative_screen(self) -> bool:
+        """熄屏唤醒后停在负一屏时，Home 键经常被负一屏吞掉，先左划翻回桌面首页。
+
+        负一屏在最左边，手指从右往左划（也就是「左划」）才是往首页翻；
+        划完用前景应用确认，确认不到也不当失败，让调用方按 Home 兜底。
+        """
+        for attempt in range(2):
+            try:
+                self.swipe((1150, 1380), (170, 1380), 500, reference=REFERENCE_SIZE)
+                self.wait(.8)
+            except Exception as exc:
+                self.log(f'左划退出负一屏失败：{exc}')
+                return False
+            try:
+                bundles = self.device.foreground_bundles()
+            except Exception:
+                return True
+            if 'com.ohos.sceneboard.desktop' in bundles:
+                self.log('已左划返回桌面首页。')
+                return True
+            self.log(f'第 {attempt + 1} 次左划后仍不在桌面首页，继续翻。')
+        return False
+
     def prepare_garden(self):
         self.phase = 'prepare_garden'
         if self.stop.is_set():
@@ -1245,12 +1268,14 @@ class FarmRunner:
                         raise CaptureUnavailable('未能自动打开鸿蒙星空。请打开花园后重新启动种植。')
                     # 负一屏也落在 sceneboard 上，先回桌面首页再找卡片。
                     if not current or 'com.ohos.sceneboard.desktop' not in current:
-                        self.log('当前不在桌面首页（可能在负一屏），先回桌面。')
-                        try:
-                            self.device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
-                            self.wait(1)
-                        except Exception as exc:
-                            self.log(f'回桌面失败：{exc}')
+                        self.log('当前不在桌面首页（可能在负一屏），先左划退出负一屏。')
+                        if not self._leave_negative_screen():
+                            self.log('左划没回到桌面，改用 Home 键兜底。')
+                            try:
+                                self.device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
+                                self.wait(1)
+                            except Exception as exc:
+                                self.log(f'回桌面失败：{exc}')
                     # Check the current screen dimensions before using desktop card bounds.
                     self.screenshot()
                     try:

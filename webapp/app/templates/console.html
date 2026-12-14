@@ -705,15 +705,16 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('auto_friends','自动批准星空好友申请','每轮收菜和提交订单后查好友红点，下滑逐个批准待处理的申请', false),
             ('auto_dex','自动领取图鉴等级奖励','每轮收菜和提交订单后查图鉴红点，点开五角星领掉激活状态的等级奖励', false),
             ('auto_wish_once','自动许愿一次（积分满 888）','每轮收菜后读右上角积分，≥888 就进星空许愿室点「许愿一次」', false),
-            ('auto_wish_ten','自动许愿十次（积分满 7999）','每轮收菜后读右上角积分，≥7999 就进星空许愿室点「许愿十次」；和一次同时勾选时优先十次', false),
+            ('auto_wish_ten','自动许愿十次（积分满 7999）','每轮收菜后读右上角积分，≥7999 就进星空许愿室点「许愿十次」；和「许愿一次」互斥，只能选一个', false),
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
           ] %}
           {% for key,label,desc,dim in opts %}
           <label class="check {% if dim %}off{% endif %}">
             <input type="checkbox" {% if dim %}disabled{% endif %}
                    data-label="{{ label }}"
+                   data-key="{{ key }}"
                    {% if prefs[key] and not dim %}checked{% endif %}
-                   onchange="saveOption(this,'{{ key }}','bool')">
+                   onchange="optionChanged(this,'{{ key }}')">
             <span>{{ label }}<span class="desc">{{ desc }}</span></span>
           </label>
           {% endfor %}
@@ -980,6 +981,35 @@ function saveSettings(patch, okText){
       toast('保存失败：' + (e.message || e), 'err');
     }
   }, 220);
+}
+// 许愿一次 / 许愿十次互斥：勾一个自动取消另一个，也允许两个都不勾
+async function optionChanged(el, key){
+  const peers = {auto_wish_once: 'auto_wish_ten', auto_wish_ten: 'auto_wish_once'};
+  const peer = peers[key];
+  if(el.checked && peer){
+    const other = document.querySelector(`input[data-key="${peer}"]`);
+    if(other && other.checked){
+      other.checked = false;
+      const label = el.getAttribute('data-label') || '设置';
+      el.disabled = true;
+      try{
+        const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({[key]: true, [peer]: false})});
+        const j = await r.json();
+        if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
+        const extra = j.apply ? ` · ${j.apply}` : '';
+        toast(`${label.replace(/ *ⓘ$/, '')} · 已开启（已取消另一个许愿选项）${extra}`);
+      }catch(e){
+        el.checked = false;
+        other.checked = true;
+        toast('保存失败：' + (e.message || e), 'err');
+      }finally{
+        el.disabled = false;
+      }
+      return;
+    }
+  }
+  return saveOption(el, key, 'bool');
 }
 // 运行选项 / 下拉 / 数字：改完即存，失败回滚并提示
 async function saveOption(el, key, kind){
