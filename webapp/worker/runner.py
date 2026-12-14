@@ -17,6 +17,10 @@ ASSETS = ROOT / "assets"
 WOL_PORT_BASE = int(os.environ.get("SFA_WOL_PORT_BASE", "31000"))
 
 
+class SettingsChanged(Exception):
+    """网页上改了运行选项：这一轮结束就按新设置重建，不用手动停止再开始。"""
+
+
 class WebFarmRunner(FarmRunner):
     """FarmRunner + 「等待时关闭星空」的关闭/拉起编排。
 
@@ -43,6 +47,9 @@ class WebFarmRunner(FarmRunner):
     tree = None
     auto_friends = False
     friends = None
+    auto_dex = False
+    dex = None
+    _prefs_sig = None
 
     def _emit_notify(self, event, title="", text="", **fields):
         """转发给会话层的推送实现；没有挂载时静默跳过。"""
@@ -192,6 +199,65 @@ class WebFarmRunner(FarmRunner):
             self.log(f"星空好友申请批准未完成（不影响种植/订单）：{exc}")
             return False
 
+    def _dex_enabled(self):
+        return bool(self.live_setting("auto_dex", getattr(self, "auto_dex", False)))
+
+    def _ensure_dex(self):
+        if self.dex is None:
+            from dex_rewards import DexRewards
+
+            self.dex = DexRewards(self, ASSETS / "dex", self.log)
+            self.log("自动领取图鉴等级奖励已启用：每轮收菜和提交订单后检查图鉴红点。")
+        return self.dex
+
+    def _service_dex(self, image=None, started=None):
+        """检查图鉴红点并领取等级奖励。失败只记日志，不能把种植任务带走。"""
+        if not self._dex_enabled():
+            return False
+        try:
+            dex = self._ensure_dex()
+            if image is None:
+                if getattr(self, "sleeping", False):
+                    if getattr(self, "idle_released", False):
+                        self._relink()
+                    self._wake_cycle()
+                image = self.prepare_garden()
+                started = self.last_capture_started
+            return dex.check(image, started)
+        except FarmStopped:
+            if self.stop.is_set():
+                raise
+            self.log("图鉴等级奖励检查时任务暂停，本轮跳过。")
+            return False
+        except Exception as exc:
+            self.log(f"图鉴等级奖励领取未完成（不影响种植/订单）：{exc}")
+            return False
+
+    # ---------- 运行选项热更新 ----------
+    def _prefs_signature(self):
+        path = (getattr(self, "paths", None) or {}).get("prefs")
+        if not path:
+            return None
+        try:
+            stat = os.stat(path)
+            return (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            return None
+
+    def _check_settings_changed(self):
+        """每轮开工前比对偏好文件的签名；改过就交给会话层重建。"""
+        signature = self._prefs_signature()
+        if signature is None:
+            return
+        if self._prefs_sig is None:
+            self._prefs_sig = signature
+            return
+        if signature != self._prefs_sig:
+            self._prefs_sig = signature
+            self.log("检测到运行选项已在网页上修改，本轮结束后按新设置重启。")
+            raise SettingsChanged()
+
+
     def _sleep_after_order(self, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not getattr(self, "close_star", False):
@@ -219,6 +285,8 @@ class WebFarmRunner(FarmRunner):
                                        getattr(self, "last_capture_started", None))
                     self._service_friends(getattr(self, "last_image", None),
                                           getattr(self, "last_capture_started", None))
+                    self._service_dex(getattr(self, "last_image", None),
+                                      getattr(self, "last_capture_started", None))
                     self._sleep_after_order(deadline)
                     continue
                 return
@@ -230,6 +298,8 @@ class WebFarmRunner(FarmRunner):
                                    getattr(self, "last_capture_started", None))
                 self._service_friends(getattr(self, "last_image", None),
                                       getattr(self, "last_capture_started", None))
+                self._service_dex(getattr(self, "last_image", None),
+                                  getattr(self, "last_capture_started", None))
                 self._sleep_after_order(deadline)
                 continue
             if now >= deadline:
@@ -240,6 +310,7 @@ class WebFarmRunner(FarmRunner):
         first = True
         while not self.stop.is_set():
             try:
+                self._check_settings_changed()
                 self._wake_cycle()
                 if getattr(self, "keep_star_short", False) and not getattr(self, "_said_short", False):
                     self._said_short = True
@@ -261,6 +332,8 @@ class WebFarmRunner(FarmRunner):
                     self._service_tree(self.last_image, self.last_capture_started)
                     # 果树之后检查好友红点；同样只在有申请时才动手。
                     self._service_friends(self.last_image, self.last_capture_started)
+                    # 最后查一次图鉴红点：有可领的等级奖励就领掉。
+                    self._service_dex(self.last_image, self.last_capture_started)
                 if not self.retry_soon:
                     if harvested and not planted:
                         self._emit_notify("harvest", kind="harvest", count=harvested,
@@ -665,6 +738,7 @@ class TaskSession:
             "auto_orders": bool(data.get("auto_orders", s.get("auto_orders", False))),
             "auto_tree": bool(data.get("auto_tree", s.get("auto_tree", False))),
             "auto_friends": bool(data.get("auto_friends", s.get("auto_friends", False))),
+            "auto_dex": bool(data.get("auto_dex", s.get("auto_dex", False))),
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
             "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
             "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
@@ -703,6 +777,7 @@ class TaskSession:
         runner.auto_orders = bool(s.get("auto_orders", False))
         runner.auto_tree = bool(s.get("auto_tree", False))
         runner.auto_friends = bool(s.get("auto_friends", False))
+        runner.auto_dex = bool(s.get("auto_dex", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
         # 关元服务 → 关屏锁屏 → 等待期回收 hdc 通道，到点自动拉起再种。
@@ -724,6 +799,31 @@ class TaskSession:
             self.log("已唤醒屏幕并把息屏时间临时设为 30 分钟（watchdog 每 45 秒续）。")
         except Exception as exc:
             self.log(f"保持亮屏失败（不影响继续）：{exc}")
+
+    def _reload_settings(self) -> None:
+        """把网页上改过的偏好合并回启动参数，供下一次 _build 使用。"""
+        path = self.paths.get("prefs")
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        merged = dict(self.settings or {})
+        merged.update({k: v for k, v in data.items() if not str(k).startswith("_")})
+        try:
+            merged["interval"] = max(0.05, min(3.0, float(data.get("interval_ms", 600)) / 1000.0))
+        except (TypeError, ValueError):
+            pass
+        mode = str(data.get("screen_mode") or "").strip().lower()
+        if mode not in ("awake", "off", "blink"):
+            mode = "off" if data.get("screen_off") else "awake"
+        merged["screen_mode"] = mode
+        self.settings = merged
+        self.screen_off = mode in ("off", "blink")
+        self.blink = mode == "blink"
 
     def _awake_watchdog(self, device) -> None:
         """每 45 秒续一次亮屏，只在「常亮」模式下工作。
@@ -898,6 +998,12 @@ class TaskSession:
                     self.clear_resume()
                     self.log("任务已停止")
                     return
+                except SettingsChanged:
+                    # 不改手机状态：直接换新设置重建，下一轮立刻按新选项跑。
+                    self.log("运行选项已更新：按新设置重新开始，下一轮立即生效。")
+                    self._reload_settings()
+                    attempt -= 1
+                    continue
                 except Exception as exc:
                     if self.stop.is_set() or not auto_recover:
                         raise

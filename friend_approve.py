@@ -105,10 +105,17 @@ class FriendVision:
             image = Image.fromarray(image)
         return np.asarray(normalized(image.convert('RGB'), REFERENCE_SIZE))
 
-    def red_dot(self, frame):
-        """首页好友头像右上角是否挂着红点。"""
+    def red_dot(self, frame, box=None):
+        """首页好友头像右上角是否挂着红点。
+
+        有好友按钮的锚点就按按钮右上角算红点位置，图标行整体挪动也不会漏判。
+        """
         hsv = cv2.cvtColor(frame, cv2.COLOR_RGB2HSV)
-        x1, y1, x2, y2 = HOME_DOT_ROI
+        if box is None:
+            roi = HOME_DOT_ROI
+        else:
+            roi = (box[2] - 12, box[1] - 52, box[2] + 40, box[1] + 4)
+        x1, y1, x2, y2 = roi
         region = hsv[y1:y2, x1:x2]
         mask = (((region[:, :, 0] <= 10) | (region[:, :, 0] >= 170))
                 & (region[:, :, 1] >= 120) & (region[:, :, 2] >= 140))
@@ -175,6 +182,15 @@ class FriendVision:
 
             self._orders = OrderVision(self.assets.parent / 'orders')
         return self._orders.home_layout(frame) is not None
+
+    def home_box(self, frame):
+        """首页好友按钮的实际位置；锚点不齐时返回 None，改用固定坐标。"""
+        if self._orders is None:
+            from garden_orders import OrderVision
+
+            self._orders = OrderVision(self.assets.parent / 'orders')
+        anchors = self._orders.home_layout(frame)
+        return anchors[1] if anchors else None
 
     def list_view(self, frame):
         x1, y1, x2, y2 = LIST_VIEW
@@ -302,17 +318,20 @@ class FriendApprovals:
         可能匹配不上；遇到这种过渡画面就重拍一帧再判。
         """
         frame = self.vision.frame(image) if image is not None else None
-        if frame is not None and self.vision.red_dot(frame) and self.vision.home(frame):
-            return frame, 'ok'
+        if frame is not None and self.vision.home(frame):
+            box = self.vision.home_box(frame)
+            if self.vision.red_dot(frame, box):
+                return frame, 'ok'
         frame = self._capture()
         for attempt in range(2):
-            if self.vision.red_dot(frame) and self.vision.home(frame):
+            box = self.vision.home_box(frame)
+            if box is not None and self.vision.red_dot(frame, box):
                 return frame, 'ok'
             if attempt == 0:
                 self.runner.wait(.8)
                 frame = self._capture()
                 continue
-            return None, ('no_dot' if not self.vision.red_dot(frame) else 'not_home')
+            return None, ('not_home' if not self.vision.home(frame) else 'no_dot')
 
     def check(self, image=None, started=None):
         """检查并批准；返回是否真的点过 ✅。异常由调用方兜底。"""
@@ -331,7 +350,8 @@ class FriendApprovals:
         self._said_empty = False
         self._said_not_home = False
         self.log('星空好友：发现好友申请红点，打开好友列表。')
-        self._click(HOME_FRIENDS_CLICK)
+        box = self.vision.home_box(frame)
+        self._click(_center(box) if box else HOME_FRIENDS_CLICK)
         self.runner.wait(1.0)
         frame = self._capture()
         if not self.vision.friend_list(frame):

@@ -703,6 +703,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('auto_orders','自动提交花园订单','监测订单气泡倒计时，到点进入订单页提交，提交后继续监控', false),
             ('auto_tree','自动收取蒙蒙果树星星','每轮收菜和提交订单后检查果树，有星星就点开收取', false),
             ('auto_friends','自动批准星空好友申请','每轮收菜和提交订单后查好友红点，下滑逐个批准待处理的申请', false),
+            ('auto_dex','自动领取图鉴等级奖励','每轮收菜和提交订单后查图鉴红点，点开五角星领掉激活状态的等级奖励', false),
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
           ] %}
           {% for key,label,desc,dim in opts %}
@@ -971,7 +972,7 @@ function saveSettings(patch, okText){
       const j = await r.json();
       if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
       const tip = document.getElementById('saveTip');
-      if(tip){ tip.textContent = '已保存。下次启动种植时使用。'; }
+      if(tip){ tip.textContent = '已保存。任务运行中会下一轮自动生效，不用停止再开始。'; }
       toast(okText || '设置已保存');
     }catch(e){
       toast('保存失败：' + (e.message || e), 'err');
@@ -992,7 +993,8 @@ async function saveOption(el, key, kind){
       body: JSON.stringify({[key]: value})});
     const j = await r.json();
     if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
-    toast(`${label.replace(/ *ⓘ$/, '')} · ${kind === 'bool' ? (value ? '已开启' : '已关闭') : '已保存'}`);
+    const extra = j.apply ? ` · ${j.apply}` : '';
+    toast(`${label.replace(/ *ⓘ$/, '')} · ${kind === 'bool' ? (value ? '已开启' : '已关闭') : '已保存'}${extra}`);
   }catch(e){
     if(kind === 'bool'){ el.checked = !value; }
     toast('保存失败：' + (e.message || e), 'err');

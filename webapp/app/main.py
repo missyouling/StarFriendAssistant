@@ -1187,6 +1187,7 @@ FARM_DEFAULTS = {
     "auto_orders": False,  # 自动监测并提交花园订单，需在任务选项里显式开启
     "auto_tree": True,     # 每轮收菜/提交订单后检查蒙蒙果树，有星星就领取
     "auto_friends": True,  # 每轮收菜/提交订单后检查好友红点，有申请就逐个批准
+    "auto_dex": True,      # 每轮收菜/提交订单后检查图鉴红点，可领的等级奖励点掉
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
@@ -1372,6 +1373,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_orders": flag("auto_orders"),
         "auto_tree": flag("auto_tree"),
         "auto_friends": flag("auto_friends"),
+        "auto_dex": flag("auto_dex"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
@@ -1392,6 +1394,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_orders": settings["auto_orders"],
         "auto_tree": settings["auto_tree"],
         "auto_friends": settings["auto_friends"],
+        "auto_dex": settings["auto_dex"],
         "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
@@ -1464,7 +1467,14 @@ async def api_save_farm_settings(request: Request):
     if not isinstance(patch, dict):
         return JSONResponse({"ok": False, "msg": "请求体不是对象"})
     saved = save_farm_settings(user["id"], patch)
-    return JSONResponse({"ok": True, "settings": saved, "tip": saved.get("_tip") or ""})
+    session = task_manager.get(user["id"])
+    apply = ""
+    if session is not None and (getattr(session, "waiting", False)
+                                or session.state in ("starting", "running", "stopping")):
+        # 运行中的任务会在下一轮开工前自己发现偏好变了并重建，不需要停止再开始。
+        apply = "下一轮自动生效"
+    return JSONResponse({"ok": True, "settings": saved, "tip": saved.get("_tip") or "",
+                         "apply": apply})
 
 
 @app.post("/task/stop")
