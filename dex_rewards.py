@@ -195,7 +195,7 @@ class DexRewards:
         self.runner = runner
         self.vision = DexVision(assets)
         self.log = log or getattr(runner, 'log', lambda text: None)
-        self._said_empty = True
+        self._said_empty = False
         self._said_not_home = False
 
     def enabled(self):

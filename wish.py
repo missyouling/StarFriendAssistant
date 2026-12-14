@@ -19,7 +19,7 @@ from page_positions import REFERENCE_SIZE, normalized
 TEMPLATE_SOURCE_SIZE = (1280, 2832)
 
 # 首页：右上角积分数值（星星图标右侧那串数字）。
-HOME_POINTS_ROI = (995, 340, 1225, 425)
+HOME_POINTS_ROI = (930, 332, 1258, 434)
 # 「星空许愿」房车：车身中部的窗户一带（左侧那颗树是蒙蒙果树，别点错）。
 HOME_WISH_CLICK = (342, 1208)
 HOME_WISH_LABEL = (481, 1323)
@@ -124,7 +124,7 @@ class WishVision:
             runs.append((start, len(columns) - 1))
         cluster = []
         for run in reversed(runs):
-            if cluster and cluster[-1][0] - run[1] > 20:
+            if cluster and cluster[-1][0] - run[1] > 34:
                 break
             cluster.append(run)
         cluster.reverse()
