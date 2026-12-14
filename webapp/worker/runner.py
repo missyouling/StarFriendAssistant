@@ -39,6 +39,8 @@ class WebFarmRunner(FarmRunner):
     order_retry_at = None
     order_failures = 0
     _last_order_status = None
+    auto_tree = False
+    tree = None
 
     def _emit_notify(self, event, title="", text="", **fields):
         """转发给会话层的推送实现；没有挂载时静默跳过。"""
@@ -120,6 +122,40 @@ class WebFarmRunner(FarmRunner):
             self.log(f"花园订单下次检查 {scheduled}。")
         return True
 
+    def _tree_enabled(self):
+        return bool(self.live_setting("auto_tree", getattr(self, "auto_tree", False)))
+
+    def _ensure_tree(self):
+        if self.tree is None:
+            from tree_stars import TreeStars
+
+            self.tree = TreeStars(self, ASSETS / "tree", self.log)
+            self.log("自动收取蒙蒙果树星星已启用：每轮收菜和提交订单后检查。")
+        return self.tree
+
+    def _service_tree(self, image=None, started=None):
+        """检查蒙蒙果树。失败只记日志，不能把种植和订单任务带走。"""
+        if not self._tree_enabled():
+            return False
+        try:
+            tree = self._ensure_tree()
+            if image is None:
+                if getattr(self, "sleeping", False):
+                    if getattr(self, "idle_released", False):
+                        self._relink()
+                    self._wake_cycle()
+                image = self.prepare_garden()
+                started = self.last_capture_started
+            return tree.check(image, started)
+        except FarmStopped:
+            if self.stop.is_set():
+                raise
+            self.log("蒙蒙果树检查时任务暂停，本轮跳过。")
+            return False
+        except Exception as exc:
+            self.log(f"蒙蒙果树摘星未完成（不影响种植/订单）：{exc}")
+            return False
+
     def _sleep_after_order(self, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not getattr(self, "close_star", False):
@@ -143,6 +179,8 @@ class WebFarmRunner(FarmRunner):
             if next_at <= now:
                 if order_at is not None:
                     self._service_orders()
+                    self._service_tree(getattr(self, "last_image", None),
+                                       getattr(self, "last_capture_started", None))
                     self._sleep_after_order(deadline)
                     continue
                 return
@@ -150,6 +188,8 @@ class WebFarmRunner(FarmRunner):
             now = time.monotonic()
             if order_at is not None and order_at < deadline and now >= order_at - 0.5:
                 self._service_orders()
+                self._service_tree(getattr(self, "last_image", None),
+                                   getattr(self, "last_capture_started", None))
                 self._sleep_after_order(deadline)
                 continue
             if now >= deadline:
@@ -177,6 +217,8 @@ class WebFarmRunner(FarmRunner):
                     # 每轮种植结束后先读一次订单气泡：有倒计时就记下下次检查时间，
                     # 有绿勾就直接进入订单面板提交。订单失败不能把种植任务带走。
                     self._service_orders(self.last_image, self.last_capture_started)
+                    # 收完作物再看一眼蒙蒙果树；订单提交后也会在 _wait_until 里复查。
+                    self._service_tree(self.last_image, self.last_capture_started)
                 if not self.retry_soon:
                     if harvested and not planted:
                         self._emit_notify("harvest", kind="harvest", count=harvested,
@@ -579,6 +621,7 @@ class TaskSession:
             "grid_model_beta": bool(data.get("grid_model_beta", s.get("grid_model_beta", False))),
             "slow_mode": bool(data.get("slow", s.get("slow", False))),
             "auto_orders": bool(data.get("auto_orders", s.get("auto_orders", False))),
+            "auto_tree": bool(data.get("auto_tree", s.get("auto_tree", False))),
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
             "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
             "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
@@ -615,6 +658,7 @@ class TaskSession:
         runner.blink = bool(self.blink)
         runner.harvest_first = bool(s.get("harvest_first", False))
         runner.auto_orders = bool(s.get("auto_orders", False))
+        runner.auto_tree = bool(s.get("auto_tree", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
         # 关元服务 → 关屏锁屏 → 等待期回收 hdc 通道，到点自动拉起再种。
