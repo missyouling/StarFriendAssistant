@@ -286,12 +286,13 @@ class WebFarmRunner(FarmRunner):
             self.log("自动施肥已启用：每轮播种后点作物打开肥料条，按余量扣减逐块施肥。")
         return self.fertilizer
 
-    def fertilize_if_needed(self):
+    def fertilize_if_needed(self, image=None):
         """播种后施肥。失败只记日志，不能把种植和订单任务带走。"""
         if not self._fertilize_enabled():
             return False
         try:
-            image = self.screenshot()
+            if image is None:
+                image = self.screenshot()
             plots = self.planted_plots(image)
             if not plots:
                 self.log("自动施肥：没找到刚播种的地块，本轮跳过。")

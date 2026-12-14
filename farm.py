@@ -973,6 +973,8 @@ class FarmRunner:
             self.vision.positions = self.device.page_positions('farm')
             self.vision.seedbar_positions = self.device.page_positions('farm_seedbar')
         elapsed = time.monotonic() - started
+        self.shot_count = getattr(self, 'shot_count', 0) + 1
+        self.shot_seconds = getattr(self, 'shot_seconds', 0.0) + elapsed
         if elapsed >= 1:
             self.log(f'手机截图获取完成，耗时 {elapsed:.1f} 秒。')
         return self.last_image
@@ -1538,6 +1540,7 @@ class FarmRunner:
     def crop_position(self, image):
         # Search the current page first, then both directions. Never guess an icon.
         self.seedbar_before_slide = None
+        self.seedbar_slid = False
         self.phase = 'select_seed'
         for direction in (0, *([-1] * 8), *([1] * 16)):
             if direction:
@@ -1558,13 +1561,14 @@ class FarmRunner:
                 self.swipe((x1+dx, 1710+dy), (x2+dx, 1710+dy), speed)
                 self.wait(.7)
                 image = self.transition_screenshot(focus=SEEDBAR_AREA)
-            for attempt in range(3):
+                self.seedbar_slid = True
+            # 只补拍一次：0.3 秒短于界面动画，重试两次基本是白拍，等待放宽到 0.6 秒更划算。
+            for attempt in range(2):
                 if self.vision.seedbar_visible(image):
                     break
                 if attempt == 0:
                     self.log('暂未确认作物选择栏，停止滑动并重新截图复核。')
-                if attempt < 2:
-                    self.wait(.3)
+                    self.wait(.6)
                     image = self.transition_screenshot(focus=SEEDBAR_AREA)
             else:
                 refreshed = self.calibrate_seedbar(image)
@@ -1745,10 +1749,16 @@ class FarmRunner:
 
     def run_cycle(self):
         self.seedbar_model_attempted = False
+        self.shot_count = 0
+        self.shot_seconds = 0.0
         # An interrupted cycle may already have changed the batch.
         maturity_path = self.data / 'farm_maturity.json'
         maturity_path.unlink(missing_ok=True)
-        harvested, planted = self._run_cycle()
+        try:
+            harvested, planted = self._run_cycle()
+        finally:
+            if self.shot_count:
+                self.log(f'本轮共截图 {self.shot_count} 张，耗时 {self.shot_seconds:.1f} 秒。')
         target = getattr(self.device, 'device', None)
         if target and not self.retry_soon:
             maturity = self.observed_maturity_at
@@ -1848,9 +1858,8 @@ class FarmRunner:
             self.clear_pending()
         if state == 'empty':
             position, image = self.crop_position(image)
-            positions = getattr(self.vision, 'seedbar_positions', None)
-            path = self.device_seed_path()
-            if positions is not None and (positions.box('tray') is not None or (path is not None and path.is_file())):
+            if getattr(self, 'seedbar_slid', False):
+                # 只有滑动过作物栏才需要重拍核对；没滑时这一帧刚确认过种子图标，别重复拍。
                 image = self.screenshot()
             current = self.confirm_seed(image)
             if current is None or any(abs(a - b) > 8 for a, b in zip(position, current)):
@@ -1868,11 +1877,12 @@ class FarmRunner:
             self.close_overlay(image, force=True)
             if planted:
                 # 播种后施肥：Web 端按开关覆盖，桌面端默认不动。
-                self.fertilize_if_needed()
+                # 直接复用关面板那一帧，不要再拍一张。
+                self.fertilize_if_needed(self.last_image)
         self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 {planted} 次；结果按同批次抽查。')
         return harvested, planted
 
-    def fertilize_if_needed(self):
+    def fertilize_if_needed(self, image=None):
         """播种后自动施肥，默认不做；Web 端按「自动施肥」开关覆盖。"""
         return False
 
