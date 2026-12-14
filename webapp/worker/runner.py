@@ -49,6 +49,9 @@ class WebFarmRunner(FarmRunner):
     friends = None
     auto_dex = False
     dex = None
+    auto_wish_once = False
+    auto_wish_ten = False
+    wish = None
     _prefs_sig = None
 
     def _emit_notify(self, event, title="", text="", **fields):
@@ -233,6 +236,42 @@ class WebFarmRunner(FarmRunner):
             self.log(f"图鉴等级奖励领取未完成（不影响种植/订单）：{exc}")
             return False
 
+    def _wish_enabled(self):
+        once = bool(self.live_setting("auto_wish_once", getattr(self, "auto_wish_once", False)))
+        ten = bool(self.live_setting("auto_wish_ten", getattr(self, "auto_wish_ten", False)))
+        return once or ten
+
+    def _ensure_wish(self):
+        if self.wish is None:
+            from wish import WishWisher
+
+            self.wish = WishWisher(self, ASSETS / "wish", self.log)
+            self.log("自动许愿已启用：每轮收菜和提交订单后读积分，满 888 / 7999 自动许愿。")
+        return self.wish
+
+    def _service_wish(self, image=None, started=None):
+        """读积分并许愿。失败只记日志，不能把种植和订单任务带走。"""
+        if not self._wish_enabled():
+            return False
+        try:
+            wish = self._ensure_wish()
+            if image is None:
+                if getattr(self, "sleeping", False):
+                    if getattr(self, "idle_released", False):
+                        self._relink()
+                    self._wake_cycle()
+                image = self.prepare_garden()
+                started = self.last_capture_started
+            return wish.check(image, started)
+        except FarmStopped:
+            if self.stop.is_set():
+                raise
+            self.log("星空许愿检查时任务暂停，本轮跳过。")
+            return False
+        except Exception as exc:
+            self.log(f"星空许愿未完成（不影响种植/订单）：{exc}")
+            return False
+
     # ---------- 运行选项热更新 ----------
     def _prefs_signature(self):
         path = (getattr(self, "paths", None) or {}).get("prefs")
@@ -287,6 +326,8 @@ class WebFarmRunner(FarmRunner):
                                           getattr(self, "last_capture_started", None))
                     self._service_dex(getattr(self, "last_image", None),
                                       getattr(self, "last_capture_started", None))
+                    self._service_wish(getattr(self, "last_image", None),
+                                       getattr(self, "last_capture_started", None))
                     self._sleep_after_order(deadline)
                     continue
                 return
@@ -300,6 +341,8 @@ class WebFarmRunner(FarmRunner):
                                       getattr(self, "last_capture_started", None))
                 self._service_dex(getattr(self, "last_image", None),
                                   getattr(self, "last_capture_started", None))
+                self._service_wish(getattr(self, "last_image", None),
+                                   getattr(self, "last_capture_started", None))
                 self._sleep_after_order(deadline)
                 continue
             if now >= deadline:
@@ -334,6 +377,8 @@ class WebFarmRunner(FarmRunner):
                     self._service_friends(self.last_image, self.last_capture_started)
                     # 最后查一次图鉴红点：有可领的等级奖励就领掉。
                     self._service_dex(self.last_image, self.last_capture_started)
+                    # 图鉴之后再读一眼积分：够数就顺手许愿。
+                    self._service_wish(self.last_image, self.last_capture_started)
                 if not self.retry_soon:
                     if harvested and not planted:
                         self._emit_notify("harvest", kind="harvest", count=harvested,
@@ -739,6 +784,8 @@ class TaskSession:
             "auto_tree": bool(data.get("auto_tree", s.get("auto_tree", False))),
             "auto_friends": bool(data.get("auto_friends", s.get("auto_friends", False))),
             "auto_dex": bool(data.get("auto_dex", s.get("auto_dex", False))),
+            "auto_wish_once": bool(data.get("auto_wish_once", s.get("auto_wish_once", False))),
+            "auto_wish_ten": bool(data.get("auto_wish_ten", s.get("auto_wish_ten", False))),
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
             "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
             "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
@@ -778,6 +825,8 @@ class TaskSession:
         runner.auto_tree = bool(s.get("auto_tree", False))
         runner.auto_friends = bool(s.get("auto_friends", False))
         runner.auto_dex = bool(s.get("auto_dex", False))
+        runner.auto_wish_once = bool(s.get("auto_wish_once", False))
+        runner.auto_wish_ten = bool(s.get("auto_wish_ten", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
         # 关元服务 → 关屏锁屏 → 等待期回收 hdc 通道，到点自动拉起再种。

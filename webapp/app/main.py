@@ -1188,6 +1188,8 @@ FARM_DEFAULTS = {
     "auto_tree": True,     # 每轮收菜/提交订单后检查蒙蒙果树，有星星就领取
     "auto_friends": True,  # 每轮收菜/提交订单后检查好友红点，有申请就逐个批准
     "auto_dex": True,      # 每轮收菜/提交订单后检查图鉴红点，可领的等级奖励点掉
+    "auto_wish_once": False,  # 每轮收菜后积分≥888 就许愿一次（默认关）
+    "auto_wish_ten": False,   # 每轮收菜后积分≥7999 就许愿十次（默认关）
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
@@ -1374,6 +1376,8 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_tree": flag("auto_tree"),
         "auto_friends": flag("auto_friends"),
         "auto_dex": flag("auto_dex"),
+        "auto_wish_once": flag("auto_wish_once"),
+        "auto_wish_ten": flag("auto_wish_ten"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
@@ -1395,6 +1399,8 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_tree": settings["auto_tree"],
         "auto_friends": settings["auto_friends"],
         "auto_dex": settings["auto_dex"],
+        "auto_wish_once": settings["auto_wish_once"],
+        "auto_wish_ten": settings["auto_wish_ten"],
         "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
