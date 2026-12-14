@@ -137,7 +137,7 @@ class WishFlowTest(unittest.TestCase):
         self.assertTrue(wish.check(home_frame(), 0))
         self.assertEqual([HOME_WISH_CLICK, ONCE_CLICK], runner.clicks)
         self.assertIn("满足许愿一次", "\n".join(runner.logs))
-        self.assertIn("已回到花园", "\n".join(runner.logs))
+        self.assertIn("已点击「许愿一次」", "\n".join(runner.logs))
 
     def test_once_skips_below_888(self):
         runner, wish = self.build([wish_frame(), home_frame()], "700", once=True)
@@ -198,7 +198,7 @@ class WishFlowTest(unittest.TestCase):
         self.assertEqual(PAGE_BACK, runner.clicks[2])
         self.assertTrue(any(args[:3] == ("shell", "uitest", "uiInput")
                             for args in runner.device.commands))
-        self.assertIn("已回到花园", "\n".join(runner.logs))
+        self.assertIn("已点击「许愿一次」", "\n".join(runner.logs))
 
 
 if __name__ == "__main__":

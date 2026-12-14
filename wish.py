@@ -19,7 +19,7 @@ from page_positions import REFERENCE_SIZE, normalized
 TEMPLATE_SOURCE_SIZE = (1280, 2832)
 
 # 首页：右上角积分数值（星星图标右侧那串数字）。
-HOME_POINTS_ROI = (930, 332, 1258, 434)
+HOME_POINTS_ROI = (995, 335, 1248, 432)
 # 「星空许愿」房车：车身中部的窗户一带（左侧那颗树是蒙蒙果树，别点错）。
 HOME_WISH_CLICK = (342, 1208)
 HOME_WISH_LABEL = (481, 1323)
@@ -312,7 +312,16 @@ class WishWisher:
 
         # 页面里也有积分：以页面为准再确认一次，避免读到旧数值。
         page_points = self.vision.page_points(frame, self._device())
-        if page_points is not None and page_points < cost:
+        if page_points is None:
+            self.runner.wait(.8)
+            frame = self._capture()
+            page_points = self.vision.page_points(frame, self._device())
+        if page_points is None:
+            # 读不出页面积分就不敢点：宁可这轮不做，也不能拿错数去许愿。
+            self.log('星空许愿：许愿室里的积分读不出来，为免误点，先关闭页面。')
+            self._close(frame)
+            return False
+        if page_points < cost:
             self.log(f'星空许愿：许愿室显示积分 {page_points}，不够{label}，关闭页面。')
             self._close(frame)
             return False
@@ -325,7 +334,13 @@ class WishWisher:
         frame = self._capture()
         closed, frame = self._close(frame)
         if closed:
-            self.log(f'星空许愿：本次{label}完成，已回到花园。')
+            after = self.vision.home_points(frame, self._device())
+            if after is None:
+                self.log(f'星空许愿：本次{label}已点击并回到花园，积分没复核。')
+            elif after <= points - cost + 2:
+                self.log(f'星空许愿：本次{label}完成，积分 {points} → {after}。')
+            else:
+                self.log(f'星空许愿：{label}没生效，积分仍是 {after}（许愿前读到 {points}），请检查。')
         else:
             self.log(f'星空许愿：{label}已点击，但许愿室没有确认关闭，请检查手机画面。')
         return True
