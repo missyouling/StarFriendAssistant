@@ -208,6 +208,31 @@ class WebFarmRunner(FarmRunner):
         self._home_check = (image, ok)
         return ok
 
+    def orders_panel_open(self, image):
+        """画面里是不是开着花园订单面板（模态弹窗，点空白关不掉）。"""
+        try:
+            frame = image if hasattr(image, "shape") else self.vision.bgr(image)
+            return self._home_orders_vision().panel(frame) is not None
+        except Exception:
+            return False
+
+    def close_orders_panel(self, image):
+        """用面板自带的关闭按钮关掉花园订单面板，返回关闭后的一帧。"""
+        orders = getattr(self, "orders", None)
+        if orders is None:
+            return image
+        try:
+            self.log("界面：花园订单面板还开着，先用关闭按钮收掉。")
+            orders.close_panel(orders.vision.frame(image))
+        except Exception as exc:
+            self.log(f"界面：关闭花园订单面板失败（{exc}）。")
+            return image
+        self.wait(.6)
+        try:
+            return self.screenshot()
+        except Exception:
+            return image
+
     def ensure_home(self, image):
         """好友 / 图鉴 / 许愿三步之前的「回首页」兜底。
 
@@ -220,6 +245,11 @@ class WebFarmRunner(FarmRunner):
                 if self.at_garden_home(image):
                     return image
             except Exception:
+                return image
+        if image is not None and self.orders_panel_open(image):
+            image = self.close_orders_panel(image)
+            if self.at_garden_home(image):
+                self.log("后置步骤：订单面板已关闭，回到花园首页。")
                 return image
         self.log("后置步骤：当前不在花园首页，尝试自动回到首页。")
         for label, point in (("重拍一张再判断", None),
