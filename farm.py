@@ -590,6 +590,7 @@ class FarmVision:
         return basket, self.seedbar_score(frame)
 
     def seedbar_anchor(self, frame):
+        hits, moved = [], None
         for name, template, (x, y) in (('seedbar_top', self.seedbar_top, (80, 1620)),
                                         ('seedbar_bottom', self.seedbar, (85, 1750))):
             height, width = template.shape[:2]
@@ -601,8 +602,16 @@ class FarmVision:
                     score, found = hit
                     dx, dy = found[0]-x, found[1]-y
                     if -80 <= dx <= 62 and 0 <= 1620+dy < 1750+dy <= VIRTUAL[1]:
-                        self.positions.save(**{name: found})
-                        return score, (dx, dy)
+                        hits.append(score)
+                        moved = moved or (found, name, dx, dy)
+                        break
+        # 只认到一块角标时很容易在首页底栏上误命中（实测 0.800），
+        # 所以单块命中必须非常像才算数，两块都命中才是真的作物栏。
+        best = max(hits) if hits else 0.
+        if len(hits) >= 2 or (len(hits) == 1 and best >= .90):
+            found, name, dx, dy = moved
+            self.positions.save(**{name: found})
+            return best, (dx, dy)
         return 0., (0, 0)
 
     def seedbar_offset(self, image):
@@ -1157,12 +1166,12 @@ class FarmRunner:
         if not force and basket < .80 and bar < .72 and clock < .80:
             return image
         self.log(f'检查界面：篮子 {basket:.3f}，作物栏 {bar:.3f}，倒计时图标 {clock:.3f}；关闭残留面板。')
-        image = self.dismiss_garden_overlay()
+        image = self.dismiss_garden_overlay(from_popup=clock >= .80)
         self.vision.board_position(image)
         self.log('已确认回到花园操作画面。')
         return image
 
-    def dismiss_garden_overlay(self):
+    def dismiss_garden_overlay(self, from_popup=False):
         self.click((790, 500))
         self.wait(1.0)
         for attempt in range(3 if self.slow_mode_enabled() else 1):
@@ -1170,7 +1179,10 @@ class FarmRunner:
                 self.wait(.6)
             image = self.transition_screenshot(focus=PLOT_RESPONSE_AREA)
             basket, bar = self.vision.overlay_scores(image)
-            if basket < .80 and bar < .72 and self.vision.countdown_popup_score(image) < .80:
+            clock = self.vision.countdown_popup_score(image)
+            # 作物弹窗和作物栏互斥：从弹窗收面板时，只要弹窗和收获篮都不在了就算收干净，
+            # 别让首页底栏被作物栏模板误判成「没关」（实测会到 0.800）。
+            if basket < .80 and clock < .80 and (bar < .72 or from_popup):
                 return image
         raise FarmNeedsReview(f'无法确认面板已关闭（篮子 {basket:.3f}，作物栏 {bar:.3f}），请检查手机。')
 
