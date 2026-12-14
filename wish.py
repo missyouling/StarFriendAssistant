@@ -312,7 +312,9 @@ class WishWisher:
 
         self._click(TEN_CLICK if plan == 'ten' else ONCE_CLICK)
         self.log(f'星空许愿：已点击「{label}」。')
-        self.runner.wait(4.0)
+        # 许愿动画要 4~5 秒，等够了再拍一张就基本能一次收掉，
+        # 比连拍好几张（每张 4~5 秒）更快。
+        self.runner.wait(6.0)
         frame = self._capture()
         closed, frame = self._close(frame)
         if closed:
