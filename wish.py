@@ -158,7 +158,14 @@ class WishVision:
             text = device.recognize(canvas, name, 'eng', '7', whitelist='0123456789,')
         except Exception:
             return None
-        return _parse_points(text)
+        value = _parse_points(text)
+        if value is not None and value < 100:
+            # 读出来的数小得离谱（实际是四位数），把这一块存下来好对账。
+            try:
+                canvas.save(f'/tmp/wish_points_{name}.png')
+            except Exception:
+                pass
+        return value
 
     def home_points(self, frame, device):
         return self._digits(frame, HOME_POINTS_ROI, device, 'wish_points_home')

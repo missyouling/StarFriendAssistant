@@ -11,6 +11,7 @@ from pathlib import Path
 from farm import STAR_BUNDLE, FarmRunner, FarmStopped, runner_next_check_seconds
 
 from .device import Device
+print("[BOOT] runner v3 loaded", flush=True)
 
 ROOT = Path(__file__).resolve().parents[2]  # ~/sfa
 ASSETS = ROOT / "assets"
