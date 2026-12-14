@@ -295,25 +295,38 @@ class FriendApprovals:
             scrolls += 1
         return approved, frame
 
+    def _frame_with_dot(self, image):
+        """拿一帧能同时看到红点和花园首页的画面。
+
+        果树面板收起的那一帧整体被压暗，红点会暗到认不出来，首页锚点也
+        可能匹配不上；遇到这种过渡画面就重拍一帧再判。
+        """
+        frame = self.vision.frame(image) if image is not None else None
+        if frame is not None and self.vision.red_dot(frame) and self.vision.home(frame):
+            return frame, 'ok'
+        frame = self._capture()
+        for attempt in range(2):
+            if self.vision.red_dot(frame) and self.vision.home(frame):
+                return frame, 'ok'
+            if attempt == 0:
+                self.runner.wait(.8)
+                frame = self._capture()
+                continue
+            return None, ('no_dot' if not self.vision.red_dot(frame) else 'not_home')
+
     def check(self, image=None, started=None):
         """检查并批准；返回是否真的点过 ✅。异常由调用方兜底。"""
         if not self.enabled():
             return False
-        frame = self.vision.frame(image) if image is not None else self._capture()
-        if not self.vision.red_dot(frame):
-            if not self._said_empty:
+        frame, reason = self._frame_with_dot(image)
+        if frame is None:
+            if reason == 'not_home':
+                if not self._said_not_home:
+                    self.log('星空好友：当前不在自己的花园首页，本轮跳过。')
+                    self._said_not_home = True
+            elif not self._said_empty:
                 self.log('星空好友：好友图标没有红点，本轮不处理。')
                 self._said_empty = True
-            return False
-        # 红点只说明「有申请」；真正动手前重新拍一帧，避免拿上一轮的旧画面。
-        frame = self._capture()
-        if not self.vision.red_dot(frame):
-            self._said_empty = True
-            return False
-        if not self.vision.home(frame):
-            if not self._said_not_home:
-                self.log('星空好友：当前不在自己的花园首页，本轮跳过。')
-                self._said_not_home = True
             return False
         self._said_empty = False
         self._said_not_home = False

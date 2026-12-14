@@ -125,7 +125,7 @@ class FriendVisionTest(unittest.TestCase):
 
 class FriendApprovalFlowTest(unittest.TestCase):
     def test_approve_each_request_then_exit(self):
-        frames = [home_frame(), list_frame(), list_frame(), search_frame(("AAAA", "BBBB", "CCCC")),
+        frames = [list_frame(), list_frame(), search_frame(("AAAA", "BBBB", "CCCC")),
                   search_frame(("BBBB", "CCCC")), search_frame(("CCCC",)), search_frame(()),
                   search_frame(()), list_frame(), home_frame(dot=False)]
         runner = FakeRunner(frames)
@@ -147,7 +147,7 @@ class FriendApprovalFlowTest(unittest.TestCase):
         self.assertIn("本次批准 3 条好友申请", "\n".join(runner.logs))
 
     def test_no_red_dot_does_nothing(self):
-        runner = FakeRunner([home_frame(dot=False)])
+        runner = FakeRunner([home_frame(dot=False), home_frame(dot=False)])
         approver = FriendApprovals(runner, ASSETS)
         approver.vision.home = lambda frame: True
         self.assertFalse(approver.check(home_frame(dot=False), 0))
