@@ -1186,6 +1186,7 @@ FARM_DEFAULTS = {
     "grid_model_beta": False,
     "auto_orders": False,  # 自动监测并提交花园订单，需在任务选项里显式开启
     "auto_tree": True,     # 每轮收菜/提交订单后检查蒙蒙果树，有星星就领取
+    "auto_friends": True,  # 每轮收菜/提交订单后检查好友红点，有申请就逐个批准
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
@@ -1370,6 +1371,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "grid_model_beta": flag("grid_model_beta"),
         "auto_orders": flag("auto_orders"),
         "auto_tree": flag("auto_tree"),
+        "auto_friends": flag("auto_friends"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
@@ -1389,6 +1391,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_recover": settings["auto_recover"], "grid_model_beta": settings["grid_model_beta"],
         "auto_orders": settings["auto_orders"],
         "auto_tree": settings["auto_tree"],
+        "auto_friends": settings["auto_friends"],
         "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],

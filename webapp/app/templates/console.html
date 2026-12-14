@@ -702,6 +702,7 @@ code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border
             ('grid_model_beta','地块视觉补识别（Beta）','先用视觉模型 API 判定，失败再用本地分类器兜底', false),
             ('auto_orders','自动提交花园订单','监测订单气泡倒计时，到点进入订单页提交，提交后继续监控', false),
             ('auto_tree','自动收取蒙蒙果树星星','每轮收菜和提交订单后检查果树，有星星就点开收取', false),
+            ('auto_friends','自动批准星空好友申请','每轮收菜和提交订单后查好友红点，下滑逐个批准待处理的申请', false),
             ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
           ] %}
           {% for key,label,desc,dim in opts %}
