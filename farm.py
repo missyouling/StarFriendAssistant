@@ -361,6 +361,26 @@ class FarmVision:
         draw.text((8, 14), legend, font=font, anchor='lm', fill='white')
         return marked
 
+    def popup_box(self, frame):
+        """找作物弹窗的米白卡片，返回 (left, top, right, bottom)。
+
+        弹窗跟着点到的地块移动，位置不固定；按颜色取它的框比写死坐标稳。
+        """
+        b, g, r = cv2.split(frame.astype(np.int16))
+        mask = ((r > 235) & (g > 225) & (b > 190) & (r - b > 18) & (r - b < 90)).astype(np.uint8)
+        mask[:int(frame.shape[0] * .18), :] = 0  # 顶部状态栏和云朵也会偏白，直接排除
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        floor = frame.shape[0] * frame.shape[1] * .004
+        best = None
+        for index in range(1, count):
+            x, y, width, height, area = stats[index]
+            if area < floor or height <= 0 or not 1.4 <= width / height <= 4.0:
+                continue
+            if best is None or area > best[0]:
+                best = (int(area), (int(x), int(y), int(x + width), int(y + height)))
+        return best[1] if best else None
+
     def plot_points(self, image, grid=None):
         grid = self.grid if grid is None else grid
         if not grid:
@@ -1425,6 +1445,28 @@ class FarmRunner:
             raise FarmStopped('已暂停；当前一组已经发送，请检查画面后再继续。')
 
     def popup_text(self, image):
+        """读作物弹窗的剩余时间。
+
+        弹窗是米白卡片，位置跟着点到的地块上下左右乱跑（实测同一台机器能从
+        y=1431 跳到 y=1038），写死裁剪框必然读不到；先按颜色找到卡片，再只读
+        卡片下半部分的倒计时行。
+        """
+        frame = cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
+        box = self.vision.popup_box(frame)
+        if box is not None:
+            left, top, right, bottom = box
+            band_top = top + int((bottom - top) * .52)
+            band = Image.fromarray(cv2.cvtColor(frame[band_top:bottom, left:right], cv2.COLOR_BGR2RGB))
+            band = band.resize((band.width * 6, band.height * 6), Image.Resampling.LANCZOS)
+            gray = np.asarray(band.convert('L'))
+            _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            if binary.mean() < 128:
+                binary = 255 - binary
+            text = self.device.recognize(Image.fromarray(binary), 'farm_popup_digits', 'eng', '7',
+                                        whitelist='0123456789:')
+            found = re.search(r'\d{1,2}:\d{2}:\d{2}', re.sub(r'\s+', '', text or ''))
+            if found:
+                return found.group(0)
         normalized = image.resize(VIRTUAL, Image.Resampling.LANCZOS)
         region = normalized.crop((80, 800, 790, 1250)).resize((1420, 900))
         return self.device.recognize(region, 'farm_popup', 'chi_sim+eng', '11')
