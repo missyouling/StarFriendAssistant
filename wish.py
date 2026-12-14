@@ -110,8 +110,8 @@ class WishVision:
         hsv = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_RGB2HSV)
         mask = ((hsv[:, :, 1] <= 80) & (hsv[:, :, 2] >= 195)).astype(np.uint8)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        # 先按列投影切出一段段白字，再从右往左把「字间距 ≤10px」的并成一串：
-        # 这样逗号这种很矮的笔画也算进数字串，不会被漏掉而把首位数字切走。
+        # 先按列投影切出一段段白字，再从右往左把「字间距 ≤20px」的并成一串：
+        # 比例字体里「1」左右留白会到 14px，阈值给紧了会把首位数字切走。
         columns = mask.sum(axis=0) >= 2
         runs, start = [], None
         for index, filled in enumerate(columns):
@@ -124,7 +124,7 @@ class WishVision:
             runs.append((start, len(columns) - 1))
         cluster = []
         for run in reversed(runs):
-            if cluster and cluster[-1][0] - run[1] > 10:
+            if cluster and cluster[-1][0] - run[1] > 20:
                 break
             cluster.append(run)
         cluster.reverse()
