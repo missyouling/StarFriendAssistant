@@ -528,6 +528,32 @@ class FarmTests(unittest.TestCase):
             runner.detect_daily_grid(changed, force=True)
             self.assertEqual(len(runner.vision.grid), 13)
 
+    def test_expanded_grid_updates_today_record_automatically(self):
+        from datetime import date
+
+        with tempfile.TemporaryDirectory() as folder:
+            device = Device([])
+            device.device = 'farm-phone'
+            logs = []
+            runner = farm.FarmRunner(device, ASSETS, folder, '黄色向日葵', 1,
+                                     ASSETS / 'yellow.png', Stop(), logs.append)
+            runner.vision = farm.FarmVision(ASSETS)
+            path = Path(folder) / 'farm_grid.json'
+            old = [[row, column] for row in range(3) for column in range(4)]
+            path.write_text(json.dumps({
+                'date': date.today().isoformat(), 'device': 'farm-phone',
+                'plots': old}), encoding='utf-8')
+            image = fully_unlocked_garden()
+            self.assertTrue(farm.FarmRunner._is_grid_expansion(
+                old, [[row, column] for row in range(4) for column in range(4)]))
+            self.assertFalse(farm.FarmRunner._is_grid_expansion(
+                old, old + [[3, 0]]))
+            runner.detect_daily_grid(image)
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(len(saved['plots']), 24)
+            self.assertEqual(len(runner.vision.grid), 24)
+            self.assertTrue(any('自动更新' in line for line in logs))
+
     def test_hidden_plots_can_only_reuse_matching_daily_device_grid(self):
         from datetime import date
 
@@ -572,7 +598,7 @@ class FarmTests(unittest.TestCase):
                                      settings_provider=lambda: settings)
             runner.screenshot = lambda: image
 
-            def obscured_grid(image, allow_uncertain=False):
+            def obscured_grid(image, allow_uncertain=False, known=None):
                 if allow_uncertain:
                     return grid[1:], [grid[0]]
                 raise farm.FarmStopped('地块被遮挡')

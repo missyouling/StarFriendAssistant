@@ -371,15 +371,16 @@ class FarmVision:
             raise GardenPositionUnavailable('部分已解锁地块超出屏幕，请复位花园画面。')
         return points
 
-    def grid_assist(self, image, board):
+    def grid_assist(self, image, board, log=None):
         """Beta 补识别：先用视觉模型 API 判定，不可用或回包含糊时退回本地分类器。
 
         返回 (视觉模型认出的地块集合或 None, 本地分类器或 None)，两者最多只有一个非空。
         """
+        log = log or (lambda _: None)
         try:
-            points = self.vision.plot_points(image, board)
+            points = self.plot_points(image, board)
         except GardenPositionUnavailable as exc:
-            self.log(f'地块补识别拿不到全部点位：{exc}')
+            log(f'地块补识别拿不到全部点位：{exc}')
             points = None
         if points:
             try:
@@ -387,19 +388,19 @@ class FarmVision:
 
                 labels = vision_api.classify_plots(image, points)
             except Exception as exc:  # noqa: BLE001 - 补识别失败不能打断整轮
-                self.log(f'视觉模型补识别失败，改用本地分类器兜底：{exc}')
+                log(f'视觉模型补识别失败，改用本地分类器兜底：{exc}')
                 labels = None
             if labels and len(labels) < len(board):
-                self.log(f'地块视觉补识别（Beta）：视觉模型认出 {len(labels)} 块可用地。')
+                log(f'地块视觉补识别（Beta）：视觉模型认出 {len(labels)} 块可用地。')
                 return {point for number, point in enumerate(board, 1) if number in labels}, None
             if labels:
-                self.log('视觉模型把所有地块都判成可用，结果不可信，改用本地分类器兜底。')
+                log('视觉模型把所有地块都判成可用，结果不可信，改用本地分类器兜底。')
         from farm_grid_model import PlotClassifier
 
         try:
-            return None, PlotClassifier(self.vision.assets)
+            return None, PlotClassifier(self.assets)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            self.log(f'本地分类器也不可用，继续常规检测：{exc}')
+            log(f'本地分类器也不可用，继续常规检测：{exc}')
             return None, None
 
     def locate_countdown(self, frame):
@@ -808,6 +809,46 @@ class FarmRunner:
             self.wait(.3)
         raise FarmStopped(f'未能确认星空页面的“回到花园”按钮（相似度 {score:.3f}/0.880），请检查手机。')
 
+    @staticmethod
+    def _grid_rectangle(plots):
+        points = {tuple(point) for point in (plots or [])}
+        if not points:
+            return None
+        rows = sorted({row for row, _ in points})
+        columns = sorted({column for _, column in points})
+        if rows != list(range(rows[0], rows[-1] + 1)):
+            return None
+        if columns != list(range(columns[0], columns[-1] + 1)):
+            return None
+        if len(points) != len(rows) * len(columns):
+            return None
+        return rows, columns
+
+    @classmethod
+    def _is_grid_expansion(cls, old, current):
+        """已保存的左上角矩形地块扩大时，允许自动更新今日记录。"""
+        old_points = {tuple(point) for point in (old or [])}
+        current_points = {tuple(point) for point in (current or [])}
+        if not old_points or not current_points:
+            return False
+        if not old_points < current_points:
+            return False
+        old_rect = cls._grid_rectangle(old_points)
+        current_rect = cls._grid_rectangle(current_points)
+        if not old_rect or not current_rect:
+            return False
+        old_rows, old_columns = old_rect
+        current_rows, current_columns = current_rect
+        if old_rows[0] != 0 or old_columns[0] != 0:
+            return False
+        if current_rows[0] != 0 or current_columns[0] != 0:
+            return False
+        if current_rows[:len(old_rows)] != old_rows:
+            return False
+        if current_columns[:len(old_columns)] != old_columns:
+            return False
+        return len(current_rows) > len(old_rows) or len(current_columns) > len(old_columns)
+
     def detect_daily_grid(self, image, force=False):
         path = self.data / 'farm_grid.json'
         today = date.today().isoformat()
@@ -839,7 +880,7 @@ class FarmRunner:
             model = None
             api_visible = None
             if not force and self.live_setting('grid_model_beta', self.grid_model_beta):
-                api_visible, model = self.grid_assist(image, board)
+                api_visible, model = self.vision.grid_assist(image, board, self.log)
             for attempt in range(4):
                 positions, uncertain = self.vision.detect_grid(image, allow_uncertain=True, known=known)
                 positions, uncertain = set(positions), set(uncertain)
@@ -885,16 +926,25 @@ class FarmRunner:
             if not detected:
                 raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
         current = [list(p) for p in detected]
-        if old is not None and old != current and not force:
-            raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
+        current_points = {tuple(point) for point in current}
+        old_points = {tuple(point) for point in (old or [])}
+        expanded = False
+        if old is not None and old_points != current_points and not force:
+            if self._is_grid_expansion(old, current):
+                expanded = True
+            else:
+                raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
         if used_model:
             self.log(f'地块视觉补识别（Beta）：两帧或以上确认 {len(hidden)} 块被遮挡的地，仅用于本轮。')
-        save_grid = (force or old is None) and not used_model
+        save_grid = (force or old is None or expanded) and not used_model
         if save_grid:
             temp = path.with_suffix('.tmp')
             temp.write_text(json.dumps({'date': today, 'device': device_id, 'plots': current}, ensure_ascii=False), encoding='utf-8')
             temp.replace(path)
-            self.log(f'已检测并保存 {len(current)} 块已解锁地块。')
+            if expanded:
+                self.log(f'地块从 {len(old)} 块扩展到 {len(current)} 块，已自动更新今日记录并继续。')
+            else:
+                self.log(f'已检测并保存 {len(current)} 块已解锁地块。')
         self.vision.grid = detected
         if save_grid:
             marked = image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)
