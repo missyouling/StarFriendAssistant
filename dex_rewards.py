@@ -108,20 +108,23 @@ class DexVision:
     def dex_back(self, frame):
         """底部图鉴图标的位置；锚点不齐时退回固定坐标。"""
         orders = self._orders_vision()
-        anchors = orders.home_layout(frame)
+        small = self._virtual(frame)
+        anchors = orders.home_layout(small)
         if not anchors:
             return HOME_DEX_CLICK
         friend = anchors[1]
         region = (max(0, friend[0] - 420), friend[1] - 100, friend[0] + 10, friend[3] + 100)
         try:
-            backpack = orders.home_control(frame, 'backpack', region)
+            backpack = orders.home_control(small, 'backpack', region)
         except Exception:
             backpack = None
         if backpack is None:
             return HOME_DEX_CLICK
         cx = 2 * ((backpack[0] + backpack[2]) // 2) - ((friend[0] + friend[2]) // 2)
         cy = (backpack[1] + backpack[3] + friend[1] + friend[3]) // 4
-        return cx, cy
+        sx = REFERENCE_SIZE[0] / 852
+        sy = REFERENCE_SIZE[1] / 1920
+        return round(cx * sx), round(cy * sy)
 
     def dex_dot(self, frame, point=None):
         point = point or self.dex_back(frame)
@@ -234,9 +237,8 @@ class DexRewards:
         frame, reason = self._frame_with_dot(image)
         if frame is None:
             if reason == 'not_home':
-                if not self._said_not_home:
-                    self.log('图鉴：当前不在自己的花园首页，本轮跳过。')
-                    self._said_not_home = True
+                self.log('图鉴：当前不在自己的花园首页，本轮跳过。')
+                self._said_not_home = True
             elif not self._said_empty:
                 self.log('图鉴：底部图鉴图标没有红点，本轮不处理。')
                 self._said_empty = True

@@ -194,14 +194,23 @@ class FriendVision:
         # 好友图标带红点时订单锚点会失配，退回种植模块的地块定位兜底。
         return bool(self.home_hint and self.home_hint(frame))
 
+    @staticmethod
+    def _reference_box(box):
+        """852x1920 里的框换算回本模块的 1260x2844。"""
+        if box is None:
+            return None
+        sx = REFERENCE_SIZE[0] / 852
+        sy = REFERENCE_SIZE[1] / 1920
+        return (round(box[0] * sx), round(box[1] * sy), round(box[2] * sx), round(box[3] * sy))
+
     def home_box(self, frame):
         """首页好友按钮的实际位置；锚点不齐时返回 None，改用固定坐标。"""
         if self._orders is None:
             from garden_orders import OrderVision
 
             self._orders = OrderVision(self.assets.parent / 'orders')
-        anchors = self._orders.home_layout(frame)
-        return anchors[1] if anchors else None
+        anchors = self._orders.home_layout(self._virtual(frame))
+        return self._reference_box(anchors[1]) if anchors else None
 
     def list_view(self, frame):
         x1, y1, x2, y2 = LIST_VIEW
@@ -351,10 +360,9 @@ class FriendApprovals:
         frame, reason = self._frame_with_dot(image)
         if frame is None:
             if reason == 'not_home':
-                if not self._said_not_home:
-                    self.log('星空好友：当前不在自己的花园首页，本轮跳过。')
-                    self._said_not_home = True
-            elif not self._said_empty:
+                self.log('星空好友：当前不在自己的花园首页，本轮跳过。')
+                self._said_not_home = True
+            else:
                 self.log('星空好友：好友图标没有红点，本轮不处理。')
                 self._said_empty = True
             return False

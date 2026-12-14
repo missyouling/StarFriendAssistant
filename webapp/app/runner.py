@@ -198,7 +198,9 @@ class WebFarmRunner(FarmRunner):
                 pil = _Image.fromarray(_cv2.cvtColor(image, _cv2.COLOR_BGR2RGB))
             else:
                 pil, frame = image, self.vision.bgr(image)
-            ok = self.vision.board_layout(pil) is not None
+            # 订单面板盖在花园上也还能看到地块，所以要排除面板已经打开的情况。
+            ok = (self.vision.board_layout(pil) is not None
+                  and self._home_orders_vision().panel(frame) is None)
             if not ok:
                 ok = self._home_orders_vision().home_layout(frame) is not None
         except Exception:
@@ -256,6 +258,7 @@ class WebFarmRunner(FarmRunner):
             return False
         try:
             friends = self._ensure_friends()
+            self.log("好友：开始检查红点。")
             if image is None:
                 if getattr(self, "sleeping", False):
                     if getattr(self, "idle_released", False):
@@ -294,6 +297,7 @@ class WebFarmRunner(FarmRunner):
             return False
         try:
             dex = self._ensure_dex()
+            self.log("图鉴：开始检查红点。")
             if image is None:
                 if getattr(self, "sleeping", False):
                     if getattr(self, "idle_released", False):
@@ -333,6 +337,7 @@ class WebFarmRunner(FarmRunner):
             return False
         try:
             wish = self._ensure_wish()
+            self.log("许愿：开始检查积分。")
             if image is None:
                 if getattr(self, "sleeping", False):
                     if getattr(self, "idle_released", False):
