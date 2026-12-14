@@ -831,7 +831,7 @@ class GardenOrders:
             scheduled = deadline.strftime('%Y-%m-%d %H:%M:%S')
         self.runner.log(f'花园订单倒计时读数 {remaining} 秒，下次检查 {scheduled}。')
         confirmed = expires >= now + TIMER_SETTLE_SECONDS
-        if confirmed and self.uncertain_submission:
+        if confirmed and self.uncertain_submission and self.count is not None:
             self.save(self.count)
         return confirmed
 
@@ -872,6 +872,16 @@ class GardenOrders:
             frame = self.last_frame = self.vision.frame(image)
             started = time.monotonic() if started is None else started
         counted = manual or self.count is None
+        # 气泡先说话：自动检查时只要图标上方还挂着倒计时，就说明没有可提交订单，
+        # 直接按倒计时安排下次检查，面板一次都不用点开。
+        state, position = None, None
+        bubble_read = False
+        if not manual:
+            state, position = self.read_bubble(frame)
+            bubble_read = True
+            if state == 'timer':
+                self.runner.log('订单气泡挂着倒计时，没有可提交订单，这次不打开订单面板。')
+                return self.set_timer(started, position)
         if counted:
             try:
                 frame, started = self.recount(frame, pending=self.uncertain_submission)
@@ -882,13 +892,16 @@ class GardenOrders:
                 if state != 'timer':
                     raise
                 return self.set_timer(started, position)
+            bubble_read = False
         elif self.vision.panel(frame):
             frame, started = self.close_panel(frame)
+            bubble_read = False
         elif self.vision.last_title is not None:
             raise OrderPanelBlocked('已识别花园订单标题，暂未确认关闭按钮和列表区域。')
         if manual and not can_submit():
             return
-        state, position = self.read_bubble(frame)
+        if not bubble_read:
+            state, position = self.read_bubble(frame)
         if state == 'ready' and self.uncertain_submission and not counted and can_submit():
             self.runner.log('上次订单点击结果待确认，重新清点当前可提交订单。')
             frame, started = self.recount(frame, pending=True)

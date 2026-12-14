@@ -295,7 +295,8 @@ class GardenOrderTests(unittest.TestCase):
         matches = self.orders.vision.recognition_details(self.orders.last_frame)
         for name in ('go_space', 'friends_button', 'timer', 'timer_digits'):
             self.assertTrue(matches[name]['accepted'], matches)
-        self.assertFalse(matches['entry']['accepted'])
+        # 倒计时直接收工时不会去找订单入口，缺这条证据也算没误判。
+        self.assertFalse(matches.get('entry', {'accepted': False})['accepted'])
         self.assertIsNone(self.orders.count)
         self.assertFalse(self.orders.cache.exists())
         self.runner.click.assert_not_called()
