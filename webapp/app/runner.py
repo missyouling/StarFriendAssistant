@@ -279,7 +279,7 @@ class WebFarmRunner(FarmRunner):
 
             self.friends = FriendApprovals(self, ASSETS / "friend_approve", self.log)
             self.friends.vision.home_hint = self.at_garden_home
-            self.log("自动批准星空好友申请已启用：每轮收菜和提交订单后检查好友红点。")
+            self.log("自动批准星空好友申请已启用（v3 面板守护）：每轮收菜和提交订单后检查好友红点。")
         return self.friends
 
     def _service_friends(self, image=None, started=None):

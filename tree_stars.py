@@ -159,6 +159,11 @@ class TreeStars:
     def _click(self, box):
         self.runner.click(self._center(box), reference=REFERENCE_SIZE)
 
+    def _orders_panel(self, frame):
+        """这一帧是不是花园订单面板（和果树面板长得像，要分开）。"""
+        check = getattr(self.runner, "orders_panel_open", None)
+        return bool(check and check(frame))
+
     def _panel_open(self, frame):
         return self.vision.panel(frame)
 
@@ -230,6 +235,11 @@ class TreeStars:
             image, frame = self._capture()
         else:
             frame = self.vision.frame(image)
+        if self._orders_panel(frame):
+            # 订单面板是模态弹窗，点进去会误触提交，先关掉再说。
+            self.log("蒙蒙果树：界面还开着花园订单面板，先关掉。")
+            self.runner.close_orders_panel(image or self.runner.screenshot())
+            return False
         if self._panel_open(frame):
             changed, _ = self._collect_panel(frame)
             return changed
@@ -257,6 +267,10 @@ class TreeStars:
             # 面板有淡入动画，0.9 秒时偶尔还没出现副标题或大星星；再等一帧。
             self.runner.wait(.6)
             _, frame = self._capture()
+        if self._orders_panel(frame):
+            self.log("蒙蒙果树：这次点击误开了花园订单面板，先关掉。")
+            self.runner.close_orders_panel(image or self.runner.screenshot())
+            return False
         if self._panel_open(frame):
             changed, _ = self._collect_panel(frame)
             return changed
