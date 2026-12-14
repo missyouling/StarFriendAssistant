@@ -1866,8 +1866,15 @@ class FarmRunner:
             self.record_planting(confirmed=True)
             self.clear_pending()
             self.close_overlay(image, force=True)
+            if planted:
+                # 播种后施肥：Web 端按开关覆盖，桌面端默认不动。
+                self.fertilize_if_needed()
         self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 {planted} 次；结果按同批次抽查。')
         return harvested, planted
+
+    def fertilize_if_needed(self):
+        """播种后自动施肥，默认不做；Web 端按「自动施肥」开关覆盖。"""
+        return False
 
     def record_planting(self, confirmed):
         state = {'crop': self.crop_name, 'maturity_minutes': self.minutes,

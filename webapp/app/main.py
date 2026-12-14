@@ -1190,6 +1190,7 @@ FARM_DEFAULTS = {
     "auto_dex": True,      # 每轮收菜/提交订单后检查图鉴红点，可领的等级奖励点掉
     "auto_wish_once": False,  # 每轮收菜后积分≥888 就许愿一次（默认关）
     "auto_wish_ten": False,   # 每轮收菜后积分≥7999 就许愿十次（默认关）
+    "auto_fertilize": False,  # 每轮播种后点作物开肥料条，给作物施肥（默认关）
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
@@ -1381,6 +1382,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_dex": flag("auto_dex"),
         "auto_wish_once": flag("auto_wish_once"),
         "auto_wish_ten": flag("auto_wish_ten"),
+        "auto_fertilize": flag("auto_fertilize"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
@@ -1407,6 +1409,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_dex": settings["auto_dex"],
         "auto_wish_once": settings["auto_wish_once"],
         "auto_wish_ten": settings["auto_wish_ten"],
+        "auto_fertilize": settings["auto_fertilize"],
         "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
