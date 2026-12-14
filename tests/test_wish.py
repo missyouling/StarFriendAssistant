@@ -32,7 +32,7 @@ def digits(image, roi, count=4):
     draw = ImageDraw.Draw(image)
     x1, y1, _, y2 = roi
     for index in range(count):
-        left = x1 + 8 + index * 34
+        left = x1 + 20 + index * 30
         draw.rectangle((left, y1 + 10, left + 22, y2 - 18), fill=(255, 255, 255))
 
 

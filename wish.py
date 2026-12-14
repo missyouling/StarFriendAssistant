@@ -19,13 +19,14 @@ from page_positions import REFERENCE_SIZE, normalized
 TEMPLATE_SOURCE_SIZE = (1280, 2832)
 
 # 首页：右上角积分数值（星星图标右侧那串数字）。
-HOME_POINTS_ROI = (1050, 345, 1215, 420)
-# 「星空许愿」小房子就在左侧房车身上。
-HOME_WISH_CLICK = (246, 793)
+HOME_POINTS_ROI = (995, 340, 1225, 425)
+# 「星空许愿」房车：车身中部的窗户一带（左侧那颗树是蒙蒙果树，别点错）。
+HOME_WISH_CLICK = (342, 1208)
+HOME_WISH_LABEL = (481, 1323)
 
 # 星空许愿室：左上角返回、标题、居中积分、底部两个按钮。
 PAGE_TITLE_ROI = (59, 165, 780, 305)
-PAGE_POINTS_ROI = (645, 522, 838, 622)
+PAGE_POINTS_ROI = (600, 520, 850, 625)
 PAGE_BACK = (84, 251)
 ONCE_CLICK = (366, 2320)
 TEN_CLICK = (950, 2320)
@@ -109,15 +110,52 @@ class WishVision:
         hsv = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_RGB2HSV)
         mask = ((hsv[:, :, 1] <= 80) & (hsv[:, :, 2] >= 195)).astype(np.uint8)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        ys, xs = np.where(mask > 0)
-        if len(xs) < 50:
+        # 先按列投影切出一段段白字，再从右往左把「字间距 ≤10px」的并成一串：
+        # 这样逗号这种很矮的笔画也算进数字串，不会被漏掉而把首位数字切走。
+        columns = mask.sum(axis=0) >= 2
+        runs, start = [], None
+        for index, filled in enumerate(columns):
+            if filled and start is None:
+                start = index
+            elif not filled and start is not None:
+                runs.append((start, index - 1))
+                start = None
+        if start is not None:
+            runs.append((start, len(columns) - 1))
+        cluster = []
+        for run in reversed(runs):
+            if cluster and cluster[-1][0] - run[1] > 10:
+                break
+            cluster.append(run)
+        cluster.reverse()
+        # 领头那一段如果很宽，就是星星图标的白描边，丢掉。
+        while len(cluster) > 1 and cluster[0][1] - cluster[0][0] + 1 >= 38:
+            cluster.pop(0)
+        if not cluster:
             return None
-        left, top = x1 + int(xs.min()), y1 + int(ys.min())
-        right, bottom = x1 + int(xs.max()) + 1, y1 + int(ys.max()) + 1
-        region = Image.fromarray(frame[top:bottom, left:right])
+        left, right = cluster[0][0], cluster[-1][1] + 1
+        if right - left < 30:
+            return None
+        rows = np.where(mask[:, left:right].any(axis=1))[0]
+        if len(rows) == 0:
+            return None
+        top, bottom = int(rows.min()), int(rows.max()) + 1
+        patch = frame[y1 + top:y1 + bottom, x1 + left:x1 + right].copy()
+        # 逗号只有 4~6px 宽，放大后容易被认成「2」（7,021 读成 72021）；
+        # 直接把过窄的笔画涂成底色，只留数字。
+        for a, b in cluster:
+            if b - a + 1 <= 7:
+                start = max(0, a - left)
+                stop = min(patch.shape[1], b - left + 1)
+                if stop > start:
+                    patch[:, start:stop] = patch[0, 0]
+        region = Image.fromarray(patch)
         region = region.resize((region.width * 4, region.height * 4), Image.Resampling.LANCZOS)
+        # 白字左右贴边容易被 OCR 吃掉首尾，补一圈底色留白。
+        canvas = Image.new('RGB', (region.width + 48, region.height + 32), (10, 14, 32))
+        canvas.paste(region, (24, 16))
         try:
-            text = device.recognize(region, name, 'eng', '7', whitelist='0123456789,')
+            text = device.recognize(canvas, name, 'eng', '7', whitelist='0123456789,')
         except Exception:
             return None
         return _parse_points(text)
@@ -253,6 +291,11 @@ class WishWisher:
         self._click(HOME_WISH_CLICK)
         self.runner.wait(1.2)
         frame = self._capture()
+        if not self.vision.wish_page(frame):
+            # 车身没点开就再补一下「星空许愿」标签（截图慢，可能只是还没渲染完）。
+            self._click(HOME_WISH_LABEL)
+            self.runner.wait(1.2)
+            frame = self._capture()
         if not self.vision.wish_page(frame):
             self.runner.wait(1.0)
             frame = self._capture()
