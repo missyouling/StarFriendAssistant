@@ -1184,6 +1184,7 @@ FARM_DEFAULTS = {
     "auto_open": True,
     "auto_recover": True,
     "grid_model_beta": False,
+    "auto_orders": False,  # 自动监测并提交花园订单，需在任务选项里显式开启
     "slow": False,
     "friend": False,
     "friend_interval_ms": 100,
@@ -1366,6 +1367,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_open": auto_open,
         "auto_recover": flag("auto_recover"),
         "grid_model_beta": flag("grid_model_beta"),
+        "auto_orders": flag("auto_orders"),
         "friend": friend_on,
         "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
@@ -1383,6 +1385,7 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "interval_ms": interval_ms, "seedbar_scroll_speed": settings["seedbar_scroll_speed"],
         "device_batch": settings["device_batch"], "auto_open": settings["auto_open"],
         "auto_recover": settings["auto_recover"], "grid_model_beta": settings["grid_model_beta"],
+        "auto_orders": settings["auto_orders"],
         "friend": settings["friend"],
         "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],

@@ -34,6 +34,11 @@ class WebFarmRunner(FarmRunner):
     idle_released = False
     notify_hook = None
     session = None
+    auto_orders = False
+    orders = None
+    order_retry_at = None
+    order_failures = 0
+    _last_order_status = None
 
     def _emit_notify(self, event, title="", text="", **fields):
         """转发给会话层的推送实现；没有挂载时静默跳过。"""
@@ -41,6 +46,114 @@ class WebFarmRunner(FarmRunner):
         if hook is None:
             return
         hook(event, title, text, **fields)
+
+    def _orders_enabled(self):
+        return bool(self.live_setting("auto_orders", getattr(self, "auto_orders", False)))
+
+    def _order_publish(self, text):
+        if text == self._last_order_status:
+            return
+        self._last_order_status = text
+        self.log(f"花园订单：{text}")
+
+    def _ensure_orders(self):
+        if self.orders is None:
+            from garden_orders import GardenOrders
+
+            self.orders = GardenOrders(self, ASSETS / "orders", self._order_publish)
+            self.log("自动提交花园订单已启用：按订单气泡倒计时检查，到点进入订单面板提交。")
+        return self.orders
+
+    def _order_wake_at(self):
+        if not self._orders_enabled():
+            return None
+        if self.order_retry_at is not None:
+            return self.order_retry_at
+        if self.orders is None:
+            return time.monotonic()
+        due = float(getattr(self.orders, "due", 0) or 0)
+        return due if due > 0 else None
+
+    def _order_retry(self, error):
+        self.order_failures += 1
+        delay = 10 if self.order_failures == 1 else 60 if self.order_failures <= 3 else 300
+        self.order_retry_at = time.monotonic() + delay
+        self.log(f"花园订单处理未完成：{error}；{delay} 秒后复查。")
+
+    def _service_orders(self, image=None, started=None):
+        if not self._orders_enabled():
+            return False
+        now = time.monotonic()
+        if self.order_retry_at is not None and now < self.order_retry_at:
+            return False
+        due = float(getattr(self.orders, "due", 0) or 0) if self.orders is not None else 0
+        if image is None and self.orders is not None and due > now + 1:
+            return False
+        try:
+            orders = self._ensure_orders()
+            if image is None:
+                if getattr(self, "sleeping", False):
+                    # 用户中途打开自动订单时可能正在休眠：先恢复本账号 hdc 和屏幕。
+                    if getattr(self, "idle_released", False):
+                        self._relink()
+                    self._wake_cycle()
+                image = self.prepare_garden()
+                started = self.last_capture_started
+            orders.step(
+                image,
+                started,
+                can_submit=lambda: self._orders_enabled() and not self.stop.is_set(),
+            )
+        except FarmStopped as exc:
+            if self.stop.is_set():
+                raise
+            self._order_retry(exc)
+            return False
+        except Exception as exc:
+            self._order_retry(exc)
+            return False
+        self.order_retry_at = None
+        self.order_failures = 0
+        due = float(getattr(self.orders, "due", 0) or 0)
+        if due > time.monotonic():
+            scheduled = time.strftime("%H:%M:%S", time.localtime(time.time() + due - time.monotonic()))
+            self.log(f"花园订单下次检查 {scheduled}。")
+        return True
+
+    def _sleep_after_order(self, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not getattr(self, "close_star", False):
+            return
+        if getattr(self, "sleeping", False):
+            return
+        if self.order_retry_at is not None and self.order_retry_at - time.monotonic() < 90:
+            return
+        if remaining < 60:
+            self.log(f"距下次种植检查仅 {remaining:.0f} 秒，暂不关闭元服务。")
+            return
+        self.close_star_while_waiting()
+
+    def _wait_until(self, deadline):
+        while not self.stop.is_set():
+            now = time.monotonic()
+            if now >= deadline:
+                return
+            order_at = self._order_wake_at()
+            next_at = deadline if order_at is None else min(deadline, order_at)
+            if next_at <= now:
+                if order_at is not None:
+                    self._service_orders()
+                    self._sleep_after_order(deadline)
+                    continue
+                return
+            self.wait(max(0.0, next_at - now))
+            now = time.monotonic()
+            if order_at is not None and order_at < deadline and now >= order_at - 0.5:
+                self._service_orders()
+                self._sleep_after_order(deadline)
+                continue
+            if now >= deadline:
+                return
 
     def run(self):
         expected = getattr(self.device, "device", None)
@@ -61,6 +174,10 @@ class WebFarmRunner(FarmRunner):
                 harvested, planted = self.run_cycle()
                 seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
                 if not self.retry_soon:
+                    # 每轮种植结束后先读一次订单气泡：有倒计时就记下下次检查时间，
+                    # 有绿勾就直接进入订单面板提交。订单失败不能把种植任务带走。
+                    self._service_orders(self.last_image, self.last_capture_started)
+                if not self.retry_soon:
                     if harvested and not planted:
                         self._emit_notify("harvest", kind="harvest", count=harvested,
                                           minutes=round(seconds / 60))
@@ -79,7 +196,11 @@ class WebFarmRunner(FarmRunner):
                         # 采集要按页面走十几步，别让很短的等待把它截断
                         deadline = max(deadline, time.monotonic() + 180)
                     try:
-                        FriendHarvester(self).run(deadline)
+                        harvest_until = deadline
+                        order_at = self._order_wake_at()
+                        if order_at is not None:
+                            harvest_until = min(harvest_until, max(time.monotonic(), order_at))
+                        FriendHarvester(self).run(harvest_until)
                     except FarmStopped as exc:
                         if self.stop.is_set():
                             raise
@@ -94,8 +215,12 @@ class WebFarmRunner(FarmRunner):
                         # 采集把等待时间吃掉了：补一段休眠，否则关了立刻又拉起
                         deadline = time.monotonic() + 60
                         self.log("采集结束，补 1 分钟休眠缓冲。")
-                    self.close_star_while_waiting()
-                self.wait(max(0, deadline - time.monotonic()))
+                    order_at = self._order_wake_at()
+                    if order_at is not None and order_at - time.monotonic() < 60:
+                        self.log("花园订单即将到点，等待期先不关闭元服务。")
+                    else:
+                        self.close_star_while_waiting()
+                self._wait_until(deadline)
                 self._blink_if_needed()
             except FarmStopped as exc:
                 if not self.stop.is_set():
@@ -453,6 +578,7 @@ class TaskSession:
             "device_batch": bool(data.get("device_batch", s.get("device_batch", True))),
             "grid_model_beta": bool(data.get("grid_model_beta", s.get("grid_model_beta", False))),
             "slow_mode": bool(data.get("slow", s.get("slow", False))),
+            "auto_orders": bool(data.get("auto_orders", s.get("auto_orders", False))),
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
             "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
             "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
@@ -488,6 +614,7 @@ class TaskSession:
         runner.screen_off = bool(self.screen_off)
         runner.blink = bool(self.blink)
         runner.harvest_first = bool(s.get("harvest_first", False))
+        runner.auto_orders = bool(s.get("auto_orders", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
         # 关元服务 → 关屏锁屏 → 等待期回收 hdc 通道，到点自动拉起再种。
