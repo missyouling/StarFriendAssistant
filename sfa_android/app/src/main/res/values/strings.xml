@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">星友助手</string>
+    <string name="tab_connect">连接</string>
+    <string name="tab_config">配置</string>
+    <string name="tab_task">启动</string>
+    <string name="tab_log">日志</string>
+</resources>

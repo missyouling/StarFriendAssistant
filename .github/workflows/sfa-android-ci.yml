@@ -1,0 +1,53 @@
+name: sfa-android ci
+
+# 只处理安卓客户端目录，避免与 sfa-web 的 CI 相互触发。
+on:
+  push:
+    paths:
+      - "sfa_android/**"
+      - ".github/workflows/sfa-android-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: sfa-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: 安装 SDK 平台与构建工具
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: 单元测试
+        working-directory: sfa_android
+        run: gradle :app:testDebugUnitTest --no-daemon
+
+      - name: 构建 debug APK
+        working-directory: sfa_android
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: 校验产物架构
+        run: |
+          apk=$(ls sfa_android/app/build/outputs/apk/debug/*.apk | head -1)
+          echo "APK=$apk"
+          unzip -l "$apk" | grep -E "lib/arm64-v8a/" && echo "ABI_OK" || echo "尚无原生库（A1 阶段预期）"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sfa-client-debug
+          path: sfa_android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
