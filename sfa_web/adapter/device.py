@@ -1,0 +1,347 @@
+"""hdc 驱动的设备层：接口与上游 `app.Device` 对齐，但去掉一切桌面依赖。
+
+为什么另写一份而不是直接 import `app.Device`
+--------------------------------------------
+`app.py` 顶部就 import PySide6，并引用窗口句柄、PowerShell、`WolControlLock` 等
+Windows 专用能力；容器里既装不了也跑不起来。上游 `Device` 真正被 `farm.py` 使用的
+只有 11 个方法，这里按同样的语义用 subprocess 重写，`farm.py` 一行都不用改。
+
+与上游的行为差异（都是有意的）
+------------------------------
+1. 没有 `ManualPhoneWindow`（人工操作窗口限时）——Web 场景没有人在窗口前点按。
+2. `set_overlay_visibility` 直接返回 "disabled"：WOL 悬浮窗在 Web 版停用。
+3. 每次调用都在 `self.env` 下起子进程，`OHOS_HDC_SERVER_PORT` 由上层按用户分配，
+   保证一个用户的 hdc 挂死不会拖住其他用户。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from PIL import Image
+
+STAR_BUNDLE = "com.atomicservice.6917586830203553346"
+PHONE_SIZE = (852, 1920)
+TCP_ADDRESS = re.compile(r"[A-Za-z0-9._-]+:\d{1,5}")
+ERROR_WORDS = re.compile(r"\b(fail(?:ed)?|error)\b", re.I)
+
+
+class DeviceNotReady(RuntimeError):
+    """设备不可用（未连接、未授权、画面尺寸变化等）。"""
+
+
+class HdcServerUnavailable(RuntimeError):
+    """本机 hdc server 没有起来。"""
+
+
+def find_hdc(path: str = "") -> str:
+    if path and Path(path).is_file():
+        return path
+    found = shutil.which("hdc") or ""
+    if not found:
+        raise DeviceNotReady("未找到 hdc 可执行文件，请设置 SFA_HDC 指向它")
+    return found
+
+
+def find_ocr(path: str = "") -> str:
+    if path and Path(path).is_file():
+        return path
+    found = shutil.which("tesseract") or ""
+    if not found:
+        raise DeviceNotReady("未找到 tesseract，请设置 SFA_OCR 指向它")
+    return found
+
+
+class Device:
+    def __init__(self, hdc: str, ocr: str, address: str, data_dir: Path, *,
+                 bundle: str = STAR_BUNDLE, log=None, env: dict | None = None,
+                 lock: threading.RLock | None = None, stop: threading.Event | None = None):
+        self.hdc = find_hdc(hdc)
+        self.ocr = find_ocr(ocr)
+        self.address = (address or "").strip()
+        self.data = Path(data_dir)
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.bundle = bundle
+        self.log = log
+        self.env = {**os.environ, **(env or {})}
+        self.lock = lock or threading.RLock()
+        self.stop = stop or threading.Event()
+        self.target: str | None = None
+        self.screen_size: tuple[int, int] | None = None
+        self._children: set[subprocess.Popen] = set()
+        self._page_positions: dict[str, object] = {}
+        self.garden_capture = None
+        self.last_screenshot_timing: str | None = None
+
+    # ------------------------------------------------------------------ 基础
+    def _interrupted(self) -> bool:
+        return self.stop.is_set()
+
+    def command(self, *args, timeout: float = 25, check_output: bool = True,
+                executable: str | None = None) -> str:
+        if self._interrupted():
+            raise InterruptedError("任务已停止")
+        cmd = [executable or self.hdc]
+        if self.target:
+            cmd += ["-t", self.target]
+        cmd += [str(arg) for arg in args]
+        with self.lock:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    env=self.env)
+            self._children.add(proc)
+        try:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise TimeoutError(f"hdc 命令超时 {timeout}s：{' '.join(args)}") from None
+        finally:
+            self._children.discard(proc)
+        output = "\n".join(
+            part for part in (stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"))
+            if part
+        ).strip()
+        if re.search(r"\bConnect server failed\b", output, re.I):
+            raise HdcServerUnavailable(output)
+        if proc.returncode or (check_output and ERROR_WORDS.search(re.sub("No Error", "", output, flags=re.I))):
+            raise RuntimeError(output or "hdc 命令失败")
+        return output
+
+    def close(self) -> None:
+        """停任务时调用：杀掉仍在跑的子进程，避免 hdc 僵尸累积。"""
+        for proc in list(self._children):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        self._children.clear()
+
+    # ------------------------------------------------------------------ 连接
+    def connect(self, *, verify_screenshot: bool = True) -> str:
+        self.target = None
+        self.screen_size = None
+        self._page_positions.clear()
+        if self.address and not TCP_ADDRESS.fullmatch(self.address):
+            raise DeviceNotReady("TCP 地址格式应为主机:端口，例如 127.0.0.1:15555")
+
+        if self.address:
+            self._note(f"连接目标 {self.address}")
+            self.command("tconn", self.address, timeout=10)
+
+        output = self.command("list", "targets")
+        targets = [line.strip() for line in output.splitlines()
+                   if line.strip() and "[Empty]" not in line]
+        if self.address:
+            if self.address not in targets:
+                raise DeviceNotReady(f"目标 {self.address} 未出现在设备列表，未切换到其它设备")
+            targets = [self.address]
+        if not targets:
+            raise DeviceNotReady("未发现已授权的手机，请检查调试授权与隧道")
+        if len(targets) != 1:
+            raise DeviceNotReady(f"需要恰好一台已授权手机，当前 {len(targets)} 台")
+
+        self.target = targets[0]
+        self._note(f"已连接 {self.target}")
+        if verify_screenshot:
+            image = self.screenshot("connection", raw=True)
+            self.set_screen_size(image.size)
+        return self.target
+
+    def set_screen_size(self, size: tuple[int, int]) -> None:
+        if size[0] >= size[1]:
+            raise DeviceNotReady(f"当前截图 {size[0]}×{size[1]}，请切换到竖屏后重试")
+        if self.screen_size is not None and self.screen_size != size:
+            raise DeviceNotReady(f"画面尺寸从 {self.screen_size} 变为 {size}，需重新连接")
+        self.screen_size = size
+
+    def device_fingerprint(self, timeout: float = 4) -> str:
+        import hashlib
+
+        output = self.command("shell", "bm", "get", "--udid", timeout=timeout)
+        matched = re.fullmatch(r"(?:udid of \w+ device is\s*:\s*)?([a-f0-9]{64})", output, re.I)
+        if not matched or len(set(matched[1].lower())) == 1:
+            raise DeviceNotReady("bm get --udid 未返回有效标识，请检查手机调试授权")
+        return hashlib.sha256(matched[1].lower().encode("ascii")).hexdigest()
+
+    def reconnect_expected(self, expected: str) -> bool:
+        if self.target and self.target == expected:
+            return False
+        self.connect()
+        return True
+
+    # ------------------------------------------------------------------ 页面
+    def page_positions(self, page: str):
+        if not self.target or not self.screen_size:
+            raise DeviceNotReady("请先连接手机并确认屏幕尺寸")
+        if page not in self._page_positions:
+            from page_positions import PagePositions
+
+            self._page_positions[page] = PagePositions(
+                self.data, self.target, self.screen_size, page,
+                log=None if page == "farm_seedbar" else self.log,
+            )
+        return self._page_positions[page]
+
+    def window_layout(self) -> dict:
+        result = self.command("shell", "uitest", "dumpLayout")
+        matched = re.search(r"DumpLayout saved to:\s*(/\S+\.json)", result)
+        if not matched:
+            raise RuntimeError("无法获取前台窗口信息")
+        raw = self.command("shell", "cat", matched[1], check_output=False)
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("前台窗口信息无法解析") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("前台窗口信息格式不正确")
+        return data
+
+    @staticmethod
+    def layout_nodes(node):
+        if not isinstance(node, dict):
+            return
+        yield node
+        for child in node.get("children") or []:
+            yield from Device.layout_nodes(child)
+
+    def foreground_bundles(self) -> set[str]:
+        data = self.window_layout()
+        if self._focused_root(data, "ScreenLockRootComponent"):
+            raise RuntimeError("设备处于锁屏状态")
+        found: set[str] = set()
+        for node in self.layout_nodes(data):
+            attrs = node.get("attributes") or {}
+            if (str(attrs.get("type", "")).lower() == "root"
+                    and str(attrs.get("focused", "")).lower() == "true"
+                    and str(attrs.get("visible", "true")).lower() != "false"
+                    and attrs.get("bundleName")):
+                found.add(str(attrs["bundleName"]))
+        if self._focused_root(data, "SCBDesktop_Flex_Desktop"):
+            found.add("com.ohos.sceneboard.desktop")
+        if not found:
+            raise RuntimeError("未能确认前台应用，可能处于锁屏或系统弹窗")
+        return found
+
+    @classmethod
+    def _focused_root(cls, node, marker: str) -> bool:
+        for item in cls.layout_nodes(node):
+            attrs = item.get("attributes") or {}
+            if (str(attrs.get("type", "")).lower() == "root"
+                    and marker in str(attrs.get("bundleName", "")) + str(attrs.get("name", ""))
+                    + str(attrs.get("id", ""))):
+                return True
+        return False
+
+    def desktop_star_card(self) -> tuple[int, int] | None:
+        data = self.window_layout()
+        roots = [item for item in self.layout_nodes(data)
+                 if str((item.get("attributes") or {}).get("type", "")).lower() == "root"
+                 and str((item.get("attributes") or {}).get("focused", "")).lower() == "true"
+                 and "SCBDesktop_Flex_Desktop" in str((item.get("attributes") or {}).get("bundleName", ""))]
+        if len(roots) != 1:
+            raise RuntimeError("当前不是可确认的手机桌面")
+        cards = []
+        width, height = self.screen_size or PHONE_SIZE
+        for node in self.layout_nodes(roots[0]):
+            attrs = node.get("attributes") or {}
+            if not str(attrs.get("id", "")).startswith("FormStackView_" + self.bundle + "_"):
+                continue
+            if str(attrs.get("visible", "true")).lower() == "false":
+                continue
+            matched = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", str(attrs.get("bounds", "")))
+            if not matched:
+                continue
+            x1, y1, x2, y2 = (int(value) for value in matched.groups())
+            if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height \
+                    and x2 - x1 >= width * .08 and y2 - y1 >= height * .035:
+                cards.append(((x1 + x2) // 2, (y1 + y2) // 2))
+        if len(cards) > 1:
+            raise RuntimeError("桌面发现多个星空卡片，无法安全选择")
+        return cards[0] if cards else None
+
+    def start_star_service(self) -> str:
+        try:
+            return self.command("shell", "aa", "start", "-a", "EntryAbility", "-b", self.bundle)
+        except RuntimeError as exc:
+            if re.search(r"\b10106102\b", str(exc)):
+                raise DeviceNotReady("设备已锁屏，无法启动目标应用") from exc
+            raise
+
+    def set_overlay_visibility(self, visible: bool) -> str:
+        if type(visible) is not bool:
+            raise ValueError("悬浮窗显示目标必须为布尔值")
+        self._note("悬浮窗控制在 Web 版已停用，本次跳过")
+        return "disabled"
+
+    # ------------------------------------------------------------------ 输入
+    def _input(self, *args: str) -> str:
+        return self.command("shell", "uitest", "uiInput", *args)
+
+    def click(self, x: int, y: int) -> str:
+        return self._input("click", str(x), str(y))
+
+    def swipe(self, box) -> str:
+        left, top, right, bottom = box
+        x = (left + right) // 2
+        span = bottom - top
+        start = top + round(span * .78)
+        end = top + round(span * .27)
+        return self._input("swipe", str(x), str(start), str(x), str(end), "600")
+
+    def garden_input(self, points, *args, **kwargs) -> str:
+        return self.command(*args, **kwargs)
+
+    # ------------------------------------------------------------------ 截图与 OCR
+    def screenshot(self, label: str, *, raw: bool = False, timeout_for=None) -> Image.Image:
+        self.last_screenshot_timing = None
+        started = time.perf_counter()
+        remote = "/data/local/tmp/sfa_capture.jpeg"
+        local = self.data / f"{label}.jpg"
+        limit = {"timeout": timeout_for(3)} if timeout_for else {}
+        self.command("shell", "snapshot_display", "-f", remote, **limit)
+        captured = time.perf_counter()
+        with tempfile.TemporaryDirectory(dir=self.data) as temporary:
+            destination = Path(temporary) / local.name
+            self.command("file", "recv", remote, str(destination), **limit)
+            transferred = time.perf_counter()
+            with Image.open(destination) as image:
+                self.set_screen_size(image.size)
+                shot = image.convert("RGB")
+        self.last_screenshot_timing = (
+            f"手机截图 {(captured - started) * 1000:.0f}、"
+            f"传回 {(transferred - captured) * 1000:.0f}、"
+            f"解码 {(time.perf_counter() - transferred) * 1000:.0f} 毫秒"
+        )
+        return shot
+
+    def recognize(self, image: Image.Image, name: str, language: str = "eng", psm: str = "6",
+                  whitelist: str | None = None, *, tsv: bool = False, timeout: float = 30) -> str:
+        path = self.data / f"{name}.png"
+        image.save(path)
+        args = [self.ocr, str(path), "stdout", "-l", language, "--psm", psm]
+        if whitelist:
+            args += ["-c", "tessedit_char_whitelist=" + whitelist]
+        if tsv:
+            args.append("tsv")
+        env = dict(self.env)
+        tessdata = Path(self.ocr).resolve().parent / "tessdata"
+        if tessdata.is_dir():
+            env["TESSDATA_PREFIX"] = str(tessdata)
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, env=env)
+        if proc.returncode:
+            raise RuntimeError("OCR 失败：" + (proc.stderr or proc.stdout or "没有错误详情"))
+        return proc.stdout or ""
+
+    # ------------------------------------------------------------------ 内部
+    def _note(self, text: str) -> None:
+        if self.log is not None:
+            self.log(text)
