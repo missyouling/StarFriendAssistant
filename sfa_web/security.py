@@ -160,7 +160,20 @@ def origin_ok(request: Request) -> bool:
         return True
     origin_host = _host_of(origin)
     if not origin_host:
-        return False
+        # Chrome 在某些上下文会发 `Origin: null`（不透明源），此时拿不到主机名。
+        # 退一步信任浏览器自己声明的 Sec-Fetch-Site；它由浏览器写入，脚本无法伪造。
+        fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        allowed_by_fetch = fetch_site in {"same-origin", "same-site", "none"}
+        logging.getLogger("sfa.security").warning(
+            "origin_opaque origin=%r fetch_site=%r peer=%r host=%r referer=%r "
+            "xfh=%r xfp=%r allowed=%s",
+            origin, fetch_site,
+            (request.client.host if request.client else ""),
+            request.headers.get("host"), request.headers.get("referer"),
+            request.headers.get("x-forwarded-host"), request.headers.get("x-forwarded-proto"),
+            allowed_by_fetch,
+        )
+        return allowed_by_fetch
 
     candidates = {_host_of(config.get().public_url), _host_of(str(request.base_url))}
     candidates.update(_host_of(item) for item in config.get().allowed_origins)

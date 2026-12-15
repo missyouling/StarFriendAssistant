@@ -192,3 +192,24 @@ def test_admin_email_is_promoted_on_login(client, helpers, monkeypatch):
                         follow_redirects=False)
     assert login.status_code == 303
     assert db.q1("SELECT role FROM users WHERE email = 'boss@example.com'")["role"] == "admin"
+
+
+def test_origin_null_falls_back_to_sec_fetch_site(env, monkeypatch):
+    """Chrome 可能发 `Origin: null`，此时以浏览器自己的 Sec-Fetch-Site 为准。"""
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_ENFORCE_ORIGIN", "1")
+    monkeypatch.setenv("SFA_PUBLIC_URL", "https://sky.mozuiapp.com")
+    config.configure()
+
+    same_origin = _request("::1", {"Origin": "null", "Host": "sky.mozuiapp.com",
+                                   "Sec-Fetch-Site": "same-origin"})
+    assert security.origin_ok(same_origin) is True
+
+    no_hint = _request("::1", {"Origin": "null", "Host": "sky.mozuiapp.com"})
+    assert security.origin_ok(no_hint) is False
+
+    foreign = _request("::1", {"Origin": "https://evil.example",
+                               "Host": "sky.mozuiapp.com",
+                               "Sec-Fetch-Site": "same-origin"})
+    assert security.origin_ok(foreign) is False
