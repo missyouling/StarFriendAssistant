@@ -53,7 +53,9 @@ async def connect(request: Request):
         device=device,
         ticket=ticket,
         status=tunnel.link_status(user["id"]),
-        last_seen_text=_fmt_ts((tunnel.link_status(user["id"]) or {}).get("last_seen")),
+        last_seen_text=_fmt_ts(
+            ((tunnel.link_status(user["id"]) or {}).get("device") or {}).get("last_seen_at")
+        ),
         qr_svg=qr.svg(ticket["payload"]),
         tunnel_mode=config.frp_auth_mode(),
         active="connect",

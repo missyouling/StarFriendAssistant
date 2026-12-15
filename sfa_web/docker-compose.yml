@@ -17,6 +17,9 @@ services:
       - .env
     volumes:
       - /srv/sfa/data:/data
+      # hdc 的 RSA 密钥必须持久化：手机授权是"信任这把公钥"，
+      # 密钥一换就要在手机上重新点允许，tmpfs 会导致每次重启都丢授权。
+      - /srv/sfa/data/hdc-home:/home/sfa
       # hdc 不进镜像。宿主机准备好 Linux 版 hdc 后，取消下面这行注释（推荐挂载而非重构建）。
       # 若宿主机没有该文件却挂着，Docker 会把它当目录建出来，任务会报「不是可执行文件」。
       # - /opt/sfa/bin/hdc:/usr/local/bin/hdc:ro
@@ -29,7 +32,6 @@ services:
     # 必须显式指定 uid/gid，否则 hdc server 起不来（Connect server failed）。
     tmpfs:
       - /tmp:mode=1777,uid=10001,gid=10001
-      - /home/sfa:mode=0700,uid=10001,gid=10001
       - /run/user/10001:mode=0700,uid=10001,gid=10001
     security_opt:
       - no-new-privileges:true

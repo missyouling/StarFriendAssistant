@@ -1,5 +1,6 @@
 package com.mozuiapp.sfa.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -22,6 +24,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mozuiapp.sfa.domain.Redactor
 import com.mozuiapp.sfa.net.ApiClient
@@ -112,22 +116,52 @@ fun LogsScreen() {
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("日志", style = MaterialTheme.typography.headlineSmall,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { autoScroll = !autoScroll }) {
-                Text(if (autoScroll) "暂停滚动" else "恢复滚动")
+    Column(
+        Modifier.fillMaxWidth().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("日志", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+
+        Column(
+            Modifier.fillMaxWidth()
+                .background(Sky.Surface, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${lines.size} 条 · 上限 $MAX_LINES",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Sky.TextDim,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = { autoScroll = !autoScroll },
+                        shape = RoundedCornerShape(10.dp),
+                    ) { Text(if (autoScroll) "暂停滚动" else "恢复滚动") }
+                    OutlinedButton(
+                        onClick = { lines.clear() },
+                        shape = RoundedCornerShape(10.dp),
+                    ) { Text("清屏") }
+                }
             }
-            OutlinedButton(onClick = {
-                lines.clear()
-                scope.launch { runCatching { api.logs(cursor) } }
-            }) { Text("清屏") }
-        }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
-            items(lines) { line ->
-                Text(line, style = MaterialTheme.typography.bodySmall,
-                    color = com.mozuiapp.sfa.ui.Sky.Text)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(lines) { line ->
+                    Text(
+                        line,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = Sky.Text,
+                    )
+                }
             }
         }
     }

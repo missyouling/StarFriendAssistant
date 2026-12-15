@@ -4,6 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,20 +17,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,10 +39,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
@@ -62,31 +68,25 @@ private object EngineHolder {
     val engine = FrpcBridge()
 }
 
-private enum class LocalTunnel(val label: String) {
-    STOPPED("未启动"),
-    STARTING("启动中"),
-    RUNNING("运行中"),
-    FAILED("启动失败"),
-}
-
-private const val DEFAULT_PORT = "42555"
+private enum class LocalTunnel { STOPPED, STARTING, RUNNING, FAILED }
 
 @Composable
-fun ConnectScreen() {
+fun ConnectScreen(
+    hostIp: String,
+    port: String,
+    keepAlive: Boolean,
+    autoReconnect: Boolean,
+    onOpenSettings: () -> Unit,
+    onTunnelState: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { SecureStore(context) }
     val api = remember { ApiClient(store) }
-    val prefs = remember { context.getSharedPreferences("sfa_ui", 0) }
 
-    // 端口默认 42555（鸿蒙无线调试默认端口）；调试 IP 由用户手填并记忆
-    var port by remember { mutableStateOf(prefs.getString("hdc_port", DEFAULT_PORT) ?: DEFAULT_PORT) }
-    var hostIp by remember { mutableStateOf(prefs.getString("host_ip", "") ?: "") }
-    var keepAlive by remember { mutableStateOf(prefs.getBoolean("keep_alive", true)) }
     var local by remember { mutableStateOf(LocalTunnel.STOPPED) }
     var serverOnline by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf("") }
-    val detectedIp = remember { detectWlanIp() }
 
     fun refreshServer() {
         if (!store.paired()) {
@@ -100,30 +100,30 @@ fun ConnectScreen() {
         }
     }
 
-    fun stopTunnel() {
+    fun stopTunnel(silent: Boolean = false) {
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { EngineHolder.engine.stop() } }
             TunnelService.stop(context)
             local = LocalTunnel.STOPPED
             serverOnline = false
-            detail = "隧道已停止"
+            onTunnelState(false)
+            if (!silent) detail = "隧道已停止"
         }
     }
 
     fun startTunnel() {
         val localPort = port.toIntOrNull()
         if (localPort == null || localPort !in 1..65535) {
-            detail = "请填写有效的调试端口（1–65535）"
+            detail = "调试端口无效，请在设置里改为 1–65535"
+            local = LocalTunnel.FAILED
             return
         }
         if (!store.paired()) {
-            detail = "请先扫描配对码完成绑定"
+            detail = "尚未绑定，请点右上角扫描配对码"
             return
         }
-        val targetIp = hostIp.trim().ifBlank { "127.0.0.1" }
-        prefs.edit().putString("hdc_port", port).putString("host_ip", hostIp.trim()).apply()
         local = LocalTunnel.STARTING
-        detail = "正在启动隧道…"
+        detail = ""
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -138,7 +138,7 @@ fun ConnectScreen() {
                         token = obj.optString("token"),
                         tls = obj.optBoolean("tls"),
                         remotePort = obj.optInt("remote_port"),
-                        localIp = targetIp,
+                        localIp = hostIp.trim().ifBlank { "127.0.0.1" },
                         hdcPort = localPort,
                         metadatas = mapOf("secret" to secret),
                         proxyMetadatas = mapOf("user" to obj.optString("user"), "secret" to secret),
@@ -148,50 +148,96 @@ fun ConnectScreen() {
             }
             result.onSuccess {
                 local = LocalTunnel.RUNNING
-                detail = "隧道已启动，正在等待服务端确认"
+                onTunnelState(true)
                 if (keepAlive) TunnelService.start(context)
                 refreshServer()
             }.onFailure { error ->
                 local = LocalTunnel.FAILED
-                detail = Redactor.clean(error.message).ifBlank { "隧道启动失败（无更多信息）" }
+                detail = Redactor.clean(error.message).ifBlank { "隧道启动失败" }
+                onTunnelState(false)
             }
-        }
-    }
-
-    fun bind(ticket: String) {
-        detail = "正在兑换配对凭据…"
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val (token, tunnelJson) = api.claim(ticket)
-                    store.savePairing(token, tunnelJson)
-                }
-            }
-            result.onSuccess {
-                detail = "已绑定，点「启动隧道」即可连接"
-                refreshServer()
-            }.onFailure { error -> detail = "绑定失败：" + Redactor.clean(error.message) }
         }
     }
 
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val ticket = TicketParser.parse(result.contents)
-        if (ticket != null) bind(ticket) else detail = "二维码里没有配对票据"
+        if (ticket == null) {
+            detail = "二维码里没有配对票据"
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (token, tunnelJson) = api.claim(ticket)
+                    store.savePairing(token, tunnelJson)
+                }
+            }
+            outcome.onSuccess {
+                detail = "绑定成功"
+                startTunnel()
+            }.onFailure { detail = "绑定失败：" + Redactor.clean(it.message) }
+        }
     }
+
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val ticket = withContext(Dispatchers.IO) {
                 runCatching { TicketParser.parse(decodeQr(context, uri)) }.getOrNull()
             }
-            if (ticket != null) bind(ticket) else detail = "图片里没有识别到配对码"
+            if (ticket == null) {
+                detail = "图片里没有识别到配对码"
+                return@launch
+            }
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (token, tunnelJson) = api.claim(ticket)
+                    store.savePairing(token, tunnelJson)
+                }
+            }
+            outcome.onSuccess { detail = "绑定成功"; startTunnel() }
+                .onFailure { detail = "绑定失败：" + Redactor.clean(it.message) }
         }
+    }
+
+    // 网络切换后自动重连：仅在「自动重连」开启且隧道处于运行意图时触发，退避 3 次
+    androidx.compose.runtime.DisposableEffect(autoReconnect) {
+        if (!autoReconnect) {
+            return@DisposableEffect onDispose { }
+        }
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (local == LocalTunnel.RUNNING || local == LocalTunnel.STARTING) {
+                    scope.launch {
+                        var attempt = 0
+                        while (attempt < 3) {
+                            delay(1500L * (attempt + 1))
+                            val alive = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    org.json.JSONObject(EngineHolder.engine.status())
+                                        .optBoolean("running", false)
+                                }.getOrDefault(false)
+                            }
+                            if (alive) {
+                                refreshServer()
+                                return@launch
+                            }
+                            startTunnel()
+                            attempt += 1
+                        }
+                    }
+                }
+            }
+        }
+        val filter = android.content.IntentFilter(TunnelService.ACTION_NETWORK_CHANGED)
+        context.registerReceiver(receiver, filter)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     LaunchedEffect(Unit) {
         refreshServer()
         while (true) {
-            delay(8000)
+            delay(6000)
             if (local == LocalTunnel.RUNNING) refreshServer()
         }
     }
@@ -200,203 +246,138 @@ fun ConnectScreen() {
     val healthy = paired && local == LocalTunnel.RUNNING && serverOnline
 
     Column(
-        Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxWidth().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Row {
+                IconButton(onClick = {
+                    scanner.launch(
+                        ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            .setPrompt("").setBeepEnabled(false)
+                            .setCaptureActivity(ScannerActivity::class.java)
+                    )
+                }) { Icon(Icons.Filled.Search, contentDescription = "扫描配对码", tint = Sky.Text) }
+                IconButton(onClick = { gallery.launch("image/*") }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "从相册识别", tint = Sky.Text)
+                }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(Icons.Filled.Settings, contentDescription = "设置", tint = Sky.Text)
+                }
+            }
+        }
 
-        StatusHero(
-            headline = when {
-                healthy -> "连接正常"
-                !paired -> "未绑定设备"
-                local == LocalTunnel.STARTING -> "正在建立隧道"
-                local == LocalTunnel.FAILED -> "隧道启动失败"
-                local == LocalTunnel.RUNNING -> "已连接，等待服务端确认"
-                else -> "已绑定，隧道未启动"
-            },
-            caption = buildString {
-                append("绑定：").append(if (paired) "已绑定" else "未绑定")
-                append("　·　本地隧道：").append(local.label)
-                append("　·　服务端：").append(if (serverOnline) "已在线" else "离线")
-            },
-            accent = when {
-                healthy -> Sky.Aurora
-                local == LocalTunnel.FAILED -> Sky.Alert
-                else -> Sky.Star
-            },
+        StatusCard(
+            healthy = healthy,
+            paired = paired,
+            local = local,
+            serverOnline = serverOnline,
         )
 
-        if (detail.isNotBlank()) {
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
+        // 文案互斥：健康时不再显示"等待确认"这类过程话术
+        val message = when {
+            healthy -> "服务端已确认在线，可以到「控制」页启停任务。"
+            local == LocalTunnel.FAILED -> detail
+            local == LocalTunnel.STARTING -> "正在建立隧道…"
+            local == LocalTunnel.RUNNING -> "隧道已建立，正在等待服务端确认。"
+            paired -> "点下方按钮启动隧道。"
+            else -> "点右上角扫描网页上的配对码完成绑定。"
+        }
+        if (message.isNotBlank()) {
+            Text(message, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
         }
 
         Button(
-            onClick = { if (local == LocalTunnel.RUNNING) stopTunnel(); startTunnel() },
-            enabled = paired,
+            onClick = {
+                if (local == LocalTunnel.RUNNING) stopTunnel() else startTunnel()
+            },
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Sky.Star),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (local == LocalTunnel.RUNNING) Sky.SurfaceAlt else Sky.Star,
+                contentColor = if (local == LocalTunnel.RUNNING) Sky.Text else Sky.Void,
+            ),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
                 when (local) {
-                    LocalTunnel.RUNNING -> "重启隧道"
+                    LocalTunnel.RUNNING -> "停止隧道"
                     LocalTunnel.STARTING -> "启动中…"
                     else -> "启动隧道"
                 },
                 fontWeight = FontWeight.Medium,
             )
         }
-        if (local == LocalTunnel.RUNNING) {
-            OutlinedButton(
-                onClick = { stopTunnel() },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("停止隧道") }
-        }
 
-        SectionTitle("宿主机调试地址")
-        OutlinedTextField(
-            value = hostIp,
-            onValueChange = { hostIp = it.take(64) },
-            label = { Text("调试 IP（留空走 127.0.0.1）") },
-            placeholder = { Text("例如 192.168.2.70") },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = fieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = port,
-            onValueChange = { port = it.filter { ch -> ch.isDigit() }.take(5) },
-            label = { Text("调试端口") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = fieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            "鸿蒙无线调试页显示的是宿主机地址（如 192.168.2.70:42555）；容器内探测到的 $detectedIp 不可用于直连。",
-            style = MaterialTheme.typography.bodySmall,
-            color = Sky.TextDim,
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { hostIp = detectedIp }) { Text("填入探测值") }
-            TextButton(onClick = { hostIp = ""; port = DEFAULT_PORT }) { Text("恢复默认") }
-        }
-
-        SectionTitle("保活")
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text("后台音频保活", style = MaterialTheme.typography.bodyMedium)
-                Text("静音前台服务，不占用音频焦点",
-                    style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
-            }
-            Switch(
-                checked = keepAlive,
-                onCheckedChange = {
-                    keepAlive = it
-                    prefs.edit().putBoolean("keep_alive", it).apply()
-                    if (it && local == LocalTunnel.RUNNING) TunnelService.start(context)
-                    if (!it) TunnelService.stop(context)
-                },
-                colors = SwitchDefaults.colors(checkedThumbColor = Sky.Void, checkedTrackColor = Sky.Star),
-            )
-        }
-
-        SectionTitle("配对")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = {
-                    scanner.launch(
-                        ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setPrompt("对准网页上的配对码").setBeepEnabled(false)
-                    )
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            ) { Text(if (paired) "重新扫码" else "扫码配对") }
-            OutlinedButton(
-                onClick = { gallery.launch("image/*") },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
-            ) { Text("相册识别") }
-        }
-
-        TextButton(onClick = {
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    runCatching { EngineHolder.engine.stop() }
-                    api.unbind()
-                    store.clear()
-                }
-                TunnelService.stop(context)
-                local = LocalTunnel.STOPPED
-                serverOnline = false
-                detail = "已解绑并清除本机凭据"
-            }
-        }) { Text("解绑设备", color = Sky.Alert) }
     }
 }
 
 @Composable
-private fun StatusHero(headline: String, caption: String, accent: androidx.compose.ui.graphics.Color) {
+private fun StatusCard(healthy: Boolean, paired: Boolean, local: LocalTunnel, serverOnline: Boolean) {
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val breath by pulse.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
+        label = "breath",
+    )
+    val accent = when {
+        healthy -> Sky.Aurora
+        local == LocalTunnel.FAILED -> Sky.Alert
+        local == LocalTunnel.STARTING -> Sky.Comet
+        else -> Sky.Star
+    }
+    val headline = when {
+        healthy -> "连接正常"
+        !paired -> "未绑定设备"
+        local == LocalTunnel.STARTING -> "正在连接"
+        local == LocalTunnel.FAILED -> "连接失败"
+        local == LocalTunnel.RUNNING -> "等待服务端确认"
+        else -> "隧道未启动"
+    }
+    val caption = buildString {
+        append(if (paired) "已绑定" else "未绑定")
+        append("　·　本地 ").append(
+            when (local) {
+                LocalTunnel.RUNNING -> "运行中"
+                LocalTunnel.STARTING -> "启动中"
+                LocalTunnel.FAILED -> "失败"
+                LocalTunnel.STOPPED -> "未启动"
+            }
+        )
+        append("　·　服务端 ").append(if (serverOnline) "在线" else "离线")
+    }
+
     Column(
-        Modifier
-            .fillMaxWidth()
+        Modifier.fillMaxWidth()
             .background(
-                Brush.horizontalGradient(listOf(accent.copy(alpha = 0.18f), Sky.Surface)),
-                RoundedCornerShape(16.dp),
+                Brush.horizontalGradient(listOf(accent.copy(alpha = 0.20f), Sky.Surface)),
+                RoundedCornerShape(18.dp),
             )
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(headline, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // 指示灯：连接中呼吸，健康时常亮
+            Box(
+                Modifier.size(10.dp)
+                    .alpha(if (healthy) 1f else breath)
+                    .background(accent, CircleShape),
+            )
+            Text(
+                headline,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 10.dp),
+            )
+        }
         Text(caption, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
     }
 }
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.labelLarge, color = Sky.Nebula)
-}
-
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Sky.Star,
-    unfocusedBorderColor = Sky.Outline,
-    focusedLabelColor = Sky.Star,
-    cursorColor = Sky.Star,
-)
-
-@Composable
-fun UnpairedHint() {
-    Column(
-        Modifier.fillMaxWidth().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("请先在「连接」页扫码绑定设备", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "绑定后才能启停云端任务与查看运行日志。",
-            style = MaterialTheme.typography.bodySmall,
-            color = Sky.TextDim,
-        )
-    }
-}
-
-private fun detectWlanIp(): String = runCatching {
-    java.net.NetworkInterface.getNetworkInterfaces().toList()
-        .flatMap { it.inetAddresses.toList() }
-        .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
-        ?.hostAddress
-}.getOrNull() ?: "未探测到"
 
 private fun decodeQr(context: android.content.Context, uri: android.net.Uri): String? {
     val options = BitmapFactory.Options().apply { inSampleSize = 2 }

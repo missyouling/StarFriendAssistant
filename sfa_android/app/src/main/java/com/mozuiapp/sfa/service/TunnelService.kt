@@ -11,6 +11,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 
@@ -25,6 +27,7 @@ import android.os.IBinder
 class TunnelService : Service() {
 
     private var track: AudioTrack? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,6 +50,7 @@ class TunnelService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         startSilence()
+        watchNetwork()
         return START_STICKY
     }
 
@@ -80,6 +84,33 @@ class TunnelService : Service() {
         (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode = AudioManager.MODE_NORMAL
     }
 
+    /**
+     * 监听网络切换：Wi-Fi ↔ 蜂窝、断网恢复时通知 frpc 重连。
+     *
+     * frpc 自己的心跳（10s 间隔 / 30s 超时）只能发现"死连接"，
+     * 但切网后旧 TCP 句柄仍占着，必须显式触发一次重启才能立刻恢复。
+     */
+    private fun watchNetwork() {
+        if (networkCallback != null) return
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                notifyReconnect()
+            }
+
+            override fun onLost(network: Network) {
+                notifyReconnect()
+            }
+        }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
+        networkCallback = callback
+    }
+
+    private fun notifyReconnect() {
+        val intent = Intent(ACTION_NETWORK_CHANGED).setPackage(packageName)
+        sendBroadcast(intent)
+    }
+
     private fun createChannel() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (manager.getNotificationChannel(CHANNEL) == null) {
@@ -90,6 +121,13 @@ class TunnelService : Service() {
     }
 
     override fun onDestroy() {
+        networkCallback?.let { callback ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                    .unregisterNetworkCallback(callback)
+            }
+        }
+        networkCallback = null
         runCatching { track?.stop(); track?.release() }
         track = null
         super.onDestroy()
@@ -98,6 +136,9 @@ class TunnelService : Service() {
     companion object {
         private const val CHANNEL = "sfa_tunnel"
         private const val NOTIFICATION_ID = 1001
+
+        /** 网络变化广播：由 UI 层订阅，决定是否自动重启隧道。 */
+        const val ACTION_NETWORK_CHANGED = "com.mozuiapp.sfa.NETWORK_CHANGED"
 
         fun start(context: Context) {
             val intent = Intent(context, TunnelService::class.java)

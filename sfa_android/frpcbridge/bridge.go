@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,9 +45,10 @@ type instance struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	mu     sync.Mutex
-	err    string
-	alive  bool
-	start  time.Time
+	err      string
+	alive    bool
+	cacheDir string
+	start    time.Time
 }
 
 var (
@@ -72,8 +74,20 @@ func renderConfig(cfg StartConfig) string {
 	for _, key := range sortedKeys(cfg.Metadatas) {
 		b.WriteString(fmt.Sprintf("metadatas.%s = %q\n", key, cfg.Metadatas[key]))
 	}
-	if cfg.ReconnectSecond > 0 {
-		b.WriteString(fmt.Sprintf("transport.heartbeatInterval = %d\n", cfg.ReconnectSecond))
+	// 断网/切网后要能快速感知死连接：心跳 10 秒、超时 30 秒。
+	heartbeat := cfg.ReconnectSecond
+	if heartbeat <= 0 {
+		heartbeat = 10
+	}
+	b.WriteString(fmt.Sprintf("transport.heartbeatInterval = %d\n", heartbeat))
+	b.WriteString(fmt.Sprintf("transport.heartbeatTimeout = %d\n", heartbeat*3))
+	// 登录失败不要退出进程，否则切网后无法自动重连。
+	b.WriteString("loginFailExit = false\n")
+	// frpc 自身日志落到 cacheDir，供 Status 回读失败原因（手机端 dial 失败只能从这里看到）。
+	if cfg.CacheDir != "" {
+		b.WriteString(fmt.Sprintf("log.to = %q\n", filepath.Join(cfg.CacheDir, "frpc", "frpc.log")))
+		b.WriteString("log.level = \"info\"\n")
+		b.WriteString("log.maxDays = 1\n")
 	}
 
 	localIP := cfg.LocalIP
@@ -156,6 +170,13 @@ func Start(configJSON string) (string, error) {
 		return "", errors.New("缺少本机调试端口")
 	}
 
+	// 先探一次本机调试端口：连不上就没必要起隧道，直接把原因回给 UI。
+	// 卓易通容器里 127.0.0.1 与宿主机 loopback 不是同一个命名空间，
+	// 这一步能把"地址填错"和"隧道握手失败"区分开。
+	if err := probeLocal(cfg.LocalIP, cfg.LocalPort); err != nil {
+		return "", err
+	}
+
 	Stop()
 
 	path, err := writeTempConfig(cfg.CacheDir, renderConfig(cfg))
@@ -184,7 +205,8 @@ func Start(configJSON string) (string, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	inst := &instance{cancel: cancel, done: make(chan struct{}), alive: true, start: time.Now()}
+	inst := &instance{cancel: cancel, done: make(chan struct{}), alive: true,
+		cacheDir: cfg.CacheDir, start: time.Now()}
 	mu.Lock()
 	current = inst
 	mu.Unlock()
@@ -200,6 +222,43 @@ func Start(configJSON string) (string, error) {
 		inst.mu.Unlock()
 	}()
 	return `{"ok":true}`, nil
+}
+
+// probeLocal 用 1.5 秒超时判断本机调试端口是否可达。
+func probeLocal(host string, port int) error {
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", host, port), 1500*time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("本机调试端口不可达：%s:%d（请检查地址与端口）", host, port)
+	}
+	conn.Close()
+	return nil
+}
+
+// tailLog 读取 frpc 日志尾部，供 Status 回显脱敏原因。
+func tailLog(cacheDir string) string {
+	if cacheDir == "" {
+		return ""
+	}
+	body, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "frpc.log"))
+	if err != nil {
+		return ""
+	}
+	text := string(body)
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > 6 {
+		lines = lines[len(lines)-6:]
+	}
+	joined := strings.Join(lines, " | ")
+	// 只保留与失败相关的行，避免把连接参数带出去
+	for _, marker := range []string{"error", "failed", "refused", "timeout", "no route"} {
+		if strings.Contains(strings.ToLower(joined), marker) {
+			return sanitize(joined)
+		}
+	}
+	return ""
 }
 
 // Stop 幂等停止，超出 8 秒仍不退出也会返回，避免调用方被拖死。
@@ -230,7 +289,11 @@ func Status() string {
 	inst.mu.Lock()
 	errText := inst.err
 	alive := inst.alive
+	cacheDir := inst.cacheDir
 	inst.mu.Unlock()
+	if errText == "" && alive {
+		errText = tailLog(cacheDir)
+	}
 	payload := map[string]any{
 		"running": alive,
 		"since":   inst.start.Unix(),

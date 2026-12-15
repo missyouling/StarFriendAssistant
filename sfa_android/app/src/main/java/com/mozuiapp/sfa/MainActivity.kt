@@ -3,8 +3,7 @@ package com.mozuiapp.sfa
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -13,7 +12,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Subject
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -23,24 +21,23 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import com.mozuiapp.sfa.ui.ConnectScreen
 import com.mozuiapp.sfa.ui.ControlScreen
 import com.mozuiapp.sfa.ui.LogsScreen
+import com.mozuiapp.sfa.ui.SettingsScreen
 import com.mozuiapp.sfa.ui.SfaTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            SfaTheme { SfaApp() }
-        }
+        setContent { SfaTheme { SfaApp() } }
     }
 }
 
@@ -50,27 +47,54 @@ private enum class SfaTab(val label: String, val icon: ImageVector) {
     Log("日志", Icons.Filled.Subject),
 }
 
-/**
- * A1 骨架：只有四个 Tab 与占位说明，不接网络、不接 frpc。
- * 这样能先把「CI 能出 APK」这条链路跑通，再逐个 Tab 填实现。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SfaApp() {
     var current by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
+    val prefs = androidx.compose.ui.platform.LocalContext.current
+        .getSharedPreferences("sfa_ui", 0)
+
+    var hostIp by remember { mutableStateOf(prefs.getString("host_ip", "") ?: "") }
+    var port by remember { mutableStateOf(prefs.getString("hdc_port", "42555") ?: "42555") }
+    var keepAlive by remember { mutableStateOf(prefs.getBoolean("keep_alive", true)) }
+    var autoReconnect by remember { mutableStateOf(prefs.getBoolean("auto_reconnect", true)) }
+    var running by remember { mutableStateOf(false) }
     val tabs = SfaTab.entries
+
+    fun persist() {
+        prefs.edit()
+            .putString("host_ip", hostIp)
+            .putString("hdc_port", port)
+            .putBoolean("keep_alive", keepAlive)
+            .putBoolean("auto_reconnect", autoReconnect)
+            .apply()
+    }
+
+    if (showSettings) {
+        SettingsScreen(
+            hostIp = hostIp,
+            port = port,
+            keepAlive = keepAlive,
+            autoReconnect = autoReconnect,
+            onHostChange = { hostIp = it; persist() },
+            onPortChange = { port = it; persist() },
+            onKeepAliveChange = { keepAlive = it; persist() },
+            onAutoReconnectChange = { autoReconnect = it; persist() },
+            onUnbind = { showSettings = false; running = false },
+        )
+        return
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("星友助手", fontWeight = FontWeight.SemiBold) },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = androidx.compose.ui.graphics.Color.Transparent) {
+            NavigationBar(containerColor = Color.Transparent) {
                 tabs.forEachIndexed { index, tab ->
                     NavigationBarItem(
                         selected = current == index,
@@ -82,16 +106,16 @@ private fun SfaApp() {
             }
         },
     ) { inner ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        Box(Modifier.fillMaxSize().padding(inner)) {
             when (current) {
-                0 -> ConnectScreen()
+                0 -> ConnectScreen(
+                    hostIp = hostIp,
+                    port = port,
+                    keepAlive = keepAlive,
+                    autoReconnect = autoReconnect,
+                    onOpenSettings = { showSettings = true },
+                    onTunnelState = { running = it },
+                )
                 1 -> ControlScreen()
                 else -> LogsScreen()
             }
