@@ -19,6 +19,8 @@ concurrency:
 jobs:
   debug-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       # go.sum 在 Windows 上写入时可能被换行转换，交给 Go 自行补全校验和
       GOFLAGS: -mod=mod
@@ -81,6 +83,29 @@ jobs:
           gomobile bind -target=android/arm64 -androidapi 26 -v \
             -o ../app/libs/frpcbridge.aar .
           ls -lh ../app/libs/frpcbridge.aar
+
+      - name: 校验 AAR 反射类名与签名
+        run: |
+          set -e
+          cd sfa_android/app/libs
+          rm -rf /tmp/aar && mkdir -p /tmp/aar
+          unzip -o -q frpcbridge.aar classes.jar -d /tmp/aar
+          cd /tmp/aar
+          unzip -o -q classes.jar -d cls
+          CLS=$(find cls -name "Frpcbridge.class" | head -1)
+          echo "CLASS=$CLS"
+          if [ -z "$CLS" ]; then
+            echo "未找到 frpcbridge.Frpcbridge —— 与 FrpcBridge.kt 的反射名不一致"
+            find cls -name "*.class" | head -20
+            exit 1
+          fi
+          java -version 2>&1 | head -1
+          JAVAP="$(dirname "$(readlink -f "$(command -v java)")")/javap"
+          "$JAVAP" -classpath cls frpcbridge.Frpcbridge | tee /tmp/javap.txt
+          grep -q "public static .*start(java.lang.String)" /tmp/javap.txt || { echo "start 签名不匹配"; exit 1; }
+          grep -q "public static .*stop()" /tmp/javap.txt || { echo "stop 签名不匹配"; exit 1; }
+          grep -q "public static .*status()" /tmp/javap.txt || { echo "status 签名不匹配"; exit 1; }
+          echo "AAR_SIGNATURE_OK"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
