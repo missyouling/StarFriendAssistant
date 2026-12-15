@@ -1,0 +1,296 @@
+<div class="head">
+  <div>
+    <h1 class="title">通知与推送</h1>
+    <div class="sub">任务进展和异常发到邮箱，手机上直接看。</div>
+  </div>
+  <div class="head-actions">
+    <span class="state" id="notifyState">未检测</span>
+    <button class="btn" onclick="notifyTest(this)">发送测试邮件</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">📮</span><span class="section">收件邮箱</span></div>
+  <div class="chlist" id="chList"><div class="hint">加载中…</div></div>
+  <div class="hint" id="chMsg" style="margin-top:10px"></div>
+  <details class="chadd">
+    <summary>换绑邮箱（需验证码）</summary>
+    <div class="chform">
+      <input id="chEmail" type="email" placeholder="新邮箱，例如 you@qq.com" autocomplete="off">
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <input class="f" id="chCode" placeholder="6 位验证码" autocomplete="off" style="flex:1">
+        <button class="btn" id="chCodeBtn" onclick="chSendCode(this)">获取验证码</button>
+      </div>
+      <button class="btn primary" onclick="chRebind(this)" style="margin-top:8px">确认换绑</button>
+    </div>
+    <div class="hint">一个账号只保留一个收件邮箱，默认就是注册时验证过的那个；换绑必须验证新邮箱。</div>
+  </details>
+</div>
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🔔</span><span class="section">事件开关</span></div>
+  <div class="grid2">
+    {% set nopts = [
+      ('notify_planting_blocked','种植受阻','地块定位失败、种子不足、弹窗挡屏'),
+      ('notify_disconnect','种植连接异常','hdc 断开、手机离线'),
+      ('notify_paused','种植已暂停','连续重连失败，任务停下'),
+      ('notify_harvest','播种与收获','每轮播种成功、收到作物')
+    ] %}
+    {% for key,label,desc in nopts %}
+    <label class="check">
+      <input type="checkbox" {% if prefs[key] %}checked{% endif %}
+             onchange="saveOption(this,'{{ key }}','bool')">
+      <span>{{ label }}<span class="desc">{{ desc }}</span></span>
+    </label>
+    {% endfor %}
+  </div>
+  <div class="hint" style="margin-top:12px">只控制发不发，不影响种植。</div>
+</div>
+
+{% if is_admin %}
+<div class="card" id="smtpCard">
+  <div class="card-head">
+    <span class="glyph">🧰</span><span class="section">管理员 · 发信服务器（SMTP）</span>
+    <span class="spacer"></span>
+    <span class="state" id="smtpState">读取中…</span>
+    <button class="btn sm" id="smtpEditBtn" onclick="smtpEdit()" style="display:none">编辑</button>
+  </div>
+  <div class="hint" id="smtpBrief">配置好后这里会折叠成一行，需要改再点「编辑」。</div>
+  <div id="smtpForm" hidden>
+    <div class="hint">所有账号的验证码和推送都从这里发。QQ 邮箱用「授权码」而不是登录密码。</div>
+    <div class="grid3" style="margin-top:12px">
+      <div class="field"><label>服务器</label>
+        <input class="f" id="smtpHost" placeholder="smtp.qq.com" autocomplete="off"></div>
+      <div class="field"><label>端口</label>
+        <input class="f" id="smtpPort" placeholder="465" autocomplete="off"></div>
+      <div class="field"><label>加密方式</label>
+        <select class="f" id="smtpTls">
+          <option value="ssl">SSL（465）</option>
+          <option value="starttls">STARTTLS（587）</option>
+          <option value="none">不加密（仅内网）</option>
+        </select></div>
+      <div class="field"><label>发信账号</label>
+        <input class="f" id="smtpUser" placeholder="you@qq.com" autocomplete="off"></div>
+      <div class="field"><label>授权码 / 密码</label>
+        <input class="f" id="smtpPass" type="password" placeholder="留空表示不改" autocomplete="new-password"></div>
+      <div class="field"><label>发件人（可选）</label>
+        <input class="f" id="smtpFrom" placeholder="默认与发信账号相同" autocomplete="off"></div>
+    </div>
+    <div class="hint" id="smtpPassHint" hidden>授权码由服务端环境变量 SFA_SMTP_PASS 提供，页面不保存、不回显。</div>
+    <div class="head-actions" style="margin-top:12px">
+      <button class="btn primary" onclick="smtpSave(this)">保存</button>
+      <button class="btn" onclick="smtpTest(this)">发一封测试邮件到我的邮箱</button>
+      <button class="btn" onclick="smtpCollapse()">收起</button>
+      <span class="hint" id="smtpMsg"></span>
+    </div>
+  </div>
+  <div class="head-actions" id="smtpQuick" style="margin-top:12px" hidden>
+    <button class="btn" onclick="smtpTest(this)">发一封测试邮件到我的邮箱</button>
+    <span class="hint" id="smtpQuickMsg"></span>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-head"><span class="glyph">🌙</span><span class="section">外出模式</span></div>
+  <div class="hint" style="line-height:1.9">
+    任务跑在服务端，关掉电脑也照常运行。
+  </div>
+</div>
+
+<style>
+.chlist{display:flex;flex-direction:column;gap:10px}
+.chrow{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:11px 13px;
+  border:1px solid rgba(255,255,255,.09);border-radius:12px;background:rgba(255,255,255,.02)}
+.chrow .chName{font-weight:600;color:var(--ink)}
+.chrow .chUrl{color:var(--muted);font-size:12.5px;word-break:break-all;flex:1;min-width:180px}
+.chrow .chState{font-size:12.5px;color:var(--muted)}
+.chrow .chState.ok{color:#4ade80}
+.chrow .chState.bad{color:#f87171}
+.chadd{margin-top:14px}
+.chadd summary{cursor:pointer;color:var(--muted);font-size:13px;padding:6px 0}
+.chform{display:flex;flex-direction:column;gap:10px;margin-top:10px;max-width:560px}
+.chform select,.chform input{padding:9px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.12);
+  background:rgba(0,0,0,.22);color:var(--ink);font-size:13px}
+.chevents{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.chevents label{display:flex;gap:6px;align-items:center;cursor:pointer}
+</style>
+
+<script>
+const CH_KINDS = {email:'邮件'};
+async function chLoad(){
+  const box = document.getElementById('chList');
+  if(!box){ return; }
+  const j = await api('/api/notify/channels');
+  if(!j.ok){ box.innerHTML = '<div class="hint">' + esc(j.msg || '读取失败') + '</div>'; return; }
+  if(!j.items.length){
+    box.innerHTML = '<div class="hint">还没有收件邮箱。默认用注册邮箱，重新登录一次就会自动补上。</div>';
+    return;
+  }
+  box.innerHTML = j.items.map(item => {
+    const ev = '按事件开关';
+    const cls = item.last_at ? (item.last_ok ? 'ok' : 'bad') : '';
+    const state = item.last_at ? (item.last_ok ? '上次成功' : '上次失败：' + (item.last_msg || '')) : '还没发过';
+    return '<div class="chrow">'
+      + '<span class="chName">' + esc(CH_KINDS[item.kind] || item.kind) + '</span>'
+      + '<span class="chUrl">' + esc(item.endpoint) + '</span>'
+      + '<span class="chState">' + esc(ev) + '</span>'
+      + '<span class="chState ' + cls + '">' + esc(state) + '</span>'
+      + '<button class="btn" onclick="chTest(' + item.id + ',this)">测试</button>'
+      + '</div>';
+  }).join('');
+}
+async function chSendCode(btn){
+  const email = (document.getElementById('chEmail').value || '').trim();
+  if(!email){ toast('先填新邮箱', 'err'); return; }
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/email/code', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email: email})});
+    toast(j.ok ? '验证码已发到新邮箱' : (j.msg || '发送失败'), j.ok ? '' : 'err');
+    if(j.ok){
+      let left = 60;
+      const timer = setInterval(() => {
+        left -= 1;
+        btn.textContent = left > 0 ? (left + ' 秒后重发') : '获取验证码';
+        if(left <= 0){ clearInterval(timer); btn.disabled = false; }
+      }, 1000);
+      btn.textContent = left + ' 秒后重发';
+      return;
+    }
+  }catch(e){
+    toast('发送失败：' + (e.message || e), 'err');
+  }
+  btn.disabled = false;
+}
+async function chRebind(btn){
+  const email = (document.getElementById('chEmail').value || '').trim();
+  const code = (document.getElementById('chCode').value || '').trim();
+  const msg = document.getElementById('chMsg');
+  if(!email || !code){ toast('新邮箱和验证码都要填', 'err'); return; }
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/email/rebind', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email: email, code: code})});
+    if(!j.ok) throw new Error(j.msg || '换绑失败');
+    document.getElementById('chEmail').value = '';
+    document.getElementById('chCode').value = '';
+    if(msg) msg.textContent = '✅ 已换绑到 ' + email;
+    await chLoad();
+    toast('换绑成功');
+  }catch(e){
+    toast('换绑失败：' + (e.message || e), 'err');
+  }finally{
+    btn.disabled = false;
+  }
+}
+async function chTest(id, btn){
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/channels/' + id + '/test', {method:'POST'});
+    toast(j.ok ? '测试邮件已发送' : '测试失败：' + (j.msg || ''), j.ok ? '' : 'err');
+    await chLoad();
+  }finally{ btn.disabled = false; }
+}
+async function chDel(id, btn){
+  btn.disabled = true;
+  try{
+    const j = await api('/api/notify/channels/' + id, {method:'DELETE'});
+    toast(j.ok ? '已删除' : '删除失败', j.ok ? '' : 'err');
+    await chLoad();
+  }finally{ btn.disabled = false; }
+}
+
+// 管理员 SMTP
+async function smtpLoad(){
+  const host = document.getElementById('smtpHost');
+  if(!host) return;
+  try{
+    const j = await api('/api/admin/smtp');
+    if(!j.ok){ document.getElementById('smtpState').textContent = j.msg || '读取失败'; return; }
+    const c = j.config || {};
+    host.value = c.smtp_host || '';
+    document.getElementById('smtpPort').value = c.smtp_port || '465';
+    document.getElementById('smtpTls').value = c.smtp_tls || 'ssl';
+    document.getElementById('smtpUser').value = c.smtp_user || '';
+    document.getElementById('smtpPass').value = '';
+    const pass = document.getElementById('smtpPass');
+    const fromEnv = !!c.smtp_pass_from_env;
+    pass.placeholder = fromEnv ? '由服务端环境变量提供'
+      : (c.smtp_pass_set ? '已设置，留空不改' : '授权码');
+    pass.disabled = fromEnv;
+    const passHint = document.getElementById('smtpPassHint');
+    if(passHint) passHint.hidden = !fromEnv;
+    document.getElementById('smtpFrom').value = c.smtp_from || '';
+    const st = document.getElementById('smtpState');
+    st.className = 'state ' + (j.ready ? 'run' : 'bad');
+    st.textContent = j.ready ? '已配置' : '未配置';
+    const brief = document.getElementById('smtpBrief');
+    const editBtn = document.getElementById('smtpEditBtn');
+    if(j.ready){
+      brief.textContent = (c.smtp_host || '') + (c.smtp_port ? ':' + c.smtp_port : '')
+        + ' · ' + (c.smtp_user || '未填账号') + ' · 需要修改时点右侧「编辑」';
+      editBtn.style.display = '';
+      if(!document.getElementById('smtpForm').dataset.open){ smtpCollapse(); }
+    }else{
+      brief.textContent = '还没配置发信服务器，验证码和推送都发不出去。';
+      editBtn.style.display = '';
+      smtpEdit();
+    }
+  }catch(e){}
+}
+function smtpEdit(){
+  const form = document.getElementById('smtpForm');
+  form.hidden = false;
+  form.dataset.open = '1';
+  document.getElementById('smtpQuick').hidden = true;
+  document.getElementById('smtpBrief').hidden = true;
+}
+function smtpCollapse(){
+  const form = document.getElementById('smtpForm');
+  form.hidden = true;
+  form.dataset.open = '';
+  document.getElementById('smtpQuick').hidden = false;
+  document.getElementById('smtpBrief').hidden = false;
+  const editBtn = document.getElementById('smtpEditBtn');
+  if(editBtn) editBtn.style.display = '';
+}
+async function smtpSave(btn){
+  btn.disabled = true;
+  try{
+    const patch = {
+      smtp_host: document.getElementById('smtpHost').value.trim(),
+      smtp_port: document.getElementById('smtpPort').value.trim(),
+      smtp_tls: document.getElementById('smtpTls').value,
+      smtp_user: document.getElementById('smtpUser').value.trim(),
+      smtp_pass: document.getElementById('smtpPass').value,
+      smtp_from: document.getElementById('smtpFrom').value.trim(),
+    };
+    const j = await api('/api/admin/smtp', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(patch)});
+    toast(j.ok ? (j.msg || '已保存') : ('保存失败：' + (j.msg || '')), j.ok ? '' : 'err');
+    document.getElementById('smtpMsg').textContent = j.ok ? '已保存，验证码与推送立即生效。' : '';
+    if(j.ok){
+      const brief = document.getElementById('smtpBrief');
+      if(brief) brief.textContent = '已保存，配置已折叠；需要修改再点「编辑」。';
+      smtpCollapse();
+    }
+    smtpLoad();
+  }finally{ btn.disabled = false; }
+}
+async function smtpTest(btn){
+  btn.disabled = true;
+  try{
+    const j = await api('/api/admin/smtp/test', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({})});
+    const msg = j.msg || '';
+    const a = document.getElementById('smtpMsg');
+    const b = document.getElementById('smtpQuickMsg');
+    if(a) a.textContent = msg;
+    if(b) b.textContent = msg;
+    toast(j.ok ? '测试邮件已发出' : ('测试失败：' + msg), j.ok ? '' : 'err');
+  }finally{ btn.disabled = false; }
+}
+
+document.addEventListener('DOMContentLoaded', ()=>{ chLoad(); smtpLoad(); });
+</script>

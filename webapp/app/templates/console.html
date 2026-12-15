@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#05070f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="星友助手">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<title>星友助手 · {% if tab == 'device' %}设备与设置{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</title>
+<style>
+:root{
+  --bg:#05070f; --deep:#070b19;
+  --panel:rgba(17,24,48,.72); --panel-2:rgba(11,16,34,.82);
+  --line:rgba(122,160,255,.14); --line-2:rgba(122,160,255,.24);
+  --ink:#e8eeff; --ink-strong:#ffffff; --muted:#9aa9cf; --small:#7b8ab4;
+  --accent:#63e6ff; --accent-2:#a78bfa; --accent-ink:#04121c;
+  --ok:#5ff0c8; --warn:#ffd479; --bad:#ff8098;
+  --glow:0 0 26px rgba(99,230,255,.22);
+  --radius:16px;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);position:relative;
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:inherit;text-decoration:none}
+
+/* 星空底：宇宙 / 银河 / 星球 */
+.stars{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;
+  background:
+    radial-gradient(1200px 720px at 84% -14%, rgba(112,74,230,.40), transparent 68%),
+    radial-gradient(980px 660px at 2% 110%, rgba(0,168,196,.28), transparent 70%),
+    radial-gradient(760px 500px at 46% 44%, rgba(56,78,178,.20), transparent 76%);}
+/* 星球：右上角带光环的大行星 */
+.stars::after{content:"";position:absolute;width:520px;height:520px;right:-120px;top:-170px;border-radius:50%;
+  background:radial-gradient(circle at 34% 30%, #9ad4ff 0%, #4d7fe0 32%, #1d2f72 62%, #070c1e 88%);
+  box-shadow:0 0 120px rgba(96,150,255,.35), inset -40px -52px 90px rgba(0,0,0,.75);
+  opacity:.42;transform:rotate(-12deg)}
+.planet-ring{position:fixed;z-index:0;pointer-events:none;right:-210px;top:20px;width:760px;height:240px;
+  border-radius:50%;border:2px solid rgba(167,139,250,.30);
+  box-shadow:0 0 40px rgba(167,139,250,.18), inset 0 0 30px rgba(99,230,255,.12);
+  transform:rotate(-22deg);opacity:.55}
+.moon{position:fixed;z-index:0;pointer-events:none;left:170px;bottom:80px;width:78px;height:78px;border-radius:50%;
+  background:radial-gradient(circle at 36% 32%, #cfe4ff, #6f8ec9 45%, #17213d 90%);
+  box-shadow:0 0 34px rgba(150,190,255,.28);opacity:.35}
+.stars::before{content:"";position:absolute;inset:-10%;
+  background-image:
+    radial-gradient(1.5px 1.5px at 8% 14%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 22% 32%, rgba(255,255,255,.85), transparent 60%),
+    radial-gradient(1.8px 1.8px at 35% 9%, #dff6ff, transparent 60%),
+    radial-gradient(1.1px 1.1px at 48% 26%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(1.7px 1.7px at 63% 16%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 76% 38%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.6px 1.6px at 88% 12%, #e7f2ff, transparent 60%),
+    radial-gradient(1.1px 1.1px at 92% 58%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1.5px 1.5px at 14% 62%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 30% 78%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(1.7px 1.7px at 55% 70%, #d9ecff, transparent 60%),
+    radial-gradient(1.1px 1.1px at 70% 86%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(1.6px 1.6px at 84% 74%, #fff, transparent 60%),
+    radial-gradient(1.2px 1.2px at 4% 88%, rgba(255,255,255,.8), transparent 60%),
+    radial-gradient(900px 520px at 68% 30%, rgba(167,139,250,.10), transparent 70%);
+  opacity:.9;animation:twinkle 9s ease-in-out infinite alternate}
+@keyframes twinkle{from{opacity:.45}to{opacity:.85}}
+@media (prefers-reduced-motion: reduce){.stars::before{animation:none;opacity:.7}}
+
+.shell{position:relative;z-index:1;display:flex;min-height:100vh}
+
+/* 左侧栏 */
+.rail{width:238px;flex:0 0 238px;display:flex;flex-direction:column;padding:16px 0 12px;
+  position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;box-sizing:border-box;
+  padding-bottom:12px;
+  background:linear-gradient(180deg,rgba(9,13,30,.94),rgba(6,9,22,.96));
+  border-right:1px solid var(--line);backdrop-filter:blur(8px)}
+.brand{display:flex;align-items:center;gap:11px;padding:4px 16px 20px;color:#fff;font-size:17px;font-weight:700;
+  letter-spacing:.02em}
+.mark{width:32px;height:32px;border-radius:50%;position:relative;flex:0 0 32px;
+  background:radial-gradient(circle at 32% 28%, #b7f3ff 2%, #4aa8ff 38%, #1e46a8 68%, #0a1430 100%);
+  box-shadow:0 0 18px rgba(99,230,255,.35), inset -3px -4px 10px rgba(0,0,0,.55);
+  display:flex;align-items:center;justify-content:center;color:#04121c;font-size:12px;font-weight:800}
+.mark::after{content:"";position:absolute;inset:-6px;border-radius:50%;
+  border:1px solid rgba(167,139,250,.45);transform:rotate(-18deg);box-shadow:0 0 14px rgba(167,139,250,.3)}
+.group{color:var(--small);font-size:11.5px;padding:14px 20px 6px;letter-spacing:.14em}
+.nav{display:flex;align-items:center;gap:10px;height:40px;margin:2px 8px;padding:0 11px;border-radius:9px;
+  border:1px solid transparent;color:#a9badb;font-size:14px;cursor:pointer;transition:background .18s,color .18s}
+.nav:hover{background:rgba(99,230,255,.08);border-color:rgba(99,230,255,.18);color:#fff}
+.nav.on{background:linear-gradient(90deg,rgba(99,230,255,.16),rgba(99,230,255,.02));
+  border-color:rgba(99,230,255,.35);color:#fff;font-weight:700;box-shadow:inset 2px 0 0 var(--accent)}
+.nav .ico{width:18px;text-align:center;opacity:.9}
+.spacer{flex:1}
+.rail-rule{height:1px;background:var(--line);margin:10px 14px}
+.nav.exit{color:#ffb6c4;margin-top:auto}
+.steps{margin:2px 0 0;padding-left:20px;color:var(--muted);font-size:12.5px;line-height:1.95}
+.steps b{color:var(--ink);font-weight:600}
+.nav.exit:hover{background:linear-gradient(90deg,rgba(255,128,152,.18),rgba(255,128,152,.02));color:#ffd7de}
+.nav.exit .ico{filter:none;display:inline-flex;align-items:center;justify-content:center}
+/* 连接向导弹窗 */
+.wiz-mask{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+  padding:26px;background:rgba(3,6,16,.74);backdrop-filter:blur(7px)}
+.wiz-mask[hidden]{display:none}
+.wiz{width:min(720px,100%);max-height:86vh;display:flex;flex-direction:column;border-radius:18px;
+  background:linear-gradient(180deg,rgba(22,30,58,.97),rgba(9,13,28,.99));
+  border:1px solid rgba(122,160,255,.3);
+  box-shadow:0 44px 90px -46px #000,0 0 0 1px rgba(99,230,255,.06) inset,0 0 60px -30px rgba(99,230,255,.35)}
+.wiz-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 18px;border-bottom:1px solid var(--line)}
+.wiz-title{font-size:16px;font-weight:700;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.wiz-sub{font-size:12px;font-weight:400;color:var(--dim)}
+.wiz-steps{display:flex;gap:8px;padding:12px 18px 0;flex-wrap:wrap}
+.ws{font-size:12px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:3px 10px;white-space:nowrap}
+.ws.on{color:#0b2a26;background:linear-gradient(180deg,#7ff2d8,#4fdcc0);border-color:transparent;font-weight:700}
+.ws.warn{color:#2a1f00;background:linear-gradient(180deg,#ffe6a6,#ffce5c);border-color:transparent;font-weight:700}
+.wiz-body{padding:14px 18px 18px;overflow:auto;display:grid;gap:12px}
+.wiz-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13.5px}
+.wiz-row .k{width:82px;flex:0 0 82px;color:var(--dim)}
+.wiz-row code,.wiz code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border-radius:7px;
+  padding:2px 8px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:#a9ecff;word-break:break-all}
+.wiz-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+.wiz-conf{max-height:150px;overflow:auto;margin:0;padding:12px 14px;border-radius:12px;font-size:12.5px;
+  line-height:1.5;background:rgba(6,10,24,.9);border:1px solid var(--line);color:#b8cadf;white-space:pre-wrap}
+.wiz-note{font-size:13px;line-height:1.6;color:#b9c6d8;background:rgba(99,230,255,.07);
+  border-left:3px solid var(--accent);border-radius:10px;padding:10px 13px}
+.wiz-note.warn{background:rgba(255,212,121,.08);border-left-color:var(--warn)}
+.wiz-note b{color:#e8f6ff}
+.wiz-bind{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0}
+.wiz-qr{background:#fff;padding:10px;border-radius:12px;display:inline-block;justify-self:start}
+.wiz-qr[hidden]{display:none}
+.wiz-qr img{width:168px;height:168px;display:block}
+.wiz-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px;
+  border-top:1px solid var(--line);color:var(--dim);font-size:12.5px;flex-wrap:wrap}
+.wiz-loading{color:var(--dim);font-size:13.5px;padding:6px 0}
+
+/* 主区 */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.bar{height:58px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;flex:0 0 58px;
+  background:rgba(8,12,26,.6);border-bottom:1px solid var(--line);backdrop-filter:blur(10px)}
+.crumb{color:var(--ink-strong);font-weight:600;font-size:14px;letter-spacing:.01em}
+.crumb .sep{color:var(--small);margin:0 6px;font-weight:400}
+.bar-right{display:flex;align-items:center;gap:9px}
+.state{color:#c9d6f2;background:rgba(120,150,220,.12);border:1px solid rgba(120,150,220,.2);
+  border-radius:999px;padding:3px 10px;font-size:12px;white-space:nowrap}
+.state.run{color:#0b2a26;background:linear-gradient(180deg,#7ff2d8,#4fdcc0);border-color:transparent;
+  font-weight:700;box-shadow:0 0 16px rgba(95,240,200,.35)}
+.state.warn{color:#2a1f00;background:linear-gradient(180deg,#ffe6a6,#ffce5c);border-color:transparent;font-weight:700}
+.errbar{margin:0 0 16px;padding:11px 14px;border:1px solid rgba(255,128,152,.4);border-radius:12px;
+  background:rgba(255,128,152,.08);color:#ffc3ce;font-size:13px;line-height:1.5}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;height:34px;border:1px solid var(--line-2);border-radius:9px;background:rgba(255,255,255,.03);
+  color:#d7e3ff;padding:0 14px;font-size:13.5px;cursor:pointer;font-family:inherit;white-space:nowrap;
+  transition:background .16s,border-color .16s,transform .16s}
+.btn:hover{background:rgba(99,230,255,.1);border-color:rgba(99,230,255,.45);color:#fff}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:linear-gradient(180deg,#8af0ff,#4dded6);border-color:transparent;color:var(--accent-ink);
+  font-weight:800;box-shadow:0 0 20px rgba(99,230,255,.28)}
+.btn.primary:hover{background:linear-gradient(180deg,#a5f5ff,#63e8df)}
+.btn.danger{color:#ff9db0;border-color:rgba(255,128,152,.35)}
+.btn.danger:hover{background:rgba(255,128,152,.12)}
+.btn.sm{height:28px;font-size:12.5px;padding:0 10px;border-radius:8px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+
+.page{flex:1;overflow:auto;padding:26px 28px 92px}
+.head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:20px;gap:16px}
+.title{font-size:30px;font-weight:800;color:var(--ink-strong);margin:0 0 8px;letter-spacing:-.01em;
+  text-shadow:0 0 28px rgba(99,230,255,.16)}
+.sub{color:var(--muted);font-size:12.5px;max-width:720px}
+.head-actions{display:flex;align-items:center;gap:10px;padding-top:6px;flex:0 0 auto;white-space:nowrap}
+
+.card{background:linear-gradient(180deg,var(--panel),var(--panel-2));
+  border:1px solid var(--line);border-radius:var(--radius);padding:18px 22px 20px;margin-bottom:16px;
+  box-shadow:0 24px 48px -34px rgba(0,0,0,.95), inset 0 1px 0 rgba(255,255,255,.04);
+  backdrop-filter:blur(10px)}
+.card-head{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.glyph{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+  font-size:15px;background:radial-gradient(circle at 30% 25%,rgba(99,230,255,.28),rgba(99,230,255,.06));
+  border:1px solid rgba(99,230,255,.24)}
+.section{font-size:16.5px;font-weight:700;color:var(--ink-strong);letter-spacing:.01em}
+.rule{height:1px;background:var(--line);margin:14px 0}
+
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(196px,1fr));gap:18px 20px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px 24px}
+.field label{display:flex;align-items:center;gap:5px;color:#b8c6e6;font-size:12.5px;margin-bottom:8px;
+  white-space:nowrap;letter-spacing:.02em}
+.dot{width:14px;height:14px;border-radius:50%;border:1px solid rgba(150,175,225,.45);color:#8fa2c8;
+  font-size:10px;display:inline-flex;align-items:center;justify-content:center;cursor:help}
+input.f,select.f,textarea.f{width:100%;background:rgba(6,10,24,.86);border:1px solid var(--line-2);
+  border-radius:9px;padding:0 11px;color:#e8eeff;font-size:13.5px;font-family:inherit;height:36px;
+  transition:border-color .16s, box-shadow .16s}
+textarea.f{height:auto;padding:9px 11px;line-height:1.5;resize:vertical}
+input.f::placeholder,textarea.f::placeholder{color:#5f6f96}
+input.f:focus,select.f:focus,textarea.f:focus{border-color:rgba(99,230,255,.7);outline:none;
+  box-shadow:0 0 0 3px rgba(99,230,255,.12)}
+select.f option{background:#0b1024;color:#e8eeff}
+.hint{color:var(--small);font-size:12px;margin-top:8px;line-height:1.5}
+
+.check{display:flex;gap:9px;align-items:flex-start;color:#cdd9f4;font-size:13.5px;cursor:pointer}
+.check input{width:16px;height:16px;margin:3px 0 0;flex:0 0 16px;appearance:none;-webkit-appearance:none;
+  border-radius:5px;border:1px solid rgba(130,165,235,.55);background:rgba(6,10,24,.9);position:relative;
+  cursor:pointer;transition:background .16s,border-color .16s,box-shadow .16s}
+.check input:checked{background:linear-gradient(180deg,#8af0ff,#4dded6);border-color:transparent;
+  box-shadow:0 0 12px rgba(99,230,255,.45)}
+.check input:checked::after{content:"✓";position:absolute;inset:0;display:flex;align-items:center;
+  justify-content:center;font-size:11px;font-weight:900;color:#03201c}
+.check input:disabled{border-color:rgba(120,140,180,.28);background:rgba(255,255,255,.04);cursor:not-allowed}
+.check .desc{display:block;color:#7b8ab4;font-size:12px;margin-top:3px;line-height:1.45}
+.check.off{color:#5f6f96;cursor:not-allowed}
+
+/* 运行日志 */
+.logbox{height:380px;overflow:auto;padding:12px 14px;border:1px solid var(--line-2);border-radius:12px;
+  background:rgba(5,9,20,.92);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;line-height:1.72;color:#c3d2f2;white-space:pre-wrap;word-break:break-word;
+  scrollbar-width:thin}
+.logbox .ln{padding:1px 0;border-bottom:1px solid rgba(122,160,255,.05)}
+.logbox .ln:last-child{border-bottom:0}
+.logbox .ln.warn{color:#ffd39b}
+.logbox .ln.err{color:#ff9fae}
+.logbox .ln.ok{color:#8df3d2}
+.logbox .ln.placeholder{color:var(--small);border-bottom:0}
+.logtools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.logtools .btn{flex:0 0 auto}
+.log-opt{font-size:12.5px}
+#logTip{font-size:12px;color:var(--small);margin-left:auto}
+@media (max-width:760px){.logbox{height:300px}}
+table.settings{width:100%;border-collapse:collapse;font-size:13px}
+table.settings td{padding:9px 6px;border-bottom:1px solid var(--line);color:#c9d6f2}
+table.settings td:first-child{color:var(--muted);width:150px}
+code{background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border-radius:6px;
+  padding:1px 6px;font-size:12.5px;color:#a9ecff}
+
+/* 好友页 */
+.cols{display:grid;grid-template-columns:1.15fr .85fr;gap:16px;align-items:stretch}
+@media (max-width:1180px){.cols{grid-template-columns:1fr}}
+.list{display:flex;flex-direction:column}
+.frow{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line)}
+.frow:last-child{border-bottom:0}
+.fid{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;color:#eaf3ff;letter-spacing:.02em}
+.fsub{color:var(--small);font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.facts{display:flex;gap:7px;flex:0 0 auto}
+.empty{color:var(--small);font-size:12.5px;padding:16px 2px;border:1px dashed var(--line);border-radius:12px;
+  text-align:center;margin-top:6px}
+.searchrow{margin-bottom:8px}
+.list.scroll{max-height:430px;overflow:auto}
+.admin{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.admin-h{color:var(--warn);font-size:12px;letter-spacing:.08em;margin-bottom:9px}
+.tagline{color:var(--small);font-size:12px}
+
+/* 底部实时日志条 + toast */
+.dock{position:fixed;left:238px;right:0;bottom:0;z-index:30;height:38px;display:flex;align-items:center;gap:12px;
+  padding:0 20px;font-size:12.5px;color:#b7c5e6;background:rgba(6,10,22,.94);
+  border-top:1px solid var(--line-2);backdrop-filter:blur(12px)}
+.dock .dot-live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);flex:0 0 7px}
+.dock .msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#a8bcdc}
+.dock-link{color:var(--accent);text-decoration:none;flex:0 0 auto;font-size:12.5px}
+.dock-link:hover{text-decoration:underline}
+.page{padding-bottom:64px}
+.toasts{position:fixed;right:22px;bottom:56px;z-index:60;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast{min-width:150px;max-width:340px;padding:10px 14px;border-radius:10px;font-size:13px;color:#eaf3ff;
+  background:rgba(12,20,40,.96);border:1px solid rgba(99,230,255,.35);
+  box-shadow:0 10px 30px rgba(0,0,0,.45);animation:toastIn .18s ease-out}
+.toast.err{border-color:rgba(255,120,140,.5);color:#ffd7de}
+.toast.out{opacity:0;transform:translateY(6px);transition:all .25s ease}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px}
+
+/* 连接向导 */
+.guide-steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 16px}
+.guide-steps .step{background:linear-gradient(180deg,rgba(18,26,52,.9),rgba(10,15,32,.9));
+  border:1px solid var(--line);border-radius:12px;padding:10px 12px;color:var(--small);font-size:12px;line-height:1.5}
+.guide-steps .step b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px;font-weight:600}
+.guide-steps .step.now{border-color:rgba(99,230,255,.5);box-shadow:0 0 0 1px rgba(99,230,255,.28) inset}
+.guide-steps .step.done b{color:#4fdcc0}
+.kv{width:100%;border-collapse:collapse;font-size:13px}
+.kv td{border-bottom:1px solid var(--line);padding:7px 4px;vertical-align:top}
+.kv td:first-child{color:var(--small);width:96px;white-space:nowrap}
+.kv code{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#a9ecff;
+  background:rgba(99,230,255,.08);border:1px solid rgba(99,230,255,.2);border-radius:6px;padding:1px 6px}
+.card pre{background:rgba(6,10,24,.9);border:1px solid var(--line);border-radius:10px;padding:12px;
+  overflow:auto;margin:0;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.6;color:#b8cadf}
+.state.bad{color:#2a0d12;background:linear-gradient(180deg,#ff9db0,#ff7089);border-color:transparent;font-weight:700}
+@media(max-width:860px){.guide-steps{grid-template-columns:1fr 1fr}}
+@media (max-width:860px){.grid2{grid-template-columns:1fr} .dock{left:0;padding:0 12px}}
+
+/* 窄屏：侧栏改成顶部横条，避免内容被挤成一列字 */
+@media (max-width:860px){
+  .shell{flex-direction:column}
+  .rail{width:100%;flex:0 0 auto;flex-direction:row;flex-wrap:wrap;align-items:center;
+    position:static;height:auto;overflow:visible;
+    padding:10px 8px;border-right:0;border-bottom:1px solid var(--line)}
+  .brand{padding:2px 10px;font-size:15px}
+  .group,.rail-rule,.spacer{display:none}
+  .nav{height:34px;font-size:13px;margin:2px 4px;padding:0 8px}
+  .bar{height:auto;flex-wrap:wrap;gap:8px;padding:10px 14px;flex:0 0 auto}
+  .page{padding:18px 14px 24px}
+  .card{padding:16px}
+  .logtools{gap:8px}
+  #logTip{margin-left:0;flex:1 0 100%}
+}
+</style>
+</head>
+<body>
+<div class="stars" aria-hidden="true"></div>
+<div class="planet-ring" aria-hidden="true"></div>
+<div class="moon" aria-hidden="true"></div>
+<div class="shell">
+  <aside class="rail">
+    <div class="brand"><span class="mark">星</span>星友助手</div>
+    <div class="group">开始</div>
+    <a class="nav {% if tab == 'guide' %}on{% endif %}" href="/console?tab=guide"><span class="ico">🧭</span>连接向导</a>
+    <div class="group">任务</div>
+    <a class="nav {% if tab == 'farm' %}on{% endif %}" href="/console"><span class="ico">🌱</span>自动种植</a>
+    <div class="group">设置</div>
+    <a class="nav {% if tab == 'notify' %}on{% endif %}" href="/console?tab=notify"><span class="ico">🔔</span>通知与推送</a>
+    <a class="nav {% if tab == 'device' %}on{% endif %}" href="/console?tab=device"><span class="ico">⚙️</span>设备与设置</a>
+    <div class="spacer"></div>
+    <div class="rail-rule"></div>
+    <a class="nav exit" href="/logout"><span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3.2v8.4"/><path d="M7.1 6.2a7.2 7.2 0 1 0 9.8 0"/></svg></span>退出</a>
+  </aside>
+
+  <div class="main">
+    <div class="bar">
+      <div class="crumb">{% if tab in ['notify', 'device'] %}设置{% elif tab == 'guide' %}开始{% else %}任务{% endif %}<span class="sep">›</span>{% if tab == 'guide' %}连接向导{% elif tab == 'device' %}设备与设置{% elif tab == 'notify' %}通知与推送{% else %}自动种植{% endif %}</div>
+      <div class="bar-right">
+        <span class="state" id="linkTag" title="frp 隧道 + hdc 连接状态，每 5 秒刷新一次">● TCP 连接模式 · 检测中</span>
+        <span class="state" id="capacityTag" title="当前运行任务 / 服务端上限">并发 –</span>
+      </div>
+    </div>
+
+    <div class="page">
+      {% if err %}<div class="errbar">⚠️ {{ err }}</div>{% endif %}
+
+      {% if tab == 'guide' %}
+      {% include "_page_guide.html" %}
+
+      {% elif tab == 'farm' %}
+      <div class="head">
+        <div>
+          <h1 class="title">自动种植</h1>
+          <div class="sub">参数改动即时保存，下次启动任务生效。</div>
+        </div>
+        <div class="head-actions">
+          <span class="state {% if task and task.state in ['running','starting','waiting','stopping'] %}run{% endif %}" id="stateTag">
+            {% if task and task.state == 'waiting' %}状态：等待中{% elif task and task.state == 'stopping' %}状态：正在停止{% elif task and task.state in ['running','starting'] %}状态：运行中{% elif task and task.state == 'error' %}状态：出错{% else %}状态：待机{% endif %}
+          </span>
+          <button class="btn primary" id="mainBtn" onclick="toggleTask()" {% if task and task.state == 'stopping' %}disabled{% endif %}>
+            {% if task and task.state == 'stopping' %}正在停止…{% elif task and task.state in ['running','starting','waiting'] %}⏸ 暂停{% else %}▶ 开始种植{% endif %}
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">🌱</span><span class="section">种植参数</span></div>
+        <div class="grid4">
+          <div class="field">
+            <label>运行设备</label>
+            <select class="f" id="deviceSel" onchange="saveSettings({device_id:+this.value})">
+              {% for d in devices %}
+              <option value="{{ d.id }}" {% if prefs.device_id == d.id %}selected{% endif %}>
+                {% if d.node_name == 'frp' %}我的手机（穿透 {{ d.hdc_port }}）{% elif d.node_name == 'wireguard' %}我的手机（WireGuard）{% else %}{{ d.node_name }}{% endif %}
+              </option>
+              {% endfor %}
+              {% if not devices %}<option value="">还没有绑定手机</option>{% endif %}
+            </select>
+          </div>
+          <div class="field">
+            <label>循环作物 <span class="dot">i</span></label>
+            <select class="f" id="cropSel" onchange="onCropChange(this)">
+              {% for c in crops %}
+              <option value="{{ c.name }}" {% if prefs.crop == c.name %}selected{% endif %}>{{ c.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label>成熟时间（分钟） <span class="dot">i</span></label>
+            <input class="f" id="minutesIn" type="number" step="1" min="1" value="{{ prefs.minutes }}"
+                   onchange="saveSettings({minutes:+this.value})">
+          </div>
+          <div class="field">
+            <label>点击间隔（毫秒） <span class="dot">i</span></label>
+            <input class="f" id="intervalIn" type="number" step="50" min="50" value="{{ prefs.interval_ms }}"
+                   onchange="saveSettings({interval_ms:+this.value})">
+          </div>
+          <div class="field">
+            <label>作物栏滑动速度（像素/秒） <span class="dot">i</span></label>
+            <input class="f" id="scrollIn" type="number" step="50" min="100" value="{{ prefs.seedbar_scroll_speed }}"
+                   onchange="saveSettings({seedbar_scroll_speed:+this.value})">
+          </div>
+          <div class="field" style="grid-column:span 2">
+            <label>自定义作物名称 <span class="dot">i</span></label>
+            <input class="f" id="customIn" placeholder="自定义作物名称" value="{{ prefs.custom_name or '' }}"
+                   onchange="saveSettings({custom_name:this.value})">
+            <div class="hint">填了就优先用这个名字找图标模板。</div>
+          </div>
+        </div>
+        <div class="hint" id="saveTip" style="margin-top:14px">已保存。下次启动种植时使用。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">⏳</span><span class="section">等待时怎么做</span></div>
+        <div class="hint">作物播完自动休眠：关元服务 → 关屏锁屏 → 回收 hdc 连接，到点再自动拉起收获播种。
+          1/3 分钟的短周期作物例外，等待期留在后台常亮。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">🔆</span><span class="section">手机屏幕（三选一）</span></div>
+        <div class="grid3">
+          <label class="check">
+            <input type="radio" name="screenMode" data-screen="awake"
+                   {% if prefs.screen_mode == 'awake' or (not prefs.screen_mode and not prefs.screen_off) %}checked{% endif %}
+                   onchange="saveScreen('awake', this)">
+            <span>保持常亮<span class="desc">唤醒并临时把息屏时间拉长，适合插着电放在桌上</span></span>
+          </label>
+          <label class="check">
+            <input type="radio" name="screenMode" data-screen="off"
+                   {% if prefs.screen_mode == 'off' or (not prefs.screen_mode and prefs.screen_off) %}checked{% endif %}
+                   onchange="saveScreen('off', this)">
+            <span>等待期熄屏（执行时亮屏）<span class="desc">等待期关元服务、关屏断连省电；到点执行时会自动点亮，不用手动解锁</span></span>
+          </label>
+          <label class="check">
+            <input type="radio" name="screenMode" data-screen="blink"
+                   {% if prefs.screen_mode == 'blink' %}checked{% endif %}
+                   onchange="saveScreen('blink', this)">
+            <span>每轮短暂点亮<span class="desc">等待期熄屏，每轮检查前点亮几秒再读界面，最省电也最稳</span></span>
+          </label>
+        </div>
+        <div class="hint" id="screenTip">三选一，切换后下一轮生效。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="glyph">🧩</span><span class="section">其它运行选项</span></div>
+        <div class="grid3">
+          {% set opts = [
+            ('device_batch','设备端批量点击','一条命令最多 24 次，暂停在本组结束后生效', false),
+            ('auto_open','自动打开鸿蒙星空','检查前台并尝试拉起元服务，拉不起来会点桌面卡片兜底', false),
+            ('auto_recover','异常后自动恢复','异常后重连重试，最多 3 轮', false),
+            ('grid_model_beta','地块视觉补识别（Beta）','地块被叶子或闪光挡住、本地判不出时才调视觉模型，单次约 5 秒；平时关掉更快', false),
+            ('auto_orders','自动提交花园订单','监测订单气泡倒计时，到点进入订单页提交，提交后继续监控', false),
+            ('auto_friends','自动批准星空好友申请','每轮收菜和提交订单后查好友红点，下滑逐个批准待处理的申请', false),
+            ('auto_dex','自动领取图鉴等级奖励','每轮收菜和提交订单后查图鉴红点，点开五角星领掉激活状态的等级奖励', false),
+            ('auto_fertilize','自动施肥','每轮播种后点开作物，用底部肥料条给作物施肥（每次最多加速 1 小时）', false),
+            ('slow','慢速兼容模式','等待手机画面稳定，适合卡顿机型', false)
+          ] %}
+          {% for key,label,desc,dim in opts %}
+          <label class="check {% if dim %}off{% endif %}">
+            <input type="checkbox" {% if dim %}disabled{% endif %}
+                   data-label="{{ label }}"
+                   data-key="{{ key }}"
+                   {% if prefs[key] and not dim %}checked{% endif %}
+                   onchange="optionChanged(this,'{{ key }}')">
+            <span>{{ label }}<span class="desc">{{ desc }}</span></span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      {% elif tab == 'device' %}
+      <div class="head">
+        <div>
+          <h1 class="title">设备与设置</h1>
+          <div class="sub">手机连接、实时画面、自检和运行日志。</div>
+        </div>
+      </div>
+      {% include "_device_card.html" %}
+
+      <div class="card" id="visionCard">
+        <div class="card-head">
+          <span class="glyph">🧠</span><span class="section">视觉模型</span>
+          <span class="state" id="visionState" style="margin-left:auto">读取中…</span>
+        </div>
+        <div class="hint">OpenAI 兼容接口，作物栏校准和地块补识别都用它；没配就跳过校准，补识别退回本地分类器。</div>
+        <div style="display:grid;grid-template-columns:2fr 1.2fr 1.2fr;gap:12px;margin:12px 0">
+          <label>接口地址<input class="f" id="visionBase" placeholder="https://api.example.com/v1" autocomplete="off"></label>
+          <label>模型<input class="f" id="visionModel" placeholder="qwen-vl-max" autocomplete="off"></label>
+          <label>密钥<input class="f" id="visionKey" type="password" placeholder="留空表示不改" autocomplete="new-password"></label>
+        </div>
+        <div class="hint" id="visionKeyHint" hidden>密钥由服务端环境变量 SFA_VISION_API_KEY 提供，页面不保存、不回显。</div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <button class="btn primary" onclick="visionSave(this)">保存</button>
+          <button class="btn" onclick="visionTest(this)">测试接口</button>
+          <span class="hint" id="visionTip" style="margin:0"></span>
+        </div>
+      </div>
+      <script>
+      function visionFill(cfg){
+        document.getElementById('visionBase').value = cfg.vision_base_url || '';
+        document.getElementById('visionModel').value = cfg.vision_model || '';
+        const key = document.getElementById('visionKey');
+        const fromEnv = !!cfg.vision_api_key_from_env;
+        key.value = '';
+        key.placeholder = fromEnv ? '由服务端环境变量提供'
+          : (cfg.vision_api_key_set ? '已设置，留空不改' : 'sk-...');
+        key.disabled = fromEnv;
+        const hint = document.getElementById('visionKeyHint');
+        if(hint) hint.hidden = !fromEnv;
+      }
+      async function visionLoad(){
+        try{
+          const r = await (await fetch('/api/admin/vision')).json();
+          if(!r.ok){ document.getElementById('visionState').textContent = r.msg || '不可用'; return; }
+          visionFill(r.config);
+          document.getElementById('visionState').textContent = r.ready ? '已配置' : '未配置';
+        }catch(e){ document.getElementById('visionState').textContent = '读取失败'; }
+      }
+      async function visionSave(btn){
+        btn.disabled = true;
+        try{
+          const body = {vision_base_url: document.getElementById('visionBase').value.trim(),
+                        vision_model: document.getElementById('visionModel').value.trim(),
+                        vision_api_key: document.getElementById('visionKey').value.trim()};
+          const r = await (await fetch('/api/admin/vision', {method:'POST', headers:{'Content-Type':'application/json'},
+                                                             body: JSON.stringify(body)})).json();
+          document.getElementById('visionTip').textContent = r.msg || (r.ok ? '已保存' : '保存失败');
+          if(r.ok){ visionFill(r.config); document.getElementById('visionState').textContent = r.ready ? '已配置' : '未配置'; }
+        }catch(e){ document.getElementById('visionTip').textContent = '保存失败'; }
+        btn.disabled = false;
+      }
+      async function visionTest(btn){
+        btn.disabled = true;
+        document.getElementById('visionTip').textContent = '正在测试…';
+        try{
+          const r = await (await fetch('/api/admin/vision/test', {method:'POST'})).json();
+          document.getElementById('visionTip').textContent = r.msg || (r.ok ? '接口可用' : '测试失败');
+        }catch(e){ document.getElementById('visionTip').textContent = '测试失败'; }
+        btn.disabled = false;
+      }
+      visionLoad();
+      </script>
+
+      <div class="card" id="log">
+        <div class="card-head">
+          <span class="glyph">📋</span><span class="section">运行日志</span>
+          <span class="state" id="logState" style="margin-left:auto">待机</span>
+        </div>
+        <div class="logtools">
+          <button class="btn sm" onclick="refreshLog(true)">⟳ 刷新</button>
+          <label class="check log-opt">
+            <input type="checkbox" id="logFollow" checked>
+            <span>自动滚动</span>
+          </label>
+          <label class="check log-opt">
+            <input type="checkbox" id="logAll" onchange="logSig=''; renderLog(LOGS_ALL, true)">
+            <span>显示调试日志</span>
+          </label>
+          <button class="btn sm" onclick="clearLogView()">清空显示</button>
+          <button class="btn sm" onclick="downloadLog()">下载日志</button>
+          <span id="logTip">暂停或重启后仍保留最近 300 行</span>
+        </div>
+        <div class="logbox" id="logBox" aria-live="polite">
+          {% if logs %}{% for line in logs %}<div class="ln{% if '⚠' in line or '失败' in line or '异常' in line %} warn{% elif '✅' in line or '完成' in line %} ok{% endif %}">{{ line }}</div>{% endfor %}{% else %}<div class="ln placeholder">还没有日志：先在「自动种植」页点一次「开始种植」。</div>{% endif %}
+        </div>
+      </div>
+
+      {% elif tab == 'notify' %}
+      {% include "_page_notify.html" %}
+
+      {% else %}
+      <div class="head">
+        <div>
+          <h1 class="title">建设中</h1>
+          <div class="sub">这一页还没移植到网页端，桌面版对应的功能仍然在本地可用。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="glyph">🛰️</span><span class="section">建设中</span></div>
+        <div class="hint">当前网页端的任务只有「自动种植」。这个模块排在后面，先回
+          <a href="/console" style="color:var(--accent)">自动种植</a> 可以正常使用。</div>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="dock" id="logDock">
+      <span class="dot-live"></span>
+      <b style="font-weight:600">实时日志</b>
+      <span class="msg" id="dockMsg">等待任务启动…</span>
+      <a class="dock-link" href="/console?tab=device#log">查看全部</a>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+const CROPS = {{ crops|tojson }};
+const TAB = {{ tab|tojson }};
+function onCropChange(sel){
+  const minutes = +cropMinutes(sel.value);
+  const box = document.getElementById('minutesIn');
+  if(box){ box.value = minutes; }
+  saveSettings({crop: sel.value, minutes: minutes}, '作物已切换，成熟时间同步为 ' + minutes + ' 分钟');
+}
+
+function cropMinutes(name){
+  const c = CROPS.find(x => x.name === name);
+  return c ? c.minutes : 3;
+}
+
+// 等待策略 / 屏幕策略：单选即保存，服务端会纠正冲突并回 tip
+async function postSettings(patch){
+  try{
+    const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(patch)});
+    const j = await r.json();
+    if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
+    applySettings(j.settings || {});
+    return j;
+  }catch(e){
+    toast('保存失败：' + (e.message || e), 'err');
+    return null;
+  }
+}
+function applySettings(s){
+  document.querySelectorAll('[data-screen]').forEach(el=>{
+    const mode = s.screen_mode || (s.screen_off ? 'off' : 'awake');
+    el.checked = el.dataset.screen === mode;
+  });
+}
+
+// 顶栏：frp + hdc 实时状态，5 秒一次
+async function pollLink(){
+  const el = document.getElementById('linkTag');
+  if(!el) return;
+  try{
+    const r = await fetch('/api/link/status', {cache:'no-store'});
+    const j = await r.json();
+    if(!j.ok) return;
+    if(!j.bound){ el.className = 'state'; el.textContent = '● TCP 连接模式 · 未绑定手机'; return; }
+    el.className = 'state ' + (j.online ? 'run' : (j.tcp === 'open' ? 'warn' : 'bad'));
+    el.textContent = `● TCP 连接模式 · ${j.label} · 端口 ${j.port}`;
+    el.title = `传输隧道 ${j.frp_online ? '在线' : '离线'}；本机端口 ${j.tcp === 'open' ? '可连' : '未监听'}；hdc ${j.hdc ? '已连' : '未连'}`;
+  }catch(e){}
+}
+function copyFrp(btn){
+  const box = document.getElementById('frpConf');
+  if(!box) return;
+  navigator.clipboard.writeText(box.innerText).then(()=>{
+    const old = btn.textContent; btn.textContent = '已复制';
+    setTimeout(()=>btn.textContent = old, 1500);
+  });
+}
+async function refreshGuide(){
+  try{
+    const r = await fetch('/api/frp-status', {cache:'no-store'});
+    const j = await r.json();
+    if(!j.ok) return;
+    toast(j.online ? '隧道在线' : `还没检测到手机连入（端口 ${j.remote_port}）`, j.online ? '' : 'err');
+    if(j.online) setTimeout(()=>location.reload(), 800);
+  }catch(e){ toast('刷新失败', 'err'); }
+}
+async function checkLock(btn){
+  btn.disabled = true;
+  const badge = document.getElementById('lockState');
+  badge.className = 'state'; badge.textContent = '检测中…';
+  try{
+    const r = await fetch('/api/device/{{ guide.dev.id if guide.dev else 0 }}/lock-state', {method:'POST'});
+    const j = await r.json();
+    badge.className = 'state ' + (j.ok && j.locked === false ? 'run' : 'bad');
+    badge.textContent = j.ok ? (j.locked ? '仍开着锁屏' : '已关闭') : '检测失败';
+    toast(j.msg || '');
+  }catch(e){
+    badge.className = 'state bad'; badge.textContent = '检测失败';
+  }
+  btn.disabled = false;
+}
+let saveTimer = null;
+let pendingPatch = {};
+function toast(msg, type){
+  const box = document.getElementById('toasts');
+  if(!box){ return; }
+  const el = document.createElement('div');
+  el.className = 'toast' + (type === 'err' ? ' err' : '');
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(()=>{ el.classList.add('out'); setTimeout(()=>el.remove(), 260); }, 2200);
+}
+function saveSettings(patch, okText){
+  Object.assign(pendingPatch, patch);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async ()=>{
+    const body = pendingPatch; pendingPatch = {};
+    try{
+      const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(body)});
+      const j = await r.json();
+      if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
+      const tip = document.getElementById('saveTip');
+      if(tip){ tip.textContent = '已保存。任务运行中会下一轮自动生效，不用停止再开始。'; }
+      toast(okText || '设置已保存');
+    }catch(e){
+      toast('保存失败：' + (e.message || e), 'err');
+    }
+  }, 220);
+}
+async function optionChanged(el, key){
+  return saveOption(el, key, 'bool');
+}
+// 运行选项 / 下拉 / 数字：改完即存，失败回滚并提示
+async function saveOption(el, key, kind){
+  let value;
+  if(kind === 'bool'){ value = !!el.checked; }
+  else if(kind === 'int'){ value = Math.round(Number(el.value)); if(!Number.isFinite(value)){ toast('请输入数字', 'err'); return; } }
+  else { value = el.value; }
+  const label = el.getAttribute('data-label') || el.closest('.field')?.querySelector('label')?.textContent?.trim()
+              || el.closest('.check')?.querySelector('span')?.childNodes[0]?.textContent?.trim() || '设置';
+  el.disabled = true;
+  try{
+    const r = await fetch('/api/farm-settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({[key]: value})});
+    const j = await r.json();
+    if(!r.ok || !j.ok) throw new Error(j.msg || '保存失败');
+    const extra = j.apply ? ` · ${j.apply}` : '';
+    toast(`${label.replace(/ *ⓘ$/, '')} · ${kind === 'bool' ? (value ? '已开启' : '已关闭') : '已保存'}${extra}`);
+  }catch(e){
+    if(kind === 'bool'){ el.checked = !value; }
+    toast('保存失败：' + (e.message || e), 'err');
+  }finally{
+    el.disabled = false;
+  }
+}
+async function toggleTask(){
+  const btn = document.getElementById('mainBtn');
+  const running = btn.textContent.includes('暂停');
+  const oldText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = running ? '正在暂停…' : '正在启动…';
+  try{
+    const r = await fetch(running ? '/task/stop' : '/task/start', {
+      method:'POST', headers:{'Accept':'application/json'}
+    });
+    const j = await r.json().catch(() => ({ok:r.ok}));
+    if(!r.ok || !j.ok) throw new Error(j.msg || (running ? '暂停失败' : '启动失败'));
+    toast(running ? '已暂停' : '已启动');
+    setTimeout(()=>location.reload(), 500);
+  }catch(e){
+    toast((running ? '暂停失败：' : '启动失败：') + (e.message || e), 'err');
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+async function testConn(id, btn){
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '测试中…';
+  try{
+    const r = await fetch(`/api/device/${id}/test`, {method:'POST'});
+    const j = await r.json();
+    document.getElementById('r'+id).textContent = (j.ok ? '✅ ' : '❌ ') + (j.msg || '');
+  }catch(e){ document.getElementById('r'+id).textContent = '❌ 请求失败'; }
+  btn.disabled = false; btn.textContent = old;
+}
+async function shot(id, btn){
+  const img = document.getElementById('shot'+id);
+  btn.disabled = true;
+  try{
+    const r = await fetch(`/api/device/${id}/shot.jpg?ts=${Date.now()}`);
+    if(!r.ok) throw new Error('截图失败');
+    const blob = await r.blob();
+    img.src = URL.createObjectURL(blob); img.style.display = 'block';
+  }catch(e){ document.getElementById('r'+id).textContent = '❌ 取画面失败'; }
+  btn.disabled = false;
+}
+async function diagnose(id, btn){
+  const box = document.getElementById('log'+id);
+  box.style.display = 'block'; box.textContent = '自检中…';
+  try{
+    const r = await fetch(`/api/device/${id}/diagnose`, {method:'POST'});
+    const j = await r.json();
+    box.textContent = (j.steps || []).map(s => `${s.ok ? '✅' : '❌'} ${s.name}：${s.detail}`).join('\n');
+  }catch(e){ box.textContent = '❌ 自检请求失败'; }
+}
+async function scanPort(id, btn){
+  const old = btn.textContent; btn.textContent = '探测中…'; btn.disabled = true;
+  try{
+    const r = await fetch(`/api/device/${id}/scan-ports`, {method:'POST'});
+    const j = await r.json();
+    document.getElementById('r'+id).textContent = j.ok
+      ? (j.ports.length ? '发现端口：' + j.ports.join('、') : '没有扫到开放端口')
+      : '❌ ' + (j.msg || '探测失败');
+  }catch(e){}
+  btn.textContent = old; btn.disabled = false;
+}
+
+/* ---------- 轮询 ---------- */
+async function pollCapacity(){
+  try{
+    const r = await fetch('/api/capacity');
+    const j = await r.json();
+    const tag = document.getElementById('capacityTag');
+    if(!tag || !j.ok) return;
+    tag.textContent = `并发 ${j.running}/${j.max}`;
+    tag.className = 'state' + (j.left === 0 ? ' warn' : '');
+    tag.title = j.left === 0 ? '服务器并发已满，新任务需要排队等待' : `还可启动 ${j.left} 个任务`;
+  }catch(e){}
+}
+function paintWol(j){
+  const set = (id, ok, text) => {
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.textContent = (ok === null ? '' : (ok ? '✅ ' : '❌ ')) + text;
+    el.style.color = ok === null ? '' : (ok ? '#8df3d2' : '#ff9fae');
+  };
+  set('wolPhone', j.phone_ok, j.phone || '未连接');
+  set('wolFwd', j.forward_ok, j.forward || ('未建立' + (j.error ? '（' + j.error + '）' : '')));
+  set('wolProto', j.protocol_ok, j.protocol || '未响应');
+  set('wolPair', j.paired, j.paired ? '已配对（' + (j.paired_phone || '当前手机') + '）' : (j.pair_hint || '未配对'));
+  if(!window.wolRepair){ wolShowPaired(!!j.paired, j.paired_phone); }
+  const st = document.getElementById('wolState');
+  if(st){
+    const ready = j.phone_ok && j.protocol_ok;
+    st.textContent = ready ? '通道可用' : '通道不可用';
+    st.className = 'state' + (ready ? ' run' : '');
+  }
+  const ns = document.getElementById('notifyState');
+  if(ns){
+    const ready = j.paired && j.phone_ok;
+    ns.textContent = ready ? '可以推送' : '暂不可推送';
+    ns.className = 'state' + (ready ? ' run' : '');
+  }
+}
+async function checkWol(btn){
+  if(btn){ btn.disabled = true; }
+  const st = document.getElementById('wolState');
+  if(st){ st.textContent = '检测中…'; }
+  try{
+    const r = await fetch('/api/wol/status');
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.error || '检测失败');
+    paintWol(j);
+    toast(j.phone_ok && j.protocol_ok ? 'WOL 通道可用' : (j.error || '通道暂不可用'), j.phone_ok && j.protocol_ok ? '' : 'err');
+  }catch(e){
+    if(st){ st.textContent = '检测失败'; }
+    toast('检测失败：' + (e.message || e), 'err');
+  }finally{
+    if(btn){ btn.disabled = false; }
+  }
+}
+async function wolPair(btn){
+  const key = (document.getElementById('wolKey')?.value || '').trim();
+  const msg = document.getElementById('wolPairMsg');
+  if(!/^[0-9a-f]{32}$/.test(key)){ toast('配对密钥须为 32 位小写十六进制', 'err'); return; }
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '配对中…';
+  if(msg){ msg.textContent = '正在连接手机 WOL，请保持解锁…'; }
+  try{
+    const r = await fetch('/api/wol/pair', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({key})});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.msg || '配对失败');
+    toast('配对成功');
+    if(msg){ msg.textContent = '✅ ' + (j.msg || '配对成功'); }
+    checkWol(null);
+  }catch(e){
+    toast('配对失败：' + (e.message || e), 'err');
+    if(msg){ msg.textContent = '❌ ' + (e.message || e); }
+  }finally{
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+let wolQrSid = null, wolQrTimer = null;
+function wolShowPaired(paired, phone){
+  const box = document.getElementById('wolPairedBox');
+  const form = document.getElementById('wolPairForm');
+  if(box){ box.hidden = !paired; }
+  if(form){ form.hidden = !!paired; }
+  const el = document.getElementById('wolPairedPhone');
+  if(el && phone){ el.textContent = phone; }
+  if(paired){ window.wolRepair = false; wolCancelQr(); }
+}
+function wolOpenPair(){
+  window.wolRepair = true;
+  const box = document.getElementById('wolPairedBox');
+  const form = document.getElementById('wolPairForm');
+  if(box){ box.hidden = true; }
+  if(form){ form.hidden = false; }
+}
+function wolToggleKey(btn){
+  const kb = document.getElementById('wolKeyBox');
+  if(!kb) return;
+  kb.hidden = !kb.hidden;
+  if(btn){ btn.classList.toggle('primary', !kb.hidden); }
+  if(!kb.hidden){ const i = document.getElementById('wolKey'); if(i){ i.focus(); } }
+}
+async function wolStartQr(btn){
+  if(btn){ btn.disabled = true; }
+  const st = document.getElementById('wolQrState');
+  const box = document.getElementById('wolQrBox');
+  try{
+    const r = await fetch('/api/wol/pair/qr/start', {method:'POST'});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.msg || j.error || '无法开始扫码配对');
+    wolQrSid = j.sid;
+    const img = document.getElementById('wolQrImg');
+    if(img){ img.src = '/api/wol/pair/qr/' + wolQrSid + '/qr.png?t=' + Date.now(); }
+    if(box){ box.hidden = false; }
+    if(st){ st.textContent = '正在生成二维码…'; }
+    wolPollQr();
+  }catch(e){
+    toast('扫码配对无法开始：' + (e.message || e), 'err');
+    if(st){ st.textContent = '❌ ' + (e.message || e); }
+  }finally{
+    if(btn){ btn.disabled = false; }
+  }
+}
+function wolPollQr(){
+  clearTimeout(wolQrTimer);
+  if(!wolQrSid) return;
+  wolQrTimer = setTimeout(async function(){
+    const st = document.getElementById('wolQrState');
+    try{
+      const r = await fetch('/api/wol/pair/qr/' + wolQrSid);
+      const j = await r.json();
+      if(j.state === 'approved'){
+        if(st){ st.textContent = '✅ 配对已写入，手机开始接收推送。'; }
+        toast('配对成功');
+        wolQrSid = null;
+        const box = document.getElementById('wolQrBox'); if(box){ box.hidden = true; }
+        wolShowPaired(true);
+        checkWol(null);
+        return;
+      }
+      if(j.state === 'starting'){ if(st){ st.textContent = '正在建立二维码…'; } }
+      else if(j.state === 'ready'){
+        if(st){ st.textContent = '等待手机扫码并确认（剩余 ' + j.ttl + ' 秒）'; }
+        const img = document.getElementById('wolQrImg');
+        // 二维码要等手机端握手完成才出图，首帧 404 过就再拉一次
+        if(img && !img.naturalWidth){
+          img.src = '/api/wol/pair/qr/' + wolQrSid + '/qr.png?t=' + Date.now();
+        }
+      }
+      else if(j.state === 'failed'){
+        if(st){ st.textContent = '❌ ' + (j.error || '配对失败'); }
+        toast('扫码配对失败：' + (j.error || ''), 'err');
+        wolQrSid = null; return;
+      }
+      else if(j.state === 'cancelled' || j.state === 'expired'){
+        if(st){ st.textContent = j.state === 'expired' ? '二维码已过期，请重新生成' : '已取消'; }
+        wolQrSid = null; return;
+      }
+      wolPollQr();
+    }catch(e){
+      wolQrTimer = setTimeout(wolPollQr, 2500);
+    }
+  }, 1500);
+}
+async function wolCancelQr(){
+  const sid = wolQrSid;
+  wolQrSid = null;
+  clearTimeout(wolQrTimer);
+  const box = document.getElementById('wolQrBox');
+  if(box){ box.hidden = true; }
+  if(sid){ fetch('/api/wol/pair/qr/' + sid + '/cancel', {method:'POST'}).catch(function(){}); }
+}
+async function wolUnpair(btn){
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/wol/unpair', {method:'POST'});
+    const j = await r.json();
+    toast(j.ok ? '已取消配对' : ('取消失败：' + (j.msg || '')), j.ok ? '' : 'err');
+    checkWol(null);
+  }catch(e){ toast('取消失败：' + (e.message || e), 'err'); }
+  btn.disabled = false;
+}
+async function notifyTest(btn){
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '发送中…';
+  const msg = document.getElementById('notifyMsg');
+  try{
+    const r = await fetch('/api/notify/test', {method:'POST'});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.msg || '发送失败');
+    toast('测试推送已提交');
+    if(msg){ msg.textContent = '✅ ' + (j.msg || '已提交，几秒内手机应弹出通知'); }
+  }catch(e){
+    toast('推送失败：' + (e.message || e), 'err');
+    if(msg){ msg.textContent = '❌ ' + (e.message || e); }
+  }finally{
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+let LOGS = [];
+let LOGS_ALL = [];
+let logSig = '';
+// 桌面版的日志面板只保留"人要看"的行；纯节奏等待、截图耗时、HDC 诊断属于调试噪声
+const LOG_NOISE = [
+  /等待 [\d.]+ 秒（界面动画或操作间隔）/,
+  /手机截图获取完成，耗时/,
+  /^\[[^\]]*\] HDC 设备｜/,
+  /^\[[^\]]*\] HDC 连接检查｜/,
+  /^\s*$/
+];
+function isNoise(line){
+  return LOG_NOISE.some(function(re){ return re.test(line); });
+}
+function visibleLogs(){
+  const all = document.getElementById('logAll');
+  if(all && all.checked) return LOGS_ALL;
+  return LOGS_ALL.filter(function(line){ return !isNoise(line); });
+}
+function logClass(line){  if(line.indexOf('❌') === 0) return 'err';
+  if(line.includes('⚠') || line.includes('失败') || line.includes('异常') || line.includes('未确认')) return 'warn';
+  if(line.includes('✅') || line.includes('完成')) return 'ok';
+  return '';
+}
+function renderLog(lines, forceBottom){
+  const box = document.getElementById('logBox');
+  LOGS_ALL = lines || [];
+  const shown = visibleLogs();
+  if(!box){ LOGS = shown; return; }
+  LOGS = shown;
+  const sig = shown.length + '|' + (shown[shown.length - 1] || '');
+  if(sig === logSig) return;
+  logSig = sig;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  box.textContent = '';
+  if(!shown.length){
+    const d = document.createElement('div');
+    d.className = 'ln placeholder';
+    d.textContent = '还没有日志：先在「自动种植」页点一次「开始种植」。';
+    box.appendChild(d);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  shown.forEach(function(line){
+    const d = document.createElement('div');
+    d.className = ('ln ' + logClass(line)).trim();
+    d.textContent = line;
+    frag.appendChild(d);
+  });
+  box.appendChild(frag);
+  const follow = document.getElementById('logFollow');
+  if(forceBottom || (follow && follow.checked && nearBottom)) box.scrollTop = box.scrollHeight;
+}
+function parseState(j){
+  if(!j || !j.ok) return '未知';
+  if(j.state === 'running' || j.state === 'starting') return '运行中';
+  if(j.state === 'error') return '上次任务出错';
+  if(j.state === 'stopped') return '未运行（历史日志）';
+  return '待机';
+}
+function applyLogState(j){
+  const el = document.getElementById('logState');
+  if(!el) return;
+  el.textContent = parseState(j);
+  const running = j && (j.state === 'running' || j.state === 'starting');
+  el.className = 'state' + (running ? ' run' : '');
+}
+function withError(j){
+  const lines = (j && Array.isArray(j.logs)) ? j.logs.slice() : [];
+  if(j && j.error){
+    const text = '❌ 任务出错：' + j.error;
+    if(lines[lines.length - 1] !== text) lines.push(text);
+  }
+  return lines;
+}
+async function refreshLog(force){
+  try{
+    const r = await fetch('/api/task?limit=500');
+    const j = await r.json();
+    try{ applyLogState(j); }catch(e){}
+    if(j && j.ok) renderLog(withError(j), force === true || !logSig);
+  }catch(e){
+    const ls = document.getElementById('logState');
+    if(ls) ls.textContent = '连接失败';
+  }
+}
+function clearLogView(){
+  const box = document.getElementById('logBox');
+  if(!box) return;
+  box.textContent = '';
+  const d = document.createElement('div');
+  d.className = 'ln placeholder';
+  d.textContent = '显示已清空，服务端日志仍在（点「刷新」可重新拉取）。';
+  box.appendChild(d);
+  logSig = '__cleared__';
+}
+function downloadLog(){
+  if(!LOGS.length){ return; }
+  const blob = new Blob([LOGS.join('\n') + '\n'], {type:'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'sfa-task-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'') + '.log';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 3000);
+}
+async function poll(){
+  if(document.hidden) return;
+  try{
+    const r = await fetch('/api/task?limit=' + (TAB === 'device' ? 300 : 30));
+    const j = await r.json();
+    const tag = document.getElementById('stateTag');
+    const btn = document.getElementById('mainBtn');
+    if(tag && j.state){
+      const running = (j.state === 'running' || j.state === 'starting');
+      const waiting = (j.state === 'waiting');
+      const stopping = (j.state === 'stopping');
+      tag.textContent = waiting ? '状态：等待中'
+        : (stopping ? '状态：正在停止'
+          : (running ? '状态：运行中' : (j.state === 'error' ? '状态：出错' : '状态：待机')));
+      tag.className = 'state' + ((running || waiting || stopping) ? ' run' : '');
+      if(btn){
+        btn.textContent = stopping ? '正在停止…' : ((running || waiting) ? '⏸ 暂停' : '▶ 开始种植');
+        btn.disabled = stopping;
+      }
+    }
+    if(j && j.ok){ try{ applyLogState(j); }catch(e){} renderLog(withError(j), !logSig); }
+    const dock = document.getElementById('dockMsg');
+    if(dock){
+      const list = visibleLogs();
+      let line = list.length ? list[list.length - 1] : '';
+      if(!line){
+        line = (j && (j.state === 'running' || j.state === 'starting')) ? '任务运行中，等待下一条状态…' : '等待任务启动…';
+      }
+      dock.textContent = line;
+    }
+  }catch(e){}
+}
+/* ---------- 连接向导弹窗 ---------- */
+var WIZ = { conf: '', remote: 0, online: false, bound: false, hint: 'frp 客户端' };
+
+function esc2(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+  });
+}
+function parseToml(text){
+  const pick = function(re){ const m = text.match(re); return m ? m[1].trim() : ''; };
+  return {
+    serverAddr: pick(/serverAddr\s*=\s*"([^"]*)"/),
+    serverPort: pick(/serverPort\s*=\s*(\d+)/),
+    token: pick(/token\s*=\s*"([^"]*)"/)
+  };
+}
+async function openWizard(){
+  document.getElementById('wizMask').hidden = false;
+  document.body.style.overflow = 'hidden';
+  await loadWizard();
+}
+function closeWizard(){
+  document.getElementById('wizMask').hidden = true;
+  document.body.style.overflow = '';
+}
+document.addEventListener('keydown', function(e){
+  if(e.key === 'Escape' && !document.getElementById('wizMask').hidden) closeWizard();
+});
+
+async function loadWizard(){
+  const body = document.getElementById('wizBody');
+  body.innerHTML = '<div class="wiz-loading">正在读取本账号的穿透参数…</div>';
+  try{
+    const html = await fetch('/setup', { credentials: 'same-origin' }).then(function(r){ return r.text(); });
+    const st = await fetch('/api/frp-status').then(function(r){ return r.json(); });
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const conf = (doc.getElementById('conf') || {}).textContent || '';
+    const head = doc.querySelector('.card h2');
+    WIZ.conf = conf.trim();
+    WIZ.hint = head ? head.textContent.replace(/^\s*\d+\.\s*/, '').trim() : 'frp 客户端';
+    WIZ.remote = (st && st.remote_port) || 0;
+    WIZ.online = !!(st && st.online);
+    WIZ.bound = !doc.querySelector('form[action="/device/bind-frp"]');
+    renderWizard();
+  }catch(e){
+    body.innerHTML = '<div class="wiz-note warn">读取穿透参数失败：' + esc2(e && e.message) +
+      '。可以先点右下角「完整说明页」查看。</div>';
+  }
+}
+
+function renderWizard(){
+  const t = parseToml(WIZ.conf);
+  const body = document.getElementById('wizBody');
+  const host = (t.serverAddr || '—') + (t.serverPort ? ':' + t.serverPort : '');
+  const setStep = function(id, cls){
+    const el = document.getElementById(id);
+    if(el) el.className = 'ws ' + (cls || '');
+  };
+  setStep('ws2', WIZ.online ? 'on' : '');
+  setStep('ws4', WIZ.bound ? 'on' : '');
+  body.innerHTML =
+    '<div class="wiz-row"><span class="k">客户端</span><span>' + esc2(WIZ.hint) + '</span></div>' +
+    '<div class="wiz-row"><span class="k">服务器</span><code>' + esc2(host) + '</code>' +
+      '<span class="ws ' + (WIZ.online ? 'on' : 'warn') + '">' + (WIZ.online ? '手机已连入' : '等待手机连入') + '</span></div>' +
+    '<div class="wiz-row"><span class="k">Token</span>' +
+      '<code id="wizToken" data-v="' + esc2(t.token) + '">••••••••</code>' +
+      '<button class="btn sm" type="button" onclick="toggleToken(this)">显示</button></div>' +
+    '<div class="wiz-row"><span class="k">代理类型</span><code>tcp</code>' +
+      '<span style="color:var(--dim)">保持 tcp，不要改成 xtcp</span></div>' +
+    '<div class="wiz-row"><span class="k">远程端口</span><code>' + esc2(WIZ.remote) + '</code>' +
+      '<span style="color:var(--dim)">账号专属，别改</span></div>' +
+    '<div class="wiz-actions">' +
+      '<button class="btn sm" type="button" onclick="copyWizConf(this)">复制 TOML 配置</button>' +
+      '<button class="btn sm" type="button" onclick="refreshWizardStatus()">刷新状态</button>' +
+      '<button class="btn sm" type="button" onclick="toggleQr(this)">二维码导入</button>' +
+    '</div>' +
+    '<pre class="wiz-conf" id="wizConf">' + esc2(WIZ.conf) + '</pre>' +
+    '<div class="wiz-row" style="font-size:12.5px;color:var(--dim)">' +
+      'TOML 里的 <code>localPort</code> 默认 42555，记得改成手机无线调试页显示的那个端口再启动。</div>' +
+    '<div id="wizQr" class="wiz-qr" hidden><img src="/frp-qr.svg" alt="frp 配置二维码"></div>' +
+    '<div class="wiz-note"><b>无线调试：</b>设置 → 系统和更新 → 开发人员选项 → <b>无线调试</b>，' +
+      '页面上的「IP 地址:端口」只取<b>端口</b>那串数字。纯移动数据时这个页面可能不显示端口，' +
+      '实测隧道照样能连，沿用上次记下的端口即可；实在起不来，再连任意一个 Wi-Fi（不需要外网）重新打开一次。</div>' +
+    (WIZ.bound
+      ? '<div class="wiz-row"><span class="k">绑定状态</span><span class="ws on">已绑定</span>' +
+        '<a class="btn sm" href="/console?tab=device">去设备页测试</a></div>'
+      : '<form class="wiz-bind" onsubmit="bindWizard(event)">' +
+          '<span class="k">远程端口</span>' +
+          '<input id="wizPort" inputmode="numeric" placeholder="留空用 ' + esc2(WIZ.remote) + '"' +
+            ' style="width:220px;height:34px;border-radius:9px;border:1px solid var(--line-2);' +
+            'background:rgba(6,10,24,.86);color:var(--txt);padding:0 12px;font:inherit">' +
+          '<button class="btn primary" type="submit">绑定这台手机</button>' +
+        '</form>');
+}
+
+function toggleToken(btn){
+  const el = document.getElementById('wizToken');
+  if(!el) return;
+  const shown = btn.dataset.on === '1';
+  el.textContent = shown ? '••••••••' : (el.dataset.v || '(未配置)');
+  btn.dataset.on = shown ? '0' : '1';
+  btn.textContent = shown ? '显示' : '隐藏';
+}
+function toggleQr(btn){
+  const box = document.getElementById('wizQr');
+  if(!box) return;
+  box.hidden = !box.hidden;
+  btn.textContent = box.hidden ? '二维码导入' : '收起二维码';
+}
+function copyWizConf(btn){
+  const text = WIZ.conf || '';
+  if(!text){ toast('没有读到配置', 'err'); return; }
+  const done = function(){
+    const old = btn.textContent;
+    btn.textContent = '已复制';
+    setTimeout(function(){ btn.textContent = old; }, 1500);
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(function(){ toast('复制失败，请手动选择文本', 'err'); });
+  }else{
+    toast('当前浏览器不支持自动复制', 'err');
+  }
+}
+async function refreshWizardStatus(){
+  try{
+    const st = await fetch('/api/frp-status').then(function(r){ return r.json(); });
+    const was = WIZ.online;
+    WIZ.online = !!(st && st.online);
+    renderWizard();
+    toast(WIZ.online ? '穿透已上线，可以绑定手机了' : '还没检测到手机连入，检查代理是否已启动',
+          WIZ.online ? 'ok' : 'err');
+    if(!was && WIZ.online){ setTimeout(loadWizard, 800); }
+  }catch(e){ toast('刷新失败', 'err'); }
+}
+async function bindWizard(ev){
+  ev.preventDefault();
+  const input = document.getElementById('wizPort');
+  const fd = new FormData();
+  fd.append('hdc_port', (input && input.value.trim()) || String(WIZ.remote || ''));
+  try{
+    const r = await fetch('/device/bind-frp', { method: 'POST', body: fd, credentials: 'same-origin' });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    toast('已绑定，正在刷新…', 'ok');
+    setTimeout(function(){ location.reload(); }, 700);
+  }catch(e){ toast('绑定失败：' + (e && e.message), 'err'); }
+}
+
+if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}
+poll();
+pollCapacity();
+pollLink();
+setInterval(poll, 3000);
+setInterval(pollCapacity, 5000);
+setInterval(pollLink, 5000);
+</script>
+</body>
+</html>
