@@ -34,6 +34,19 @@ def issue(email: str, purpose: str, *, ip: str = "") -> None:
         raise CodeError("请求过于频繁，请稍后再试")
 
     cfg = config.get()
+    if _fixed_code_for(email):
+        # 测试邮箱不发信，避免干扰真实收件人；核销时按固定码放行
+        db.ex(
+            "INSERT INTO verify_codes(email, purpose, code_hash, expires_at, tries, created_at) "
+            "VALUES (?,?,?,?,0,?) ON CONFLICT(email, purpose) DO UPDATE SET "
+            "code_hash = excluded.code_hash, expires_at = excluded.expires_at, "
+            "tries = 0, created_at = excluded.created_at",
+            (email, purpose, security.digest(f"{purpose}:{_fixed_code_for(email)}"),
+             db.now() + cfg.code_ttl, db.now()),
+        )
+        db.audit("code.issue", actor_type="email", target=email, ip=ip, detail=f"{purpose}:fixed")
+        return
+
     existing = db.q1(
         "SELECT created_at FROM verify_codes WHERE email = ? AND purpose = ?", (email, purpose)
     )
@@ -69,9 +82,21 @@ def issue(email: str, purpose: str, *, ip: str = "") -> None:
     mailer.send_code(email, code, purpose)
 
 
+def _fixed_code_for(email: str) -> str:
+    """开发/联调用的固定验证码。默认关闭：两个环境变量都为空时不生效。"""
+    cfg = config.get()
+    if not cfg.dev_fixed_code or not cfg.dev_fixed_code_emails:
+        return ""
+    return cfg.dev_fixed_code if email in cfg.dev_fixed_code_emails else ""
+
+
 def verify(email: str, purpose: str, code: str) -> None:
     email = security.normalize_email(email)
     code = (code or "").strip()
+    fixed = _fixed_code_for(email)
+    if fixed and code == fixed:
+        db.audit("code.verify", actor_type="email", target=email, detail=f"{purpose}:fixed")
+        return
     row = db.q1("SELECT * FROM verify_codes WHERE email = ? AND purpose = ?", (email, purpose))
     if not row:
         raise CodeError("验证码不正确或已失效")

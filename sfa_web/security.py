@@ -15,6 +15,7 @@ import secrets
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -135,17 +136,38 @@ def client_ip(request: Request) -> str:
     return peer
 
 
+def _host_of(value: str) -> str:
+    try:
+        return (urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def origin_ok(request: Request) -> bool:
-    """只校验写操作：Origin 必须与本站同源，防跨站提交。"""
+    """写操作的同源校验：只比主机名，不比协议与路径。
+
+    为什么不再比 scheme：生产入口是 Cloudflare Tunnel + TLS 终止，
+    uvicorn 能否看到 `X-Forwarded-Proto: https` 取决于 cloudflared 走的是
+    127.0.0.1 还是 ::1；用 scheme 参与比较会让“隧道连接方式”影响业务可用性。
+    这里改为「Origin 的主机名 ∈ 本站已知主机名」，攻击面等价（跨站请求的 Origin 仍是外部域名），
+    但不依赖代理是否正确传协议头。
+    """
     if not config.get().enforce_origin:
         return True
     origin = (request.headers.get("origin") or "").strip()
     if not origin:
         return True
-    allowed = {config.get().public_url.rstrip("/")}
-    if str(request.base_url).rstrip("/") not in allowed:
-        allowed.add(str(request.base_url).rstrip("/"))
-    return origin.rstrip("/") in allowed
+    origin_host = _host_of(origin)
+    if not origin_host:
+        return False
+
+    candidates = {_host_of(config.get().public_url), _host_of(str(request.base_url))}
+    candidates.update(_host_of(item) for item in config.get().allowed_origins)
+    forwarded_host = (request.headers.get("host") or "").split(":")[0]
+    if forwarded_host:
+        candidates.add(forwarded_host.lower())
+    candidates.discard("")
+    return origin_host in candidates
 
 
 def bearer_token(request: Request) -> str:

@@ -77,6 +77,9 @@ class Settings:
     hdc_port_base: int = 20000
     frp_tls_force: bool = False
     plugin_allow_any: bool = False
+    allowed_origins: tuple[str, ...] = ()
+    dev_fixed_code_emails: tuple[str, ...] = ()
+    dev_fixed_code: str = ""
 
 
 _S: Settings | None = None
@@ -103,6 +106,9 @@ def _build() -> Settings:
         frp_probe_timeout=float(_str("SFA_FRP_PROBE_TIMEOUT", "1.0") or 1.0),
         frp_tls_force=_bool("SFA_FRP_TLS_FORCE", "0"),
         plugin_allow_any=_bool("SFA_PLUGIN_ALLOW_ANY", "0"),
+        allowed_origins=_csv("SFA_ALLOWED_ORIGINS"),
+        dev_fixed_code_emails=_csv("SFA_DEV_FIXED_CODE_EMAILS"),
+        dev_fixed_code=_str("SFA_DEV_FIXED_CODE"),
         mail_mode=_str("SFA_MAIL_MODE", "smtp").lower(),
         smtp_host=_str("SFA_SMTP_HOST"),
         smtp_port=_int("SFA_SMTP_PORT", 465),

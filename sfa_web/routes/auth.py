@@ -63,6 +63,9 @@ async def login(request: Request):
         return ui.render(request, "login.html", email=email, error="账号已被停用，请联系管理员",
                          codes_enabled=True, status_code=403)
 
+    if user["role"] != "admin" and email in config.get().admin_emails:
+        db.ex("UPDATE users SET role = 'admin' WHERE id = ?", (user["id"],))
+        user = db.q1("SELECT * FROM users WHERE id = ?", (user["id"],))
     db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
     db.audit("user.login", actor_type="user", actor_id=user["id"], target=email, ip=ip)
 

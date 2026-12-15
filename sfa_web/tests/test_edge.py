@@ -116,3 +116,79 @@ def test_sse_stream_headers_are_cloudflare_friendly():
 @pytest.mark.parametrize("path", ["/app/config", "/app/download", "/app/connect"])
 def test_console_pages_require_session(client, path):
     assert client.get(path, follow_redirects=False).status_code == 303
+
+
+def test_origin_ok_behind_tunnel_with_https_forwarded(env, monkeypatch):
+    """cloudflared 走 ::1 时 uvicorn 可能拿不到 https，校验不能因此失败。"""
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_PUBLIC_URL", "https://sky.mozuiapp.com")
+    config.configure()
+    request = _request("::1", {
+        "Origin": "https://sky.mozuiapp.com",
+        "Host": "sky.mozuiapp.com",
+        "X-Forwarded-Proto": "https",
+    })
+    assert security.origin_ok(request) is True
+
+
+def test_origin_ok_rejects_foreign_host(env, monkeypatch):
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_ENFORCE_ORIGIN", "1")
+
+    monkeypatch.setenv("SFA_PUBLIC_URL", "https://sky.mozuiapp.com")
+    monkeypatch.setenv("SFA_ALLOWED_ORIGINS", "")
+    config.configure()
+    request = _request("::1", {"Origin": "https://evil.example", "Host": "sky.mozuiapp.com"})
+    assert security.origin_ok(request) is False
+
+
+def test_origin_ok_honours_extra_allowlist(env, monkeypatch):
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_ENFORCE_ORIGIN", "1")
+
+    monkeypatch.setenv("SFA_PUBLIC_URL", "https://sky.mozuiapp.com")
+    monkeypatch.setenv("SFA_ALLOWED_ORIGINS", "http://129.225.138.42:8100")
+    config.configure()
+    request = _request("::1", {"Origin": "http://129.225.138.42:8100",
+                               "Host": "sky.mozuiapp.com"})
+    assert security.origin_ok(request) is True
+
+
+def test_fixed_code_only_for_listed_emails(env, monkeypatch, client, helpers):
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_DEV_FIXED_CODE_EMAILS", "vip@example.com")
+    monkeypatch.setenv("SFA_DEV_FIXED_CODE", "666666")
+    config.configure()
+
+    other = client.post("/api/v1/email-code", json={"email": "plain@example.com",
+                                                    "purpose": "login"})
+    assert other.status_code == 200
+
+    from sfa_web import codes
+
+    codes.verify("vip@example.com", "login", "666666")  # 固定码直接放行（不抛异常）
+    try:
+        codes.verify("plain@example.com", "login", "666666")
+    except codes.CodeError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("未列入白名单的邮箱不应接受固定码")
+
+
+def test_admin_email_is_promoted_on_login(client, helpers, monkeypatch):
+    response, _ = helpers.register(client, "boss@example.com")
+    assert response.status_code == 303
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_ADMIN_EMAILS", "boss@example.com")
+    config.configure()
+    client.post("/logout", follow_redirects=False)
+    code = helpers.code(client, "boss@example.com", "login")
+    login = client.post("/login", data={"email": "boss@example.com", "code": code},
+                        follow_redirects=False)
+    assert login.status_code == 303
+    assert db.q1("SELECT role FROM users WHERE email = 'boss@example.com'")["role"] == "admin"
