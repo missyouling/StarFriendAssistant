@@ -12,15 +12,25 @@ from pathlib import Path
 from typing import Any
 
 # `app.py` / `desktop_*.py` 故意不在列表里：它们需要 PySide6 与窗口句柄。
+# `harvest_reminder` 也不在列表里：它 import 的 `wol_push` 依赖 Windows 的 msvcrt，
+# 在 Linux 容器里必然 ImportError；其职责由邮件通知（M2）接管。
 CORE_MODULES: tuple[str, ...] = (
     "crops",
     "page_positions",
     "farm",
     "garden_orders",
     "garden_capture",
-    "harvest_reminder",
     "garden_alerts",
 )
+
+# Windows-only 或已裁剪的上游模块，健康检查里单独说明，避免被误判成部署故障。
+UNAVAILABLE_BY_DESIGN: dict[str, str] = {
+    "harvest_reminder": "依赖 wol_push → msvcrt，仅 Windows 可用；Web 版由邮件通知替代",
+    "wol_push": "WOL / Push Kit 已在 Web 版停用",
+    "wol_notifications": "同上",
+    "desktop_ui": "PySide6 桌面界面，容器内不加载",
+    "app": "桌面主程序，含 PySide6 与窗口句柄，容器内不加载",
+}
 
 _CACHE: dict[str, Any] = {}
 _ERROR: str = ""
@@ -73,5 +83,6 @@ def probe() -> dict[str, Any]:
         "root": str(repo_root()),
         "loaded": ok,
         "failed": failed,
+        "by_design": UNAVAILABLE_BY_DESIGN,
         "last_error": _ERROR,
     }

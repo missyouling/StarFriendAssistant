@@ -15,6 +15,7 @@ from . import config, db, mailer, security
 PURPOSES = {"register", "login"}
 MAX_TRIES = 5
 HOURLY_LIMIT = 5
+DAILY_LIMIT = 10
 
 
 class CodeError(Exception):
@@ -47,6 +48,14 @@ def issue(email: str, purpose: str, *, ip: str = "") -> None:
     )
     if recent and recent["n"] >= HOURLY_LIMIT:
         raise CodeError("该邮箱一小时内获取次数过多，请稍后再试")
+
+    daily = db.q1(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'code.issue' AND target = ? "
+        "AND created_at > ?",
+        (email, db.now() - 86400),
+    )
+    if daily and daily["n"] >= DAILY_LIMIT:
+        raise CodeError("该邮箱今日获取次数已达上限，请明天再试")
 
     code = f"{secrets.randbelow(1_000_000):06d}"
     db.ex(

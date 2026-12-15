@@ -72,6 +72,9 @@ class Settings:
     ticket_ttl: int = 300
     max_tasks: int = 8
     app_name: str = "星友助手"
+    hdc_bin: str = ""
+    ocr_bin: str = ""
+    hdc_port_base: int = 20000
 
 
 _S: Settings | None = None
@@ -84,7 +87,7 @@ def _build() -> Settings:
         data_dir=data_dir,
         db_path=Path(_str("SFA_DB", str(data_dir / "sfa.db"))).expanduser(),
         secret_key=secret or secrets.token_urlsafe(48),
-        session_max_age=_int("SFA_SESSION_MAX_AGE", 7 * 24 * 3600),
+        session_max_age=_int("SFA_SESSION_MAX_AGE", 14 * 24 * 3600),
         cookie_secure=_bool("SFA_COOKIE_SECURE", "1"),
         enforce_origin=_bool("SFA_ENFORCE_ORIGIN", "1"),
         public_url=_str("SFA_PUBLIC_URL", "http://127.0.0.1:8100").rstrip("/"),
@@ -110,6 +113,9 @@ def _build() -> Settings:
         ticket_ttl=_int("SFA_TICKET_TTL", 300),
         max_tasks=_int("SFA_MAX_TASKS", 8),
         app_name=_str("SFA_APP_NAME", "星友助手"),
+        hdc_bin=_str("SFA_HDC", ""),
+        ocr_bin=_str("SFA_OCR", ""),
+        hdc_port_base=_int("SFA_HDC_PORT_BASE", 20000),
     )
 
 
