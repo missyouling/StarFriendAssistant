@@ -120,3 +120,4 @@ jobs:
             安装后扫描 https://sky.mozuiapp.com/app/download 的二维码完成配对。
           files: sfa_android/sfa-client-debug.apk
           fail_on_unmatched_files: true
+# 触发说明：本工作流同时响应 sfa_android/** 变更与 android-v* tag。
