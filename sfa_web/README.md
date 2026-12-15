@@ -15,7 +15,7 @@
 
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r sfa_web/requirements.txt
+pip install -r sfa_web/requirements-dev.txt
 
 export SFA_MAIL_MODE=console                       # 验证码写 sfa_web/var/mail.log
 export SFA_COOKIE_SECURE=0 SFA_SECRET_KEY=dev-only
@@ -56,10 +56,15 @@ python -m sfa_web.admin ticket --email a@example.com # 签发票据（联调用�
 ## 5. Docker 部署
 
 ```bash
-cp sfa_web/deploy/.env.example sfa_web/deploy/.env   # 改密钥、域名、SMTP
-docker compose -f sfa_web/deploy/docker-compose.yml up -d --build
+cp sfa_web/.env.example sfa_web/.env               # 改密钥、域名、SMTP
+docker compose -f sfa_web/docker-compose.yml up -d --build
 curl -s localhost:8100/healthz
 ```
+
+镜像基于 `python:3.11-slim`，两阶段构建，非 root（uid 10001）运行，内置 `/healthz` 健康检查。
+CI 见 `.github/workflows/sfa-web-ci.yml`：`sfa-web` 分支每次 push 先跑 `ruff` + `pytest`，
+通过后用 Buildx + GHA 缓存构建并推送到 `ghcr.io/missyouling/starfriendassistant-web`
+（`sfa-web` 与 `sha-<short>` 两个标签）。
 
 frps 需要叠加的配置见 `deploy/frps.toml.fragment`，反代见 `deploy/Caddyfile`。
 容器使用 `network_mode: host`，原因是探测 `127.0.0.1:<remote_port>` 必须与宿主机 frps 共享网络命名空间。
@@ -71,17 +76,24 @@ frps 需要叠加的配置见 `deploy/frps.toml.fragment`，反代见 `deploy/Ca
 | POST | `/api/v1/email-code` | 无（限流） | 发送注册/登录验证码 |
 | POST | `/register` `/login` | 无（限流） | 表单注册与登录 |
 | GET | `/app/connect` | Cookie | 专属配置二维码页 |
+| GET | `/app/config` | Cookie | 应用功能配置 + 任务启停 + 日志面板 |
+| GET | `/app/download` | Cookie | App 下载码 + 一次性配对码 |
+| GET | `/d/app` | 无 | 下载短链，换包只改数据库 |
 | POST | `/api/v1/bind/claim` | 一次性票据 | 扫码后换取设备令牌与隧道参数 |
 | GET | `/api/v1/link/status` | Cookie 或 Bearer | 隧道在线状态 |
 | POST | `/api/v1/link/ping` | Bearer | 设备心跳 |
+| GET/PATCH | `/api/v1/config` | Cookie 或 Bearer | 读配置与白名单 schema / 局部更新 |
+| GET/POST | `/api/v1/task` `/task/start` `/task/stop` | Cookie 或 Bearer | 任务状态与启停 |
+| GET | `/api/v1/logs` `/logs/stream` | Cookie 或 Bearer | 增量日志 / SSE 日志流 |
 | POST | `/plugin/frps/auth` | 共享令牌 | frps 的 Login / NewProxy 回调 |
 | GET | `/healthz` | 无 | 存活探针；`?deep=1` 额外探测业务核心 |
 
-## 7. M1 范围与后续
+## 7. 已交付范围
 
-已交付：目录骨架、数据库与迁移、邮箱验证码 + 邀请码注册、登录、免责声明、绑定票据与设备凭据、frps 回调、连接页二维码、Docker 编排。
+- **M1**：目录骨架、数据库与迁移、邮箱验证码 + 邀请码注册、登录、免责声明、绑定票据与设备凭据、frps 回调、连接页二维码、Docker 编排、CI。
+- **M2**：`adapter/device.py`（hdc 驱动，接口对齐上游 `app.Device`）、`adapter/runner.py`（每用户线程 + 独立 hdc server + 可回收子进程）、`/app/config`（配置 + 任务启停 + 日志面板）、`/app/download`（App 下载码 + 一次性配对码）、`/api/v1/{config,task,logs}`（Cookie 与 Bearer 双通）。
 
-未交付（M2 起）：`/app/config` 配置页、`/app/download` 下载页、任务启停与日志流、`adapter/device.py` 的 hdc 驱动实现与联调、安卓客户端。
+未交付：安卓客户端本体（M3）。`adapter/device.py` 的真机联调依赖真实 hdc 与鸿蒙设备，容器内只做了接口级验证。
 
 ## 8. 已知待实测
 

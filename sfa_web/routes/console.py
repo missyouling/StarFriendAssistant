@@ -1,25 +1,34 @@
-"""登录后的页面：连接（专属配置二维码）。
+"""登录后的页面：连接、应用功能配置、下载。
 
-M1 只交付连接页。配置页与下载页在 M2 追加，路由前缀保持一致：`/app/...`。
+页面只负责渲染与表单落库，执行在 `adapter/runner.py`；任务状态与日志一律走
+`/api/v1/*`，保证 Web 与安卓端看到的是同一份数据。
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import config, db, qr, tunnel, ui
+from .. import config, db, features, qr, store, tunnel, ui
 from . import deps
 
 router = APIRouter(prefix="/app")
 
 
-@router.get("/connect")
-async def connect(request: Request):
+def _guard(request: Request):
+    """统一前置检查：登录 + 免责声明版本。"""
     user = deps.current_user(request)
     if not user:
-        return RedirectResponse("/", status_code=303)
+        return None, RedirectResponse("/", status_code=303)
     if user["disclaimer_version"] != config.get().disclaimer_version:
-        return RedirectResponse("/disclaimer", status_code=303)
+        return None, RedirectResponse("/disclaimer", status_code=303)
+    return user, None
+
+
+@router.get("/connect")
+async def connect(request: Request):
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
 
     device = tunnel.device_for(user["id"]) or tunnel.allocate_port(user["id"])
     ticket = tunnel.issue_ticket(user["id"])
@@ -32,6 +41,7 @@ async def connect(request: Request):
         status=tunnel.link_status(user["id"]),
         qr_svg=qr.svg(ticket["payload"]),
         tunnel_mode=config.frp_auth_mode(),
+        active="connect",
     )
 
 
@@ -50,3 +60,66 @@ async def status(request: Request):
     payload = tunnel.link_status(user["id"])
     payload["server_time"] = db.now()
     return payload
+
+
+# ---------------------------------------------------------------- 配置
+
+@router.get("/config")
+async def config_page(request: Request):
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(
+        request,
+        "config.html",
+        user=user,
+        groups=features.GROUPS,
+        values=store.load(user["id"]),
+        saved=request.query_params.get("saved") == "1",
+        error=request.query_params.get("error", ""),
+        active="config",
+    )
+
+
+@router.post("/config")
+async def config_save(request: Request):
+    deps.browser_guard(request)
+    user = deps.require_user(request)
+    form = await request.form()
+
+    patch: dict[str, object] = {}
+    for item in (*features.RUN_ITEMS, *features.NOTIFY_ITEMS):
+        if item["type"] == "bool":
+            patch[item["key"]] = str(form.get(item["key"], "")).lower() in {"on", "1", "true"}
+        else:
+            patch[item["key"]] = str(form.get(item["key"], "")).strip()
+
+    try:
+        store.save(user["id"], patch)
+    except ValueError as exc:
+        return RedirectResponse(f"/app/config?error={str(exc)}", status_code=303)
+    db.audit("config.save", actor_type="user", actor_id=user["id"], detail="form")
+    return RedirectResponse("/app/config?saved=1", status_code=303)
+
+
+# ---------------------------------------------------------------- 下载
+
+@router.get("/download")
+async def download_page(request: Request):
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+
+    links = store.short_links()
+    app_url = f"{config.get().public_url}/d/app"
+    ticket = tunnel.issue_ticket(user["id"])
+    return ui.render(
+        request,
+        "download.html",
+        user=user,
+        ticket=ticket,
+        qr_app=qr.svg(app_url),
+        qr_conf=qr.svg(ticket["payload"]),
+        app_ready=bool(links["app"]),
+        active="download",
+    )

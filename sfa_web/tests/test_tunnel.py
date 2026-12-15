@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import pytest
-
 from sfa_web import db, security, tunnel
 
 

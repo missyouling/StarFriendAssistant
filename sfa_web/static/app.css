@@ -85,13 +85,14 @@ label {
   margin: 14px 0 6px;
 }
 
-input[type="email"], input[type="text"], input[type="password"] {
+input[type="email"], input[type="text"], input[type="password"],
+input[type="number"], select {
   width: 100%;
   padding: 11px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   font: inherit;
-  background: #fff;
+  background: var(--card);
   color: var(--ink);
 }
 
@@ -215,3 +216,49 @@ button.ghost:disabled { opacity: .55; cursor: not-allowed; }
 
 .legal h2 { margin-top: 22px; }
 .legal p { margin: 8px 0; color: var(--ink-2); }
+
+/* 顶栏导航 */
+.nav { display: flex; gap: 18px; margin-left: auto; margin-right: 18px; font-size: 14px; }
+.nav a { color: var(--ink-2); }
+.nav a.on { color: var(--ink); font-weight: 600; }
+
+/* 日志面板 */
+.logs {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--ink);
+  color: #e8ecf3;
+  border-radius: 8px;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 深色自适应：只换变量，不改布局 */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e7ecf5;
+    --ink-2: #9aa5b6;
+    --line: #2a3140;
+    --bg: #0f131a;
+    --card: #161b24;
+    --accent: #5b8cff;
+    --accent-ink: #0b0f16;
+    --ok: #43c78a;
+    --warn: #d9a13a;
+    --danger: #ef7466;
+  }
+
+  .msg { background: #2a1a1c; border-color: #5a2c2c; }
+  .msg.ok { background: #14251c; border-color: #2c523c; }
+  .badge { background: #1d2430; }
+  .badge.online { background: #14251c; border-color: #2c523c; }
+  .badge.waiting { background: #2a2317; border-color: #4d3d1f; }
+  .notice { background: #16202f; }
+  .qr-box { background: #fff; }
+  .logs { background: #0a0d12; }
+}

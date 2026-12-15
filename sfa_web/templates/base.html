@@ -12,6 +12,11 @@
   <header class="top">
     <a class="brand" href="{{ '/app/connect' if user else '/' }}">{{ app_name }}</a>
     {% if user %}
+    <nav class="nav">
+      <a href="/app/connect" {% if active == 'connect' %}class="on"{% endif %}>连接</a>
+      <a href="/app/config" {% if active == 'config' %}class="on"{% endif %}>配置</a>
+      <a href="/app/download" {% if active == 'download' %}class="on"{% endif %}>下载</a>
+    </nav>
     <form class="inline" method="post" action="/logout">
       <button class="link" type="submit">退出登录</button>
     </form>

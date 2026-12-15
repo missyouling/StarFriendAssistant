@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}下载与配对 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="card">
+  <h1>安卓客户端</h1>
+  <p class="lead">扫码安装客户端。二维码指向固定短链，换包后无需重新印码。</p>
+
+  <div class="qr-box">
+    {{ qr_app | safe }}
+    <p class="hint">
+      {% if app_ready %}
+      扫码或在手机浏览器打开 <code>{{ public_url }}/d/app</code>
+      {% else %}
+      下载地址尚未配置，请联系管理员
+      {% endif %}
+    </p>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h1>配对配置</h1>
+  <p class="lead">安装并打开客户端后，用客户端扫这个码完成配对与隧道配置。</p>
+
+  <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
+    {{ qr_conf | safe }}
+    <p class="hint">有效期 <span id="countdown">--:--</span>，过期请刷新本页重新生成。</p>
+  </div>
+
+  <h2>三步完成</h2>
+  <ol class="steps">
+    <li>安装客户端并允许通知权限（用于常驻保活）。</li>
+    <li>在客户端点「连接」，扫上方配对码。</li>
+    <li>回到「启动」页开始任务，日志与网页端同步。</li>
+  </ol>
+
+  <div class="notice">
+    配对码是一次性的，只包含短期票据，不含任何密钥、端口或服务地址。截图转发给他人等于把当次配对机会交给对方。
+  </div>
+</div>
+{% endblock %}
+{% block script %}<script src="/static/connect.js"></script>{% endblock %}
