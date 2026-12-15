@@ -74,9 +74,7 @@ object MiniJson {
         is Boolean -> value.toString()
         is Int -> value.toString()
         is Long -> value.toString()
-        is Map<*, *> -> mapOf(value.entries.associate { it.key.toString() to it.value }).let {
-            encode(it)
-        }
+        is Map<*, *> -> encode(value.entries.associate { entry -> entry.key.toString() to entry.value })
         else -> "\"" + escape(value.toString()) + "\""
     }
 
