@@ -289,6 +289,33 @@ func tailLog(cacheDir string) string {
 	return ""
 }
 
+// RecentLog 返回 frpc 最近若干行日志（已脱敏）。
+//
+// 为什么需要它：frpc 收到 frps 转来的连接后，会去 dial 本机调试端口；
+// 这一步失败只会写进 frpc 自己的日志，Kotlin 侧看不到。
+// 真机排障时必须把这几行原样展示出来，否则永远在猜"是不是网络隔离"。
+func RecentLog(cacheDir string, lines int) string {
+	if cacheDir == "" || lines <= 0 {
+		return ""
+	}
+	body, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "frpc.log"))
+	if err != nil {
+		return ""
+	}
+	all := strings.Split(strings.TrimRight(string(body), "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	cleaned := make([]string, 0, len(all))
+	for _, line := range all {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		cleaned = append(cleaned, sanitize(line))
+	}
+	return strings.Join(cleaned, "\n")
+}
+
 // Stop 幂等停止，超出 8 秒仍不退出也会返回，避免调用方被拖死。
 func Stop() (string, error) {
 	mu.Lock()

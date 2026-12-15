@@ -73,9 +73,12 @@ private fun SfaApp() {
     var port by remember { mutableStateOf(prefs.getString("hdc_port", "42555") ?: "42555") }
     var keepAlive by remember { mutableStateOf(prefs.getBoolean("keep_alive", true)) }
     var autoReconnect by remember { mutableStateOf(prefs.getBoolean("auto_reconnect", true)) }
-    var probeOnly by remember { mutableStateOf(prefs.getBoolean("probe_only", true)) }
     var running by remember { mutableStateOf(false) }
+    var settingsNotice by remember { mutableStateOf("") }
     val tabs = SfaTab.entries
+
+    var savedHost by remember { mutableStateOf(hostIp) }
+    var savedPort by remember { mutableStateOf(port) }
 
     fun persist() {
         prefs.edit()
@@ -83,7 +86,6 @@ private fun SfaApp() {
             .putString("hdc_port", port)
             .putBoolean("keep_alive", keepAlive)
             .putBoolean("auto_reconnect", autoReconnect)
-            .putBoolean("probe_only", probeOnly)
             .apply()
     }
 
@@ -97,10 +99,19 @@ private fun SfaApp() {
             onPortChange = { port = it; persist() },
             onKeepAliveChange = { keepAlive = it; persist() },
             onAutoReconnectChange = { autoReconnect = it; persist() },
-            probeOnly = probeOnly,
-            onProbeOnlyChange = { probeOnly = it; persist() },
             onUnbind = { showSettings = false; running = false },
-            onBack = { showSettings = false },
+            onBack = {
+                showSettings = false
+                // 只有地址/端口真的变了才提示需要重启隧道，未修改时保持无感
+                val changed = savedHost != hostIp || savedPort != port
+                savedHost = hostIp
+                savedPort = port
+                if (changed && running) {
+                    settingsNotice = "调试地址已更新，请点「重启隧道」生效"
+                } else if (changed) {
+                    settingsNotice = "设置已保存"
+                }
+            },
         )
         return
     }
@@ -128,6 +139,7 @@ private fun SfaApp() {
         Box(Modifier.fillMaxSize().padding(inner)) {
             when (current) {
                 0 -> ConnectScreen(
+                    notice = settingsNotice,
                     hostIp = hostIp,
                     port = port,
                     keepAlive = keepAlive,

@@ -52,12 +52,11 @@ fun SettingsScreen(
     onPortChange: (String) -> Unit,
     onKeepAliveChange: (Boolean) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
-    probeOnly: Boolean,
-    onProbeOnlyChange: (Boolean) -> Unit,
     onUnbind: () -> Unit,
     onBack: () -> Unit,
 ) {
     var confirmUnbind by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf("") }
 
     // 系统侧滑/物理返回键也要能回主页
     BackHandler { onBack() }
@@ -89,10 +88,14 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
 
+        if (toast.isNotBlank()) {
+            Text(toast, style = MaterialTheme.typography.bodySmall, color = Sky.Aurora)
+        }
+
         SectionLabel("宿主机调试地址")
         OutlinedTextField(
             value = hostIp,
-            onValueChange = { onHostChange(it.take(64)) },
+            onValueChange = { onHostChange(it.take(64)); toast = "调试地址已保存" },
             label = { Text("调试 IP") },
             placeholder = { Text("留空走 127.0.0.1") },
             singleLine = true,
@@ -102,7 +105,7 @@ fun SettingsScreen(
         )
         OutlinedTextField(
             value = port,
-            onValueChange = { value -> onPortChange(value.filter { it.isDigit() }.take(5)) },
+            onValueChange = { value -> onPortChange(value.filter { it.isDigit() }.take(5)); toast = "调试端口已保存" },
             label = { Text("调试端口") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -119,12 +122,6 @@ fun SettingsScreen(
         SectionLabel("运行")
         ToggleRow("后台音频保活", "静音前台服务，不占用音频焦点", keepAlive, onKeepAliveChange)
         ToggleRow("自动重连隧道", "断网或切换 Wi-Fi/流量后自动恢复", autoReconnect, onAutoReconnectChange)
-        ToggleRow(
-            "仅诊断不阻断",
-            "本机端口探测失败时仍尝试启动隧道（默认开启，便于定位）",
-            probeOnly,
-            onProbeOnlyChange,
-        )
 
         SectionLabel("设备")
         OutlinedButton(
@@ -166,7 +163,7 @@ private fun ToggleRow(label: String, hint: String, checked: Boolean, onChange: (
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.padding(end = 12.dp)) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = Sky.Text)
             Text(hint, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
         }

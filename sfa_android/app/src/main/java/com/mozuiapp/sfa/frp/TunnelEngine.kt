@@ -5,6 +5,9 @@ interface TunnelEngine {
     fun start(configJson: String): String
     fun stop(): String
     fun status(): String
+
+    /** frpc 最近日志（已脱敏），用于在界面上直接看到 dial 失败原因。 */
+    fun recentLog(cacheDir: String, lines: Int): String
 }
 
 /**
@@ -25,6 +28,18 @@ class FrpcBridge : TunnelEngine {
     override fun stop(): String = invoke("stop") ?: "{\"ok\":true}"
 
     override fun status(): String = invoke("status") ?: "{\"running\":false}"
+
+    override fun recentLog(cacheDir: String, lines: Int): String =
+        invokeInt("recentLog", cacheDir, lines) ?: ""
+
+    private fun invokeInt(name: String, text: String, number: Int): String? = runCatching {
+        val method = clazz?.methods?.firstOrNull {
+            it.name == name && it.parameterCount == 2 &&
+                it.parameterTypes[0] == String::class.java &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        } ?: return null
+        method.invoke(null, text, number) as? String
+    }.getOrNull()
 
     private fun invoke(name: String, vararg args: Any): String? = runCatching {
         val method = clazz?.methods?.firstOrNull {

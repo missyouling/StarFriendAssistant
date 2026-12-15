@@ -67,14 +67,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-private object EngineHolder {
-    val engine = FrpcBridge()
-}
+private typealias LocalTunnel = com.mozuiapp.sfa.frp.TunnelStateHolder.Phase
 
-private enum class LocalTunnel { STOPPED, STARTING, RUNNING, FAILED }
+/** 轻量订阅：不引入 lifecycle-runtime-compose 之外的新依赖。 */
+@Composable
+private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateWithLifecycleCompat(): androidx.compose.runtime.State<T> =
+    androidx.compose.runtime.collectAsState()
 
 @Composable
 fun ConnectScreen(
+    notice: String = "",
     hostIp: String,
     port: String,
     keepAlive: Boolean,
@@ -87,10 +89,13 @@ fun ConnectScreen(
     val store = remember { SecureStore(context) }
     val api = remember { ApiClient(store) }
 
-    var local by remember { mutableStateOf(LocalTunnel.STOPPED) }
+    // 隧道状态以 TunnelStateHolder 为准，切 Tab / 进设置页都不会丢
+    val snapshot by com.mozuiapp.sfa.frp.TunnelStateHolder.state
+        .collectAsStateWithLifecycleCompat()
+    val local = snapshot.phase
     var serverOnline by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf("") }
-    var probeText by remember { mutableStateOf("") }
+    var probeText by remember { mutableStateOf(snapshot.probe) }
 
     fun refreshServer() {
         if (!store.paired()) {
@@ -106,9 +111,8 @@ fun ConnectScreen(
 
     fun stopTunnel(silent: Boolean = false) {
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { EngineHolder.engine.stop() } }
+            withContext(Dispatchers.IO) { com.mozuiapp.sfa.frp.TunnelStateHolder.stop() }
             TunnelService.stop(context)
-            local = LocalTunnel.STOPPED
             serverOnline = false
             onTunnelState(false)
             if (!silent) detail = "隧道已停止"
@@ -119,14 +123,13 @@ fun ConnectScreen(
         val localPort = port.toIntOrNull()
         if (localPort == null || localPort !in 1..65535) {
             detail = "调试端口无效，请在设置里改为 1–65535"
-            local = LocalTunnel.FAILED
+            com.mozuiapp.sfa.frp.TunnelStateHolder.markFailed(detail)
             return
         }
         if (!store.paired()) {
             detail = "尚未绑定，请点右上角扫描配对码"
             return
         }
-        local = LocalTunnel.STARTING
         detail = ""
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -147,34 +150,18 @@ fun ConnectScreen(
                         metadatas = mapOf("secret" to secret),
                         proxyMetadatas = mapOf("user" to obj.optString("user"), "secret" to secret),
                     )
-                    val raw2 = EngineHolder.engine.start(
-                        config.toBridgeJson(localPort, context.cacheDir.absolutePath)
-                    )
-                    // start 返回里带 probe 诊断；解析出来给界面用
-                    val probe = runCatching {
-                        JSONObject(raw2).optJSONObject("probe")
-                    }.getOrNull()
-                    if (probe != null) {
-                        val target = probe.optString("target")
-                        val ok = probe.optBoolean("ok")
-                        val cost = probe.optLong("elapsed")
-                        val reason = probe.optString("error")
-                        probeText = if (ok) {
-                            "本机探测 $target 可达（${cost}ms）"
-                        } else {
-                            "本机探测 $target 失败：$reason（${cost}ms）"
-                        }
-                    }
-                    raw2
+                    com.mozuiapp.sfa.frp.TunnelStateHolder.start(
+                        context,
+                        config.toBridgeJson(localPort, context.cacheDir.absolutePath),
+                    ).getOrThrow()
                 }
             }
+            probeText = com.mozuiapp.sfa.frp.TunnelStateHolder.state.value.probe
             result.onSuccess {
-                local = LocalTunnel.RUNNING
                 onTunnelState(true)
                 if (keepAlive) TunnelService.start(context)
                 refreshServer()
             }.onFailure { error ->
-                local = LocalTunnel.FAILED
                 detail = Redactor.clean(error.message).ifBlank { "隧道启动失败" }
                 onTunnelState(false)
             }
@@ -236,8 +223,9 @@ fun ConnectScreen(
                             delay(1500L * (attempt + 1))
                             val alive = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    org.json.JSONObject(EngineHolder.engine.status())
-                                        .optBoolean("running", false)
+                                    com.mozuiapp.sfa.frp.TunnelStateHolder.sync()
+                                    com.mozuiapp.sfa.frp.TunnelStateHolder.state.value.phase ==
+                                        com.mozuiapp.sfa.frp.TunnelStateHolder.Phase.RUNNING
                                 }.getOrDefault(false)
                             }
                             if (alive) {
@@ -264,6 +252,9 @@ fun ConnectScreen(
     }
 
     LaunchedEffect(Unit) {
+        // 切回连接页/重进 App 时以 Go 侧真实状态为准，避免误显示"未启动"
+        withContext(Dispatchers.IO) { com.mozuiapp.sfa.frp.TunnelStateHolder.sync() }
+        probeText = com.mozuiapp.sfa.frp.TunnelStateHolder.state.value.probe
         refreshServer()
         while (true) {
             delay(6000)
@@ -324,6 +315,9 @@ fun ConnectScreen(
             local == LocalTunnel.RUNNING -> "隧道已建立，正在等待服务端确认。"
             paired -> "点下方按钮启动隧道。"
             else -> "点右上角扫描网页上的配对码完成绑定。"
+        }
+        if (notice.isNotBlank()) {
+            Text(notice, style = MaterialTheme.typography.bodySmall, color = Sky.Aurora)
         }
         if (message.isNotBlank()) {
             Text(message, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
