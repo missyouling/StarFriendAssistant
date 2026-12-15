@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.mozuiapp.sfa.ui.ConnectScreen
 import com.mozuiapp.sfa.ui.SfaTheme
 
 class MainActivity : ComponentActivity() {
@@ -80,12 +81,16 @@ private fun SfaApp() {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(text = tabs[current].label, style = MaterialTheme.typography.headlineMedium)
-            Text(
-                text = tabs[current].hint,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+            if (current == 1) {
+                ConnectScreen()
+            } else {
+                Text(text = tabs[current].label, style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = tabs[current].hint,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
         }
     }
 }

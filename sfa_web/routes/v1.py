@@ -202,3 +202,12 @@ async def logs_stream(request: Request, cursor: int = 0):
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
+
+@router.post("/unbind")
+async def unbind(request: Request):
+    """解绑当前设备：吊销凭据并释放端口，App 侧同时清空本地加密存储。"""
+    user = deps.actor_user(request)
+    removed = tunnel.revoke_device(user["id"])
+    db.audit("device.unbind", actor_type="user", actor_id=user["id"],
+             ip=security.client_ip(request), detail="ok" if removed else "noop")
+    return ok(revoked=removed)
