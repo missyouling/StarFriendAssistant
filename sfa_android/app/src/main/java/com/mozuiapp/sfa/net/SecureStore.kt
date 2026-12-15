@@ -28,13 +28,20 @@ class SecureStore(context: Context) {
         )
     }
 
-    private fun <T> guarded(block: (android.content.SharedPreferences) -> T): T? = try {
-        block(prefs)
-    } catch (error: Exception) {
-        // 解密链路坏掉：彻底清空后重建，宁可让用户重新配对，也不要崩在启动
-        runCatching { app.deleteSharedPreferences(FILE_NAME) }
-        prefs = runCatching { open() }.getOrNull() ?: return null
-        runCatching { block(prefs) }.getOrNull()
+    private fun <T> guarded(block: (android.content.SharedPreferences) -> T): T? {
+        return try {
+            block(prefs)
+        } catch (error: Exception) {
+            // 解密链路坏掉：彻底清空后重建，宁可让用户重新配对，也不要崩在启动
+            runCatching { app.deleteSharedPreferences(FILE_NAME) }
+            val rebuilt = runCatching { open() }.getOrNull()
+            if (rebuilt == null) {
+                null
+            } else {
+                prefs = rebuilt
+                runCatching { block(prefs) }.getOrNull()
+            }
+        }
     }
 
     fun savePairing(token: String, tunnelJson: String) {

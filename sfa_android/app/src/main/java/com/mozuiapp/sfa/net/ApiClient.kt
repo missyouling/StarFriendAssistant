@@ -7,7 +7,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/** 与 sfa_web 的 /api/v1/* 对接；除 claim 外一律 Bearer 鉴权。 */
+/** 与 sfa_web 的 v1 接口对接；除 claim 外一律 Bearer 鉴权。 */
 class ApiClient(private val store: SecureStore) {
 
     private val http = OkHttpClient.Builder()
