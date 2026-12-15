@@ -35,8 +35,8 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import com.mozuiapp.sfa.data.ApiClient
-import com.mozuiapp.sfa.data.SecureStore
+import com.mozuiapp.sfa.net.ApiClient
+import com.mozuiapp.sfa.net.SecureStore
 import com.mozuiapp.sfa.domain.Redactor
 import com.mozuiapp.sfa.domain.TicketParser
 import com.mozuiapp.sfa.domain.TunnelConfig
