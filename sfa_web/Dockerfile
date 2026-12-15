@@ -1,5 +1,5 @@
 # 两阶段构建：先把依赖编成 wheel，运行镜像里不带 build-essential。
-FROM python:3.12-slim AS builder
+FROM python:3.11-slim AS builder
 
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
@@ -7,7 +7,7 @@ COPY sfa_web/requirements.txt ./requirements.txt
 RUN pip wheel --wheel-dir /wheels -r requirements.txt
 
 
-FROM python:3.12-slim
+FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

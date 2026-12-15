@@ -1,0 +1,6 @@
+-r requirements.txt
+
+# 测试与静态检查：只进开发环境与 CI 的 test 任务，不进运行镜像
+pytest==8.3.4
+httpx==0.28.1
+ruff==0.8.4

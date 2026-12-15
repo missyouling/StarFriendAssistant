@@ -1,5 +1,10 @@
 # 运行期数据：数据库、邮件日志、任务日志。绝不入库。
 var/
+# 真实配置含密钥，只提交 .env.example
+.env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/

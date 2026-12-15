@@ -1,0 +1,23 @@
+# 构建上下文是仓库根目录（镜像里要带 farm.py 等业务模块），
+# 但测试、虚拟环境、运行数据、Git 历史都不该进镜像。
+.git
+.gitignore
+.github
+.venv
+venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+sfa_web/var
+sfa_web/.env
+sfa_web/.env.*
+data
+release
+build
+dist
+docs
+assets/page_redetect
+tests/fixtures
+phone_capture
+openspec
