@@ -43,15 +43,10 @@ class WebFarmRunner(FarmRunner):
     order_retry_at = None
     order_failures = 0
     _last_order_status = None
-    auto_tree = False
-    tree = None
     auto_friends = False
     friends = None
     auto_dex = False
     dex = None
-    auto_wish_once = False
-    auto_wish_ten = False
-    wish = None
     _prefs_sig = None
 
     def _emit_notify(self, event, title="", text="", **fields):
@@ -133,40 +128,6 @@ class WebFarmRunner(FarmRunner):
             scheduled = time.strftime("%H:%M:%S", time.localtime(time.time() + due - time.monotonic()))
             self.log(f"花园订单下次检查 {scheduled}。")
         return True
-
-    def _tree_enabled(self):
-        return bool(self.live_setting("auto_tree", getattr(self, "auto_tree", False)))
-
-    def _ensure_tree(self):
-        if self.tree is None:
-            from tree_stars import TreeStars
-
-            self.tree = TreeStars(self, ASSETS / "tree", self.log)
-            self.log("自动收取蒙蒙果树星星已启用：每轮收菜和提交订单后检查。")
-        return self.tree
-
-    def _service_tree(self, image=None, started=None):
-        """检查蒙蒙果树。失败只记日志，不能把种植和订单任务带走。"""
-        if not self._tree_enabled():
-            return False
-        try:
-            tree = self._ensure_tree()
-            if image is None:
-                if getattr(self, "sleeping", False):
-                    if getattr(self, "idle_released", False):
-                        self._relink()
-                    self._wake_cycle()
-                image = self.prepare_garden()
-                started = self.last_capture_started
-            return tree.check(image, started)
-        except FarmStopped:
-            if self.stop.is_set():
-                raise
-            self.log("蒙蒙果树检查时任务暂停，本轮跳过。")
-            return False
-        except Exception as exc:
-            self.log(f"蒙蒙果树摘星未完成（不影响种植/订单）：{exc}")
-            return False
 
     def _home_orders_vision(self):
         vision = getattr(self, "_home_orders", None)
@@ -346,46 +307,6 @@ class WebFarmRunner(FarmRunner):
             self.log(f"图鉴等级奖励领取未完成（不影响种植/订单）：{exc}")
             return False
 
-    def _wish_enabled(self):
-        once = bool(self.live_setting("auto_wish_once", getattr(self, "auto_wish_once", False)))
-        ten = bool(self.live_setting("auto_wish_ten", getattr(self, "auto_wish_ten", False)))
-        return once or ten
-
-    def _ensure_wish(self):
-        if self.wish is None:
-            from wish import WishWisher
-
-            self.wish = WishWisher(self, ASSETS / "wish", self.log)
-            self.log("自动许愿已启用：每轮收菜和提交订单后读积分，满 888 / 7999 自动许愿。")
-        return self.wish
-
-    def _service_wish(self, image=None, started=None):
-        """读积分并许愿。失败只记日志，不能把种植和订单任务带走。"""
-        if not self._wish_enabled():
-            return False
-        try:
-            wish = self._ensure_wish()
-            self.log("许愿：开始检查。")
-            if image is None:
-                if getattr(self, "sleeping", False):
-                    if getattr(self, "idle_released", False):
-                        self._relink()
-                    self._wake_cycle()
-                image = self.prepare_garden()
-                started = self.last_capture_started
-            image = self.ensure_home(image)
-            if image is None:
-                return False
-            return wish.check(image, self.last_capture_started or started)
-        except FarmStopped:
-            if self.stop.is_set():
-                raise
-            self.log("星空许愿检查时任务暂停，本轮跳过。")
-            return False
-        except Exception as exc:
-            self.log(f"星空许愿未完成（不影响种植/订单）：{exc}")
-            return False
-
     # ---------- 运行选项热更新 ----------
     def _prefs_signature(self):
         path = (getattr(self, "paths", None) or {}).get("prefs")
@@ -434,14 +355,10 @@ class WebFarmRunner(FarmRunner):
             if next_at <= now:
                 if order_at is not None:
                     self._service_orders()
-                    self._service_tree(getattr(self, "last_image", None),
-                                       getattr(self, "last_capture_started", None))
                     self._service_friends(getattr(self, "last_image", None),
                                           getattr(self, "last_capture_started", None))
                     self._service_dex(getattr(self, "last_image", None),
                                       getattr(self, "last_capture_started", None))
-                    self._service_wish(getattr(self, "last_image", None),
-                                       getattr(self, "last_capture_started", None))
                     self._sleep_after_order(deadline)
                     continue
                 return
@@ -449,14 +366,10 @@ class WebFarmRunner(FarmRunner):
             now = time.monotonic()
             if order_at is not None and order_at < deadline and now >= order_at - 0.5:
                 self._service_orders()
-                self._service_tree(getattr(self, "last_image", None),
-                                   getattr(self, "last_capture_started", None))
                 self._service_friends(getattr(self, "last_image", None),
                                       getattr(self, "last_capture_started", None))
                 self._service_dex(getattr(self, "last_image", None),
                                   getattr(self, "last_capture_started", None))
-                self._service_wish(getattr(self, "last_image", None),
-                                   getattr(self, "last_capture_started", None))
                 self._sleep_after_order(deadline)
                 continue
             if now >= deadline:
@@ -485,14 +398,10 @@ class WebFarmRunner(FarmRunner):
                     # 每轮种植结束后先读一次订单气泡：有倒计时就记下下次检查时间，
                     # 有绿勾就直接进入订单面板提交。订单失败不能把种植任务带走。
                     self._service_orders(self.last_image, self.last_capture_started)
-                    # 收完作物再看一眼蒙蒙果树；订单提交后也会在 _wait_until 里复查。
-                    self._service_tree(self.last_image, self.last_capture_started)
-                    # 果树之后检查好友红点；同样只在有申请时才动手。
+                    # 收完作物后检查好友红点；同样只在有申请时才动手。
                     self._service_friends(self.last_image, self.last_capture_started)
                     # 最后查一次图鉴红点：有可领的等级奖励就领掉。
                     self._service_dex(self.last_image, self.last_capture_started)
-                    # 图鉴之后再读一眼积分：够数就顺手许愿。
-                    self._service_wish(self.last_image, self.last_capture_started)
                 if not self.retry_soon:
                     if harvested and not planted:
                         self._emit_notify("harvest", kind="harvest", count=harvested,
@@ -503,34 +412,7 @@ class WebFarmRunner(FarmRunner):
                                           minutes=round(seconds / 60))
                 deadline = time.monotonic() + seconds
                 self.log(f"等待 {seconds:g} 秒后再次检查；可随时暂停。")
-                # 采集与休眠的顺序：先采集（元服务还在前台），采集完再关星空；
-                # 只开休眠时不采集，只开采集时不休眠。
-                if self.friend_harvest and not self.retry_soon:
-                    from friend_harvest import FriendHarvester
-
-                    if self.harvest_first:
-                        # 采集要按页面走十几步，别让很短的等待把它截断
-                        deadline = max(deadline, time.monotonic() + 180)
-                    try:
-                        harvest_until = deadline
-                        order_at = self._order_wake_at()
-                        if order_at is not None:
-                            harvest_until = min(harvest_until, max(time.monotonic(), order_at))
-                        FriendHarvester(self).run(harvest_until)
-                    except FarmStopped as exc:
-                        if self.stop.is_set():
-                            raise
-                        # 采集自己停住（额度用完、找不到返回按钮等）：不能把任务一起带走
-                        self.log(f"好友采集没跑完：{exc}")
-                        self._reset_to_garden()
-                    except Exception as exc:
-                        self.log(f"好友采集异常：{exc}")
-                        self._reset_to_garden()
                 if self.close_star and not self.retry_soon:
-                    if self.harvest_first and self.friend_harvest and deadline - time.monotonic() < 30:
-                        # 采集把等待时间吃掉了：补一段休眠，否则关了立刻又拉起
-                        deadline = time.monotonic() + 60
-                        self.log("采集结束，补 1 分钟休眠缓冲。")
                     order_at = self._order_wake_at()
                     if order_at is not None and order_at - time.monotonic() < 60:
                         self.log("花园订单即将到点，等待期先不关闭元服务。")
@@ -870,7 +752,7 @@ class TaskSession:
             pass
 
     def _live_settings(self) -> dict:
-        """每轮都重新读一次偏好文件：好友作物/快速模式/间隔改完立刻生效。"""
+        """每轮都重新读一次偏好文件：运行选项改完立刻生效。"""
         data = {}
         path = self.paths.get("prefs")
         if path:
@@ -879,32 +761,16 @@ class TaskSession:
             except Exception:
                 data = {}
         s = self.settings
-        friend_crop = data.get("friend_crop") or "全部作物"
-        if friend_crop != "全部作物":
-            # 网页端没有录样本的入口：样本缺失就按「全部作物」跑，别整轮停住
-            try:
-                from friend_harvest import friend_crop_sample_path
-
-                if not friend_crop_sample_path(self.paths["data"], friend_crop).is_file():
-                    friend_crop = "全部作物"
-            except Exception:
-                friend_crop = "全部作物"
         return {
             "click_interval_ms": float(data.get("interval_ms", s.get("interval", 0.6) * 1000)),
             "device_batch": bool(data.get("device_batch", s.get("device_batch", True))),
             "grid_model_beta": bool(data.get("grid_model_beta", s.get("grid_model_beta", False))),
             "slow_mode": bool(data.get("slow", s.get("slow", False))),
             "auto_orders": bool(data.get("auto_orders", s.get("auto_orders", False))),
-            "auto_tree": bool(data.get("auto_tree", s.get("auto_tree", False))),
             "auto_friends": bool(data.get("auto_friends", s.get("auto_friends", False))),
             "auto_dex": bool(data.get("auto_dex", s.get("auto_dex", False))),
-            "auto_wish_once": bool(data.get("auto_wish_once", s.get("auto_wish_once", False))),
-            "auto_wish_ten": bool(data.get("auto_wish_ten", s.get("auto_wish_ten", False))),
+            "auto_fertilize": bool(data.get("auto_fertilize", s.get("auto_fertilize", False))),
             "seedbar_scroll_speed": int(data.get("seedbar_scroll_speed", s.get("seedbar_scroll_speed", 600))),
-            "friend_interval_ms": int(data.get("friend_interval_ms", s.get("friend_interval_ms", 100))),
-            "friend_fast_mode": bool(data.get("friend_fast_mode", False)),
-            "friend_crop": friend_crop,
-            "friend_refresh_speed": int(data.get("friend_refresh_speed", 500)),
         }
 
     def _build(self, device):
@@ -921,7 +787,7 @@ class TaskSession:
             click_interval=float(s.get("interval", 0.6)),
             auto_open=bool(s.get("auto_open", True) or s.get("close_star")),
             device_batch=bool(s.get("device_batch", True)),
-            friend_harvest=bool(s.get("friend", False)),
+            friend_harvest=False,  # 好友采集已下线
             overlay_when_star_closed=bool(s.get("overlay_when_closed", False)),
             friend_interval_ms=int(s.get("friend_interval_ms", 100)),
             grid_model_beta=bool(s.get("grid_model_beta", False)),
@@ -934,13 +800,9 @@ class TaskSession:
         runner.device_row = self.device_row  # frp 隧道判断要用 hdc_port/node_name
         runner.screen_off = bool(self.screen_off)
         runner.blink = bool(self.blink)
-        runner.harvest_first = bool(s.get("harvest_first", False))
         runner.auto_orders = bool(s.get("auto_orders", False))
-        runner.auto_tree = bool(s.get("auto_tree", False))
         runner.auto_friends = bool(s.get("auto_friends", False))
         runner.auto_dex = bool(s.get("auto_dex", False))
-        runner.auto_wish_once = bool(s.get("auto_wish_once", False))
-        runner.auto_wish_ten = bool(s.get("auto_wish_ten", False))
         runner.keep_star_short = False
         # 只有 1 / 3 分钟的向日葵值得留在后台常亮；其它作物播完就休眠：
         # 关元服务 → 关屏锁屏 → 等待期回收 hdc 通道，到点自动拉起再种。

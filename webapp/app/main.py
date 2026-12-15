@@ -33,7 +33,6 @@ from worker import hdcpool, limits  # noqa: E402
 from worker.device import Device  # noqa: E402
 from worker.runner import WOL_PORT_BASE  # noqa: E402
 from crops import PRESETS as CROP_PRESETS  # noqa: E402
-from crops import ALL_FRIEND_CROPS, FRIEND_CROP_CHOICES  # noqa: E402
 from crops import canonical_crop_name  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -341,161 +340,11 @@ def _dash_devices(user_id: int) -> list[dict]:
 
 
 # ---------- 好友清单 / 好友仓库 ----------
-FRIEND_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,24}$")
-
-
 def _is_admin(user: dict | None) -> bool:
     if not user:
         return False
     emails = {e.strip().lower() for e in (config.ADMIN_EMAILS or "").split(",") if e.strip()}
     return str(user.get("email") or "").strip().lower() in emails
-
-
-def _my_friends(user_id: int) -> list[dict]:
-    return db.q(
-        "SELECT friend_id, note, created_at FROM user_friends WHERE user_id = ? ORDER BY id DESC",
-        (user_id,),
-    )
-
-
-def _pool_list(q: str = "", limit: int = 300) -> list[dict]:
-    if q:
-        like = f"%{q}%"
-        return db.q(
-            "SELECT friend_id, note, source, uses, created_at FROM friend_pool "
-            "WHERE friend_id LIKE ? OR IFNULL(note,'') LIKE ? "
-            "ORDER BY uses DESC, id DESC LIMIT ?", (like, like, limit))
-    return db.q(
-        "SELECT friend_id, note, source, uses, created_at FROM friend_pool "
-        "ORDER BY uses DESC, id DESC LIMIT ?", (limit,))
-
-
-def _pool_count() -> int:
-    row = db.q1("SELECT COUNT(*) AS n FROM friend_pool")
-    return int(row["n"]) if row else 0
-
-
-def _contribute(friend_id: str, note: str, user_id: int) -> bool:
-    """用户收集到的 ID 自动进公共仓库（已存在就不动），返回是否是新增。"""
-    exists = db.q1("SELECT id FROM friend_pool WHERE friend_id = ?", (friend_id,))
-    if exists:
-        return False
-    db.ex(
-        "INSERT INTO friend_pool(friend_id, note, source, created_by, created_at) "
-        "VALUES (?,?,?,?,?)",
-        (friend_id, note or "", "用户收集", user_id, db.now()),
-    )
-    return True
-
-
-@app.get("/api/friends")
-def api_friends(request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False}, status_code=401)
-    return JSONResponse({"ok": True, "items": _my_friends(user["id"])})
-
-
-@app.post("/api/friends")
-async def api_add_friend(request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "msg": "请求体不是 JSON"})
-    fid = str((body or {}).get("friend_id") or "").strip()
-    note = str((body or {}).get("note") or "").strip()[:40]
-    if not FRIEND_ID_RE.fullmatch(fid):
-        return JSONResponse({"ok": False, "msg": "ID 只能是 3–24 位字母、数字、下划线或短横线"})
-    existed = db.q1("SELECT id FROM user_friends WHERE user_id = ? AND friend_id = ?",
-                    (user["id"], fid))
-    if existed:
-        return JSONResponse({"ok": False, "msg": "这个 ID 已经在你的好友清单里了"})
-    db.ex("INSERT INTO user_friends(user_id, friend_id, note, created_at) VALUES (?,?,?,?)",
-          (user["id"], fid, note, db.now()))
-    added = _contribute(fid, note, user["id"])
-    return JSONResponse({"ok": True, "items": _my_friends(user["id"]),
-                         "pool_contributed": added, "pool_total": _pool_count(),
-                         "msg": "已加入好友清单" + ("，并同步进公共好友仓库" if added else "")})
-
-
-@app.delete("/api/friends/{friend_id}")
-def api_del_friend(request: Request, friend_id: str):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False}, status_code=401)
-    db.ex("DELETE FROM user_friends WHERE user_id = ? AND friend_id = ?", (user["id"], friend_id))
-    return JSONResponse({"ok": True, "items": _my_friends(user["id"])})
-
-
-@app.get("/api/friend-pool")
-def api_friend_pool(request: Request, q: str = ""):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False}, status_code=401)
-    return JSONResponse({"ok": True, "items": _pool_list(q.strip()), "total": _pool_count()})
-
-
-@app.post("/api/friend-pool")
-async def api_pool_import(request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False}, status_code=401)
-    if not _is_admin(user):
-        return JSONResponse({"ok": False, "msg": "只有管理员可以往公共仓库导 ID"})
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "msg": "请求体不是 JSON"})
-    raw = str((body or {}).get("ids") or "")
-    note = str((body or {}).get("note") or "").strip()[:40]
-    tokens = [t for t in re.split(r"[\s,，;；\n\r]+", raw) if t]
-    if not tokens:
-        return JSONResponse({"ok": False, "msg": "没有识别到 ID"})
-    good, bad = 0, []
-    for fid in tokens:
-        if not FRIEND_ID_RE.fullmatch(fid):
-            bad.append(fid)
-            continue
-        if _contribute(fid, note, user["id"]):
-            good += 1
-        else:
-            bad.append(fid)
-    return JSONResponse({"ok": True, "added": good, "skipped": bad[:20],
-                         "items": _pool_list(), "total": _pool_count(),
-                         "msg": f"新增 {good} 个" + (f"，{len(bad)} 个重复或格式不对" if bad else "")})
-
-
-@app.delete("/api/friend-pool/{friend_id}")
-def api_pool_delete(request: Request, friend_id: str):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False}, status_code=401)
-    if not _is_admin(user):
-        return JSONResponse({"ok": False, "msg": "只有管理员可以删除仓库条目"})
-    db.ex("DELETE FROM friend_pool WHERE friend_id = ?", (friend_id,))
-    return JSONResponse({"ok": True, "items": _pool_list(), "total": _pool_count()})
-
-
-@app.post("/api/friend-pool/{friend_id}/claim")
-def api_pool_claim(request: Request, friend_id: str):
-    """把仓库里的 ID 加到自己清单，并给这个 ID 记一次使用。"""
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False}, status_code=401)
-    row = db.q1("SELECT * FROM friend_pool WHERE friend_id = ?", (friend_id,))
-    if not row:
-        return JSONResponse({"ok": False, "msg": "仓库里没有这个 ID"})
-    mine = db.q1("SELECT id FROM user_friends WHERE user_id = ? AND friend_id = ?",
-                 (user["id"], friend_id))
-    if not mine:
-        db.ex("INSERT INTO user_friends(user_id, friend_id, note, created_at) VALUES (?,?,?,?)",
-              (user["id"], friend_id, row["note"] or "", db.now()))
-    db.ex("UPDATE friend_pool SET uses = uses + 1 WHERE friend_id = ?", (friend_id,))
-    return JSONResponse({"ok": True, "items": _my_friends(user["id"]),
-                         "already": bool(mine), "msg": "已在你的清单里" if mine else "已加入好友清单"})
 
 
 @app.get("/api/whoami")
@@ -615,7 +464,6 @@ def console(request: Request):
         "console.html",
         devices=devices,
         crops=[{"name": n, "minutes": m} for n, (m, _f) in CROP_PRESETS.items()],
-        friend_crops=list(FRIEND_CROP_CHOICES),
         prefs=load_farm_settings(user["id"]),
         task=session.snapshot() if session else None,
         version=config.VERSION if hasattr(config, "VERSION") else "",
@@ -624,12 +472,6 @@ def console(request: Request):
         guide=guide,
         user_email=user["email"],
         is_admin=_is_admin(user),
-        friends=_my_friends(user["id"]) if tab == "friend" else [],
-        pool=_pool_list() if tab == "friend" else [],
-        pool_total=_pool_count() if tab == "friend" else 0,
-        job_total=(db.q1("SELECT COUNT(*) AS n FROM friend_jobs WHERE user_id=?",
-                         (user["id"],)) or {"n": 0})["n"] if tab == "friend" else 0,
-        user_share=bool(user.get("share_friends")),
         logs=_tail_log(user["id"], 300) if tab == "device" else [],
     )
 
@@ -1185,22 +1027,14 @@ FARM_DEFAULTS = {
     "auto_recover": True,
     "grid_model_beta": False,
     "auto_orders": False,  # 自动监测并提交花园订单，需在任务选项里显式开启
-    "auto_tree": True,     # 每轮收菜/提交订单后检查蒙蒙果树，有星星就领取
     "auto_friends": True,  # 每轮收菜/提交订单后检查好友红点，有申请就逐个批准
     "auto_dex": True,      # 每轮收菜/提交订单后检查图鉴红点，可领的等级奖励点掉
-    "auto_wish_once": False,  # 每轮收菜后积分≥888 就许愿一次（默认关）
-    "auto_wish_ten": False,   # 每轮收菜后积分≥7999 就许愿十次（默认关）
     "auto_fertilize": False,  # 每轮播种后点作物开肥料条，给作物施肥（默认关）
     "slow": False,
-    "friend": False,
-    "friend_interval_ms": 100,
-    "friend_crop": ALL_FRIEND_CROPS,
-    "friend_fast_mode": False,
     "screen_mode": "awake",  # awake 保持常亮 / off 种植时熄屏 / blink 每轮短暂点亮
     "screen_off": False,     # 兼容旧偏好，由 screen_mode 派生
     "keep_awake": True,
     "blink": False,
-    "harvest_first": False,  # 先采集好友、再休眠（close_star + friend 同时开）
     "notify_planting_blocked": True,
     "notify_disconnect": True,
     "notify_paused": True,
@@ -1223,9 +1057,6 @@ def load_farm_settings(user_id: int) -> dict:
             data.update(json.loads(path.read_text(encoding="utf-8")))
         except Exception:
             pass
-    # 老数据里可能同时开了采集和休眠：没有 harvest_first 就按「二选一」收敛到休眠
-    if data.get("close_star") and data.get("friend") and not data.get("harvest_first"):
-        data["friend"] = False
     mode = str(data.get("screen_mode") or "").lower()
     if mode not in ("awake", "off", "blink"):
         mode = "off" if data.get("screen_off") else "awake"
@@ -1233,50 +1064,25 @@ def load_farm_settings(user_id: int) -> dict:
     data["screen_off"] = mode in ("off", "blink")
     data["blink"] = mode == "blink"
     data["keep_awake"] = mode == "awake"
-    # 指定作物必须有样本图；网页端没有录样本的入口，缺样本时回落到「全部作物」，
-    # 否则采集每轮都会以「请先录入样本」停住。
-    crop = data.get("friend_crop")
-    if crop not in (None, "", ALL_FRIEND_CROPS):
-        try:
-            from friend_harvest import friend_crop_sample_path
-
-            sample = friend_crop_sample_path(config.USER_DATA_ROOT / str(user_id), crop)
-            if not sample.is_file():
-                data["friend_crop"] = ALL_FRIEND_CROPS
-        except Exception:
-            data["friend_crop"] = ALL_FRIEND_CROPS
+    # 好友采集已下线：老配置里的采集开关一律按关处理，避免误触发
+    data["friend"] = False
+    data["harvest_first"] = False
     return data
 
 
 def _apply_wait_rules(data: dict, patch: dict) -> tuple[dict, str]:
-    """等待策略是三选一，屏幕策略也是三选一，这里把互相冲突的勾选纠正掉。
+    """等待策略二选一（保持常亮／成熟前休眠），屏幕策略三选一。
 
     返回 (新偏好, 给用户的提示)。前端勾选后立刻按返回的 settings 重绘。
     """
     tip = ""
-    # 1) 等待策略：采集 / 休眠 / 先采集再休眠
-    if patch.get("harvest_first"):
-        data["harvest_first"] = True
-        data["close_star"] = True
-        data["friend"] = True
-        tip = "已切到「先采集好友、再休眠」"
-    elif "close_star" in patch and patch.get("close_star") and not patch.get("friend"):
-        # 点「成熟前休眠」就把「等待时采集好友」关掉，两者二选一
-        data["close_star"] = True
-        data["friend"] = False
-        data["harvest_first"] = False
-        tip = "已关闭「等待时采集好友」：它与成熟前休眠二选一；想两样都要就用「先采集好友、再休眠」"
-    elif "friend" in patch and patch.get("friend") and not patch.get("close_star"):
-        data["friend"] = True
-        data["close_star"] = False
-        data["harvest_first"] = False
-        tip = "已关闭「成熟前休眠」：它与等待时采集好友二选一"
-    if not data.get("close_star"):
-        data["harvest_first"] = False
-    if patch.get("harvest_first") is False and data.get("close_star"):
-        data["harvest_first"] = False
+    if "close_star" in patch:
+        data["close_star"] = bool(patch.get("close_star"))
+        tip = "等待时关闭元服务并熄屏" if data["close_star"] else "等待时保持常亮"
+    data["friend"] = False
+    data["harvest_first"] = False
 
-    # 2) 屏幕策略：常亮 / 熄屏 / 每轮短暂点亮
+    # 屏幕策略：常亮 / 熄屏 / 每轮短暂点亮
     mode = (patch.get("screen_mode") or "").strip().lower()
     if mode in ("awake", "off", "blink"):
         data["screen_mode"] = mode
@@ -1299,9 +1105,6 @@ def save_farm_settings(user_id: int, patch: dict) -> dict:
     """保存偏好；返回里带 settings 与 tip（前端据此 toast + 重绘）。"""
     data = load_farm_settings(user_id)
     data.update({k: v for k, v in patch.items() if k in FARM_DEFAULTS})
-    # 许愿一次 / 十次互斥：前端已经互斥，这里再兜一层，别让旧数据两个都开着
-    if data.get("auto_wish_once") and data.get("auto_wish_ten"):
-        data["auto_wish_once"] = False
     data, _tip = _apply_wait_rules(data, patch)
     data["_tip"] = _tip
     path = _farm_pref_path(user_id)
@@ -1341,7 +1144,6 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
     minutes = float(pick("minutes", prefs.get("minutes") or 60, float))
     interval_ms = float(pick("interval_ms", prefs.get("interval_ms") or 600, float))
     seedbar_scroll_speed = int(pick("seedbar_scroll_speed", prefs.get("seedbar_scroll_speed") or 600, int))
-    friend_interval_ms = int(pick("friend_interval_ms", prefs.get("friend_interval_ms") or 100, int))
 
     d = db.q1("SELECT * FROM devices WHERE id = ? AND user_id = ?", (device_id, user["id"]))
     if not d:
@@ -1357,13 +1159,8 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
     crop_name = (custom_name or "").strip() or crop
 
     close_star = flag("close_star")
-    friend_on = flag("friend")
-    harvest_first = bool(flag("harvest_first")) and close_star and friend_on
     # 成熟前休眠必须能自己把元服务拉回来，这里自动带上「自动打开」，不再要求用户手动勾。
     auto_open = flag("auto_open") or close_star
-    if close_star and friend_on and not harvest_first:
-        # 二选一：只看休眠。想两样都要，用户会勾「先采集好友、再休眠」。
-        friend_on = False
     screen_mode = (prefs.get("screen_mode") or "").strip().lower()
     if screen_mode not in ("awake", "off", "blink"):
         screen_mode = "off" if prefs.get("screen_off") else "awake"
@@ -1377,43 +1174,30 @@ def _begin_farm_task(user: dict, form, resumed: bool = False, resume_at: float =
         "auto_recover": flag("auto_recover"),
         "grid_model_beta": flag("grid_model_beta"),
         "auto_orders": flag("auto_orders"),
-        "auto_tree": flag("auto_tree"),
         "auto_friends": flag("auto_friends"),
         "auto_dex": flag("auto_dex"),
-        "auto_wish_once": flag("auto_wish_once"),
-        "auto_wish_ten": flag("auto_wish_ten"),
         "auto_fertilize": flag("auto_fertilize"),
-        "friend": friend_on,
-        "friend_interval_ms": max(50, min(3000, int(friend_interval_ms))),
         "slow": flag("slow"),
         "overlay_when_closed": False,
         "close_star": close_star,
-        "harvest_first": harvest_first,
         "screen_mode": screen_mode,
         "keep_awake": screen_mode == "awake",
         "blink": screen_mode == "blink",
         "screen_off": screen_mode in ("off", "blink"),
         "seedbar_scroll_speed": max(100, min(2000, int(seedbar_scroll_speed))),
     }
-    # 许愿一次 / 十次互斥：两个都开着时保留十次，避免语义打架
-    if settings["auto_wish_once"] and settings["auto_wish_ten"]:
-        settings["auto_wish_once"] = False
     save_farm_settings(user["id"], {
         "crop": crop, "custom_name": custom_name.strip(), "minutes": minutes,
         "interval_ms": interval_ms, "seedbar_scroll_speed": settings["seedbar_scroll_speed"],
         "device_batch": settings["device_batch"], "auto_open": settings["auto_open"],
         "auto_recover": settings["auto_recover"], "grid_model_beta": settings["grid_model_beta"],
         "auto_orders": settings["auto_orders"],
-        "auto_tree": settings["auto_tree"],
         "auto_friends": settings["auto_friends"],
         "auto_dex": settings["auto_dex"],
-        "auto_wish_once": settings["auto_wish_once"],
-        "auto_wish_ten": settings["auto_wish_ten"],
         "auto_fertilize": settings["auto_fertilize"],
-        "friend": settings["friend"],
-        "friend_interval_ms": settings["friend_interval_ms"], "slow": settings["slow"],
+        "slow": settings["slow"],
         "overlay_when_closed": settings["overlay_when_closed"], "close_star": settings["close_star"],
-        "harvest_first": settings["harvest_first"], "screen_mode": screen_mode,
+        "screen_mode": screen_mode,
         "keep_awake": settings["keep_awake"], "blink": settings["blink"],
         "screen_off": settings["screen_off"],
         "device_id": device_id,
@@ -1558,151 +1342,6 @@ def _user_device(user, *, snapshot=True):
                  wol_port=WOL_PORT_BASE + user["id"] % 500)
     dev.connect(snapshot=snapshot)
     return dev
-
-
-_FRIEND_DEVICES = {}
-
-
-def _friend_device(user):
-    """好友添加要连着跑好几个账号，别每次都新建 hdc 连接（冷启动要 20 多秒）。"""
-    cached = _FRIEND_DEVICES.get(user["id"])
-    if cached is not None:
-        try:
-            cached.check_connection(cached.device or cached.address, timeout=5)
-            return cached
-        except Exception:
-            _FRIEND_DEVICES.pop(user["id"], None)
-    dev = _user_device(user, snapshot=False)
-    _FRIEND_DEVICES[user["id"]] = dev
-    return dev
-
-
-def _job_view(row):
-    return {"id": row["id"], "account": row["account"], "status": row["status"],
-            "result": row["result"], "tries": row["tries"], "updated_at": row["updated_at"]}
-
-
-@app.get("/api/friend/jobs")
-def api_friend_jobs(request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    rows = db.q("SELECT * FROM friend_jobs WHERE user_id=? ORDER BY id", (user["id"],))
-    groups = {"pending": [], "error": [], "uncertain": [], "done": []}
-    for row in rows:
-        groups.setdefault(row["status"], []).append(_job_view(row))
-    shared = bool(user.get("share_friends"))
-    return JSONResponse({"ok": True, "groups": groups, "total": len(rows),
-                         "share_friends": shared})
-
-
-@app.post("/api/friend/jobs")
-async def api_friend_jobs_add(request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
-    raw = str(body.get("ids") or "")
-    rows_in = [item for item in re.split(r"[\s,，;；]+", raw) if item]
-    if not rows_in:
-        return JSONResponse({"ok": False, "msg": "先填好友 ID"})
-    added = 0
-    skipped = []
-    for account in rows_in[:200]:
-        if not re.fullmatch(r"\d{6,14}", account):
-            skipped.append(account)
-            continue
-        exists = db.q1("SELECT id FROM friend_jobs WHERE user_id=? AND account=?",
-                       (user["id"], account))
-        if exists:
-            db.ex("UPDATE friend_jobs SET status='pending', result='', updated_at=? WHERE id=?",
-                  (db.now(), exists["id"]))
-            added += 1
-            continue
-        db.ex("INSERT INTO friend_jobs (user_id, account, status, result, tries, updated_at) "
-              "VALUES (?,?,'pending','',0,?)", (user["id"], account, db.now()))
-        added += 1
-    # 同时留在「我的好友」清单里，公共仓库按需沉淀
-    for account in rows_in[:200]:
-        if re.fullmatch(r"\d{6,14}", account):
-            db.ex("INSERT INTO user_friends (user_id, friend_id, note, created_at) "
-                  "VALUES (?,?,?,?) ON CONFLICT(user_id, friend_id) DO NOTHING",
-                  (user["id"], account, "", db.now()))
-    msg = f"已加入 {added} 个"
-    if skipped:
-        msg += f"，{len(skipped)} 个格式不对已跳过"
-    return JSONResponse({"ok": True, "msg": msg, "added": added, "skipped": skipped})
-
-
-@app.post("/api/friend/jobs/{jid}/run")
-def api_friend_job_run(jid: int, request: Request):
-    """在手机上真正执行一次加好友；同步返回结果，前端逐个排队调用。"""
-    from worker.friend_add import AccountProblem, ConfirmationUncertain, FriendAdder
-
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    row = db.q1("SELECT * FROM friend_jobs WHERE id=? AND user_id=?", (jid, user["id"]))
-    if not row:
-        return JSONResponse({"ok": False, "msg": "记录不存在"})
-    current = task_manager.get(user["id"])
-    if current is not None and current.snapshot().get("state") in ("running", "starting"):
-        return JSONResponse({"ok": False, "msg": "种植任务正在占用手机，先暂停再添加好友"})
-    status, verdict = "error", ""
-    try:
-        dev = _friend_device(user)
-        verdict = FriendAdder(dev).add(row["account"])
-        status = "done"
-    except ConfirmationUncertain as exc:
-        status, verdict = "uncertain", f"结果待确认：{exc}"
-    except AccountProblem as exc:
-        status, verdict = "error", f"异常跳过：{exc}"
-    except Exception as exc:
-        status, verdict = "error", f"异常跳过：{exc}"
-    db.ex("UPDATE friend_jobs SET status=?, result=?, tries=tries+1, updated_at=? WHERE id=?",
-          (status, verdict[:300], db.now(), jid))
-    if status == "done" and user.get("share_friends"):
-        db.ex("INSERT INTO friend_pool (friend_id, note, source, created_by, uses, created_at) "
-              "VALUES (?,?,?,?,0,?) ON CONFLICT(friend_id) DO NOTHING",
-              (row["account"], "好友添加成功", "friend_add", user["id"], db.now()))
-    return JSONResponse({"ok": status == "done", "status": status, "result": verdict})
-
-
-@app.post("/api/friend/jobs/{jid}/reset")
-def api_friend_job_reset(jid: int, request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    db.ex("UPDATE friend_jobs SET status='pending', result='', updated_at=? WHERE id=? AND user_id=?",
-          (db.now(), jid, user["id"]))
-    return JSONResponse({"ok": True, "msg": "已放回待处理"})
-
-
-@app.delete("/api/friend/jobs/{jid}")
-def api_friend_job_del(jid: int, request: Request):
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    db.ex("DELETE FROM friend_jobs WHERE id=? AND user_id=?", (jid, user["id"]))
-    return JSONResponse({"ok": True, "msg": "已删除"})
-
-
-@app.post("/api/friend/share")
-async def api_friend_share(request: Request):
-    """共享好友开关：只有打开的账号，加成功的好友才会进公共仓库。"""
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
-    on = bool(body.get("on"))
-    db.ex("UPDATE users SET share_friends=? WHERE id=?", (1 if on else 0, user["id"]))
-    return JSONResponse({"ok": True, "msg": "已开启共享" if on else "已关闭共享"})
 
 
 def _wol_snapshot(user) -> dict:
@@ -2096,78 +1735,6 @@ async def api_notify_channel_add(request: Request):
     cid = db.ex("INSERT INTO notify_channels (user_id, kind, endpoint, secret, events, enabled, created_at) "
                 "VALUES (?,?,?,?,?,1,?)", (user["id"], kind, endpoint, secret, json.dumps(events), db.now()))
     return JSONResponse({"ok": True, "id": cid, "msg": "已添加"})
-
-
-@app.post("/api/friend/sample/frame")
-def api_friend_sample_frame(request: Request):
-    """截一张手机当前画面，供用户在网页上点选目标作物、生成采集样本。"""
-    import base64
-
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    try:
-        dev = _user_device(user, snapshot=False)
-        image = dev.screenshot("friend_sample_src")
-    except Exception as exc:
-        return JSONResponse({"ok": False, "msg": f"取手机画面失败：{exc}"})
-    data_dir = config.USER_DATA_ROOT / str(user["id"])
-    data_dir.mkdir(parents=True, exist_ok=True)
-    src = data_dir / "friend_sample_src.png"
-    image.save(src)
-    width, height = image.size
-    small = image.resize((720, int(height * 720 / width)))
-    buffer = io.BytesIO()
-    small.save(buffer, "JPEG", quality=82)
-    return JSONResponse({
-        "ok": True, "w": width, "h": height,
-        "image": "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode(),
-    })
-
-
-@app.post("/api/friend/sample/save")
-async def api_friend_sample_save(request: Request):
-    """把用户点选位置周围的成熟作物裁成 36×28 样本，采集作物选择才会真正生效。"""
-    from PIL import Image
-    import numpy as np
-
-    user = current_user(request)
-    if not user:
-        return JSONResponse({"ok": False, "msg": "请先登录"}, status_code=401)
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"ok": False, "msg": "请求格式不对"}, status_code=400)
-    crop = str(body.get("crop") or "").strip()
-    if crop not in CROP_PRESETS:
-        return JSONResponse({"ok": False, "msg": "先选一个具体作物（不能是「全部作物」）"})
-    data_dir = config.USER_DATA_ROOT / str(user["id"])
-    src = data_dir / "friend_sample_src.png"
-    if not src.is_file():
-        return JSONResponse({"ok": False, "msg": "先取一张手机画面"})
-    try:
-        cx = int(round(float(body.get("x"))))
-        cy = int(round(float(body.get("y"))))
-    except (TypeError, ValueError):
-        return JSONResponse({"ok": False, "msg": "点击位置无效"})
-    with Image.open(src) as image:
-        image = image.convert("RGB")
-        width, height = image.size
-        if not (0 <= cx < width and 0 <= cy < height):
-            return JSONResponse({"ok": False, "msg": "点击位置超出画面"})
-        box = (cx - 18, cy - 14, cx + 18, cy + 14)
-        if box[0] < 0 or box[1] < 0 or box[2] > width or box[3] > height:
-            return JSONResponse({"ok": False, "msg": "太靠边了，点作物中心再试"})
-        sample = image.crop(box)
-    arr = np.asarray(sample)
-    if float(arr.std(axis=(0, 1)).max()) < 12:
-        return JSONResponse({"ok": False, "msg": "这一小块几乎是纯色，没对准作物，重新点一次"})
-    out_dir = data_dir / "friend_crop_templates"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / CROP_PRESETS[crop][1]
-    sample.save(target)
-    return JSONResponse({"ok": True, "msg": f"已保存「{crop}」的采集样本，下一轮采集生效",
-                         "file": target.name})
 
 
 @app.post("/api/notify/email/code")
