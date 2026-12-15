@@ -159,6 +159,7 @@ def claim(ticket: str, *, ip: str = "") -> dict:
 def frp_params(device: dict, secret: str) -> dict:
     cfg = config.get()
     mode = config.frp_auth_mode()
+    proxy_meta = {"user": device["frp_user"], "secret": secret} if mode == "plugin" else {}
     return {
         "mode": mode,
         "server": cfg.frp_server,
@@ -171,6 +172,9 @@ def frp_params(device: dict, secret: str) -> dict:
         # legacy 模式：退回 frps 全局 token。
         "secret": secret if mode == "plugin" else None,
         "token": None if mode == "plugin" else cfg.frp_global_token,
+        # 实测 frp 0.72 的 NewProxy 回调不一定带 content.user，
+        # 因此客户端必须把 user/secret 同时写到代理级 metadatas 里。
+        "proxy_metadatas": proxy_meta,
     }
 
 
@@ -223,8 +227,25 @@ def revoke_device(user_id: int) -> bool:
 
 # ---------------------------------------------------------------- frps 插件
 
+def _plugin_device(user: str, secret: str) -> dict | None:
+    """先按 frp 用户找，找不到再按设备密钥反查。
+
+    frp 0.72 的实测行为：`Login` 的 content 带 `user`，而 `NewProxy` 的 content
+    不一定带（取决于客户端是否在代理上写 user/metadatas）。所以身份解析必须有两条路，
+    否则建代理阶段会误判成「未知用户」。
+    """
+    if user:
+        device = db.q1("SELECT * FROM devices WHERE frp_user = ? AND revoked_at = 0", (user,))
+        if device:
+            return device
+    if secret:
+        return db.q1("SELECT * FROM devices WHERE secret_hash = ? AND revoked_at = 0",
+                     (security.digest(secret),))
+    return None
+
+
 def plugin_login(user: str, secret: str, *, ip: str = "") -> tuple[bool, str]:
-    device = db.q1("SELECT * FROM devices WHERE frp_user = ? AND revoked_at = 0", (user or "",))
+    device = _plugin_device(user, secret)
     if not device:
         return False, "未知用户"
     if not security.matches(device["secret_hash"], secret):
@@ -233,10 +254,12 @@ def plugin_login(user: str, secret: str, *, ip: str = "") -> tuple[bool, str]:
     return True, ""
 
 
-def plugin_new_proxy(user: str, remote_port: int) -> tuple[bool, str]:
-    device = db.q1("SELECT * FROM devices WHERE frp_user = ? AND revoked_at = 0", (user or "",))
+def plugin_new_proxy(user: str, remote_port: int, secret: str = "") -> tuple[bool, str]:
+    device = _plugin_device(user, secret)
     if not device:
         return False, "未知用户"
+    if secret and not security.matches(device["secret_hash"], secret):
+        return False, "凭据无效"
     try:
         port = int(remote_port)
     except (TypeError, ValueError):

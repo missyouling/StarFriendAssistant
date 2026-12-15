@@ -43,6 +43,17 @@ def _metas(content: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _user_name(value: Any) -> str:
+    """frp 0.72 实测：`Login` 的 content.user 是字符串，`NewProxy` 的却是对象。
+
+    NewProxy 的 user 形如 `{"user": "u1", "metas": {...}, "run_id": "..."}`，
+    直接 str() 会把整块内容（含密钥）写进审计，所以这里只取用户名字段。
+    """
+    if isinstance(value, dict):
+        return str(value.get("user") or "")
+    return str(value or "")
+
+
 @router.post("/auth")
 async def auth(request: Request):
     if not _authorized(request):
@@ -53,30 +64,36 @@ async def auth(request: Request):
     except Exception:  # noqa: BLE001 - frps 发来非 JSON 时按协议错误处理
         return reject("请求体不是合法 JSON", 400)
 
-    op = str(body.get("op") or "")
+    op = str(body.get("op") or request.query_params.get("op") or "")
     content = body.get("content") or {}
     if not isinstance(content, dict):
         return reject("content 字段格式错误", 400)
 
     if op == "Login":
-        user = str(content.get("user") or "")
         metas = _metas(content)
+        user = _user_name(content.get("user")) or metas.get("user", "")
         allowed, reason = tunnel.plugin_login(
             user, metas.get("secret", ""), ip=str(content.get("client_address") or "")
         )
         if allowed:
-            db.audit("frp.login", actor_type="device", target=user,
+            db.audit("frp.login", actor_type="device", target=user or "-",
                      ip=str(content.get("client_address") or ""), detail="allowed")
             return JSONResponse(ALLOW)
-        db.audit("frp.login", actor_type="device", target=user, detail=f"rejected:{reason}")
+        db.audit("frp.login", actor_type="device", target=user or "-",
+                 detail=f"rejected:{reason}")
         return reject(reason)
 
     if op == "NewProxy":
-        user = str(content.get("user") or "")
-        allowed, reason = tunnel.plugin_new_proxy(user, content.get("remote_port"))
+        metas = _metas(content)
+        # frp 0.72 实测：NewProxy 的 content.user 是对象，代理级 metadatas 里也带 user/secret
+        user = _user_name(content.get("user")) or metas.get("user", "")
+        allowed, reason = tunnel.plugin_new_proxy(
+            user, content.get("remote_port"), metas.get("secret", "")
+        )
         if allowed:
             return JSONResponse(ALLOW)
-        db.audit("frp.newproxy", actor_type="device", target=user, detail=f"rejected:{reason}")
+        db.audit("frp.newproxy", actor_type="device", target=user or "-",
+                 detail=f"rejected:{reason}")
         return reject(reason)
 
     # 其他算子（Ping/NewWorkConn 等）不拦，交给 frps 自身逻辑。
