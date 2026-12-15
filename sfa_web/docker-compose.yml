@@ -20,12 +20,17 @@ services:
       # hdc 不进镜像。宿主机准备好 Linux 版 hdc 后，取消下面这行注释（推荐挂载而非重构建）。
       # 若宿主机没有该文件却挂着，Docker 会把它当目录建出来，任务会报「不是可执行文件」。
       # - /opt/sfa/bin/hdc:/usr/local/bin/hdc:ro
+      # hdc 3.1.0b 启动时无条件 libusb_init，失败即退出：
+      #   "libusb_init failed ctxUSB is nullptr" → "clsUSBClt Initial failed"
+      # 所以即使只用 TCP 隧道，也必须让 USB 总线可见。
+      - /dev/bus/usb:/dev/bus/usb
     read_only: true
+    # tmpfs 默认属主是 root，而容器用户是 10001；hdc 要写 HOME 与 TMPDIR，
+    # 必须显式指定 uid/gid，否则 hdc server 起不来（Connect server failed）。
     tmpfs:
-      - /tmp
-      # hdc 需要写临时目录与自身状态目录，read_only 下必须显式放开
-      - /home/sfa
-      - /run/user/10001
+      - /tmp:mode=1777,uid=10001,gid=10001
+      - /home/sfa:mode=0700,uid=10001,gid=10001
+      - /run/user/10001:mode=0700,uid=10001,gid=10001
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
