@@ -14,11 +14,12 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# tesseract 与中文包是 main 分支 OCR 链路的硬依赖
+# tesseract 与中文包是 main 分支 OCR 链路的硬依赖；
+# libusb 是 hdc 的动态依赖（即便只用 TCP，加载阶段也会解析该符号）。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
-      ca-certificates tini \
+      libusb-1.0-0 curl ca-certificates tini \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
@@ -26,6 +27,13 @@ COPY --from=builder /wheels /wheels
 COPY sfa_web/requirements.txt /tmp/requirements.txt
 RUN pip install --no-index --find-links=/wheels -r /tmp/requirements.txt \
  && rm -rf /wheels /tmp/requirements.txt
+
+# hdc 不在镜像里，需要外部提供：要么构建期注入，要么用卷挂载（推荐）。
+#   --build-arg HDC_URL=https://内网/hdc
+ARG HDC_URL=""
+RUN if [ -n "$HDC_URL" ]; then \
+      curl -fsSL -o /usr/local/bin/hdc "$HDC_URL" && chmod 0755 /usr/local/bin/hdc; \
+    fi
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin sfa
 
@@ -40,7 +48,8 @@ USER sfa
 ENV SFA_DATA_DIR=/data \
     SFA_DB=/data/sfa.db \
     SFA_BIND_HOST=127.0.0.1 \
-    SFA_BIND_PORT=8100
+    SFA_BIND_PORT=8100 \
+    SFA_HDC=/usr/local/bin/hdc
 
 EXPOSE 8100
 

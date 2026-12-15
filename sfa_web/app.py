@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,25 @@ from .routes import auth, console, links, plugin_frps, v1
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+
+
+def tool_status(configured: str, name: str) -> dict[str, Any]:
+    """确认外部可执行文件是否就绪；只做只读探测，不改任何状态。"""
+    candidate = configured.strip()
+    if candidate and Path(candidate).is_file():
+        resolved = candidate
+    else:
+        resolved = shutil.which(name) or ""
+        if candidate and Path(candidate).is_dir():
+            return {"ok": False, "path": candidate, "detail": "该路径是目录，通常是卷挂载失败"}
+    if not resolved:
+        return {"ok": False, "path": "", "detail": f"未找到 {name}，请挂载或配置路径"}
+    try:
+        done = subprocess.run([resolved, "-v"], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "path": resolved, "detail": type(exc).__name__}
+    text = "\n".join(part for part in (done.stdout, done.stderr) if part).strip()
+    return {"ok": done.returncode == 0, "path": resolved, "detail": text.splitlines()[0][:80] if text else ""}
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -78,7 +99,15 @@ def create_app(**overrides: Any) -> FastAPI:
         }
         if deep:
             payload["core"] = adapter.probe()
-            payload["ok"] = bool(payload["core"]["ok"])
+            payload["tools"] = {
+                "hdc": tool_status(cfg.hdc_bin, "hdc"),
+                "tesseract": tool_status(cfg.ocr_bin, "tesseract"),
+            }
+            # hdc 缺失不影响注册/配置/网页，只影响起任务，所以不拉低整体 ok
+            payload["ready_for_task"] = bool(
+                payload["core"]["ok"] and payload["tools"]["hdc"]["ok"]
+                and payload["tools"]["tesseract"]["ok"]
+            )
         return JSONResponse(payload, status_code=200 if payload["ok"] else 503)
 
     return app

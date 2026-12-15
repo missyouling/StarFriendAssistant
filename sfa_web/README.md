@@ -97,6 +97,7 @@ frps 需要叠加的配置见 `deploy/frps.toml.fragment`，反代见 `deploy/Ca
 
 ## 8. 已知待实测
 
-1. `frps` 版本是否支持 `httpPlugins` 的 `Login` / `NewProxy` 算子（不支持则切 `SFA_FRP_AUTH_MODE=legacy`）。
+1. ~~`frps` 是否支持 `httpPlugins`~~：已在 frp v0.72.1 实测通过（正向放行、错误密钥拒绝、越权端口拒绝），配置见 `deploy/frps.toml.fragment`。注意 0.72 的 `[[httpPlugins]]` 不支持自定义请求头，`SFA_FRP_PLUGIN_TOKEN` 只能靠「只监听 127.0.0.1」替代。
 2. 魔改 frpc 运行环境能否访问手机侧 hdc 端口（`devices.local_ip` 与 `devices.hdc_port` 已预留）。
 3. 无 root 情况下能否自动发现 hdc 随机端口（不可行则由客户端配置页手填）。
+4. `hdc` 不在镜像内：宿主机准备后只读挂载到 `/usr/local/bin/hdc`（`docker-compose.yml` 里有一行注释掉的挂载），或用 `--build-arg HDC_URL=` 构建期注入。`/healthz?deep=1` 的 `ready_for_task` 会明确反映 hdc 是否就位。

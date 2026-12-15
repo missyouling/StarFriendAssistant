@@ -1,0 +1,49 @@
+# frps 侧配置片段（已在 frp v0.72.1 上实测通过，2026-12-15）
+#
+# 用法：把下面内容叠加到你现有的 frps.toml，不要整份替换。
+# 校验命令：./frps verify -c /etc/frps.toml   → 输出 "syntax is ok" 才算对。
+
+bindPort = 7000
+
+# 1) 端口池必须与 sfa-web 的 SFA_FRP_PORT_START / SFA_FRP_PORT_END 完全一致。
+allowPorts = [
+  { start = 10002, end = 10100 }
+]
+
+# 2) 登录与建代理的判定权交给 sfa-web。
+[[httpPlugins]]
+name = "sfa-auth"
+addr = "http://127.0.0.1:8100/plugin/frps"
+path = "/auth"
+ops = ["Login", "NewProxy"]
+
+# 实测踩坑记录（frp v0.72.1）：
+#   1. 这里不能写 headers，任何自定义头字段都会让 frps 启动失败并报
+#      `json: unknown field "headers"`。所以插件鉴权只能靠「只监听 127.0.0.1」，
+#      对外由反代把 /plugin/* 直接 404（见 deploy/Caddyfile）。
+#   2. 这里不能写 log.to / log.level，否则报 `json: unknown field "log"`；
+#      frps 的日志配置请用原有方式或默认值。
+#   3. frps 调用插件时的请求形如 POST /plugin/frps?op=Login&version=0.1.0，
+#      op 同时出现在 query 与 body 中，sfa-web 两种取法都兼容。
+#
+# 客户端（魔改 frpc）应生成的等价配置：
+#
+#   serverAddr = "<SFA_FRP_SERVER>"
+#   serverPort = <SFA_FRP_SERVER_PORT>
+#   user = "u<user_id>"
+#   metadatas.secret = "<设备密钥>"
+#
+#   [[proxies]]
+#   name = "sfa-phone"
+#   type = "tcp"
+#   localIP = "127.0.0.1"
+#   localPort = <手机侧 hdc 端口>
+#   remotePort = <sfa-web 分配的端口>
+#   metadatas.user = "u<user_id>"
+#   metadatas.secret = "<设备密钥>"
+#
+# 为什么代理级还要写一遍 user/secret：实测 NewProxy 回调里 content.user 是对象
+# （形如 {user, metas, run_id}），且代理名会被自动加上 "<user>." 前缀；
+# 代理级 metadatas 让服务端在建立代理时能再校验一次密钥。
+#
+# plugin 模式不要再配 auth.token；legacy 模式才用全局 auth.token。

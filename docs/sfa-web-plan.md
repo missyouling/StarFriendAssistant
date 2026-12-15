@@ -197,6 +197,14 @@ app_settings(key PRIMARY KEY, value)
 - 运行期依赖：`tesseract-ocr` + `chi-sim` + `eng` 语言包（`main` 的 OCR 链路刚需）、`tini`。
 - 非 root（uid 10001）、`read_only: true`、`no-new-privileges`、`PYTHONDONTWRITEBYTECODE=1`。
 - 健康检查打 `/healthz`；`?deep=1` 才会加载业务核心（约 1 秒，不进探针）。
+- **hdc 不进镜像**（实测镜像内无 `hdc`，`tesseract` 在 `/usr/bin/tesseract`）。集成方式二选一：
+  1. 推荐：宿主机准备 `/opt/sfa/bin/hdc`，compose 只读挂载到 `/usr/local/bin/hdc`，`SFA_HDC=/usr/local/bin/hdc`。
+  2. 可选：`docker build --build-arg HDC_URL=<内网地址>/hdc` 构建期注入（Dockerfile 已支持）。
+- `libusb-1.0-0` 已加入镜像：hdc 即使只用 TCP，加载阶段也会解析 libusb 符号。
+- Linux 版 hdc 的来源（事实依据：上游 `feat/web` 的 `install_hdc_arm.sh`）：华为官方 SDK 包
+  `https://repo.huaweicloud.com/harmonyos/os/5.0.1-Release/ohos-sdk-windows_linux-public.tar.gz`
+  内的 `linux/toolchains-linux-x64-5.0.1.111-Release.zip` → `toolchains/hdc`。
+  该包约 2.5 GB，且 hdc 是 **x86_64** 二进制；在 ARM 主机上上游用 `qemu-user-static` 转译运行。
 
 ### 8.2 编排
 
@@ -270,9 +278,38 @@ app_settings(key PRIMARY KEY, value)
 
 ---
 
-## 12. 待实测项（优先于对外承诺）
+## 12. 门禁实测结论（2026-12-15，VM 实测）
 
-1. **frps 的 `httpPlugins` 支持度**：`Login` / `NewProxy` 算子与 `allowPorts` 语法需按现网版本核对。不支持时把 `SFA_FRP_AUTH_MODE` 切到 `legacy`（代码已按两种模式分流并有单测），安全性降一档。
+### 12.1 frps 的 httpPlugins：**支持，可用为主方案**
+
+在 VM 上用官方 `frp v0.72.1` 起临时 frps + frpc，指向容器内的 sfa-web，三项用例全部符合预期：
+
+| 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| 正确设备凭据 + 自己的端口 | 通过 | frpc `login to server success` / `start proxy success`；经 `127.0.0.1:10500` 取到 sfa-web 的 `/healthz` JSON |
+| 错误设备密钥 | 拒绝 | frpc 报 `login to the server failed: 凭据无效`（服务端 reject_reason 原样透传） |
+| 越权占用他人端口（10507） | 拒绝 | frpc 报 `start error: 端口不属于该账号`，且该端口未监听 |
+
+实测暴露的两个协议细节（已修）：
+
+1. `NewProxy` 的 `content.user` 是**对象**（`{user, metas, run_id}`），不是字符串；直接 `str()` 会把密钥写进审计。已改为只取用户名字段。
+2. `[[httpPlugins]]` **不支持自定义请求头**（`headers`/`header`/`httpHeaders` 均报 unknown field），因此 `SFA_FRP_PLUGIN_TOKEN` 在 frps 0.72 上无法启用；插件鉴权改为「只监听 127.0.0.1 + 反代 404 `/plugin/*`」。若 frps 与 sfa-web 跨机部署，必须让插件端口不对外。
+
+另：frps 0.72 不接受 `log.to`/`log.level` 这两个键，片段里已删。
+
+配置片段见 `sfa_web/deploy/frps.toml.fragment`（可直接 `frps verify -c` 校验）。
+
+### 12.2 Linux 版 hdc：**镜像内没有，按挂载方案集成**
+
+实测 `docker run --rm sfa-web:m2 which hdc` → 无；`tesseract` 已在 `/usr/bin/tesseract`。
+Dockerfile 已加 `libusb-1.0-0`、`curl`、可选的 `HDC_URL` 构建参数与 `SFA_HDC` 默认值；
+compose 里保留一行注释掉的只读挂载。`/healthz?deep=1` 现在会返回 `tools.hdc`、`tools.tesseract` 与 `ready_for_task`，缺 hdc 时不会让整体探针失败，只把 `ready_for_task` 置 false。
+
+---
+
+## 13. 待实测项（优先于对外承诺）
+
+1. ~~**frps 的 `httpPlugins` 支持度**~~：已在 frp 0.72.1 实测通过，见 12.1；现网若是更老版本（<0.52 无 TOML 插件配置）才需要切 `SFA_FRP_AUTH_MODE=legacy`，切换前请先 `frps verify` 确认语法。
 2. **魔改 frpc 的 loopback 可达性**：若客户端跑在鸿蒙的安卓兼容层里，`127.0.0.1` 未必能到宿主 hdc 端口。`devices.local_ip` 已预留，可改成手机自身 IP 兜底。
 3. **hdc 随机端口自动发现**：无 root 前提下能否枚举并识别 hdc 握手尚未验证；不可行则由客户端配置页手填，写入 `devices.hdc_port`。
 

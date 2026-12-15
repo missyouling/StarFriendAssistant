@@ -26,6 +26,13 @@ def test_healthz_deep_loads_upstream_core(client):
     assert "app" not in body["core"]["loaded"]
 
 
+def test_healthz_deep_reports_tools(client):
+    body = client.get("/healthz?deep=1").json()
+    assert set(body["tools"]) == {"hdc", "tesseract"}
+    assert "ready_for_task" in body
+    assert isinstance(body["tools"]["hdc"]["ok"], bool)
+
+
 def test_meta_reports_email_only_notifications(client):
     body = client.get("/api/v1/meta").json()
     assert body["notify_channels"] == ["email"]
