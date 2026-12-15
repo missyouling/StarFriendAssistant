@@ -130,12 +130,21 @@ fun ConnectScreen() {
                         remotePort = obj.optInt("remote_port"),
                         localIp = if (wlanMode) wlanIp else "127.0.0.1",
                         hdcPort = value,
+                        // Login 回调只读 content.metas，必须把 secret 写进顶层 metadatas，
+                        // 否则服务端插件判为"凭据无效"（真机首连就是这么被拒的）
+                        metadatas = mapOf("secret" to obj.optString("secret")),
                         proxyMetadatas = mapOf(
                             "user" to obj.optString("user"),
                             "secret" to obj.optString("secret"),
                         ),
                     )
-                    EngineHolder.engine.start(config.toBridgeJson(value, context.cacheDir.absolutePath))
+                    EngineHolder.engine.start(
+                        config.toBridgeJson(
+                            value,
+                            context.cacheDir.absolutePath,
+                            metadatas = mapOf("secret" to obj.optString("secret")),
+                        )
+                    )
                 }
             }
             result.onSuccess {

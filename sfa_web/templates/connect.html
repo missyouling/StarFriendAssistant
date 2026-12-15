@@ -18,7 +18,7 @@
     </span>
   </div>
   <div class="meta"><span>设备名称</span><span>{{ device.name }}</span></div>
-  <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ device.last_seen_at or '尚无' }}</span></div>
+  <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
   <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
 
   <h2>使用步骤</h2>

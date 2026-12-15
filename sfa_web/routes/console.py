@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
@@ -13,6 +15,17 @@ from .links import apk_info
 from . import deps
 
 router = APIRouter(prefix="/app")
+
+
+def _fmt_ts(value) -> str:
+    """把 Unix 秒格式化成可读本地时间；0/空值显示"尚无"。"""
+    try:
+        stamp = int(value or 0)
+    except (TypeError, ValueError):
+        return "尚无"
+    if stamp <= 0:
+        return "尚无"
+    return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _guard(request: Request):
@@ -40,6 +53,7 @@ async def connect(request: Request):
         device=device,
         ticket=ticket,
         status=tunnel.link_status(user["id"]),
+        last_seen_text=_fmt_ts((tunnel.link_status(user["id"]) or {}).get("last_seen")),
         qr_svg=qr.svg(ticket["payload"]),
         tunnel_mode=config.frp_auth_mode(),
         active="connect",
