@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,11 +70,6 @@ import org.json.JSONObject
 
 private typealias LocalTunnel = com.mozuiapp.sfa.frp.TunnelStateHolder.Phase
 
-/** 轻量订阅：不引入 lifecycle-runtime-compose 之外的新依赖。 */
-@Composable
-private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateWithLifecycleCompat(): androidx.compose.runtime.State<T> =
-    androidx.compose.runtime.collectAsState()
-
 @Composable
 fun ConnectScreen(
     notice: String = "",
@@ -90,8 +86,7 @@ fun ConnectScreen(
     val api = remember { ApiClient(store) }
 
     // 隧道状态以 TunnelStateHolder 为准，切 Tab / 进设置页都不会丢
-    val snapshot by com.mozuiapp.sfa.frp.TunnelStateHolder.state
-        .collectAsStateWithLifecycleCompat()
+    val snapshot by com.mozuiapp.sfa.frp.TunnelStateHolder.state.collectAsState()
     val local = snapshot.phase
     var serverOnline by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf("") }
