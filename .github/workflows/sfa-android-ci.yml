@@ -3,6 +3,8 @@ name: sfa-android ci
 # 只处理安卓客户端目录，避免与 sfa-web 的 CI 相互触发。
 on:
   push:
+    # 只写 tags 会让 GitHub 忽略分支推送（本轮实际踩到），必须同时声明 branches。
+    branches: ["sfa-web"]
     paths:
       - "sfa_android/**"
       - ".github/workflows/sfa-android-ci.yml"
