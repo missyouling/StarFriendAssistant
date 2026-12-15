@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import threading
@@ -167,7 +168,19 @@ def origin_ok(request: Request) -> bool:
     if forwarded_host:
         candidates.add(forwarded_host.lower())
     candidates.discard("")
-    return origin_host in candidates
+    allowed = origin_host in candidates
+    if not allowed:
+        logging.getLogger("sfa.security").warning(
+            "origin_rejected origin=%r origin_host=%r allowed_hosts=%s host=%r "
+            "referer=%r xfh=%r xfp=%r sec_fetch_site=%r peer=%r base_url=%r public_url=%r",
+            origin, origin_host, sorted(candidates),
+            request.headers.get("host"), request.headers.get("referer"),
+            request.headers.get("x-forwarded-host"), request.headers.get("x-forwarded-proto"),
+            request.headers.get("sec-fetch-site"),
+            (request.client.host if request.client else ""),
+            str(request.base_url), config.get().public_url,
+        )
+    return allowed
 
 
 def bearer_token(request: Request) -> str:

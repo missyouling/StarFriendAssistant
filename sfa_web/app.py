@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 from pathlib import Path
@@ -54,6 +55,13 @@ SECURITY_HEADERS = {
 def create_app(**overrides: Any) -> FastAPI:
     cfg = config.configure(**overrides)
     db.init()
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("sfa.startup").info(
+        "config public_url=%s enforce_origin=%s allowed_origins=%s cookie_secure=%s bind=%s",
+        cfg.public_url, cfg.enforce_origin, list(cfg.allowed_origins),
+        cfg.cookie_secure, f"{cfg.data_dir}",
+    )
 
     app = FastAPI(
         title=cfg.app_name,
