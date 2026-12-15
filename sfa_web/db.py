@@ -1,0 +1,198 @@
+"""SQLite 数据层：连接、建表、幂等迁移、三个查询入口。
+
+约定
+----
+- 每个函数自开连接，不做跨调用连接复用；SQLite WAL 下这足够快，也避免线程共享问题。
+- 需要「读-改-写」原子性的地方（分配端口、核销邀请码与票据）一律走 `tx()`，内部 `BEGIN IMMEDIATE`。
+- 迁移失败必须抛错让进程起不来，不允许静默跳过 —— 静默跳过会在生产上留下半张表。
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+from . import config
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    email              TEXT    NOT NULL UNIQUE,
+    role               TEXT    NOT NULL DEFAULT 'user',
+    status             TEXT    NOT NULL DEFAULT 'active',
+    session_ver        INTEGER NOT NULL DEFAULT 1,
+    disclaimer_version TEXT    NOT NULL DEFAULT '',
+    disclaimer_at      INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    last_login_at      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS invites (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT    NOT NULL UNIQUE,
+    max_uses    INTEGER NOT NULL DEFAULT 1,
+    used_count  INTEGER NOT NULL DEFAULT 0,
+    expires_at  INTEGER NOT NULL,
+    created_by  INTEGER,
+    note        TEXT    NOT NULL DEFAULT '',
+    revoked_at  INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invite_uses (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    invite_id  INTEGER NOT NULL,
+    user_id    INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(invite_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS verify_codes (
+    email      TEXT    NOT NULL,
+    purpose    TEXT    NOT NULL,
+    code_hash  TEXT    NOT NULL,
+    expires_at INTEGER NOT NULL,
+    tries      INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (email, purpose)
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_hash TEXT    NOT NULL UNIQUE,
+    user_id     INTEGER NOT NULL,
+    purpose     TEXT    NOT NULL DEFAULT 'bind',
+    expires_at  INTEGER NOT NULL,
+    used_at     INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    name         TEXT    NOT NULL DEFAULT '我的手机',
+    platform     TEXT    NOT NULL DEFAULT 'android',
+    token_hash   TEXT    NOT NULL UNIQUE,
+    secret_hash  TEXT    NOT NULL,
+    frp_user     TEXT    NOT NULL UNIQUE,
+    remote_port  INTEGER NOT NULL UNIQUE,
+    local_ip     TEXT    NOT NULL DEFAULT '127.0.0.1',
+    hdc_port     INTEGER,
+    last_seen_at INTEGER NOT NULL DEFAULT 0,
+    revoked_at   INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS devices_one_active_per_user
+    ON devices(user_id) WHERE revoked_at = 0;
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_type TEXT    NOT NULL DEFAULT 'system',
+    actor_id   INTEGER NOT NULL DEFAULT 0,
+    action     TEXT    NOT NULL,
+    target     TEXT    NOT NULL DEFAULT '',
+    ip         TEXT    NOT NULL DEFAULT '',
+    detail     TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS audit_log_created ON audit_log(created_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def _connect() -> sqlite3.Connection:
+    path = Path(config.get().db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+@contextmanager
+def tx() -> Iterator[sqlite3.Connection]:
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+def q(sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    conn = _connect()
+    try:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def q1(sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
+    rows = q(sql, params)
+    return rows[0] if rows else None
+
+
+def ex(sql: str, params: Sequence[Any] = ()) -> int:
+    conn = _connect()
+    try:
+        return conn.execute(sql, params).lastrowid
+    finally:
+        conn.close()
+
+
+def init() -> None:
+    """建表 + 迁移。幂等；版本不匹配又没有迁移路径时直接抛错。"""
+    conn = _connect()
+    try:
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"数据库版本 {current} 高于代码版本 {SCHEMA_VERSION}，请升级服务端而不是降级数据库。"
+            )
+        conn.executescript(SCHEMA)
+        if current < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    finally:
+        conn.close()
+
+
+def setting(key: str, default: str = "") -> str:
+    row = q1("SELECT value FROM app_settings WHERE key = ?", (key,))
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    ex(
+        "INSERT INTO app_settings(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def audit(action: str, *, actor_type: str = "system", actor_id: int = 0,
+          target: str = "", ip: str = "", detail: str = "") -> None:
+    ex(
+        "INSERT INTO audit_log(actor_type, actor_id, action, target, ip, detail, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (actor_type, actor_id, action, target, ip, detail[:2000], now()),
+    )

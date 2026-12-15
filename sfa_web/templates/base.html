@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="{{ '/app/connect' if user else '/' }}">{{ app_name }}</a>
+    {% if user %}
+    <form class="inline" method="post" action="/logout">
+      <button class="link" type="submit">退出登录</button>
+    </form>
+    {% endif %}
+  </header>
+
+  <main class="wrap">
+    {% block body %}{% endblock %}
+  </main>
+
+  <footer class="foot">
+    <a href="/disclaimer">免责声明</a><span>·</span><span>仅供个人使用</span>
+  </footer>
+  {% block script %}{% endblock %}
+</body>
+</html>

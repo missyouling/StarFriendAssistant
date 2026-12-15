@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}连接设备 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="card">
+  <h1>连接设备</h1>
+  <p class="lead">用安卓端扫码即可完成绑定与隧道配置。二维码不含任何密钥或服务端参数，扫一次即失效。</p>
+
+  <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
+    {{ qr_svg | safe }}
+    <p class="hint">二维码 <span id="countdown">--:--</span> 后失效，失效后刷新本页即可重新生成。</p>
+  </div>
+
+  <h2>设备状态</h2>
+  <div class="meta">
+    <span>隧道</span>
+    <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
+      {{ '在线' if status.online else '等待手机上线' }}
+    </span>
+  </div>
+  <div class="meta"><span>设备名称</span><span>{{ device.name }}</span></div>
+  <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ device.last_seen_at or '尚无' }}</span></div>
+  <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
+
+  <h2>使用步骤</h2>
+  <ol class="steps">
+    <li>在手机安装本服务的安卓客户端，打开后选择「连接」。</li>
+    <li>扫描上方二维码，客户端会自动换取凭据并启动隧道。</li>
+    <li>手机顶部出现常驻通知即表示通道已建立，本页状态会变为「在线」。</li>
+    <li>回到客户端「启动」页即可开始，运行日志在「日志」页查看。</li>
+  </ol>
+
+  <div class="notice">
+    二维码过期不必担心：每刷新一次都会生成新的一次性票据，旧票据立即作废。请不要把二维码截图转发给任何人。
+  </div>
+
+  <form method="post" action="/app/reconnect">
+    <button class="primary" type="submit">重新生成配置（旧凭据立即失效）</button>
+  </form>
+</div>
+{% endblock %}
+{% block script %}<script src="/static/connect.js"></script>{% endblock %}

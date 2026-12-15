@@ -1,0 +1,89 @@
+"""frps 回调接口：让 frps 在客户端登录与建立代理时来问本服务。
+
+为什么必须走插件
+----------------
+frps 自带的 `auth.token` 是全局的：所有用户共用一个密钥，谁泄露谁全泄露。
+`httpPlugins` 把判定权交给本服务，于是可以做到「每设备独立密钥 + 端口归属校验」。
+
+请求/响应格式按 frp 服务端插件协议实现；两种字段名（`metas` / `metadatas`）都接受，
+因为不同版本的客户端配置键叫 `metadatas`，而插件侧 payload 里叫 `metas`。
+"""
+from __future__ import annotations
+
+import hmac
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from .. import config, db, security, tunnel
+
+router = APIRouter(prefix="/plugin/frps")
+
+ALLOW = {"reject": False, "unchange": True}
+
+
+def reject(reason: str, status: int = 200) -> JSONResponse:
+    return JSONResponse({"reject": True, "reject_reason": reason}, status_code=status)
+
+
+def _authorized(request: Request) -> bool:
+    expected = config.get().frp_plugin_token
+    if not expected:
+        return True
+    supplied = request.headers.get("x-sfa-plugin-token") or request.query_params.get("k") or ""
+    return hmac.compare_digest(expected, supplied)
+
+
+def _metas(content: dict[str, Any]) -> dict[str, Any]:
+    for key in ("metas", "metadatas"):
+        value = content.get(key)
+        if isinstance(value, dict):
+            return {str(k): str(v) for k, v in value.items()}
+    return {}
+
+
+@router.post("/auth")
+async def auth(request: Request):
+    if not _authorized(request):
+        return reject("插件令牌校验失败", 403)
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - frps 发来非 JSON 时按协议错误处理
+        return reject("请求体不是合法 JSON", 400)
+
+    op = str(body.get("op") or "")
+    content = body.get("content") or {}
+    if not isinstance(content, dict):
+        return reject("content 字段格式错误", 400)
+
+    if op == "Login":
+        user = str(content.get("user") or "")
+        metas = _metas(content)
+        allowed, reason = tunnel.plugin_login(
+            user, metas.get("secret", ""), ip=str(content.get("client_address") or "")
+        )
+        if allowed:
+            db.audit("frp.login", actor_type="device", target=user,
+                     ip=str(content.get("client_address") or ""), detail="allowed")
+            return JSONResponse(ALLOW)
+        db.audit("frp.login", actor_type="device", target=user, detail=f"rejected:{reason}")
+        return reject(reason)
+
+    if op == "NewProxy":
+        user = str(content.get("user") or "")
+        allowed, reason = tunnel.plugin_new_proxy(user, content.get("remote_port"))
+        if allowed:
+            return JSONResponse(ALLOW)
+        db.audit("frp.newproxy", actor_type="device", target=user, detail=f"rejected:{reason}")
+        return reject(reason)
+
+    # 其他算子（Ping/NewWorkConn 等）不拦，交给 frps 自身逻辑。
+    return JSONResponse(ALLOW)
+
+
+@router.get("/health")
+async def health():
+    return {"ok": True, "mode": config.frp_auth_mode(),
+            "token_required": bool(config.get().frp_plugin_token)}

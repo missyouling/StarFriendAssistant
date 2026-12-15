@@ -1,0 +1,21 @@
+# 反向代理：容器只监听 127.0.0.1:8100，由 Caddy 终止 TLS。
+# 替换 sfa.example.com 为你自己的域名。
+
+sfa.example.com {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# 管理面留在本机：frps 回调与健康检查不对外
+	@internal path /plugin/* /healthz
+	respond @internal 404
+
+	reverse_proxy 127.0.0.1:8100 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}

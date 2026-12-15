@@ -1,0 +1,1 @@
+"""路由包：auth（页面登录注册）、console（登录后页面）、v1（机器接口）、plugin_frps（frps 回调）。"""

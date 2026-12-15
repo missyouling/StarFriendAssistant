@@ -1,0 +1,183 @@
+"""注册、登录、免责声明。
+
+账号模型：无密码。**邮箱持有即身份**，注册必须同时具备「邮箱验证码」与「有效邀请码」。
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
+
+from .. import codes, config, db, security, tunnel, ui
+from . import deps
+
+router = APIRouter()
+
+
+def _field(form, key: str) -> str:
+    value = form.get(key)
+    return str(value).strip() if value is not None else ""
+
+
+def _landing(user: dict | None) -> str:
+    return "/app/connect" if user else "/"
+
+
+@router.get("/")
+async def index(request: Request):
+    user = deps.current_user(request)
+    if user:
+        return RedirectResponse("/app/connect", status_code=303)
+    return ui.render(request, "login.html")
+
+
+@router.get("/login")
+async def login_page(request: Request):
+    return RedirectResponse("/", status_code=303)
+
+
+@router.post("/login")
+async def login(request: Request):
+    deps.browser_guard(request)
+    form = await request.form()
+    email = security.normalize_email(_field(form, "email"))
+    code = _field(form, "code")
+    ip = security.client_ip(request)
+
+    if not security.limiter.allow("login-ip", ip or "-", 30, 3600):
+        return ui.render(request, "login.html", email=email,
+                         error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429)
+
+    try:
+        if not security.valid_email(email):
+            raise ValueError("邮箱格式不正确")
+        codes.verify(email, "login", code)
+    except (ValueError, codes.CodeError) as exc:
+        return ui.render(request, "login.html", email=email, error=str(exc),
+                         codes_enabled=True, status_code=400)
+
+    user = db.q1("SELECT * FROM users WHERE email = ?", (email,))
+    if not user:
+        return ui.render(request, "login.html", email=email, error="该邮箱尚未注册，请先完成注册",
+                         codes_enabled=True, status_code=400)
+    if user["status"] != "active":
+        return ui.render(request, "login.html", email=email, error="账号已被停用，请联系管理员",
+                         codes_enabled=True, status_code=403)
+
+    db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
+    db.audit("user.login", actor_type="user", actor_id=user["id"], target=email, ip=ip)
+
+    target = "/app/connect" if user["disclaimer_version"] == config.get().disclaimer_version else "/disclaimer"
+    response = RedirectResponse(target, status_code=303)
+    deps.set_session(response, user)
+    return response
+
+
+@router.get("/register")
+async def register_page(request: Request):
+    return ui.render(request, "register.html", codes_enabled=True)
+
+
+@router.post("/register")
+async def register(request: Request):
+    deps.browser_guard(request)
+    form = await request.form()
+    email = security.normalize_email(_field(form, "email"))
+    code = _field(form, "code")
+    invite = _field(form, "invite").upper()
+    agree = _field(form, "agree") in {"on", "1", "true"}
+    ip = security.client_ip(request)
+
+    def fail(message: str, status_code: int = 400):
+        return ui.render(request, "register.html", email=email, invite=invite,
+                         error=message, codes_enabled=True, status_code=status_code)
+
+    if not security.limiter.allow("register-ip", ip or "-", 20, 3600):
+        return fail("尝试过于频繁，请稍后再试", 429)
+    if not security.valid_email(email):
+        return fail("邮箱格式不正确")
+    if not agree:
+        return fail("请先阅读并同意免责声明")
+
+    try:
+        _precheck_invite(invite)
+        codes.verify(email, "register", code)
+        user_id = _create_user(email, invite, ip)
+    except (ValueError, codes.CodeError, tunnel.TunnelError) as exc:
+        return fail(str(exc))
+
+    user = db.q1("SELECT * FROM users WHERE id = ?", (user_id,))
+    response = RedirectResponse("/app/connect", status_code=303)
+    deps.set_session(response, user)
+    return response
+
+
+def _precheck_invite(invite: str) -> None:
+    row = db.q1("SELECT * FROM invites WHERE code = ?", (invite,)) if invite else None
+    if not row:
+        raise ValueError("邀请码无效")
+    if row["revoked_at"]:
+        raise ValueError("邀请码已被吊销")
+    if row["expires_at"] and row["expires_at"] < db.now():
+        raise ValueError("邀请码已过期")
+    if row["used_count"] >= row["max_uses"]:
+        raise ValueError("邀请码已用完")
+
+
+def _create_user(email: str, invite: str, ip: str) -> int:
+    cfg = config.get()
+    if tunnel.free_port_count() <= 0:
+        raise tunnel.TunnelError("穿透端口池已用完，请联系管理员扩容")
+    with db.tx() as conn:
+        row = conn.execute("SELECT * FROM invites WHERE code = ?", (invite,)).fetchone()
+        if not row or row["revoked_at"] or row["used_count"] >= row["max_uses"]:
+            raise ValueError("邀请码无效或已用完")
+        if row["expires_at"] and row["expires_at"] < db.now():
+            raise ValueError("邀请码已过期")
+        if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+            raise ValueError("该邮箱已注册，请直接登录")
+        conn.execute("UPDATE invites SET used_count = used_count + 1 WHERE id = ?", (row["id"],))
+        role = "admin" if email in cfg.admin_emails else "user"
+        user_id = conn.execute(
+            "INSERT INTO users(email, role, disclaimer_version, disclaimer_at, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (email, role, cfg.disclaimer_version, db.now(), db.now()),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO invite_uses(invite_id, user_id, created_at) VALUES (?,?,?)",
+            (row["id"], user_id, db.now()),
+        )
+
+    tunnel.allocate_port(user_id)
+    db.audit("user.register", actor_type="user", actor_id=user_id, target=email, ip=ip,
+             detail=f"invite={invite}")
+    return user_id
+
+
+@router.post("/logout")
+async def logout(request: Request):
+    deps.browser_guard(request)
+    user = deps.current_user(request)
+    if user:
+        db.ex("UPDATE users SET session_ver = session_ver + 1 WHERE id = ?", (user["id"],))
+        db.audit("user.logout", actor_type="user", actor_id=user["id"], ip=security.client_ip(request))
+    response = RedirectResponse("/", status_code=303)
+    deps.drop_session(response)
+    return response
+
+
+@router.get("/disclaimer")
+async def disclaimer(request: Request):
+    user = deps.current_user(request)
+    return ui.render(request, "disclaimer.html", user=user,
+                     needs_ack=bool(user) and user["disclaimer_version"] != config.get().disclaimer_version)
+
+
+@router.post("/disclaimer/ack")
+async def disclaimer_ack(request: Request):
+    deps.browser_guard(request)
+    user = deps.require_user(request)
+    db.ex("UPDATE users SET disclaimer_version = ?, disclaimer_at = ? WHERE id = ?",
+          (config.get().disclaimer_version, db.now(), user["id"]))
+    db.audit("disclaimer.ack", actor_type="user", actor_id=user["id"],
+             detail=config.get().disclaimer_version, ip=security.client_ip(request))
+    return RedirectResponse("/app/connect", status_code=303)

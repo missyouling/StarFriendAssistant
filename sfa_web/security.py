@@ -1,0 +1,149 @@
+"""令牌、会话、限流与请求校验。
+
+三条硬规则
+----------
+1. 数据库只存摘要（SHA-256），明文令牌只在签发的那一次响应里出现。
+2. 比较一律用 `hmac.compare_digest`，不做字符串短路比较。
+3. 任何 handler 都不信任请求体里的 user_id，用户身份只能从会话或 Bearer 令牌解出。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import secrets
+import threading
+import time
+from typing import Any
+
+from fastapi import Request
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+from . import config
+
+DEVICE_PREFIX = "sfad_"
+TICKET_BYTES = 16
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,188})[A-Za-z0-9]\.[A-Za-z]{2,12}$")
+
+
+def new_secret(nbytes: int = 32, prefix: str = "") -> str:
+    return prefix + secrets.token_hex(nbytes)
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def matches(stored_hash: str, plain: str) -> bool:
+    if not stored_hash or not plain:
+        return False
+    return hmac.compare_digest(stored_hash, digest(plain))
+
+
+def valid_email(email: str) -> bool:
+    return bool(EMAIL_RE.match((email or "").strip()))
+
+
+def mask_email(email: str) -> str:
+    name, _, domain = (email or "").partition("@")
+    if not domain:
+        return "***"
+    keep = name[:2] if len(name) > 2 else name[:1]
+    return f"{keep}***@{domain}"
+
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+# ---------------------------------------------------------------- 会话
+
+def _serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(config.get().secret_key, salt="sfa-session")
+
+
+def issue_session(user_id: int, session_ver: int) -> str:
+    return _serializer().dumps({"uid": int(user_id), "ver": int(session_ver)})
+
+
+def read_session(raw: str | None) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    try:
+        data = _serializer().loads(raw, max_age=config.get().session_max_age)
+    except (BadSignature, SignatureExpired):
+        return None
+    if not isinstance(data, dict) or "uid" not in data:
+        return None
+    return data
+
+
+# ---------------------------------------------------------------- 限流
+
+class RateLimiter:
+    """进程内滑动窗口。单实例部署够用；多实例需换 Redis，接口保持不变。"""
+
+    def __init__(self) -> None:
+        self._hits: dict[tuple[str, str], list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, scope: str, key: str, limit: int, window: int) -> bool:
+        if limit <= 0:
+            return True
+        moment = time.time()
+        full_key = (scope, key)
+        with self._lock:
+            hits = [t for t in self._hits.get(full_key, ()) if moment - t < window]
+            if len(hits) >= limit:
+                self._hits[full_key] = hits
+                return False
+            hits.append(moment)
+            self._hits[full_key] = hits
+            if len(self._hits) > 4096:
+                self._prune(moment)
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+    def _prune(self, moment: float) -> None:
+        for key in [k for k, v in self._hits.items() if not v or moment - v[-1] > 3600]:
+            self._hits.pop(key, None)
+
+
+limiter = RateLimiter()
+
+
+# ---------------------------------------------------------------- 请求信息
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64]
+    return (request.client.host if request.client else "")[:64]
+
+
+def origin_ok(request: Request) -> bool:
+    """只校验写操作：Origin 必须与本站同源，防跨站提交。"""
+    if not config.get().enforce_origin:
+        return True
+    origin = (request.headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    allowed = {config.get().public_url.rstrip("/")}
+    if str(request.base_url).rstrip("/") not in allowed:
+        allowed.add(str(request.base_url).rstrip("/"))
+    return origin.rstrip("/") in allowed
+
+
+def bearer_token(request: Request) -> str:
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return ""
+
+
+def ticket_payload(base_url: str, ticket: str) -> str:
+    """二维码内容：只有短票据，没有任何密钥、地址或端口。"""
+    return f"sfa://bind/{ticket}"

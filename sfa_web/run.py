@@ -1,0 +1,24 @@
+"""启动入口：`python -m sfa_web.run`。
+
+生产环境用 `uvicorn sfa_web.run:app`，容器里由 compose 传端口与工作目录。
+"""
+from __future__ import annotations
+
+import os
+
+from .app import create_app
+
+app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    host = os.environ.get("SFA_BIND_HOST", "127.0.0.1")
+    port = int(os.environ.get("SFA_BIND_PORT", "8100"))
+    uvicorn.run("sfa_web.run:app", host=host, port=port, proxy_headers=True,
+                forwarded_allow_ips="127.0.0.1")
+
+
+if __name__ == "__main__":
+    main()

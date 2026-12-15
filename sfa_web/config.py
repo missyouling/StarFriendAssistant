@@ -1,0 +1,135 @@
+"""运行配置：全部来自环境变量，代码里不存在任何域名、IP、端口与密钥的硬编码。
+
+设计意图
+--------
+1. 单实例、单进程。所有可调参数集中在这里，容器里只靠 `.env` 覆盖。
+2. `configure()` 是唯一的写入口，测试用它把数据目录指到临时路径。
+3. 缺失 `SFA_SECRET_KEY` 时生成一次性随机值，进程重启即失效 —— 宁可掉线也不留弱默认。
+"""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TRUE_WORDS = {"1", "true", "yes", "on"}
+
+
+def _str(key: str, default: str = "") -> str:
+    return os.environ.get(key, default).strip()
+
+
+def _int(key: str, default: int) -> int:
+    try:
+        return int(_str(key, str(default)))
+    except ValueError:
+        return default
+
+
+def _bool(key: str, default: str = "0") -> bool:
+    return _str(key, default).lower() in TRUE_WORDS
+
+
+def _csv(key: str, default: str = "") -> tuple[str, ...]:
+    return tuple(x.strip().lower() for x in _str(key, default).split(",") if x.strip())
+
+
+@dataclass(frozen=True)
+class Settings:
+    # ---- 存储 ----
+    data_dir: Path
+    db_path: Path
+    # ---- 会话 ----
+    secret_key: str
+    session_max_age: int
+    cookie_secure: bool
+    enforce_origin: bool
+    public_url: str
+    # ---- 隧道（frp）----
+    frp_server: str
+    frp_server_port: int
+    frp_auth_mode: str  # plugin | legacy
+    frp_global_token: str
+    frp_plugin_token: str
+    frp_port_start: int
+    frp_port_end: int
+    frp_probe_timeout: float
+    # ---- 邮件 ----
+    mail_mode: str  # smtp | console
+    smtp_host: str
+    smtp_port: int
+    smtp_user: str
+    smtp_pass: str
+    smtp_from: str
+    smtp_tls: str  # ssl | starttls | none
+    # ---- 业务 ----
+    admin_emails: tuple[str, ...] = field(default_factory=tuple)
+    disclaimer_version: str = "2026-12-15"
+    code_ttl: int = 600
+    code_cooldown: int = 60
+    ticket_ttl: int = 300
+    max_tasks: int = 8
+    app_name: str = "星友助手"
+
+
+_S: Settings | None = None
+
+
+def _build() -> Settings:
+    data_dir = Path(_str("SFA_DATA_DIR", str(REPO_ROOT / "sfa_web" / "var"))).expanduser()
+    secret = _str("SFA_SECRET_KEY")
+    return Settings(
+        data_dir=data_dir,
+        db_path=Path(_str("SFA_DB", str(data_dir / "sfa.db"))).expanduser(),
+        secret_key=secret or secrets.token_urlsafe(48),
+        session_max_age=_int("SFA_SESSION_MAX_AGE", 7 * 24 * 3600),
+        cookie_secure=_bool("SFA_COOKIE_SECURE", "1"),
+        enforce_origin=_bool("SFA_ENFORCE_ORIGIN", "1"),
+        public_url=_str("SFA_PUBLIC_URL", "http://127.0.0.1:8100").rstrip("/"),
+        frp_server=_str("SFA_FRP_SERVER"),
+        frp_server_port=_int("SFA_FRP_SERVER_PORT", 7000),
+        frp_auth_mode=_str("SFA_FRP_AUTH_MODE", "plugin").lower(),
+        frp_global_token=_str("SFA_FRP_TOKEN"),
+        frp_plugin_token=_str("SFA_FRP_PLUGIN_TOKEN"),
+        frp_port_start=_int("SFA_FRP_PORT_START", 10002),
+        frp_port_end=_int("SFA_FRP_PORT_END", 10100),
+        frp_probe_timeout=float(_str("SFA_FRP_PROBE_TIMEOUT", "1.0") or 1.0),
+        mail_mode=_str("SFA_MAIL_MODE", "smtp").lower(),
+        smtp_host=_str("SFA_SMTP_HOST"),
+        smtp_port=_int("SFA_SMTP_PORT", 465),
+        smtp_user=_str("SFA_SMTP_USER"),
+        smtp_pass=_str("SFA_SMTP_PASS"),
+        smtp_from=_str("SFA_SMTP_FROM"),
+        smtp_tls=_str("SFA_SMTP_TLS", "ssl").lower(),
+        admin_emails=_csv("SFA_ADMIN_EMAILS"),
+        disclaimer_version=_str("SFA_DISCLAIMER_VERSION", "2026-12-15"),
+        code_ttl=_int("SFA_CODE_TTL", 600),
+        code_cooldown=_int("SFA_CODE_COOLDOWN", 60),
+        ticket_ttl=_int("SFA_TICKET_TTL", 300),
+        max_tasks=_int("SFA_MAX_TASKS", 8),
+        app_name=_str("SFA_APP_NAME", "星友助手"),
+    )
+
+
+def configure(**overrides: object) -> Settings:
+    """重建全局配置；测试用关键字覆盖，例如 configure(db_path=tmp / 'x.db')。"""
+    global _S
+    base = _build()
+    if overrides:
+        base = replace(base, **overrides)
+    base.data_dir.mkdir(parents=True, exist_ok=True)
+    _S = base
+    return base
+
+
+def get() -> Settings:
+    if _S is None:
+        return configure()
+    return _S
+
+
+def frp_auth_mode() -> str:
+    mode = get().frp_auth_mode
+    return mode if mode in {"plugin", "legacy"} else "plugin"

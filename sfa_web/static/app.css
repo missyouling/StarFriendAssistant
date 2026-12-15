@@ -1,0 +1,217 @@
+:root {
+  --ink: #14171f;
+  --ink-2: #4b5563;
+  --line: #e3e6ec;
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --accent: #2f6df6;
+  --accent-ink: #ffffff;
+  --danger: #c0392b;
+  --ok: #1e8e5a;
+  --warn: #a86400;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand { font-weight: 600; color: var(--ink); }
+.brand:hover { text-decoration: none; }
+
+.inline { display: inline; margin: 0; }
+
+button.link {
+  background: none;
+  border: 0;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+button.link:hover { color: var(--ink); }
+
+.wrap {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 4px 0 6px;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 24px 0 8px;
+}
+
+p.lead { color: var(--ink-2); margin: 0 0 18px; }
+
+label {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-2);
+  margin: 14px 0 6px;
+}
+
+input[type="email"], input[type="text"], input[type="password"] {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  background: #fff;
+  color: var(--ink);
+}
+
+input:focus { outline: 2px solid rgba(47, 109, 246, .25); border-color: var(--accent); }
+
+.row { display: flex; gap: 8px; }
+.row > input { flex: 1; }
+
+button.primary, button.ghost {
+  display: inline-block;
+  padding: 11px 16px;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  width: 100%;
+  margin-top: 20px;
+}
+
+button.primary:disabled { opacity: .55; cursor: not-allowed; }
+
+button.ghost {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+button.ghost:disabled { opacity: .55; cursor: not-allowed; }
+
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.check input { margin-top: 3px; }
+
+.msg {
+  display: none;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: #fdecea;
+  color: var(--danger);
+  border: 1px solid #f5c6c0;
+}
+
+.msg.show { display: block; }
+.msg.ok { background: #e8f6ee; color: var(--ok); border-color: #bfe4cf; }
+
+.hint { font-size: 12px; color: var(--ink-2); margin-top: 10px; }
+
+.foot {
+  text-align: center;
+  color: var(--ink-2);
+  font-size: 12px;
+  padding: 8px 20px 32px;
+}
+
+.foot span { margin: 0 6px; }
+
+/* 连接页 */
+.qr-box {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+}
+
+.qr-box svg { width: 100%; max-width: 240px; height: auto; }
+
+.meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 13px;
+}
+
+.meta:last-child { border-bottom: 0; }
+.meta span:first-child { color: var(--ink-2); }
+.meta span:last-child { font-variant-numeric: tabular-nums; }
+
+.badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  background: #f2f4f7;
+}
+
+.badge.online { color: var(--ok); background: #e8f6ee; border-color: #bfe4cf; }
+.badge.waiting { color: var(--warn); background: #fdf4e3; border-color: #f0ddb8; }
+
+.steps { margin: 8px 0 0; padding-left: 20px; color: var(--ink-2); font-size: 13px; }
+.steps li { margin: 4px 0; }
+
+.notice {
+  border-left: 3px solid var(--accent);
+  padding: 10px 12px;
+  background: #f1f5ff;
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-top: 18px;
+}
+
+.legal h2 { margin-top: 22px; }
+.legal p { margin: 8px 0; color: var(--ink-2); }

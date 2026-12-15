@@ -1,0 +1,30 @@
+# 用法（在仓库根目录执行）：
+#   cp sfa_web/deploy/.env.example sfa_web/deploy/.env
+#   docker compose -f sfa_web/deploy/docker-compose.yml up -d --build
+#
+# 为什么必须 host 网络：sfa-web 要探测 127.0.0.1:<remote_port> 判断隧道在线，
+# 而这个端口由宿主机上的 frps 在 frpc 上线时开出。bridge 网络下 loopback 不通。
+
+services:
+  sfa-web:
+    build:
+      context: ../..
+      dockerfile: sfa_web/deploy/Dockerfile
+    image: sfa-web:latest
+    container_name: sfa-web
+    network_mode: host
+    env_file:
+      - .env
+    volumes:
+      - /srv/sfa/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

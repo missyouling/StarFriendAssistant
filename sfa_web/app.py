@@ -1,0 +1,72 @@
+"""FastAPI 应用装配。
+
+只做四件事：读配置、建表、挂静态与路由、加安全响应头。
+所有业务在 `routes/` 与 `tunnel.py` / `codes.py` / `features.py` 里。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import adapter, config, db
+from .routes import auth, console, plugin_frps, v1
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+}
+
+
+def create_app(**overrides: Any) -> FastAPI:
+    cfg = config.configure(**overrides)
+    db.init()
+
+    app = FastAPI(
+        title=cfg.app_name,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    app.include_router(auth.router)
+    app.include_router(console.router)
+    app.include_router(v1.router)
+    app.include_router(plugin_frps.router)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        if request.url.path.startswith(("/app/", "/api/")):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    @app.get("/healthz")
+    async def healthz(deep: int = 0):
+        payload: dict[str, Any] = {
+            "ok": True,
+            "db_version": db.SCHEMA_VERSION,
+            "tunnel_mode": config.frp_auth_mode(),
+            "mail_mode": cfg.mail_mode,
+        }
+        if deep:
+            payload["core"] = adapter.probe()
+            payload["ok"] = bool(payload["core"]["ok"])
+        return JSONResponse(payload, status_code=200 if payload["ok"] else 503)
+
+    return app
