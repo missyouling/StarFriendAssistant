@@ -73,6 +73,7 @@ private typealias LocalTunnel = com.mozuiapp.sfa.frp.TunnelStateHolder.Phase
 @Composable
 fun ConnectScreen(
     notice: String = "",
+    autoRestartKey: Int = 0,
     hostIp: String,
     port: String,
     keepAlive: Boolean,
@@ -91,6 +92,21 @@ fun ConnectScreen(
     var serverOnline by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf("") }
     var probeText by remember { mutableStateOf(snapshot.probe) }
+    var diagText by remember { mutableStateOf("") }
+    var diagOpen by remember { mutableStateOf(false) }
+
+    // probe 由快照驱动：任何一次启动都会写入，切换 Tab 也不会丢
+    LaunchedEffect(snapshot.probe) {
+        if (snapshot.probe.isNotBlank()) probeText = snapshot.probe
+    }
+
+    fun loadDiag() {
+        scope.launch {
+            diagText = withContext(Dispatchers.IO) {
+                com.mozuiapp.sfa.frp.TunnelStateHolder.recentLog(context, 40)
+            }
+        }
+    }
 
     fun refreshServer() {
         if (!store.paired()) {
@@ -204,6 +220,16 @@ fun ConnectScreen(
         }
     }
 
+    // 设置页改了地址/端口并返回：若隧道在跑就自动平滑重启，不再提示点不存在的按钮
+    LaunchedEffect(autoRestartKey) {
+        if (autoRestartKey > 0 && local == LocalTunnel.RUNNING) {
+            detail = "调试地址已更新，正在重连隧道…"
+            stopTunnel(silent = true)
+            delay(400)
+            startTunnel()
+        }
+    }
+
     // 网络切换后自动重连：仅在「自动重连」开启且隧道处于运行意图时触发，退避 3 次
     androidx.compose.runtime.DisposableEffect(autoReconnect) {
         if (!autoReconnect) {
@@ -246,15 +272,22 @@ fun ConnectScreen(
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
+    // 轮询：点击启动后 1.5 秒一次直到在线；已在线则 10 秒低频
+    LaunchedEffect(local, serverOnline) {
+        if (!store.paired()) return@LaunchedEffect
+        while (true) {
+            com.mozuiapp.sfa.frp.TunnelStateHolder.sync()
+            refreshServer()
+            val waiting = local == LocalTunnel.RUNNING && !serverOnline
+            delay(if (waiting) 1500 else 10_000)
+        }
+    }
+
     LaunchedEffect(Unit) {
         // 切回连接页/重进 App 时以 Go 侧真实状态为准，避免误显示"未启动"
         withContext(Dispatchers.IO) { com.mozuiapp.sfa.frp.TunnelStateHolder.sync() }
         probeText = com.mozuiapp.sfa.frp.TunnelStateHolder.state.value.probe
         refreshServer()
-        while (true) {
-            delay(6000)
-            if (local == LocalTunnel.RUNNING) refreshServer()
-        }
     }
 
     val paired = store.paired()
@@ -285,7 +318,7 @@ fun ConnectScreen(
                             .setPrompt("").setBeepEnabled(false)
                             .setCaptureActivity(ScannerActivity::class.java)
                     )
-                }) { Icon(Icons.Filled.Search, contentDescription = "扫描配对码", tint = Sky.Text) }
+                }) { QrScanIcon(tint = Sky.Text) }
                 IconButton(onClick = { gallery.launch("image/*") }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "从相册识别", tint = Sky.Text)
                 }
@@ -324,6 +357,45 @@ fun ConnectScreen(
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 color = if (probeText.contains("失败")) Sky.Alert else Sky.Aurora,
             )
+        }
+
+        // 隧道诊断：frpc 日志脱敏后折叠展示，是判断 dial 失败的唯一线索
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (diagOpen) "隧道诊断日志（点收起）" else "隧道诊断日志（点展开）",
+                style = MaterialTheme.typography.bodySmall,
+                color = Sky.Nebula,
+                modifier = Modifier.clickable {
+                    diagOpen = !diagOpen
+                    if (diagOpen && diagText.isBlank()) loadDiag()
+                },
+            )
+            if (diagOpen) {
+                Text(
+                    "刷新",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Sky.TextDim,
+                    modifier = Modifier.clickable { loadDiag() },
+                )
+            }
+        }
+        if (diagOpen) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(Sky.Surface, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+            ) {
+                Text(
+                    diagText.ifBlank { "暂无日志（隧道尚未启动过）" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    color = Sky.TextDim,
+                )
+            }
         }
 
         Button(

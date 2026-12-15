@@ -75,6 +75,7 @@ private fun SfaApp() {
     var autoReconnect by remember { mutableStateOf(prefs.getBoolean("auto_reconnect", true)) }
     var running by remember { mutableStateOf(false) }
     var settingsNotice by remember { mutableStateOf("") }
+    var autoRestartKey by remember { mutableIntStateOf(0) }
     val tabs = SfaTab.entries
 
     var savedHost by remember { mutableStateOf(hostIp) }
@@ -107,7 +108,9 @@ private fun SfaApp() {
                 savedHost = hostIp
                 savedPort = port
                 if (changed && running) {
-                    settingsNotice = "调试地址已更新，请点「重启隧道」生效"
+                    // 自动平滑重启，不再让用户去找不存在的"重启隧道"按钮
+                    settingsNotice = "调试地址已更新，正在重连隧道…"
+                    autoRestartKey += 1
                 } else if (changed) {
                     settingsNotice = "设置已保存"
                 }
@@ -140,6 +143,7 @@ private fun SfaApp() {
             when (current) {
                 0 -> ConnectScreen(
                     notice = settingsNotice,
+                    autoRestartKey = autoRestartKey,
                     hostIp = hostIp,
                     port = port,
                     keepAlive = keepAlive,
