@@ -6,8 +6,10 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import com.journeyapps.barcodescanner.CaptureActivity
 import com.journeyapps.barcodescanner.DecoratedBarcodeView
+import com.mozuiapp.sfa.R
 
 /**
  * 正方形取景的扫码页。
@@ -20,27 +22,27 @@ class ScannerActivity : CaptureActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = findViewById<View>(android.R.id.content)
-        val barcode = findViewById<DecoratedBarcodeView>(com.journeyapps.barcodescanner.R.id.zxing_barcode_scanner)
-        root.addView(SquareOverlay(barcode))
+        val root = findViewById<ViewGroup>(android.R.id.content)
+        val barcode = findViewById<DecoratedBarcodeView>(R.id.zxing_barcode_scanner)
+        root.addView(SquareOverlay())
     }
 
-    private inner class SquareOverlay(private val barcode: DecoratedBarcodeView) : View(this@ScannerActivity) {
+    private inner class SquareOverlay : View(this@ScannerActivity) {
+        // 注意：Paint.color 要的是 android.graphics.Color 的 Int，不是 Compose 的 Color
         private val dim = Paint().apply { color = Color.parseColor("#CC050914") }
         private val corner = Paint().apply {
-            color = Sky.Comet
+            color = ACCENT
             style = Paint.Style.STROKE
             strokeWidth = 6f
             isAntiAlias = true
         }
         private val laser = Paint().apply {
-            color = Sky.Comet
+            color = ACCENT
             strokeWidth = 3f
             isAntiAlias = true
         }
         private val frame = RectF()
         private var phase = 0f
-        private val step = 6f
 
         override fun onDraw(canvas: Canvas) {
             val side = minOf(width, height) * 0.72f
@@ -56,21 +58,25 @@ class ScannerActivity : CaptureActivity() {
 
             // 四角高亮，每段长 12% 边长
             val arm = side * 0.12f
-            listOf(
-                Triple(frame.left, frame.top, 1f to 1f),
-                Triple(frame.right, frame.top, -1f to 1f),
-                Triple(frame.left, frame.bottom, 1f to -1f),
-                Triple(frame.right, frame.bottom, -1f to -1f),
-            ).forEach { (x, y, dir) ->
-                canvas.drawLine(x, y, x + arm * dir.first, y, corner)
-                canvas.drawLine(x, y, x, y + arm * dir.second, corner)
-            }
+            canvas.drawLine(frame.left, frame.top, frame.left + arm, frame.top, corner)
+            canvas.drawLine(frame.left, frame.top, frame.left, frame.top + arm, corner)
+            canvas.drawLine(frame.right, frame.top, frame.right - arm, frame.top, corner)
+            canvas.drawLine(frame.right, frame.top, frame.right, frame.top + arm, corner)
+            canvas.drawLine(frame.left, frame.bottom, frame.left + arm, frame.bottom, corner)
+            canvas.drawLine(frame.left, frame.bottom, frame.left, frame.bottom - arm, corner)
+            canvas.drawLine(frame.right, frame.bottom, frame.right - arm, frame.bottom, corner)
+            canvas.drawLine(frame.right, frame.bottom, frame.right, frame.bottom - arm, corner)
 
             // 扫描线：在方框内上下往复
-            phase += step
+            phase += 6f
             if (phase > side) phase = 0f
             canvas.drawLine(frame.left + 2f, frame.top + phase, frame.right - 2f, frame.top + phase, laser)
             postInvalidateDelayed(16)
         }
+    }
+
+    private companion object {
+        /** 与主题里的星芒青一致（Sky.Comet = #22D3EE）。 */
+        const val ACCENT = 0xFF22D3EE.toInt()
     }
 }
