@@ -8,7 +8,9 @@
   <div class="qr-box">
     {{ qr_app | safe }}
     <p class="hint">
-      {% if app_ready %}
+      {% if app_local %}
+      扫码或直接打开 <code>{{ public_url }}/d/app</code>（约 {{ app_size_mb }} MB，由本站直接分发）
+      {% elif app_ready %}
       扫码或在手机浏览器打开 <code>{{ public_url }}/d/app</code>
       {% else %}
       下载地址尚未配置，请联系管理员

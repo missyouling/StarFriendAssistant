@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from .. import config, db, features, qr, store, tunnel, ui
+from .links import apk_info
 from . import deps
 
 router = APIRouter(prefix="/app")
@@ -112,6 +113,7 @@ async def download_page(request: Request):
 
     links = store.short_links()
     app_url = f"{config.get().public_url}/d/app"
+    info = apk_info()
     ticket = tunnel.issue_ticket(user["id"])
     return ui.render(
         request,
@@ -120,6 +122,8 @@ async def download_page(request: Request):
         ticket=ticket,
         qr_app=qr.svg(app_url),
         qr_conf=qr.svg(ticket["payload"]),
-        app_ready=bool(links["app"]),
+        app_ready=bool(links["app"]) or info["ready"],
+        app_local=info["ready"],
+        app_size_mb=round(info["size"] / 1048576, 1),
         active="download",
     )
