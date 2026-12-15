@@ -54,6 +54,15 @@ android {
 }
 
 dependencies {
+    // gomobile 产出的 AAR（CI 内由 frpcbridge 编译后落到 app/libs）
+    implementation(files("libs/frpcbridge.aar"))
+
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.2")
+
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
