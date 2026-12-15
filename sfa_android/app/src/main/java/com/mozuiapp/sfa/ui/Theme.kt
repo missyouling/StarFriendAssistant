@@ -80,7 +80,15 @@ fun SfaTheme(content: @Composable () -> Unit) {
     ) {
         Box(Modifier.fillMaxSize()) {
             StarField(dim = !dark)
-            content()
+            // 关键：用 Surface 提供 contentColor。
+            // 设置页等二级页面不经过 Scaffold，若没有这层 Surface，
+            // LocalContentColor 会退化成默认黑色，叠在深空底色上就是"深底黑字"。
+            androidx.compose.material3.Surface(
+                color = Color.Transparent,
+                contentColor = Sky.Text,
+            ) {
+                content()
+            }
         }
     }
 }

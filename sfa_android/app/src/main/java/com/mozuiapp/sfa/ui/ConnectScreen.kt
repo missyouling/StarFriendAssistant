@@ -90,6 +90,7 @@ fun ConnectScreen(
     var local by remember { mutableStateOf(LocalTunnel.STOPPED) }
     var serverOnline by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf("") }
+    var probeText by remember { mutableStateOf("") }
 
     fun refreshServer() {
         if (!store.paired()) {
@@ -146,7 +147,25 @@ fun ConnectScreen(
                         metadatas = mapOf("secret" to secret),
                         proxyMetadatas = mapOf("user" to obj.optString("user"), "secret" to secret),
                     )
-                    EngineHolder.engine.start(config.toBridgeJson(localPort, context.cacheDir.absolutePath))
+                    val raw2 = EngineHolder.engine.start(
+                        config.toBridgeJson(localPort, context.cacheDir.absolutePath)
+                    )
+                    // start 返回里带 probe 诊断；解析出来给界面用
+                    val probe = runCatching {
+                        JSONObject(raw2).optJSONObject("probe")
+                    }.getOrNull()
+                    if (probe != null) {
+                        val target = probe.optString("target")
+                        val ok = probe.optBoolean("ok")
+                        val cost = probe.optLong("elapsed")
+                        val reason = probe.optString("error")
+                        probeText = if (ok) {
+                            "本机探测 $target 可达（${cost}ms）"
+                        } else {
+                            "本机探测 $target 失败：$reason（${cost}ms）"
+                        }
+                    }
+                    raw2
                 }
             }
             result.onSuccess {
@@ -308,6 +327,14 @@ fun ConnectScreen(
         }
         if (message.isNotBlank()) {
             Text(message, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
+        }
+        if (probeText.isNotBlank()) {
+            Text(
+                probeText,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                color = if (probeText.contains("失败")) Sky.Alert else Sky.Aurora,
+            )
         }
 
         Button(

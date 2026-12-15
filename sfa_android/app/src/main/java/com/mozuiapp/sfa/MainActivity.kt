@@ -73,6 +73,7 @@ private fun SfaApp() {
     var port by remember { mutableStateOf(prefs.getString("hdc_port", "42555") ?: "42555") }
     var keepAlive by remember { mutableStateOf(prefs.getBoolean("keep_alive", true)) }
     var autoReconnect by remember { mutableStateOf(prefs.getBoolean("auto_reconnect", true)) }
+    var probeOnly by remember { mutableStateOf(prefs.getBoolean("probe_only", true)) }
     var running by remember { mutableStateOf(false) }
     val tabs = SfaTab.entries
 
@@ -82,6 +83,7 @@ private fun SfaApp() {
             .putString("hdc_port", port)
             .putBoolean("keep_alive", keepAlive)
             .putBoolean("auto_reconnect", autoReconnect)
+            .putBoolean("probe_only", probeOnly)
             .apply()
     }
 
@@ -95,7 +97,10 @@ private fun SfaApp() {
             onPortChange = { port = it; persist() },
             onKeepAliveChange = { keepAlive = it; persist() },
             onAutoReconnectChange = { autoReconnect = it; persist() },
+            probeOnly = probeOnly,
+            onProbeOnlyChange = { probeOnly = it; persist() },
             onUnbind = { showSettings = false; running = false },
+            onBack = { showSettings = false },
         )
         return
     }

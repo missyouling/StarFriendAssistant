@@ -10,12 +10,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,15 +51,42 @@ fun SettingsScreen(
     onPortChange: (String) -> Unit,
     onKeepAliveChange: (Boolean) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
+    probeOnly: Boolean,
+    onProbeOnlyChange: (Boolean) -> Unit,
     onUnbind: () -> Unit,
+    onBack: () -> Unit,
 ) {
     var confirmUnbind by remember { mutableStateOf(false) }
 
+    // 系统侧滑/物理返回键也要能回主页
+    BackHandler { onBack() }
+
+    Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        topBar = {
+            TopAppBar(
+                title = { Text("设置", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.Filled.ArrowBack,
+                            contentDescription = "返回连接页",
+                            tint = Sky.Comet,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    titleContentColor = Sky.Text,
+                    navigationIconContentColor = Sky.Comet,
+                ),
+            )
+        },
+    ) { inner ->
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+        Modifier.fillMaxWidth().padding(inner).verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
 
         SectionLabel("宿主机调试地址")
         OutlinedTextField(
@@ -81,6 +118,12 @@ fun SettingsScreen(
         SectionLabel("运行")
         ToggleRow("后台音频保活", "静音前台服务，不占用音频焦点", keepAlive, onKeepAliveChange)
         ToggleRow("自动重连隧道", "断网或切换 Wi-Fi/流量后自动恢复", autoReconnect, onAutoReconnectChange)
+        ToggleRow(
+            "仅诊断不阻断",
+            "本机端口探测失败时仍尝试启动隧道（默认开启，便于定位）",
+            probeOnly,
+            onProbeOnlyChange,
+        )
 
         SectionLabel("设备")
         OutlinedButton(
@@ -93,6 +136,7 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = Sky.TextDim,
         )
+    }
     }
 
     if (confirmUnbind) {
@@ -122,7 +166,7 @@ private fun ToggleRow(label: String, hint: String, checked: Boolean, onChange: (
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.padding(end = 12.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = Sky.Text)
             Text(hint, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
         }
         Switch(

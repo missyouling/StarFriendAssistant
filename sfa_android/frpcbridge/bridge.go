@@ -170,13 +170,9 @@ func Start(configJSON string) (string, error) {
 		return "", errors.New("缺少本机调试端口")
 	}
 
-	// 先探一次本机调试端口：连不上就没必要起隧道，直接把原因回给 UI。
-	// 卓易通容器里 127.0.0.1 与宿主机 loopback 不是同一个命名空间，
-	// 这一步能把"地址填错"和"隧道握手失败"区分开。
-	if err := probeLocal(cfg.LocalIP, cfg.LocalPort); err != nil {
-		return "", err
-	}
-
+	// 注意：这里不再因本机端口探测失败而中止。
+	// 探测结果只作为诊断信息由 Diagnose 提供给 UI；启动流程始终继续，
+	// 否则在容器 loopback 不通的场景下隧道永远起不来（v0.1.3/v0.1.4 的教训）。
 	Stop()
 
 	path, err := writeTempConfig(cfg.CacheDir, renderConfig(cfg))
@@ -224,17 +220,49 @@ func Start(configJSON string) (string, error) {
 	return `{"ok":true}`, nil
 }
 
-// probeLocal 用 1.5 秒超时判断本机调试端口是否可达。
-func probeLocal(host string, port int) error {
+// Diagnose 探测本机调试端口，返回 JSON 诊断（不阻断启动）。
+//
+// 为什么不再拦截：卓易通容器里的 loopback 与鸿蒙宿主不是同一个命名空间，
+// 探测失败只说明"这条路径不通"，并不等于隧道本身不能用。
+// 早期版本拿探测结果直接 return，导致隧道永远起不来、屏幕上还看不到原因。
+func Diagnose(host string, port int) string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", host, port), 1500*time.Millisecond)
-	if err != nil {
-		return fmt.Errorf("本机调试端口不可达：%s:%d（请检查地址与端口）", host, port)
+	target := fmt.Sprintf("%s:%d", host, port)
+	started := time.Now()
+	conn, err := net.DialTimeout("tcp", target, 2*time.Second)
+	elapsed := time.Since(started).Milliseconds()
+	result := map[string]any{
+		"target":  target,
+		"ok":      err == nil,
+		"elapsed": elapsed,
+		"error":   "",
 	}
-	conn.Close()
-	return nil
+	if err != nil {
+		result["error"] = classifyDialError(err)
+	} else {
+		conn.Close()
+	}
+	body, _ := json.Marshal(result)
+	return string(body)
+}
+
+// classifyDialError 把底层 socket 错误归成可读类别，便于真机一眼判断。
+func classifyDialError(err error) string {
+	text := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(text, "connection refused"):
+		return "ECONNREFUSED 连接被拒绝（端口没在监听）"
+	case strings.Contains(text, "no route to host"):
+		return "EHOSTUNREACH 主机不可达（网络隔离或不在同一网段）"
+	case strings.Contains(text, "network is unreachable"):
+		return "ENETUNREACH 网络不可达（容器无路由）"
+	case strings.Contains(text, "i/o timeout"), strings.Contains(text, "deadline exceeded"):
+		return "ETIMEDOUT 连接超时（被防火墙丢包或地址不可达）"
+	default:
+		return sanitize(err.Error())
+	}
 }
 
 // tailLog 读取 frpc 日志尾部，供 Status 回显脱敏原因。
