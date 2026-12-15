@@ -44,6 +44,7 @@ class BridgeJsonTest {
         remotePort = 10002,
         localIp = "127.0.0.1",
         hdcPort = null,
+        metadatas = mapOf("secret" to "device-secret"),
         proxyMetadatas = mapOf("user" to "u1", "secret" to "device-secret"),
     )
 

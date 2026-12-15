@@ -36,13 +36,16 @@ data class TunnelConfig(
     val remotePort: Int,
     val localIp: String,
     val hdcPort: Int?,
+    // frpc 的 Login 回调只读 content.metas，secret 必须放在顶层 metadatas；
+    // 代理级 metadatas 只在 NewProxy 生效，两者都要写。
+    val metadatas: Map<String, String>,
     val proxyMetadatas: Map<String, String>,
 ) {
     /**
      * 生成 frpcbridge.Start 所需的 JSON。本机地址与端口由用户在连接页选择，
      * 远端端口与密钥只进内存，不落到任何可序列化状态类里。
      */
-    fun toBridgeJson(localPort: Int, cacheDir: String, metadatas: Map<String, String> = emptyMap()): String {
+    fun toBridgeJson(localPort: Int, cacheDir: String): String {
         val fields = linkedMapOf<String, Any?>(
             "server_addr" to server,
             "server_port" to serverPort,
