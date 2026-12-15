@@ -5,7 +5,7 @@ APK 由部署脚本放到 /data/app/sfa-client-debug.apk 后，同一个二维�
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 
 from .. import config, store
@@ -27,9 +27,10 @@ def apk_info() -> dict:
     return {"ready": False, "size": 0, "name": APK_NAME}
 
 
-@router.get("/d/app")
-async def download_app():
+@router.api_route("/d/app", methods=["GET", "HEAD"])
+async def download_app(request: Request = None):
     if apk_info()["ready"]:
+        # 同时支持 GET 与 HEAD：验收与客户端探测都常用 HEAD
         return FileResponse(apk_path(), media_type=APK_TYPE, filename=APK_NAME)
     target = store.short_links()["app"]
     if not target:
