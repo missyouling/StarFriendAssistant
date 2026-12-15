@@ -11,6 +11,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -230,7 +233,14 @@ fun ConnectScreen(
             }
         }
         val filter = android.content.IntentFilter(TunnelService.ACTION_NETWORK_CHANGED)
-        context.registerReceiver(receiver, filter)
+        // targetSdk 34 起必须声明导出性，否则 registerReceiver 直接抛 SecurityException
+        // （这就是 v0.1.3 一进首页就闪退的原因）。
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context, receiver, filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
@@ -245,8 +255,16 @@ fun ConnectScreen(
     val paired = store.paired()
     val healthy = paired && local == LocalTunnel.RUNNING && serverOnline
 
+    var crashText by remember { mutableStateOf<String?>(null) }
+    var crashOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        crashText = com.mozuiapp.sfa.app.SfaApplication.lastCrash(
+            context.applicationContext as android.app.Application
+        )
+    }
+
     Column(
-        Modifier.fillMaxWidth().padding(20.dp),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(

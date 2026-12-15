@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -25,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +39,19 @@ import com.mozuiapp.sfa.ui.SfaTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { SfaTheme { SfaApp() } }
+        // 兜底：即便 Compose 首帧抛异常，也留一个纯文本界面，避免"闪退无从查"
+        runCatching {
+            setContent { SfaTheme { SfaApp() } }
+        }.onFailure { error ->
+            setContent {
+                androidx.compose.material3.Text(
+                    "启动失败：" + (error.javaClass.simpleName) + "\n" +
+                        (error.message ?: ""),
+                    modifier = Modifier.padding(24.dp),
+                    color = androidx.compose.ui.graphics.Color.Red,
+                )
+            }
+        }
     }
 }
 

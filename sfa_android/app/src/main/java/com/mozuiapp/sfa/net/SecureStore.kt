@@ -13,7 +13,15 @@ import androidx.security.crypto.MasterKey
 class SecureStore(context: Context) {
 
     private val app = context.applicationContext
-    private var prefs = open()
+    private var prefs: android.content.SharedPreferences? = null
+
+    /** 惰性初始化：构造期不碰 Keystore，避免兼容层异常直接把界面拖崩。 */
+    private fun prefs(): android.content.SharedPreferences? {
+        prefs?.let { return it }
+        val built = runCatching { open() }.getOrNull() ?: return null
+        prefs = built
+        return built
+    }
 
     private fun open(): android.content.SharedPreferences {
         val masterKey = MasterKey.Builder(app)
@@ -29,8 +37,9 @@ class SecureStore(context: Context) {
     }
 
     private fun <T> guarded(block: (android.content.SharedPreferences) -> T): T? {
+        val current = prefs() ?: return null
         return try {
-            block(prefs)
+            block(current)
         } catch (error: Exception) {
             // 解密链路坏掉：彻底清空后重建，宁可让用户重新配对，也不要崩在启动
             runCatching { app.deleteSharedPreferences(FILE_NAME) }
@@ -39,7 +48,7 @@ class SecureStore(context: Context) {
                 null
             } else {
                 prefs = rebuilt
-                runCatching { block(prefs) }.getOrNull()
+                runCatching { block(rebuilt) }.getOrNull()
             }
         }
     }
