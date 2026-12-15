@@ -8,8 +8,6 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import com.journeyapps.barcodescanner.CaptureActivity
-import com.journeyapps.barcodescanner.DecoratedBarcodeView
-import com.mozuiapp.sfa.R
 
 /**
  * 正方形取景的扫码页。
@@ -23,7 +21,6 @@ class ScannerActivity : CaptureActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = findViewById<ViewGroup>(android.R.id.content)
-        val barcode = findViewById<DecoratedBarcodeView>(R.id.zxing_barcode_scanner)
         root.addView(SquareOverlay())
     }
 
