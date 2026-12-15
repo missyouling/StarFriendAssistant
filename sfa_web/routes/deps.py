@@ -49,6 +49,23 @@ def require_device(request: Request) -> dict[str, Any]:
     return device
 
 
+def actor_user(request: Request) -> dict[str, Any]:
+    """Cookie 或 Bearer 二选一，解析成同一个用户。
+
+    Web 页面走 Cookie，安卓 App 走设备令牌。两条路径最终都落到 `users` 表的一行，
+    所以下游 handler 只需要关心 user，不需要关心调用方是谁。
+    """
+    user = current_user(request)
+    if user:
+        return user
+    device = current_device(request)
+    if device:
+        owner = db.q1("SELECT * FROM users WHERE id = ?", (device["user_id"],))
+        if owner and owner["status"] == "active":
+            return owner
+    raise HTTPException(status_code=401, detail="未登录或设备令牌无效")
+
+
 def set_session(response: Response, user: dict[str, Any]) -> None:
     cfg = config.get()
     response.set_cookie(

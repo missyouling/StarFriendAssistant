@@ -1,0 +1,241 @@
+"""任务编排：每用户一条线程跑上游 `FarmRunner`，日志进环形缓冲供网页/App 拉取。
+
+三条硬约束
+----------
+1. **进程隔离**：每个用户一个独立 hdc server（`OHOS_HDC_SERVER_PORT` = 基数 + user_id），
+   一个用户的 hdc 挂死不会阻塞其他用户。
+2. **可回收**：停止时先置 `stop` 事件，再 `device.close()` 杀掉仍在跑的子进程，
+   最后 join 线程；线程内部任何异常都会被捕获并落到状态与日志里，不会泄漏。
+3. **不阻塞请求线程**：所有耗时动作都在工作线程里，HTTP 侧只读写内存快照。
+
+线程安全：`TaskManager` 用一把大锁保护 `_sessions` 的增删，`TaskSession` 内部用细锁保护日志。
+"""
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import core
+
+LOG_LINES = 500
+DEFAULT_HDC_PORT_BASE = 20000
+DEFAULT_ASSETS = "assets"
+IDLE_TIMEOUT = 60.0
+
+
+class ServerBusy(RuntimeError):
+    """并发任务数已达上限。"""
+
+
+class TaskRejected(RuntimeError):
+    """参数不合法或前置条件不满足。"""
+
+
+@dataclass
+class TaskSession:
+    user_id: int
+    data_dir: Path
+    status: str = "starting"
+    message: str = "正在连接设备"
+    error: str = ""
+    started_at: float = field(default_factory=time.time)
+    ended_at: float = 0.0
+    stop: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+    device: Any = None
+    _logs: deque = field(default_factory=lambda: deque(maxlen=LOG_LINES))
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _seq: int = 0
+
+    def log(self, text: str) -> None:
+        with self._lock:
+            self._seq += 1
+            self._logs.append((self._seq, int(time.time()), str(text)[:2000]))
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "status": self.status,
+            "message": self.message,
+            "error": self.error,
+            "started_at": int(self.started_at),
+            "ended_at": int(self.ended_at),
+            "running": self.status in {"starting", "running", "stopping"},
+        }
+
+    def tail(self, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
+        with self._lock:
+            lines = [{"seq": seq, "at": at, "text": text}
+                     for seq, at, text in self._logs if seq > cursor][-limit:]
+            return {"lines": lines, "cursor": self._seq}
+
+
+class TaskManager:
+    def __init__(self, *, max_tasks: int = 8, hdc_bin: str = "", ocr_bin: str = "",
+                 data_root: Path, assets: str = DEFAULT_ASSETS,
+                 hdc_port_base: int = DEFAULT_HDC_PORT_BASE,
+                 on_event: Callable[[int, str], None] | None = None):
+        self.max_tasks = max(1, int(max_tasks))
+        self.hdc_bin = hdc_bin
+        self.ocr_bin = ocr_bin
+        self.data_root = Path(data_root)
+        self.assets = assets
+        self.hdc_port_base = hdc_port_base
+        self.on_event = on_event
+        self._sessions: dict[int, TaskSession] = {}
+        self._lock = threading.RLock()
+
+    # ------------------------------------------------------------------ 查询
+    def get(self, user_id: int) -> TaskSession | None:
+        with self._lock:
+            return self._sessions.get(user_id)
+
+    def status(self, user_id: int) -> dict[str, Any]:
+        session = self.get(user_id)
+        if session is None:
+            return {"status": "idle", "message": "", "error": "", "running": False,
+                    "started_at": 0, "ended_at": 0, "user_id": user_id}
+        return session.snapshot()
+
+    def logs(self, user_id: int, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
+        session = self.get(user_id)
+        if session is None:
+            return {"lines": [], "cursor": 0}
+        return session.tail(cursor, limit)
+
+    def capacity(self) -> dict[str, int]:
+        with self._lock:
+            running = sum(1 for s in self._sessions.values() if s.snapshot()["running"])
+        return {"max": self.max_tasks, "running": running, "left": max(0, self.max_tasks - running)}
+
+    # ------------------------------------------------------------------ 控制
+    def start(self, user_id: int, options: dict[str, Any]) -> TaskSession:
+        with self._lock:
+            current = self._sessions.get(user_id)
+            if current is not None and current.snapshot()["running"]:
+                return current
+            running = sum(1 for s in self._sessions.values() if s.snapshot()["running"])
+            if running >= self.max_tasks:
+                raise ServerBusy(f"同时最多 {self.max_tasks} 个任务在跑（当前 {running} 个），请稍后再试")
+
+            data_dir = self.data_root / str(user_id)
+            data_dir.mkdir(parents=True, exist_ok=True)
+            session = TaskSession(user_id=user_id, data_dir=data_dir)
+            self._sessions[user_id] = session
+            session.thread = threading.Thread(
+                target=self._run, args=(session, dict(options)),
+                name=f"sfa-task-{user_id}", daemon=True,
+            )
+            session.thread.start()
+        self._emit(user_id, "task.started")
+        return session
+
+    def stop(self, user_id: int, *, wait: float = 15.0) -> dict[str, Any]:
+        session = self.get(user_id)
+        if session is None or not session.snapshot()["running"]:
+            return {"stopped": False, "reason": "没有正在运行的任务"}
+        session.status = "stopping"
+        session.message = "正在停止"
+        session.stop.set()
+        if session.device is not None:
+            try:
+                session.device.close()
+            except Exception:  # noqa: BLE001 - 清理阶段不允许再抛
+                pass
+        thread = session.thread
+        if thread is not None:
+            thread.join(timeout=wait)
+        if thread is not None and thread.is_alive():
+            session.log("工作线程在超时后仍未退出，已标记为 stopping，请稍后重试")
+            return {"stopped": False, "reason": "停止超时，稍后再试"}
+        self._emit(user_id, "task.stopped")
+        return {"stopped": True}
+
+    # ------------------------------------------------------------------ 工作线程
+    def _run(self, session: TaskSession, options: dict[str, Any]) -> None:
+        started = time.time()
+        session.log(f"任务启动，参数：{options}")
+        try:
+            farm = core.load("farm")
+            device_module = self._device_module()
+            device = device_module.Device(
+                self.hdc_bin, self.ocr_bin,
+                address=options.get("address", ""),
+                data_dir=session.data_dir,
+                log=session.log,
+                env={"OHOS_HDC_SERVER_PORT": str(self.hdc_port_base + session.user_id)},
+                stop=session.stop,
+            )
+            session.device = device
+            session.message = "正在连接设备"
+            device.connect()
+
+            runner = farm.FarmRunner(
+                device,
+                Path(self.assets),
+                session.data_dir,
+                options.get("crop_name", "白晶"),
+                int(options.get("minutes", 60)),
+                "",
+                session.stop,
+                session.log,
+                click_interval=max(.05, min(3, int(options.get("click_interval_ms", 600)) / 1000)),
+                auto_open=bool(options.get("auto_open", False)),
+                device_batch=bool(options.get("device_batch", False)),
+                friend_harvest=bool(options.get("friend_harvest", False)),
+                friend_interval_ms=int(options.get("friend_interval_ms", 100)),
+                settings_provider=options.get,
+                slow_mode=bool(options.get("slow_mode", False)),
+                grid_model_beta=bool(options.get("grid_model_beta", False)),
+                resume_current_garden=bool(options.get("resume_current_garden", False)),
+            )
+            session.status = "running"
+            session.message = "运行中"
+            while not session.stop.is_set():
+                harvested, planted = farm.run_scheduled_cycle(runner)
+                session.log(f"本轮结束：收获 {harvested}，播种 {planted}")
+                delay = farm.runner_next_check_seconds(runner, planted)
+                session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
+                if session.stop.wait(max(2, min(delay, 3600))):
+                    break
+        except InterruptedError:
+            session.message = "已停止"
+        except Exception as exc:  # noqa: BLE001 - 任何异常都要落到状态里
+            session.status = "failed"
+            session.error = f"{type(exc).__name__}: {exc}"
+            session.message = "任务异常结束"
+            session.log("任务异常：" + session.error)
+            for line in traceback.format_exc().splitlines()[-6:]:
+                session.log(line)
+        finally:
+            device = session.device
+            if device is not None:
+                try:
+                    device.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if session.status not in {"failed"}:
+                session.status = "stopped"
+                if not session.message or session.message == "正在停止":
+                    session.message = "已停止"
+            session.ended_at = time.time()
+            session.log(f"任务结束，耗时 {session.ended_at - started:.0f} 秒")
+
+    def _device_module(self):
+        from . import device as device_module
+
+        return device_module
+
+    def _emit(self, user_id: int, event: str) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(user_id, event)
+        except Exception:  # noqa: BLE001 - 通知失败不影响任务
+            pass
