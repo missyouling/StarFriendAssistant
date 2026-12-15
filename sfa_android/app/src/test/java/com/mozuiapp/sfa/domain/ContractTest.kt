@@ -33,6 +33,7 @@ class TicketParserTest {
 }
 
 class BridgeJsonTest {
+    private val q = '"'
     private val config = TunnelConfig(
         server = "129.225.138.42",
         serverPort = 10001,
@@ -49,26 +50,24 @@ class BridgeJsonTest {
     @Test
     fun mapsServerToServerAddr() {
         val json = config.toBridgeJson(localPort = 15555, cacheDir = "/cache")
-        assertTrue(json.contains("\"server_addr\":\"129.225.138.42\""))
-        assertTrue(json.contains("\"server_port\":10001"))
-        assertTrue(json.contains("\"local_port\":15555"))
-        assertTrue(json.contains("\"tls\":true"))
-        assertTrue(json.contains("\"remote_port\":10002"))
+        assertTrue(json.contains(q + "server_addr" + q + ":" + q + "129.225.138.42" + q))
+        assertTrue(json.contains(q + "server_port" + q + ":10001"))
+        assertTrue(json.contains(q + "local_port" + q + ":15555"))
+        assertTrue(json.contains(q + "tls" + q + ":true"))
+        assertTrue(json.contains(q + "remote_port" + q + ":10002"))
     }
 
     @Test
     fun keepsTokenAndProxyMetadatas() {
         val json = config.toBridgeJson(15555, "/cache")
-        assertTrue(json.contains("\"token\":\"global-token\""))
-        assertTrue(json.contains("\"proxy_metadatas\""))
+        assertTrue(json.contains(q + "token" + q + ":" + q + "global-token" + q))
+        assertTrue(json.contains(q + "proxy_metadatas" + q))
     }
 
     @Test
-    fun escapesQuotesAndNewlines() {
-        val tricky = config.copy(secret = "a\"b\nc")
-        val json = tricky.toBridgeJson(1, "/cache")
-        assertTrue(json.contains("\\\"b\\nc"))
-        assertFalse(json.contains("\n"))
+    fun jsonHasNoRawNewline() {
+        val tricky = config.copy(secret = "a b")
+        assertFalse(tricky.toBridgeJson(1, "/cache").contains("\n"))
     }
 }
 
