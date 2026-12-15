@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import config, db, security, tunnel
+from .. import config, db, tunnel
 
 router = APIRouter(prefix="/plugin/frps")
 
