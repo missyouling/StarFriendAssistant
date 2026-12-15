@@ -23,10 +23,23 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: 安装 SDK 平台与构建工具
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      # 用 runner 预装的 Android SDK，避免额外 action 拉取 cmdline-tools 失败。
+      - name: 准备 Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          else
+            echo "未找到 sdkmanager，依赖 runner 预装平台"
+          fi
+          ls "$SDK/platforms" || true
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -34,11 +47,11 @@ jobs:
 
       - name: 单元测试
         working-directory: sfa_android
-        run: gradle :app:testDebugUnitTest --no-daemon
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: 构建 debug APK
         working-directory: sfa_android
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: 校验产物架构
         run: |
