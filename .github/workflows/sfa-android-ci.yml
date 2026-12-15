@@ -19,6 +19,9 @@ concurrency:
 jobs:
   debug-apk:
     runs-on: ubuntu-latest
+    env:
+      # go.sum 在 Windows 上写入时可能被换行转换，交给 Go 自行补全校验和
+      GOFLAGS: -mod=mod
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +56,7 @@ jobs:
 
       - name: Go 侧单元测试
         working-directory: sfa_android/frpcbridge
-        run: go test ./... -count=1
+        run: go test ./... -count=1 -mod=mod
 
       - name: 安装 gomobile 并定位 NDK
         run: |
