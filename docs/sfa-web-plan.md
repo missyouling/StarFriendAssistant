@@ -1,6 +1,6 @@
 # SFA-Web 改造方案（分支 `sfa-web`，v2）
 
-> 状态：M1 已交付，M2 待开工。
+> 状态：M1 + M2 已交付，M3 待开工。
 > 基线：**纯 `main@60c2caf`**。`feat/web` 仅作为「frp 反向隧道连接思路」的参考，其代码、页面、表结构、逻辑一律不复用。
 > 标注约定：**事实**条目可在仓库内对应文件核验；**判断**条目是技术主张，可被推翻；**待实测**条目未经真机/真服务验证，不得对外承诺。
 
@@ -47,13 +47,14 @@ StarFriendAssistant/
     ├── ui.py           模板渲染入口
     ├── admin.py        邀请码 / 用户 / 票据 管理命令
     ├── run.py          启动入口
-    ├── routes/         auth · console · v1 · plugin_frps
-    ├── templates/      base · login · register · disclaimer · connect
-    ├── static/         app.css · auth.js · connect.js
-    ├── adapter/        core.py（唯一接触上游的地方）
-    ├── deploy/         Dockerfile · compose · Caddyfile · frps 片段 · .env 样例
+    ├── routes/         auth · console · v1 · plugin_frps · links
+    ├── adapter/        core.py · device.py · runner.py（唯一接触上游的地方）
+    ├── templates/      base · login · register · disclaimer · connect · config · download
+    ├── static/         app.css · auth.js · connect.js · console.js
+    ├── deploy/         Caddyfile · frps 片段（要拷贝到宿主机的配置）
+    ├── Dockerfile · docker-compose.yml · .env.example · pyproject.toml
     ├── scripts/        acceptance.sh（15 项端到端验收）
-    └── tests/          37 个用例
+    └── tests/          51 个用例
 ```
 
 ### 与上游的接触面（唯一）
@@ -71,8 +72,10 @@ StarFriendAssistant/
 | `.gitignore` | 否 | 运行数据用 `sfa_web/.gitignore` 局部忽略 |
 | `README.md` / `AGENTS.md` | 否 | Web 说明写在 `sfa_web/README.md` |
 | `docs/` | 仅新增一份 | 本文件 |
+| `.dockerignore` | 新增 | 仓库根新增，仅约束构建上下文，不改任何既有文件 |
+| `.github/workflows/sfa-web-ci.yml` | 新增 | 与上游 `sync-supporters-to-gitee.yml` 并存，只监听 `sfa-web` 分支 |
 
-结论：**当前零改动**。后续若确需钩子，只允许在 `main` 文件里加最小导入适配，并在上表登记。
+结论：**当前零改动，只有三处新增文件落在 `sfa_web/` 之外**（`docs/` 一份文档、`.dockerignore`、CI 工作流），且都不参与上游代码路径。
 
 ---
 
@@ -229,17 +232,45 @@ app_settings(key PRIMARY KEY, value)
 
 ---
 
-## 10. 后续（M2 / M3）
+### 8.5 持续集成
+
+`.github/workflows/sfa-web-ci.yml` 只在 `sfa-web` 分支上触发：
+
+1. `test` 任务：Python 3.11 + `requirements-dev.txt`，先 `ruff check sfa_web`，再 `pytest sfa_web/tests -q`。
+2. `docker` 任务（依赖 test 通过）：Buildx 构建，GHA 缓存，推送 `ghcr.io/missyouling/starfriendassistant-web`，标签 `sfa-web` 与 `sha-<7位>`。
+
+镜像实测体积 941 MB（python:3.11-slim + tesseract 中英文包 + opencv-headless + 仓库素材），后续若需瘦身，优先拆出素材体积而不是裁依赖。
+
+---
+
+## 10. M2 交付清单
+
+| # | 交付物 | 验收方式 |
+| --- | --- | --- |
+| 1 | `adapter/device.py`：hdc 驱动，接口对齐上游 `app.Device` | 51 个用例中的任务编排用例；真机联调属 M3 |
+| 2 | 每用户独立 hdc server（`OHOS_HDC_SERVER_PORT` = 基数 + user_id） | `adapter/runner.py:TaskManager.start` |
+| 3 | 任务启停与子进程回收（stop → close → join） | `test_manager_runs_and_stops` 断言 `closed is True` |
+| 4 | 并发上限与重复启动语义 | `test_manager_rejects_duplicate_start` |
+| 5 | 增量日志与 SSE 日志流 | `/api/v1/logs`、`/api/v1/logs/stream` |
+| 6 | `/app/config`：白名单渲染 + 保存 + 任务面板 | `test_config_page_hides_wol_and_push` |
+| 7 | `/app/download`：下载码 + 一次性配对码 | `test_download_page_exposes_no_secrets`（断言两个 SVG 且无 `frp`/`remote_port`） |
+| 8 | `/d/app` 短链 | `test_download_short_link` |
+| 9 | 双端鉴权统一（Cookie 与 Bearer 同一份数据） | `test_device_bearer_can_read_config` |
+| 10 | 会话 14 天、验证码每日上限 | `config.py` / `codes.py`，见第 6 节 |
+| 11 | CI 与容器构建在远程 VM 实跑 | VM 上 `ruff` 全绿、`pytest` 51 passed、`docker build` 成功、容器 `/healthz` 通 |
+
+---
+
+## 11. 后续（M3 / M4）
 
 | 阶段 | 内容 |
 | --- | --- |
-| M2 | `/app/config` 配置页（按 `features.py` 白名单渲染，保存即生效）、`/app/download` 双二维码 + 短链、任务启停与日志流接口、`adapter/device.py` 的 hdc 驱动与 `adapter/runner.py` 编排 |
-| M3 | 安卓客户端四模块联调（连接 / 配置 / 启动 / 日志）、虚拟音频保活、真机 8 小时不掉线 |
+| M3 | 安卓客户端四模块联调（连接 / 配置 / 启动 / 日志）、虚拟音频保活、真机 8 小时不掉线；`adapter/device.py` 与真实 hdc 的首次联调 |
 | M4 | 多实例化（SQLite → Postgres、限流 → Redis）、告警与巡检 |
 
 ---
 
-## 11. 待实测项（优先于对外承诺）
+## 12. 待实测项（优先于对外承诺）
 
 1. **frps 的 `httpPlugins` 支持度**：`Login` / `NewProxy` 算子与 `allowPorts` 语法需按现网版本核对。不支持时把 `SFA_FRP_AUTH_MODE` 切到 `legacy`（代码已按两种模式分流并有单测），安全性降一档。
 2. **魔改 frpc 的 loopback 可达性**：若客户端跑在鸿蒙的安卓兼容层里，`127.0.0.1` 未必能到宿主 hdc 端口。`devices.local_ip` 已预留，可改成手机自身 IP 兜底。
