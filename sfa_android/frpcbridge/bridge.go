@@ -45,6 +45,7 @@ type instance struct {
 	done   chan struct{}
 	mu     sync.Mutex
 	err    string
+	alive  bool
 	start  time.Time
 }
 
@@ -167,7 +168,13 @@ func Start(configJSON string) (string, error) {
 	if loadErr != nil {
 		return "", errors.New("隧道配置解析失败")
 	}
-	aggregator := source.NewAggregator(source.NewConfigSource())
+	// 关键：NewConfigSource() 是空的，必须把解析出的 proxies/visitors 注入，
+	// 否则登录能成功但一个代理都不会建（实测 10002 端口始终不监听）。
+	configSource := source.NewConfigSource()
+	if err := configSource.ReplaceAll(proxies, visitors); err != nil {
+		return "", errors.New("隧道代理配置无效")
+	}
+	aggregator := source.NewAggregator(configSource)
 	svr, err := client.NewService(client.ServiceOptions{
 		Common:                 common,
 		ConfigSourceAggregator: aggregator,
@@ -175,22 +182,22 @@ func Start(configJSON string) (string, error) {
 	if err != nil {
 		return "", errors.New("隧道服务初始化失败")
 	}
-	_ = proxies
-	_ = visitors
 
 	ctx, cancel := context.WithCancel(context.Background())
-	inst := &instance{cancel: cancel, done: make(chan struct{}), start: time.Now()}
+	inst := &instance{cancel: cancel, done: make(chan struct{}), alive: true, start: time.Now()}
 	mu.Lock()
 	current = inst
 	mu.Unlock()
 
 	go func() {
 		defer close(inst.done)
-		if runErr := svr.Run(ctx); runErr != nil && ctx.Err() == nil {
-			inst.mu.Lock()
+		runErr := svr.Run(ctx)
+		inst.mu.Lock()
+		inst.alive = false
+		if runErr != nil && ctx.Err() == nil {
 			inst.err = "隧道已断开：" + sanitize(runErr.Error())
-			inst.mu.Unlock()
 		}
+		inst.mu.Unlock()
 	}()
 	return `{"ok":true}`, nil
 }
@@ -222,9 +229,10 @@ func Status() string {
 	}
 	inst.mu.Lock()
 	errText := inst.err
+	alive := inst.alive
 	inst.mu.Unlock()
 	payload := map[string]any{
-		"running": true,
+		"running": alive,
 		"since":   inst.start.Unix(),
 		"error":   errText,
 	}

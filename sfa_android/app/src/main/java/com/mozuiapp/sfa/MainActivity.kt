@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subject
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -20,6 +19,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,8 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.mozuiapp.sfa.ui.ConfigScreen
 import com.mozuiapp.sfa.ui.ConnectScreen
 import com.mozuiapp.sfa.ui.ControlScreen
 import com.mozuiapp.sfa.ui.LogsScreen
@@ -44,11 +44,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class SfaTab(val label: String, val icon: ImageVector, val hint: String) {
-    Connect("连接", Icons.Filled.Link, "扫码配对并保持隧道"),
-    Config("配置", Icons.Filled.Settings, "云端应用功能配置"),
-    Task("启动", Icons.Filled.PlayArrow, "云端任务启停"),
-    Log("日志", Icons.Filled.Subject, "云端运行日志"),
+private enum class SfaTab(val label: String, val icon: ImageVector) {
+    Connect("连接", Icons.Filled.Link),
+    Control("控制", Icons.Filled.PlayArrow),
+    Log("日志", Icons.Filled.Subject),
 }
 
 /**
@@ -62,9 +61,16 @@ private fun SfaApp() {
     val tabs = SfaTab.entries
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("星友助手") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("星友助手", fontWeight = FontWeight.SemiBold) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                ),
+            )
+        },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(containerColor = androidx.compose.ui.graphics.Color.Transparent) {
                 tabs.forEachIndexed { index, tab ->
                     NavigationBarItem(
                         selected = current == index,
@@ -86,17 +92,8 @@ private fun SfaApp() {
         ) {
             when (current) {
                 0 -> ConnectScreen()
-                1 -> ConfigScreen()
-                2 -> ControlScreen()
-                3 -> LogsScreen()
-                else -> {
-                    Text(text = tabs[current].label, style = MaterialTheme.typography.headlineMedium)
-                    Text(
-                        text = tabs[current].hint,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
+                1 -> ControlScreen()
+                else -> LogsScreen()
             }
         }
     }

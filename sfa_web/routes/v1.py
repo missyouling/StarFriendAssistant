@@ -165,6 +165,28 @@ async def task_stop(request: Request):
     return ok(task=manager.status(user["id"]), **result)
 
 
+@router.post("/task/restart")
+async def task_restart(request: Request):
+    """一键重启：先干净停止，确认退出后再启动。
+
+    端侧也能做 stop→start，但网络中断时端侧无法确认"是否真的停干净"；
+    放在服务端才能保证顺序与幂等。
+    """
+    user = deps.actor_user(request)
+    manager = _tasks(request)
+    manager.stop(user["id"])
+    stopped = manager.status(user["id"])
+    if stopped["running"]:
+        return fail("上一轮任务未能在超时内退出，请稍后重试", 409)
+    device = tunnel.device_for(user["id"])
+    if device is None or not tunnel.online(device["remote_port"]):
+        return fail("手机隧道未在线，无法重启任务", 409)
+    session = manager.start(user["id"], store.run_options(user["id"]))
+    db.audit("task.restart", actor_type="user", actor_id=user["id"],
+             ip=security.client_ip(request))
+    return ok(task=session.snapshot(), capacity=manager.capacity())
+
+
 # ---------------------------------------------------------------- 日志
 
 @router.get("/logs")

@@ -62,6 +62,8 @@ class ApiClient(private val store: SecureStore) {
 
     fun stopTask(): JSONObject = request("/api/v1/task/stop", "POST")
 
+    fun restartTask(): JSONObject = request("/api/v1/task/restart", "POST")
+
     fun logs(cursor: Int): JSONObject = request("/api/v1/logs?cursor=$cursor")
 
     fun unbind() {

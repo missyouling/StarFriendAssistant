@@ -113,7 +113,8 @@ fun LogsScreen() {
     }
 
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("日志", style = MaterialTheme.typography.headlineSmall)
+        Text("日志", style = MaterialTheme.typography.headlineSmall,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { autoScroll = !autoScroll }) {
                 Text(if (autoScroll) "暂停滚动" else "恢复滚动")
@@ -125,7 +126,8 @@ fun LogsScreen() {
         }
         LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
             items(lines) { line ->
-                Text(line, style = MaterialTheme.typography.bodySmall)
+                Text(line, style = MaterialTheme.typography.bodySmall,
+                    color = com.mozuiapp.sfa.ui.Sky.Text)
             }
         }
     }

@@ -11,8 +11,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from .. import config, db, features, qr, store, tunnel, ui
-from .links import apk_info
 from . import deps
+from .links import apk_info
 
 router = APIRouter(prefix="/app")
 
