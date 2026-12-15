@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import core
+from .device import DeviceNotReady
 
 LOG_LINES = 500
 DEFAULT_HDC_PORT_BASE = 20000
@@ -206,6 +207,12 @@ class TaskManager:
                     break
         except InterruptedError:
             session.message = "已停止"
+        except DeviceNotReady as exc:
+            # 预期内的业务异常：只给用户一句可读原因，不刷 Traceback
+            session.status = "failed"
+            session.error = str(exc)
+            session.message = "设备未就绪"
+            session.log("设备未就绪：" + str(exc))
         except Exception as exc:  # noqa: BLE001 - 任何异常都要落到状态里
             session.status = "failed"
             session.error = f"{type(exc).__name__}: {exc}"
