@@ -43,6 +43,40 @@ jobs:
           fi
           ls "$SDK/platforms" || true
 
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: sfa_android/frpcbridge/go.sum
+
+      - name: Go 侧单元测试
+        working-directory: sfa_android/frpcbridge
+        run: go test ./... -count=1
+
+      - name: 安装 gomobile 并定位 NDK
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$NDK" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;26.1.10909125" > /dev/null
+            NDK="$(ls -d "$SDK"/ndk/* | sort -V | tail -1)"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+          gomobile init
+
+      - name: 编译 arm64 AAR
+        working-directory: sfa_android/frpcbridge
+        run: |
+          mkdir -p ../app/libs
+          gomobile bind -target=android/arm64 -androidapi 26 -v \
+            -o ../app/libs/frpcbridge.aar .
+          ls -lh ../app/libs/frpcbridge.aar
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
