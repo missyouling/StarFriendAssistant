@@ -118,10 +118,21 @@ limiter = RateLimiter()
 # ---------------------------------------------------------------- 请求信息
 
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-    return (request.client.host if request.client else "")[:64]
+    """取真实客户端 IP。
+
+    只信任来自本机反代/隧道的转发头：生产入口是 Cloudflare Tunnel，
+    cloudflared 与 sfa-web 同机，peer 恒为 127.0.0.1，此时以 CF-Connecting-IP 为准，
+    否则所有用户会共用 127.0.0.1 而被限流误伤。
+    """
+    peer = (request.client.host if request.client else "")[:64]
+    if peer.startswith("127.") or peer in {"::1", "localhost"}:
+        forwarded = request.headers.get("cf-connecting-ip", "").strip()
+        if forwarded:
+            return forwarded[:64]
+        chain = request.headers.get("x-forwarded-for", "")
+        if chain:
+            return chain.split(",")[0].strip()[:64]
+    return peer
 
 
 def origin_ok(request: Request) -> bool:

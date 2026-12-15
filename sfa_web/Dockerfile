@@ -29,9 +29,10 @@ RUN pip install --no-index --find-links=/wheels -r /tmp/requirements.txt \
  && rm -rf /wheels /tmp/requirements.txt
 
 # 可选：在 arm64 主机上运行 x86_64 版 hdc（官方 SDK 只提供 x86_64 的 hdc）。
-# amd64 镜像不需要这一层，所以用构建参数关掉，避免无谓变大。
+# Buildx 会注入 TARGETARCH；arm64 目标自动开启，amd64 目标不装这一层。
+ARG TARGETARCH
 ARG ENABLE_AMD64_EMU=0
-RUN if [ "$ENABLE_AMD64_EMU" = "1" ]; then \
+RUN if [ "${TARGETARCH:-amd64}" = "arm64" ] || [ "$ENABLE_AMD64_EMU" = "1" ]; then \
       dpkg --add-architecture amd64 \
       && echo "deb [arch=amd64] http://deb.debian.org/debian bookworm main" \
            > /etc/apt/sources.list.d/amd64.list \

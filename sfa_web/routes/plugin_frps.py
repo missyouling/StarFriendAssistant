@@ -35,16 +35,28 @@ def _authorized(request: Request) -> bool:
     return hmac.compare_digest(expected, supplied)
 
 
+PLUGIN_HOSTS = {"127.0.0.1", "localhost", "::1"}
+PROXY_HEADERS = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
+
+
 def _from_loopback(request: Request) -> bool:
     """插件接口只服务本机 frps。
 
-    服务对外要监听 0.0.0.0:8100，但插件路径不能被公网碰到：frp 0.72 的
-    `[[httpPlugins]]` 不支持自定义头，无法用共享令牌替代，只能按来源地址拦。
+    这里不能只看来源地址：生产入口是 Cloudflare Tunnel，cloudflared 与 sfa-web 同机，
+    公网请求打到 8100 时来源同样是 127.0.0.1。因此再叠两道：
+      1. 带任何代理头的一律拒绝（frps 直连本机不会带这些头）；
+      2. Host 必须是回环地址，反代会把它改成公网域名。
     """
     if config.get().plugin_allow_any:
         return True
-    host = request.client.host if request.client else ""
-    return host in {"127.0.0.1", "::1", "localhost"} or host.startswith("127.")
+    for header in PROXY_HEADERS:
+        if request.headers.get(header):
+            return False
+    host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+    if host not in PLUGIN_HOSTS:
+        return False
+    peer = request.client.host if request.client else ""
+    return peer in PLUGIN_HOSTS or peer.startswith("127.")
 
 
 def _metas(content: dict[str, Any]) -> dict[str, Any]:

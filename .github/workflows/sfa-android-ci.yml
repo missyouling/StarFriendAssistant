@@ -6,6 +6,8 @@ on:
     paths:
       - "sfa_android/**"
       - ".github/workflows/sfa-android-ci.yml"
+    tags:
+      - "android-v*"
   workflow_dispatch:
 
 concurrency:
@@ -64,3 +66,23 @@ jobs:
           name: sfa-client-debug
           path: sfa_android/app/build/outputs/apk/debug/*.apk
           retention-days: 14
+
+      # 打 android-v* tag 时发布 Release，文件名固定，下载短链可以长期指向它。
+      - name: 准备 Release 产物
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        run: |
+          src=$(ls sfa_android/app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$src" sfa_android/sfa-client-debug.apk
+          ls -l sfa_android/sfa-client-debug.apk
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          body: |
+            安卓客户端测试包（arm64-v8a，debug 签名）。
+            安装后扫描 https://sky.mozuiapp.com/app/download 的二维码完成配对。
+          files: sfa_android/sfa-client-debug.apk
+          fail_on_unmatched_files: true

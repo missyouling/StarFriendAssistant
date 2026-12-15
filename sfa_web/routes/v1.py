@@ -19,6 +19,12 @@ from . import deps
 router = APIRouter(prefix="/api/v1")
 
 STREAM_SECONDS = 1800
+HEARTBEAT_SECONDS = 25
+SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-store",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
 
 
 def ok(**payload: Any) -> JSONResponse:
@@ -170,17 +176,23 @@ async def logs(request: Request, cursor: int = 0, limit: int = 200):
 
 @router.get("/logs/stream")
 async def logs_stream(request: Request, cursor: int = 0):
-    """SSE 日志流：最长 30 分钟后由客户端重连，避免反代超时把连接掐断。"""
+    """SSE 日志流。
+
+    两个约束都来自线上反代：Cloudflare 对空闲连接约 100 秒断流，所以每 25 秒发一个
+    注释心跳；单连接 30 分钟封顶，由客户端重连续传，避免长连接被中间设备掐断后静默失联。
+    """
     user = deps.actor_user(request)
     manager = _tasks(request)
 
     async def events():
         position = max(0, cursor)
-        for _ in range(STREAM_SECONDS):
+        for tick in range(STREAM_SECONDS):
             chunk = manager.logs(user["id"], position, 100)
             if chunk["lines"]:
                 position = chunk["cursor"]
                 yield "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n"
+            elif tick and tick % HEARTBEAT_SECONDS == 0:
+                yield ": ping\n\n"
             if await request.is_disconnected():
                 break
             await asyncio.sleep(1)
@@ -188,5 +200,5 @@ async def logs_stream(request: Request, cursor: int = 0):
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        headers=SSE_HEADERS,
     )
