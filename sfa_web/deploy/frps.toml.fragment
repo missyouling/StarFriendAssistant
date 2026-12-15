@@ -20,11 +20,18 @@ ops = ["Login", "NewProxy"]
 # 实测踩坑记录（frp v0.72.1）：
 #   1. 这里不能写 headers，任何自定义头字段都会让 frps 启动失败并报
 #      `json: unknown field "headers"`。所以插件鉴权只能靠「只监听 127.0.0.1」，
-#      对外由反代把 /plugin/* 直接 404（见 deploy/Caddyfile）。
-#   2. 这里不能写 log.to / log.level，否则报 `json: unknown field "log"`；
-#      frps 的日志配置请用原有方式或默认值。
+#      对外由应用层把非回环来源的 /plugin/* 直接 404（见 routes/plugin_frps.py）。
+#   2. log.* / auth.* 这类顶级配置必须写在 [[httpPlugins]] 之前。写在数组表之后
+#      会被 TOML 归到该表里，frps 会报 `unknown field "log"` —— 这是我自己踩过的坑，
+#      不是 frp 不支持。
 #   3. frps 调用插件时的请求形如 POST /plugin/frps?op=Login&version=0.1.0，
 #      op 同时出现在 query 与 body 中，sfa-web 两种取法都兼容。
+#   4. auth.token 与 httpPlugins 是**叠加**关系，不是替代：只要 frps 留着
+#      auth.token，客户端就必须同时带全局 token，否则报
+#      `token in login doesn't match token from configuration`。
+#      sfa-web 的 claim 响应因此同时下发 token（SFA_FRP_TOKEN）与设备密钥。
+#   5. frps 开 transport.tls.force 时，客户端必须开 transport.tls.enable，
+#      claim 响应里的 tunnel.tls 就是给客户端判断用的。
 #
 # 客户端（魔改 frpc）应生成的等价配置：
 #

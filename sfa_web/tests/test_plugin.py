@@ -121,6 +121,16 @@ def test_other_ops_are_passed_through(client):
     assert response.json()["reject"] is False
 
 
+def test_plugin_rejects_non_loopback_callers(client, monkeypatch):
+    """服务对公网监听 8100，插件路径必须只认本机来源。"""
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_PLUGIN_ALLOW_ANY", "0")
+    config.configure()
+    response = client.post("/plugin/frps/auth", json={"op": "Ping", "content": {}})
+    assert response.status_code == 404
+
+
 def test_plugin_token_is_enforced(client, monkeypatch):
     from sfa_web import config
 

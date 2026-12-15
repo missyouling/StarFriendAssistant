@@ -295,7 +295,9 @@ app_settings(key PRIMARY KEY, value)
 1. `NewProxy` 的 `content.user` 是**对象**（`{user, metas, run_id}`），不是字符串；直接 `str()` 会把密钥写进审计。已改为只取用户名字段。
 2. `[[httpPlugins]]` **不支持自定义请求头**（`headers`/`header`/`httpHeaders` 均报 unknown field），因此 `SFA_FRP_PLUGIN_TOKEN` 在 frps 0.72 上无法启用；插件鉴权改为「只监听 127.0.0.1 + 反代 404 `/plugin/*`」。若 frps 与 sfa-web 跨机部署，必须让插件端口不对外。
 
-另：frps 0.72 不接受 `log.to`/`log.level` 这两个键，片段里已删。
+另：`log.*` / `auth.*` 这类顶级键必须写在 `[[httpPlugins]]` **之前**。写在数组表之后会被 TOML 归入该表，frps 报 `unknown field "log"`——这是我第一次实测时的误判，现已纠正（frps 本身支持 log 配置）。
+
+**第二条实测补充（部署前发现）**：`auth.token` 与 `httpPlugins` 是**叠加**而非替代。frps 只要保留 `auth.token`，客户端就必须同时带全局 token，否则报 `token in login doesn't match token from configuration`；两样都带则正常上线。因此 `claim` 响应同时下发 `token`（来自 `SFA_FRP_TOKEN`）与设备密钥，另有 `tls` 字段对应 frps 的 `transport.tls.force`。
 
 配置片段见 `sfa_web/deploy/frps.toml.fragment`（可直接 `frps verify -c` 校验）。
 

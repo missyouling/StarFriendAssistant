@@ -171,7 +171,11 @@ def frp_params(device: dict, secret: str) -> dict:
         # plugin 模式：密钥放在 frpc 的 metadatas 里，由 frps 回调本服务校验；
         # legacy 模式：退回 frps 全局 token。
         "secret": secret if mode == "plugin" else None,
-        "token": None if mode == "plugin" else cfg.frp_global_token,
+        # 实测：frps 的 auth.token 与 httpPlugins 是**叠加**关系，不是替代。
+        # 只要 frps 还留着 auth.token，客户端就必须同时带上全局 token。
+        "token": cfg.frp_global_token or None,
+        # 实测：frps 开 transport.tls.force 时客户端必须开 transport.tls.enable。
+        "tls": cfg.frp_tls_force,
         # 实测 frp 0.72 的 NewProxy 回调不一定带 content.user，
         # 因此客户端必须把 user/secret 同时写到代理级 metadatas 里。
         "proxy_metadatas": proxy_meta,

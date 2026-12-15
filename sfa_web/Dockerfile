@@ -28,6 +28,20 @@ COPY sfa_web/requirements.txt /tmp/requirements.txt
 RUN pip install --no-index --find-links=/wheels -r /tmp/requirements.txt \
  && rm -rf /wheels /tmp/requirements.txt
 
+# 可选：在 arm64 主机上运行 x86_64 版 hdc（官方 SDK 只提供 x86_64 的 hdc）。
+# amd64 镜像不需要这一层，所以用构建参数关掉，避免无谓变大。
+ARG ENABLE_AMD64_EMU=0
+RUN if [ "$ENABLE_AMD64_EMU" = "1" ]; then \
+      dpkg --add-architecture amd64 \
+      && echo "deb [arch=amd64] http://deb.debian.org/debian bookworm main" \
+           > /etc/apt/sources.list.d/amd64.list \
+      && apt-get update \
+      && apt-get install -y --no-install-recommends \
+           qemu-user-static libc6:amd64 libstdc++6:amd64 libatomic1:amd64 \
+           libgcc-s1:amd64 libusb-1.0-0:amd64 \
+      && apt-get clean && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # hdc 不在镜像里，需要外部提供：要么构建期注入，要么用卷挂载（推荐）。
 #   --build-arg HDC_URL=https://内网/hdc
 ARG HDC_URL=""

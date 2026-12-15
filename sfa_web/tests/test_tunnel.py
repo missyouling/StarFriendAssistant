@@ -94,6 +94,24 @@ def test_online_probe_returns_false_for_closed_port(env):
     assert tunnel.online(1) is False
 
 
+def test_plugin_mode_carries_global_token_when_frps_keeps_one(env, monkeypatch):
+    """实测：frps 的 auth.token 与 httpPlugins 叠加，客户端两样都要带。"""
+    from sfa_web import config
+
+    monkeypatch.setenv("SFA_FRP_AUTH_MODE", "plugin")
+    monkeypatch.setenv("SFA_FRP_TOKEN", "global-shared-token")
+    monkeypatch.setenv("SFA_FRP_TLS_FORCE", "1")
+    config.configure()
+    user_id = _new_user("both@example.com")
+    device = tunnel.allocate_port(user_id)
+    params = tunnel.frp_params(device, "device-secret")
+    assert params["mode"] == "plugin"
+    assert params["secret"] == "device-secret"
+    assert params["token"] == "global-shared-token"
+    assert params["tls"] is True
+    assert params["proxy_metadatas"]["user"] == device["frp_user"]
+
+
 def test_legacy_mode_returns_global_token(env, monkeypatch):
     from sfa_web import config
 

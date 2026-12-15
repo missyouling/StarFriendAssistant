@@ -22,6 +22,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SFA_SECRET_KEY", "test-secret-key")
     monkeypatch.setenv("SFA_COOKIE_SECURE", "0")
     monkeypatch.setenv("SFA_ENFORCE_ORIGIN", "0")
+    # TestClient 的来源地址不是回环，测试里放开插件来源校验
+    monkeypatch.setenv("SFA_PLUGIN_ALLOW_ANY", "1")
     monkeypatch.setenv("SFA_MAIL_MODE", "console")
     monkeypatch.setenv("SFA_FRP_SERVER", "frp.example.test")
     monkeypatch.setenv("SFA_FRP_SERVER_PORT", "7000")

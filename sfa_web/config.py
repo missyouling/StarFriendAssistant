@@ -75,6 +75,8 @@ class Settings:
     hdc_bin: str = ""
     ocr_bin: str = ""
     hdc_port_base: int = 20000
+    frp_tls_force: bool = False
+    plugin_allow_any: bool = False
 
 
 _S: Settings | None = None
@@ -99,6 +101,8 @@ def _build() -> Settings:
         frp_port_start=_int("SFA_FRP_PORT_START", 10002),
         frp_port_end=_int("SFA_FRP_PORT_END", 10100),
         frp_probe_timeout=float(_str("SFA_FRP_PROBE_TIMEOUT", "1.0") or 1.0),
+        frp_tls_force=_bool("SFA_FRP_TLS_FORCE", "0"),
+        plugin_allow_any=_bool("SFA_PLUGIN_ALLOW_ANY", "0"),
         mail_mode=_str("SFA_MAIL_MODE", "smtp").lower(),
         smtp_host=_str("SFA_SMTP_HOST"),
         smtp_port=_int("SFA_SMTP_PORT", 465),

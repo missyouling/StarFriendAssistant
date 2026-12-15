@@ -13,7 +13,7 @@ from __future__ import annotations
 import hmac
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from .. import config, db, tunnel
@@ -33,6 +33,18 @@ def _authorized(request: Request) -> bool:
         return True
     supplied = request.headers.get("x-sfa-plugin-token") or request.query_params.get("k") or ""
     return hmac.compare_digest(expected, supplied)
+
+
+def _from_loopback(request: Request) -> bool:
+    """插件接口只服务本机 frps。
+
+    服务对外要监听 0.0.0.0:8100，但插件路径不能被公网碰到：frp 0.72 的
+    `[[httpPlugins]]` 不支持自定义头，无法用共享令牌替代，只能按来源地址拦。
+    """
+    if config.get().plugin_allow_any:
+        return True
+    host = request.client.host if request.client else ""
+    return host in {"127.0.0.1", "::1", "localhost"} or host.startswith("127.")
 
 
 def _metas(content: dict[str, Any]) -> dict[str, Any]:
@@ -56,6 +68,9 @@ def _user_name(value: Any) -> str:
 
 @router.post("/auth")
 async def auth(request: Request):
+    if not _from_loopback(request):
+        # 不返回 403，避免公网探测者确认该路径的存在
+        return Response(status_code=404)
     if not _authorized(request):
         return reject("插件令牌校验失败", 403)
 
