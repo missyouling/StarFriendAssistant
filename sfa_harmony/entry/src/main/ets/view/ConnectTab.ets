@@ -9,6 +9,7 @@ import { SettingsStore } from '../service/Storage';
 import { TunnelBridge } from '../service/TunnelBridge';
 import { KeepAlive, KeepAliveState } from '../service/KeepAlive';
 import { AppLifecycle } from '../service/AppLifecycle';
+import { RuntimeState } from '../service/RuntimeState';
 import { AppIcon } from './Icons';
 
 /**
@@ -26,6 +27,9 @@ export struct ConnectTab {
   @Prop keepAlive: boolean;
   @Prop autoReconnect: boolean;
   @Prop reloadKey: number;
+  // 关键：bound / serverOnline / keepAlive 的真相源在 RuntimeState 单例里。
+  // 切 Tab 重建组件时，aboutToAppear 会从全局态立刻恢复，
+  // 不会再出现"卡片说正常、三栏说未启动"的分裂。
   @State private phase: TunnelPhase = TunnelPhase.STOPPED;
   @State private serverOnline: boolean = false;
   @State private paired: boolean = false;
@@ -35,6 +39,7 @@ export struct ConnectTab {
   @State private keepAliveActive: boolean = false;
   @State private keepAliveError: string = '';
   @State private pressed: boolean = false;
+  private runtime: RuntimeState = RuntimeState.get();
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
@@ -80,7 +85,8 @@ export struct ConnectTab {
 
   private async tick(): Promise<void> {
     try {
-      this.phase = TunnelBridge.status().phase;
+      this.runtime.syncFromNative(TunnelBridge.status().phase);
+      this.phase = this.runtime.localPhase;
       await this.refreshServer();
     } catch (error) {
       // 轮询失败不改 UI，等下一轮
@@ -90,17 +96,32 @@ export struct ConnectTab {
   private async bootstrap(): Promise<void> {
     try {
       await SettingsStore.init(this.ctx());
+      // 先用全局态渲染，避免首帧闪"未绑定"
+      this.applyRuntime();
       this.paired = await Credential.paired();
       const token: string | null = await Credential.token();
       if (token !== null) {
         this.api.setToken(token);
       }
-      this.phase = TunnelBridge.status().phase;
+      this.runtime.bound = this.paired;
+      // 再从原生层回读真实相位（组件重建后自愈）
+      const phase: TunnelPhase = TunnelBridge.status().phase;
+      this.runtime.syncFromNative(phase);
+      this.applyRuntime();
       await this.refreshServer();
       this.startPolling();
     } catch (error) {
       this.stepError = '初始化失败：' + Redactor.clean((error as Error).message);
     }
+  }
+
+  /** 把全局态投影到本组件的 @State，保证 UI 与真相源一致。 */
+  private applyRuntime(): void {
+    this.paired = this.runtime.bound;
+    this.phase = this.runtime.localPhase;
+    this.serverOnline = this.runtime.serverOnline;
+    this.keepAliveActive = this.runtime.keepAlive === KeepAliveState.ACTIVE;
+    this.keepAliveError = this.runtime.keepAliveDetail;
   }
 
   private async refreshServer(): Promise<void> {
@@ -110,10 +131,11 @@ export struct ConnectTab {
     }
     try {
       const status = await this.api.linkStatus();
-      this.serverOnline = status.online === true;
+      this.runtime.serverOnline = status.online === true;
     } catch (error) {
-      this.serverOnline = false;
+      this.runtime.serverOnline = false;
     }
+    this.serverOnline = this.runtime.serverOnline;
   }
 
   private localPort(): number {
@@ -163,6 +185,7 @@ export struct ConnectTab {
       return;
     }
     this.phase = snapshot.phase;
+    this.runtime.localPhase = snapshot.phase;
     if (snapshot.phase === TunnelPhase.FAILED) {
       this.stepError = snapshot.error.length > 0 ? snapshot.error : '隧道启动失败，未返回原因';
       this.busy = false;
@@ -172,11 +195,15 @@ export struct ConnectTab {
     if (this.keepAlive) {
       try {
         const status = await KeepAlive.start(this.ctx());
+        this.runtime.keepAlive = status.state;
+        this.runtime.keepAliveDetail = status.state === KeepAliveState.ACTIVE ? '' : status.detail;
         this.keepAliveActive = status.state === KeepAliveState.ACTIVE;
-        this.keepAliveError = this.keepAliveActive ? '' : status.detail;
+        this.keepAliveError = this.runtime.keepAliveDetail;
       } catch (error) {
+        this.runtime.keepAlive = KeepAliveState.FAILED;
+        this.runtime.keepAliveDetail = Redactor.clean((error as Error).message);
         this.keepAliveActive = false;
-        this.keepAliveError = Redactor.clean((error as Error).message);
+        this.keepAliveError = this.runtime.keepAliveDetail;
       }
     }
 
@@ -187,6 +214,7 @@ export struct ConnectTab {
 
   private fail(step: string, error: Error): void {
     this.phase = TunnelPhase.FAILED;
+    this.runtime.localPhase = TunnelPhase.FAILED;
     this.stepError = '[' + step + '] ' + Redactor.clean(error.message);
   }
 
@@ -195,6 +223,10 @@ export struct ConnectTab {
     TunnelBridge.stop();
     await KeepAlive.stop(this.ctx());
     this.phase = TunnelPhase.STOPPED;
+    this.runtime.localPhase = TunnelPhase.STOPPED;
+    this.runtime.serverOnline = false;
+    this.runtime.keepAlive = KeepAliveState.OFF;
+    this.runtime.keepAliveDetail = '';
     this.serverOnline = false;
     this.keepAliveActive = false;
     this.detail = '隧道已停止';
@@ -207,6 +239,7 @@ export struct ConnectTab {
     try {
       const result = await this.api.claim(ticket);
       await Credential.save(result.device_token, result.tunnel);
+      this.runtime.bound = true;
       this.paired = true;
       this.detail = '绑定成功';
       await this.startTunnel();

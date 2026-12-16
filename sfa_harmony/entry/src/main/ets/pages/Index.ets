@@ -125,6 +125,8 @@ struct Index {
         Column() {
           Stack() {
             if (this.tab === 0) {
+              // 每次回到连接页都重建组件，但状态从 RuntimeState 恢复，
+              // 这是验证"状态不分裂"的关键路径。
               ConnectTab({
                 hostIp: this.hostIp,
                 port: this.port,
