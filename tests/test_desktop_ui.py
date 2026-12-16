@@ -165,6 +165,8 @@ class DesktopIntegrationTest(unittest.TestCase):
             self.assertTrue(panel.window.winfo_viewable())
             self.assertIsNone(self.root.grab_current())
             self.assertTrue(live.observing())
+            # Let the normal UI timer disable switching while the popup exists.
+            self.wait_for(lambda: self.controller.ui_switch_button.instate(['disabled']))
             with Image.open(Path(__file__).parent/'fixtures/first_seedbar.png') as source:
                 shot = source.convert('RGB')
             panel.feed.push(shot, '采集')
@@ -182,6 +184,8 @@ class DesktopIntegrationTest(unittest.TestCase):
             panel.window.destroy()
             self.root.update()
             self.assertFalse(live.observing())
+            # The polling timer reenables the button after closing the popup.
+            self.wait_for(lambda: self.controller.ui_switch_button.instate(['!disabled']))
             window = self.open_modern()
             button, = [w for w in window.findChildren(QPushButton)
                        if w.property('actionName') == 'show_recognition_monitor']
