@@ -1,4 +1,5 @@
 """The Qt view of the existing App controller and its shared Tk view state."""
+import io
 import os
 import re
 import sys
@@ -15,10 +16,11 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from crops import CHOICES
 from desktop_style import Dropdown, TooltipButton, glyph, icon, row, rule, text
 from desktop_support import PUBLIC_UI_SECONDS, SupportRoll, load_public_supporters, supporter_entries
 from version import __version__
+from notification_preferences import DOWNLOAD_HELP, DOWNLOAD_URL
+from wol_qr_pairing import qr_image
 
 
 SUPPORT_CODES = (
@@ -228,7 +230,7 @@ class DesktopWindow(QMainWindow):
         color = '#fff' if kind == 'primary' else '#4a6580'
         stop_symbol = 'stop' if task in ('monitor', 'away') else 'pause'
         icons = {state: icon(symbol, color, 18) for state, symbol in
-                 (('idle', 'play'), ('active', stop_symbol), ('stopping', stop_symbol))}
+                 (('idle', 'play'), ('blocked', 'play'), ('active', stop_symbol), ('stopping', stop_symbol))}
         state = None
         button = self.button(kind=kind, name='toggle_' + task,
                              action=lambda: self.session.invoke('toggle_task', task, state))
@@ -244,7 +246,7 @@ class DesktopWindow(QMainWindow):
             button.setAccessibleName(caption)
             button.setToolTip(tip if tip and state == 'idle' else caption)
             button.setIcon(icons[state])
-            button.setEnabled(state != 'stopping')
+            button.setEnabled(state not in ('stopping', 'blocked'))
 
         self.refresh_fields.append(synchronize)
         synchronize()
@@ -434,10 +436,10 @@ class DesktopWindow(QMainWindow):
             commit()
 
     def toggle(self, title, tip, name, commit, *, enabled_by=None, help_action=None):
-        variable = getattr(self.controller, name)
+        variable = getattr(self.controller, name) if isinstance(name, str) else name
         line = row(4)
         check = QCheckBox(title)
-        check.setObjectName(name)
+        check.setObjectName(name if isinstance(name, str) else f'notification_{title}')
         check.clicked.connect(lambda checked: self.session.enqueue(lambda: self.set_field(variable, checked, commit)))
         line.addWidget(check)
         line.addWidget(self.button(symbol='info', tip=tip, kind='help', action=help_action))
@@ -656,13 +658,13 @@ class DesktopWindow(QMainWindow):
         widget, box, header = self.page(1, '循环收获与播种。作物和启动模式下次启动时生效。\n运行时请保持手机解锁、画面不被遮挡，避免同时手动操作。')
         header.addWidget(self.action('redetect_farm_grid', '重新检测地块', 'grid',
                                      tip='可在花园倒计时空档执行。打开自己的花园并关掉遮挡地块的面板。'))
-        header.addWidget(self.action('resume_farm_from_garden', '按当前花园状态继续',
-                                     tip='手动处理花园后的待确认批次恢复入口。'))
-        header.addWidget(self.task_button('farm', tip='开始循环收获与播种'))
+        header.addWidget(self.task_button('farm', tip='按当前花园状态接续收获与播种，自动复查未完成的批次'))
         controls, heading = self.card(box, '种植参数', 'plant')
+        heading.addWidget(self.action('show_recognition_monitor', '实时识别监视器',
+                                      tip='查看真实种植画面，暂停预览不影响任务。可单帧分析、同图对比。'))
         heading.addWidget(self.live_label(self.controller.farm_icon_status, 'tag'))
         fields = row(15)
-        fields.addLayout(self.field('循环作物', self.combo('farm_crop', CHOICES, self.controller.farm_crop_changed), self.controller.FARM_TIMING['crop']), 2)
+        fields.addLayout(self.field('循环作物', self.combo('farm_crop', self.controller.farm_crop_choices, self.controller.farm_crop_changed), self.controller.FARM_TIMING['crop']), 2)
         fields.addLayout(self.field('成熟时间（分钟）', self.entry('farm_minutes', self.save('minutes')), '可设 0.1～1440 分钟。' + self.controller.FARM_TIMING['minutes']), 1)
         fields.addLayout(self.field('点击间隔（毫秒）', self.entry('farm_interval_ms', self.save('click_interval_ms')), '可设 50～3000 毫秒。' + self.controller.FARM_TIMING['click_interval_ms'] + '\n低于 200 毫秒时，请先观察手机是否漏点。'), 1)
         fields.addLayout(self.crop_preview('farm'))
@@ -672,6 +674,12 @@ class DesktopWindow(QMainWindow):
         assets.addLayout(self.swipe_speed_field('seedbar_scroll_speed'), 1)
         custom = self.entry('farm_custom_name', self.save('custom_name'), '自定义作物名称')
         assets.addLayout(self.field('自定义作物名称', custom, self.controller.FARM_TIMING['custom_name']), 1)
+        add_crop = self.action('add_farm_crop', '新增品种', tip='填写名称和成熟时间，保存后采集播种图标。')
+        def sync_new_crop():
+            custom.setEnabled(not self.controller.farm_name_entry.instate(['disabled']))
+            self.update_value(add_crop.text(), self.controller.farm_add_label.get(), add_crop.setText)
+        self.refresh_fields.append(sync_new_crop)
+        assets.addWidget(add_crop, 0, Qt.AlignmentFlag.AlignBottom)
         assets.addWidget(self.action('capture_farm_crop', '采集播种图标', 'camera',
                                      tip='可在花园倒计时空档执行。打开手机作物栏并确保图标可见。'),
                          0, Qt.AlignmentFlag.AlignBottom)
@@ -682,8 +690,11 @@ class DesktopWindow(QMainWindow):
         heading.addWidget(self.live_label(self.controller.garden_order_status, 'state'))
         heading.addWidget(self.action('count_garden_orders', '清点订单', 'refresh', '普通循环运行中会排队，作物倒计时继续。'))
         speed = row()
+        speed.addLayout(self.toggle('自动提交订单', self.controller.FARM_TIMING['orders_enabled'],
+                                    'orders_enabled', self.save('orders_enabled')))
+        speed.addLayout(self.field('订单点击间隔（毫秒）', self.entry('order_interval_ms', self.save('order_interval_ms')),
+                                   self.controller.FARM_TIMING['order_interval_ms']), 1)
         speed.addLayout(self.swipe_speed_field('order_scroll_speed'), 1)
-        speed.addStretch(2)
         controls.addLayout(speed)
         controls, _ = self.card(box, '运行选项', 'settings', '悬停各选项旁的图标查看生效时机。普通循环可在倒计时时调整多数运行参数。')
         grid = QGridLayout()
@@ -694,7 +705,7 @@ class DesktopWindow(QMainWindow):
             ('Windows 定时运行', '本轮后关闭窗口，由 Windows 启动下一轮。需保持登录。', 'farm_schedule', 'scheduled', None),
             ('自动打开鸿蒙星空', '检查手机前台并尝试打开星空。手机需要解锁。', 'farm_auto_open', 'auto_open', None),
             ('等待时采集好友', '种植等待期间自动采集。刷新间隔在「好友采集」里设置。', 'farm_friend_harvest', 'friend_harvest', None),
-            ('异常后自动恢复', '普通循环持续重试，Windows 定时种植最多重试 3 次。', 'farm_auto_recover', 'auto_recover', None),
+            ('异常后自动恢复', '普通循环和定时种植的批次冲突持续复查。定时种植其他异常最多恢复 3 次。', 'farm_auto_recover', 'auto_recover', None),
             ('等待时采集高阶好友', '种植等待期间按高阶好友名单搜索。刷新间隔在「好友采集」里设置。', 'farm_friend_harvest_high', 'friend_harvest_high', None),
             ('等待时关闭星空', '最早的作物、订单或好友任务还有超过 1 分钟时关闭，到期自动打开。', 'farm_close_star', 'close_star_after_planting', self.controller.close_star_check),
             ('地块视觉补识别（Beta）', '启用视觉模型辅助识别地块。', 'farm_grid_model_beta', 'grid_model_beta', None),
@@ -709,6 +720,14 @@ class DesktopWindow(QMainWindow):
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         controls.addLayout(grid)
+        start = row()
+        start.addLayout(self.toggle('高阶好友每日开始（北京时间）', self.controller.FARM_TIMING['high_start_time'],
+                                    'farm_high_start_enabled', self.save('high_start_time')))
+        clock = self.entry('farm_high_start_time', self.save('high_start_time'), '03:00')
+        clock.setMaximumWidth(95)
+        start.addWidget(clock)
+        start.addWidget(self.live_label(self.controller.high_wait_status, 'state'), 1)
+        controls.addLayout(start)
         model = row()
         model.addWidget(self.action('download_local_model', '下载本地模型', tip='首次下载约 3.1 GB。下载中再次点击可暂停。'))
         model.addWidget(self.live_label(self.controller.model_download_status), 1)
@@ -734,10 +753,15 @@ class DesktopWindow(QMainWindow):
     def harvest(self):
         widget, box, header = self.page(3, '可以独立运行或在种植等待期间采集。连续无可采集好友时等待两分钟。')
         header.addWidget(self.task_button('friends'))
-        header.addWidget(self.action('start_high_friend_loop', '开始搜索高阶好友并采集'))
+        header.addWidget(self.task_button('high_friends', kind=''))
         controls, heading = self.card(box, '作物与样本', 'people', '整园同品种时，命中一株就按剪刀数采集。额度以游戏界面为准。')
         self.friend_status = text('', 'state')
         heading.addWidget(self.friend_status)
+        self.recheck_limit = self.button('重查额度', tip='切换游戏账号后，按任务设置重新检查好友采集额度',
+                                         action=lambda: self.controller.garden_control and
+                                         self.controller.garden_control.request_limit_recheck())
+        self.recheck_limit.hide()
+        heading.addWidget(self.recheck_limit)
         crops = row(15)
         crops.addLayout(self.field('采集作物', self.combo('farm_friend_crop', self.controller.friend_crop_choices,
                                                      self.save('friend_crop')), '指定品种前先录入成熟样本。此方式假设好友整园种植同一种作物。'), 1)
@@ -839,6 +863,19 @@ class DesktopWindow(QMainWindow):
 
     def notifications(self):
         widget, box, _ = self.page(5, '管理 WOL 配对、手机订阅和外出收获提醒。')
+        controls, _ = self.card(box, '通知渠道与配套应用', 'phone', DOWNLOAD_HELP)
+        controls.addWidget(self.action('open_wol_download', '华为应用市场下载「电脑唤醒」'))
+        download = text('下载二维码（不是配对码）', 'muted')
+        with io.BytesIO() as buffer:
+            qr_image(DOWNLOAD_URL).save(buffer, format='PNG')
+            pixmap = QPixmap()
+            pixmap.loadFromData(buffer.getvalue())
+        download.setPixmap(pixmap)
+        download.setAccessibleName('电脑唤醒下载二维码')
+        controls.addWidget(download)
+        for key, label in (('windows', 'Windows 本机提醒'), ('phone', '手机本地通知'), ('cloud', '华为云推送')):
+            controls.addLayout(self.toggle(label, DOWNLOAD_HELP, self.controller.notification_options[key],
+                                           self.controller.save_notification_options))
         controls, _ = self.card(box, 'WOL 推送', 'phone', '刷新状态只查询配对和订阅，不发送通知，也不占用手机操作。')
         for variable in (self.controller.wol_pair_status, self.controller.wol_sender_status,
                          self.controller.wol_subscription_status, self.controller.wol_operation_status):
@@ -858,7 +895,7 @@ class DesktopWindow(QMainWindow):
         controls.addLayout(line)
         refresh = row()
         refresh.addWidget(self.button('刷新推送状态', 'refresh', action=lambda: self.session.enqueue(
-            lambda: self.controller.refresh_wol_status(query=True))))
+            self.controller.refresh_notifications_explicitly)))
         refresh.addStretch()
         controls.addLayout(refresh)
         controls, _ = self.card(box, '外出收获提醒', 'bell', '使用「自动种植」中的作物与成熟时间。开启后由 Windows 计划任务发送提醒。')
@@ -883,6 +920,7 @@ class DesktopWindow(QMainWindow):
     def devices(self):
         widget, box, header = self.page(6, '配置 HDC、OCR、设备连接与页面识别。')
         header.addWidget(self.action('check', '检查连接', 'phone', '花园循环中检查当前任务绑定的手机。', kind='primary'))
+        header.addWidget(self.action('device_preflight', '新设备体检', 'phone', '只读检查，不执行收种。'))
         controls, _ = self.card(box, '设备连接', 'phone')
         line = row()
         address = self.combo('tcp_address', lambda: self.controller.tcp_box['values'], editable=True)
@@ -907,6 +945,7 @@ class DesktopWindow(QMainWindow):
         menu = QMenu(locate)
         menu.addAction('识别范围图文说明…', lambda: self.session.invoke('show_page_redetect_guide'))
         menu.addAction('查看已保存位置与框选…', lambda: self.session.invoke('show_saved_previews'))
+        menu.addAction('识别与定位管理（图标模板管理）…', lambda: self.session.invoke('show_friend_icons'))
         menu.addSeparator()
         for name in self.controller.PAGE_REDETECT_GUIDE:
             menu.addAction(name, lambda n=name: self.session.invoke('redetect_page', n))
@@ -1116,7 +1155,9 @@ class DesktopWindow(QMainWindow):
         self.refresh_accounts()
         if self.stack.currentIndex() == 7:
             self.refresh_log()
-        self.update_value(self.activity.text(), c.status.get(), self.activity.setText)
+        schedule = c.garden_control.schedule_text() if c.garden_control else ''
+        activity = '\n'.join(filter(None, (schedule, c.status.get())))
+        self.update_value(self.activity.text(), activity, self.activity.setText)
         mode = 'TCP 连接模式' if c.tcp_address.get().strip() else 'USB 连接模式'
         self.update_value(self.connection_mode.text(), mode, self.connection_mode.setText)
         self.switch_button.setEnabled(allow_switch)
@@ -1127,9 +1168,15 @@ class DesktopWindow(QMainWindow):
         self.harvest_test.setEnabled(not c.harvest_test_button.instate(['disabled']))
         self.lock_test.setEnabled(not c.lock_pause_test_button.instate(['disabled']))
         self.cancel_schedule.setVisible(not c.harvest_reminder_active)
-        friend_status = {'idle': '未运行', 'active': '采集中', 'stopping': '正在暂停'}
-        state = c.task_button_state('friends')
+        high_mode = c.garden_control is not None and c.garden_control.runtime_settings().get('friend_mode') == 'high'
+        friend_status = {'idle': '未运行', 'active': '高阶好友采集中' if high_mode else '普通好友采集中', 'stopping': '正在暂停'}
+        state = c.garden_control.task_state('friends') if c.garden_control is not None else 'idle'
         limited = c.garden_control is not None and c.garden_control.friend_limit_reached
-        status = '今日已达 200 次，等待次日' if state == 'active' and limited else friend_status[state]
+        self.recheck_limit.setVisible(state == 'active' and limited)
+        status = '今日采集已达限额，等待次日' if state == 'active' and limited else friend_status[state]
+        if state == 'active' and limited and c.garden_control.friend_limit_from_list:
+            status = '首页无剪刀，按今日满额处理'
+        if high_mode and state == 'active' and not limited:
+            status = c.high_wait_status.get() or status
         self.update_value(self.friend_status.text(), status, self.friend_status.setText)
         self.farm_settings_feedback.setVisible(not c.farm_settings_status.get().startswith('参数修改后'))

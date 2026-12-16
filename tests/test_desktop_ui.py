@@ -35,7 +35,7 @@ class DesktopIntegrationTest(unittest.TestCase):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
         self.folder = Path(temporary)
         self.enterContext(patch.object(app, 'DATA', self.folder))
-        self.enterContext(patch('desktop_support.public_supporters_url', return_value=None))
+        self.enterContext(patch('desktop_support.public_supporters_urls', return_value=()))
         try:
             self.open_app()
         except tk.TclError as exc:
@@ -88,6 +88,34 @@ class DesktopIntegrationTest(unittest.TestCase):
         self.assertEqual(self.session.mode, 'modern')
         self.assertEqual(self.session.window.accounts.toPlainText(), '1000000123')
 
+    def test_classic_farm_and_notifications_scroll_in_a_short_window(self):
+        self.root.geometry('900x550')
+        self.root.update()
+        c = self.controller
+        for title in ('自动种植', '通知与推送'):
+            selected = next(tab for tab in c.tabs.tabs() if c.tabs.tab(tab, 'text') == title)
+            c.tabs.select(selected)
+            self.root.update()
+            canvas = c._classic_scroll[selected]
+            self.assertLess(canvas.yview()[1], 1.0)
+            canvas.yview_moveto(1.0)
+            self.root.update()
+            self.assertAlmostEqual(canvas.yview()[1], 1.0)
+        self.assertTrue(c.notification_options['windows'].get())
+        self.assertFalse(c.notification_options['phone'].get())
+        self.assertFalse(c.notification_options['cloud'].get())
+
+    def test_modern_notification_toggle_uses_shared_settings(self):
+        from PySide6.QtWidgets import QCheckBox
+        from notification_preferences import read_notification_preferences
+        window = self.open_modern()
+        check = window.findChild(QCheckBox, 'notification_手机本地通知')
+        self.assertIsNotNone(check)
+        check.click()
+        self.wait_for(lambda: read_notification_preferences(self.folder)['phone'])
+        self.assertTrue(self.controller.notification_options['phone'].get())
+        self.assertFalse(read_notification_preferences(self.folder)['cloud'])
+
     def test_profile_regions_action_routes_to_shared_picker(self):
         from PySide6.QtWidgets import QPushButton
 
@@ -113,18 +141,58 @@ class DesktopIntegrationTest(unittest.TestCase):
             self.wait_for(lambda: capture.called)
             capture.assert_called_once_with()
 
-    def test_manual_farm_resume_uses_controller_in_modern_view(self):
+    def test_single_farm_entry_in_modern_view(self):
         from PySide6.QtWidgets import QPushButton
-
         window = self.open_modern()
         window.select(1)
-        button, = [button for button in window.findChildren(QPushButton)
-                   if button.property('actionName') == 'resume_farm_from_garden']
-        self.assertEqual(button.text(), '按当前花园状态继续')
-        with patch.object(self.controller, 'resume_farm_from_garden') as resume:
+        names = [button.property('actionName') for button in window.findChildren(QPushButton)]
+        self.assertNotIn('resume_farm_from_garden', names)
+        self.assertEqual(names.count('toggle_farm'), 1)
+
+    def test_monitor_shared_nonmodal_and_frozen_while_real_frames_continue(self):
+        import tkinter.ttk as ttk
+        from PIL import Image
+        from PySide6.QtWidgets import QPushButton
+        import recognition_monitor as live
+
+        old_monitor = self.controller.monitor
+        classic, = [w for w in self.controller.farm_logs_button.master.winfo_children()
+                    if isinstance(w, ttk.Button) and w.cget('text') == '实时识别监视器']
+        with patch.object(self.controller, 'launch') as launch:
+            classic.invoke()
+            self.root.update()
+            panel = self.controller.recognition_monitor
+            self.assertTrue(panel.window.winfo_viewable())
+            self.assertIsNone(self.root.grab_current())
+            self.assertTrue(live.observing())
+            with Image.open(Path(__file__).parent/'fixtures/first_seedbar.png') as source:
+                shot = source.convert('RGB')
+            panel.feed.push(shot, '采集')
+            panel.update()
+            panel.pause_button.invoke()
+            panel.feed.push(shot.copy(), '新帧')
+            self.assertEqual(panel.frozen.number, 1)
+            panel.buttons[2].invoke()
+            self.wait_for(lambda: panel.sample is not None and not panel.busy)
+            self.assertEqual(panel.sample.number, 1)
+            self.assertTrue(panel.sample.marks)
+            panel.pause_button.invoke()
+            panel.update()
+            self.assertIn('#2', panel.status.cget('text'))
+            panel.window.destroy()
+            self.root.update()
+            self.assertFalse(live.observing())
+            window = self.open_modern()
+            button, = [w for w in window.findChildren(QPushButton)
+                       if w.property('actionName') == 'show_recognition_monitor']
             button.click()
-            self.wait_for(lambda: resume.called)
-            resume.assert_called_once_with()
+            self.wait_for(lambda: self.controller.recognition_monitor is not None)
+            panel = self.controller.recognition_monitor
+            self.assertIs(panel, self.controller.show_recognition_monitor())
+            panel.window.destroy()
+            launch.assert_not_called()
+        self.assertIs(old_monitor, self.controller.monitor)
+        self.assertFalse(live.observing())
 
     def test_saved_preview_global_button_dispatches_read_only_viewer(self):
         from PySide6.QtWidgets import QPushButton
@@ -416,6 +484,28 @@ class DesktopIntegrationTest(unittest.TestCase):
         self.wait_for(lambda: preview.accessibleName() == '基准图标')
         self.assertTrue(self.controller.crop_preview('farm')[0].is_file())
 
+    def test_icon_editor_entry_is_shared_and_does_not_connect_before_capture(self):
+        from PySide6.QtWidgets import QPushButton
+        from tkinter import ttk
+        window = self.open_modern()
+        locate = next(item for item in window.findChildren(QPushButton) if item.property('actionName') == 'redetect_page')
+        action = next(a for a in locate.menu().actions() if '图标模板管理' in a.text())
+        with patch.object(self.controller, 'capture_friend_icon') as capture:
+            action.trigger()
+            self.wait_for(lambda: any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children()))
+            dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+            panel, = dialog.winfo_children()
+            chooser = next(w for w in panel.winfo_children() if isinstance(w, ttk.Combobox))
+            from friend_icons import LABELS
+            from recognition_tools import TOOLS
+            self.assertEqual(tuple(chooser['values']), (*LABELS.values(), *(t[0] for t in TOOLS.values())))
+            self.assertIn('花园订单 · 关闭按钮', chooser['values'])
+            self.assertIn('好友花园 · 剪刀范围', chooser['values'])
+            capture.assert_not_called()
+            chooser.current(1)
+            next(w for w in panel.winfo_children() if isinstance(w, ttk.Button)).invoke()
+            capture.assert_called_once_with('friends_button')
+
     def test_page_redetect_menu_opens_all_annotated_examples_offline(self):
         from tkinter import ttk
         from PySide6.QtWidgets import QPushButton
@@ -493,6 +583,45 @@ class DesktopIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(next(button for button in window.findChildren(QPushButton)
                                   if button.property('actionName') == 'capture_friend_region'))
 
+    def test_order_toggle_and_interval_in_modern_view(self):
+        from PySide6.QtWidgets import QCheckBox, QLineEdit
+        window = self.open_modern()
+        window.select(window.PAGES.index('自动种植'))
+        checkbox = window.findChild(QCheckBox, 'orders_enabled')
+        interval = window.findChild(QLineEdit, 'order_interval_ms')
+        self.assertTrue(checkbox.isChecked())
+        self.assertEqual(interval.text(), '600')
+        checkbox.click()
+        self.wait_for(lambda: not self.controller.orders_enabled.get())
+        interval.selectAll()
+        self.qt_test.keyClicks(interval, '450')
+        self.qt_test.keyClick(interval, self.qt_keys.Key_Return)
+        self.wait_for(lambda: not self.session.pending)
+        saved = json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8'))
+        self.assertFalse(saved['orders_enabled'])
+        self.assertEqual(saved['order_interval_ms'], 450)
+
+    def test_new_seed_and_daily_start_controls_in_modern_view(self):
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QPushButton
+        window = self.open_modern()
+        window.select(window.PAGES.index('自动种植'))
+        add = next(b for b in window.findChildren(QPushButton) if b.property('actionName') == 'add_farm_crop')
+        name = window.findChild(QLineEdit, 'farm_custom_name')
+        combo = window.findChild(QComboBox, 'farm_crop')
+        self.assertFalse(name.isEnabled())
+        add.click()
+        self.wait_for(lambda: name.isEnabled() and add.text() == '保存新品种')
+        self.controller.farm_custom_name.set('梅花')
+        self.controller.farm_minutes.set('45')
+        add.click()
+        self.wait_for(lambda: combo.currentText() == '梅花' and not name.isEnabled())
+        enabled = window.findChild(QCheckBox, 'farm_high_start_enabled')
+        self.assertFalse(enabled.isChecked())
+        self.assertEqual(window.findChild(QLineEdit, 'farm_high_start_time').text(), '03:00')
+        enabled.click()
+        self.wait_for(lambda: self.controller.farm_high_start_enabled.get())
+        self.assertEqual(self.controller.high_start_settings()['high_start_time'], '03:00')
+
     def test_planting_wait_friend_switches_are_exclusive_in_modern_view(self):
         from PySide6.QtWidgets import QCheckBox
         window=self.open_modern()
@@ -540,6 +669,61 @@ class DesktopIntegrationTest(unittest.TestCase):
         self.assertTrue(control.friend_enabled.is_set())
         self.assertIs(self.open_modern(), window)
         self.assertEqual(friends.text(), '暂停好友采集')
+
+    def test_friend_mode_buttons_own_their_pause_and_block_other_mode(self):
+        from PySide6.QtWidgets import QPushButton
+        controller = self.controller
+        controller.running = True
+        control = controller.garden_control = app.GardenControl(controller.stop)
+        control.start_farm({})  # Keeps the shared worker alive after friend pause.
+        window = self.open_modern()
+        window.select(window.PAGES.index('好友采集'))
+        buttons = {b.property('actionName'): b for b in window.findChildren(QPushButton)}
+        for mode, own, other, caption in (
+            ('high', 'high_friends', 'friends', '暂停搜索高阶好友采集'),
+            ('normal', 'friends', 'high_friends', '暂停好友采集'),
+        ):
+            with self.subTest(mode=mode):
+                with patch.object(controller, 'start_high_friend_loop' if mode == 'high' else 'start_friend_loop',
+                                  side_effect=lambda: control.start_friends(mode=mode)) as start:
+                    buttons['toggle_' + own].click()
+                    self.wait_for(lambda: start.called)
+                    start.assert_called_once_with()
+                active, blocked = buttons['toggle_' + own], buttons['toggle_' + other]
+                self.wait_for(lambda: active.text() == caption and not blocked.isEnabled())
+                window.refresh(allow_switch=True)
+                self.assertEqual(window.friend_status.text(), '高阶好友采集中' if mode == 'high' else '普通好友采集中')
+                control.friend_limit_reached = True
+                window.refresh(allow_switch=True)
+                self.assertEqual(window.friend_status.text(), '今日采集已达限额，等待次日')
+                self.assertFalse(window.recheck_limit.isHidden())
+                window.recheck_limit.click()
+                self.assertTrue(control.limit_recheck.is_set())
+                control.friend_limit_from_list = True
+                window.refresh(allow_switch=True)
+                self.assertEqual(window.friend_status.text(), '首页无剪刀，按今日满额处理')
+                control.friend_limit_from_list = False
+                control.friend_limit_reached = False
+                self.assertEqual(control.runtime_settings()['friend_mode'], mode)
+                self.assertEqual(controller.task_buttons[own].cget('text'), caption)
+                self.assertTrue(controller.task_buttons[other].instate(['disabled']))
+                # A queued click from before the UI refresh cannot switch modes.
+                controller.toggle_task(other, 'idle')
+                self.assertEqual(control.runtime_settings()['friend_mode'], mode)
+                active.click()
+                self.wait_for(lambda: controller.task_button_state(own) == 'stopping')
+                window.refresh(allow_switch=True)
+                self.assertEqual(window.friend_status.text(), '正在暂停')
+                self.assertFalse(blocked.isEnabled())
+                self.assertTrue(controller.task_buttons[other].instate(['disabled']))
+                self.assertFalse(control.friend_enabled.is_set())
+                control.acknowledge_pauses()
+                self.wait_for(lambda: active.isEnabled() and blocked.isEnabled())
+                window.refresh(allow_switch=True)
+                self.assertEqual(window.friend_status.text(), '未运行')
+                self.assertEqual(controller.task_button_state(own), 'idle')
+                self.assertEqual(controller.task_button_state(other), 'idle')
+        self.assertTrue(control.farm_enabled.is_set())
 
     def test_new_controls_commit_old_settings_and_delegate_selected_account(self):
         from PySide6.QtWidgets import QLineEdit, QPushButton

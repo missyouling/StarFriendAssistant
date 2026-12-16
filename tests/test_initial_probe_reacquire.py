@@ -38,7 +38,7 @@ def test_only_initial_check_can_reanchor_to_a_fresh_supported_neighbor(tmp_path,
     work.vision.countdown_popup_score = Mock(return_value=.3)
     old_layout = BoardLayout(526, 1062, 89, 42)
     current = BoardLayout(512, 1049, 90, 43)
-    work.probe_points = Mock(return_value=[old_layout.point(*cell) for cell in work.vision.grid])
+    work.vision.plot_points = Mock(return_value=[old_layout.point(*cell) for cell in work.vision.grid])
     work.vision.confirm_repeated_pair = Mock(return_value=failure != 'ambiguous')
     work.vision.verified_garden_frame = (old if failure == 'outdated_proof' else latest, current)
     work.checked_probe_point = Mock(side_effect=farm.ProbeLandingUnconfirmed([(first, a), (latest, b)]))

@@ -216,7 +216,10 @@ def windows_uptime():
     return ticks() / 1000
 
 
-def execute_harvest_reminder(data, log, *, test=False, kind=HARVEST_REMINDER, automatic=False):
+def execute_harvest_reminder(data, log, *, test=False, kind=HARVEST_REMINDER, automatic=False,
+                             allowed=lambda: True):
+    if not allowed():
+        return False
     job_data = (automatic_reminder_data(data) if automatic else
                 reminder_test_data(data, kind) if test else Path(data))
     label = '手机锁屏暂停提醒' if kind == LOCK_PAUSE_REMINDER else '外出收获提醒'
@@ -260,7 +263,7 @@ def execute_harvest_reminder(data, log, *, test=False, kind=HARVEST_REMINDER, au
 
             def on_time():
                 age = time.time() - due
-                return 0 <= age < window and age < windows_uptime() and not cancel_requested()
+                return 0 <= age < window and age < windows_uptime() and not cancel_requested() and allowed()
 
             def finish(status, message):
                 job['last_cycle_status' if repeating else 'status'] = status

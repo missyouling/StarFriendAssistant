@@ -140,6 +140,42 @@ class VisitDelay:
         return self.until - self.observed_at
 
 
+def growth_revisit_schedule(record, crop, minutes, now):
+    """Current policy applied to the latest observation, including expired due time.
+
+    None means no eligible observation/policy, not 'due now'. This is a local
+    estimate, never a claim that the crop has matured or permission to collect.
+    """
+    if (not isinstance(record, dict) or not _number(now) or
+            not _number(minutes) or not 0 < minutes <= _MAX_DELAY / 60):
+        return None
+    seen, checked = record.get('observed_at'), record.get('last_checked_at')
+    if not (record.get('requested_crop') == record.get('observed_crop') == crop
+            and record.get('crop_match') == 'target'
+            and record.get('growth_stage') == 'growing'
+            and record.get('outcome') == 'observed'
+            and record.get('scissors_known') is True
+            and type(record.get('visible_scissors')) is int
+            and record['visible_scissors'] == 0
+            and all(_number(n) for n in (seen, checked))
+            and 0 < seen <= checked <= now and now - seen <= _MAX_DELAY):
+        return None
+    until = seen + minutes * 60
+    return VisitDelay(until, seen, max(0., until - now), 'growth_observation', crop)
+
+
+def revisit_schedule(record, crop, growth_minutes, cycle_seconds, now):
+    """Shared roster/ranking/execution policy; receipts remain a separate guard."""
+    growth = growth_revisit_schedule(record, crop, growth_minutes, now)
+    if growth is not None:
+        return growth
+    delay = HighFriendVisits._active_delay(record, crop, now)
+    if (delay is not None and delay.source == 'estimated_cycle'
+            and cycle_seconds is not None and abs(delay.cycle_seconds - cycle_seconds) < .01):
+        return delay
+    return None
+
+
 class HighFriendVisits:
     """Fail-open optimization store; absent/corrupt/unwritable state never skips."""
     def __init__(self, data, verified_fingerprint):
@@ -271,6 +307,25 @@ class HighFriendVisits:
                      and all(_number(n) for n in (seen, checked))
                      and seen <= checked <= now and now - seen <= _MAX_DELAY
                      and (until is None or (_number(until) and now >= until))) else 1
+
+    def policy_snapshot(self, account, crop, *, growth_minutes=0, cycle_seconds=None, now=None,
+                        touch=False):
+        """One scoped read; preserve computed due times after expiry for display.
+
+        Execution advances the clock high-water mark without changing the last
+        observation or deleting its schedule. Read-only UI never writes state.
+        """
+        now = time.time() if now is None else now
+        with _LOCK:
+            record = self._read(account)
+            schedule = revisit_schedule(record, crop, growth_minutes, cycle_seconds, now)
+            if schedule is not None and touch:
+                record['last_checked_at'] = float(now)
+                if not self._write(account, record):
+                    schedule = None
+            rank = 0 if (schedule is not None and schedule.source == 'growth_observation'
+                         and schedule.remaining_seconds == 0) else 1
+            return record, schedule, rank
 
     def roster_snapshot(self, account, crop, *, now):
         """Use one read for all fields, even if a running visit updates the file."""

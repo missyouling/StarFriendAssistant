@@ -120,6 +120,28 @@ class PagePositions:
             # separately confirmed outfit calibrations for this viewport.
             updated['farm_outfit_profiles'] = self.values['farm_outfit_profiles']
         updated.update({name: list(box) for name, box in boxes.items()})
+        self._write(updated)
+
+    def clear_runtime_tray(self):
+        """Called under FarmRunLock. Never reconstruct a damaged or missing record."""
+        if self.page != 'farm_seedbar':
+            raise ValueError('只能清除作物栏的自动定位缓存。')
+        try:
+            current = json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            self.values = {}
+            return False
+        except ValueError as exc:
+            raise ValueError('定位文件无法解析，未更改原文件。') from exc
+        if not isinstance(current, dict):
+            raise ValueError('定位文件格式异常，未更改原文件。')
+        self.values = current
+        if 'runtime_tray' not in current:
+            return False
+        self._write({k: v for k, v in current.items() if k != 'runtime_tray'})
+        return True
+
+    def _write(self, updated):
         if updated == self.values:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,6 +159,18 @@ class PagePositions:
         self.values = updated
         if first_save and self.log is not None:
             self.log(f'{self.context}：已识别并保存首批页面定位信息。')
+
+
+class PreviewPositions:
+    """Frozen inputs for a read-only probe, even if a live recognizer calls save()."""
+    def __init__(self, positions):
+        values = getattr(positions, 'values', None)
+        self.values = values.copy() if isinstance(values, dict) else {}
+
+    box = PagePositions.box
+
+    def save(self, **kwargs):
+        pass
 
 
 def around(box, padding, size):

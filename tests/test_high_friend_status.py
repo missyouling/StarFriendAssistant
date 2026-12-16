@@ -117,7 +117,11 @@ def test_growth_wait_uses_own_policy_and_due_priority_not_full_cycle(tmp_path):
             (ids[2],'priority'),(ids[1],'ready'),(ids[0],'waiting')]
         assert rows[-1].delay_source == 'growth_observation'
         assert set_growth_priority_minutes(tmp_path,CROP,30)
-        assert friend_availability(tmp_path,roster,FP,CROP,now=NOW)[1].status == 'ready'
+        changed = friend_availability(tmp_path,roster,FP,CROP,now=NOW)
+        assert [(r.account,r.status) for r in changed] == [
+            (ids[1],'ready'),(ids[2],'waiting'),(ids[0],'waiting')]
+        assert changed[1].available_at == NOW + 800
+        assert changed[2].available_at == NOW + 1500
         assert set_growth_priority_minutes(tmp_path,CROP,0)
         assert [r.status for r in friend_availability(tmp_path,roster,FP,CROP,now=NOW)] == ['ready'] * 3
 

@@ -147,7 +147,7 @@ class Observation:
     window_type: int | None = None
 
 
-def parse_ps(output: str) -> dict[int, str]:
+def parse_ps(output: str, *, normalize_extensions=True) -> dict[int, str]:
     """ps -ef: UID PID PPID ... CMD. Extract exact app executable names."""
     result = {}
     for line in output.splitlines():
@@ -157,8 +157,31 @@ def parse_ps(output: str) -> dict[int, str]:
         # HarmonyOS app process CMD is normally its bundle name.
         name = parts[7].split(':', 1)[0]
         if re.fullmatch(r'[\w]+(?:\.[\w]+){2,}', name):
-            result[int(parts[1])] = name
+            result[int(parts[1])] = name if normalize_extensions else parts[7]
     return result
+
+
+def wol_process_state(hdc, target, processes=None, *, timeout=3, normalize_extensions=False):
+    """Diagnose WOL with bounded, read-only commands on this exact HDC target."""
+    deadline = time.monotonic() + timeout
+    try:
+        if processes is None:
+            processes = hdc.run('shell', 'ps -ef', target=target, timeout=timeout)
+        packages = parse_ps(processes, normalize_extensions=normalize_extensions)
+        if not packages:
+            return 'unknown'
+        pids = [pid for pid, bundle in packages.items() if bundle == WOL]
+        if not pids:
+            return 'absent'
+        if len(pids) != 1:
+            return 'unknown'
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 'visible'
+        cgroup = hdc.run('shell', f'cat /proc/{pids[0]}/cgroup', target=target, timeout=remaining)
+    except (OSError, RuntimeError):
+        return 'unknown'
+    return 'frozen' if re.search(r'(?im)^\d+:freezer:/Frozen\s*$', cgroup) else 'visible'
 
 
 def parse_ams(output: str) -> State | None:
@@ -822,14 +845,7 @@ class DouyinMonitor:
 
     def _wol_frozen(self, target, ps):
         """Return True only when the device explicitly reports a frozen WOL process."""
-        pids = [pid for pid, bundle in parse_ps(ps).items() if bundle == WOL]
-        if len(pids) != 1:
-            return False
-        try:
-            cgroup = self._hdc.run('shell', f'cat /proc/{pids[0]}/cgroup', target=target, timeout=3)
-        except (OSError, RuntimeError, TimeoutError):
-            return False
-        return bool(re.search(r'(?im)^\d+:freezer:/Frozen\s*$', cgroup))
+        return wol_process_state(self._hdc, target, ps, normalize_extensions=True) == 'frozen'
 
     def step(self):
         """One full sample and at most one control. The worker is the sole caller."""

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from douyin_monitor import HdcClient, NO_WINDOW, PORT, WolTcp, parse_targets
 from garden_alerts import GardenAlerts, is_connection_failure
+from notification_preferences import read_notification_preferences
 from wol_push import PAIRING_KEY, Pairing, PairingStore, PublicPushConfig, PushSender
 
 
@@ -125,17 +126,20 @@ class Fault:
 
 
 class FaultDelivery:
-    def __init__(self, phone, store, sender, log, *, cloud_blocked=None):
+    def __init__(self, phone, store, sender, log, *, cloud_blocked=None, phone_enabled=True, cloud_enabled=True):
         self.phone, self.store, self.sender, self.log = phone, store, sender, log
         self.online = False
         self.registration_due = 0
         self.cloud_paused = False
         self.cloud_blocked = cloud_blocked
-        self.last_status = ''
+        self.reported = set()
+        self.phone_enabled = phone_enabled
+        self.cloud_enabled = cloud_enabled
+        self.phone_blocked = False
 
     def status(self, message):
-        if message != self.last_status:
-            self.last_status = message
+        if message not in self.reported:
+            self.reported.add(message)
             self.log(message)
 
     def update_pairing(self, record, token):
@@ -169,7 +173,7 @@ class FaultDelivery:
         self.status('手机通知权限或渠道已关闭，请打开 WOL「工具 → 通知设置」。')
 
     def fallback(self, fault, is_current):
-        if self.cloud_paused or self.cloud_blocked is fault or not is_current():
+        if not self.cloud_enabled or self.cloud_paused or self.cloud_blocked is fault or not is_current():
             return False
         if not self.sender:
             self.status('WOL 本地通道不可达，当前助手未配置云发送服务。')
@@ -209,6 +213,10 @@ class FaultDelivery:
         except OSError:
             self.status('WOL 配对信息无法读取，请重新配对。')
             record = None
+        if not self.phone_enabled or self.phone_blocked:
+            if not self.phone.target and record and fault and fault.kind == 'hdc_disconnected':
+                self.phone.target = record.target
+            return (self.fallback(fault, is_current), True) if fault else (False, False)
         usb_pair = record.target if record and ':' not in record.target else ''
         try:
             # A detected USB device takes precedence when no task target is known.
@@ -218,7 +226,7 @@ class FaultDelivery:
                 self.cloud_paused = True
                 raise PhoneRejected('手机端 WOL 缺少系统通知能力，请升级 WOL。')
             matched = record and record.target == self.phone.target
-            if matched:
+            if matched and self.cloud_enabled:
                 if 'push-fallback-v1' not in capabilities:
                     self.cloud_paused = True
                     self.update_pairing(record, '')
@@ -261,11 +269,13 @@ class FaultDelivery:
             self.online = False
             if not fault or not is_current():
                 return False, False
-            self.status(f'WOL 本地通知结果：{exc}（{fault.kind}，事件 {fault.id}，版本 {fault.revision}）。')
+            self.phone_blocked = record is None
+            self.status(f'WOL 本地通知结果：{exc}。请确认已安装并打开「电脑唤醒」，再刷新推送状态。')
             return self.fallback(fault, is_current), True
         except InterruptedError:
             return False, False
         except PhoneRejected as exc:
+            self.phone_blocked = True
             self.online = False
             if fault:
                 self.status(str(exc))
@@ -277,7 +287,7 @@ class FaultDelivery:
             return False, bool(fault)
 
 
-def sync_pairing_target(data, hdc, target, fingerprint, stop):
+def sync_pairing_target(data, hdc, target, fingerprint, stop, *, allow_handshake=True):
     """Associate a verified TCP connection with an existing WOL pairing."""
     if not fingerprint or ':' not in target or stop.is_set():
         return None
@@ -289,6 +299,8 @@ def sync_pairing_target(data, hdc, target, fingerprint, stop):
         if record.fingerprint != fingerprint:
             return None
     else:
+        if not allow_handshake:
+            return None
         phone = WolPhone(hdc, target, stop, timeout=3)
         phone.connect()
         reply = phone.request('pushRegistration', pairingKey=record.key)
@@ -371,6 +383,9 @@ def setup_harvest_subscription(data, hdc, selected, stop, log, *, enrollment_cod
 class WolGardenAlerts:
     """One worker serializes versions and never blocks the garden on phone I/O."""
     def __init__(self, data, log, *, retry_interval=30):
+        self.data = Path(data)
+        self.preferences = read_notification_preferences(self.data)
+        self.transport_epoch = 0
         self.local = GardenAlerts(Path(data) / 'logs' / 'assistant.log', log)
         self.store = PairingStore(data)
         self.sender = PushSender.from_environment(log)
@@ -397,13 +412,31 @@ class WolGardenAlerts:
             if self.route and self.route[1] and target and self.route[1] != target:
                 self.fault = self.accepted = None
             self.route = (hdc, target)
+            if connection_restored:
+                self.transport_epoch += 1
             if connection_restored and self.fault and self.fault.kind == 'hdc_disconnected':
                 self.fault = self.accepted = None
-            self._wake()
+            # A connection check with no event does not start a worker or probe WOL.
+            if self.fault is not None:
+                self._wake()
+
+    def configure(self):
+        with self.changed:
+            self.preferences = read_notification_preferences(self.data)
+            self.transport_epoch += 1
+            self.fault = self.accepted = None
+            if self.worker is not None:
+                self._wake()
+
+    def retry_transport(self):
+        with self.changed:
+            self.transport_epoch += 1
+            if self.fault is not None:
+                self._wake()
 
     def warn(self, title, body):
         with self.changed:
-            if self.suspended or self.stop.is_set():
+            if self.suspended or self.stop.is_set() or not any(self.preferences.values()):
                 return
             now = time.monotonic()
             old = self.fault if self.fault and self.fault.expires > now else None
@@ -419,7 +452,8 @@ class WolGardenAlerts:
             if suspended is not None:
                 self.suspended = suspended
             self.fault = self.accepted = None
-            self._wake()
+            if self.worker is not None:
+                self._wake()
 
     def flush(self, timeout=55):
         """Give the final fault one delivery attempt in the one-shot scheduler."""
@@ -441,25 +475,35 @@ class WolGardenAlerts:
                                       self.retry_interval)
                 if self.stop.is_set():
                     return
+                saved = read_notification_preferences(self.data)
+                if saved != self.preferences:
+                    self.preferences = saved
+                    self.transport_epoch += 1
+                    self.fault = self.accepted = None
                 route, seen, fault = self.route, self.sequence, self.fault
                 if fault and fault.expires <= time.monotonic():
                     self.fault = self.accepted = fault = None
                 pending = fault if self.accepted is not fault else None
+                prefs = self.preferences.copy()
+                epoch = self.transport_epoch
 
             def current():
                 with self.changed:
                     return (not self.stop.is_set() and pending is not None and self.fault is pending and
-                            self.route == route and pending.expires > time.monotonic())
+                            self.route == route and self.transport_epoch == epoch and
+                            read_notification_preferences(self.data) == prefs and pending.expires > time.monotonic())
 
-            if route != last_route:
+            delivery_key = (route, epoch)
+            if delivery_key != last_route:
                 blocked = delivery.cloud_blocked if delivery else None
                 delivery = (FaultDelivery(WolPhone(*route, self.stop), self.store, self.sender, self.log,
-                                          cloud_blocked=blocked) if route else None)
-                last_route = route
-            if fault is None:
+                                          cloud_blocked=blocked, phone_enabled=prefs['phone'], cloud_enabled=prefs['cloud'])
+                            if route and (prefs['phone'] or prefs['cloud']) else None)
+                last_route = delivery_key
+            if fault is None or not prefs['windows']:
                 self.local.clear()
-            ended, fallback = delivery.step(pending, current) if delivery else (False, bool(pending))
-            if fallback and current():
+            ended, fallback = delivery.step(pending, current) if delivery and pending else (False, bool(pending))
+            if fallback and prefs['windows'] and current():
                 self.local.warn(pending.title, pending.body)
             elif ended and current():
                 self.local.clear()

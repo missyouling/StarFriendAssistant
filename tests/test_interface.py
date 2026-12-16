@@ -101,7 +101,7 @@ class InterfaceTests(unittest.TestCase):
                         if isinstance(w,ttk.Treeview))
             self.assertEqual(tree.get_children(), (ready,waiting,pending))
             self.assertEqual([tree.item(row,'values')[2] for row in tree.get_children()],
-                             ['可搜索','等待中','待核验'])
+                             ['可列入下轮','等待复访','采集结果待确认'])
             self.assertNotEqual(tree.item(waiting,'values')[3], '—')
             tree.selection_set(ready)
             bar = next(f for f in window.winfo_children() if any(
@@ -138,7 +138,7 @@ class InterfaceTests(unittest.TestCase):
             window = next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
             all_widgets = list(widgets(window))
             tree = next(w for w in all_widgets if isinstance(w,ttk.Treeview))
-            self.assertEqual(tree.item(account,'values')[4:7], ('目标作物','成长期样本','0 把'))
+            self.assertEqual(tree.item(account,'values')[4], '目标作物 · 成长期 · 0 把剪刀')
             self.assertEqual(growth_priority_minutes(self.folder,crop), 0)
             check = next(w for w in all_widgets if isinstance(w,ttk.Checkbutton)
                          and w.cget('text') == '优先搜索待采集的成长期')
@@ -344,31 +344,17 @@ class InterfaceTests(unittest.TestCase):
         self.assertFalse(self.ui.error_list.exists('1111111111'))
         self.assertEqual(self.ui.history_list.item('1111111111', 'values')[1], '已发出申请')
 
-    def test_manual_farm_resume_is_confirmed_and_runs_once(self):
+    def test_start_farm_resumes_pending_without_confirmation(self):
         pending = self.folder / 'farm_pending.json'
         pending.write_text('{}', encoding='utf-8')
         self.ui.farm_crop.set('黄色向日葵')
         self.ui.farm_minutes.set('1')
-        with patch('app.messagebox.askyesno', side_effect=[False, True]) as confirm, \
-             patch.object(self.ui, 'launch_garden') as launch:
-            self.ui.resume_farm_from_garden()
-            launch.assert_not_called()
-            self.ui.resume_farm_from_garden()
-            self.assertEqual(confirm.call_count, 2)
+        with patch('app.messagebox.askyesno') as confirm, patch.object(self.ui, 'launch_garden') as launch:
+            self.ui.start_farm()
         launch.assert_called_once()
-        self.assertTrue(launch.call_args.args[0].farm_config['resume_current_garden'])
-        self.assertNotIn('resume_current_garden', json.loads((self.folder / 'farm_settings.json').read_text(encoding='utf-8')))
-        self.assertEqual(pending.read_text(encoding='utf-8'), '{}')
-
-    def test_manual_farm_resume_requires_idle_farm_and_pending_batch(self):
-        with patch('app.messagebox.showinfo') as info, patch('app.messagebox.askyesno') as confirm:
-            self.ui.resume_farm_from_garden()
-            self.assertIn('没有待确认', info.call_args.args[1])
-            self.ui.garden_control = app.GardenControl(self.ui.stop)
-            self.ui.garden_control.start_farm({})
-            self.ui.resume_farm_from_garden()
-            self.assertIn('先暂停种植', info.call_args.args[1])
         confirm.assert_not_called()
+        self.assertNotIn('resume_current_garden', launch.call_args.args[0].farm_config)
+        self.assertEqual(pending.read_text(encoding='utf-8'), '{}')
 
     def test_farm_interval_is_saved_and_restored(self):
         self.ui.farm_crop.set('黄色向日葵')
@@ -402,6 +388,59 @@ class InterfaceTests(unittest.TestCase):
         with patch('app.messagebox.showerror'):
             self.assertFalse(self.ui.update_screen_awake())
         self.assertEqual(self.ui.screen_awake.settings(), (True, 16))
+
+    def test_named_farm_crops_restore_independent_minutes_and_icons(self):
+        from crops import CUSTOM, save_template
+        for name, minutes, color in [('小蓝花', '30', 'blue'), ('小红花', '60', 'red')]:
+            self.ui.farm_crop.set(CUSTOM)
+            self.ui.farm_crop_changed()
+            self.ui.farm_custom_name.set(name)
+            self.ui.farm_minutes.set(minutes)
+            self.assertTrue(self.ui.add_farm_crop())
+            save_template(Image.new('RGB', (900, 1800), color), self.folder, name, 400, 1685)
+        self.ui.farm_minutes.set('90')
+        self.assertTrue(self.ui.save_farm_preference('minutes'))
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            for name, minutes, rgb in [('小蓝花', '30', (0, 0, 255)), ('小红花', '90', (255, 0, 0))]:
+                self.assertIn(name, restored.farm_crop_choices())
+                restored.farm_crop.set(name)
+                restored.farm_crop_changed()
+                self.assertEqual(restored.farm_minutes.get(), minutes)
+                with Image.open(restored.crop_preview('farm')[0]) as icon:
+                    self.assertEqual(icon.getpixel((0, 0)), rgb)
+        finally:
+            window.destroy()
+
+    def test_legacy_farm_custom_becomes_named_without_losing_icon(self):
+        settings = {'crop': app.CUSTOM, 'custom_name': '旧花', 'minutes': 42}
+        (self.folder / 'farm_settings.json').write_text(json.dumps(settings), encoding='utf-8')
+        Image.new('RGB', (80, 90), 'blue').save(self.folder / 'farm_custom_seed.png')
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertEqual(restored.farm_crop.get(), '旧花')
+            self.assertEqual(restored.farm_catalog, {'旧花': 42})
+            self.assertTrue(restored.crop_preview('farm')[0].is_file())
+        finally:
+            window.destroy()
+
+    def test_high_start_time_opt_in_restores_and_rejects_bad_time(self):
+        self.assertFalse(self.ui.farm_high_start_enabled.get())
+        self.assertEqual(self.ui.farm_high_start_time.get(), '03:00')
+        self.ui.farm_high_start_enabled.set(True)
+        self.ui.farm_high_start_time.set('05:15')
+        self.assertTrue(self.ui.save_farm_preference('high_start_time'))
+        self.ui.farm_high_start_time.set('24:00')
+        self.assertFalse(self.ui.save_farm_preference('high_start_time'))
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertTrue(restored.farm_high_start_enabled.get())
+            self.assertEqual(restored.farm_high_start_time.get(), '05:15')
+        finally:
+            window.destroy()
 
     def test_added_crop_defaults_and_restoration(self):
         for name, expected in [('白色初心蕊', '15'), ('粉色筑梦花', '30'),
@@ -908,6 +947,43 @@ class InterfaceTests(unittest.TestCase):
         finally:
             window.destroy()
 
+    def test_order_switch_and_interval_are_independent_and_persist(self):
+        self.assertTrue(self.ui.orders_enabled.get())
+        self.assertEqual(self.ui.order_interval_ms.get(), '600')
+        self.ui.farm_crop.set('黄色向日葵')
+        self.ui.farm_minutes.set('1')
+        self.ui.order_interval_ms.set('300')
+        self.ui.orders_enabled.set(False)
+        with patch.object(self.ui, 'launch'):
+            self.ui.start_farm()
+        control = self.ui.garden_control
+        self.assertFalse(control.orders_enabled())
+        self.assertEqual(control.runtime_settings()['order_interval_ms'], 300)
+        self.ui.orders_enabled.set(True)
+        self.assertTrue(self.ui.save_farm_preference('orders_enabled'))
+        self.assertTrue(control.orders_enabled())
+        for value in ('50', '3000', '720'):
+            self.ui.order_interval_ms.set(value)
+            self.assertTrue(self.ui.save_farm_preference('order_interval_ms'))
+        for value in ('49', '3001', '0.5', ''):
+            self.ui.order_interval_ms.set(value)
+            self.assertFalse(self.ui.save_farm_preference('order_interval_ms'))
+        self.assertEqual(control.runtime_settings()['order_interval_ms'], 720)
+        self.assertEqual(self.ui.order_interval_ms.get(), '720')
+        self.ui.last_order_status = '订单总数 6 · 下次检查 13:00:00'
+        self.assertEqual(control.runtime_settings()['click_interval_ms'], 600)
+        self.assertEqual(control.runtime_settings()['friend_interval_ms'], 100)
+        self.ui.orders_enabled.set(False)
+        self.assertTrue(self.ui.save_farm_preference('orders_enabled'))
+        self.assertEqual(self.ui.garden_order_status.get(), '自动订单已关闭 · 订单总数 6')
+        window = tk.Toplevel(self.root)
+        try:
+            restored = app.App(window)
+            self.assertFalse(restored.orders_enabled.get())
+            self.assertEqual(restored.order_interval_ms.get(), '720')
+        finally:
+            window.destroy()
+
     def test_order_scroll_speed_persists_and_updates_the_running_coordinator(self):
         self.assertEqual(self.ui.order_scroll_speed.get(), '500')
         self.ui.farm_crop.set('黄色向日葵')
@@ -1048,6 +1124,7 @@ class InterfaceTests(unittest.TestCase):
         self.ui.pause_friends()
         self.assertTrue(control.farm_enabled.is_set())
         self.assertFalse(control.friend_enabled.is_set())
+        control.acknowledge_pauses()  # The mocked worker never acknowledges the pause.
         self.ui.start_friend_loop()
         self.ui.pause_farm()
         self.assertFalse(control.farm_enabled.is_set())
@@ -1181,32 +1258,33 @@ class InterfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '不是可确认的手机桌面'):
                 device.desktop_star_card()
 
-    def test_schedule_mode_arms_next_cycle_and_closes_after_success(self):
-        class FakeDevice:
-            hdc = 'hdc'; ocr = 'ocr'; address = '127.0.0.1:15555'; device = '127.0.0.1:15555'
-            def connect(self): return self.device
-        self.ui.farm_crop.set('黄色向日葵'); self.ui.farm_minutes.set('1')
+    def test_first_scheduled_countdown_arms_next_cycle_and_closes(self):
+        device = Mock(hdc='hdc', ocr='ocr', address='127.0.0.1:15555', device='127.0.0.1:15555')
+        device.connect.return_value = device.device
+        self.ui.farm_crop.set('彩色向日葵'); self.ui.farm_minutes.set('3')
         self.ui.farm_interval_ms.set('600'); self.ui.farm_auto_open.set(True); self.ui.farm_schedule.set(True)
         self.ui.farm_device_batch.set(True)
         self.ui.farm_grid_model_beta.set(True)
+        self.ui.farm_close_star.set(True)
         self.assertTrue(self.ui.save_farm_preference('grid_model_beta'))
-        with patch.object(self.ui, 'launch') as launch, patch('app.FarmRunner') as runner, \
+        with patch.object(self.ui, 'launch') as launch, patch('app.FarmRunner') as make_runner, \
              patch('app.arm_job') as arm:
-            runner.return_value.run_cycle.return_value = (10, 10)
-            runner.return_value.retry_soon = False
-            runner.return_value.observed_maturity_at = None
-            runner.return_value.data = self.folder
-            runner.return_value.crop_name = '黄色向日葵'
-            runner.return_value.minutes = 1
-            runner.return_value.stop = self.ui.stop
+            runner = make_runner.return_value
+            runner.run_cycle.return_value = (0, 0)
+            runner.retry_soon = False
+            runner.observed_maturity_at = app.time.time() + 150
+            runner.confirmed_countdown_frame = object()
+            runner.stop = self.ui.stop
+            runner.device = device
             arm.side_effect = lambda data, root, job, due: dict(job, task_name='StarGarden_'+'a'*24, next_run_at=due)
             self.ui.start_farm()
-            launch.call_args.args[0](FakeDevice())
-            self.assertEqual(arm.call_args.args[2]['expected_device'], '127.0.0.1:15555')
+            launch.call_args.args[0](device)
+            self.assertEqual(arm.call_args.args[2]['expected_device'], device.device)
             self.assertTrue(arm.call_args.args[2]['device_batch'])
             self.assertTrue(arm.call_args.args[2]['grid_model_beta'])
-            self.assertTrue(runner.call_args.kwargs['grid_model_beta'])
-            self.assertTrue(any(item[0] == 'scheduled_close' for item in list(self.ui.events.queue)))
+            self.assertTrue(make_runner.call_args.kwargs['grid_model_beta'])
+        device.command.assert_called_once_with('shell', 'aa', 'force-stop', app.STAR_BUNDLE)
+        self.assertTrue(any(item[0] == 'scheduled_close' for item in list(self.ui.events.queue)))
 
     def test_scheduled_legacy_fast_setting_does_not_enable_batch(self):
         job = {'crop': '黄色向日葵', 'name': '黄色向日葵', 'minutes': 1, 'interval_ms': 600,

@@ -16,8 +16,9 @@ from farm import FRIEND_REFRESH_SPEED, FarmStopped, MAX_DEVICE_BATCH
 from diagnostics import save_diagnostic
 from crops import ALL_FRIEND_CROPS, CUSTOM_FRIEND_CROP, friend_crop_choices, friend_crop_sample_path
 from page_positions import around, locate_template
+import friend_icons
 
-SIZE = (630, 1422)
+SIZE = friend_icons.FRIEND_SIZE
 # The return button only appears near the lower-right corner of a friend's garden.
 # Constraining this match prevents another similar astronaut icon from proving a visit.
 RETURN_HOME_REGION = (475, 950, 630, 1210)
@@ -147,6 +148,35 @@ def game_quota_images(frame):
     return candidates[0] if len(candidates) == 1 else None
 
 
+class FriendLimitState:
+    """A game-day stop decision, never a local estimate of remaining touches."""
+
+    def __init__(self, data, fingerprint):
+        if not re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+            raise ValueError('设备指纹无效')
+        self.path = Path(data) / 'friend_limits' / (fingerprint + '.json')
+
+    def load(self, day):
+        try:
+            record = json.loads(self.path.read_text(encoding='utf-8'))
+        except (FileNotFoundError, ValueError):
+            return None
+        if (isinstance(record, dict) and record.get('day') == day
+                and record.get('source') in ('game_quota', 'friend_list')
+                and isinstance(record.get('time'), str)
+                and re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d', record['time'])):
+            return record
+        return None
+
+    def save(self, day, from_list):
+        record = dict(day=day, source='friend_list' if from_list else 'game_quota',
+                      time=datetime.now(GAME_TZ).strftime('%H:%M:%S'))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix('.tmp')
+        temp.write_text(json.dumps(record), encoding='utf-8')
+        temp.replace(self.path)
+
+
 class FriendQuota:
     """Charge touches before sending them, including uncertain deliveries."""
 
@@ -191,6 +221,10 @@ class FriendQuota:
         self.save(game_day(), DAILY_LIMIT)
 
 
+class FriendListLimit(Exception):
+    """A stable, populated first page has no scissors. No numeric quota was read."""
+
+
 class FriendHarvestNeedsReview(FarmStopped):
     def __init__(self, message, *, cleanup_attempted=False):
         super().__init__(message)
@@ -213,6 +247,7 @@ class HighFriendRound:
     def reset(self):
         self.ids = None
         self.cursor = 0
+        self.current_id = None
 
 
 def high_friend_receipt_path(data, fingerprint, account, day=None):
@@ -278,10 +313,19 @@ def planet_matches(frame, samples):
 
 
 class FriendHarvester:
+    on_game_limit = None
+
     def __init__(self, runner):
         self.runner = runner
         device = getattr(runner, 'device', None)
         self.positions = {}
+        self.icons = None
+        self.icon_errors = {}
+        data = getattr(runner, 'data', None)
+        self.icon_dir = (Path(data) / 'friend_icons' if isinstance(data, (str, os.PathLike))
+                         and callable(getattr(device, 'farm_view_identity', None)) else None)
+        if self.icon_dir is not None:
+            self.icons = friend_icons.IconLibrary(data, device)
         self.list_offset = (0, 0)
         self.fast_mode = False
         self.full_probe_scan = False
@@ -331,6 +375,34 @@ class FriendHarvester:
             self.last_capture_timing += f'（{stages}）'
         return frame
 
+    def icon_store(self, name, *, required=True):
+        if self.icons is None:
+            if not required:
+                return None
+            raise friend_icons.IconError('未确认手机和截图尺寸，请重新连接。')
+        return self.icons.store(name, required=required)
+
+    def check_builtin_conflict(self, frame, name, box):
+        candidates = ('return_home', 'return_home_v2') if name == 'return_home' else (name,)
+        for key in candidates:
+            detail = {}
+            hit = locate_template(frame, friend_icons.builtin(self, key), friend_icons.REGIONS[name],
+                                  friend_icons.THRESHOLDS[name],
+                                  friend_icons.SCALES, evidence=detail, ambiguity_margin=1.)
+            if detail['ambiguous'] or (hit and not friend_icons.aligned(box, hit[1])):
+                raise friend_icons.IconError('内置图标与框选位置冲突，请检查目标。')
+
+    def accept_icon(self, name, hit, positions, force):
+        score, box = hit
+        point = friend_icons.center(box)
+        if name == 'list_title':
+            dx, dy = point[0]-314, point[1]-393
+            if not (-30 <= dx <= 30 and -390 <= dy <= 172):
+                raise FarmStopped('好友列表超出可操作区域，请检查界面。')
+            self.list_offset = dx, dy
+        positions.save(replace=force, **{name: box})
+        return score, point
+
     def match(self, frame, name, region=None, force=False, *, evidence=None):
         default = RETURN_HOME_REGION if name == 'return_home' else (0, 0, *SIZE)
         candidates = ('return_home', 'return_home_v2') if name == 'return_home' else (name,)
@@ -338,6 +410,22 @@ class FriendHarvester:
         threshold = .78 if name == 'friends_button' else .84
         attempts = [(region or default, (1.,))]
         if positions is not None:
+            if self.icon_dir is not None and self.icon_dir.is_dir() and name in friend_icons.LABELS:
+                try:
+                    versions = self.icons.versions(name)
+                    hit = friend_icons.find_icon(self, frame, name, versions, evidence)
+                    if hit:
+                        self.check_builtin_conflict(frame, name, hit[1])
+                        self.icon_errors.pop(name, None)
+                        return self.accept_icon(name, hit, positions, force)
+                except (friend_icons.IconError, OSError) as exc:
+                    if self.icon_errors.get(name) != str(exc):
+                        self.icon_errors[name] = str(exc)
+                        size = self.runner.device.screen_size
+                        self.runner.log(f'{friend_icons.LABELS[name]}（{size[0]}×{size[1]}）定位失败：{exc}'
+                                        '请使用「重新识别页面位置 → 图标模板管理」。')
+                        self.save_icon_diagnostic(frame, name)
+                    return -1., (0, 0)
             cached = None if force else positions.box(name)
             if cached:
                 attempts.insert(0, (around(cached, 65, SIZE), (1.,)))
@@ -366,35 +454,55 @@ class FriendHarvester:
                 if hit:
                     hits.append(hit)
             if hits:
-                score, box = max(hits)
-                center = (box[0]+box[2])//2, (box[1]+box[3])//2
-                if name == 'list_title':
-                    self.list_offset = center[0]-314, center[1]-393
-                    dx, dy = self.list_offset
-                    if not (-30 <= dx <= 30 and -390 <= dy <= 172):
-                        raise FarmStopped('好友列表超出可操作区域，请检查界面。')
-                positions.save(replace=force, **{name: box})
-                return score, center
+                return self.accept_icon(name, max(hits), positions, force)
         if name == 'return_home' and positions is not None and not ambiguous:
             hit = self.rescan_return_home(frame, candidates, threshold, evidence)
             if hit:
-                score, box = hit
-                positions.save(replace=force, return_home=box)
-                return score, ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+                return self.accept_icon(name, hit, positions, force)
         return best
 
-    def rescan_return_home(self, frame, candidates, threshold, evidence):
+    def save_icon_diagnostic(self, frame, name):
+        try:
+            image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            path = save_diagnostic(image, self.runner.data, 'friend_icon_' + name)
+            self.runner.log(f'图标定位诊断图：{path}')
+        except OSError as exc:
+            self.runner.log(f'图标诊断图保存失败：{exc}')
+
+    def return_home_row(self, frame):
         layout = self.card_layout(frame)
-        if layout is None or len(layout[1]) < 2:
+        if layout is not None:
+            return layout[0][1], layout[0][3], len(layout[1])
+        # A search visit can leave every visible card blue. This row bounds
+        # the return button only, never the identity of a selected friend.
+        hsv = cv2.cvtColor(frame[1000:], cv2.COLOR_BGR2HSV)
+        cards = sorted(c for c in self.blue_cards(hsv, 1000) if c[2] >= 72)
+        # The horizontal carousel can clip both ends, even inside its inset border.
+        widest = max((c[2] for c in cards), default=0)
+        cards = [c for c in cards if c[2] >= .90 * widest]
+        if len(cards) < 3:
             return None
-        _, top, _, height, _ = layout[0]
+        top, width, height = (round(float(np.median([c[i] for c in cards]))) for i in (1, 2, 3))
+        if any(abs(y - top) > .06 * height or abs(w - width) > .10 * width or
+               abs(h - height) > .08 * height for _, y, w, h, _ in cards):
+            return None
+        if any(not 0 <= b[0] - a[0] - a[2] <= .25 * width for a, b in zip(cards, cards[1:])):
+            return None
+        return top, height, len(cards)
+
+    def rescan_return_home(self, frame, candidates, threshold, evidence):
+        row = self.return_home_row(frame)
+        if row is None or row[2] < 2:
+            return None
+        top, height, _ = row
         # A visible return button sits above the friend cards on the right.
         region = (RETURN_HOME_REGION[0], top - round(1.45 * height),
                   SIZE[0], top - round(.10 * height))
         hits = []
         for candidate in candidates:
             detail = {}
-            hit = locate_template(frame, self.templates[candidate], region, threshold, (.95, 1.05),
+            # Normalizing a tall screenshot can widen the icon without stretching it vertically.
+            hit = locate_template(frame, self.templates[candidate], region, threshold, (.95, 1.05, (1.08, 1.)),
                                   evidence=detail)
             if evidence is not None:
                 evidence.append(detail)
@@ -412,7 +520,7 @@ class FriendHarvester:
         return max(hits, default=None)
 
     def require_return_home(self, frame, *, force=False):
-        if force and self.card_layout(frame) is None:
+        if force and self.return_home_row(frame) is None:
             self.report_return_home_failure(frame, [])
             raise FarmStopped('未能识别好友栏，请打开好友花园并关闭遮挡面板后重试。')
         evidence = []
@@ -475,13 +583,16 @@ class FriendHarvester:
         return [(int(x), int(top + y), int(w), int(h), selected) for x, y, w, h, area in stats[1:]
                 if 32 <= w <= 200 and 115 <= h <= 270 and area >= .56 * w * h]
 
+    def blue_cards(self, hsv, top):
+        blue = cv2.inRange(hsv, (77, 12, 214), (137, 86, 255))
+        return self.card_components(blue, top, False)
+
     def card_layout(self, frame):
         # The selected card and its blue neighbors use different backgrounds.
         top = 1000
         hsv = cv2.cvtColor(frame[top:], cv2.COLOR_BGR2HSV)
         yellow = cv2.inRange(hsv, (5, 12, 210), (40, 110, 255))
-        blue = cv2.inRange(hsv, (77, 12, 214), (137, 86, 255))
-        neighbors = self.card_components(blue, top, False)
+        neighbors = self.blue_cards(hsv, top)
         selected_cards = [card for card in self.card_components(yellow, top, True) if card[2] >= 72]
         if not selected_cards and neighbors:
             # At the right edge the highlight can join the surrounding border.
@@ -1502,7 +1613,7 @@ class FriendHarvester:
 
     def go_home(self):
         frame = self.await_screen('return_home')
-        _, pos = self.match(frame, 'return_home')
+        _, pos = self.require_return_home(frame)
         self.tap(*pos)
         self.await_screen('friends_button', threshold=.78, attempts=8)
         self.runner.log('已确认回到自己的花园。')
@@ -1548,6 +1659,39 @@ class FriendHarvester:
                 rows.append(row_y)
             scores[max(0, y-25):y+26, :] = 0
         return sorted(rows)
+
+    def unmarked_first_page(self, frame):
+        """Called only after opening/refreshing the list, never after paging down."""
+        if self.list_candidates(frame):
+            return False
+        # Relative to the confirmed title. Include the partially visible last
+        # badge, which is deliberately excluded from the list of tappable rows.
+        area = self.list_region(frame, (40, 550, 590, 1274))
+        if area.shape[:2] != (724, 550):
+            return False
+        light, edges = friend_icons.list_bands(area)
+        if not len(edges) or not 20 <= edges[0, 0] <= 42:
+            return False
+        for i, (top, bottom) in enumerate(edges):
+            if i and not 111 <= top - edges[i-1, 0] <= 134:
+                return False
+            height = bottom - top
+            if not 98 <= height <= 120 and not (bottom >= 720 and height >= 72):
+                return False
+            # Require a name, a visible orange visit button, and a clear
+            # badge area. A covered or faint icon is not evidence of absence.
+            if light[top+14:top+49, 86:310].mean() > .992:
+                return False
+            button = area[top+55:min(top+90, bottom), 425:535]
+            if (cv2.inRange(button, (45, 110, 200), (175, 215, 255)) > 0).mean() < .30:
+                return False
+            if light[top+54:min(top+95, bottom-3), 83:145].mean() < .985:
+                return False
+        return True
+
+    def confirm_list_limit(self, before, after):
+        if self.unmarked_first_page(after) and self.same_list_rows(before, self.list_row_strips(after)):
+            raise FriendListLimit()
 
     def list_row_strips(self, frame):
         # Use the avatar/name lanes. The scissors, action buttons and status
@@ -1630,7 +1774,13 @@ class FriendHarvester:
     def refresh_for_target(self, deadline, previous_entries, should_stop=None):
         if time.monotonic() + 25 >= deadline or (should_stop and should_stop()):
             return None
-        return self.visit_marked_from_list(self.open_list(refresh=True), deadline, previous_entries, should_stop)
+        frame = self.open_list(refresh=True)
+        if self.unmarked_first_page(frame):
+            before = self.list_row_strips(frame)
+            self.runner.wait(.4)
+            frame = self.await_screen('list_title')
+            self.confirm_list_limit(before, frame)
+        return self.visit_marked_from_list(frame, deadline, previous_entries, should_stop)
 
     def harvest_matching_crops(self, frame, before, targets, crop, samples, quota, deadline, should_stop):
         r = self.runner
@@ -1959,13 +2109,13 @@ class FriendHarvester:
         return current
 
     def run_high(self, deadline, should_stop=None, round_state=None):
+        """Return True for the daily limit only after confirming a return home."""
         from high_friend_list import HighFriendList
         from high_friend_audit import HighFriendHarvestAudit, friend_identity, report_unconfirmed_full_garden
         from high_friend_visits import (HighFriendVisits, configured_cooldown_minutes,
                                         estimated_cycle_seconds, growth_priority_minutes)
         from high_friend_growth import load_growth_sample, passive_stage
-        from friend_search import (HighFriendNavigator, HighFriendNavigationError,
-                                   HighFriendInterrupted, HighFriendCleanupUnconfirmed)
+        from friend_search import HighFriendNavigator, HighFriendInterrupted, HighFriendNavigationError
         r = self.runner
         state = round_state if round_state is not None else HighFriendRound()
         def interrupted(margin=18):
@@ -1998,13 +2148,19 @@ class FriendHarvester:
                 raise FriendHarvestNeedsReview('高阶好友名单为空，请先添加好友。')
             if growth_sample is not None and growth_minutes:
                 now = time.time()
-                ids = tuple(sorted(ids, key=lambda account: visits.priority_rank(account, crop, now=now)))
+                ranked = [(visits.policy_snapshot(account, crop, growth_minutes=growth_minutes,
+                           now=now)[2], account) for account in ids]
+                ids = tuple(account for _, account in sorted(ranked, key=lambda row: row[0]))
+                r.log(f'高阶好友：本轮名单 {len(ids)} 位，成长期复访间隔 {growth_minutes} 分钟，'
+                      f'已到期的优先候选 {sum(rank == 0 for rank, _ in ranked)} 位；'
+                      '仍需通过游戏额度和待核验检查。')
             state.ids = ids
         nav = HighFriendNavigator(self, should_stop=lambda: interrupted(8))
         confirmed_home = False
         round_quota_checked = False
         try:
             while state.cursor < len(state.ids):
+                state.current_id = None
                 if interrupted(25):
                     return None
                 account = state.ids[state.cursor]
@@ -2019,10 +2175,11 @@ class FriendHarvester:
                 name = names[account]
                 minutes = configured_cooldown_minutes(r.data, crop)
                 delay_seconds = estimated_cycle_seconds(crop, minutes)
-                delay = visits.next_visit(account, crop)
-                duration = (growth_minutes * 60 if growth_sample is not None and growth_minutes else None) if (
-                    delay and delay.source == 'growth_observation') else delay_seconds
-                if delay and duration is not None and abs(delay.cycle_seconds - duration) < .01:
+                current_growth_minutes = growth_priority_minutes(r.data, crop)
+                _, delay, _ = visits.policy_snapshot(account, crop,
+                    growth_minutes=current_growth_minutes if growth_sample is not None else 0,
+                    cycle_seconds=delay_seconds, touch=True)
+                if delay is not None and delay.remaining_seconds > 0:
                     until = time.strftime('%m-%d %H:%M:%S', time.localtime(delay.until))
                     reason = '成长期复访' if delay.source == 'growth_observation' else '采后估算间隔'
                     r.log(f'高阶好友：{friend_identity(account, name)} 的「{crop}」{reason}未到，本轮不搜索，最早 {until}（不是游戏倒计时）。')
@@ -2030,6 +2187,7 @@ class FriendHarvester:
                     continue
                 visit_started = time.monotonic()
                 r.log(f'高阶好友拜访：{friend_identity(account, name)}。')
+                state.current_id = account
                 frame = nav.visit_id(account)
                 if frame is None:
                     confirmed_home = True
@@ -2059,7 +2217,7 @@ class FriendHarvester:
                         r.wait(.35)
                         fresh = self.frame()
                         if not self._same_plain_garden(frame, fresh):
-                            raise FriendHarvestNeedsReview('高阶好友：补图后未确认原好友，已停止点击。')
+                            raise HighFriendNavigationError('高阶好友：补图后未确认原好友，未发送采集。')
                         frame, quota = fresh, None
                     if targets and account in live_ids():
                         r.log(f'高阶好友：{friend_identity(account, name)} 已确认一株成熟的「{crop}」，当前画面有 {len(markers)} 把剪刀。')
@@ -2136,6 +2294,8 @@ class FriendHarvester:
                             report_unconfirmed_full_garden(r, account, name, crop, frame, markers,
                                                            size, self.crop_issues, game_day())
                 state.cursor += 1
+                if limited and self.on_game_limit:
+                    self.on_game_limit()
                 leaving = time.monotonic()
                 nav.return_home(reuse_visited=reuse_visited)
                 r.log(f'高阶好友本园耗时：寻友及拜访 {arrived-visit_started:.1f} 秒，'
@@ -2148,14 +2308,10 @@ class FriendHarvester:
             state.reset()
             return False
         except HighFriendInterrupted:
-            try:
-                nav.return_home()
-            except HighFriendNavigationError as exc:
-                raise FriendHarvestNeedsReview('高阶好友：中断后未确认回家，已停止点击。',
-                                               cleanup_attempted=True) from exc
+            nav.return_home()
             return None
-        except HighFriendNavigationError as exc:
-            raise FriendHarvestNeedsReview(str(exc),cleanup_attempted=isinstance(exc,HighFriendCleanupUnconfirmed)) from exc
+        finally:
+            state.current_id = None
 
     def run(self, deadline, should_stop=None):
         """Return True for daily limit, False for a finished round, or None when preempted."""
@@ -2258,6 +2414,8 @@ class FriendHarvester:
                 break
             frame = next_frame
         if limited:
+            if self.on_game_limit:
+                self.on_game_limit()
             try:
                 self.ensure_home()
             except FarmStopped as exc:

@@ -281,14 +281,14 @@ class GardenControlTests(unittest.TestCase):
         self.assertTrue(control.friend_enabled.is_set())
         self.assertLess(coordinator.retries['种植'][0], float('inf'))
         device.start_star_service.assert_not_called()
-        self.assertIn('按当前花园状态继续', alerts.warn.call_args.args[1])
+        self.assertIn('自动复查', alerts.warn.call_args.args[1])
 
-    def test_scheduled_batch_conflict_pauses_after_one_check(self):
+    def test_scheduled_batch_conflict_rearms_without_restarting(self):
         runner = Mock(stop=threading.Event(), device=Mock(address=''))
         error = FarmBatchConflict('旧收获与当前地块不一致。')
         with patch('garden_control.run_scheduled_cycle', side_effect=error) as cycle:
-            with self.assertRaises(FarmBatchConflict):
-                run_scheduled_with_recovery(runner, True, Mock())
+            self.assertEqual(run_scheduled_with_recovery(runner, True, Mock()), (0, 0))
+            self.assertEqual(runner_next_check_seconds(runner, 0), 300)
         cycle.assert_called_once()
         runner.device.start_star_service.assert_not_called()
 
@@ -379,10 +379,10 @@ class GardenControlTests(unittest.TestCase):
 
     def test_next_crop_check_includes_the_date_only_when_it_crosses_midnight(self):
         wall_now = datetime(2026, 12, 4, 23, 59, 30).timestamp()
-        self.assertEqual(farm_check_message(20.5, wall_now),
-                         '种植将在 20.50 秒后（23:59:50）再次检查，订单按独立倒计时检查。')
-        self.assertEqual(farm_check_message(40.5, wall_now),
-                         '种植将在 40.50 秒后（2026-12-05 00:00:10）再次检查，订单按独立倒计时检查。')
+        self.assertEqual(farm_check_message(20.5, wall_now, elapsed=1.2),
+                         '下次种植检查 23:59:50（21秒后），本次耗时 1.2 秒，订单独立计时。')
+        self.assertEqual(farm_check_message(40.5, wall_now, elapsed=1.2),
+                         '下次种植检查 2026-12-05 00:00:10（41秒后），本次耗时 1.2 秒，订单独立计时。')
 
     def test_order_deadline_reopens_garden_and_completion_closes_it_again(self):
         control = GardenControl(threading.Event())
@@ -418,7 +418,9 @@ class GardenControlTests(unittest.TestCase):
         runner.prepare_order_garden.assert_called_once()
         self.assertEqual(orders.step.call_args.args, (runner.prepare_order_garden.return_value, 99))
         self.assertEqual(coordinator.farm_due, 500)
-        coordinator.log.assert_any_call('种植将在 400.00 秒后（09:06:40）再次检查，订单按独立倒计时检查。')
+        summaries = [call.args[0] for call in coordinator.log.call_args_list if '本次耗时' in call.args[0]]
+        self.assertEqual(len(summaries), 1)
+        self.assertIn('下次种植检查 09:06:40（6分40秒后），本次耗时', summaries[0])
         self.assertEqual([entry.args for entry in device.command.call_args_list],
                          [('shell', 'aa', 'force-stop', 'com.atomicservice.6917586830203553346')] * 2)
 
@@ -488,6 +490,36 @@ class GardenControlTests(unittest.TestCase):
         self.assertEqual(coordinator.farm_due, 500)
         self.assertEqual(orders.due, 300)
 
+    def test_first_countdown_finishes_original_orders_and_high_quota_before_close(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({'close_star_after_planting': True, 'friend_harvest_high': True})
+        farm = MagicMock(retry_soon=False, last_image=object(), last_capture_started=99)
+        farm.run_cycle.return_value = (0, 0)
+        orders, device = MagicMock(due=None), MagicMock()
+        events = []
+
+        def read_orders(*args, **kwargs):
+            events.append('orders')
+            orders.due = 350
+            return True
+
+        def check_friends(*args, **kwargs):
+            events.append('high quota confirmed and home')
+            return True
+
+        orders.step.side_effect = read_orders
+        device.command.side_effect = lambda *args: events.append('close')
+        control.wait = lambda _: control.stop_all.set()
+        coordinator = GardenCoordinator(device, control, lambda *a: farm, MagicMock(),
+                                        MagicMock(), make_orders=lambda: orders)
+        with patch('garden_control.time.monotonic', return_value=100), \
+             patch('garden_control.runner_next_check_seconds', return_value=400), \
+             patch('friend_harvest.FriendHarvester', return_value=MagicMock(run_high=check_friends)):
+            coordinator.run()
+
+        self.assertEqual(events, ['orders', 'high quota confirmed and home', 'close'])
+        self.assertTrue(control.friend_limit_reached)
+
     def test_close_waits_if_friends_are_due_within_a_minute(self):
         control = GardenControl(threading.Event())
         control.start_farm({'close_star_after_planting': True, 'friend_harvest': True})
@@ -497,8 +529,9 @@ class GardenControlTests(unittest.TestCase):
         coordinator.farm_due = 500
         with patch('garden_control.time.monotonic', return_value=100):
             coordinator.friend_due = 160
-            coordinator.close_star_if_idle()
+            coordinator.close_star_if_idle(explain=True)
             device.command.assert_not_called()
+            coordinator.log.assert_any_call('下次好友采集检查还有 60 秒，不超过 1 分钟，暂不关闭鸿蒙星空。')
             coordinator.friend_due = 161
             coordinator.close_star_if_idle()
             device.command.assert_called_once()

@@ -87,7 +87,7 @@ $major, $minor, $patch = [int]$Matches[1], [int]$Matches[2], [int]$Matches[3]
 $version = "$major.$minor.$patch"
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
-$zipPath = Join-Path $OutputDir "StarFriendAssistant-v$version-Windows-x64.zip"
+$zipPath = Join-Path $OutputDir "StarFriendAssistant-v$version-Windows-x64-candidate.zip"
 if (Test-Path -LiteralPath $zipPath) { throw "目标文件已存在，未覆盖：$zipPath" }
 $phoneHelper = 'tools/phone/StarFriendCapture.hap'
 $hdcFiles = @('hdc.exe', 'libusb_shared.dll', 'NOTICE.txt')
@@ -96,7 +96,7 @@ $ocrLanguages = @('eng.traineddata', 'chi_sim.traineddata')
 $qtLicenses = @('LGPL-3.0-only.txt', 'GPL-3.0-only.txt')
 $qtRuntimeFiles = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Svg.dll', 'plugins/platforms/qwindows.dll')
 $docFiles = @(
-    'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md', 'windows-preview.png',
+    'burn-in-placement-protocol.md', 'wol-qr-pairing-protocol.md', 'windows-preview.png', '发布验收.md', '发布验收模板.json', '识别与定位管理.md',
     'friend-recognition-regions.png', 'friend-recognition-fast.png', 'friend-crop-selection-example.png',
     '微信赞赏码PixPin_2026-12-02_10-44-44.png', '支付宝PixPin_2026-12-02_10-45-29.png'
 )
@@ -225,7 +225,8 @@ $testResult = Get-Content -LiteralPath $testReport -Raw -Encoding utf8 | Convert
 $desktopCheckPassed = if ($SkipUiTest) {
     $testResult.desktop_views_skipped -eq $true
 } else {
-    ($testResult.desktop_views -join ',') -eq 'classic,modern'
+    ($testResult.desktop_views -join ',') -eq 'classic,modern' -and
+    ($testResult.recognition_monitor_views -join ',') -eq 'classic,modern'
 }
 if ($testProcess.ExitCode -ne 0 -or -not $testResult.success -or
     -not $desktopCheckPassed -or $testResult.phone_capture_helper -ne $phoneHelper) {
@@ -307,7 +308,23 @@ try {
 } finally {
     $archive.Dispose()
 }
+# The second component check runs from a fresh extraction of the exact ZIP.
+$cleanRoot = Join-Path $buildRoot 'clean-zip-check'
+New-Item -ItemType Directory -Path $cleanRoot -ErrorAction Stop | Out-Null
+Expand-Archive -LiteralPath $stagedZip -DestinationPath $cleanRoot -ErrorAction Stop
+$cleanBundle = Join-Path $cleanRoot 'StarFriendAssistant'
+if (Test-Path -LiteralPath (Join-Path $cleanBundle 'data')) { throw '干净解包出现本地 data 目录' }
+$cleanReport = Join-Path $buildRoot 'clean-zip-check.json'
+$cleanApp = Join-Path $cleanBundle 'StarFriendAssistant.exe'
+$cleanProcess = Start-Process -FilePath $cleanApp -WorkingDirectory $cleanBundle -ArgumentList @($selfTestArgument, ('"' + $cleanReport + '"')) -WindowStyle Hidden -Wait -PassThru
+if ($cleanProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $cleanReport)) { throw '干净解包组件自检失败' }
+$cleanResult = Get-Content -LiteralPath $cleanReport -Raw -Encoding utf8 | ConvertFrom-Json
+if (-not $cleanResult.success -or $cleanResult.phone_capture_helper -ne $phoneHelper) { throw '干净解包组件自检报告不完整' }
+if (-not $SkipUiTest -and (($cleanResult.desktop_views -join ',') -ne 'classic,modern' -or
+    ($cleanResult.recognition_monitor_views -join ',') -ne 'classic,modern')) { throw '干净解包界面自检失败' }
 [IO.File]::Move($stagedZip, [IO.Path]::GetFullPath($zipPath))
+Write-Output "CLEAN_ZIP_CHECK=OK"
+Write-Output "RELEASE_STATUS=CANDIDATE_ONLY"
 Write-Output "SELF_TEST=OK"
 Write-Output "ARCHIVE_CHECK=OK"
 Write-Output "BUNDLE=$bundle"

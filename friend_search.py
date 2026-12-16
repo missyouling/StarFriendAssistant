@@ -723,8 +723,11 @@ class HighFriendNavigator:
             raise HighFriendNavigationError('高阶好友：没有确认自己的花园，未打开列表。')
         from friend_harvest import SIZE
         self.tap(self.hit(self.norm(raw),'friends_button',.78), SIZE)
+        list_frame = None
         def list_ready(im):
-            return self.hit(self.norm(im),'list_title',.84)
+            nonlocal list_frame
+            list_frame = self.norm(im)
+            return self.hit(list_frame, 'list_title', .84)
         try:
             raw = self.await_raw(list_ready,stage='打开好友列表',diagnostic='high_friend_open_list')
         except HighFriendInterrupted:
@@ -739,6 +742,11 @@ class HighFriendNavigator:
             self.runner.log('高阶好友：打开好友列表未完成，新截图仍确认在自家花园；重试一次好友入口。')
             self.tap(point,SIZE)
             raw = self.await_raw(list_ready,stage='重试打开好友列表',diagnostic='high_friend_open_list_retry')
+        if list_frame is not None and self.h.unmarked_first_page(list_frame):
+            before = self.h.list_row_strips(list_frame)
+            self.runner.wait(.4)
+            raw = self.await_raw(list_ready, stage='复核好友列表首页', diagnostic='high_friend_first_page')
+            self.h.confirm_list_limit(before, list_frame)
         entry = self.list_entry(raw)
         if not entry:
             raise HighFriendNavigationError('高阶好友：未唯一识别好友列表的「添加好友」入口。')

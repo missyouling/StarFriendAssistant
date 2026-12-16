@@ -3,7 +3,7 @@ import time
 from contextlib import nullcontext
 from scheduling import HARVEST_REMINDER, FarmRunLock, ScheduleError, arm_job, read_job, write_job
 from farm import runner_next_check_seconds
-from garden_control import run_scheduled_with_recovery, close_star_after_planting
+from garden_control import run_scheduled_with_recovery, finish_scheduled_star
 from garden_alerts import failure_help
 
 def execute_scheduled(data, root, make_runner, log, awake_context=None, alerts=None):
@@ -22,9 +22,8 @@ def execute_scheduled(data, root, make_runner, log, awake_context=None, alerts=N
                 with awake_context(runner, job) if awake_context else nullcontext():
                     _, planted = run_scheduled_with_recovery(runner, bool(job.get('auto_recover', False)), alerts)
                 wait = runner_next_check_seconds(runner, planted)
-                if planted and job.get('close_star_after_planting', False):
-                    close_star_after_planting(runner.device, log,
-                        bool(job.get('overlay_when_star_closed', False)))
+                if job.get('close_star_after_planting', False):
+                    finish_scheduled_star(runner, planted, log, bool(job.get('overlay_when_star_closed', False)))
                 job = arm_job(data, root, job, time.time() + wait)
                 if alerts: alerts.clear()
                 log(f'本次定时任务结束，{wait:g} 秒后再次启动；任务名 {job["task_name"]}。')

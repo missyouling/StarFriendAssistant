@@ -23,12 +23,14 @@ class Vision:
     def bgr(self, image): return image
     def match(self, frame, template): return (0, (0, 0))
     def board_position(self, image): return self.plot_points(image)[0]
+    def detect_grid(self, image): return self.grid
     def overlay_scores(self, image):
         return (.95 if self.basket_position(image) else 0, .95 if self.seedbar_visible(image) else 0)
     def plot_points(self, image): return [(300+i*5, 1050) for i in range(len(self.grid))]
     def seedbar_visible(self, image): return image == 'seedbar'
     def seed_position(self, image, template): return (180, 1685) if image == 'seedbar' else None
     def basket_position(self, image): return (430, 1730) if image in ('mature', 'both') else None
+    def harvest_label_score(self, image): return .99 if image == 'mature' else 0
     def countdown_popup_score(self, image): return .99 if image in ('growing', 'both') else 0
 
 
@@ -418,7 +420,7 @@ class FarmInteractionTests(unittest.TestCase):
             self.assertEqual(len(device.clicks), 6)
             pending = Path(folder) / 'farm_pending.json'
             self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['phase'], '收获')
-            with self.assertRaisesRegex(farm.FarmNeedsReview, '收获后抽查未通过（1/2'):
+            with self.assertRaisesRegex(farm.FarmNeedsReview, '状态不一致'):
                 runner.run_cycle()
             self.assertEqual(len(device.clicks), 8)  # recovery only rechecks the two plots
             self.assertTrue(pending.exists())
@@ -444,26 +446,24 @@ class FarmInteractionTests(unittest.TestCase):
 
     def test_pending_harvest_with_remaining_plants_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as folder:
-            runner, device = self.make_runner(folder, ['mature'])
+            runner, device = self.make_runner(folder, ['mature', 'mature'])
             runner.mark_pending('收获')
             with self.assertRaisesRegex(farm.FarmNeedsReview, '不会重复点击'):
                 runner.run_cycle()
-            self.assertEqual(len(device.clicks), 1)
+            self.assertEqual(len(device.clicks), 2)
 
-    def test_manual_resume_uses_new_countdowns_and_closes_old_harvest(self):
+    def test_auto_resume_uses_new_countdowns_and_closes_old_harvest(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner(folder, ['growing', 'growing'], count=3)
             runner.popup_text = Mock(side_effect=['00:29:50', '00:29:00'])
             runner.mark_pending('收获')
-            runner.resume_current_garden = True
             with patch('farm.time.time', return_value=1000):
                 self.assertEqual(runner.run_cycle(), (0, 0))
             self.assertEqual(runner.observed_maturity_at, 2792)
             self.assertEqual(len(set(device.clicks)), 2)
             self.assertFalse((Path(folder) / 'farm_pending.json').exists())
-            self.assertFalse(runner.resume_current_garden)
 
-    def test_manual_resume_harvests_or_sows_from_current_state(self):
+    def test_auto_resume_harvests_or_sows_from_current_state(self):
         frames = {
             'mature': ['mature', 'mature', 'after_harvest', 'seedbar', 'seedbar'],
             'empty': ['seedbar', 'seedbar'],
@@ -471,8 +471,7 @@ class FarmInteractionTests(unittest.TestCase):
         for state, initial_frames in frames.items():
             with self.subTest(state=state), tempfile.TemporaryDirectory() as folder:
                 runner, _ = self.make_runner(folder, initial_frames + ['after_sow', 'growing', 'growing'], count=3)
-                runner.mark_pending('收获')
-                runner.resume_current_garden = True
+                runner.mark_pending('播种' if state == 'mature' else '收获')
                 batches = []
 
                 def click_batch(pos, count):
@@ -486,11 +485,52 @@ class FarmInteractionTests(unittest.TestCase):
                 self.assertEqual(batches, expected + [((180, 1685), '播种')])
                 self.assertFalse((Path(folder) / 'farm_pending.json').exists())
 
-    def test_manual_resume_preserves_old_batch_on_mixed_or_unconfirmed_state(self):
+    def test_first_mature_probe_is_reused_and_mixed_state_recovers_without_replay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            frames = ['growing', 'mature', 'after_harvest', 'seedbar', 'seedbar', 'after_sow', 'growing', 'growing']
+            runner, device = self.make_runner(folder, frames, count=24)
+            runner.mark_pending('播种')
+            path = Path(folder) / 'farm_pending.json'
+            before = path.read_bytes()
+            runner.click_batch = Mock(return_value=24)
+
+            def center(image):
+                runner.confirmed_harvest_frame = 'mature'
+                return (2, 1), ('mature', runner.confirmed_harvest_frame, (430, 1730))
+
+            runner.pending_sow_probe = center
+            with self.assertRaisesRegex(farm.FarmBatchConflict, '状态不一致'):
+                runner.run_cycle()
+            runner.click_batch.assert_not_called()
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(len(device.clicks), 1)
+            self.assertNotEqual(device.clicks[0], (round(345 * 1260 / 852), round(1050 * 2844 / 1920)))
+            self.assertEqual(runner.run_cycle(), (24, 24))
+            self.assertEqual([c.args for c in runner.click_batch.call_args_list],
+                             [((430, 1730), 24), ((180, 1685), 24)])
+            self.assertFalse(path.exists())
+
+    def test_resume_failure_does_not_report_dispatch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner, _ = self.make_runner(folder, ['mature'], count=3)
+            runner.mark_pending('播种')
+            runner.click_batch = Mock()
+            runner.wait = Mock()
+            runner.vision.overlay_scores = Mock(return_value=(.975, .089))
+            runner.vision.board_position = Mock(side_effect=farm.GardenPositionUnavailable('遮挡。'))
+            runner.transition_screenshot = Mock(return_value='mature')
+            with self.assertRaises(farm.FarmBatchConflict) as error:
+                runner.run_cycle()
+            self.assertNotIn('批量点击已发送', str(error.exception))
+            self.assertEqual(str(error.exception).count('已保留待确认记录'), 1)
+            runner.click_batch.assert_not_called()
+            self.assertTrue((Path(folder) / 'farm_pending.json').exists())
+
+    def test_auto_resume_preserves_old_batch_on_mixed_or_unconfirmed_state(self):
         cases = (
             (['mature', 'growing'], '状态不一致'),
             (['growing', 'seedbar'], '状态不一致'),
-            (['unknown'] * 3, '无法确认当前地块状态'),
+            (['unknown'] * 3, '点击地块后无法确认'),
         )
         for frames, message in cases:
             with self.subTest(frames=frames), tempfile.TemporaryDirectory() as folder:
@@ -498,22 +538,20 @@ class FarmInteractionTests(unittest.TestCase):
                 runner.mark_pending('收获')
                 pending = Path(folder) / 'farm_pending.json'
                 before = pending.read_bytes()
-                runner.resume_current_garden = True
                 runner.click_batch = Mock()
-                with self.assertRaisesRegex(farm.FarmBatchConflict, message):
+                with self.assertRaisesRegex(farm.FarmNeedsReview, message):
                     runner.run_cycle()
                 runner.click_batch.assert_not_called()
                 self.assertEqual(pending.read_bytes(), before)
 
-    def test_manual_resume_preserves_old_batch_when_garden_cannot_be_confirmed(self):
+    def test_auto_resume_preserves_old_batch_when_garden_cannot_be_confirmed(self):
         with tempfile.TemporaryDirectory() as folder:
             runner, device = self.make_runner(folder, [], count=3)
             runner.mark_pending('收获')
-            runner.resume_current_garden = True
             runner.prepare_garden = Mock(side_effect=farm.GardenPositionUnavailable('花园被遮挡。'))
             pending = Path(folder) / 'farm_pending.json'
             before = pending.read_bytes()
-            with self.assertRaisesRegex(farm.FarmBatchConflict, '恢复前无法确认花园'):
+            with self.assertRaisesRegex(farm.GardenPositionUnavailable, '花园被遮挡'):
                 runner.run_cycle()
             self.assertEqual(device.clicks, [])
             self.assertEqual(pending.read_bytes(), before)
@@ -549,14 +587,16 @@ class FarmInteractionTests(unittest.TestCase):
             self.assertEqual(len(device.clicks), 1)
             self.assertFalse((Path(folder)/'farm_pending.json').exists())
 
-    def test_changed_crop_can_sow_after_legacy_pending_batch(self):
+    def test_changed_crop_does_not_replay_legacy_pending_sow(self):
         with tempfile.TemporaryDirectory() as folder:
-            runner, device = self.make_runner(folder, ['seedbar', 'after_sow', 'growing', 'growing'], count=3)
+            runner, device = self.make_runner(folder, ['seedbar', 'seedbar'], count=3)
             pending = Path(folder)/'farm_pending.json'
             pending.write_text(json.dumps({'phase': '播种', 'crop': '蓝色筑梦花'}), encoding='utf-8')
-            self.assertEqual(runner.run_cycle(), (0, 3))
-            self.assertEqual(len(device.clicks), 6)
-            self.assertFalse(pending.exists())
+            runner.click_batch = Mock()
+            with self.assertRaises(farm.FarmBatchConflict):
+                runner.run_cycle()
+            runner.click_batch.assert_not_called()
+            self.assertTrue(pending.exists())
 
     def test_changed_crop_preserves_pending_if_current_plot_cannot_be_confirmed(self):
         with tempfile.TemporaryDirectory() as folder:

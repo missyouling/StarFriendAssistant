@@ -366,3 +366,65 @@ def test_high_revisit_estimate_only_after_complete_current_game_receipt(tmp_path
         assert set_cooldown_minutes(tmp_path, crop, 0)
         assert h.run_high(float('inf')) is False
         nav.visit_id.assert_called_once_with(account)
+
+
+@pytest.mark.parametrize('initial,changed,expected', [(10,20,1),(20,5,2)])
+def test_dispatch_rechecks_live_interval_without_reordering_round(tmp_path,monkeypatch,initial,changed,expected):
+    import high_friend_growth
+    from high_friend_visits import HighFriendVisits, set_growth_priority_minutes
+    h = harness(tmp_path)
+    a,b = '0123456789','1234567890'
+    crop, now = fh.CUSTOM_FRIEND_CROP, 1800000000.
+    registry = HighFriendList(tmp_path)
+    registry.upsert(a)
+    registry.upsert(b)
+    store = HighFriendVisits(tmp_path,'a'*64)
+    store.record_visit(b,requested_crop=crop,observed_crop=crop,scissors_known=True,
+        crop_match='target',growth_stage='growing',growth_minutes=initial,now=now-700)
+    set_growth_priority_minutes(tmp_path,crop,initial)
+    monkeypatch.setattr(fh.time,'time',lambda:now)
+    monkeypatch.setattr(high_friend_growth,'load_growth_sample',lambda *a:object())
+    state = fh.HighFriendRound()
+    state.ids = (a,b)
+    nav = Mock()
+    seen = []
+    def visit(account):
+        assert state.current_id == account
+        seen.append(account)
+        if account == a:
+            set_growth_priority_minutes(tmp_path,crop,changed)
+        return None
+    nav.visit_id.side_effect = visit
+    monkeypatch.setattr(friend_search,'HighFriendNavigator',lambda *a,**k:nav)
+    assert h.run_high(float('inf'),round_state=state) is False
+    assert seen == [a,b][:expected]
+    assert state.current_id is None
+    h.harvest_game_budget.assert_not_called()
+
+
+def test_missing_add_friend_entry_keeps_current_visit_for_retry(tmp_path, monkeypatch):
+    h = harness(tmp_path)
+    HighFriendList(tmp_path).upsert('0123456789')
+    nav = Mock()
+    nav.visit_id.side_effect = friend_search.HighFriendNavigationError('添加好友')
+    monkeypatch.setattr(friend_search, 'HighFriendNavigator', lambda *a, **k: nav)
+    state = fh.HighFriendRound()
+    with pytest.raises(friend_search.HighFriendNavigationError):
+        h.run_high(float('inf'), round_state=state)
+    assert state.ids == ('0123456789',) and state.cursor == 0
+    h.harvest_game_budget.assert_not_called()
+
+
+def test_changed_garden_before_harvest_retries_without_sending(tmp_path, monkeypatch):
+    h = harness(tmp_path)
+    HighFriendList(tmp_path).upsert('0123456789')
+    nav = Mock()
+    nav.visit_id.return_value = 'original'
+    h.target_crop_markers.return_value = ([], False)
+    h.near_crop_matches = True
+    h.frame = Mock(return_value='different')
+    h._same_plain_garden = Mock(return_value=False)
+    monkeypatch.setattr(friend_search, 'HighFriendNavigator', lambda *a, **k: nav)
+    with pytest.raises(friend_search.HighFriendNavigationError, match='未发送采集'):
+        h.run_high(float('inf'))
+    h.harvest_game_budget.assert_not_called()

@@ -15,8 +15,8 @@ from PIL import Image
 
 def propose_seedbar(image, **endpoint):
     return propose_box(image, 'seed_tray',
-                       'Find the horizontal scrollable seed selection tray with plant icons and stock counts. '
-                       'Include its full outer frame with the top and bottom edges. ', **endpoint)
+                       'Find the horizontal scrollable seed selection tray with evenly spaced plant icons. '
+                       'Ignore all labels and numbers below the icons. Bound the full outer frame. ', **endpoint)
 
 
 def propose_garden_board(image, **endpoint):
@@ -105,6 +105,26 @@ def suggest_tray(image, **endpoint):
                  round(edge * image.width / view.width) for i, edge in enumerate(box))
 
 
+def tray_has_icon_row(frame, box):
+    """Require separated icon detail above the always-ignored harvest-count row."""
+    left, top, right, bottom = box
+    gap = bottom - top
+    pad = round(gap * .12)
+    icons = frame[top + round(gap * .15):top + round(gap * .59), left + pad:right - pad]
+    if not icons.size:
+        return False
+    gray = cv2.cvtColor(icons, cv2.COLOR_BGR2GRAY)
+    # Horizontal derivative rejects the parallel horizontal borders themselves.
+    edge = np.abs(cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3)) >= 64
+    bands = np.flatnonzero(edge.mean(axis=0) >= .16)
+    if not bands.size:
+        return False
+    runs = np.split(bands, np.flatnonzero(np.diff(bands) > max(3, round(gap * .09))) + 1)
+    # Reject isolated ticks and require texture in at least two separate icons.
+    rows = [xs for xs in runs if xs[-1] - xs[0] >= gap * .12 and len(xs) >= gap * .065]
+    return len(rows) >= 2 and rows[-1][0] - rows[0][-1] >= gap * .15
+
+
 def refine_tray(frame, box):
     """Search inside an approximate model box when its boundary is imprecise."""
     height, width = frame.shape[:2]
@@ -131,16 +151,17 @@ def refine_tray(frame, box):
                 continue
             x1, x2 = np.percentile(np.flatnonzero(shared), (1, 99)).astype(int)
             tray = (int(x1), upper + first, int(x2) + 1, lower + first)
-            if x2 - x1 >= width * .35 and has_inventory_badges(frame, tray, stock_band=(.65, .96)):
+            if x2 - x1 >= width * .35 and tray_has_icon_row(frame, tray):
                 matches.append(tray)
     if not matches:
         return None
-    # Several pairs can surround the same inventory row. Prefer its tightest
-    # enclosing pair, but reject distinct rows as ambiguous.
-    tray = min(matches, key=lambda candidate: candidate[3] - candidate[1])
+    # Several upper lines can enclose the same icon row. Prefer its tightest
+    # enclosure, but never guess between candidates with different lower edges.
+    tray = min(matches, key=lambda candidate: (candidate[3] - candidate[1], -candidate[2] + candidate[0]))
     if any(abs(other[3] - tray[3]) > 12 for other in matches):
         return None
-    return verified_tray(frame, tray)
+    confirmed = verified_tray(frame, tray)
+    return confirmed if confirmed is not None and tray_has_icon_row(frame, confirmed) else None
 
 
 def verified_tray(frame, box):
@@ -178,25 +199,9 @@ def verified_tray(frame, box):
     if any(best - score < .035 and (abs(a-y1) > 7 or abs(b-y2) > 7) for score, a, b, _ in pairs):
         return None
     x1, x2 = np.percentile(np.flatnonzero(shared), (1, 99)).astype(int) + start
-    if x2 - x1 < .35 * width or not has_inventory_badges(frame, (x1, y1, x2, y2)):
+    if x2 - x1 < .35 * width or y2 - y1 > .19 * height:
         return None
     return int(x1), y1, int(x2) + 1, y2
-
-
-def has_inventory_badges(frame, box, stock_band=(.58, 1.)):
-    """Require multiple light stock badges aligned below the plant icons."""
-    left, top, right, bottom = box
-    gap = bottom - top
-    area = frame[top + round(gap * stock_band[0]):top + round(gap * stock_band[1]), left:right]
-    hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
-    light = ((hsv[:, :, 1] < 130) & (hsv[:, :, 2] > 175)).astype(np.uint8)
-    count, _, stats, _ = cv2.connectedComponentsWithStats(light)
-    rows = []
-    for _, y, width, height, pixels in stats[1:count]:
-        if (gap * .29 <= width <= gap * .85 and gap * .12 <= height <= gap * .32 and
-                pixels >= width * height * .55):
-            rows.append(y + height / 2)
-    return any(abs(a - b) < gap * .10 for index, a in enumerate(rows) for b in rows[index+1:])
 
 
 def seed_template_path(positions, crop_name):

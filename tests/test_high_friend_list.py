@@ -89,6 +89,7 @@ class HighListTest(unittest.TestCase):
         import app
         ui = Mock()
         ui.running = True
+        ui.task_button_state.return_value = 'idle'
         ui.farm_friend_high_record.get.return_value = True
         ui.friend_refresh_settings.return_value = {'friend_refresh_interval_seconds': 60}
         with patch.object(app, 'read_job', return_value=None), patch.object(app, 'HighFriendList') as cls:

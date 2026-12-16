@@ -86,8 +86,9 @@ def test_incident_requires_confirmation_before_legacy_candidate_can_be_used(tmp_
     assert len(runner.vision.detect_grid(runner.screenshot())) == 24
 
 
-def test_two_home_frames_of_incident_require_calibration_not_restart(tmp_path, monkeypatch):
-    runner, _ = incident_runner(tmp_path, monkeypatch)
+def test_two_home_frames_confirm_incident_grid_without_migrating_legacy(tmp_path, monkeypatch):
+    runner, old = incident_runner(tmp_path, monkeypatch)
+    previous_record = old.path.read_bytes()
     first = runner.screenshot()
     space = Image.new('RGB', first.size)
     def nav(frame, name):
@@ -99,9 +100,16 @@ def test_two_home_frames_of_incident_require_calibration_not_restart(tmp_path, m
     runner.transition_screenshot = Mock(side_effect=[space, space.copy(), first.copy(), first.copy()])
     runner.click = Mock()
     runner.wait = Mock()
-    with pytest.raises(GardenCalibrationRequired, match='重新检测地块'):
-        runner.reset_garden(first)
+    home = runner.reset_garden(first)
+    assert runner.phase == 'garden_ready'
+    assert runner.vision.verified_garden_frame[0] is home
+    assert len(runner.vision.detect_grid(home)) == 24
     assert runner.click.call_count == 2  # Only space and the route back, not a plot.
+    assert runner.transition_screenshot.call_count == 4
+    assert old.path.read_bytes() == previous_record
+    saved = runner.device.farm_outfit_positions().values
+    assert 'farm_runtime_layout' in saved
+    assert 'farm_outfit_profiles' not in saved and 'confirmed_board' not in saved
 
 
 @pytest.mark.parametrize('after_batch', [False, True])

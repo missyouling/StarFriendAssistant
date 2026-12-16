@@ -93,6 +93,44 @@ class FriendHarvestTests(unittest.TestCase):
             self.assertGreaterEqual(other.match(baseline, 'return_home')[0], .84)
         rescan.assert_not_called()
 
+    def test_search_visit_can_return_without_selecting_a_blue_card(self):
+        # Only the button area is from the 2026-12-15 capture.
+        area = cv2.imread(str(ROOT / 'tests/fixtures/friend_return_home_wide.png'))
+        for size, dy in [((1260, 2844), 0), ((1316, 2832), -18)]:
+            with self.subTest(size=size):
+                helper = self.return_home_matcher(size)
+                frame = self.friend_cards([(11, 1), (159, 2), (307, 3), (455, 4)], 0, dy=dy)
+                frame[1018+dy:1147+dy, 515:610] = area
+                frame = self.resize_phone(frame, size)
+                self.assertIsNone(helper.card_layout(frame))
+                score, (x, y) = helper.require_return_home(frame, force=True)
+                self.assertGreaterEqual(score, .84)
+                self.assertAlmostEqual(x, 560, delta=3)
+                self.assertAlmostEqual(y, 1092+dy, delta=3)
+                saved = helper.positions['return_home'].box('return_home')
+                self.assertIsNotNone(saved)
+                for bad in ('two_cards', 'covered', 'duplicate'):
+                    sample = frame.copy()
+                    if bad == 'two_cards':
+                        sample[1196+dy:, 300:] = 0
+                    elif bad == 'covered':
+                        sample[1018+dy:1147+dy, 515:610] = 0
+                    else:
+                        sample[1018+dy:1147+dy, 480:547] = frame[1018+dy:1147+dy, 527:594]
+                        sample[1018+dy:1147+dy, 556:623] = frame[1018+dy:1147+dy, 527:594]
+                    self.assertLess(helper.match(sample, 'return_home')[0], .84, bad)
+                    self.assertEqual(helper.positions['return_home'].box('return_home'), saved)
+
+    def test_scrolled_blue_row_ignores_clipped_ends_but_requires_three_full_cards(self):
+        helper = self.return_home_matcher((1260, 2844))
+        frame = self.friend_cards([(104, 1), (249, 2), (393, 3)], 0, pitch=144)
+        frame[1196:1375, :93] = (252, 239, 218)
+        frame[1196:1375, 539:617] = (252, 239, 218)
+        frame[1018:1147, 515:610] = cv2.imread(str(ROOT / 'tests/fixtures/friend_return_home_wide.png'))
+        self.assertGreaterEqual(helper.match(frame, 'return_home')[0], .84)
+        frame[1196:1375, 104:238] = 0
+        self.assertLess(helper.match(frame, 'return_home')[0], .84)
+
     def test_return_home_failure_does_not_replace_cache_and_preserves_diagnostic(self):
         frame, area = self.compact_return_home_frame()
         helper = self.return_home_matcher((1316, 2832))

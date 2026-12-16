@@ -13,6 +13,7 @@ from subprocess import SubprocessError
 import time
 
 from farm import FarmRunner, FarmStopped
+from friend_icons import IconLibrary
 from garden_control import close_star_after_planting
 
 BUNDLE = 'com.atomicservice.6917586830203553346'
@@ -184,6 +185,10 @@ class ExtremeFarmEngine:
     def _fast_home(self, frame):
         """Check the two navigation badges in their known bands, not the plots."""
         vision = self.runner.vision
+        icons = getattr(vision, 'icons', None)
+        if isinstance(icons, IconLibrary) and (icons.versions('go_space') or icons.versions('return_garden')):
+            # Let the usual garden_page check resolve and cross-check live versions.
+            return False
         home, _ = vision.match(frame[265:1010, 80:772], vision.go_space)
         space, _ = vision.match(frame[1390:1880, 175:677], vision.return_garden)
         return home >= .88 and space < .88

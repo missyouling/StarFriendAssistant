@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from farm import FarmRunner, FarmVision, GardenCalibrationRequired, VIRTUAL
+from farm import FarmRunner, FarmVision, GardenCalibrationRequired, STAR_BUNDLE, VIRTUAL
 from farm_board import BoardLayout, narrow_layouts_with_manual_outline
 
 
@@ -53,20 +53,20 @@ def test_manual_outline_only_selects_given_candidates():
     assert narrow_layouts_with_manual_outline(candidates, (1920, 852), (90, 290, 390, 450)) == candidates
 
 
-def test_real_new_outfit_reset_parks_even_when_raw_entry_fails():
+def test_real_new_outfit_reset_parks_even_when_raw_entry_fails(tmp_path):
     p = ROOT / 'data/farm_diagnostics/20261209_191300_790742_pause_201596.jpg'
     if not p.exists():
         pytest.skip('仅在有本机诊断截图的环境运行')
-    v = vision()
+    # Use production initialization so the recovery guard sees the real
+    # pending batch state. Phone operations are still mocked.
+    assets = ROOT / 'assets' / 'farm'
+    device = SimpleNamespace(foreground_bundles=Mock(return_value={STAR_BUNDLE}))
+    runner = FarmRunner(device, assets, tmp_path, 'test', 1, assets / 'yellow.png', Event(), Mock())
+    v = runner.vision
     with Image.open(p) as im:
         assert v.match(v.bgr(im), v.go_space)[0] < .88
         assert v.is_garden_frame(v.bgr(im))
-        # All phone operations below are mocks; only vision uses the real frame.
-        runner = object.__new__(FarmRunner)
-        runner.vision = v
-        runner.log, runner.click, runner.wait = Mock(), Mock(), Mock()
-        runner.stop = Event()
-        runner.device = SimpleNamespace()
+        runner.click, runner.wait = Mock(), Mock()
         runner.is_reward_popup = Mock(return_value=False)
         space = Image.new('RGB', VIRTUAL)
         fresh = im.copy()

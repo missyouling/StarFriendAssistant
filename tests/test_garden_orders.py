@@ -561,6 +561,60 @@ class GardenOrderTests(unittest.TestCase):
         self.runner.click_batch_on_device.assert_called_once()
         self.assertTrue(self.orders.uncertain_submission)
 
+    def test_disabled_orders_do_not_schedule_or_retry_but_manual_count_is_available(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({'orders_enabled': False, 'friend_harvest': True})
+        orders = Mock(due=0)
+        worker = GardenCoordinator(self.runner.device, control, None, None, Mock(), make_orders=Mock(return_value=orders))
+        worker.order_retry = (0, OrderPanelBlocked('旧订单'))
+        worker.farm_due, worker.friend_due = 500, 200
+        self.assertIsNone(worker.order_deadline())
+        worker.service_orders()
+        worker.make_orders.assert_not_called()
+        self.assertIsNone(worker.order_retry)
+        self.assertTrue(control.request_order_count())
+        worker.service_orders()
+        self.assertTrue(orders.step.call_args.kwargs['manual'])
+        self.assertFalse(orders.step.call_args.kwargs['can_submit']())
+        worker.service_orders()
+        orders.step.assert_called_once()
+        control.configure_runtime({'orders_enabled': True})
+        worker.service_orders()
+        self.assertEqual(orders.step.call_count, 2)
+        self.assertFalse(orders.step.call_args.kwargs['manual'])
+        self.assertTrue(orders.step.call_args.kwargs['can_submit']())
+        control.configure_runtime({'orders_enabled': False})
+        self.assertFalse(orders.step.call_args.kwargs['can_submit']())
+        self.assertEqual((worker.farm_due, worker.friend_due), (500, 200))
+
+    def test_disabled_order_deadline_does_not_block_idle_close(self):
+        control = GardenControl(threading.Event())
+        control.start_farm({'close_star_after_planting': True, 'orders_enabled': False})
+        worker = GardenCoordinator(self.runner.device, control, Mock(), None, Mock(), make_orders=Mock())
+        worker.set_farm()
+        worker.farm_due = 500
+        worker.order_retry = (101, OrderPanelBlocked('旧订单'))
+        with patch('garden_control.time.monotonic', return_value=100):
+            self.assertTrue(worker.close_star_if_idle())
+        worker.make_orders.assert_not_called()
+
+    def test_order_batch_uses_current_order_interval_only(self):
+        from farm import FarmRunner
+        control = GardenControl(threading.Event())
+        control.start_farm({'click_interval_ms': 500, 'friend_interval_ms': 150, 'order_interval_ms': 750})
+        self.runner.__class__ = FarmRunner
+        self.runner.live_setting.side_effect = lambda key, default: control.runtime_settings().get(key, default)
+        self.orders.save(OrderCount(2, 0))
+        image = self.garden_with_ready()
+        with patch.object(self.orders, 'verify_submission', return_value=('timer', object(), 52)), patch.object(
+                self.orders, 'read_timer', return_value=120), patch('garden_orders.time.monotonic', return_value=55):
+            self.orders.step(image, 46)
+            self.assertFalse(self.orders.uncertain_submission)
+            control.configure_runtime({'order_interval_ms': 250})
+            self.orders.step(image, 49)
+        self.assertEqual([c.kwargs['interval_ms'] for c in self.runner.click_batch_on_device.call_args_list],
+                         [750, 250])
+
     def test_idle_manual_count_does_not_submit_or_read_timer(self):
         self.orders.save(OrderCount(5, 1), pending=True)
         with patch.object(self.orders, 'recount', return_value=(None, 41)) as count, patch.object(

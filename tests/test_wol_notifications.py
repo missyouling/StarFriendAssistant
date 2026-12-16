@@ -13,6 +13,7 @@ from douyin_monitor import HdcClient
 from wol_notifications import (NOTIFICATION_FORWARD_PORT, PhoneRejected, WolGardenAlerts, WolPhone,
                                _require_loopback, pair_phone)
 from wol_push import Pairing, PairingStore, PushSender
+from notification_preferences import save_notification_preferences
 
 
 class WolNotificationTests(unittest.TestCase):
@@ -92,6 +93,7 @@ class WolNotificationTests(unittest.TestCase):
         hdc = self.enterContext(patch('wol_notifications.HdcClient')).return_value
         self.hdc = hdc
         hdc.run.return_value = self.target
+        save_notification_preferences(directory, {'windows': True, 'phone': True, 'cloud': True})
         self.alerts = WolGardenAlerts(directory, self.logs.append)
         self.alerts.sender = PushSender(self.url, self.bearer, mock=True, timeout=1)
         self.alerts.local = Mock()
@@ -213,7 +215,7 @@ class WolNotificationTests(unittest.TestCase):
         self.assertTrue(self.alerts.flush(4))
         self.assertFalse(self.cloud)
 
-    def test_frozen_app_ping_timeout_uses_cloud_then_refreshes_token_on_unlock(self):
+    def test_frozen_app_ping_timeout_uses_cloud_without_idle_probe_on_unlock(self):
         self.ping_timeout = True
         self.warn()
         self.assertFalse(self.ops('notify'))
@@ -221,9 +223,13 @@ class WolNotificationTests(unittest.TestCase):
         self.ping_timeout = False
         self.token = 'new-opaque-token'
         self.tick()
-        self.assertEqual(self.alerts.store.load().token, self.token)
+        self.assertNotEqual(self.alerts.store.load().token, self.token)
         self.assertFalse(self.ops('notify'))
         self.assertEqual(len(self.cloud), 1)
+        self.alerts.retry_transport()
+        self.warn('种植已暂停')
+        self.assertEqual(self.alerts.store.load().token, self.token)
+        self.assertEqual(len(self.ops('notify')), 1)
 
     def test_disabled_notification_blocks_cloud_even_after_disconnect(self):
         self.notify_result = 'NOTIFICATION_DISABLED'

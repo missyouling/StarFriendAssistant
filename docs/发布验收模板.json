@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "sha256": "",
+  "offline_replay": false,
+  "pending_empty_batch": false,
+  "classic_1366x768_150pct": false,
+  "devices": [
+    {
+      "device": "",
+      "model": "",
+      "size": [
+        0,
+        0
+      ],
+      "transport": "",
+      "wol_installed": false,
+      "clean_zip": false,
+      "empty_data": false,
+      "preflight": false,
+      "sow": false,
+      "game_countdown": false,
+      "harvest": false
+    },
+    {
+      "device": "",
+      "model": "",
+      "size": [
+        0,
+        0
+      ],
+      "transport": "",
+      "wol_installed": false,
+      "clean_zip": false,
+      "empty_data": false,
+      "preflight": false,
+      "sow": false,
+      "game_countdown": false,
+      "harvest": false
+    },
+    {
+      "device": "",
+      "model": "",
+      "size": [
+        0,
+        0
+      ],
+      "transport": "",
+      "wol_installed": false,
+      "clean_zip": false,
+      "empty_data": false,
+      "preflight": false,
+      "sow": false,
+      "game_countdown": false,
+      "harvest": false
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import base64
 import json
 from decimal import Decimal
 from queue import SimpleQueue
@@ -6,7 +7,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from desktop_support import (MAX_ROSTER_BYTES, RejectRosterRedirect, fetch_public_supporters, load_public_supporters,
+from desktop_support import (GITEE_SUPPORTERS_URL, MAX_ROSTER_BYTES, RejectRosterRedirect, fetch_public_supporters, load_public_supporters,
                              parse_supporters, public_supporters_url, validate_supporters_url)
 
 
@@ -77,6 +78,21 @@ def test_fetch_uses_read_only_request_with_no_redirects():
             handler.redirect_request(request, None, 302, '', {}, 'http://public.example.net/other')
 
 
+def test_gitee_public_file_is_decoded_without_redirects_or_auth():
+    item = {'type': 'file', 'encoding': 'base64', 'path': 'supporters.json',
+            'content': base64.b64encode(b'[{"amount":20}]').decode('ascii')}
+    response = Mock(status=200, headers={})
+    with patch('desktop_support.build_opener') as opener:
+        opener.return_value.open.return_value.__enter__.return_value = response
+        response.read1.side_effect = [json.dumps(item).encode(), b'']
+        assert fetch_public_supporters(GITEE_SUPPORTERS_URL) == [('匿名支持者', Decimal(20))]
+        assert not opener.return_value.open.call_args.args[0].has_header('Authorization')
+        for invalid in ({**item, 'path': 'other.json'}, {**item, 'content': 'not base64!'}):
+            response.read1.side_effect = [json.dumps(invalid).encode(), b'']
+            with pytest.raises(ValueError):
+                fetch_public_supporters(GITEE_SUPPORTERS_URL)
+
+
 def test_worker_only_accesses_network_when_configured(tmp_path, monkeypatch):
     monkeypatch.delenv('STARFRIEND_SUPPORTERS_URL', raising=False)
     result = SimpleQueue()
@@ -88,3 +104,30 @@ def test_worker_only_accesses_network_when_configured(tmp_path, monkeypatch):
         fetch.side_effect = OSError('offline')
         load_public_supporters(tmp_path, result)
         assert result.get_nowait() == ('offline', None)
+
+
+@pytest.mark.parametrize('failure', (TimeoutError, ValueError, OSError))
+def test_worker_uses_github_only_when_primary_fails(tmp_path, monkeypatch, failure):
+    monkeypatch.delenv('STARFRIEND_SUPPORTERS_URL', raising=False)
+    fallback = 'https://raw.githubusercontent.com/weiv123/StarFriendAssistant/main/docs/supporters.json'
+    (tmp_path / 'supporters-public.json').write_text(json.dumps({
+        'url': URL, 'fallback_url': fallback,
+    }), encoding='utf-8')
+    result = SimpleQueue()
+    with patch('desktop_support.fetch_public_supporters') as fetch:
+        fetch.return_value = []
+        load_public_supporters(tmp_path, result)
+        assert result.get_nowait() == ('online', [])
+        assert [call.args for call in fetch.call_args_list] == [(URL,)]
+        fetch.reset_mock()
+        entries = [('test', Decimal(20))]
+        fetch.side_effect = [failure('unavailable'), entries]
+        load_public_supporters(tmp_path, result)
+        assert result.get_nowait() == ('online', entries)
+        assert [call.args for call in fetch.call_args_list] == [(URL,), (fallback,)]
+        fetch.reset_mock()
+        monkeypatch.setenv('STARFRIEND_SUPPORTERS_URL', fallback)
+        fetch.side_effect = OSError('offline')
+        load_public_supporters(tmp_path, result)
+        assert result.get_nowait() == ('offline', None)
+        fetch.assert_called_once_with(fallback)

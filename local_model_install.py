@@ -125,7 +125,7 @@ def install(data, cancel, report):
 
 
 @contextmanager
-def model_endpoint(data, stop, log):
+def model_endpoint(data, stop, log, *, preview=False):
     if not installed(data):
         yield 8080, None
         return
@@ -136,7 +136,8 @@ def model_endpoint(data, stop, log):
     key = secrets.token_hex(24)
     env = dict(os.environ, LLAMA_API_KEY=key)
     log('正在启动本地定位模型…')
-    with (root / 'server.log').open('wb') as trace:
+    # A read-only comparison may run alongside a task. Never truncate its log.
+    with (Path(os.devnull) if preview else root / 'server.log').open('wb') as trace:
         process = subprocess.Popen([
             str(root / 'bin' / 'llama-server.exe'), '-m', 'model.gguf', '--mmproj', 'mmproj.gguf',
             '--host', '127.0.0.1', '--port', str(port), '-c', '4096', '-ngl', '0',
@@ -159,7 +160,27 @@ def model_endpoint(data, stop, log):
                 stop.wait(.25)
             else:
                 raise OSError('本地模型启动失败，请检查本机可用内存，或在运行选项里重新下载模型。')
-            yield port, key
+            if preview:
+                # End a pending HTTP request on close without touching another task's process.
+                finished = threading.Event()
+
+                def watch():
+                    while not finished.wait(.15):
+                        if stop.is_set():
+                            if process.poll() is None:
+                                try:
+                                    process.terminate()
+                                except OSError:
+                                    pass
+                            return
+
+                threading.Thread(target=watch, daemon=True).start()
+                try:
+                    yield port, key
+                finally:
+                    finished.set()
+            else:
+                yield port, key
         finally:
             if process.poll() is None:
                 process.terminate()

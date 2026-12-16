@@ -77,16 +77,14 @@ def friend_availability(data, entries, fingerprint, crop, *, now=None):
     game_date = datetime.fromtimestamp(now, GAME_TZ).date().isoformat()
     ready, waiting, pending = [], [], []
     for account, name in entries:
-        record, delay, rank = store.roster_snapshot(account, crop, now=now) if has_crop else (None, None, 1)
+        record, delay, rank = store.policy_snapshot(
+            account, crop, growth_minutes=growth_minutes, cycle_seconds=cycle, now=now
+        ) if has_crop else (None, None, 1)
         observation = _observation_fields(record, crop, now)
         if high_friend_receipt_path(data, store.fingerprint, account, game_date).exists():
             pending.append(FriendAvailability(account, name, 'pending', **observation))
             continue
-        valid_delay = delay and (
-            delay.source == 'estimated_cycle' and cycle is not None
-                and abs(delay.cycle_seconds - cycle) < .01
-            or delay.source == 'growth_observation' and growth_minutes > 0
-                and abs(delay.cycle_seconds - growth_minutes * 60) < .01)
+        valid_delay = delay is not None and delay.remaining_seconds > 0
         if valid_delay:
             waiting.append(FriendAvailability(account, name, 'waiting', delay.until,
                                                delay_source=delay.source, **observation))
@@ -94,7 +92,9 @@ def friend_availability(data, entries, fingerprint, crop, *, now=None):
             status = ('priority' if has_crop and growth_minutes > 0
                       and rank == 0
                       else 'ready' if has_crop else 'select_crop')
-            ready.append(FriendAvailability(account, name, status, **observation))
+            ready.append(FriendAvailability(account, name, status,
+                available_at=delay.until if delay else None,
+                delay_source=delay.source if delay else None, **observation))
     ready.sort(key=lambda row: row.status != 'priority')
     waiting.sort(key=lambda row: row.available_at)
     return ready + waiting + pending

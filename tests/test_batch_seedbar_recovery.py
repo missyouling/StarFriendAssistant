@@ -83,3 +83,30 @@ def test_changed_grid_after_dismissal_keeps_batch_pending(tmp_path):
     r.vision.detect_grid.assert_called_once_with(clean)
     r.vision.plot_points.assert_not_called()
     assert r.pending_phase == '收获'
+
+
+@pytest.mark.parametrize('guard', ['confirmed', 'other_frame', 'reward', 'weak_label'])
+def test_basket_only_bypasses_obscured_board_on_exact_response(tmp_path, guard):
+    r = runner(tmp_path)
+    frame, clean = object(), object()
+    r.confirmed_harvest_frame = object() if guard == 'other_frame' else frame
+    r.vision = Mock(overlay_scores=Mock(return_value=(.975, .089)),
+                    countdown_popup_score=Mock(return_value=.53),
+                    harvest_label_score=Mock(return_value=.81 if guard == 'weak_label' else .976),
+                    board_position=Mock(side_effect=GardenPositionUnavailable('地块不可见')),
+                    detect_grid=Mock(return_value=[(1, 2)]))
+    r.wait = Mock()
+    r.transition_screenshot = Mock(return_value=frame)
+    r.is_reward_popup = Mock(return_value=guard == 'reward')
+    r.dismiss_garden_overlay = Mock(return_value=clean)
+    r.probe_points = Mock(return_value=[(425, 1179)])
+    if guard == 'confirmed':
+        assert r.prepare_batch_probe(frame, '恢复抽查', [(1, 2)], previous_state='mature') == [(425, 1179)]
+        r.vision.board_position.assert_not_called()
+        r.dismiss_garden_overlay.assert_called_once_with(first_response=frame)
+        r.vision.detect_grid.assert_called_once_with(clean)
+    else:
+        with pytest.raises(FarmNeedsReview):
+            r.prepare_batch_probe(frame, '恢复抽查', [(1, 2)], previous_state='mature')
+        r.dismiss_garden_overlay.assert_not_called()
+    r.device.click.assert_not_called()

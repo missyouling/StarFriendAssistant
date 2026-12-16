@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
+import friend_icons as icons_api
 from diagnostics import diagnostic_chinese_font, draw_match_label, save_diagnostic
 from farm import FarmRunner, FarmStopped, MAX_DEVICE_BATCH
 from page_positions import REFERENCE_SIZE, around, locate_template, normalized
@@ -83,7 +84,8 @@ class OrderPanelLayout:
 
 
 class OrderVision:
-    def __init__(self, assets):
+    def __init__(self, assets, *, icons=None):
+        self.icons = icons
         self.templates = {}
         self.positions = None
         self.last_frame = None
@@ -141,6 +143,38 @@ class OrderVision:
                             ambiguity_margin=ambiguity_margin)
         self.evidence.setdefault(name, []).append(evidence)
         return evidence['box'] if evidence['accepted'] else None
+
+    def shared_anchor(self, frame, name, region, default, *, versions=None):
+        if self.icons is None:
+            return default
+        detail = self.evidence[name][-1]
+        if detail.get('ambiguous'):
+            return None
+        try:
+            if versions is None:
+                versions = self.icons.versions(name)
+            if not versions:
+                return default
+            size = icons_api.reference(name)
+            native = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            if size != REFERENCE_SIZE:
+                native = cv2.resize(native, size, interpolation=cv2.INTER_AREA)
+            attempts = []
+            hit = icons_api.version_hit(native, name, versions, attempts)
+            if not hit:
+                return default
+            score, found = hit
+            box = icons_api.project(found, size, REFERENCE_SIZE)
+            if not (region[0] <= box[0] < box[2] <= region[2] and region[1] <= box[1] < box[3] <= region[3]):
+                raise icons_api.IconError('自定义图标不在业务允许的区域内。')
+            if default is not None:
+                icons_api.compatible((score, box), (detail['score'], default))
+            selected = next(item for item in attempts if item['accepted'] and item['box'] == found and item['score'] == score)
+            self.evidence[name].append(dict(selected, box=box, roi=region))
+            return box
+        except (icons_api.IconError, OSError) as exc:
+            self.evidence[name].append(dict(detail, accepted=False, ambiguous=True, error=str(exc)))
+            return None
 
     def find_anchor(self, frame, name, threshold, reference_region, wide_region):
         height, width = frame.shape[:2]
@@ -222,8 +256,26 @@ class OrderVision:
 
     def detect_panel(self, frame):
         height, width = frame.shape[:2]
-        title = self.find_anchor(frame, 'panel', .89, (360, 400, 900, 690),
-                                 (0, 80, width, height*3//5))
+        wide = (0, 80, width, height*3//5)
+        try:
+            versions = self.icons.versions('panel') if self.icons is not None else []
+        except (icons_api.IconError, OSError) as exc:
+            # Initialize the evidence for this frame and block any home fallback.
+            self.match(frame, 'panel', wide, .89)
+            self.evidence['panel'][-1].update(accepted=False, ambiguous=True, error=str(exc))
+            self.last_title = None
+            return None
+        title = None
+        if versions:
+            # Verify both sources in the wide band. Do not perform the 28-scale
+            # native fallback on every frame after a successful user repair.
+            fixed = self.match(frame, 'panel', wide, .89, ambiguity_margin=1.)
+            title = self.shared_anchor(frame, 'panel', wide, fixed, versions=versions)
+            if self.evidence['panel'][-1]['ambiguous']:
+                self.last_title = None
+                return None
+        if title is None:
+            title = self.find_anchor(frame, 'panel', .89, (360, 400, 900, 690), wide)
         self.last_title = title
         if title is None:
             return None
@@ -238,6 +290,7 @@ class OrderVision:
             return None
         close = self.match(frame, 'close', roi, .89,
                            ((sx, sy), (sx*.93, sy*.93), (sx*1.07, sy*1.07)))
+        close = self.shared_anchor(frame, 'close', roi, close)
         if close is None:
             return None
         # The distance between anchors constrains scale more precisely than rounded template dimensions.
@@ -283,12 +336,15 @@ class OrderVision:
             return self.home_anchors
         self.home_frame = frame
         self.home_anchors = None
-        if self.panel(frame) or self.last_title is not None:
+        if (self.panel(frame) or self.last_title is not None or
+                any(item.get('ambiguous') for item in self.evidence.get('panel', ()))):
             return None
         height, width = frame.shape[:2]
         navigation = self.home_control(frame, 'go_space', (width//6, height//8, width*5//6, height*9//20))
         friends = self.home_control(frame, 'friends_button', (width*3//5, height*7//10, width, height))
         if friends is None:
+            return None
+        if self.evidence['go_space'][-1].get('error'):
             return None
         if navigation is None:
             # A transient overlay can cover the upper navigation label. Require
@@ -311,9 +367,11 @@ class OrderVision:
 
     def home_control(self, frame, name, region):
         box = self.match(frame, name, region, .84, HOME_CONTROL_SCALES, half_size=True)
-        if box is not None or self.evidence[name][-1]['ambiguous']:
-            return box
-        return self.match(frame, name, region, .84, HOME_STRETCHED_SCALES, half_size=True)
+        if box is None and not self.evidence[name][-1]['ambiguous']:
+            box = self.match(frame, name, region, .84, HOME_STRETCHED_SCALES, half_size=True)
+        if name == 'return_home_v2':
+            return box  # the shared return_home entry already covers both versions
+        return self.shared_anchor(frame, name, region, box)
 
     def bubble(self, frame):
         if self.bubble_frame is not frame or self.evidence_frame is not frame:
@@ -560,7 +618,7 @@ class OrderVision:
 class GardenOrders:
     def __init__(self, runner, assets, publish, *, scroll_speed=ORDER_SCROLL_SPEED):
         self.runner = runner
-        self.vision = OrderVision(assets)
+        self.vision = OrderVision(assets, icons=icons_api.IconLibrary(runner.data, runner.device))
         self.publish = publish
         self.scroll_speed = scroll_speed
         key = hashlib.sha256(str(runner.device.device).encode()).hexdigest()[:24]
@@ -925,10 +983,15 @@ class GardenOrders:
         if not budget:
             raise FarmStopped('订单列表暂无可提交项，等待气泡与列表同步。')
         source = '刚清点的可提交数' if counted else '已记录的订单总数'
-        self.runner.log(f'已识别订单绿勾，点击坐标 {position}，按{source}发送 {budget} 次触摸。')
+        interval = ORDER_CLICK_INTERVAL_MS
+        if isinstance(self.runner, FarmRunner):
+            interval = self.runner.live_setting('order_interval_ms', interval)
+        if type(interval) is not int or not 50 <= interval <= 3000:
+            interval = ORDER_CLICK_INTERVAL_MS
+        self.runner.log(f'已识别订单绿勾，点击坐标 {position}，按{source}发送 {budget} 次触摸，间隔 {interval} 毫秒。')
         self.save(self.count, pending=True)
         try:
-            self.runner.click_batch_on_device(position, budget, interval_ms=ORDER_CLICK_INTERVAL_MS,
+            self.runner.click_batch_on_device(position, budget, interval_ms=interval,
                                               reference=REFERENCE_SIZE)
         except Exception as exc:
             raise OrderPanelBlocked(f'订单连点结果未确认：{exc}') from exc

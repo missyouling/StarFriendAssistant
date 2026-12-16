@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -279,12 +280,15 @@ def test_old_sow_timer_schedules_without_second_probe_or_replay(runner):
     runner.prepare_garden = Mock(return_value=shot)
     runner.detect_daily_grid = Mock(return_value=shot)
     runner.device_seed_path = Mock(return_value=None)
-    runner.pending_sow_timer = Mock(return_value=(True, response))
+    def read_timer(image):
+        runner.observed_maturity_at = farm.time.time() + 240
+        return (2, 1), ('growing', response, None)
+    runner.pending_sow_probe = Mock(side_effect=read_timer)
     runner.inspect_batch = Mock()
     runner.close_overlay = Mock()
     runner.click_batch = Mock()
     assert runner._run_cycle() == (0, 0)
-    runner.pending_sow_timer.assert_called_once_with(shot)
+    runner.pending_sow_probe.assert_called_once_with(shot)
     runner.close_overlay.assert_called_once_with(response, force=True)
     runner.inspect_batch.assert_not_called()
     runner.click_batch.assert_not_called()
@@ -299,7 +303,7 @@ def test_pending_sow_timer_taps_one_current_point_and_reads_game(runner):
     runner.wait = Mock()
     runner.observed_maturity_at = farm.time.time() + 240
     runner.read_plot_response = Mock(return_value=('growing', response, None))
-    assert runner.pending_sow_timer(shot) == (True, response)
+    assert runner.pending_sow_probe(shot)[1] == ('growing', response, None)
     runner.click.assert_called_once_with((430, 1300))
     runner.read_plot_response.assert_called_once()
 
@@ -536,3 +540,148 @@ def test_later_unique_rimless_frame_is_corroborated_by_earlier_ambiguous_frame(r
         assert v.verified_garden_frame == (fresh, fresh_fit)
     else:
         assert v.verified_garden_frame is None
+
+
+@pytest.mark.parametrize('guard', ['valid', 'missing_receipt', 'different_cell', 'early', 'different_device'])
+def test_mature_resume_requires_matching_game_evidence(runner, monkeypatch, guard):
+    now = [1000]
+    monkeypatch.setattr(farm.time, 'time', lambda: now[0])
+    record = runner.mark_pending('播种')
+    if guard != 'missing_receipt':
+        record['receipt_count'] = 24
+        runner.save_pending(record)
+    shot, timer, basket = object(), object(), object()
+    runner.pending_sow_probe = Mock(return_value=((2, 1), ('growing', timer, None)))
+    runner.observed_maturity_at = 1300
+    assert runner.resume_pending(shot, record) == ('waiting', timer, None)
+    saved = json.loads((runner.data / 'farm_pending.json').read_text(encoding='utf8'))
+    now[0] = 1200 if guard == 'early' else 1310
+    first = ((3, 1) if guard == 'different_cell' else (2, 1), ('mature', basket, (430, 1730)))
+    runner.pending_sow_probe.return_value = first
+    runner.inspect_batch_samples = Mock(return_value=first[1])
+    runner.confirmed_basket = Mock(return_value=True)
+    if guard == 'different_device':
+        runner.device.verified_fingerprint = 'b' * 64
+        with pytest.raises(farm.FarmBatchConflict):
+            runner.resume_pending(shot, saved)
+        assert runner.pending_sow_probe.call_count == 1
+        return
+    assert runner.resume_pending(shot, saved) == first[1]
+    if guard == 'valid':
+        runner.inspect_batch_samples.assert_not_called()
+    else:
+        runner.inspect_batch_samples.assert_called_once_with(shot, first_probe=first)
+
+
+def test_mixed_batch_retries_with_backoff_without_stopping(monkeypatch):
+    control = GardenControl(Event())
+    control.start_farm({'auto_recover': True})
+    worker = GardenCoordinator(SimpleNamespace(), control, Mock(), Mock(), Mock())
+    worker.defer_wireless_error = Mock(return_value=False)
+    worker.restore_garden = Mock()
+    now = [100]
+    monkeypatch.setattr(farm.time, 'monotonic', lambda: now[0])
+    for delay in (8, 60, 300, 300):
+        worker.defer_recovery('种植', farm.FarmBatchConflict('状态混杂'))
+        assert worker.retries['种植'][0] == now[0] + delay
+        now[0] += delay
+        assert worker.retry_ready('种植', control.farm_enabled)
+        assert control.farm_enabled.is_set()
+    worker.restore_garden.assert_not_called()
+
+@pytest.mark.parametrize('prior', ['receipt', 'finished', 'unknown', 'partial', 'changed_size', 'not_all_empty', 'new_game_unconfirmed'])
+def test_pending_sow_new_batch_uses_current_twenty_empty_cells(runner, prior):
+    runner.vision.grid = [(r, c) for r in range(5) for c in range(4)]
+    existing = runner.mark_pending('播种')
+    if prior in {'receipt', 'changed_size', 'not_all_empty', 'new_game_unconfirmed'}:
+        existing['receipt_count'] = 20
+    if prior == 'partial':
+        existing['receipt_count'] = 19
+    if prior == 'finished':
+        existing['dispatch_finished'] = True
+    if prior == 'changed_size':
+        existing['size'] = [1316, 2832]
+    runner.save_pending(existing)
+    path = runner.data / 'farm_pending.json'
+    original = path.read_bytes()
+    shot, seed_panel, verified = object(), object(), object()
+    runner.prepare_garden = Mock(return_value=shot)
+    runner.detect_daily_grid = Mock(return_value=shot)
+    runner.pending_sow_probe = Mock(return_value=None)
+    runner.inspect_batch_samples = Mock(return_value=('empty', shot, None))
+    runner.confirm_empty_board_for_new_sow = Mock(return_value=seed_panel)
+    if prior == 'not_all_empty':
+        runner.confirm_empty_board_for_new_sow.side_effect = farm.FarmBatchConflict('not all empty')
+    runner.crop_position = Mock(return_value=((100, 200), seed_panel))
+    runner.confirm_seed = Mock(return_value=(100, 200))
+    runner.verify_dispatched_batch = Mock(return_value=verified)
+    runner.transition_screenshot = Mock(return_value=verified)
+    runner.finish_countdown = Mock()
+
+    def physically_send(position, count):
+        pending = json.loads(path.read_text(encoding='utf-8'))
+        assert 'receipt_count' not in pending and 'dispatch_finished' not in pending
+        assert position == (100, 200) and count == 20
+        return count
+
+    runner.click_batch = Mock(side_effect=physically_send)
+    if prior == 'new_game_unconfirmed':
+        runner.verify_dispatched_batch.side_effect = farm.FarmBatchConflict('new game result unconfirmed')
+        with pytest.raises(farm.FarmBatchConflict):
+            runner._run_cycle()
+        runner.click_batch.assert_called_once_with((100, 200), 20)
+        pending = json.loads(path.read_text(encoding='utf-8'))
+        assert pending['dispatch_finished'] is True
+        assert 'receipt_count' not in pending
+        runner.finish_countdown.assert_not_called()
+        return
+
+    if prior not in {'receipt', 'finished'}:
+        with pytest.raises(farm.FarmBatchConflict):
+            runner._run_cycle()
+        assert path.read_bytes() == original
+        runner.click_batch.assert_not_called()
+        return
+
+    assert runner._run_cycle() == (0, 20)
+    runner.crop_position.assert_called_once_with(seed_panel)
+    runner.confirm_seed.assert_called_once_with(seed_panel)
+    runner.click_batch.assert_called_once_with((100, 200), 20)
+    runner.verify_dispatched_batch.assert_called_once_with(verified, '播种', 20, 20)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('case', ['clear', 'one_uncertain', 'planted', 'probe_growing', 'same_frame', 'view_shift'])
+def test_new_sow_uses_paired_current_geometry_and_probes_only_uncertain_cells(runner, case):
+    cells = [(r, c) for r in range(5) for c in range(4)]
+    runner.vision.grid = cells
+    first, second, tray = object(), object(), object()
+    final = first if case == 'same_frame' else second
+    pose = BoardLayout(510, 1100, 90, 42)
+    first_states = dict.fromkeys(cells, 'empty')
+    fresh_states = dict(first_states)
+    if case in {'one_uncertain', 'probe_growing'}:
+        fresh_states.pop(cells[-1])
+    if case == 'planted':
+        first_states[cells[4]] = fresh_states[cells[4]] = 'plant'
+    later_pose = pose.translated(20, 0) if case == 'view_shift' else pose
+
+    def prepare(frame, *_args, **_kwargs):
+        pts = [pose.point(*c) for c in cells]
+        runner.probe_reference = (first if frame is tray else frame, tuple(pts))
+        return pts
+
+    runner.prepare_batch_probe = Mock(side_effect=prepare)
+    runner.vision.board_layout = Mock(return_value=pose)
+    runner.transition_screenshot = Mock(return_value=final)
+    runner.recovery_empty_frame = Mock(side_effect=[(pose, first_states), (later_pose, fresh_states)])
+    runner.probe_plot = Mock(return_value=('growing' if case == 'probe_growing' else 'empty', tray, None))
+
+    if case in {'planted', 'probe_growing', 'same_frame', 'view_shift'}:
+        with pytest.raises(farm.FarmBatchConflict):
+            runner.confirm_empty_board_for_new_sow(tray, runner.daily_grid_identity())
+        assert runner.probe_plot.call_count == (1 if case == 'probe_growing' else 0)
+    else:
+        assert runner.confirm_empty_board_for_new_sow(tray, runner.daily_grid_identity()) is tray
+        assert runner.probe_plot.call_count == 1
+        assert runner.probe_plot.call_args.args[1] == (19 if case == 'one_uncertain' else 10)

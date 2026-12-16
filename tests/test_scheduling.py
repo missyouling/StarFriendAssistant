@@ -225,6 +225,25 @@ class SchedulingTests(unittest.TestCase):
                     scheduling.arm_job(folder, folder, {}, time.time() + 60)
             self.assertEqual(scheduling.read_job(folder)['status'], 'needs_attention')
 
+    def test_conflict_automatically_rearms_without_replaying(self):
+        from threading import Event
+        from farm import FarmBatchConflict
+        with tempfile.TemporaryDirectory() as folder:
+            job = {'task_name': 'StarGarden_' + 'a'*24, 'status': 'armed',
+                   'next_run_at': time.time()-2, 'auto_recover': True, 'close_star_after_planting': True}
+            scheduling.write_job(folder, job)
+            runner = Mock(stop=Event(), device=Mock(address=''), observed_maturity_at=time.time()+7200,
+                          confirmed_countdown_frame=object())
+            runner.run_cycle.side_effect = FarmBatchConflict('抽查结果不一致')
+            with patch('scheduling.register_task'):
+                self.assertTrue(execute_scheduled(folder, folder, lambda j: runner, Mock()))
+            saved = scheduling.read_job(folder)
+            self.assertEqual(saved['status'], 'armed')
+            self.assertAlmostEqual(saved['next_run_at']-time.time(), 300, delta=3)
+            runner.run_cycle.assert_called_once()
+            runner.device.start_star_service.assert_not_called()
+            runner.device.command.assert_not_called()
+
     def test_scheduled_cycle_runs_once_and_rearms(self):
         class Runner:
             def __init__(self): self.calls = 0
@@ -243,22 +262,44 @@ class SchedulingTests(unittest.TestCase):
             self.assertAlmostEqual(registered[0]-time.time(), 1800, delta=3)
             self.assertEqual(scheduling.read_job(folder)['status'], 'armed')
 
-    def test_scheduled_close_happens_only_after_planting_and_before_rearm(self):
-        for planted in (0, 10):
-            with self.subTest(planted=planted), tempfile.TemporaryDirectory() as folder:
+    def test_scheduled_close_requires_real_timer_or_planting(self):
+        for planted, has_timer, estimated, close in (
+                (0, False, False, False), (0, False, True, False),
+                (0, True, False, True), (10, False, False, True)):
+            with self.subTest(planted=planted, has_timer=has_timer, estimated=estimated), tempfile.TemporaryDirectory() as folder:
                 job = {'task_name': 'StarGarden_' + 'e'*24, 'status': 'armed',
                        'next_run_at': time.time()-2, 'minutes': 1, 'crop': '黄色向日葵',
                        'close_star_after_planting': True}
                 scheduling.write_job(folder, job)
                 runner = unittest.mock.MagicMock()
                 runner.run_cycle.return_value = (0, planted)
-                runner.retry_soon = False; runner.observed_maturity_at = None
+                runner.retry_soon = False
+                runner.observed_maturity_at = time.time()+300 if has_timer or estimated else None
+                runner.confirmed_countdown_frame = object() if has_timer else None
                 runner.data = folder; runner.crop_name = job['crop']; runner.minutes = 1
                 with patch('scheduling.register_task') as register:
                     self.assertTrue(execute_scheduled(folder, folder, lambda j: runner, lambda m: None))
-                self.assertEqual(runner.device.command.call_count, int(bool(planted)))
+                self.assertEqual(runner.device.command.call_count, int(close))
                 runner.device.set_overlay_visibility.assert_not_called()
                 register.assert_called_once()
+
+    def test_scheduled_timer_rearms_even_if_game_close_cannot_be_confirmed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            job = {'task_name': 'StarGarden_' + 'f'*24, 'status': 'armed',
+                   'next_run_at': time.time()-2, 'minutes': 3, 'crop': '彩色向日葵',
+                   'close_star_after_planting': True}
+            scheduling.write_job(folder, job)
+            runner = Mock(retry_soon=False, observed_maturity_at=time.time()+150,
+                          confirmed_countdown_frame=object())
+            runner.run_cycle.return_value = (0, 0)
+            runner.device.command.side_effect = RuntimeError('设备刚刚断开')
+            log = Mock()
+            with patch('scheduling.register_task') as register:
+                self.assertTrue(execute_scheduled(folder, folder, lambda j: runner, log))
+            runner.device.command.assert_called_once()
+            register.assert_called_once()
+            self.assertEqual(scheduling.read_job(folder)['status'], 'armed')
+            self.assertTrue(any('未确认关闭' in call.args[0] for call in log.call_args_list))
 
     def test_scheduled_overlay_switches_on_before_next_task_registration(self):
         with tempfile.TemporaryDirectory() as folder:

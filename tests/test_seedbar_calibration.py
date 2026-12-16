@@ -115,13 +115,58 @@ class SeedbarCalibrationTests(unittest.TestCase):
             model.assert_called_once()
 
     @patch('farm.suggest_tray', return_value=MODEL_BOX)
-    def test_paired_lines_without_stock_badges_are_rejected(self, model):
+    def test_parallel_lines_without_crop_icons_are_rejected(self, model):
         image = Image.new('RGB', VIRTUAL, '#202020')
         draw = ImageDraw.Draw(image)
         for y in (1400, 1614):
             draw.line((114, y, 750, y), fill='white', width=2)
         with TemporaryDirectory() as folder:
             runner = self.runner(folder, [image])
+            self.assertIsNone(runner.calibrate_seedbar(runner.screenshot()))
+            self.assertIsNone(runner.vision.seedbar_positions.box('tray'))
+
+    @patch('farm.suggest_tray', return_value=(30, 1314, 822, 1656))
+    def test_shifted_calibration_ignores_harvest_count_row(self, model):
+        original = shifted_tray().resize(VIRTUAL)
+        for payload in (None, '999999'):
+            with self.subTest(payload=payload), TemporaryDirectory() as folder:
+                image = original.copy()
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((142, 1547, 709, 1599), fill='#083a17')
+                if payload is not None:
+                    for x in (175, 320, 465, 610):
+                        draw.rectangle((x, 1557, x + 70, 1585), fill='white')
+                        draw.text((x + 5, 1562), payload, fill='black')
+                runner = self.runner(folder, [image, image.copy()])
+                self.assertIsNotNone(runner.calibrate_seedbar(runner.screenshot()))
+                tray = runner.vision.seedbar_positions.box('tray')
+                self.assertIsNotNone(tray)
+                if payload is None:
+                    reference = tray
+                else:
+                    self.assertEqual(tray, reference)
+
+    @patch('farm.suggest_tray', return_value=MODEL_BOX)
+    def test_count_shaped_badges_do_not_turn_lines_into_seed_tray(self, model):
+        image = Image.new('RGB', VIRTUAL, '#202020')
+        draw = ImageDraw.Draw(image)
+        for y in (1400, 1614):
+            draw.line((114, y, 750, y), fill='white', width=2)
+        for x in (180, 335, 490, 645):
+            draw.rounded_rectangle((x, 1550, x + 70, 1580), radius=6, fill='white')
+            draw.text((x + 20, 1560), '646', fill='black')
+        with TemporaryDirectory() as folder:
+            runner = self.runner(folder, [image])
+            self.assertIsNone(runner.calibrate_seedbar(runner.screenshot()))
+            self.assertIsNone(runner.vision.seedbar_positions.box('tray'))
+
+    @patch('farm.suggest_tray', return_value=MODEL_BOX)
+    def test_fresh_frame_requires_crop_icons_even_if_borders_remain(self, model):
+        image = shifted_tray().resize(VIRTUAL)
+        no_icons = image.copy()
+        ImageDraw.Draw(no_icons).rectangle((128, 1426, 731, 1535), fill='#202020')
+        with TemporaryDirectory() as folder:
+            runner = self.runner(folder, [image, no_icons])
             self.assertIsNone(runner.calibrate_seedbar(runner.screenshot()))
             self.assertIsNone(runner.vision.seedbar_positions.box('tray'))
 

@@ -89,15 +89,15 @@ def test_restart_checks_pending_batch_after_recenter_but_never_replays_it(
         r.vision.grid = GRID[:] if same_grid else GRID[1:]
         return current
     r.detect_daily_grid = Mock(side_effect=detect)
-    r.inspect_batch = Mock(side_effect=farm.FarmNeedsReview('test stops at readback'))
+    r.inspect_batch_samples = Mock(side_effect=farm.FarmNeedsReview('test stops at readback'))
     original = pending.read_bytes()
     with pytest.raises(farm.FarmNeedsReview, match='test stops at readback' if same_grid else '网格编号'):
         r.run_cycle()
     r.reset_garden.assert_called_once_with(fresh)
     if same_grid:
-        r.inspect_batch.assert_called_once_with(centered, batch)
+        r.inspect_batch_samples.assert_called_once_with(centered, first_probe=None)
     else:
-        r.inspect_batch.assert_not_called()
+        r.inspect_batch_samples.assert_not_called()
     r.click_batch.assert_not_called()
     assert pending.read_bytes() == original
 
@@ -139,12 +139,12 @@ def test_pending_sow_only_finishes_existing_record_after_readback(tmp_path, monk
     r.last_image = before
     r.prepare_garden = Mock(side_effect=farm.GardenCalibrationRequired('原地无法确认'))
     r.detect_daily_grid = Mock(return_value=centered)
-    def verified(current, batch):
+    def verified(current, first_probe):
         assert pending.exists()
-        assert current is centered and batch == '播种'
+        assert current is centered and r.pending_phase == '播种'
         r.observed_maturity_at = 123456
-        return centered
-    r.inspect_batch = Mock(side_effect=verified)
+        return 'growing', centered, None
+    r.inspect_batch_samples = Mock(side_effect=verified)
     r.close_overlay = Mock()
     r.record_planting = Mock()
     r.crop_position = Mock(side_effect=AssertionError('应当复核已有作物，不应重新找种子'))

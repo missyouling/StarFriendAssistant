@@ -63,6 +63,7 @@ def test_tray_records_exact_model_crop_and_verification_without_credentials(tmp_
     verified = None if outcome == 'geometry' else (100, 1400, 750, 1600)
     with (patch('seedbar_calibration.HTTPConnection', connection),
           patch('farm.model_endpoint', return_value=nullcontext((8199, 'private-test-secret'))),
+          patch('farm.tray_has_icon_row', return_value=True),  # bgr() is a Mock, not a real frame here.
           patch('farm.verified_tray', return_value=verified), patch('farm.refine_tray', return_value=None)):
         actual = job.calibrate_seedbar(image)
     assert (actual is not None) == (outcome == 'accepted')

@@ -40,7 +40,11 @@ class Device:
         image = next(self.screenshots)
         return self.Frame(image) if isinstance(image, str) else image
     def foreground_bundles(self): return {farm.STAR_BUNDLE}
-    def garden_input(self, points, *args): self.garden_keys.append(args[-1])
+    def garden_input(self, points, *args, **kwargs):
+        if args[-1] == 'Back':
+            self.garden_keys.append('Back')
+        else:
+            return self.command(*args, **kwargs)
     def click(self, x, y): self.clicks.append((x, y))
 
 class Vision:
@@ -853,11 +857,14 @@ class FarmTests(unittest.TestCase):
                     raise farm.GardenPositionUnavailable('garden anchor hidden by timer')
                 return (495, 1158)
 
+            runner.garden_page = MagicMock(wraps=runner.garden_page)
             with patch.object(runner.vision, 'board_position', side_effect=board_position) as locate:
                 with patch('farm.time.time', return_value=1000):
                     self.assertEqual(runner.run_cycle(), (0, 0))
                     self.assertEqual(farm.runner_next_check_seconds(runner, 0), 562)
-                self.assertEqual([call.args[0] for call in locate.call_args_list], ['home', 'home', 'clean', 'clean'])
+                # A terminal timer requires a clean garden page, not another grid scan.
+                self.assertEqual([call.args[0] for call in locate.call_args_list], ['home', 'home'])
+                self.assertEqual(runner.garden_page.call_args.args[0], 'clean')
             self.assertEqual(len(device.clicks), 1)
             self.assertEqual(device.garden_keys, ['Back'])
             self.assertEqual(json.loads((Path(folder) / 'farm_maturity.json').read_text())['maturity_at'], 1562)
