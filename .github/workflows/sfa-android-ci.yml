@@ -105,6 +105,9 @@ jobs:
           grep -q "public static .*start(java.lang.String)" /tmp/javap.txt || { echo "start 签名不匹配"; exit 1; }
           grep -q "public static .*stop()" /tmp/javap.txt || { echo "stop 签名不匹配"; exit 1; }
           grep -q "public static .*status()" /tmp/javap.txt || { echo "status 签名不匹配"; exit 1; }
+          # recentLog 是 Kotlin 反射调用的，漏了会在真机上静默返回空串
+          grep -q "public static .*recentLog(java.lang.String,int)" /tmp/javap.txt || { echo "recentLog 签名不匹配"; exit 1; }
+          grep -q "public static .*diagnose(java.lang.String,int)" /tmp/javap.txt || { echo "diagnose 签名不匹配"; exit 1; }
           echo "AAR_SIGNATURE_OK"
 
       - uses: gradle/actions/setup-gradle@v4

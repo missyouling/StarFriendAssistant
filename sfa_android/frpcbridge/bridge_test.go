@@ -1,10 +1,12 @@
 package frpcbridge
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func baseConfig() StartConfig {
@@ -102,5 +104,27 @@ func TestStatusWhenIdle(t *testing.T) {
 func TestSanitizeHidesSecrets(t *testing.T) {
 	if got := sanitize("login failed: secret=abc token=xyz"); got == "" || strings.Contains(got, "abc") {
 		t.Fatalf("错误摘要不应包含密钥：%q", got)
+	}
+}
+func TestRecentLogAfterStart(t *testing.T) {
+	dir := t.TempDir()
+	cfg := baseConfig()
+	cfg.CacheDir = dir
+	// 用真实凭据跑不通时也应至少有日志文件被创建；这里只断言"启动后能读到日志"
+	body, _ := json.Marshal(cfg)
+	if _, err := Start(string(body)); err != nil {
+		t.Logf("Start 返回错误（预期，测试环境无真实服务端）：%v", err)
+	}
+	defer Stop()
+	time.Sleep(1200 * time.Millisecond)
+	text := RecentLog(dir, 20)
+	if text == "" {
+		t.Fatal("Start 之后 RecentLog 不应为空：说明 log.InitLogger 没生效或路径不对")
+	}
+	lower := strings.ToLower(text)
+	for _, marker := range []string{"device-secret-abc", "global-token-xyz"} {
+		if strings.Contains(lower, marker) {
+			t.Fatalf("RecentLog 泄露了密钥：%s", marker)
+		}
 	}
 }

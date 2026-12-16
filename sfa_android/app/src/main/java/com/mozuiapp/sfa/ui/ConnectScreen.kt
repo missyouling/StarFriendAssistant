@@ -91,13 +91,32 @@ fun ConnectScreen(
     val local = snapshot.phase
     var serverOnline by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf("") }
-    var probeText by remember { mutableStateOf(snapshot.probe) }
+    // 独立探测结果：只由「测试本机调试端口」或启动时触发，sync() 不会碰它
+    var probeResults by remember { mutableStateOf<List<com.mozuiapp.sfa.ui.ProbeResult>>(emptyList()) }
+    var probing by remember { mutableStateOf(false) }
     var diagText by remember { mutableStateOf("") }
     var diagOpen by remember { mutableStateOf(false) }
 
-    // probe 由快照驱动：任何一次启动都会写入，切换 Tab 也不会丢
-    LaunchedEffect(snapshot.probe) {
-        if (snapshot.probe.isNotBlank()) probeText = snapshot.probe
+    fun runProbe() {
+        val localPort = port.toIntOrNull()
+        if (localPort == null || localPort !in 1..65535) {
+            probeResults = emptyList()
+            detail = "调试端口无效，无法探测"
+            return
+        }
+        probing = true
+        scope.launch {
+            val results = withContext(Dispatchers.IO) {
+                val list = mutableListOf(com.mozuiapp.sfa.ui.PortProbe.probe("127.0.0.1", localPort))
+                val host = hostIp.trim()
+                if (host.isNotBlank() && host != "127.0.0.1") {
+                    list += com.mozuiapp.sfa.ui.PortProbe.probe(host, localPort)
+                }
+                list
+            }
+            probeResults = results
+            probing = false
+        }
     }
 
     fun loadDiag() {
@@ -142,6 +161,7 @@ fun ConnectScreen(
             return
         }
         detail = ""
+        runProbe()
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -167,7 +187,6 @@ fun ConnectScreen(
                     ).getOrThrow()
                 }
             }
-            probeText = com.mozuiapp.sfa.frp.TunnelStateHolder.state.value.probe
             result.onSuccess {
                 onTunnelState(true)
                 if (keepAlive) TunnelService.start(context)
@@ -286,7 +305,6 @@ fun ConnectScreen(
     LaunchedEffect(Unit) {
         // 切回连接页/重进 App 时以 Go 侧真实状态为准，避免误显示"未启动"
         withContext(Dispatchers.IO) { com.mozuiapp.sfa.frp.TunnelStateHolder.sync() }
-        probeText = com.mozuiapp.sfa.frp.TunnelStateHolder.state.value.probe
         refreshServer()
     }
 
@@ -350,13 +368,46 @@ fun ConnectScreen(
         if (message.isNotBlank()) {
             Text(message, style = MaterialTheme.typography.bodySmall, color = Sky.TextDim)
         }
-        if (probeText.isNotBlank()) {
-            Text(
-                probeText,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                color = if (probeText.contains("失败")) Sky.Alert else Sky.Aurora,
-            )
+        // ---- 本机调试端口探测（Kotlin 原生 Socket，独立于隧道状态机） ----
+        Column(
+            Modifier.fillMaxWidth()
+                .background(Sky.Surface, RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "本机调试端口探测",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Sky.Text,
+                )
+                Text(
+                    if (probing) "探测中…" else "测试",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Sky.Comet,
+                    modifier = Modifier.clickable { if (!probing) runProbe() },
+                )
+            }
+            if (probeResults.isEmpty()) {
+                Text(
+                    "点「测试」在手机上直连 127.0.0.1 与宿主机 IP，判断容器能否访问鸿蒙 hdc。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Sky.TextDim,
+                )
+            } else {
+                probeResults.forEach { result ->
+                    Text(
+                        result.render(),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        color = if (result.reachable) Sky.Aurora else Sky.Alert,
+                    )
+                }
+            }
         }
 
         // 隧道诊断：frpc 日志脱敏后折叠展示，是判断 dial 失败的唯一线索

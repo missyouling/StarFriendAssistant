@@ -22,6 +22,7 @@ import (
 	"github.com/fatedier/frp/client"
 	"github.com/fatedier/frp/pkg/config"
 	"github.com/fatedier/frp/pkg/config/source"
+	"github.com/fatedier/frp/pkg/util/log"
 )
 
 // StartConfig 由 Kotlin 侧以 JSON 传入，字段名与 /api/v1/bind/claim 的 tunnel 段一致。
@@ -192,6 +193,11 @@ func Start(configJSON string) (string, error) {
 		return "", errors.New("隧道代理配置无效")
 	}
 	aggregator := source.NewAggregator(configSource)
+	// 关键：client.NewService 不会初始化日志。命令行版在 cmd/frpc/sub/root.go 里
+	// 显式调用 log.InitLogger(cfg.Log.To, ...)，库集成必须自己做，
+	// 否则 log.to 只是配置项、frpc.log 永远不落盘，RecentLog 自然一直是空。
+	log.InitLogger(common.Log.To, common.Log.Level, int(common.Log.MaxDays), common.Log.DisablePrintColor)
+
 	svr, err := client.NewService(client.ServiceOptions{
 		Common:                 common,
 		ConfigSourceAggregator: aggregator,
@@ -217,7 +223,9 @@ func Start(configJSON string) (string, error) {
 		}
 		inst.mu.Unlock()
 	}()
-	return `{"ok":true}`, nil
+	// 把探测结果随返回值一起交给 UI：这是界面能显示"本机探测 可达/失败"的唯一来源
+	diag := Diagnose(cfg.LocalIP, cfg.LocalPort)
+	return `{"ok":true,"probe":` + diag + `}`, nil
 }
 
 // Diagnose 探测本机调试端口，返回 JSON 诊断（不阻断启动）。
