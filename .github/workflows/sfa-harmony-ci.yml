@@ -142,27 +142,66 @@ jobs:
           echo "exported=$SYMS"
           test "$SYMS" -ge 3
 
-      - name: 安装 hvigor 依赖并构建 HAP
-        working-directory: sfa_harmony
+      - name: 准备 hvigor（来自 Command Line Tools）
+        id: hvigor
         run: |
           set -e
-          mkdir -p entry/libs/arm64-v8a
-          cp "$GITHUB_WORKSPACE/build/libfrpcbridge.so" entry/libs/arm64-v8a/
-          ls -lh entry/libs/arm64-v8a/
-          npm config set registry https://repo.huaweicloud.com/repository/npm/
-          npm install -g @ohos/hvigor @ohos/hvigor-ohos-plugin --no-fund --no-audit || true
-          npx hvigorw --version || hvigorw --version || echo "hvigor 未就绪，交由后续步骤"
-
-      - name: 构建未签名 HAP
-        working-directory: sfa_harmony
-        run: |
-          set -e
-          if [ -x ./hvigorw ]; then
-            ./hvigorw --mode module -p product=default assembleHap --no-daemon
-          else
-            echo "缺少 hvigorw，跳过打包（骨架阶段先保证 so 编译通过）"
+          # @ohos/hvigor 不在公共 npm，只能来自 HarmonyOS Command Line Tools。
+          # 该工具需登录华为开发者账号下载，因此由 Secrets 提供 Base64（可选）。
+          if [ -z "${{ secrets.SFA_OHOS_CLI_BASE64 }}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 SFA_OHOS_CLI_BASE64，本轮只验证 native 库，跳过 HAP 打包"
+            exit 0
           fi
-          find . -name "*.hap" -maxdepth 4 | head -5
+          echo "${{ secrets.SFA_OHOS_CLI_BASE64 }}" | base64 -d > /tmp/ohos-cli.zip
+          mkdir -p "$HOME/ohos-cli"
+          unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
+          HVIGORW="$(find "$HOME/ohos-cli" -name "hvigorw" -type f | head -1)"
+          echo "HVIGORW=$HVIGORW"
+          test -n "$HVIGORW"
+          chmod +x "$HVIGORW"
+          echo "HVIGORW=$HVIGORW" >> "$GITHUB_ENV"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: 拷贝 native 库到 entry/libs
+        run: |
+          set -e
+          mkdir -p sfa_harmony/entry/libs/arm64-v8a
+          cp "$GITHUB_WORKSPACE/build/libfrpcbridge.so" sfa_harmony/entry/libs/arm64-v8a/
+          ls -lh sfa_harmony/entry/libs/arm64-v8a/
+
+      - name: 构建 HAP（需要 Command Line Tools）
+        if: steps.hvigor.outputs.ready == 'true'
+        working-directory: sfa_harmony
+        run: |
+          set -e
+          "$HVIGORW" --mode module -p product=default assembleHap --no-daemon
+          find . -name "*.hap" | head -5
+
+      - name: 签名 HAP（需要签名 Secrets）
+        if: steps.hvigor.outputs.ready == 'true' && secrets.SFA_P12_BASE64 != ''
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/sign"
+          echo "${{ secrets.SFA_P12_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.p12"
+          echo "${{ secrets.SFA_CER_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.cer"
+          echo "${{ secrets.SFA_P7B_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.p7b"
+          UNSIGNED="$(find sfa_harmony -name "*-unsigned.hap" | head -1)"
+          echo "UNSIGNED=$UNSIGNED"
+          # hap-sign-tool 随 Command Line Tools 分发
+          SIGNTOOL="$(find "$HOME/ohos-cli" -name "hap-sign-tool.jar" | head -1)"
+          echo "SIGNTOOL=$SIGNTOOL"
+          java -jar "$SIGNTOOL" sign-app \
+            -mode localSign -keyAlias "${{ secrets.SFA_KEY_ALIAS }}" \
+            -signAlg SHA256withECDSA \
+            -appCertFile "$GITHUB_WORKSPACE/sign/sfa.cer" \
+            -profileFile "$GITHUB_WORKSPACE/sign/sfa.p7b" \
+            -inFile "$UNSIGNED" \
+            -keystoreFile "$GITHUB_WORKSPACE/sign/sfa.p12" \
+            -outFile "$GITHUB_WORKSPACE/build/sfa-signed.hap" \
+            -keyPwd "${{ secrets.SFA_P12_PASSWORD }}" \
+            -keystorePwd "${{ secrets.SFA_P12_PASSWORD }}"
+          ls -lh "$GITHUB_WORKSPACE/build/sfa-signed.hap"
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
@@ -171,5 +210,6 @@ jobs:
           path: |
             build/libfrpcbridge.so
             sfa_harmony/entry/build/**/*.hap
+            build/sfa-signed.hap
           if-no-files-found: warn
           retention-days: 14
