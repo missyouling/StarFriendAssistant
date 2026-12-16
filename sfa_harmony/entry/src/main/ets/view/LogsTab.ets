@@ -169,9 +169,10 @@ export struct LogsTab {
         Text('日志')
           .fontSize(22).fontWeight(FontWeight.Bold).fontColor(Sky.text).layoutWeight(1)
         Text(this.lines.length + ' / ' + MAX_LINES)
-          .fontSize(12).fontColor(Sky.textDim)
+          .fontSize(11).fontColor(Sky.textDim)
       }
       .width('100%')
+      .padding({ top: 8, bottom: 12 })
 
       if (this.note.length > 0) {
         Text(this.note).fontSize(12).fontColor(Sky.alert).width('100%')
@@ -196,7 +197,7 @@ export struct LogsTab {
     }
     .width('100%')
     .height('100%')
-    .padding(Dimens.page)
+    .padding({ left: Dimens.page, right: Dimens.page })
     .alignItems(HorizontalAlign.Start)
   }
 }
