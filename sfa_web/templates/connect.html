@@ -27,7 +27,7 @@
     <li>在手机安装本服务的鸿蒙客户端，打开后进入「连接」页。</li>
     <li>扫描上方二维码，客户端会自动换取凭据并启动隧道。</li>
     <li>手机顶部出现常驻通知即表示通道已建立，本页状态会变为「在线」。</li>
-    <li>回到客户端「启动」页即可开始，运行日志在「日志」页查看。</li>
+    <li>回到客户端「功能」页配置自动种植参数，运行日志在「日志」页查看。</li>
   </ol>
 
   <div class="notice">
@@ -39,4 +39,4 @@
   </form>
 </div>
 {% endblock %}
-{% block script %}<script src="/static/connect.js"></script>{% endblock %}
+{% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>{% endblock %}

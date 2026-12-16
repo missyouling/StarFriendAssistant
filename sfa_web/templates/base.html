@@ -15,8 +15,8 @@
       } catch (e) { /* 隐私模式禁用 localStorage 时静默降级 */ }
     })();
   </script>
-  <link rel="stylesheet" href="/static/theme.css">
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/theme.css?v={{ asset_ver }}">
+  <link rel="stylesheet" href="/static/app.css?v={{ asset_ver }}">
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -68,7 +68,7 @@
   <a href="/disclaimer">免责声明</a> · 仅供个人使用
 </footer>
 
-<script src="/static/theme.js"></script>
+<script src="/static/theme.js?v={{ asset_ver }}"></script>
 {% block script %}{% endblock %}
 </body>
 </html>

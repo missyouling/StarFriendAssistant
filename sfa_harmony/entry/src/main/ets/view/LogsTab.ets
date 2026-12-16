@@ -129,7 +129,12 @@ export struct LogsTab {
         continue;
       }
       const line: LogLine = new LogLine();
-      line.ts = typeof item.ts === 'number' ? item.ts : 0;
+      // 后端可能给 ts 或 at，任一有效即可；都为 0 时用当前时间兜底，
+      // 避免全部显示成 08:00:00。
+      const stamp: number = typeof item.ts === 'number' && item.ts > 0
+        ? item.ts
+        : (typeof item.at === 'number' && item.at > 0 ? item.at : Math.floor(Date.now() / 1000));
+      line.ts = stamp;
       line.level = typeof item.level === 'string' ? item.level : 'INFO';
       line.text = typeof item.text === 'string' ? item.text : '';
       if (line.text.length === 0) {

@@ -38,6 +38,22 @@ UNAVAILABLE_BY_DESIGN: dict[str, str] = {
     "app": "桌面主程序，含 PySide6 与窗口句柄，容器内不加载",
 }
 
+# 别名映射：调用方按 main 分支的原名（farm / crops / ...）取模块，
+# 实际导入的是包内路径。这样 runner.py 等旧代码不用改，
+# 也不会再出现 "farm 不在允许加载的模块清单里"。
+ALIASES: dict[str, str] = {
+    "farm": "sfa_web.farm_core.farm",
+    "crops": "sfa_web.farm_core.crops",
+    "page_positions": "sfa_web.farm_core.page_positions",
+    "farm_board": "sfa_web.farm_core.farm_board",
+    "farm_grid_model": "sfa_web.farm_core.farm_grid_model",
+    "garden_orders": "sfa_web.farm_core.garden_orders",
+    "garden_capture": "sfa_web.farm_core.garden_capture",
+    "seedbar_calibration": "sfa_web.farm_core.seedbar_calibration",
+    "saved_previews": "sfa_web.farm_core.saved_previews",
+    "diagnostics": "sfa_web.farm_core.diagnostics",
+}
+
 _CACHE: dict[str, Any] = {}
 _ERROR: str = ""
 
@@ -74,15 +90,17 @@ def load(name: str) -> Any:
     global _ERROR
     if name in _CACHE:
         return _CACHE[name]
-    if name not in CORE_MODULES:
+    target = ALIASES.get(name, name)
+    if target not in CORE_MODULES:
         raise CoreUnavailable(f"{name} 不在允许加载的模块清单里")
     _ensure_path()
     try:
-        module = importlib.import_module(name)
+        module = importlib.import_module(target)
     except Exception as exc:  # noqa: BLE001 - 要把原始原因带给运维
         _ERROR = f"{name}: {type(exc).__name__}: {exc}"
         raise CoreUnavailable(f"加载 {name} 失败：{_ERROR}") from exc
     _CACHE[name] = module
+    _CACHE[target] = module
     return module
 
 
@@ -92,12 +110,12 @@ def probe() -> dict[str, Any]:
     _ERROR = ""
     ok: list[str] = []
     failed: dict[str, str] = {}
-    for name in CORE_MODULES:
+    for alias, target in ALIASES.items():
         try:
-            load(name)
-            ok.append(name)
+            load(alias)
+            ok.append(target)
         except CoreUnavailable as exc:
-            failed[name] = str(exc)
+            failed[alias] = str(exc)
     return {
         "ok": not failed,
         "root": str(repo_root()),

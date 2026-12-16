@@ -25,8 +25,33 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 全局注入隧道在线状态：所有页面顶栏与各页看板读同一个值，
     # 彻底消除「/app/connect 说在线、/app/farm 说离线」的分裂。
     payload.setdefault("tunnel_online", _tunnel_online(request))
+    # 静态资源版本号：按文件内容 hash，改了就换 URL，
+    # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
+    payload.setdefault("asset_ver", _asset_version())
     payload.update(context)
     return templates.TemplateResponse(request, name, payload, status_code=status_code)
+
+
+_ASSET_CACHE: dict[str, str] = {}
+
+
+def _asset_version() -> str:
+    """所有静态文件的合并 hash，进程内缓存一次。"""
+    if _ASSET_CACHE.get("ver"):
+        return _ASSET_CACHE["ver"]
+    import hashlib
+    from pathlib import Path as _Path
+    base = _Path(__file__).resolve().parent / "static"
+    digest = hashlib.sha1()
+    try:
+        for path in sorted(base.glob("*")):
+            if path.is_file():
+                digest.update(path.name.encode())
+                digest.update(path.read_bytes())
+    except OSError:
+        return "0"
+    _ASSET_CACHE["ver"] = digest.hexdigest()[:10]
+    return _ASSET_CACHE["ver"]
 
 
 def _tunnel_online(request: Request) -> bool:

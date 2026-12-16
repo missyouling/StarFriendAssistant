@@ -57,6 +57,8 @@ export class TaskResponse {
 
 export class LogLine {
   ts: number = 0;
+  /** 后端历史字段名，与 ts 等价；解析时二者取其一。 */
+  at: number = 0;
   level: string = 'INFO';
   text: string = '';
 }
@@ -135,8 +137,11 @@ export class Metrics {
   current_action: string = '空闲';
   farm_enabled: boolean = false;
   farm_revision: number = 0;
-  /** 地块矩阵，由后端按当前配置生成。 */
-  plots: Plot[] = [];
+  /** 实时执行阶段（来自 main 分支 PHASE_LABELS）。 */
+  phase: string = '';
+  tunnel_state: string = '';
+  remote_port: number = 0;
+  last_seen_at: number = 0;
 }
 
 /** 单块地。 */

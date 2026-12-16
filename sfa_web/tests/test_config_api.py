@@ -93,8 +93,9 @@ def test_metrics_endpoint(client, helpers):
 
 def test_metrics_reflects_config_change(client, helpers):
     token = _bind(client, helpers, "cfg6@example.com")
+    # 真实字段是 running（main 分支 farm_ui.json），不是已废弃的 enabled
     client.put("/api/v1/config/farm", headers=_auth(token),
-               json={"value": {"enabled": True}, "expected_revision": 0})
+               json={"value": {"running": True}, "expected_revision": 0})
     body = client.get("/api/v1/metrics", headers=_auth(token)).json()
     assert body["farm_enabled"] is True
     assert body["farm_revision"] == 1

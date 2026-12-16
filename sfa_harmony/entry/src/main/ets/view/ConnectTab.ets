@@ -130,7 +130,12 @@ export struct ConnectTab {
   /** 拉取顶部看板数据；失败保持上次值，不打断用户。 */
   private async refreshMetrics(): Promise<void> {
     try {
-      this.metrics = await this.api.metrics();
+      const m: Metrics = await this.api.metrics();
+      this.metrics = m;
+      // 在线/并行/当前操作全部来自服务端同一真相源
+      if (m.tunnel_online) {
+        this.runtime.serverOnline = true;
+      }
     } catch (error) {
       // 看板失败不影响隧道主流程
     }
@@ -251,10 +256,21 @@ export struct ConnectTab {
     try {
       const result = await this.api.claim(ticket);
       await Credential.save(result.device_token, result.tunnel);
+      this.api.setToken(result.device_token);
+      // 绑定成功后必须立刻刷新全部派生状态：
+      // ArkUI 对"多次 await 后再赋值"的 @State 不保证立刻重绘，
+      // 这里显式重投影 + 主动拉一次指标，杜绝"要切 Tab 才更新"。
       this.runtime.bound = true;
-      this.paired = true;
+      this.runtime.localPhase = TunnelPhase.STOPPED;
+      this.runtime.serverOnline = false;
+      this.applyRuntime();
       this.detail = '绑定成功';
+      await this.refreshMetrics();
+      this.applyRuntime();
       await this.startTunnel();
+      // startTunnel 内部也会写全局态，结束后再同步一次，确保三栏与主卡片一致
+      this.applyRuntime();
+      await this.refreshMetrics();
     } catch (error) {
       this.detail = '绑定失败：' + Redactor.clean((error as Error).message);
     }

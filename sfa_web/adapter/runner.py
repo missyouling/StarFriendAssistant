@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import db
 from . import core
 from .device import DeviceNotReady
 
@@ -44,6 +45,8 @@ class TaskSession:
     data_dir: Path
     status: str = "starting"
     message: str = "正在连接设备"
+    # 真实执行阶段（来自 main 分支 PHASE_LABELS），供双端实时展示
+    phase: str = "idle"
     error: str = ""
     started_at: float = field(default_factory=time.time)
     ended_at: float = 0.0
@@ -65,6 +68,7 @@ class TaskSession:
             "user_id": self.user_id,
             "status": self.status,
             "message": self.message,
+            "phase": self.phase,
             "error": self.error,
             "started_at": int(self.started_at),
             "ended_at": int(self.ended_at),
@@ -73,7 +77,9 @@ class TaskSession:
 
     def tail(self, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
         with self._lock:
-            lines = [{"seq": seq, "at": at, "text": text}
+            # 同时给 at 与 ts：App 端模型字段是 ts，Web 端用 at。
+            # 之前只给 at，App 读 item.ts 恒为 0 → new Date(0) → 全部显示 08:00:00。
+            lines = [{"seq": seq, "at": at, "ts": at, "text": text}
                      for seq, at, text in self._logs if seq > cursor][-limit:]
             return {"lines": lines, "cursor": self._seq}
 
@@ -213,6 +219,9 @@ class TaskManager:
     # ------------------------------------------------------------------ 工作线程
     def _run(self, session: TaskSession, options: dict[str, Any]) -> None:
         started = time.time()
+        # 关键：以配置中心为唯一真相源。options 只携带运行期指令（address 等），
+        # 业务参数一律从 device_config 的 farm 模块读取，绝不使用硬编码默认值。
+        options = {**self._farm_options(session.user_id), **options}
         session.log(f"任务启动，参数：{options}")
         try:
             farm = core.load("farm")
@@ -229,13 +238,15 @@ class TaskManager:
             session.message = "正在连接设备"
             device.connect()
 
-            runner = farm.FarmRunner(
+            from .farm_bridge import make_runner_class
+            RunnerClass = make_runner_class()
+            runner = RunnerClass(
                 device,
                 Path(self.assets),
                 session.data_dir,
-                options.get("crop_name", "白晶"),
-                int(options.get("minutes", 60)),
-                "",
+                options.get("crop_name", ""),
+                int(options.get("minutes", 0)),
+                options.get("seed_template", ""),
                 session.stop,
                 session.log,
                 click_interval=max(.05, min(3, int(options.get("click_interval_ms", 600)) / 1000)),
@@ -243,18 +254,33 @@ class TaskManager:
                 device_batch=bool(options.get("device_batch", False)),
                 friend_harvest=bool(options.get("friend_harvest", False)),
                 friend_interval_ms=int(options.get("friend_interval_ms", 100)),
-                settings_provider=options.get,
+                settings_provider=lambda _o=options: _o,
                 slow_mode=bool(options.get("slow_mode", False)),
                 grid_model_beta=bool(options.get("grid_model_beta", False)),
                 resume_current_garden=bool(options.get("resume_current_garden", False)),
+                seedbar_scroll_speed=int(options.get("seedbar_scroll_speed", 600)),
+                local_seedbar_model=bool(options.get("grid_model_beta", False)),
+                local_model_diagnostics=bool(options.get("local_model_diagnostics", False)),
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
             session.status = "running"
             session.message = "运行中"
+            # 把 main 分支的真实阶段标签接进来：runner 每次切换阶段都会写
+            # session.phase，双端据此显示"当前正在执行的操作"。
+            def phase_hook(label: str) -> None:
+                session.phase = label
+                session.message = label
+
+            if hasattr(runner, "set_phase_hook"):
+                runner.set_phase_hook(phase_hook)
+
             while not session.stop.is_set():
+                session.phase = "inspect"
+                session.message = "检查本批状态"
                 harvested, planted = farm.run_scheduled_cycle(runner)
                 session.log(f"本轮结束：收获 {harvested}，播种 {planted}")
                 delay = farm.runner_next_check_seconds(runner, planted)
+                session.phase = "idle"
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
                 if session.stop.wait(max(2, min(delay, 3600))):
                     break
@@ -286,6 +312,41 @@ class TaskManager:
                     session.message = "已停止"
             session.ended_at = time.time()
             session.log(f"任务结束，耗时 {session.ended_at - started:.0f} 秒")
+
+    def _farm_options(self, user_id: int) -> dict[str, Any]:
+        """把配置中心的 farm 模块转成 FarmRunner 参数。
+
+        这是「App/Web 改了配置，执行就用改后的值」的唯一通道。
+        """
+        try:
+            from .. import config_store, farm_config
+            device = db.q1(
+                "SELECT id FROM devices WHERE user_id = ? AND revoked_at = 0"
+                " ORDER BY id DESC LIMIT 1", (user_id,))
+            if not device:
+                return dict(farm_config.DEFAULTS)
+            record = config_store.get(device["id"], "farm", farm_config.DEFAULTS)
+            cfg = farm_config.normalize(record.value)
+            out = farm_config.runner_kwargs(cfg)
+            # 作物模板路径：内置取 assets，自定义取 data 目录
+            out["seed_template"] = self._seed_template(record, cfg)
+            return out
+        except Exception as exc:  # noqa: BLE001 - 配置读失败不能拦住启动
+            return {"crop_name": "", "minutes": 0,
+                    "_config_error": f"{type(exc).__name__}: {exc}"}
+
+    def _seed_template(self, record: Any, cfg: dict[str, Any]) -> str:
+        """解析作物模板图路径；没有就返回空串（FarmRunner 会走视觉识别）。"""
+        try:
+            from ..farm_core import crops as crops_mod
+            crop = cfg.get("crop") or ""
+            if not crop:
+                return ""
+            data_dir = Path(self.data_root) / str(getattr(record, "module", "farm"))
+            path = crops_mod.template_path(Path(self.assets).parent, data_dir, crop)
+            return str(path) if Path(path).is_file() else ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _device_module(self):
         from . import device as device_module

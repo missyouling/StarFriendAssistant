@@ -13,8 +13,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import (codes, config, config_store, db, farm_config, farm_engine, features,
-                mailer, security, store, tunnel)
+from .. import (codes, config, config_store, db, farm_config, features, mailer,
+                security, store, tunnel)
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -287,41 +287,12 @@ async def metrics(request: Request):
         parallel=capacity.get("running", 0),
         parallel_max=capacity.get("max", 0),
         current_action=(task or {}).get("message", "") or "空闲",
-        farm_enabled=bool((farm.value if farm else {}).get("enabled", False)),
+        farm_enabled=bool((farm.value if farm else {}).get("running", False)),
         farm_revision=(farm.revision if farm else 0),
         task=task,
-        # 地块矩阵：由状态机按当前配置生成，Web 与 App 共用同一结构
-        plots=_plot_view(farm.value if farm else {}),
+        # 实时阶段：来自真实 runner 的 session.message（main 分支 run_scheduled_cycle 输出）
+        phase=(task or {}).get("phase", ""),
     )
-
-
-def _plot_view(value: dict[str, Any]) -> list[dict[str, Any]]:
-    """按当前配置生成 24 块地的展示数据。
-
-    真实识别结果由 runner 在每轮巡检后写入 config_events 的 runtime 段；
-    这里给出的是「当前可推断的状态」：成熟度按 maturity_minutes 与播种时间估算，
-    没有播种记录的地块视为空地。
-    """
-    machine = farm_engine.FarmStateMachine(value)
-    machine.config["enabled"] = bool(value.get("enabled", False))
-    planted = value.get("planted_at") or {}
-    maturity = float(value.get("maturity_minutes") or 120) * 60.0
-    now = db.now()
-    plots = machine.snapshot.plots
-    for plot in plots:
-        stamp = planted.get(str(plot.index))
-        if not stamp:
-            plot.empty = True
-            plot.crop = ""
-            plot.countdown_seconds = 0
-            continue
-        elapsed = max(0.0, now - float(stamp))
-        remain = max(0.0, maturity - elapsed)
-        plot.empty = False
-        plot.crop = str(value.get("crop") or "向日葵")
-        plot.countdown_seconds = int(remain)
-        plot.mature = remain <= 0
-    return machine.snapshot.as_dict()["plots"]
 
 
 # ---------------------------------------------------------------- 任务
