@@ -199,6 +199,14 @@ class Device:
             self.set_screen_size(image.size)
         return self.target
 
+    @property
+    def device(self) -> str:
+        """设备标识：main 分支用它做缓存键与画面指纹。
+
+        sfa_web 里由 self.target 承载（TCP 模式下就是 host:port）。
+        """
+        return self.target or ""
+
     def set_screen_size(self, size: tuple[int, int]) -> None:
         if size[0] >= size[1]:
             raise DeviceNotReady(f"当前截图 {size[0]}×{size[1]}，请切换到竖屏后重试")
@@ -226,7 +234,10 @@ class Device:
         if not self.target or not self.screen_size:
             raise DeviceNotReady("请先连接手机并确认屏幕尺寸")
         if page not in self._page_positions:
-            from page_positions import PagePositions
+            # 模块已移植到 sfa_web.farm_core；原来写顶层 `from page_positions`
+            # 会 ImportError，被外层吞掉后表现为"每轮都重新定位、位置永不保存"。
+            from .core import load as _core_load
+            PagePositions = _core_load("page_positions").PagePositions
 
             self._page_positions[page] = PagePositions(
                 self.data, self.target, self.screen_size, page,

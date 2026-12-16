@@ -638,3 +638,89 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .modal h3 { margin: 0 0 var(--s3); font-size: 15px; }
 .modal img { max-width: 100%; border-radius: 8px; display: block; }
+
+/* ==========================================================================
+   校准弹窗
+   ========================================================================== */
+.modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.modal-head h3 { margin: 0; flex: 1; }
+
+.corner-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+.corner-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 62vh;
+  border-radius: 8px;
+  cursor: crosshair;
+  user-select: none;
+}
+.corner-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.cand-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+.cand {
+  margin: 0;
+  border: 2px solid var(--hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color .14s ease;
+  background: var(--surface-sunken);
+}
+.cand:hover { border-color: var(--hairline-strong); }
+.cand.on { border-color: var(--accent); }
+.cand img { display: block; width: 100%; }
+.cand figcaption {
+  font-size: 11.5px;
+  color: var(--label-secondary);
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.sample-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.sample {
+  margin: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-sunken);
+}
+.sample img { display: block; width: 100%; }
+.sample .ph {
+  height: 90px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--label-tertiary);
+}
+.sample figcaption {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sample figcaption b { font-size: 12px; font-weight: 500; color: var(--label); }
+.sample figcaption span { font-size: 10.5px; color: var(--label-tertiary); }

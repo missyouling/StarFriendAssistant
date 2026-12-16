@@ -47,7 +47,7 @@
       <span class="badge {{ 'online' if tunnel_online else 'waiting' }}" id="topTunnel">
         <span class="dot"></span>{{ '隧道在线' if tunnel_online else '隧道离线' }}
       </span>
-      <a class="btn ghost sm" href="/app/config#samples">查看已保存样本与框选</a>
+      <button class="btn ghost sm" type="button" id="btnSamples">查看已保存样本与框选</button>
       <div class="theme-switch" role="group" aria-label="界面主题">
         <button type="button" data-theme-set="orbital" aria-pressed="true">星穹温室</button>
         <button type="button" data-theme-set="daylight" aria-pressed="false">鸿蒙晴昼</button>
@@ -69,6 +69,16 @@
 </footer>
 
 <script src="/static/theme.js?v={{ asset_ver }}"></script>
+<script src="/static/calibrate.js?v={{ asset_ver }}"></script>
+<script>
+  // 顶栏「查看已保存样本与框选」在所有页面都可用
+  (function () {
+    var btn = document.getElementById('btnSamples');
+    if (btn && window.SfaCalibrate) {
+      btn.addEventListener('click', function () { window.SfaCalibrate.previews(); });
+    }
+  })();
+</script>
 {% block script %}{% endblock %}
 </body>
 </html>

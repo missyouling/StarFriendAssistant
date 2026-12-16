@@ -187,13 +187,18 @@
   }
 
   function redetect() {
+    // 先走 main 原生自动检测；失败则自动进入四角手动校准
     appendLog('正在重新检测地块…');
     api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
       if (r.body && r.body.ok) {
-        appendLog('地块检测完成：' + JSON.stringify(r.body.report));
+        appendLog('自动检测完成：' + JSON.stringify(r.body.report));
+        var g = (r.body.report || {}).garden || {};
+        if (g.found) { return; }
       } else {
-        appendLog('检测失败：' + ((r.body && r.body.error) || '未知原因'), 'err');
+        appendLog('自动检测未成功：' + ((r.body && r.body.error) || '未知'), 'warn');
       }
+      appendLog('自动检测未确认地块，转入手动标记四角', 'warn');
+      if (window.SfaCalibrate) { window.SfaCalibrate.corners(); }
     });
   }
 
@@ -218,10 +223,12 @@
   }
 
   function captureSeed() {
-    appendLog('采集播种图标需要真机截屏，请在任务运行时操作');
-    api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
-      if (r.body && r.body.ok) { appendLog('已抓取当前画面，可用于核对作物栏'); }
-    });
+    if (!window.SfaCalibrate) {
+      appendLog('校准模块未加载，请刷新页面', 'err');
+      return;
+    }
+    appendLog('正在截取手机作物栏…');
+    window.SfaCalibrate.seed();
   }
 
   /* ---------------------------------------------------------------- SSE */
@@ -266,7 +273,7 @@
     $('btn-count-orders').addEventListener('click', countOrders);
     $('btn-capture').addEventListener('click', captureSeed);
     $('btn-view-seed').addEventListener('click', function () {
-      appendLog('已保存样本与地块编号图：请在运行日志中查看诊断图');
+      if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }
     });
 
     $('btn-log-toggle').addEventListener('click', function () {
@@ -282,6 +289,7 @@
       loadConfig().then(function () {
         openStream();
         pollLogs(0);
+        if (window.SfaCalibrate) { window.SfaCalibrate.refreshSeedStatus(); }
       });
     });
   });

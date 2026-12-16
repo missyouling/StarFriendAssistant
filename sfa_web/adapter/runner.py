@@ -219,19 +219,32 @@ class TaskManager:
     # ------------------------------------------------------------------ 工作线程
     def _run(self, session: TaskSession, options: dict[str, Any]) -> None:
         started = time.time()
-        # 关键：以配置中心为唯一真相源。options 只携带运行期指令（address 等），
-        # 业务参数一律从 device_config 的 farm 模块读取，绝不使用硬编码默认值。
-        options = {**self._farm_options(session.user_id), **options}
+        # 关键：以配置中心为唯一真相源。
+        # options 来自 store.run_options（旧的用户级扁平配置，含 '白晶' 等历史默认值），
+        # 它绝不能覆盖配置中心的真实值 —— 所以合并顺序是 options 在前、配置中心在后。
+        # 只把 options 里的运行期指令（address / seed_template 等）透传过去。
+        runtime_only = {k: v for k, v in options.items()
+                        if k in ("address", "seed_template")}
+        options = {**options, **self._farm_options(session.user_id), **runtime_only}
         session.log(f"任务启动，参数：{options}")
+        awake = None
         try:
             farm = core.load("farm")
             device_module = self._device_module()
+            # address 必须指向该设备隧道的本地端口（frp 映射），
+            # 否则 Device 会用独立 hdc server 去 list targets，必然 Connect failed。
+            address = options.get("address") or self._tunnel_address(session.user_id)
+            session.log(f"隧道地址：{address or '(未配置)'}")
             device = device_module.Device(
                 self.hdc_bin, self.ocr_bin,
-                address=options.get("address", ""),
+                address=address,
                 data_dir=session.data_dir,
                 log=session.log,
-                env={"OHOS_HDC_SERVER_PORT": str(self.hdc_port_base + session.user_id)},
+                # 走隧道时不能隔离 hdc server：隧道端口由外部 hdc server 建立，
+                # 若这里再起独立 server（OHOS_HDC_SERVER_PORT），两边不共享连接表，
+                # 必然报 "Connect server failed"。
+                env=({} if address else
+                     {"OHOS_HDC_SERVER_PORT": str(self.hdc_port_base + session.user_id)}),
                 stop=session.stop,
             )
             session.device = device
@@ -263,6 +276,21 @@ class TaskManager:
                 local_model_diagnostics=bool(options.get("local_model_diagnostics", False)),
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
+
+            # 息屏保活：main 分支靠桌面端定时发 power-shell wakeup，
+            # Web 版由 ScreenAwake 线程按配置间隔补上，否则息屏后
+            # 截图全黑、引擎会一直等到超时（页面及遮挡 21008ms）。
+            try:
+                awake_module = core.load("screen_awake")
+                def _wake() -> None:
+                    device.command("shell", "power-shell", "wakeup", timeout=5)
+
+                awake = awake_module.ScreenAwake(session.log)
+                awake.configure(bool(options.get("keep_screen_on", False)) or True, 10)
+                awake.start(_wake)
+                session.log("已启动屏幕唤醒线程（每 10 秒）")
+            except Exception as exc:  # noqa: BLE001 - 唤醒失败不阻断主流程
+                session.log(f"屏幕唤醒线程启动失败：{type(exc).__name__}: {exc}")
             session.status = "running"
             session.message = "运行中"
             # 把 main 分支的真实阶段标签接进来：runner 每次切换阶段都会写
@@ -284,6 +312,11 @@ class TaskManager:
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
                 if session.stop.wait(max(2, min(delay, 3600))):
                     break
+            if awake is not None:
+                try:
+                    awake.stop()
+                except Exception:  # noqa: BLE001
+                    pass
         except InterruptedError:
             session.message = "已停止"
         except DeviceNotReady as exc:
@@ -312,6 +345,20 @@ class TaskManager:
                     session.message = "已停止"
             session.ended_at = time.time()
             session.log(f"任务结束，耗时 {session.ended_at - started:.0f} 秒")
+
+    def _tunnel_address(self, user_id: int) -> str:
+        """该用户设备的隧道本地端口 → 127.0.0.1:<port>。"""
+        try:
+            row = db.q1(
+                "SELECT remote_port, local_ip FROM devices"
+                " WHERE user_id = ? AND revoked_at = 0 ORDER BY id DESC LIMIT 1",
+                (user_id,))
+            if not row:
+                return ""
+            host = row["local_ip"] or "127.0.0.1"
+            return f"{host}:{int(row['remote_port'])}"
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _farm_options(self, user_id: int) -> dict[str, Any]:
         """把配置中心的 farm 模块转成 FarmRunner 参数。
@@ -343,7 +390,18 @@ class TaskManager:
             if not crop:
                 return ""
             data_dir = Path(self.data_root) / str(getattr(record, "module", "farm"))
-            path = crops_mod.template_path(Path(self.assets).parent, data_dir, crop)
+            # self.assets 是 assets 根目录（含 farm/ 子目录）。
+            # template_path 期望 root，内部会拼 root/assets/farm/<file>，
+            # 所以这里传 assets 根即可，它会命中 sfa_web/assets/farm/*.png。
+            # self.assets 现在是 assets/farm，模板直接就在里面。
+            preset = crops_mod.PRESETS.get(crop)
+            if preset:
+                direct = Path(self.assets) / preset[1]
+                if direct.is_file():
+                    return str(direct)
+            # 回落：走 main 的 template_path（自定义作物在 data 目录）
+            root = Path(self.assets).parent.parent
+            path = crops_mod.template_path(root, data_dir, crop)
             return str(path) if Path(path).is_file() else ""
         except Exception:  # noqa: BLE001
             return ""

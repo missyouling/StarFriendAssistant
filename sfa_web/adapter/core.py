@@ -27,6 +27,7 @@ CORE_MODULES: tuple[str, ...] = (
     "sfa_web.farm_core.seedbar_calibration",
     "sfa_web.farm_core.saved_previews",
     "sfa_web.farm_core.diagnostics",
+    "sfa_web.farm_core.screen_awake",
 )
 
 # Windows-only 或已裁剪的上游模块，健康检查里单独说明，避免被误判成部署故障。
@@ -34,6 +35,7 @@ UNAVAILABLE_BY_DESIGN: dict[str, str] = {
     "harvest_reminder": "依赖 wol_push → msvcrt，仅 Windows 可用；Web 版由邮件通知替代",
     "wol_push": "WOL / Push Kit 已在 Web 版停用",
     "wol_notifications": "同上",
+    "scheduling": "依赖 msvcrt（Windows 定时任务），仅 Windows 可用；Web 版由任务队列替代",
     "desktop_ui": "PySide6 桌面界面，容器内不加载",
     "app": "桌面主程序，含 PySide6 与窗口句柄，容器内不加载",
 }
@@ -52,6 +54,7 @@ ALIASES: dict[str, str] = {
     "seedbar_calibration": "sfa_web.farm_core.seedbar_calibration",
     "saved_previews": "sfa_web.farm_core.saved_previews",
     "diagnostics": "sfa_web.farm_core.diagnostics",
+    "screen_awake": "sfa_web.farm_core.screen_awake",
 }
 
 _CACHE: dict[str, Any] = {}
@@ -67,16 +70,34 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def farm_assets() -> Path:
-    """作物模板目录。
+def assets_root() -> Path:
+    """assets 根目录：保持 main 分支原始结构。
 
-    优先用随镜像打包的 sfa_web/farm_assets（27 个 png 已复制进来），
-    回落到仓库根的 assets/farm（本地开发时存在）。
+    main 的代码有两套路径约定：
+      - FarmVision:   assets/<name>.png        （扁平，需要 farm 模板在根）
+      - OrderVision:  assets.parent/'farm'|'friend'/<name>.png
+    所以镜像里必须是 assets/ 根目录同时含 png、farm/、orders/、friend/ 子目录。
     """
-    packaged = Path(__file__).resolve().parents[1] / "farm_assets"
+    packaged = Path(__file__).resolve().parents[1] / "assets"
     if packaged.is_dir():
         return packaged
-    return repo_root() / "assets" / "farm"
+    return repo_root() / "assets"
+
+
+def farm_assets() -> Path:
+    """FarmVision / OrderVision 的 assets 参数。
+
+    main 的约定：
+      FarmVision:  assets/<name>.png            → 需要扁平
+      OrderVision: assets.parent/'farm'|'friend'/<name>.png
+    所以这里必须返回 assets/farm：
+      - assets/farm/basket.png        ✓ FarmVision
+      - assets/farm/entry.png         ✓ OrderVision（订单模板已复制进来）
+      - assets.parent = assets/       ✓ 其下有 farm/ 与 friend/
+    """
+    root = assets_root()
+    farm = root / "farm"
+    return farm if farm.is_dir() else root
 
 
 def _ensure_path() -> None:

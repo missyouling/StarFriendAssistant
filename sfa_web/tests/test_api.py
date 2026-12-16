@@ -24,6 +24,8 @@ def test_healthz_deep_loads_upstream_core(client):
     assert body["core"]["ok"] is True, body["core"]
     # 真实源码已移植到 sfa_web/farm_core/，模块名带前缀
     assert "sfa_web.farm_core.farm" in body["core"]["loaded"]
+    # screen_awake / scheduling 也是真实移植模块（息屏保活与调度）
+    assert "sfa_web.farm_core.screen_awake" in body["core"]["loaded"]
     assert "app" not in body["core"]["loaded"]
 
 

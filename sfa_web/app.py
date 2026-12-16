@@ -16,8 +16,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import adapter, config, db
+from .adapter.core import farm_assets
 from .adapter.runner import TaskManager
-from .routes import auth, console, links, plugin_frps, v1
+from .routes import auth, calibrate, console, links, plugin_frps, v1
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -75,6 +76,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(console.router)
     app.include_router(v1.router)
+    app.include_router(calibrate.router)
     app.include_router(plugin_frps.router)
     app.include_router(links.router)
 
@@ -84,7 +86,10 @@ def create_app(**overrides: Any) -> FastAPI:
         hdc_bin=cfg.hdc_bin,
         ocr_bin=cfg.ocr_bin,
         data_root=cfg.data_dir / "users",
-        assets=str(adapter.repo_root() / "assets"),
+        # FarmVision 期望 assets 目录下直接是 png（basket.png 等），
+        # main 的布局是 assets/farm/*.png，所以要指到 farm 子目录。
+        # 优先用镜像内打包的 sfa_web/farm_assets（已扁平化）。
+        assets=str(farm_assets()),
         hdc_port_base=cfg.hdc_port_base,
     )
 
