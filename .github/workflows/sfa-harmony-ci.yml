@@ -122,8 +122,9 @@ jobs:
           INCDIR="$(dirname "$INC")"
           SYSROOT_INC="$(find "$OHOS_NATIVE" -maxdepth 4 -type d -path "*sysroot/usr/include" | head -1)"
           echo "SYSROOT_INC=$SYSROOT_INC"
-          "$OHOS_CLANG" --target=aarch64-linux-ohos -std=c++17 -fPIC -shared \
-            sfa_harmony/native/napibridge/bridge.cpp \
+          # 纯 C 桥接：N-API 是 C 接口，用 C 编译可避免引入 libc++_shared.so
+          "$OHOS_CLANG" --target=aarch64-linux-ohos -std=c99 -fPIC -shared \
+            sfa_harmony/native/napibridge/bridge.c \
             "$GITHUB_WORKSPACE/build/libfrpcbridge.a" \
             -I"$INCDIR" \
             ${SYSROOT_INC:+-I"$SYSROOT_INC"} \
@@ -142,27 +143,89 @@ jobs:
           echo "exported=$SYMS"
           test "$SYMS" -ge 3
 
-      - name: 准备 hvigor（来自 Command Line Tools）
+          # 动态依赖白名单：只能依赖鸿蒙系统自带库，否则真机加载即闪退
+          echo "== NEEDED =="
+          NEEDED_ALL="$("$READELF" -d "$GITHUB_WORKSPACE/build/libfrpcbridge.so" | grep NEEDED || true)"
+          echo "$NEEDED_ALL"
+
+          # 先单独拦 libc++_shared：它不在鸿蒙系统镜像里，漏打进包就是装上即闪退
+          if echo "$NEEDED_ALL" | grep -q "libc++_shared"; then
+            echo "::error::依赖 libc++_shared.so：需改为纯 C 桥接，或把该库放进 libs/arm64-v8a/"
+            exit 1
+          fi
+
+          UNKNOWN=""
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            lib="$(echo "$line" | sed -E 's/.*\[([^]]+)\].*/\1/')"
+            case "$lib" in
+              libc.so|libc.so.6|libm.so|libm.so.6|libdl.so|libdl.so.2|\
+              libace_napi.z.so|libhilog_ndk.z.so|libc++.so|libc++_shared.so|\
+              libpthread.so|libpthread.so.0|ld-musl-aarch64.so.1)
+                ;;
+              *)
+                UNKNOWN="$UNKNOWN\n  $lib"
+                ;;
+            esac
+          done <<< "$NEEDED_ALL"
+
+          if [ -n "$UNKNOWN" ]; then
+            echo "::error::存在非白名单依赖：$UNKNOWN"
+            exit 1
+          fi
+          echo "NEEDED 白名单校验通过"
+
+          # N-API 注册函数必须存在，否则 ArkTS import 拿不到模块
+          echo "== NAPI 注册 =="
+          "$READELF" --dyn-syms "$GITHUB_WORKSPACE/build/libfrpcbridge.so" | grep -i "napi_module_register" || true
+          STRINGS="$("$READELF" -p .rodata "$GITHUB_WORKSPACE/build/libfrpcbridge.so" 2>/dev/null | grep -c "sfa_frpc" || true)"
+          echo "module_name_hits=$STRINGS"
+          test "$STRINGS" -ge 1
+
+      - name: 缓存 Command Line Tools
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ohos-cli
+          key: ohos-cli-${{ runner.os }}-${{ hashFiles('.github/workflows/sfa-harmony-ci.yml') }}
+          restore-keys: |
+            ohos-cli-${{ runner.os }}-
+
+      - name: 下载并解压 Command Line Tools
         id: hvigor
         env:
-          OHOS_CLI_BASE64: ${{ secrets.SFA_OHOS_CLI_BASE64 }}
+          # Secret 单条上限 48KB，几百 MB 的工具包只能走 URL 下载
+          CLI_URL: ${{ secrets.SFA_OHOS_CLI_URL }}
+          CLI_TOKEN: ${{ secrets.SFA_OHOS_CLI_TOKEN }}
         run: |
           set -e
-          # @ohos/hvigor 不在公共 npm，只能来自 HarmonyOS Command Line Tools。
-          # 该工具需登录华为开发者账号下载，因此由 Secrets 提供 Base64（可选）。
-          if [ -z "$OHOS_CLI_BASE64" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::未配置 SFA_OHOS_CLI_BASE64，本轮只验证 native 库，跳过 HAP 打包"
-            exit 0
+          if [ -x "$HOME/ohos-cli/bin/hvigorw" ] || [ -n "$(find "$HOME/ohos-cli" -name hvigorw -type f 2>/dev/null | head -1)" ]; then
+            echo "缓存命中，跳过下载"
+          else
+            if [ -z "$CLI_URL" ]; then
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::未配置 SFA_OHOS_CLI_URL，本轮只验证 native 库，跳过 HAP 打包"
+              exit 0
+            fi
+            mkdir -p "$HOME/ohos-cli"
+            AUTH=()
+            if [ -n "$CLI_TOKEN" ]; then
+              AUTH=(-H "Authorization: Bearer $CLI_TOKEN")
+            fi
+            curl -fsSL --retry 3 "${AUTH[@]}" -o /tmp/ohos-cli.zip "$CLI_URL"
+            unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
           fi
-          echo "$OHOS_CLI_BASE64" | base64 -d > /tmp/ohos-cli.zip
-          mkdir -p "$HOME/ohos-cli"
-          unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
           HVIGORW="$(find "$HOME/ohos-cli" -name "hvigorw" -type f | head -1)"
           echo "HVIGORW=$HVIGORW"
           test -n "$HVIGORW"
           chmod +x "$HVIGORW"
+          # 工具包自带 SDK/NDK，后续 @kit.scankit 等 HMS Kit 依赖它
+          SDK_IN_CLI="$(find "$HOME/ohos-cli" -maxdepth 4 -type d -name "HarmonyOS-NEXT*" 2>/dev/null | head -1)"
+          echo "SDK_IN_CLI=$SDK_IN_CLI"
           echo "HVIGORW=$HVIGORW" >> "$GITHUB_ENV"
+          if [ -n "$SDK_IN_CLI" ]; then
+            echo "DEVECO_SDK_HOME=$SDK_IN_CLI" >> "$GITHUB_ENV"
+          fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: 拷贝 native 库到 entry/libs
