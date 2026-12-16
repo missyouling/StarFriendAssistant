@@ -1,14 +1,13 @@
 name: sfa-harmony ci
 
-# 只处理鸿蒙客户端目录。
+# 分工边界：VPS 只跑生产服务（sfa-web + frps），VM 承担全部编译/打包/签名。
+# 因此 CI 只做轻量源码检查，不下载工具链、不产 HAP——HAP 一律在 VM 上出。
 on:
   push:
     branches: ["sfa-harmony"]
     paths:
-      - "sfa_harmony/**"
+      - "sfa_harmony/native/**"
       - ".github/workflows/sfa-harmony-ci.yml"
-    tags:
-      - "harmony-v*"
   workflow_dispatch:
 
 concurrency:
@@ -16,56 +15,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-hap:
+  check:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      # OpenHarmony 公共 SDK（含 native NDK 与 hvigor 依赖）。走华为云镜像，无需登录。
-      SDK_URL: https://repo.huaweicloud.com/openharmony/os/5.0.0-Release/ohos-sdk-windows_linux-public.tar.gz
-      OHOS_SDK_HOME: ${{ github.workspace }}/ohos-sdk
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: 安装 Node（hvigor 依赖）
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: 安装 Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
           cache-dependency-path: sfa_harmony/native/frpcbridge/go.sum
 
-      - name: Go 侧单元测试
+      - name: Go 单元测试
         working-directory: sfa_harmony/native/frpcbridge
         env:
           GOFLAGS: -mod=mod
-        run: go test ./... -count=1 -mod=mod
+        run: go test ./... -count=1
 
-      - name: 安装 aarch64 交叉工具链
-        run: |
-          set -e
-          # runner 已预装则直接复用，避免 apt 索引偶发失败拖垮流水线
-          if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-            echo "已预装：$(aarch64-linux-gnu-gcc --version | head -1)"
-            exit 0
-          fi
-          for attempt in 1 2 3; do
-            sudo apt-get update -qq && \
-              sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu && break
-            echo "apt 第 ${attempt} 次失败，重试…"
-            sleep $((attempt * 10))
-          done
-          aarch64-linux-gnu-gcc --version | head -1
+      - name: Go vet
+        working-directory: sfa_harmony/native/frpcbridge
+        env:
+          GOFLAGS: -mod=mod
+        run: go vet ./...
 
-      - name: 交叉编译 libfrpcbridge.a（c-archive）
+      - name: 校验 c-archive 可编译（aarch64）
         working-directory: sfa_harmony/native/frpcabi
         env:
           GOFLAGS: -mod=mod
@@ -74,213 +46,20 @@ jobs:
           GOARCH: arm64
           CC: aarch64-linux-gnu-gcc
         run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu || true
+          command -v aarch64-linux-gnu-gcc
           go mod tidy
-          go build -buildmode=c-archive -o "${GITHUB_WORKSPACE}/build/libfrpcbridge.a" .
-          ls -lh "${GITHUB_WORKSPACE}/build/libfrpcbridge.a"
-          file "${GITHUB_WORKSPACE}/build/libfrpcbridge.a"
+          go build -buildmode=c-archive -o /tmp/libfrpcbridge.a .
+          ls -lh /tmp/libfrpcbridge.a
 
-      - name: 缓存 Command Line Tools
-        id: cli-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/ohos-cli
-          key: ohos-cli-v1-${{ runner.os }}
-
-      - name: 下载并解压 Command Line Tools
-        id: cli
-        env:
-          CLI_URL: ${{ secrets.SFA_OHOS_CLI_URL }}
-          CLI_TOKEN: ${{ secrets.SFA_OHOS_CLI_TOKEN }}
+      - name: 校验纯 C 桥接可编译
         run: |
-          set -e
-          CLI_ROOT="$HOME/ohos-cli/command-line-tools"
-          if [ ! -x "$CLI_ROOT/bin/hvigorw" ]; then
-            if [ -z "$CLI_URL" ]; then
-              echo "ready=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::未配置 SFA_OHOS_CLI_URL，本轮只验证 native 库"
-              exit 0
-            fi
-            mkdir -p "$HOME/ohos-cli"
-            AUTH=()
-            if [ -n "$CLI_TOKEN" ]; then
-              AUTH=(-H "Authorization: Bearer $CLI_TOKEN")
-            fi
-            curl -fsSL --retry 3 "${AUTH[@]}" -o /tmp/ohos-cli.zip "$CLI_URL"
-            unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
-          fi
-          test -x "$CLI_ROOT/bin/hvigorw"
-          chmod +x "$CLI_ROOT/bin/hvigorw"
-          # SDK 根目录：hvigor 需要 DEVECO_SDK_HOME 指向含 default/ 的那层
-          echo "DEVECO_SDK_HOME=$CLI_ROOT/sdk" >> "$GITHUB_ENV"
-          echo "$CLI_ROOT/bin" >> "$GITHUB_PATH"
-          echo "CLI_ROOT=$CLI_ROOT" >> "$GITHUB_ENV"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          "$CLI_ROOT/bin/hvigorw" --version
-
-      - name: 编译 libfrpcbridge.so（N-API 桥接 + 静态库）
-        env:
-          CLI_URL: ${{ secrets.SFA_OHOS_CLI_URL }}
-          CLI_TOKEN: ${{ secrets.SFA_OHOS_CLI_TOKEN }}
-        run: |
-          set -e
-          # CLI 包自带 SDK/NDK，无需再单独下载 2.6G 的 ohos-sdk
-          CLI_ROOT="$HOME/ohos-cli/command-line-tools"
-          if [ ! -x "$CLI_ROOT/bin/hvigorw" ]; then
-            if [ -z "$CLI_URL" ]; then
-              echo "::error::需要 SFA_OHOS_CLI_URL 提供 NDK"
-              exit 1
-            fi
-            mkdir -p "$HOME/ohos-cli"
-            AUTH=()
-            if [ -n "$CLI_TOKEN" ]; then
-              AUTH=(-H "Authorization: Bearer $CLI_TOKEN")
-            fi
-            curl -fsSL --retry 3 "${AUTH[@]}" -o /tmp/ohos-cli.zip "$CLI_URL"
-            unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
-          fi
-          OHOS_NATIVE="$CLI_ROOT/sdk/default/openharmony/native"
-          test -d "$OHOS_NATIVE"
-          OHOS_CLANG="$OHOS_NATIVE/llvm/bin/clang"
-          test -x "$OHOS_CLANG"
-          INC="$(find "$OHOS_NATIVE" -name "node_api.h" | head -1)"
-          if [ -z "$INC" ]; then
-            INC="$(find "$OHOS_NATIVE" -name "native_api.h" | head -1)"
-          fi
+          # 只验语法：真正的 NDK 交叉编译在 VM 上做
+          sudo apt-get install -y -qq libnode-dev || true
+          INC="$(find /usr/include -name node_api.h | head -1)"
           echo "NAPI_HEADER=$INC"
           test -n "$INC"
-          # 头文件同时需要 sysroot 的通用 include（stdint.h 等）
-          INCDIR="$(dirname "$INC")"
-          SYSROOT_INC="$(find "$OHOS_NATIVE" -maxdepth 4 -type d -path "*sysroot/usr/include" | head -1)"
-          echo "SYSROOT_INC=$SYSROOT_INC"
-          # 纯 C 桥接：N-API 是 C 接口，用 C 编译可避免引入 libc++_shared.so
-          "$OHOS_CLANG" --target=aarch64-linux-ohos -std=c99 -fPIC -shared \
-            sfa_harmony/native/napibridge/bridge.c \
-            "$GITHUB_WORKSPACE/build/libfrpcbridge.a" \
-            -I"$INCDIR" \
-            ${SYSROOT_INC:+-I"$SYSROOT_INC"} \
-            --sysroot="$(find "$OHOS_NATIVE" -maxdepth 4 -type d -path "*sysroot" | head -1)" \
-            -o "$GITHUB_WORKSPACE/build/libfrpcbridge.so" \
-            -lpthread -ldl -lm \
-            -lace_napi.z
-          ls -lh "$GITHUB_WORKSPACE/build/libfrpcbridge.so"
-          file "$GITHUB_WORKSPACE/build/libfrpcbridge.so"
-
-      - name: 校验 so 的 ABI 与导出符号
-        run: |
-          set -e
-          READELF="$(dirname "$OHOS_CLANG")/llvm-readelf"
-          "$READELF" -h "$GITHUB_WORKSPACE/build/libfrpcbridge.so" | grep -E "Machine|Class"
-          SYMS="$("$READELF" --dyn-syms "$GITHUB_WORKSPACE/build/libfrpcbridge.so" | grep -cE "sfa_(start|stop|status)")"
-          echo "exported=$SYMS"
-          test "$SYMS" -ge 3
-
-          # 动态依赖白名单：只能依赖鸿蒙系统自带库，否则真机加载即闪退
-          echo "== NEEDED =="
-          NEEDED_ALL="$("$READELF" -d "$GITHUB_WORKSPACE/build/libfrpcbridge.so" | grep NEEDED || true)"
-          echo "$NEEDED_ALL"
-
-          # 先单独拦 libc++_shared：它不在鸿蒙系统镜像里，漏打进包就是装上即闪退
-          if echo "$NEEDED_ALL" | grep -q "libc++_shared"; then
-            echo "::error::依赖 libc++_shared.so：需改为纯 C 桥接，或把该库放进 libs/arm64-v8a/"
-            exit 1
-          fi
-
-          UNKNOWN=""
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            lib="$(echo "$line" | sed -E 's/.*\[([^]]+)\].*/\1/')"
-            case "$lib" in
-              libc.so|libc.so.6|libm.so|libm.so.6|libdl.so|libdl.so.2|\
-              libace_napi.z.so|libhilog_ndk.z.so|libc++.so|libc++_shared.so|\
-              libpthread.so|libpthread.so.0|ld-musl-aarch64.so.1)
-                ;;
-              *)
-                UNKNOWN="$UNKNOWN\n  $lib"
-                ;;
-            esac
-          done <<< "$NEEDED_ALL"
-
-          if [ -n "$UNKNOWN" ]; then
-            echo "::error::存在非白名单依赖：$UNKNOWN"
-            exit 1
-          fi
-          # 显式链接 -lace_napi.z 后，它必须出现在 NEEDED 里，否则运行时 N-API 符号解析不到
-          if ! echo "$NEEDED_ALL" | grep -q "libace_napi.z.so"; then
-            echo "::error::未链接 libace_napi.z.so，ArkTS 侧 import 会失败"
-            exit 1
-          fi
-          echo "NEEDED 白名单校验通过（含 libace_napi.z.so）"
-
-          # N-API 注册函数必须存在，否则 ArkTS import 拿不到模块
-          echo "== NAPI 注册 =="
-          "$READELF" --dyn-syms "$GITHUB_WORKSPACE/build/libfrpcbridge.so" | grep -i "napi_module_register" || true
-          STRINGS="$("$READELF" -p .rodata "$GITHUB_WORKSPACE/build/libfrpcbridge.so" 2>/dev/null | grep -c "sfa_frpc" || true)"
-          echo "module_name_hits=$STRINGS"
-          test "$STRINGS" -ge 1
-
-      - name: 拷贝 native 库到 entry/libs
-        run: |
-          set -e
-          mkdir -p sfa_harmony/entry/libs/arm64-v8a
-          cp "$GITHUB_WORKSPACE/build/libfrpcbridge.so" sfa_harmony/entry/libs/arm64-v8a/
-          ls -lh sfa_harmony/entry/libs/arm64-v8a/
-
-      - name: 构建未签名 HAP
-        if: steps.cli.outputs.ready == 'true'
-        working-directory: sfa_harmony
-        run: |
-          set -e
-          hvigorw --mode module -p product=default assembleHap --no-daemon
-          find . -name "*-unsigned.hap" -exec ls -lh {} \;
-
-      - name: 签名 HAP
-        if: steps.cli.outputs.ready == 'true'
-        env:
-          P12_BASE64: ${{ secrets.SFA_P12_BASE64 }}
-          CER_BASE64: ${{ secrets.SFA_CER_BASE64 }}
-          P7B_BASE64: ${{ secrets.SFA_P7B_BASE64 }}
-          P12_PASSWORD: ${{ secrets.SFA_P12_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.SFA_KEY_ALIAS }}
-        run: |
-          set -e
-          if [ -z "$P12_BASE64" ] || [ -z "$CER_BASE64" ] || [ -z "$P7B_BASE64" ]; then
-            echo "::warning::签名 Secrets 未配置，产物为未签名 HAP"
-            exit 0
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/sign"
-          echo "$P12_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.p12"
-          echo "$CER_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa-debug.cer"
-          echo "$P7B_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa-profileDebug.p7b"
-
-          # 路径已实测：<cli>/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar
-          SIGNTOOL="$(find "$CLI_ROOT" -name "hap-sign-tool.jar" | head -1)"
-          echo "SIGNTOOL=$SIGNTOOL"
-          test -n "$SIGNTOOL"
-
-          UNSIGNED="$(find sfa_harmony -name "*-unsigned.hap" | head -1)"
-          echo "UNSIGNED=$UNSIGNED"
-          java -jar "$SIGNTOOL" sign-app \
-            -mode localSign -keyAlias "$KEY_ALIAS" -signAlg SHA256withECDSA \
-            -appCertFile "$GITHUB_WORKSPACE/sign/sfa-debug.cer" \
-            -profileFile "$GITHUB_WORKSPACE/sign/sfa-profileDebug.p7b" \
-            -inFile "$UNSIGNED" \
-            -keystoreFile "$GITHUB_WORKSPACE/sign/sfa.p12" \
-            -outFile "$GITHUB_WORKSPACE/build/sfa-harmony-signed.hap" \
-            -keyPwd "$P12_PASSWORD" -keystorePwd "$P12_PASSWORD"
-
-          # 验签：签名工具自己说成功不算，必须再 verify 一次
-          java -jar "$SIGNTOOL" verify-app \
-            -inFile "$GITHUB_WORKSPACE/build/sfa-harmony-signed.hap" \
-            -outCertChain /tmp/chain.cer -outProfile /tmp/prof.p7b
-          ls -lh "$GITHUB_WORKSPACE/build/sfa-harmony-signed.hap"
-
-      - name: 上传产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: sfa-harmony-artifacts
-          path: |
-            build/libfrpcbridge.so
-            sfa_harmony/entry/build/**/*.hap
-            build/sfa-signed.hap
-          if-no-files-found: warn
-          retention-days: 14
+          gcc -std=c99 -fsyntax-only -I"$(dirname "$INC")" \
+            sfa_harmony/native/napibridge/bridge.c
+          echo "bridge.c 语法检查通过"

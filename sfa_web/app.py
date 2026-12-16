@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import adapter, config, db
 from .adapter.runner import TaskManager
-from .routes import auth, console, internal, links, plugin_frps, v1
+from .routes import auth, console, links, plugin_frps, v1
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -77,7 +77,6 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(v1.router)
     app.include_router(plugin_frps.router)
     app.include_router(links.router)
-    app.include_router(internal.router)
 
     # 任务编排器挂在 app.state 上：测试可以整体替换，不必碰全局变量。
     app.state.tasks = TaskManager(

@@ -30,3 +30,36 @@ entry/               ArkTS 应用（三 Tab：连接 / 控制 / 日志）
 
 CI 从 GitHub Secrets 读 `SFA_P12_BASE64` / `SFA_CER_BASE64` / `SFA_P7B_BASE64`
 与 `SFA_P12_PASSWORD` / `SFA_KEY_ALIAS`。缺任何一个就只产未签名 HAP，流水线仍应绿。
+
+## 分工边界（硬性）
+
+| 环境 | 职责 |
+| --- | --- |
+| **VPS** | 只跑生产服务：`sfa-web` + `frps`。不托管构建工具链，不开内部下载路由。 |
+| **VM** | 全部开发/编译/打包/签名。`command-line-tools` 解压在 `/root/ohos-cli/`，证书在 `/root/sfa-signing/`。 |
+
+HAP 产出后直接从 VM 内网 `scp` 到开发机，用 `hdc install -r` 覆盖安装；不经 VPS，也不经 GitHub 云端中转。
+
+## VM 上一键出包
+
+```bash
+export DEVECO_SDK_HOME=/root/ohos-cli/command-line-tools/sdk
+export PATH=/root/ohos-cli/command-line-tools/bin:$PATH
+
+cd /root/sfa_harmony
+hvigorw --mode module -p product=default assembleHap --no-daemon
+
+SIGNTOOL=/root/ohos-cli/command-line-tools/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar
+PASS="$(cat /root/sfa-signing/pass.txt)"
+java -jar "$SIGNTOOL" sign-app -mode localSign -keyAlias sfa \
+  -signAlg SHA256withECDSA \
+  -appCertFile /root/sfa-signing/sfa-debug.cer \
+  -profileFile /root/sfa-signing/sfa-profileDebug.p7b \
+  -inFile entry/build/default/outputs/default/entry-default-unsigned.hap \
+  -keystoreFile /root/sfa-signing/sfa.p12 \
+  -outFile /root/sfa_harmony/sfa-harmony-signed.hap \
+  -keyPwd "$PASS" -keystorePwd "$PASS"
+
+java -jar "$SIGNTOOL" verify-app -inFile /root/sfa_harmony/sfa-harmony-signed.hap \
+  -outCertChain /tmp/chain.cer -outProfile /tmp/prof.p7b
+```
