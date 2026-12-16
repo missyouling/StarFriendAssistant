@@ -84,11 +84,16 @@ jobs:
           test -n "$NATIVE_ZIP"
           mkdir -p "$OHOS_SDK_HOME/native"
           unzip -q -o "$NATIVE_ZIP" -d "$OHOS_SDK_HOME/native"
-          find "$OHOS_SDK_HOME/native" -maxdepth 2 -type d | head -10
-          CLANG="$(find "$OHOS_SDK_HOME/native" -name "clang" -type f | head -1)"
+          # 注意：zip 内还有一层 native/，实际根目录是 .../native/native
+          ROOT="$OHOS_SDK_HOME/native/native"
+          [ -d "$ROOT" ] || ROOT="$OHOS_SDK_HOME/native"
+          echo "OHOS_NATIVE_ROOT=$ROOT"
+          find "$ROOT" -maxdepth 2 -type d | head -12
+          # clang 在 llvm/bin 下，文件名可能是 clang 或带版本后缀
+          CLANG="$(find "$ROOT/llvm" -maxdepth 3 -name "clang*" -type f 2>/dev/null | head -1)"
           echo "CLANG=$CLANG"
           test -n "$CLANG"
-          echo "OHOS_NATIVE=$OHOS_SDK_HOME/native" >> "$GITHUB_ENV"
+          echo "OHOS_NATIVE=$ROOT" >> "$GITHUB_ENV"
           echo "OHOS_CLANG=$CLANG" >> "$GITHUB_ENV"
 
       - name: 编译 libfrpcbridge.so（N-API 桥接 + 静态库）
