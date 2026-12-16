@@ -51,8 +51,19 @@ jobs:
 
       - name: 安装 aarch64 交叉工具链
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          set -e
+          # runner 已预装则直接复用，避免 apt 索引偶发失败拖垮流水线
+          if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+            echo "已预装：$(aarch64-linux-gnu-gcc --version | head -1)"
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && \
+              sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu && break
+            echo "apt 第 ${attempt} 次失败，重试…"
+            sleep $((attempt * 10))
+          done
+          aarch64-linux-gnu-gcc --version | head -1
 
       - name: 交叉编译 libfrpcbridge.a（c-archive）
         working-directory: sfa_harmony/native/frpcabi
