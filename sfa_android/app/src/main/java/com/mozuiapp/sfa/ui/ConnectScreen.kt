@@ -98,6 +98,17 @@ fun ConnectScreen(
     var dialSummary by remember { mutableStateOf("") }
     var diagOpen by remember { mutableStateOf(false) }
 
+    fun loadDiag() {
+        scope.launch {
+            val pair = withContext(Dispatchers.IO) {
+                com.mozuiapp.sfa.frp.TunnelStateHolder.recentLog(context, 60) to
+                    com.mozuiapp.sfa.frp.TunnelStateHolder.dialSummary(context)
+            }
+            diagText = pair.first
+            dialSummary = pair.second
+        }
+    }
+
     fun runProbe() {
         val localPort = port.toIntOrNull()
         if (localPort == null || localPort !in 1..65535) {
@@ -124,17 +135,6 @@ fun ConnectScreen(
                 diagOpen = true
                 loadDiag()
             }
-        }
-    }
-
-    fun loadDiag() {
-        scope.launch {
-            val pair = withContext(Dispatchers.IO) {
-                com.mozuiapp.sfa.frp.TunnelStateHolder.recentLog(context, 60) to
-                    com.mozuiapp.sfa.frp.TunnelStateHolder.dialSummary(context)
-            }
-            diagText = pair.first
-            dialSummary = pair.second
         }
     }
 
