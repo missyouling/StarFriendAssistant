@@ -79,39 +79,69 @@ jobs:
           ls -lh "${GITHUB_WORKSPACE}/build/libfrpcbridge.a"
           file "${GITHUB_WORKSPACE}/build/libfrpcbridge.a"
 
-      - name: 下载 OpenHarmony SDK
-        run: |
-          mkdir -p "$OHOS_SDK_HOME"
-          curl -fsSL --retry 3 -o /tmp/ohos-sdk.tgz "$SDK_URL"
-          tar -xzf /tmp/ohos-sdk.tgz -C "$OHOS_SDK_HOME"
-          find "$OHOS_SDK_HOME" -maxdepth 2 -type d | head -10
+      - name: 缓存 Command Line Tools
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ohos-cli
+          key: ohos-cli-v1-${{ runner.os }}
 
-      - name: 解包 native NDK
+      - name: 下载并解压 Command Line Tools
+        id: cli
+        env:
+          CLI_URL: ${{ secrets.SFA_OHOS_CLI_URL }}
+          CLI_TOKEN: ${{ secrets.SFA_OHOS_CLI_TOKEN }}
         run: |
           set -e
-          # SDK 包同时含 windows/ 与 linux/，必须限定 linux，否则会取到 windows 版 zip
-          NATIVE_ZIP="$(find "$OHOS_SDK_HOME/linux" -maxdepth 1 -name "native-*.zip" | head -1)"
-          echo "NATIVE_ZIP=$NATIVE_ZIP"
-          test -n "$NATIVE_ZIP"
-          mkdir -p "$OHOS_SDK_HOME/native"
-          unzip -q -o "$NATIVE_ZIP" -d "$OHOS_SDK_HOME/native"
-          # 注意：zip 内还有一层 native/，实际根目录是 .../native/native
-          ROOT="$OHOS_SDK_HOME/native/native"
-          [ -d "$ROOT" ] || ROOT="$OHOS_SDK_HOME/native"
-          echo "OHOS_NATIVE_ROOT=$ROOT"
-          find "$ROOT" -maxdepth 2 -type d | head -12
-          # clang 在 llvm/bin 下，文件名可能是 clang 或带版本后缀
-          # 必须精确取 clang 本体：clang* 会先命中 clangd / clang-tidy 等工具
-          CLANG="$ROOT/llvm/bin/clang"
-          [ -x "$CLANG" ] || CLANG="$(find "$ROOT/llvm" -maxdepth 3 -type f -name "clang" 2>/dev/null | head -1)"
-          echo "CLANG=$CLANG"
-          test -n "$CLANG"
-          echo "OHOS_NATIVE=$ROOT" >> "$GITHUB_ENV"
-          echo "OHOS_CLANG=$CLANG" >> "$GITHUB_ENV"
+          CLI_ROOT="$HOME/ohos-cli/command-line-tools"
+          if [ ! -x "$CLI_ROOT/bin/hvigorw" ]; then
+            if [ -z "$CLI_URL" ]; then
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::未配置 SFA_OHOS_CLI_URL，本轮只验证 native 库"
+              exit 0
+            fi
+            mkdir -p "$HOME/ohos-cli"
+            AUTH=()
+            if [ -n "$CLI_TOKEN" ]; then
+              AUTH=(-H "Authorization: Bearer $CLI_TOKEN")
+            fi
+            curl -fsSL --retry 3 "${AUTH[@]}" -o /tmp/ohos-cli.zip "$CLI_URL"
+            unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
+          fi
+          test -x "$CLI_ROOT/bin/hvigorw"
+          chmod +x "$CLI_ROOT/bin/hvigorw"
+          # SDK 根目录：hvigor 需要 DEVECO_SDK_HOME 指向含 default/ 的那层
+          echo "DEVECO_SDK_HOME=$CLI_ROOT/sdk" >> "$GITHUB_ENV"
+          echo "$CLI_ROOT/bin" >> "$GITHUB_PATH"
+          echo "CLI_ROOT=$CLI_ROOT" >> "$GITHUB_ENV"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          "$CLI_ROOT/bin/hvigorw" --version
 
       - name: 编译 libfrpcbridge.so（N-API 桥接 + 静态库）
+        env:
+          CLI_URL: ${{ secrets.SFA_OHOS_CLI_URL }}
+          CLI_TOKEN: ${{ secrets.SFA_OHOS_CLI_TOKEN }}
         run: |
           set -e
+          # CLI 包自带 SDK/NDK，无需再单独下载 2.6G 的 ohos-sdk
+          CLI_ROOT="$HOME/ohos-cli/command-line-tools"
+          if [ ! -x "$CLI_ROOT/bin/hvigorw" ]; then
+            if [ -z "$CLI_URL" ]; then
+              echo "::error::需要 SFA_OHOS_CLI_URL 提供 NDK"
+              exit 1
+            fi
+            mkdir -p "$HOME/ohos-cli"
+            AUTH=()
+            if [ -n "$CLI_TOKEN" ]; then
+              AUTH=(-H "Authorization: Bearer $CLI_TOKEN")
+            fi
+            curl -fsSL --retry 3 "${AUTH[@]}" -o /tmp/ohos-cli.zip "$CLI_URL"
+            unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
+          fi
+          OHOS_NATIVE="$CLI_ROOT/sdk/default/openharmony/native"
+          test -d "$OHOS_NATIVE"
+          OHOS_CLANG="$OHOS_NATIVE/llvm/bin/clang"
+          test -x "$OHOS_CLANG"
           INC="$(find "$OHOS_NATIVE" -name "node_api.h" | head -1)"
           if [ -z "$INC" ]; then
             INC="$(find "$OHOS_NATIVE" -name "native_api.h" | head -1)"
@@ -188,52 +218,6 @@ jobs:
           echo "module_name_hits=$STRINGS"
           test "$STRINGS" -ge 1
 
-      - name: 缓存 Command Line Tools
-        id: cli-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/ohos-cli
-          key: ohos-cli-${{ runner.os }}-${{ hashFiles('.github/workflows/sfa-harmony-ci.yml') }}
-          restore-keys: |
-            ohos-cli-${{ runner.os }}-
-
-      - name: 下载并解压 Command Line Tools
-        id: hvigor
-        env:
-          # Secret 单条上限 48KB，几百 MB 的工具包只能走 URL 下载
-          CLI_URL: ${{ secrets.SFA_OHOS_CLI_URL }}
-          CLI_TOKEN: ${{ secrets.SFA_OHOS_CLI_TOKEN }}
-        run: |
-          set -e
-          if [ -x "$HOME/ohos-cli/bin/hvigorw" ] || [ -n "$(find "$HOME/ohos-cli" -name hvigorw -type f 2>/dev/null | head -1)" ]; then
-            echo "缓存命中，跳过下载"
-          else
-            if [ -z "$CLI_URL" ]; then
-              echo "ready=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::未配置 SFA_OHOS_CLI_URL，本轮只验证 native 库，跳过 HAP 打包"
-              exit 0
-            fi
-            mkdir -p "$HOME/ohos-cli"
-            AUTH=()
-            if [ -n "$CLI_TOKEN" ]; then
-              AUTH=(-H "Authorization: Bearer $CLI_TOKEN")
-            fi
-            curl -fsSL --retry 3 "${AUTH[@]}" -o /tmp/ohos-cli.zip "$CLI_URL"
-            unzip -q -o /tmp/ohos-cli.zip -d "$HOME/ohos-cli"
-          fi
-          HVIGORW="$(find "$HOME/ohos-cli" -name "hvigorw" -type f | head -1)"
-          echo "HVIGORW=$HVIGORW"
-          test -n "$HVIGORW"
-          chmod +x "$HVIGORW"
-          # 工具包自带 SDK/NDK，后续 @kit.scankit 等 HMS Kit 依赖它
-          SDK_IN_CLI="$(find "$HOME/ohos-cli" -maxdepth 4 -type d -name "HarmonyOS-NEXT*" 2>/dev/null | head -1)"
-          echo "SDK_IN_CLI=$SDK_IN_CLI"
-          echo "HVIGORW=$HVIGORW" >> "$GITHUB_ENV"
-          if [ -n "$SDK_IN_CLI" ]; then
-            echo "DEVECO_SDK_HOME=$SDK_IN_CLI" >> "$GITHUB_ENV"
-          fi
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-
       - name: 拷贝 native 库到 entry/libs
         run: |
           set -e
@@ -241,18 +225,17 @@ jobs:
           cp "$GITHUB_WORKSPACE/build/libfrpcbridge.so" sfa_harmony/entry/libs/arm64-v8a/
           ls -lh sfa_harmony/entry/libs/arm64-v8a/
 
-      - name: 构建 HAP（需要 Command Line Tools）
-        if: steps.hvigor.outputs.ready == 'true'
+      - name: 构建未签名 HAP
+        if: steps.cli.outputs.ready == 'true'
         working-directory: sfa_harmony
         run: |
           set -e
-          "$HVIGORW" --mode module -p product=default assembleHap --no-daemon
-          find . -name "*.hap" | head -5
+          hvigorw --mode module -p product=default assembleHap --no-daemon
+          find . -name "*-unsigned.hap" -exec ls -lh {} \;
 
-      - name: 签名 HAP（需要签名 Secrets）
-        if: steps.hvigor.outputs.ready == 'true'
+      - name: 签名 HAP
+        if: steps.cli.outputs.ready == 'true'
         env:
-          # secrets 不能直接用在 if 条件里，转成 env 后在脚本内判断
           P12_BASE64: ${{ secrets.SFA_P12_BASE64 }}
           CER_BASE64: ${{ secrets.SFA_CER_BASE64 }}
           P7B_BASE64: ${{ secrets.SFA_P7B_BASE64 }}
@@ -261,29 +244,35 @@ jobs:
         run: |
           set -e
           if [ -z "$P12_BASE64" ] || [ -z "$CER_BASE64" ] || [ -z "$P7B_BASE64" ]; then
-            echo "::warning::签名 Secrets 未配置，跳过签名（产物仍为未签名 HAP）"
+            echo "::warning::签名 Secrets 未配置，产物为未签名 HAP"
             exit 0
           fi
           mkdir -p "$GITHUB_WORKSPACE/sign"
           echo "$P12_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.p12"
-          echo "$CER_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.cer"
-          echo "$P7B_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa.p7b"
+          echo "$CER_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa-debug.cer"
+          echo "$P7B_BASE64" | base64 -d > "$GITHUB_WORKSPACE/sign/sfa-profileDebug.p7b"
+
+          # 路径已实测：<cli>/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar
+          SIGNTOOL="$(find "$CLI_ROOT" -name "hap-sign-tool.jar" | head -1)"
+          echo "SIGNTOOL=$SIGNTOOL"
+          test -n "$SIGNTOOL"
+
           UNSIGNED="$(find sfa_harmony -name "*-unsigned.hap" | head -1)"
           echo "UNSIGNED=$UNSIGNED"
-          # hap-sign-tool 随 Command Line Tools 分发
-          SIGNTOOL="$(find "$HOME/ohos-cli" -name "hap-sign-tool.jar" | head -1)"
-          echo "SIGNTOOL=$SIGNTOOL"
           java -jar "$SIGNTOOL" sign-app \
-            -mode localSign -keyAlias "${{ secrets.SFA_KEY_ALIAS }}" \
-            -signAlg SHA256withECDSA \
-            -appCertFile "$GITHUB_WORKSPACE/sign/sfa.cer" \
-            -profileFile "$GITHUB_WORKSPACE/sign/sfa.p7b" \
+            -mode localSign -keyAlias "$KEY_ALIAS" -signAlg SHA256withECDSA \
+            -appCertFile "$GITHUB_WORKSPACE/sign/sfa-debug.cer" \
+            -profileFile "$GITHUB_WORKSPACE/sign/sfa-profileDebug.p7b" \
             -inFile "$UNSIGNED" \
             -keystoreFile "$GITHUB_WORKSPACE/sign/sfa.p12" \
-            -outFile "$GITHUB_WORKSPACE/build/sfa-signed.hap" \
-            -keyPwd "$P12_PASSWORD" \
-            -keystorePwd "$P12_PASSWORD"
-          ls -lh "$GITHUB_WORKSPACE/build/sfa-signed.hap"
+            -outFile "$GITHUB_WORKSPACE/build/sfa-harmony-signed.hap" \
+            -keyPwd "$P12_PASSWORD" -keystorePwd "$P12_PASSWORD"
+
+          # 验签：签名工具自己说成功不算，必须再 verify 一次
+          java -jar "$SIGNTOOL" verify-app \
+            -inFile "$GITHUB_WORKSPACE/build/sfa-harmony-signed.hap" \
+            -outCertChain /tmp/chain.cer -outProfile /tmp/prof.p7b
+          ls -lh "$GITHUB_WORKSPACE/build/sfa-harmony-signed.hap"
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
