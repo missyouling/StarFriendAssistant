@@ -143,6 +143,110 @@ def detect_grid_for(runner: Any, image: Any, **kwargs: Any) -> Any:
     return vision.detect_grid(image, **kwargs)
 
 
+def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> bool:
+    """抽查落点分级放行（只在适配层包装，不改 run_cycle）。
+
+    背景
+    ----
+    main 的 checked_probe_point 要求 probe_tile_supported：地块两侧土面各 >=0.70。
+    16 块地种满成熟作物时叶片盖住土面，实测只有 2/16 通过，于是抛
+    ProbeLandingUnconfirmed，任务中止。
+
+    分级策略
+    --------
+    第一级（优先）：仍要求 probe_tile_supported 通过。若当前抽查格不通过，
+                    就从锚点里换一个通过的格子点（main 原生支持换格，
+                    通过 _probe_selected_index 生效）。
+    第二级（兜底）：仅当以下条件全部满足时，才放行已校准坐标 ——
+                    · 前台就是星空元服务
+                    · is_garden_frame（确认是花园）
+                    · clear_garden_frame（确认无遮挡）
+                    · 存在持久化 confirmed_board
+                    · 存在锚点且当前格在锚点内
+                    放行后只返回单个落点坐标，点击响应（收获篮/作物栏/倒计时）
+                    仍由 main 原生识别判定；识别不到有效响应会按 main 原逻辑中止，
+                    绝不在此处发送任何批量点击。
+    """
+    board = read_confirmed_board(positions)
+    anchor = _anchor_module().read(data_dir) if data_dir is not None else None
+    if board is None:
+        return False
+    try:
+        farm_board = _board_module()
+        layout = farm_board.BoardLayout(*board, manual=True)
+    except Exception:  # noqa: BLE001
+        return False
+
+    original = runner.checked_probe_point
+
+    def guarded(points: Any, index: int) -> Any:
+        try:
+            return original(points, index)
+        except Exception as exc:  # noqa: BLE001
+            if type(exc).__name__ != "ProbeLandingUnconfirmed":
+                raise
+            # ---- 第一级：换一个土面可验证的格子 ----
+            try:
+                frame = runner.vision.bgr(runner.last_image)
+                soil = farm_board.soil_pixels(frame)
+                grid = getattr(runner.vision, "grid", None) or []
+                order = sorted(range(len(grid)), key=lambda i: abs(i - index))
+                for candidate in order:
+                    cell = tuple(grid[candidate])
+                    if farm_board.probe_tile_supported(frame, layout, cell, soil=soil):
+                        runner._probe_selected_index = candidate
+                        log(f"抽查落点换格：第 {index + 1} 格土面不可验，"
+                            f"改用第 {candidate + 1} 格（土面可验）")
+                        return layout.point(*cell)
+            except Exception as inner:  # noqa: BLE001
+                log(f"抽查换格失败：{type(inner).__name__}: {inner}")
+            # ---- 第二级：满作物兜底放行 ----
+            if not _probe_fallback_allowed(runner, layout, index, anchor):
+                raise
+            cell = tuple(runner.vision.grid[index])
+            log(f"满作物兜底放行：第 {index + 1} 格 {cell} 交由点击响应判定")
+            return layout.point(*cell)
+
+    runner.checked_probe_point = guarded
+    log("抽查落点已启用分级放行（优先土面可验，满作物兜底交点击响应）")
+    return True
+
+
+def _probe_fallback_allowed(runner: Any, layout: Any, index: int, anchor: Any) -> bool:
+    """满作物兜底的严格前置条件。任何一条不满足都不放行。"""
+    vision = getattr(runner, "vision", None)
+    image = getattr(runner, "last_image", None)
+    if vision is None or image is None:
+        return False
+    grid = getattr(vision, "grid", None)
+    if not grid or not (0 <= index < len(grid)):
+        return False
+    if anchor and tuple(grid[index]) not in set(anchor):
+        return False
+    try:
+        farm = _farm_module()
+        if runner.device.foreground_bundles() != {farm.STAR_BUNDLE}:
+            return False
+        frame = vision.bgr(image)
+        if not vision.is_garden_frame(frame):
+            return False
+        if not vision.clear_garden_frame(image, frame, anchor_confirmed=True):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def _anchor_module() -> Any:
+    from . import grid_anchor
+    return grid_anchor
+
+
+def _farm_module() -> Any:
+    from .core import load
+    return load("farm")
+
+
 def save_confirmed(positions: Any, board: list[float], log: Any) -> bool:
     """写入 confirmed_board 并落盘（一次校准永久生效）。"""
     try:

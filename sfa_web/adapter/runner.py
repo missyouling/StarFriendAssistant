@@ -301,14 +301,27 @@ class TaskManager:
                         # main 的 old == current 校验因此能通过。
                         result = raw_detect(image, allow_uncertain=True, **kw)
                         positions, uncertain = result
-                        if anchor:
-                            positions = grid_anchor.intersect(positions, anchor)
-                            uncertain = grid_anchor.intersect(uncertain, anchor)
+                        # 不裁到锚点：main 的 evidence 基准是 24 格，
+                        # combined = detected + hidden 也应是 24 格，
+                        # 与 farm_grid.json 的 24 格口径一致才能通过顺序敏感校验。
+                        # 锚点只用于「哪些格子可以点」（见 guard_probe / 收获播种循环）。
+                        # 关键：必须排序输出。
+                        # main 用 old != current 做顺序敏感比较（farm.py:1794），
+                        # 而 allow_uncertain 会把 uncertain 追加在 positions 之后，
+                        # 导致 [..., (1,3), (0,2)] 这类乱序与 farm_grid.json 的字典序不等，
+                        # 被误判成"当前地块与今日检测结果不一致"。
+                        positions = sorted(set(positions))
+                        uncertain = sorted(set(uncertain))
+                        session.log(f"检测结果：确认 {len(positions)} 格，待补证 {len(uncertain)} 格")
                         if allow_uncertain:
                             return positions, uncertain
                         # 调用方未要求 allow_uncertain 时保持列表返回类型
                         return positions + uncertain
 
+                    # main 的 evidence 基准是固定 24 格（range(6)×range(4)），
+                    # hidden 因此会包含未解锁草地，combined 恒为 24 格，
+                    # 与 farm_grid.json 的 16 格不等，触发 farm.py:1794 的
+                    # "当前地块与今日检测结果不一致"。
                     # 锚点更新：只有 main 判定为「权威检测」时才允许改写。
                     # main 的判据是 save_grid = force or old is None or (legacy and ...)
                     # 即用户点「重新检测地块」(force) 或当日首次检测。
@@ -340,6 +353,12 @@ class TaskManager:
 
                     vision.detect_grid = detect_with_uncertain
                     session.log("已启用宽松地块检测（结果仍由点击回执确认）")
+
+                    # 抽查落点分级放行：优先换到土面可验的格子，
+                    # 满作物时在严格前置条件下兜底，点击响应仍由 main 判定。
+                    grid_guard.guard_probe(
+                        runner, device.page_positions("farm"), session.log,
+                        data_dir=session.data_dir)
             except Exception as exc:  # noqa: BLE001 - 护栏失败降级
                 session.log(f"网格护栏启用失败（继续用原生逻辑）：{type(exc).__name__}: {exc}")
 
