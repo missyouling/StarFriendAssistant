@@ -1,20 +1,23 @@
 import { common } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { Sky, Dimens } from '../common/Theme';
+import { Color2, Type, Radius, Space, Motion } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { TunnelParams, TunnelPhase, TunnelSnapshot, ProbeResult } from '../model/Models';
+import { TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
 import { TunnelBridge } from '../service/TunnelBridge';
-import { PortProbe } from '../service/PortProbe';
 import { KeepAlive, KeepAliveState } from '../service/KeepAlive';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { AppIcon } from './Icons';
 
 /**
- * 连接页：极简三件套（状态卡 + 主按钮 + 轻提示）。
- * 排障工具全部收纳到「设置 → 连接诊断」，首页不再堆叠。
+ * 连接页：一屏只讲一件事——隧道是否通。
+ *
+ * 设计依据（appllama-app-design-skill）：
+ *  - 一个焦点：状态卡 + 唯一主按钮；诊断全部收纳到设置
+ *  - 状态卡用 surface + hairline，不用渐变（无品牌理由）
+ *  - 数字与时间用 tabular 风格，徽章用 Radius.badge
  */
 @Component
 export struct ConnectTab {
@@ -29,15 +32,16 @@ export struct ConnectTab {
   @State private detail: string = '';
   @State private stepError: string = '';
   @State private busy: boolean = false;
-  @State private keepAliveState: string = 'OFF';
-  @State private keepAliveDetail: string = '';
-  @State private breath: number = 1;
+  @State private keepAliveActive: boolean = false;
+  @State private keepAliveError: string = '';
+  @State private pressed: boolean = false;
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.startPolling();
+      this.tick();
     } else {
       this.stopPolling();
     }
@@ -79,7 +83,7 @@ export struct ConnectTab {
       this.phase = TunnelBridge.status().phase;
       await this.refreshServer();
     } catch (error) {
-      // 轮询失败不改变 UI，等下一轮
+      // 轮询失败不改 UI，等下一轮
     }
   }
 
@@ -168,11 +172,11 @@ export struct ConnectTab {
     if (this.keepAlive) {
       try {
         const status = await KeepAlive.start(this.ctx());
-        this.keepAliveState = status.state;
-        this.keepAliveDetail = status.detail;
+        this.keepAliveActive = status.state === KeepAliveState.ACTIVE;
+        this.keepAliveError = this.keepAliveActive ? '' : status.detail;
       } catch (error) {
-        this.keepAliveState = KeepAliveState.FAILED;
-        this.keepAliveDetail = Redactor.clean((error as Error).message);
+        this.keepAliveActive = false;
+        this.keepAliveError = Redactor.clean((error as Error).message);
       }
     }
 
@@ -192,7 +196,7 @@ export struct ConnectTab {
     await KeepAlive.stop(this.ctx());
     this.phase = TunnelPhase.STOPPED;
     this.serverOnline = false;
-    this.keepAliveState = KeepAliveState.OFF;
+    this.keepAliveActive = false;
     this.detail = '隧道已停止';
     this.startPolling();
     this.busy = false;
@@ -232,17 +236,17 @@ export struct ConnectTab {
     return this.paired && this.phase === TunnelPhase.RUNNING && this.serverOnline;
   }
 
-  private accent(): string {
+  private statusColor(): string {
     if (this.healthy()) {
-      return Sky.aurora;
+      return Color2.ok;
     }
     if (this.phase === TunnelPhase.FAILED) {
-      return Sky.alert;
+      return Color2.danger;
     }
     if (this.phase === TunnelPhase.STARTING) {
-      return Sky.comet;
+      return Color2.warn;
     }
-    return Sky.star;
+    return Color2.labelTertiary;
   }
 
   private headline(): string {
@@ -264,108 +268,86 @@ export struct ConnectTab {
     return '隧道未启动';
   }
 
-  private caption(): string {
-    const bound: string = this.paired ? '已绑定' : '未绑定';
-    let local: string = '未启动';
-    if (this.phase === TunnelPhase.RUNNING) {
-      local = '运行中';
-    } else if (this.phase === TunnelPhase.STARTING) {
-      local = '启动中';
-    } else if (this.phase === TunnelPhase.FAILED) {
-      local = '失败';
-    }
-    return bound + '　·　' + local + '　·　' + (this.serverOnline ? '服务端在线' : '服务端离线');
-  }
-
   build() {
     Column() {
-      // ---------- 顶栏 ----------
+      // 顶栏
       Row() {
         Text('连接')
-          .fontSize(22)
+          .fontSize(Type.display)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Sky.text)
+          .fontColor(Color2.label)
           .layoutWeight(1)
 
-        Row({ space: 8 }) {
-          Button({ type: ButtonType.Circle }) {
-            AppIcon({ kind: 'scan', iconSize: 20, color: Sky.text })
-          }
-          .width(38).height(38)
-          .backgroundColor('#1AFFFFFF')
-          .onClick(() => { this.scan(); })
-
-          Button({ type: ButtonType.Circle }) {
-            AppIcon({ kind: 'settings', iconSize: 20, color: Sky.text })
-          }
-          .width(38).height(38)
-          .backgroundColor('#1AFFFFFF')
-          .onClick(() => { this.onOpenSettings(); })
+        Row({ space: Space.x2 }) {
+          this.IconButton('scan', () => { this.scan(); })
+          this.IconButton('settings', () => { this.onOpenSettings(); })
         }
       }
       .width('100%')
-      .padding({ top: 8, bottom: 12 })
+      .padding({ top: Space.x2, bottom: Space.x4 })
 
-      // ---------- 可滚动内容区 ----------
       Scroll() {
-        Column({ space: Dimens.gap }) {
-          // 状态主卡片：微透玻璃质感
-          Column({ space: 12 }) {
-            Row({ space: 9 }) {
+        Column({ space: Space.x3 }) {
+          // 状态卡：surface + hairline，无渐变
+          Column({ space: Space.x3 }) {
+            Row({ space: Space.x2 }) {
               Circle()
-                .width(9).height(9)
-                .fill(this.accent())
-                .opacity(this.healthy() ? 1 : this.breath)
+                .width(8)
+                .height(8)
+                .fill(this.statusColor())
               Text(this.headline())
-                .fontSize(19)
+                .fontSize(Type.title)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Sky.text)
-              Blank()
-              if (this.keepAliveState === KeepAliveState.ACTIVE) {
-                // 保活降级为一枚轻量徽章，不再堆行
-                Text('保活中')
-                  .fontSize(10)
-                  .fontColor(Sky.aurora)
-                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                  .borderRadius(8)
-                  .backgroundColor('#2634D399')
+                .fontColor(Color2.label)
+                .layoutWeight(1)
+              if (this.keepAliveActive) {
+                Text('保活')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.ok)
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Radius.badge)
+                  .backgroundColor('#263DD68C')
               }
             }
             .width('100%')
 
-            Text(this.caption())
-              .fontSize(13)
-              .fontColor(Sky.textDim)
-              .width('100%')
+            Divider().color(Color2.separator)
+
+            Row() {
+              this.StatusCell('绑定', this.paired ? '已绑定' : '未绑定',
+                this.paired ? Color2.label : Color2.labelSecondary)
+              this.StatusCell('本地', this.phase === TunnelPhase.RUNNING ? '运行中' : '未启动',
+                this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.labelSecondary)
+              this.StatusCell('服务端', this.serverOnline ? '在线' : '离线',
+                this.serverOnline ? Color2.ok : Color2.labelSecondary)
+            }
+            .width('100%')
           }
           .width('100%')
-          .padding(18)
-          .borderRadius(18)
-          .border({ width: 1, color: '#1FFFFFFF' })
-          .linearGradient({
-            angle: 135,
-            colors: [[Index.alpha(this.accent(), 0.16), 0.0], [Sky.surface, 1.0]],
-          })
-          .onAppear(() => {
-            if (!this.healthy()) {
-              animateTo({
-                duration: 1700, iterations: -1, curve: Curve.EaseInOut,
-                playMode: PlayMode.Alternate,
-              }, () => { this.breath = 0.4; });
-            }
-          })
+          .padding(Space.x4)
+          .borderRadius(Radius.card)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
 
-          // 唯一主操作按钮
+          // 唯一主按钮
           Button(this.phase === TunnelPhase.RUNNING ? '停止隧道' : '启动隧道')
             .width('100%')
-            .height(50)
-            .fontSize(16)
+            .height(52)
+            .fontSize(Type.body)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.phase === TunnelPhase.RUNNING ? Sky.text : Sky.void)
-            .backgroundColor(this.phase === TunnelPhase.RUNNING ? '#1AFFFFFF' : Sky.star)
-            .borderRadius(15)
+            .fontColor(this.phase === TunnelPhase.RUNNING ? Color2.label : '#FFFFFF')
+            .backgroundColor(this.phase === TunnelPhase.RUNNING ? Color2.raised : Color2.accent)
+            .borderRadius(Radius.pill)
             .enabled(!this.busy)
-            .stateEffect(true)
+            .scale({ x: this.pressed ? 0.97 : 1, y: this.pressed ? 0.97 : 1 })
+            .animation({ duration: Motion.press, curve: Curve.EaseOut })
+            .onTouch((event: TouchEvent) => {
+              if (event.type === TouchType.Down) {
+                this.pressed = true;
+              } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+                this.pressed = false;
+              }
+            })
             .onClick(async () => {
               if (this.busy) {
                 return;
@@ -378,43 +360,45 @@ export struct ConnectTab {
             })
 
           if (this.busy) {
-            Row({ space: 8 }) {
-              LoadingProgress().width(16).height(16).color(Sky.star)
+            Row({ space: Space.x2 }) {
+              LoadingProgress().width(14).height(14).color(Color2.accent)
               Text(this.phase === TunnelPhase.RUNNING ? '正在停止…' : '正在启动…')
-                .fontSize(12).fontColor(Sky.textDim)
+                .fontSize(Type.caption).fontColor(Color2.labelSecondary)
             }
             .width('100%')
           }
 
-          // 仅失败时出现一行轻提示
           if (this.stepError.length > 0) {
-            Row({ space: 6 }) {
+            Row({ space: Space.x2 }) {
               Text(this.stepError)
-                .fontSize(12)
-                .fontColor(Sky.alert)
+                .fontSize(Type.caption)
+                .fontColor(Color2.danger)
                 .layoutWeight(1)
               Text('查看诊断')
-                .fontSize(12)
-                .fontColor(Sky.comet)
+                .fontSize(Type.caption)
+                .fontColor(Color2.accent)
                 .onClick(() => { this.onOpenSettings(); })
             }
             .width('100%')
-            .padding(10)
-            .borderRadius(10)
-            .backgroundColor('#26FF7B72')
+            .padding(Space.x3)
+            .borderRadius(Radius.field)
+            .backgroundColor('#1AF2555A')
           } else if (this.detail.length > 0) {
-            Text(this.detail).fontSize(12).fontColor(Sky.textDim).width('100%')
+            Text(this.detail)
+              .fontSize(Type.caption)
+              .fontColor(Color2.labelSecondary)
+              .width('100%')
           }
 
-          if (this.keepAliveState === KeepAliveState.FAILED) {
-            Text('后台保活失败：' + this.keepAliveDetail)
-              .fontSize(12).fontColor(Sky.alert).width('100%')
+          if (this.keepAliveError.length > 0) {
+            Text('后台保活异常：' + this.keepAliveError)
+              .fontSize(Type.micro)
+              .fontColor(Color2.warn)
+              .width('100%')
           }
-
-          Blank().height(8)
         }
         .width('100%')
-        .padding({ bottom: 12 })
+        .padding({ bottom: Space.x4 })
       }
       .layoutWeight(1)
       .width('100%')
@@ -423,18 +407,33 @@ export struct ConnectTab {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: Dimens.page, right: Dimens.page })
+    .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
   }
 
-  private static alpha(hex: string, a: number): string {
-    return '#' + Math.round(a * 255).toString(16).padStart(2, '0') + hex.substring(1);
+  @Builder
+  IconButton(kind: string, action: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      AppIcon({ kind: kind, iconSize: 19, color: Color2.label })
+    }
+    .width(36)
+    .height(36)
+    .backgroundColor(Color2.raised)
+    .onClick(action)
   }
-}
 
-/** 仅用于状态卡片渐变的辅助。 */
-class Index {
-  static alpha(hex: string, a: number): string {
-    return '#' + Math.round(a * 255).toString(16).padStart(2, '0') + hex.substring(1);
+  @Builder
+  StatusCell(title: string, value: string, valueColor: string) {
+    Column({ space: 3 }) {
+      Text(title)
+        .fontSize(Type.micro)
+        .fontColor(Color2.labelTertiary)
+      Text(value)
+        .fontSize(Type.caption)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(valueColor)
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
   }
 }

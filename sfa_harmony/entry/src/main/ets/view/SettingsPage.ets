@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
-import { Sky, Dimens } from '../common/Theme';
+import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
 import { ProbeResult } from '../model/Models';
 import { Credential } from '../service/Credential';
@@ -9,7 +9,14 @@ import { TunnelBridge } from '../service/TunnelBridge';
 import { PortProbe } from '../service/PortProbe';
 import { AppIcon } from './Icons';
 
-/** 设置页：分组卡片 + 连接诊断收纳 + 系统 Toast 反馈。 */
+/**
+ * 设置页：iOS / 鸿蒙原生风格分组列表。
+ *
+ * 设计依据：
+ *  - 分组标题在卡片外（小字 + 次级色），行在卡片内用分割线分隔
+ *  - 可跳转行右侧 chevron，开关行右对齐原生 Toggle
+ *  - 保存/操作统一系统 Toast
+ */
 @Component
 export struct SettingsPage {
   @Link hostIp: string;
@@ -74,35 +81,38 @@ export struct SettingsPage {
   build() {
     Stack() {
       Column() {
-        // ---------- 顶栏 ----------
-        Row({ space: 6 }) {
+        // 顶栏
+        Row({ space: Space.x2 }) {
           Button({ type: ButtonType.Circle }) {
-            AppIcon({ kind: 'back', iconSize: 20, color: Sky.comet })
+            AppIcon({ kind: 'back', iconSize: 19, color: Color2.label })
           }
-          .width(38).height(38)
-          .backgroundColor('#1AFFFFFF')
+          .width(36).height(36)
+          .backgroundColor(Color2.raised)
           .onClick(() => { this.onBack(); })
 
           Text('设置')
-            .fontSize(20).fontWeight(FontWeight.Bold).fontColor(Sky.text)
+            .fontSize(Type.title)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color2.label)
             .layoutWeight(1)
         }
         .width('100%')
-        .padding({ top: 8, bottom: 12 })
+        .padding({ top: Space.x2, bottom: Space.x4 })
 
         Scroll() {
-          Column({ space: 16 }) {
-            // ---------- 分组 1：调试地址与端口 ----------
-            this.SectionTitle('调试地址与端口')
-            Column() {
-              Column({ space: 10 }) {
+          Column({ space: Space.x6 }) {
+            // 分组 1
+            Column({ space: Space.x2 }) {
+              this.GroupLabel('调试地址与端口')
+              Column({ space: Space.x3 }) {
                 TextInput({ text: this.hostIp, placeholder: '留空走 127.0.0.1' })
                   .type(InputType.Normal)
-                  .fontColor(Sky.text)
-                  .placeholderColor(Sky.textDim)
-                  .backgroundColor('#12FFFFFF')
-                  .borderRadius(10)
-                  .height(42)
+                  .fontSize(Type.body)
+                  .fontColor(Color2.label)
+                  .placeholderColor(Color2.labelTertiary)
+                  .backgroundColor(Color2.raised)
+                  .borderRadius(Radius.field)
+                  .height(44)
                   .width('100%')
                   .onChange((value: string) => {
                     this.hostIp = value.slice(0, 64);
@@ -110,62 +120,67 @@ export struct SettingsPage {
 
                 TextInput({ text: this.port, placeholder: '42555' })
                   .type(InputType.Number)
-                  .fontColor(Sky.text)
-                  .placeholderColor(Sky.textDim)
-                  .backgroundColor('#12FFFFFF')
-                  .borderRadius(10)
-                  .height(42)
+                  .fontSize(Type.body)
+                  .fontColor(Color2.label)
+                  .placeholderColor(Color2.labelTertiary)
+                  .backgroundColor(Color2.raised)
+                  .borderRadius(Radius.field)
+                  .height(44)
                   .width('100%')
                   .onChange((value: string) => {
                     this.port = value.replace(/[^0-9]/g, '').slice(0, 5);
                   })
 
-                Text('鸿蒙「无线调试」页显示宿主机地址，端口默认 42555。修改后返回会自动重启隧道。')
-                  .fontSize(11).fontColor(Sky.textDim).width('100%')
+                Text('鸿蒙「无线调试」显示的是宿主机地址，端口默认 42555。修改后返回自动重启隧道。')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+                  .width('100%')
               }
-            
+              .width('100%')
+              .padding(Space.x4)
+              .borderRadius(Radius.card)
+              .backgroundColor(Color2.surface)
+              .border({ width: 1, color: Color2.hairline })
             }
             .width('100%')
-            .padding(14)
-            .borderRadius(16)
-            .backgroundColor(Sky.surface)
-            .border({ width: 1, color: '#14FFFFFF' })
 
-            // ---------- 分组 2：后台与自动重连 ----------
-            this.SectionTitle('后台与自动重连')
-            Column() {
-              Column({ space: 4 }) {
+            // 分组 2
+            Column({ space: Space.x2 }) {
+              this.GroupLabel('后台与自动重连')
+              Column() {
                 this.ToggleRow('后台音频保活', '静音前台服务，息屏不中断',
                   this.keepAlive, (value: boolean) => {
                     this.keepAlive = value;
                     this.toast(value ? '已开启保活' : '已关闭保活');
                   })
-                Divider().color(Sky.outline).opacity(0.4)
-                this.ToggleRow('自动重连隧道', '断网或切换 Wi-Fi/5G 后自动恢复',
+                Divider().color(Color2.separator).margin({ left: Space.x4 })
+                this.ToggleRow('自动重连隧道', '断网或切换网络后自动恢复',
                   this.autoReconnect, (value: boolean) => {
                     this.autoReconnect = value;
                     this.toast('设置已保存');
                   })
               }
-            
+              .width('100%')
+              .borderRadius(Radius.card)
+              .backgroundColor(Color2.surface)
+              .border({ width: 1, color: Color2.hairline })
             }
             .width('100%')
-            .padding(14)
-            .borderRadius(16)
-            .backgroundColor(Sky.surface)
-            .border({ width: 1, color: '#14FFFFFF' })
 
-            // ---------- 分组 3：连接诊断（折叠） ----------
-            this.SectionTitle('连接诊断')
-            Column() {
-              Column({ space: 10 }) {
+            // 分组 3
+            Column({ space: Space.x2 }) {
+              this.GroupLabel('连接诊断')
+              Column({ space: Space.x3 }) {
                 Row() {
-                  Text(this.diagOpen ? '收起诊断工具' : '展开诊断工具')
-                    .fontSize(13).fontColor(Sky.comet)
+                  Text('诊断工具')
+                    .fontSize(Type.body)
+                    .fontColor(Color2.label)
                   Blank()
-                  if (this.probing) {
-                    LoadingProgress().width(16).height(16).color(Sky.comet)
-                  }
+                  Text(this.diagOpen ? '收起' : '展开')
+                    .fontSize(Type.caption)
+                    .fontColor(Color2.accent)
+                  AppIcon({ kind: 'chevron', iconSize: 16, color: Color2.labelTertiary })
+                    .margin({ left: Space.x1 })
                 }
                 .width('100%')
                 .onClick(() => {
@@ -176,78 +191,94 @@ export struct SettingsPage {
                 })
 
                 if (this.diagOpen) {
+                  Divider().color(Color2.separator)
+
                   Button('测试本机调试端口')
-                    .width('100%').height(38).fontSize(13)
-                    .fontColor(Sky.comet).backgroundColor('#12FFFFFF')
-                    .borderRadius(10)
+                    .width('100%').height(40).fontSize(Type.caption)
+                    .fontColor(Color2.accent).backgroundColor(Color2.raised)
+                    .borderRadius(Radius.field)
                     .onClick(() => { this.runProbe(); })
 
+                  if (this.probing) {
+                    Row({ space: Space.x2 }) {
+                      LoadingProgress().width(13).height(13).color(Color2.accent)
+                      Text('探测中…').fontSize(Type.micro).fontColor(Color2.labelSecondary)
+                    }
+                  }
+
                   if (this.probeResults.length > 0) {
-                    Column({ space: 4 }) {
+                    Column({ space: Space.x1 }) {
                       ForEach(this.probeResults, (item: ProbeResult) => {
                         Text(item.reachable
                           ? item.target + ' 可达 (' + item.elapsedMs + 'ms)'
                           : item.target + ' 不可达：' + item.detail)
-                          .fontSize(11)
+                          .fontSize(Type.micro)
                           .fontFamily('monospace')
-                          .fontColor(item.reachable ? Sky.aurora : Sky.alert)
+                          .fontColor(item.reachable ? Color2.ok : Color2.danger)
                           .width('100%')
                       }, (item: ProbeResult) => item.target)
 
                       if (this.probeVerdict.length > 0) {
                         Text(this.probeVerdict)
-                          .fontSize(11).fontColor(Sky.comet).width('100%')
+                          .fontSize(Type.micro).fontColor(Color2.labelSecondary).width('100%')
                       }
                       if (this.dialSummary.length > 0) {
-                        Text('frpc 拨号记录：').fontSize(11).fontColor(Sky.textDim)
+                        Text('frpc 拨号记录')
+                          .fontSize(Type.micro).fontColor(Color2.labelTertiary).width('100%')
                         Text(this.dialSummary)
-                          .fontSize(10).fontFamily('monospace')
-                          .fontColor(Sky.alert).width('100%')
+                          .fontSize(Type.micro).fontFamily('monospace')
+                          .fontColor(Color2.warn).width('100%')
                       }
                     }
                     .width('100%')
                   }
 
-                  Divider().color(Sky.outline).opacity(0.4)
-                  Text('隧道诊断日志（脱敏）').fontSize(11).fontColor(Sky.textDim).width('100%')
+                  Divider().color(Color2.separator)
+                  Text('隧道诊断日志（脱敏）')
+                    .fontSize(Type.micro).fontColor(Color2.labelTertiary).width('100%')
                   Text(this.diagText.length > 0 ? this.diagText : '暂无日志（隧道尚未启动过）')
-                    .fontSize(10).fontFamily('monospace')
-                    .fontColor(Sky.textDim).width('100%')
-                    .constraintSize({ maxHeight: 220 })
+                    .fontSize(Type.micro).fontFamily('monospace')
+                    .fontColor(Color2.labelSecondary).width('100%')
+                    .constraintSize({ maxHeight: 200 })
                 }
               }
-            
+              .width('100%')
+              .padding(Space.x4)
+              .borderRadius(Radius.card)
+              .backgroundColor(Color2.surface)
+              .border({ width: 1, color: Color2.hairline })
             }
             .width('100%')
-            .padding(14)
-            .borderRadius(16)
-            .backgroundColor(Sky.surface)
-            .border({ width: 1, color: '#14FFFFFF' })
 
-            // ---------- 分组 4：设备管理 ----------
-            this.SectionTitle('设备管理')
-            Column() {
-              Column({ space: 8 }) {
-                Button('解绑设备')
-                  .width('100%').height(42).fontSize(14)
-                  .fontColor(Sky.alert).backgroundColor('#12FFFFFF')
-                  .borderRadius(10)
-                  .onClick(() => { this.confirmUnbind = true; })
+            // 分组 4
+            Column({ space: Space.x2 }) {
+              this.GroupLabel('设备管理')
+              Column({ space: Space.x3 }) {
+                Row() {
+                  Text('解绑设备')
+                    .fontSize(Type.body)
+                    .fontColor(Color2.danger)
+                  Blank()
+                  AppIcon({ kind: 'chevron', iconSize: 16, color: Color2.labelTertiary })
+                }
+                .width('100%')
+                .onClick(() => { this.confirmUnbind = true; })
+
                 Text('解绑会吊销服务端凭据并清除本机加密存储，需要重新扫码配对。')
-                  .fontSize(11).fontColor(Sky.textDim).width('100%')
+                  .fontSize(Type.micro).fontColor(Color2.labelTertiary).width('100%')
               }
-            
+              .width('100%')
+              .padding(Space.x4)
+              .borderRadius(Radius.card)
+              .backgroundColor(Color2.surface)
+              .border({ width: 1, color: Color2.hairline })
             }
             .width('100%')
-            .padding(14)
-            .borderRadius(16)
-            .backgroundColor(Sky.surface)
-            .border({ width: 1, color: '#14FFFFFF' })
 
-            Blank().height(20)
+            Blank().height(Space.x6)
           }
           .width('100%')
-          .padding({ bottom: 12 })
+          .padding({ bottom: Space.x4 })
         }
         .layoutWeight(1)
         .width('100%')
@@ -256,23 +287,24 @@ export struct SettingsPage {
       }
       .width('100%')
       .height('100%')
-      .padding({ left: Dimens.page, right: Dimens.page })
+      .padding({ left: Space.x4, right: Space.x4 })
       .alignItems(HorizontalAlign.Start)
 
       if (this.confirmUnbind) {
         Column() {
-          Column({ space: 14 }) {
-            Text('确认解绑？').fontSize(17).fontWeight(FontWeight.Medium).fontColor(Sky.text)
+          Column({ space: Space.x4 }) {
+            Text('确认解绑？')
+              .fontSize(Type.title).fontWeight(FontWeight.Medium).fontColor(Color2.label)
             Text('解绑后需要重新扫码才能使用，云端任务会停止。')
-              .fontSize(13).fontColor(Sky.textDim)
-            Row({ space: 10 }) {
+              .fontSize(Type.caption).fontColor(Color2.labelSecondary)
+            Row({ space: Space.x2 }) {
               Button('取消')
-                .layoutWeight(1).height(42).fontColor(Sky.text)
-                .backgroundColor('#12FFFFFF')
+                .layoutWeight(1).height(44).fontSize(Type.body).fontColor(Color2.label)
+                .backgroundColor(Color2.raised).borderRadius(Radius.field)
                 .onClick(() => { this.confirmUnbind = false; })
               Button('确认解绑')
-                .layoutWeight(1).height(42).fontColor(Sky.void)
-                .backgroundColor(Sky.alert)
+                .layoutWeight(1).height(44).fontSize(Type.body).fontColor('#FFFFFF')
+                .backgroundColor(Color2.danger).borderRadius(Radius.field)
                 .onClick(() => {
                   this.confirmUnbind = false;
                   this.doUnbind();
@@ -280,14 +312,14 @@ export struct SettingsPage {
             }
             .width('100%')
           }
-          .width('84%')
-          .padding(20)
-          .borderRadius(18)
-          .backgroundColor(Sky.surface)
-          .border({ width: 1, color: Sky.outline })
+          .width('86%')
+          .padding(Space.x6)
+          .borderRadius(Radius.card)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
         }
         .width('100%').height('100%')
-        .backgroundColor('#CC050914')
+        .backgroundColor('#CC05080F')
         .justifyContent(FlexAlign.Center)
       }
     }
@@ -295,31 +327,30 @@ export struct SettingsPage {
     .height('100%')
   }
 
-  /** 分组标题：卡片容器由调用方包，Builder 只负责标题，避免 ArkTS 不支持嵌套 Builder。 */
   @Builder
-  SectionTitle(title: string) {
+  GroupLabel(title: string) {
     Text(title)
-      .fontSize(12)
-      .fontColor(Sky.nebula)
+      .fontSize(Type.micro)
+      .fontColor(Color2.labelTertiary)
       .width('100%')
-      .padding({ left: 4 })
+      .padding({ left: Space.x1 })
   }
 
   @Builder
   ToggleRow(label: string, hint: string, checked: boolean, onChange: (value: boolean) => void) {
-    Row({ space: 12 }) {
+    Row({ space: Space.x3 }) {
       Column({ space: 2 }) {
-        Text(label).fontSize(14).fontColor(Sky.text)
-        Text(hint).fontSize(11).fontColor(Sky.textDim)
+        Text(label).fontSize(Type.body).fontColor(Color2.label)
+        Text(hint).fontSize(Type.micro).fontColor(Color2.labelTertiary)
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
       Toggle({ type: ToggleType.Switch, isOn: checked })
-        .selectedColor(Sky.star)
+        .selectedColor(Color2.accent)
         .onChange((value: boolean) => { onChange(value); })
     }
     .width('100%')
-    .padding({ top: 8, bottom: 8 })
+    .padding({ left: Space.x4, right: Space.x4, top: Space.x3, bottom: Space.x3 })
   }
 }

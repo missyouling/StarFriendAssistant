@@ -1,4 +1,4 @@
-import { Sky, Dimens } from '../common/Theme';
+import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
 import { LogLine, LogsResponse } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
@@ -164,27 +164,27 @@ export struct LogsTab {
   }
 
   build() {
-    Column({ space: Dimens.gap }) {
+    Column({ space: Space.x3 }) {
       Row() {
         Text('日志')
-          .fontSize(22).fontWeight(FontWeight.Bold).fontColor(Sky.text).layoutWeight(1)
+          .fontSize(Type.display).fontWeight(FontWeight.Bold).fontColor(Color2.label).layoutWeight(1)
         Text(this.lines.length + ' / ' + MAX_LINES)
-          .fontSize(11).fontColor(Sky.textDim)
+          .fontSize(Type.micro).fontColor(Color2.labelSecondary)
       }
       .width('100%')
       .padding({ top: 8, bottom: 12 })
 
       if (this.note.length > 0) {
-        Text(this.note).fontSize(12).fontColor(Sky.alert).width('100%')
+        Text(this.note).fontSize(Type.caption).fontColor(Color2.danger).width('100%')
       }
 
       if (!this.paired) {
         Column({ space: 8 }) {
-          Text('请先在「连接」页扫码绑定设备').fontSize(15).fontColor(Sky.text)
-          Text('绑定后才能查看云端任务执行记录。').fontSize(12).fontColor(Sky.textDim)
+          Text('请先在「连接」页扫码绑定设备').fontSize(Type.body).fontColor(Color2.label)
+          Text('绑定后才能查看云端任务执行记录。').fontSize(Type.caption).fontColor(Color2.labelSecondary)
         }
         .width('100%').padding(24).alignItems(HorizontalAlign.Start)
-        .borderRadius(Dimens.radius).backgroundColor(Sky.surface)
+        .borderRadius(Radius.card).backgroundColor(Color2.surface)
       } else {
         LogCard({
           lines: this.lines,
@@ -197,7 +197,7 @@ export struct LogsTab {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: Dimens.page, right: Dimens.page })
+    .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
   }
 }

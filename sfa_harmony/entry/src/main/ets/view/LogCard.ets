@@ -1,4 +1,4 @@
-import { Sky, Dimens } from '../common/Theme';
+import { Color2, Type, Radius, Space } from '../common/Theme';
 import { LogLine } from '../model/Models';
 
 /** 单卡片日志容器：等宽字体、条数统计、暂停滚动与清屏。 */
@@ -16,28 +16,28 @@ export struct LogCard {
     Column({ space: 8 }) {
       Row() {
         Text(this.lines.length + ' 条 · 上限 500')
-          .fontSize(12)
-          .fontColor(Sky.textDim)
+          .fontSize(Type.caption)
+          .fontColor(Color2.labelSecondary)
           .layoutWeight(1)
         Row({ space: 6 }) {
           Button(this.autoScroll ? '暂停滚动' : '恢复滚动')
-            .fontSize(12)
+            .fontSize(Type.caption)
             .height(30)
             .backgroundColor(Color.Transparent)
-            .fontColor(Sky.star)
+            .fontColor(Color2.accent)
             .borderWidth(1)
-            .borderColor(Sky.outline)
+            .borderColor(Color2.hairline)
             .borderRadius(10)
             .onClick(() => {
               this.onToggleScroll();
             })
           Button('清屏')
-            .fontSize(12)
+            .fontSize(Type.caption)
             .height(30)
             .backgroundColor(Color.Transparent)
-            .fontColor(Sky.star)
+            .fontColor(Color2.accent)
             .borderWidth(1)
-            .borderColor(Sky.outline)
+            .borderColor(Color2.hairline)
             .borderRadius(10)
             .onClick(() => {
               this.onClear();
@@ -51,11 +51,11 @@ export struct LogCard {
           ListItem() {
             Row({ space: 8 }) {
               Text(LogCard.time(item.ts))
-                .fontSize(11)
+                .fontSize(Type.micro)
                 .fontFamily('monospace')
-                .fontColor(Sky.textDim)
+                .fontColor(Color2.labelSecondary)
               Text(item.text)
-                .fontSize(11)
+                .fontSize(Type.micro)
                 .fontFamily('monospace')
                 .fontColor(LogCard.levelColor(item.level))
                 .layoutWeight(1)
@@ -78,9 +78,9 @@ export struct LogCard {
     }
     .width('100%')
     .height('100%')
-    .padding(Dimens.radiusSm)
-    .borderRadius(Dimens.radius)
-    .backgroundColor(Sky.surface)
+    .padding(Radius.field)
+    .borderRadius(Radius.card)
+    .backgroundColor(Color2.surface)
   }
 
   private scrollToBottom(): void {
@@ -112,12 +112,12 @@ export struct LogCard {
   private static levelColor(level: string): string {
     const upper: string = level.toUpperCase();
     if (upper.includes('ERROR') || upper.includes('FAIL')) {
-      return Sky.alert;
+      return Color2.danger;
     }
     if (upper.includes('WARN')) {
-      return Sky.comet;
+      return Color2.accent;
     }
-    return Sky.text;
+    return Color2.label;
   }
 
 }

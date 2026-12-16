@@ -1,10 +1,11 @@
 import { promptAction } from '@kit.ArkUI';
-import { Sky, Dimens } from '../common/Theme';
+import { Color2, Type, Radius, Space, Motion } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
 import { TaskSnapshot } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
+import { AppIcon } from './Icons';
 
 const STATUS_LABEL: Record<string, string> = {
   'idle': '未运行',
@@ -90,7 +91,7 @@ export struct ControlTab {
         this.capacity = task.capacity.running + ' / ' + task.capacity.max;
       }
     } catch (error) {
-      // 轮询失败保留上一次展示，避免闪烁
+      // 保留上次展示，避免闪烁
     }
   }
 
@@ -116,78 +117,87 @@ export struct ControlTab {
   build() {
     Column() {
       Text('控制')
-        .fontSize(22).fontWeight(FontWeight.Bold).fontColor(Sky.text)
-        .width('100%').padding({ top: 8, bottom: 12 })
+        .fontSize(Type.display)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Color2.label)
+        .width('100%')
+        .padding({ top: Space.x2, bottom: Space.x4 })
 
       Scroll() {
-        Column({ space: Dimens.gap }) {
+        Column({ space: Space.x3 }) {
           // 运行态卡片
-          Column({ space: 8 }) {
-            Row({ space: 8 }) {
-              Circle().width(8).height(8)
-                .fill(this.status === 'running' ? Sky.aurora : Sky.star)
+          Column({ space: Space.x3 }) {
+            Row({ space: Space.x2 }) {
+              Circle()
+                .width(8).height(8)
+                .fill(this.status === 'running' ? Color2.ok : Color2.labelTertiary)
               Text(STATUS_LABEL[this.status] ?? this.status)
-                .fontSize(18).fontWeight(FontWeight.Medium).fontColor(Sky.text)
-              Blank()
-              Text(this.capacity.length > 0 ? '并发 ' + this.capacity : '')
-                .fontSize(11).fontColor(Sky.textDim)
+                .fontSize(Type.title)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Color2.label)
+                .layoutWeight(1)
+              if (this.capacity.length > 0) {
+                Text('并发 ' + this.capacity)
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelSecondary)
+              }
             }
             .width('100%')
 
-            Text('隧道 ' + (this.online ? '在线' : '离线') + '　·　' +
-              (this.message.length > 0 ? this.message : '暂无任务消息'))
-              .fontSize(12).fontColor(Sky.textDim).width('100%')
+            Divider().color(Color2.separator)
+
+            Row() {
+              this.InfoCell('隧道', this.online ? '在线' : '离线',
+                this.online ? Color2.ok : Color2.labelSecondary)
+              this.InfoCell('任务', this.message.length > 0 ? this.message : '—',
+                Color2.labelSecondary)
+            }
+            .width('100%')
           }
           .width('100%')
-          .padding(18)
-          .borderRadius(18)
-          .border({ width: 1, color: '#1FFFFFFF' })
-          .linearGradient({
-            angle: 135,
-            colors: [[ControlTab.alpha(this.status === 'running' ? Sky.aurora : Sky.star, 0.16), 0.0],
-              [Sky.surface, 1.0]],
-          })
+          .padding(Space.x4)
+          .borderRadius(Radius.card)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
 
           if (!this.online) {
             Text('隧道未在线，请先在「连接」页启动隧道。')
-              .fontSize(12).fontColor(Sky.alert).width('100%')
-              .padding(10).borderRadius(10).backgroundColor('#26FF7B72')
+              .fontSize(Type.caption)
+              .fontColor(Color2.warn)
+              .width('100%')
+              .padding(Space.x3)
+              .borderRadius(Radius.field)
+              .backgroundColor('#1AF5A524')
           }
           if (this.note.length > 0) {
-            Text(this.note).fontSize(12).fontColor(Sky.alert).width('100%')
+            Text(this.note).fontSize(Type.caption).fontColor(Color2.danger).width('100%')
           }
 
-          // 主操作：启动
+          // 主操作
           Button('启动任务')
-            .width('100%').height(48).fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor(Sky.void).backgroundColor(Sky.star).borderRadius(14)
+            .width('100%').height(50).fontSize(Type.body).fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF').backgroundColor(Color2.accent)
+            .borderRadius(Radius.pill)
             .enabled(this.online && !this.busy)
             .opacity(this.online ? 1 : 0.4)
             .onClick(() => { this.act('start', '已发送启动请求'); })
 
-          // 次操作：停止 / 重启
-          Row({ space: 10 }) {
-            Button('停止任务')
-              .layoutWeight(1).height(46).fontSize(14).fontColor(Sky.text)
-              .backgroundColor('#12FFFFFF').borderRadius(14)
-              .enabled(!this.busy)
-              .onClick(() => { this.act('stop', '已发送停止请求'); })
-            Button('重启任务')
-              .layoutWeight(1).height(46).fontSize(14).fontColor(Sky.text)
-              .backgroundColor('#12FFFFFF').borderRadius(14)
-              .enabled(this.online && !this.busy)
-              .opacity(this.online ? 1 : 0.4)
-              .onClick(() => { this.act('restart', '已发送重启请求'); })
+          // 次操作
+          Row({ space: Space.x3 }) {
+            this.SecondaryButton('stop', '停止任务', true, () => {
+              this.act('stop', '已发送停止请求');
+            })
+            this.SecondaryButton('restart', '重启任务', this.online, () => {
+              this.act('restart', '已发送重启请求');
+            })
           }
           .width('100%')
 
           Text('重启会先干净停止再启动，用于任务卡住时恢复。')
-            .fontSize(11).fontColor(Sky.textDim).width('100%')
-
-          Blank().height(8)
+            .fontSize(Type.micro).fontColor(Color2.labelTertiary).width('100%')
         }
         .width('100%')
-        .padding({ bottom: 12 })
+        .padding({ bottom: Space.x4 })
       }
       .layoutWeight(1)
       .width('100%')
@@ -196,11 +206,33 @@ export struct ControlTab {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: Dimens.page, right: Dimens.page })
+    .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
   }
 
-  private static alpha(hex: string, a: number): string {
-    return '#' + Math.round(a * 255).toString(16).padStart(2, '0') + hex.substring(1);
+  @Builder
+  InfoCell(title: string, value: string, valueColor: string) {
+    Column({ space: 3 }) {
+      Text(title).fontSize(Type.micro).fontColor(Color2.labelTertiary)
+      Text(value).fontSize(Type.caption).fontColor(valueColor)
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  SecondaryButton(kind: string, label: string, enabled: boolean, action: () => void) {
+    Row({ space: Space.x2 }) {
+      AppIcon({ kind: kind, iconSize: 16, color: Color2.label })
+      Text(label).fontSize(Type.caption).fontColor(Color2.label)
+    }
+    .layoutWeight(1)
+    .height(46)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(Radius.field)
+    .backgroundColor(Color2.raised)
+    .opacity(enabled ? 1 : 0.4)
+    .enabled(enabled && !this.busy)
+    .onClick(action)
   }
 }

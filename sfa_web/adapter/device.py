@@ -84,8 +84,46 @@ class Device:
     def _interrupted(self) -> bool:
         return self.stop.is_set()
 
+    # 需要自动重连的错误特征：hdc server 重启后不会保留 tconn 状态
+    _RECONNECT_HINTS = ("need connect-key", "device not founded", "device not found",
+                        "connect failed", "offline")
+
+    def _port_listening(self) -> bool:
+        """当前隧道端口是否在监听：只有隧道在线才值得重连。"""
+        if not self.address or ":" not in self.address:
+            return False
+        try:
+            port = int(self.address.rsplit(":", 1)[1])
+        except (TypeError, ValueError):
+            return False
+        import socket as _socket
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as probe:
+            probe.settimeout(1.0)
+            return probe.connect_ex(("127.0.0.1", port)) == 0
+
+    def _maybe_reconnect(self, output: str) -> bool:
+        """检测到连接失效且隧道端口在监听时，补一次 tconn。
+
+        为什么需要：容器重建 / hdc server 重启后，之前 tconn 的会话全部丢失，
+        后续命令统一报 need connect-key，表现为"隧道明明在线却控制不了手机"。
+        这里只补一次，避免失败时形成重连风暴。
+        """
+        if not self.address:
+            return False
+        low = output.lower()
+        if not any(hint in low for hint in self._RECONNECT_HINTS):
+            return False
+        if not self._port_listening():
+            return False
+        try:
+            self._note(f"检测到连接失效，自动重连 {self.address}")
+            self.command("tconn", self.address, timeout=10, _retry=False)
+            return True
+        except Exception:
+            return False
+
     def command(self, *args, timeout: float = 25, check_output: bool = True,
-                executable: str | None = None) -> str:
+                executable: str | None = None, _retry: bool = True) -> str:
         if self._interrupted():
             raise InterruptedError("任务已停止")
         cmd = [executable or self.hdc]
@@ -111,7 +149,13 @@ class Device:
         ).strip()
         if re.search(r"\bConnect server failed\b", output, re.I):
             raise HdcServerUnavailable(output)
-        if proc.returncode or (check_output and ERROR_WORDS.search(re.sub("No Error", "", output, flags=re.I))):
+        failed = bool(proc.returncode) or bool(
+            check_output and ERROR_WORDS.search(re.sub("No Error", "", output, flags=re.I)))
+        if failed and _retry and self._maybe_reconnect(output):
+            # 重连成功，原命令重试一次
+            return self.command(*args, timeout=timeout, check_output=check_output,
+                                executable=executable, _retry=False)
+        if failed:
             raise RuntimeError(output or "hdc 命令失败")
         return output
 

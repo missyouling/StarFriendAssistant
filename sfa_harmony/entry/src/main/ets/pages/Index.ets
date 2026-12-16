@@ -1,11 +1,10 @@
 import { common } from '@kit.AbilityKit';
-import { Sky, Dimens } from '../common/Theme';
+import { Color2, Type, Radius, Space } from '../common/Theme';
 import { SettingsStore } from '../service/Storage';
 import { NetworkWatcher } from '../service/NetworkWatcher';
 import { Credential } from '../service/Credential';
 import { TunnelBridge } from '../service/TunnelBridge';
 import { KeepAlive } from '../service/KeepAlive';
-import { AppLifecycle } from '../service/AppLifecycle';
 import { TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { ControlTab } from '../view/ControlTab';
@@ -14,10 +13,11 @@ import { SettingsPage } from '../view/SettingsPage';
 import { AppIcon } from '../view/Icons';
 
 /**
- * 三段式布局：顶栏（固定） + 中部（Scroll.layoutWeight(1)） + 底栏（固定）。
+ * 三段式外壳：顶栏（各页自带） + 内容（layoutWeight 1） + 底部 Tab。
  *
- * 关键约束：中部区域必须自己承担滚动，绝不能让内容溢出到导航栏下方。
- * 底栏用 expandSafeArea 适配手势条，顶栏适配状态栏。
+ * 依据 appllama 技能：
+ *  - Tab 切换每天 100+ 次 → 用平台默认，不加自定义过渡动画
+ *  - 底栏用 hairlines 分割，选中态为 accentSoft 胶囊
  */
 @Entry
 @Component
@@ -53,8 +53,7 @@ struct Index {
     if (!this.autoReconnect) {
       return;
     }
-    const snapshot = TunnelBridge.status();
-    if (snapshot.phase !== TunnelPhase.RUNNING) {
+    if (TunnelBridge.status().phase !== TunnelPhase.RUNNING) {
       return;
     }
     const tunnel = await Credential.tunnel();
@@ -71,8 +70,8 @@ struct Index {
     params.tls = tunnel.tls;
     params.remote_port = tunnel.remote_port;
     params.local_ip = this.hostIp.trim().length > 0 ? this.hostIp.trim() : '127.0.0.1';
-    const portValue: number = Number.parseInt(this.port, 10);
-    const localPort: number = Number.isNaN(portValue) ? 42555 : portValue;
+    const value: number = Number.parseInt(this.port, 10);
+    const localPort: number = Number.isNaN(value) ? 42555 : value;
     params.hdc_port = localPort;
     params.proxy_metadatas = tunnel.proxy_metadatas;
     const ctx = getContext(this) as common.UIAbilityContext;
@@ -105,17 +104,15 @@ struct Index {
 
   build() {
     Stack() {
-      // 深空底
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           angle: 180,
-          colors: [[Sky.void, 0.0], [Sky.deep, 0.5], ['#0A0F1E', 1.0]],
+          colors: [[Color2.canvas, 0.0], [Color2.canvasDeep, 1.0]],
         })
 
       if (this.showSettings) {
-        // 设置二级页：独立满屏，自带返回
         SettingsPage({
           hostIp: this.hostIp,
           port: this.port,
@@ -126,7 +123,6 @@ struct Index {
         })
       } else {
         Column() {
-          // ---------- 中部内容区：自己滚动，绝不影响底栏 ----------
           Stack() {
             if (this.tab === 0) {
               ConnectTab({
@@ -147,17 +143,17 @@ struct Index {
           .layoutWeight(1)
           .clip(true)
 
-          // ---------- 底部导航栏：固定高度 + 手势条安全区 ----------
+          // 底栏：hairline 顶线 + 选中胶囊
           Row() {
-            this.TabItem(0, 'connect', '连接')
-            this.TabItem(1, 'control', '控制')
+            this.TabItem(0, 'link', '连接')
+            this.TabItem(1, 'play', '控制')
             this.TabItem(2, 'logs', '日志')
           }
           .width('100%')
-          .height(58)
-          .padding({ left: 12, right: 12 })
-          .backgroundColor('#E60B1224')
-          .border({ width: { top: 1 }, color: Sky.outline })
+          .height(56)
+          .padding({ left: Space.x2, right: Space.x2 })
+          .backgroundColor('#F20A1020')
+          .border({ width: { top: 1 }, color: Color2.hairline })
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         }
         .width('100%')
@@ -173,20 +169,19 @@ struct Index {
     Column({ space: 3 }) {
       AppIcon({
         kind: kind,
-        iconSize: 22,
-        color: this.tab === index ? Sky.star : Sky.textDim,
-        active: this.tab === index,
+        iconSize: 21,
+        color: this.tab === index ? Color2.accent : Color2.labelSecondary,
       })
       Text(label)
         .fontSize(10)
-        .fontColor(this.tab === index ? Sky.star : Sky.textDim)
+        .fontColor(this.tab === index ? Color2.accent : Color2.labelSecondary)
         .fontWeight(this.tab === index ? FontWeight.Medium : FontWeight.Normal)
     }
     .layoutWeight(1)
-    .height(50)
+    .height(48)
     .justifyContent(FlexAlign.Center)
-    .borderRadius(14)
-    .backgroundColor(this.tab === index ? '#1F6C8CFF' : Color.Transparent)
+    .borderRadius(Radius.field)
+    .backgroundColor(this.tab === index ? Color2.accentSoft : Color.Transparent)
     .onClick(() => {
       if (this.tab !== index) {
         this.tab = index;
