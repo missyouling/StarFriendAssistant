@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
@@ -17,15 +17,20 @@ from .links import apk_info
 router = APIRouter(prefix="/app")
 
 
+# 容器默认 UTC，直接 fromtimestamp 会比北京时间慢 8 小时。
+# 统一用固定偏移而不是 zoneinfo：避免镜像缺 tzdata 时抛 ZoneInfoNotFoundError。
+_CST = timezone(timedelta(hours=8))
+
+
 def _fmt_ts(value) -> str:
-    """把 Unix 秒格式化成可读本地时间；0/空值显示"尚无"。"""
+    """把 Unix 秒格式化成北京时间（UTC+8）；0/空值显示"尚无"。"""
     try:
         stamp = int(value or 0)
     except (TypeError, ValueError):
         return "尚无"
     if stamp <= 0:
         return "尚无"
-    return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.fromtimestamp(stamp, _CST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _guard(request: Request):

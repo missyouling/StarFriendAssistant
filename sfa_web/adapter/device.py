@@ -213,17 +213,33 @@ class Device:
             yield from Device.layout_nodes(child)
 
     def foreground_bundles(self) -> set[str]:
+        """取当前前台应用包名。
+
+        真机实测（Mate 80 / API 26）：dumpLayout 的**根节点没有 bundleName**，
+        真正带包名的是下一层的 WindowScene 节点，且只有前台窗口 focused=true。
+        早期实现只认 type == "root"，因此在真机上永远取不到，会误报"未能确认前台应用"。
+        这里改为：任意节点只要 focused=true 且有 bundleName 就算前台，
+        并用 WindowScene 兜底（部分系统版本不置 focused）。
+        """
         data = self.window_layout()
         if self._focused_root(data, "ScreenLockRootComponent"):
             raise RuntimeError("设备处于锁屏状态")
-        found: set[str] = set()
+
+        focused: set[str] = set()
+        scenes: set[str] = set()
         for node in self.layout_nodes(data):
             attrs = node.get("attributes") or {}
-            if (str(attrs.get("type", "")).lower() == "root"
-                    and str(attrs.get("focused", "")).lower() == "true"
-                    and str(attrs.get("visible", "true")).lower() != "false"
-                    and attrs.get("bundleName")):
-                found.add(str(attrs["bundleName"]))
+            bundle = str(attrs.get("bundleName") or "").strip()
+            if not bundle:
+                continue
+            if str(attrs.get("visible", "true")).lower() == "false":
+                continue
+            if str(attrs.get("focused", "")).lower() == "true":
+                focused.add(bundle)
+            if "windowscene" in str(attrs.get("type", "")).lower():
+                scenes.add(bundle)
+
+        found: set[str] = focused if focused else scenes
         if self._focused_root(data, "SCBDesktop_Flex_Desktop"):
             found.add("com.ohos.sceneboard.desktop")
         if not found:
