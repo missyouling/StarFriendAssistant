@@ -40,6 +40,8 @@ def _csv(key: str, default: str = "") -> tuple[str, ...]:
 class Settings:
     # ---- 存储 ----
     data_dir: Path
+    internal_token: str
+    private_dir: Path
     db_path: Path
     # ---- 会话 ----
     secret_key: str
@@ -90,6 +92,8 @@ def _build() -> Settings:
     secret = _str("SFA_SECRET_KEY")
     return Settings(
         data_dir=data_dir,
+        internal_token=_str("SFA_INTERNAL_TOKEN", ""),
+        private_dir=Path(_str("SFA_PRIVATE_DIR", "/srv/sfa/private")).expanduser(),
         db_path=Path(_str("SFA_DB", str(data_dir / "sfa.db"))).expanduser(),
         secret_key=secret or secrets.token_urlsafe(48),
         session_max_age=_int("SFA_SESSION_MAX_AGE", 14 * 24 * 3600),

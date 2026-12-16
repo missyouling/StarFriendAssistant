@@ -130,7 +130,8 @@ jobs:
             ${SYSROOT_INC:+-I"$SYSROOT_INC"} \
             --sysroot="$(find "$OHOS_NATIVE" -maxdepth 4 -type d -path "*sysroot" | head -1)" \
             -o "$GITHUB_WORKSPACE/build/libfrpcbridge.so" \
-            -lpthread -ldl -lm
+            -lpthread -ldl -lm \
+            -lace_napi.z
           ls -lh "$GITHUB_WORKSPACE/build/libfrpcbridge.so"
           file "$GITHUB_WORKSPACE/build/libfrpcbridge.so"
 
@@ -173,7 +174,12 @@ jobs:
             echo "::error::存在非白名单依赖：$UNKNOWN"
             exit 1
           fi
-          echo "NEEDED 白名单校验通过"
+          # 显式链接 -lace_napi.z 后，它必须出现在 NEEDED 里，否则运行时 N-API 符号解析不到
+          if ! echo "$NEEDED_ALL" | grep -q "libace_napi.z.so"; then
+            echo "::error::未链接 libace_napi.z.so，ArkTS 侧 import 会失败"
+            exit 1
+          fi
+          echo "NEEDED 白名单校验通过（含 libace_napi.z.so）"
 
           # N-API 注册函数必须存在，否则 ArkTS import 拿不到模块
           echo "== NAPI 注册 =="
