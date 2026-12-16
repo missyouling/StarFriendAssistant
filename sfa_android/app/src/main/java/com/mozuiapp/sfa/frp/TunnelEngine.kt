@@ -32,13 +32,20 @@ class FrpcBridge : TunnelEngine {
     override fun recentLog(cacheDir: String, lines: Int): String =
         invokeInt("recentLog", cacheDir, lines) ?: ""
 
+    /**
+     * gomobile 把 Go 的 int 参数绑定成 Java 的 long（javap 实测：
+     * `recentLog(java.lang.String, long)`），所以反射必须按 Long 找。
+     * 早期版本按 Int 找，方法永远匹配不到、静默返回空串——
+     * 这就是真机上"隧道诊断日志一直暂无"的直接原因。
+     */
     private fun invokeInt(name: String, text: String, number: Int): String? = runCatching {
         val method = clazz?.methods?.firstOrNull {
             it.name == name && it.parameterCount == 2 &&
                 it.parameterTypes[0] == String::class.java &&
-                it.parameterTypes[1] == Int::class.javaPrimitiveType
+                (it.parameterTypes[1] == Long::class.javaPrimitiveType ||
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType)
         } ?: return null
-        method.invoke(null, text, number) as? String
+        method.invoke(null, text, number.toLong()) as? String
     }.getOrNull()
 
     private fun invoke(name: String, vararg args: Any): String? = runCatching {
