@@ -353,11 +353,23 @@ class Device:
         return "disabled"
 
     # ------------------------------------------------------------------ 输入
-    def _input(self, *args: str) -> str:
-        return self.command("shell", "uitest", "uiInput", *args)
+    def _input(self, *args: str, timeout: float = 25) -> str:
+        return self.command("shell", "uitest", "uiInput", *args, timeout=timeout)
 
     def click(self, x: int, y: int) -> str:
-        return self._input("click", str(x), str(y))
+        """单点。真机批量播种时 hdc 偶发超时，给足超时并重试一次。
+
+        超时只在"命令没返回"时发生，点击本身可能已生效；
+        重试一次是幂等的（同一坐标），不会造成重复操作。
+        """
+        for attempt in range(2):
+            try:
+                return self._input("click", str(x), str(y), timeout=45)
+            except (TimeoutError, RuntimeError) as exc:
+                if attempt or self._interrupted():
+                    raise
+                self._note(f"点击 {x},{y} 超时，重试一次：{exc}")
+        return ""
 
     def swipe(self, box) -> str:
         left, top, right, bottom = box

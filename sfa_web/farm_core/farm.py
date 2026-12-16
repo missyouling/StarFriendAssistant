@@ -1812,11 +1812,35 @@ class FarmRunner:
         # 这里改为集合比较：地块清单是集合语义，顺序无意义。
         current = [list(p) for p in detected]
         if old is not None and not force:
-            if sorted(map(tuple, old)) != sorted(map(tuple, current)):
-                so, sc = set(map(tuple, old)), set(map(tuple, current))
-                self.log(f'今日记录 {len(old)} 格，本次检出 {len(current)} 格；'
-                         f'缺少 {sorted(so - sc)}，多出 {sorted(sc - so)}。')
-                raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
+            so, sc = set(map(tuple, old)), set(map(tuple, current))
+            if so != sc:
+                # 成熟作物的花叶会盖住地块边缘，使个别已解锁格子被误判成草地
+                # （实测满作物时 (0,0)/(0,1) 被判 {False}）。
+                # 只要本次检出是今日记录的真子集、没有多出新格子，
+                # 且当前画面确认为无遮挡花园，就沿用今日锚点继续，
+                # 不因遮挡误报"地块变化"中断任务。
+                # 收成空地后 strict 检测会重新复核 16 格精度。
+                subset = sc and sc < so
+                garden_ok = False
+                if subset:
+                    try:
+                        frame = self.vision.bgr(image)
+                        garden_ok = (self.vision.is_garden_frame(frame)
+                                     and self.vision.clear_garden_frame(
+                                         image, frame, anchor_confirmed=True))
+                    except Exception:  # noqa: BLE001
+                        garden_ok = False
+                if subset and garden_ok:
+                    self.log(f'本次检出 {len(current)} 格是今日 {len(old)} 格的子集'
+                             f'（{sorted(so - sc)} 被作物遮挡），沿用今日锚点继续；'
+                             f'收成空地后会重新复核。')
+                    detected = [tuple(point) for point in old]
+                    current = [list(p) for p in detected]
+                else:
+                    self.log(f'今日记录 {len(old)} 格，本次检出 {len(current)} 格；'
+                             f'缺少 {sorted(so - sc)}，多出 {sorted(sc - so)}。')
+                    raise FarmStopped('当前地块与今日检测结果不一致；'
+                                      '请确认地块变化后点击“重新检测地块”。')
         if used_model:
             self.log(f'地块视觉补识别（Beta）：两帧或以上确认 {len(hidden)} 块被遮挡的地，仅用于本轮。')
         save_grid = (force or old is None or (legacy and not used_saved_plots)) and not used_model

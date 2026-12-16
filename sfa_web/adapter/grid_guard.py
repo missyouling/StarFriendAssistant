@@ -73,32 +73,52 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
         original = vision.board_layout
 
         def guarded(image, force=False, *, normalized_frame=None):
-            # 先让 main 自己尝试（空地/正常画面仍走原生路径，保持行为一致）
+            """分层定位：原生优先 → 标定兜底 → 都失败才报错。
+
+            为什么要分层：游戏会平移/缩放花园视角（实测视角变过后
+            标定值会让地块中心出屏），所以标定值不能无条件优先；
+            但原生 ground_match 在满作物时又会误命中（返回出屏布局），
+            所以原生结果也必须校验。
+            """
+            frame = normalized_frame if normalized_frame is not None \
+                else vision.bgr(image)
+
+            def valid(candidate):
+                try:
+                    return (candidate is not None
+                            and farm_board.board_centers_are_safe(candidate, frame)
+                            and farm_board.board_is_visible(candidate, frame))
+                except Exception:  # noqa: BLE001
+                    return False
+
+            saved_error = None
+            # 第一层：main 原生检测（能自适应视角变化）
             try:
-                return original(image, force=force, normalized_frame=normalized_frame)
-            except Exception as exc:  # noqa: BLE001 - 仅在校准存在时兜底
+                native = original(image, force=force, normalized_frame=frame)
+                if valid(native):
+                    return native
+                log("原生定位结果出屏（可能误命中），尝试标定值")
+            except Exception as exc:  # noqa: BLE001
                 if not _is_position_error(exc):
                     raise
-                # 兜底：确认是花园画面后，用已校准布局
+                saved_error = exc
+
+            # 第二层：已校准布局（视角未变时最准）
+            if valid(layout):
+                tracked = None
                 try:
-                    # 注意：normalized_frame 是 numpy 数组，不能用 `or` 判断真假
-                    # （会触发 "truth value of an array is ambiguous"）。
-                    frame = normalized_frame if normalized_frame is not None \
-                        else vision.bgr(image)
-                    if not vision.is_garden_frame(frame):
-                        log("画面不是花园，不用校准网格兜底")
-                        raise exc from None
-                except Exception as guard_exc:
-                    if guard_exc is exc:
-                        raise
-                    log(f"花园判定异常，不兜底：{type(guard_exc).__name__}: {guard_exc}")
-                    raise exc from None
-                log(f"模板匹配未达标（{type(exc).__name__}，force={force}），改用已校准网格继续")
-                vision.verified_garden_frame = (image, layout)
-                vision.verified_from_outfit_profile = False
-                vision.verified_unchanged_outfit_pose = False
-                vision.verified_from_runtime_cache = False
-                return layout
+                    tracked = vision.track_confirmed_layout(frame, layout)
+                except Exception:  # noqa: BLE001
+                    tracked = None
+                chosen = tracked if valid(tracked) else layout
+                vision.remember_verified_frame(image, chosen)
+                log("改用已校准网格")
+                return chosen
+
+            # 第三层：都不可用
+            if saved_error is not None:
+                raise saved_error
+            raise _position_error("原生与标定布局都无法在当前画面确认地块位置")
 
         vision.board_layout = guarded
         log(f"已启用已校准网格：x={board[0]:.0f} y={board[1]:.0f} "
@@ -107,6 +127,15 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
     except Exception as exc:  # noqa: BLE001 - 护栏失败要降级到 main 原逻辑
         log(f"启用已校准网格失败，回退模板匹配：{type(exc).__name__}: {exc}")
         return False
+
+
+def _position_error(message: str) -> BaseException:
+    """构造 main 的定位异常（保持异常类型一致，便于上层识别）。"""
+    try:
+        farm = _farm_module()
+        return farm.GardenPositionUnavailable(message)
+    except Exception:  # noqa: BLE001
+        return RuntimeError(message)
 
 
 def _is_position_error(exc: BaseException) -> bool:
