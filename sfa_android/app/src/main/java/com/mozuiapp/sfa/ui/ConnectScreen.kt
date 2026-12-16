@@ -95,6 +95,7 @@ fun ConnectScreen(
     var probeResults by remember { mutableStateOf<List<com.mozuiapp.sfa.ui.ProbeResult>>(emptyList()) }
     var probing by remember { mutableStateOf(false) }
     var diagText by remember { mutableStateOf("") }
+    var dialSummary by remember { mutableStateOf("") }
     var diagOpen by remember { mutableStateOf(false) }
 
     fun runProbe() {
@@ -112,18 +113,28 @@ fun ConnectScreen(
                 if (host.isNotBlank() && host != "127.0.0.1") {
                     list += com.mozuiapp.sfa.ui.PortProbe.probe(host, localPort)
                 }
+                // 对照组：能通说明容器出网正常，那么端口 ECONNREFUSED 就是真的没人监听
+                list += com.mozuiapp.sfa.ui.PortProbe.control()
                 list
             }
             probeResults = results
             probing = false
+            // 探测失败自动展开诊断，省掉手动点这一步
+            if (results.any { !it.reachable }) {
+                diagOpen = true
+                loadDiag()
+            }
         }
     }
 
     fun loadDiag() {
         scope.launch {
-            diagText = withContext(Dispatchers.IO) {
-                com.mozuiapp.sfa.frp.TunnelStateHolder.recentLog(context, 40)
+            val pair = withContext(Dispatchers.IO) {
+                com.mozuiapp.sfa.frp.TunnelStateHolder.recentLog(context, 60) to
+                    com.mozuiapp.sfa.frp.TunnelStateHolder.dialSummary(context)
             }
+            diagText = pair.first
+            dialSummary = pair.second
         }
     }
 
@@ -405,6 +416,23 @@ fun ConnectScreen(
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                         color = if (result.reachable) Sky.Aurora else Sky.Alert,
+                    )
+                }
+                val verdict = com.mozuiapp.sfa.ui.PortProbe.verdict(probeResults)
+                if (verdict.isNotBlank()) {
+                    Text(verdict, style = MaterialTheme.typography.bodySmall, color = Sky.Comet)
+                }
+                if (dialSummary.isNotBlank()) {
+                    Text(
+                        "frpc 拨号记录：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Sky.TextDim,
+                    )
+                    Text(
+                        dialSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        color = Sky.Alert,
                     )
                 }
             }

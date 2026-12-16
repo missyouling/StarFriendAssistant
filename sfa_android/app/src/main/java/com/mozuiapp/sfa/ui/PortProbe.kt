@@ -58,4 +58,35 @@ object PortProbe {
     }
 
     private fun elapsedMs(startedNano: Long): Long = (System.nanoTime() - startedNano) / 1_000_000
+
+    /** 对照组：公网 HTTPS。它能通说明容器 TCP 出网正常，ECONNREFUSED 就是真的没人监听。 */
+    fun control(): ProbeResult = probe(CONTROL_HOST, CONTROL_PORT)
+
+    /**
+     * 把三行结果归纳成一句可执行结论。
+     *
+     * ECONNREFUSED（收到 RST）与 ETIMEDOUT/ENETUNREACH（丢包）语义不同：
+     * 前者说明路径通、端口没进程；后者才是网络隔离。
+     */
+    fun verdict(results: List<ProbeResult>): String {
+        if (results.isEmpty()) return ""
+        val control = results.firstOrNull { it.target.startsWith(CONTROL_HOST) }
+        val targets = results.filter { !it.target.startsWith(CONTROL_HOST) }
+        if (control != null && !control.reachable) {
+            return "容器自身出网异常（对照组不可达），先检查网络权限或代理"
+        }
+        if (targets.isEmpty()) return ""
+        if (targets.any { it.reachable }) {
+            return "目标端口可达，隧道应能建立；若仍离线请展开诊断日志看 hdc 握手"
+        }
+        val refused = targets.all { it.detail.contains("ECONNREFUSED") }
+        return if (refused) {
+            "路径可达但端口无人监听：请在手机「开发者选项 → 无线调试」核对当前 IP:端口（端口每次重开调试都会变）"
+        } else {
+            "目标不可达：可能是局域网被隔离，请对照诊断日志确认"
+        }
+    }
+
+    private const val CONTROL_HOST = "sky.mozuiapp.com"
+    private const val CONTROL_PORT = 443
 }

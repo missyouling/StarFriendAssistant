@@ -81,6 +81,22 @@ object TunnelStateHolder {
     fun recentLog(context: Context, lines: Int = 40): String =
         runCatching { engine.recentLog(context.cacheDir.absolutePath, lines) }.getOrNull() ?: ""
 
+    /**
+     * 只挑出与"拨号本机端口"相关的行。
+     *
+     * frpc 收到 frps 转来的连接后会去 dial 本机端口，失败只写进自己的日志；
+     * 这一段比 App 自己的 Socket 探测更权威，因为它就是实际转发时的报错。
+     */
+    fun dialSummary(context: Context): String {
+        val raw = recentLog(context, 200)
+        if (raw.isBlank()) return ""
+        val keys = listOf("dial", "refused", "start error", "proxy", "connect to local")
+        val hits = raw.lines()
+            .filter { line -> keys.any { line.contains(it, ignoreCase = true) } }
+            .takeLast(6)
+        return hits.joinToString("\n")
+    }
+
     private fun describeProbe(probe: JSONObject): String {
         val target = probe.optString("target")
         val ok = probe.optBoolean("ok")
