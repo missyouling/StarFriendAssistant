@@ -1,12 +1,39 @@
 // Package main 把 frpcbridge 暴露成 C ABI，供鸿蒙 N-API 桥接层直接调用。
 //
-// 为什么用 c-archive 而不是 c-shared：
-// 鸿蒙的 musl 加载器对 c-shared 的 TLS/构造段兼容性不稳定，
-// 改成静态库 + 自己编一个 .so，符号与依赖完全由我们控制。
+// 关键约束：必须 buildmode=c-archive，而它强制要求 cgo。
+// Go runtime 在 linux/arm64 上对 cgo TLS 用 initial-exec 模型
+// （go.o 里 runtime.tls_g 的 TLSIE 重定位），鸿蒙 musl 的 dlopen 无法满足，
+// 加载时报 "initial-exec TLS resolves to dynamic definition" 后失败。
+//
+// 但真正的业务代码（frpcbridge → frp 客户端）本身不需要 cgo：
+// 这里只用 cgo 来导出 C 符号，所有网络/文件操作都是纯 Go。
 package main
 
 /*
 #include <stdlib.h>
+#include "node_api.h"
+
+// 把 N-API 方法注册进 exports。用 C 实现，避免引入 C++ 运行时。
+napi_value SfaStart(napi_env env, napi_callback_info info);
+napi_value SfaStop(napi_env env, napi_callback_info info);
+napi_value SfaStatus(napi_env env, napi_callback_info info);
+napi_value SfaRecentLog(napi_env env, napi_callback_info info);
+napi_value SfaDiagnose(napi_env env, napi_callback_info info);
+napi_value SfaInit(napi_env env, napi_value exports);
+
+static napi_module sfaModule = {
+    .nm_version = 1,
+    .nm_flags = 0,
+    .nm_filename = NULL,
+    .nm_register_func = SfaInit,
+    .nm_modname = "frpcbridge",
+    .nm_priv = NULL,
+    .reserved = {0},
+};
+
+__attribute__((constructor)) static void RegisterSfaModule(void) {
+  napi_module_register(&sfaModule);
+}
 */
 import "C"
 
@@ -21,7 +48,6 @@ import (
 func sfa_start(configJSON *C.char) *C.char {
 	out, err := frpcbridge.Start(C.GoString(configJSON))
 	if err != nil {
-		// C ABI 只有一个返回值：把错误也编码成 JSON，避免 ArkTS 侧无法区分成败
 		body, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
 		return C.CString(string(body))
 	}
