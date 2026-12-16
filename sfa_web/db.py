@@ -108,6 +108,37 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+
+-- 唯一配置中心：每设备 × 每模块一份配置。
+-- revision 做乐观锁：写入必须带 expected_revision，不匹配即 409，
+-- 避免 Web 与 App 同时改同一模块时静默覆盖。
+CREATE TABLE IF NOT EXISTS device_config (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER NOT NULL,
+    module      TEXT    NOT NULL,
+    value_json  TEXT    NOT NULL DEFAULT '{}',
+    revision    INTEGER NOT NULL DEFAULT 1,
+    updated_by  TEXT    NOT NULL DEFAULT 'system',
+    updated_at  INTEGER NOT NULL,
+    UNIQUE(device_id, module)
+);
+
+CREATE INDEX IF NOT EXISTS device_config_lookup
+    ON device_config(device_id, module);
+
+-- 配置变更流水：SSE 断线重连后按 id 补齐，也用于审计。
+CREATE TABLE IF NOT EXISTS config_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id  INTEGER NOT NULL,
+    module     TEXT    NOT NULL,
+    revision   INTEGER NOT NULL,
+    value_json TEXT    NOT NULL DEFAULT '{}',
+    source     TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS config_events_lookup
+    ON config_events(device_id, id);
 """
 
 

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import codes, config, db, features, mailer, security, store, tunnel
+from .. import codes, config, config_store, db, farm_engine, features, mailer, security, store, tunnel
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -33,6 +33,24 @@ def ok(**payload: Any) -> JSONResponse:
 
 def fail(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "msg": message}, status_code=status)
+
+
+class ModuleConfigPut(BaseModel):
+    """模块配置写入体。expected_revision 为 None 时强制覆盖（仅内部用）。"""
+    value: dict[str, Any] = Field(default_factory=dict)
+    expected_revision: int | None = None
+    source: str = "web"
+
+
+def _active_device(user_id: int) -> dict[str, Any] | None:
+    """取该用户当前未撤销的设备；没有则返回 None。"""
+    with db.tx() as conn:
+        row = conn.execute(
+            "SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0"
+            " ORDER BY id DESC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def _tasks(request: Request):
@@ -127,6 +145,117 @@ async def patch_config(request: Request, body: ConfigPatch):
     db.audit("config.save", actor_type="user", actor_id=user["id"],
              detail=",".join(sorted(body.values)), ip=security.client_ip(request))
     return ok(config=merged, note="已保存，下一轮生效")
+
+
+# ---------------------------------------------------------------- 模块配置（唯一真相源）
+
+@router.get("/config/{module}")
+async def get_module_config(request: Request, module: str):
+    """读某模块配置。device 由当前用户的活动设备决定。"""
+    user = deps.actor_user(request)
+    device = _active_device(user["id"])
+    if device is None:
+        return fail("尚未绑定设备", 404)
+    record = config_store.get(device["id"], module, farm_engine.DEFAULT_CONFIG
+                              if module == "farm" else None)
+    return ok(config=record.as_dict())
+
+
+@router.put("/config/{module}")
+async def put_module_config(request: Request, module: str, body: ModuleConfigPut):
+    """写某模块配置。
+
+    expected_revision 必须与当前一致，否则 409 并带回服务端当前值，
+    调用方据此提示"已被其它端修改"。
+    """
+    user = deps.actor_user(request)
+    device = _active_device(user["id"])
+    if device is None:
+        return fail("尚未绑定设备", 404)
+    source = (body.source or "web")[:16]
+    try:
+        record = config_store.put(
+            device["id"], module, body.value,
+            expected_revision=body.expected_revision, source=source,
+        )
+    except config_store.ConfigConflict as exc:
+        return JSONResponse(
+            {"ok": False, "error": str(exc),
+             "current_revision": exc.current_revision, "current": exc.current},
+            status_code=409,
+        )
+    db.audit("config.module.save", actor_type="user", actor_id=user["id"],
+             detail=f"{module}@r{record.revision}", ip=security.client_ip(request))
+    return ok(config=record.as_dict())
+
+
+@router.get("/config/{module}/events")
+async def config_events(request: Request, module: str, after: int = 0):
+    """按游标取变更事件：鸿蒙 App 用这个做按需同步，不维持 SSE。"""
+    user = deps.actor_user(request)
+    device = _active_device(user["id"])
+    if device is None:
+        return fail("尚未绑定设备", 404)
+    events = [e for e in config_store.events_since(device["id"], after) if e["module"] == module]
+    return ok(events=events, latest=config_store.latest_event_id(device["id"]))
+
+
+@router.get("/config/{module}/stream")
+async def config_stream(request: Request, module: str, after: int = 0):
+    """SSE 实时推送：仅 Web 端使用。App 端改用 /events 按需拉取（省电）。"""
+    user = deps.actor_user(request)
+    device = _active_device(user["id"])
+    if device is None:
+        return fail("尚未绑定设备", 404)
+    device_id = device["id"]
+
+    async def gen():
+        cursor = after
+        idle = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            events = [e for e in config_store.events_since(device_id, cursor)
+                      if e["module"] == module]
+            if events:
+                cursor = events[-1]["id"]
+                idle = 0
+                for event in events:
+                    payload = json.dumps(event, ensure_ascii=False)
+                    yield f"id: {event['id']}\ndata: {payload}\n\n"
+            else:
+                idle += 1
+                if idle % 15 == 0:
+                    yield ": keepalive\n\n"
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- 实时指标
+
+@router.get("/metrics")
+async def metrics(request: Request):
+    """顶部看板数据：隧道 / 在线 / 并行 / 当前操作 / 总开关。"""
+    user = deps.actor_user(request)
+    device = _active_device(user["id"])
+    manager = _tasks(request)
+    capacity = manager.capacity()
+    task = manager.status(user["id"])
+    farm = config_store.get(device["id"], "farm", farm_engine.DEFAULT_CONFIG) if device else None
+    link = tunnel.link_status(user["id"]) if device else {"online": False}
+    return ok(
+        tunnel_online=bool(link.get("online")),
+        online_devices=1 if link.get("online") else 0,
+        parallel=capacity.get("running", 0),
+        parallel_max=capacity.get("max", 0),
+        current_action=(task or {}).get("message", "") or "空闲",
+        farm_enabled=bool((farm.value if farm else {}).get("enabled", False)),
+        farm_revision=(farm.revision if farm else 0),
+        task=task,
+    )
 
 
 # ---------------------------------------------------------------- 任务
