@@ -8,49 +8,127 @@ import { Redactor } from '../common/Redactor';
 
 const TAG: string = 'SfaKeepAlive';
 const DOMAIN: number = 0x0001;
+
+/** 8000Hz 单声道 S16LE：最低功耗组合，同时避开系统对高采样率的额外开销。 */
 const SAMPLE_RATE: number = 8000;
+/** 单次写入 2 秒音频，降低回调频率（省电关键）。 */
+const BUFFER_SECONDS: number = 2;
+/** 极小非零底噪，避免全零 PCM 被系统判定为无效播放而冻结长时任务。 */
+const DITHER_AMPLITUDE: number = 1;
+const VOLUME: number = 0.001;
+
+export enum KeepAliveState {
+  OFF = 'OFF',
+  STARTING = 'STARTING',
+  ACTIVE = 'ACTIVE',
+  FAILED = 'FAILED',
+}
+
+/** 保活状态对外可见，禁止静默吞错。 */
+export class KeepAliveStatus {
+  state: KeepAliveState = KeepAliveState.OFF;
+  detail: string = '';
+}
 
 /**
- * 前台长时任务 + 静音音频保活。
+ * 后台保活：AVSession + AUDIO_PLAYBACK 长时任务 + 极低功耗静音渲染。
  *
- * 关键约束：
- *  - 用 AUDIO_PLAYBACK 类型的长时任务，系统才允许后台存活；
- *  - AudioRenderer 设 MIX_WITH_OTHERS，**不申请音频焦点**，不打断用户音乐；
- *  - 8kHz 单声道静音写入，功耗与内存都可忽略。
+ * 硬约束（缺一不可，顺序也不能错）：
+ *  1. module.json5 的 abilities 必须声明 backgroundModes: ["audioPlayback"]；
+ *  2. 必须先创建并激活 AVSession 并置 PLAYBACK_STATE_PLAY，再申请长时任务，
+ *     最后才启动 AudioRenderer —— 顺序颠倒会被系统判定为"无真实播放"而冻结；
+ *  3. 必须监听 audioInterrupt，被打断后自动恢复，否则来电/语音后保活失效；
+ *  4. 绝不持有 runningLock：待机功耗会失控。
  */
 export class KeepAlive {
-  private static running: boolean = false;
+  private static status: KeepAliveStatus = new KeepAliveStatus();
   private static renderer: audio.AudioRenderer | null = null;
   private static session: avSession.AVSession | null = null;
+  private static context: common.UIAbilityContext | null = null;
+  private static writeTimer: number = -1;
+  private static buffer: ArrayBuffer = new ArrayBuffer(0);
 
-  static async start(context: common.UIAbilityContext): Promise<void> {
-    if (KeepAlive.running) {
-      return;
-    }
-    try {
-      const agent: WantAgent = await wantAgent.getWantAgent({
-        wants: [{
-          bundleName: context.abilityInfo.bundleName,
-          abilityName: context.abilityInfo.name,
-        }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 0,
-        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
-      });
-      // 三参版本（context, mode, wantAgent）在 API 12+ 可用且无需通知模板；
-      // 四参版本要求 ContinuousTaskNotification，其字段为 slotType/contentType/notificationId，
-      // 用错会直接编译失败。
-      await backgroundTaskManager.startBackgroundRunning(
-        context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
-      await KeepAlive.startSilence(context);
-      KeepAlive.running = true;
-      hilog.info(DOMAIN, TAG, 'keep-alive started');
-    } catch (error) {
-      hilog.error(DOMAIN, TAG, 'keep-alive failed: %{public}s', Redactor.clean(String(error)));
-    }
+  static current(): KeepAliveStatus {
+    return KeepAlive.status;
   }
 
-  private static async startSilence(context: common.UIAbilityContext): Promise<void> {
+  private static set(state: KeepAliveState, detail: string): void {
+    KeepAlive.status = new KeepAliveStatus();
+    KeepAlive.status.state = state;
+    KeepAlive.status.detail = detail;
+    hilog.info(DOMAIN, TAG, 'state=%{public}s detail=%{public}s', state, detail);
+  }
+
+  static async start(context: common.UIAbilityContext): Promise<KeepAliveStatus> {
+    if (KeepAlive.status.state === KeepAliveState.ACTIVE) {
+      return KeepAlive.status;
+    }
+    KeepAlive.context = context;
+    KeepAlive.set(KeepAliveState.STARTING, '正在激活');
+
+    // 步骤 1：AVSession 先就位（系统据此判断"确实在播放"）
+    try {
+      await KeepAlive.ensureSession(context);
+    } catch (error) {
+      KeepAlive.set(KeepAliveState.FAILED, 'AVSession 失败：' + Redactor.clean((error as Error).message));
+      return KeepAlive.status;
+    }
+
+    // 步骤 2：申请长时任务
+    try {
+      await KeepAlive.requestContinuousTask(context);
+    } catch (error) {
+      KeepAlive.set(KeepAliveState.FAILED, '长时任务申请失败：' + Redactor.clean((error as Error).message));
+      return KeepAlive.status;
+    }
+
+    // 步骤 3：最后启动渲染
+    try {
+      await KeepAlive.startRenderer();
+    } catch (error) {
+      KeepAlive.set(KeepAliveState.FAILED, 'AudioRenderer 失败：' + Redactor.clean((error as Error).message));
+      return KeepAlive.status;
+    }
+
+    KeepAlive.set(KeepAliveState.ACTIVE, '已激活（8kHz 静音）');
+    return KeepAlive.status;
+  }
+
+  private static async ensureSession(context: common.UIAbilityContext): Promise<void> {
+    if (KeepAlive.session !== null) {
+      return;
+    }
+    const session: avSession.AVSession = await avSession.createAVSession(context, 'sfa_keepalive', 'audio');
+    await session.setAVMetadata({
+      assetId: 'sfa-tunnel-keepalive',
+      title: '星友助手',
+      artist: '隧道保活中',
+      album: 'sfa',
+    });
+    await session.setAVPlaybackState({
+      state: avSession.PlaybackState.PLAYBACK_STATE_PLAY,
+      speed: 1.0,
+      position: { elapsedTime: 0, updateTime: Date.now() },
+    });
+    await session.activate();
+    KeepAlive.session = session;
+  }
+
+  private static async requestContinuousTask(context: common.UIAbilityContext): Promise<void> {
+    const agent: WantAgent = await wantAgent.getWantAgent({
+      wants: [{
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: context.abilityInfo.name,
+      }],
+      actionType: wantAgent.OperationType.START_ABILITY,
+      requestCode: 0,
+      actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
+    });
+    await backgroundTaskManager.startBackgroundRunning(
+      context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
+  }
+
+  private static async startRenderer(): Promise<void> {
     if (KeepAlive.renderer !== null) {
       return;
     }
@@ -60,39 +138,86 @@ export class KeepAlive {
       sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE,
       encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW,
     };
-    // MIX_WITH_OTHERS：与其他音频共存，不抢焦点
     const rendererInfo: audio.AudioRendererInfo = {
       usage: audio.StreamUsage.STREAM_USAGE_MUSIC,
       rendererFlags: 0,
     };
-    const options: audio.AudioRendererOptions = {
+    const renderer: audio.AudioRenderer = await audio.createAudioRenderer({
       streamInfo: streamInfo,
       rendererInfo: rendererInfo,
-    };
-    const renderer: audio.AudioRenderer = await audio.createAudioRenderer(options);
-    // 静音缓冲：8kHz 单声道 16bit，写 0.5 秒
-    const frames: number = SAMPLE_RATE / 2;
-    const buffer: ArrayBuffer = new ArrayBuffer(frames * 2);
-    await renderer.start();
-    await renderer.write(buffer);
-    KeepAlive.renderer = renderer;
-
-    // AVSession 让系统识别为媒体播放，长时任务才不被回收
-    const session: avSession.AVSession = await avSession.createAVSession(
-      context, 'sfa_keepalive', 'audio');
-    await session.setAVMetadata({
-      assetId: 'sfa-keepalive',
-      title: '星友助手隧道保活',
-      artist: 'sfa',
     });
-    await session.setAVPlaybackState({ state: avSession.PlaybackState.PLAYBACK_STATE_PLAY });
-    await session.activate();
-    KeepAlive.session = session;
+    await renderer.setVolume(VOLUME);
+    await renderer.start();
+
+    // 打断恢复：来电/语音结束后必须重新 start 并刷新 AVSession，
+    // 否则长时任务会因"无真实播放"被系统撤销。
+    renderer.on('audioInterrupt', (event: audio.InterruptEvent) => {
+      hilog.info(DOMAIN, TAG, 'interrupt type=%{public}d', event.forceType);
+      KeepAlive.recoverAfterInterrupt();
+    });
+
+    KeepAlive.renderer = renderer;
+    KeepAlive.buildBuffer();
+    KeepAlive.scheduleWrite();
+  }
+
+  /** 预生成底噪缓冲：极小非零值，人耳无感但不会被判定为静音。 */
+  private static buildBuffer(): void {
+    const frames: number = SAMPLE_RATE * BUFFER_SECONDS;
+    const buffer: ArrayBuffer = new ArrayBuffer(frames * 2);
+    const view: Int16Array = new Int16Array(buffer);
+    for (let i = 0; i < frames; i++) {
+      // 交替 ±1，构成极微弱底噪；全零会被部分系统当作无效播放
+      view[i] = (i % 2 === 0) ? DITHER_AMPLITUDE : -DITHER_AMPLITUDE;
+    }
+    KeepAlive.buffer = buffer;
+  }
+
+  /** 循环写入：间隔等于缓冲时长，最大化降低 CPU 唤醒次数。 */
+  private static scheduleWrite(): void {
+    if (KeepAlive.writeTimer >= 0) {
+      clearInterval(KeepAlive.writeTimer);
+    }
+    KeepAlive.writeTimer = setInterval(async () => {
+      const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
+      if (renderer === null) {
+        return;
+      }
+      try {
+        await renderer.write(KeepAlive.buffer);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'write failed: %{public}s', Redactor.clean((error as Error).message));
+      }
+    }, BUFFER_SECONDS * 1000 - 200);
+  }
+
+  private static async recoverAfterInterrupt(): Promise<void> {
+    try {
+      const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
+      if (renderer !== null) {
+        await renderer.start();
+      }
+      if (KeepAlive.session !== null) {
+        await KeepAlive.session.setAVPlaybackState({
+          state: avSession.PlaybackState.PLAYBACK_STATE_PLAY,
+          speed: 1.0,
+          position: { elapsedTime: 0, updateTime: Date.now() },
+        });
+        await KeepAlive.session.activate();
+      }
+      if (KeepAlive.context !== null) {
+        await KeepAlive.requestContinuousTask(KeepAlive.context);
+      }
+      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复');
+    } catch (error) {
+      KeepAlive.set(KeepAliveState.FAILED, '打断恢复失败：' + Redactor.clean((error as Error).message));
+    }
   }
 
   static async stop(context: common.UIAbilityContext): Promise<void> {
-    if (!KeepAlive.running) {
-      return;
+    if (KeepAlive.writeTimer >= 0) {
+      clearInterval(KeepAlive.writeTimer);
+      KeepAlive.writeTimer = -1;
     }
     try {
       if (KeepAlive.renderer !== null) {
@@ -100,18 +225,22 @@ export class KeepAlive {
         await KeepAlive.renderer.release();
         KeepAlive.renderer = null;
       }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'renderer stop failed');
+    }
+    try {
       if (KeepAlive.session !== null) {
         await KeepAlive.session.destroy();
         KeepAlive.session = null;
       }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'session destroy failed');
+    }
+    try {
       await backgroundTaskManager.stopBackgroundRunning(context);
     } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'stop failed: %{public}s', Redactor.clean(String(error)));
+      hilog.warn(DOMAIN, TAG, 'stopBackgroundRunning failed');
     }
-    KeepAlive.running = false;
-  }
-
-  static isRunning(): boolean {
-    return KeepAlive.running;
+    KeepAlive.set(KeepAliveState.OFF, '已关闭');
   }
 }

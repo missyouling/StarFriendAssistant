@@ -76,9 +76,11 @@ func renderConfig(cfg StartConfig) string {
 		b.WriteString(fmt.Sprintf("metadatas.%s = %q\n", key, cfg.Metadatas[key]))
 	}
 	// 断网/切网后要能快速感知死连接：心跳 10 秒、超时 30 秒。
+	// 心跳调优：35s/90s。移动网络下太短会频繁唤醒 5G 基带（耗电），
+	// 太长则 NAT 表项可能先过期。35/90 是经验上的平衡点。
 	heartbeat := cfg.ReconnectSecond
 	if heartbeat <= 0 {
-		heartbeat = 10
+		heartbeat = 35
 	}
 	b.WriteString(fmt.Sprintf("transport.heartbeatInterval = %d\n", heartbeat))
 	b.WriteString(fmt.Sprintf("transport.heartbeatTimeout = %d\n", heartbeat*3))
@@ -243,6 +245,23 @@ func Start(configJSON string) (string, error) {
 //
 // 为什么单独一个文件：frpc 自己的日志要等 InitLogger 之后才有，
 // 而"是否进到 Go 层"必须在此之前就能判断。
+// markEvent 往 bridge.log 追加一条带时间戳的事件，用于追踪生命周期。
+func markEvent(text string) {
+	defer func() { _ = recover() }()
+	dir := filepath.Join(lastCacheDir(), "frpc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "bridge.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	stamp := time.Now().Format("2006-01-02 15:04:05.000")
+	_, _ = file.WriteString(stamp + " [bridge] " + text + "\n")
+}
+
 func markStart() {
 	defer func() { _ = recover() }()
 	dir := filepath.Join(lastCacheDir(), "frpc")
@@ -387,6 +406,8 @@ func RecentLog(cacheDir string, lines int) string {
 
 // Stop 幂等停止，超出 8 秒仍不退出也会返回，避免调用方被拖死。
 func Stop() (string, error) {
+	// 记录 stop 来源：真机上隧道"自己断了"时，先看这行是谁触发的。
+	markEvent("stop() called")
 	mu.Lock()
 	inst := current
 	current = nil

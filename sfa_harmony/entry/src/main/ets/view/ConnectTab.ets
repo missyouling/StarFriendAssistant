@@ -11,7 +11,8 @@ import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
 import { TunnelBridge } from '../service/TunnelBridge';
 import { PortProbe } from '../service/PortProbe';
-import { KeepAlive } from '../service/KeepAlive';
+import { KeepAlive, KeepAliveState } from '../service/KeepAlive';
+import { AppLifecycle } from '../service/AppLifecycle';
 import { StatusCard } from './StatusCard';
 import { ProbePanel } from './ProbePanel';
 
@@ -33,6 +34,16 @@ export struct ConnectTab {
   @State private probing: boolean = false;
   /** 启动链路的分步错误：任一步失败都原样显示，严禁静默吞掉。 */
   @State private stepError: string = '';
+  /** 保活状态对外可见，禁止静默吞错。 */
+  @State private keepAliveState: string = 'OFF';
+  @State private keepAliveDetail: string = '';
+  private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
+    if (foreground) {
+      this.startPolling();
+    } else {
+      this.stopPolling();
+    }
+  };
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
@@ -44,10 +55,16 @@ export struct ConnectTab {
   }
 
   aboutToAppear(): void {
+    AppLifecycle.on(this.lifecycle);
     this.bootstrap();
   }
 
   aboutToDisappear(): void {
+    AppLifecycle.off(this.lifecycle);
+    this.stopPolling();
+  }
+
+  private stopPolling(): void {
     if (this.timer >= 0) {
       clearInterval(this.timer);
       this.timer = -1;
@@ -181,10 +198,16 @@ export struct ConnectTab {
     // 步骤 5：保活（独立 try-catch，失败绝不阻断隧道）
     if (this.keepAlive) {
       try {
-        await KeepAlive.start(this.ctx());
+        const status = await KeepAlive.start(this.ctx());
+        this.keepAliveState = status.state;
+        this.keepAliveDetail = status.detail;
       } catch (error) {
-        this.detail = '保活启动失败（隧道仍在运行）：' + Redactor.clean(String(error));
+        this.keepAliveState = KeepAliveState.FAILED;
+        this.keepAliveDetail = Redactor.clean((error as Error).message);
       }
+    } else {
+      this.keepAliveState = KeepAliveState.OFF;
+      this.keepAliveDetail = '已在设置中关闭';
     }
 
     // 步骤 6：回读服务端状态
@@ -297,6 +320,21 @@ export struct ConnectTab {
         phase: this.phase,
         serverOnline: this.serverOnline,
       })
+
+      if (this.keepAliveState !== 'OFF' && this.keepAliveState !== '') {
+        Row({ space: 6 }) {
+          Text(this.keepAliveState === 'ACTIVE' ? '后台保活：已激活' : ('后台保活：' + this.keepAliveState))
+            .fontSize(12)
+            .fontColor(this.keepAliveState === 'ACTIVE' ? Sky.aurora : Sky.alert)
+          if (this.keepAliveDetail.length > 0) {
+            Text('· ' + this.keepAliveDetail)
+              .fontSize(12)
+              .fontColor(Sky.textDim)
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+      }
 
       if (this.detail.length > 0) {
         Text(this.detail).fontSize(12).fontColor(Sky.textDim).width('100%')

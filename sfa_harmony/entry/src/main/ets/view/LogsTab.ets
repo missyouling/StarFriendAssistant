@@ -3,6 +3,7 @@ import { Redactor } from '../common/Redactor';
 import { LogLine, LogsResponse } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
+import { AppLifecycle } from '../service/AppLifecycle';
 import { LogCard } from './LogCard';
 
 const MAX_LINES: number = 500;
@@ -12,68 +13,149 @@ export struct LogsTab {
   @State private lines: LogLine[] = [];
   @State private autoScroll: boolean = true;
   @State private paired: boolean = false;
+  @State private note: string = '';
   private api: ApiClient = new ApiClient();
   private cursor: number = 0;
   private timer: number = -1;
+  private alive: boolean = true;
+  private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
+    if (foreground) {
+      this.startPolling();
+    } else {
+      this.stopPolling();
+    }
+  };
 
   aboutToAppear(): void {
+    this.alive = true;
+    AppLifecycle.on(this.lifecycle);
     this.bootstrap();
   }
 
   aboutToDisappear(): void {
+    // 关键：置 alive=false 后所有异步回调都提前返回，
+    // 避免组件已销毁时写 @State 触发运行时异常（闪退主因之一）。
+    this.alive = false;
+    AppLifecycle.off(this.lifecycle);
+    this.stopPolling();
+  }
+
+  private stopPolling(): void {
     if (this.timer >= 0) {
       clearInterval(this.timer);
       this.timer = -1;
     }
   }
 
-  private async bootstrap(): Promise<void> {
-    this.paired = await Credential.paired();
-    if (!this.paired) {
-      return;
-    }
-    const token: string | null = await Credential.token();
-    if (token !== null) {
-      this.api.setToken(token);
-    }
-    await this.loadHistory();
-    // SSE 用 http 长连接较复杂，这里用 2 秒增量拉取实现"准实时"，
-    // 与 /api/v1/logs?cursor= 完全兼容，且断线自动恢复无需重连逻辑。
-    this.timer = setInterval(async () => {
-      await this.pollIncrement();
+  private startPolling(): void {
+    this.stopPolling();
+    this.timer = setInterval(() => {
+      this.pollIncrement();
     }, 2000);
+  }
+
+  private async bootstrap(): Promise<void> {
+    try {
+      this.paired = await Credential.paired();
+      if (!this.alive) {
+        return;
+      }
+      if (!this.paired) {
+        return;
+      }
+      const token: string | null = await Credential.token();
+      if (!this.alive) {
+        return;
+      }
+      if (token !== null) {
+        this.api.setToken(token);
+      }
+      await this.loadHistory();
+      if (!this.alive) {
+        return;
+      }
+      this.startPolling();
+    } catch (error) {
+      if (this.alive) {
+        this.note = '初始化失败：' + Redactor.clean((error as Error).message);
+      }
+    }
   }
 
   private async loadHistory(): Promise<void> {
     try {
       const body: LogsResponse = await this.api.logs(0);
-      this.cursor = body.cursor;
-      this.append(body.lines);
+      if (!this.alive) {
+        return;
+      }
+      this.cursor = LogsTab.safeCursor(body);
+      this.append(LogsTab.safeLines(body));
     } catch (error) {
-      // 未启动任务时无日志，属正常
+      // 未启动任务时无日志，属正常态，不打扰用户
     }
   }
 
   private async pollIncrement(): Promise<void> {
+    if (!this.alive) {
+      return;
+    }
     try {
       const body: LogsResponse = await this.api.logs(this.cursor);
-      this.cursor = body.cursor;
-      if (body.lines.length > 0) {
-        this.append(body.lines);
+      if (!this.alive) {
+        return;
+      }
+      this.cursor = LogsTab.safeCursor(body);
+      const batch: LogLine[] = LogsTab.safeLines(body);
+      if (batch.length > 0) {
+        this.append(batch);
       }
     } catch (error) {
-      // 网络抖动时静默重试，不打扰用户
+      // 网络抖动静默重试；不写 @State，避免无谓重绘
     }
   }
 
+  /** 防御：服务端可能返回 null / 非数组，直接 ForEach 会崩。 */
+  private static safeLines(body: LogsResponse): LogLine[] {
+    if (body === null || body === undefined) {
+      return [];
+    }
+    const raw: LogLine[] = body.lines;
+    if (raw === null || raw === undefined || !Array.isArray(raw)) {
+      return [];
+    }
+    const out: LogLine[] = [];
+    for (const item of raw) {
+      if (item === null || item === undefined) {
+        continue;
+      }
+      const line: LogLine = new LogLine();
+      line.ts = typeof item.ts === 'number' ? item.ts : 0;
+      line.level = typeof item.level === 'string' ? item.level : 'INFO';
+      line.text = typeof item.text === 'string' ? item.text : '';
+      if (line.text.length === 0) {
+        continue;
+      }
+      out.push(line);
+    }
+    return out;
+  }
+
+  private static safeCursor(body: LogsResponse): number {
+    if (body === null || body === undefined) {
+      return 0;
+    }
+    return typeof body.cursor === 'number' && body.cursor >= 0 ? body.cursor : 0;
+  }
+
   private append(batch: LogLine[]): void {
-    const cleaned: LogLine[] = batch.map((item: LogLine) => {
+    const cleaned: LogLine[] = [];
+    for (const item of batch) {
       const line: LogLine = new LogLine();
       line.ts = item.ts;
       line.level = item.level;
       line.text = Redactor.clean(item.text);
-      return line;
-    });
+      cleaned.push(line);
+    }
     let merged: LogLine[] = this.lines.concat(cleaned);
     if (merged.length > MAX_LINES) {
       merged = merged.slice(merged.length - MAX_LINES);
@@ -83,15 +165,25 @@ export struct LogsTab {
 
   build() {
     Column({ space: Dimens.gap }) {
-      Text('日志')
-        .fontSize(22).fontWeight(FontWeight.Bold).fontColor(Sky.text).width('100%')
+      Row() {
+        Text('日志')
+          .fontSize(22).fontWeight(FontWeight.Bold).fontColor(Sky.text).layoutWeight(1)
+        Text(this.lines.length + ' / ' + MAX_LINES)
+          .fontSize(12).fontColor(Sky.textDim)
+      }
+      .width('100%')
+
+      if (this.note.length > 0) {
+        Text(this.note).fontSize(12).fontColor(Sky.alert).width('100%')
+      }
 
       if (!this.paired) {
         Column({ space: 8 }) {
-          Text('请先在「连接」页扫码绑定设备').fontSize(16).fontColor(Sky.text)
+          Text('请先在「连接」页扫码绑定设备').fontSize(15).fontColor(Sky.text)
           Text('绑定后才能查看云端任务执行记录。').fontSize(12).fontColor(Sky.textDim)
         }
         .width('100%').padding(24).alignItems(HorizontalAlign.Start)
+        .borderRadius(Dimens.radius).backgroundColor(Sky.surface)
       } else {
         LogCard({
           lines: this.lines,

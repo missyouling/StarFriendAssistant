@@ -4,9 +4,11 @@ import { LogLine } from '../model/Models';
 /** 单卡片日志容器：等宽字体、条数统计、暂停滚动与清屏。 */
 @Component
 export struct LogCard {
-  @Prop lines: LogLine[];
+  @Prop @Watch('onLinesChanged') lines: LogLine[];
   @Prop autoScroll: boolean;
   private scroller: Scroller = new Scroller();
+  /** 列表是否已挂载：未挂载时调 scrollEdge 会抛异常（闪退源之一）。 */
+  private mounted: boolean = false;
   onToggleScroll: () => void = () => {};
   onClear: () => void = () => {};
 
@@ -67,7 +69,11 @@ export struct LogCard {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
       .onAppear(() => {
+        this.mounted = true;
         this.scrollToBottom();
+      })
+      .onDisAppear(() => {
+        this.mounted = false;
       })
     }
     .width('100%')
@@ -78,8 +84,22 @@ export struct LogCard {
   }
 
   private scrollToBottom(): void {
-    if (this.autoScroll && this.lines.length > 0) {
+    if (!this.mounted || !this.autoScroll || this.lines.length === 0) {
+      return;
+    }
+    try {
       this.scroller.scrollEdge(Edge.Bottom);
+    } catch (error) {
+      // 列表尚未完成布局时 scrollEdge 会抛，忽略即可
+    }
+  }
+
+  /** lines 变化时贴底。@Watch 保证只在数据变更时触发，不在每帧重绘时调。 */
+  private onLinesChanged(): void {
+    if (this.mounted && this.autoScroll) {
+      setTimeout(() => {
+        this.scrollToBottom();
+      }, 60);
     }
   }
 

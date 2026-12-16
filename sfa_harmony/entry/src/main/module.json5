@@ -18,6 +18,9 @@
         "startWindowIcon": "$media:app_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        // 长时任务类型必须在此声明，否则 startBackgroundRunning 直接被拒，
+        // 表现就是"一进后台/息屏隧道就断"（frpc 进程被系统回收）。
+        "backgroundModes": ["audioPlayback"],
         "skills": [
           {
             "entities": ["entity.system.home"],
