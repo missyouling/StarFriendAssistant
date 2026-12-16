@@ -90,7 +90,9 @@ jobs:
           echo "OHOS_NATIVE_ROOT=$ROOT"
           find "$ROOT" -maxdepth 2 -type d | head -12
           # clang 在 llvm/bin 下，文件名可能是 clang 或带版本后缀
-          CLANG="$(find "$ROOT/llvm" -maxdepth 3 -name "clang*" -type f 2>/dev/null | head -1)"
+          # 必须精确取 clang 本体：clang* 会先命中 clangd / clang-tidy 等工具
+          CLANG="$ROOT/llvm/bin/clang"
+          [ -x "$CLANG" ] || CLANG="$(find "$ROOT/llvm" -maxdepth 3 -type f -name "clang" 2>/dev/null | head -1)"
           echo "CLANG=$CLANG"
           test -n "$CLANG"
           echo "OHOS_NATIVE=$ROOT" >> "$GITHUB_ENV"
@@ -101,16 +103,20 @@ jobs:
           set -e
           INC="$(find "$OHOS_NATIVE" -name "node_api.h" | head -1)"
           if [ -z "$INC" ]; then
-            # 老版本 NDK 放在 sysroot/usr/include/napi 下，做一次兜底
             INC="$(find "$OHOS_NATIVE" -name "native_api.h" | head -1)"
           fi
           echo "NAPI_HEADER=$INC"
           test -n "$INC"
+          # 头文件同时需要 sysroot 的通用 include（stdint.h 等）
           INCDIR="$(dirname "$INC")"
+          SYSROOT_INC="$(find "$OHOS_NATIVE" -maxdepth 4 -type d -path "*sysroot/usr/include" | head -1)"
+          echo "SYSROOT_INC=$SYSROOT_INC"
           "$OHOS_CLANG" --target=aarch64-linux-ohos -std=c++17 -fPIC -shared \
             sfa_harmony/native/napibridge/bridge.cpp \
             "$GITHUB_WORKSPACE/build/libfrpcbridge.a" \
             -I"$INCDIR" \
+            ${SYSROOT_INC:+-I"$SYSROOT_INC"} \
+            --sysroot="$(find "$OHOS_NATIVE" -maxdepth 4 -type d -path "*sysroot" | head -1)" \
             -o "$GITHUB_WORKSPACE/build/libfrpcbridge.so" \
             -lpthread -ldl -lm
           ls -lh "$GITHUB_WORKSPACE/build/libfrpcbridge.so"
