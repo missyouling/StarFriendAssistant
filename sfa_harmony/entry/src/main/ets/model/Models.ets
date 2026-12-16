@@ -152,14 +152,40 @@ export class Plot {
 
 /** 自动种植模块配置。字段与后端 DEFAULT_CONFIG 一一对应。 */
 export class FarmConfig {
-  enabled: boolean = false;
-  crop: string = '向日葵';
-  maturity_minutes: number = 120;
-  batch_size: number = 24;
-  auto_harvest: boolean = true;
-  auto_sow: boolean = true;
-  keep_screen_awake: boolean = false;
+  // 字段与 main 分支 farm_ui.json 一一对应，不再自造
+  crop: string = '';
+  minutes: number = 0;
+  click_interval_ms: number = 600;
+  seedbar_scroll_speed: number = 600;
+  order_scroll_speed: number = 500;
+  custom_name: string = '';
+  device_batch: boolean = true;
+  auto_open: boolean = true;
+  auto_recover: boolean = true;
+  close_star_after_planting: boolean = false;
+  slow_mode: boolean = false;
+  grid_model_beta: boolean = false;
+  local_model_diagnostics: boolean = false;
+  overlay_when_star_closed: boolean = false;
+  keep_screen_on: boolean = false;
+  resume_current_garden: boolean = false;
+  friend_harvest: boolean = false;
+  friend_harvest_high: boolean = false;
+  running: boolean = false;
 }
+
+/** 作物选项（来自 /api/v1/farm/schema）。 */
+export class CropChoice {
+  name: string = '';
+  minutes: number = 0;
+  template: string = '';
+}
+
+export class FarmSchema {
+  crops: CropChoice[] = [];
+  custom: string = '自定义作物';
+}
+
 
 /** /api/v1/config/{module} 返回体。 */
 export class ModuleConfig {

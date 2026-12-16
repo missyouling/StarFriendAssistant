@@ -27,24 +27,27 @@
       <span class="mark"></span><span>{{ app_name }}</span>
     </a>
 
-    <div class="rail-group">当前设备</div>
+    <div class="rail-group">任务</div>
     <a href="/app/connect" {% if active == 'connect' %}class="on"{% endif %}>连接与隧道</a>
-
-    <div class="rail-group">业务模块</div>
     <a href="/app/farm" {% if active == 'farm' %}class="on"{% endif %}>自动种植</a>
-    <a class="muted" title="P2 规划中">好友互动</a>
-    <a class="muted" title="P3 规划中">花园订单</a>
-    <a class="muted" title="P4 规划中">桌面自动化</a>
+    <a class="muted" title="P2 启用">好友添加</a>
+    <a class="muted" title="P2 启用">好友采集</a>
+    <a class="muted" title="P3 启用">花园订单与提醒</a>
 
-    <div class="rail-group">系统</div>
-    <a href="/app/config" {% if active == 'config' %}class="on"{% endif %}>设备与日志</a>
-    <a href="/app/download" {% if active == 'download' %}class="on"{% endif %}>客户端下载</a>
+    <div class="rail-group">管理</div>
+    <a class="muted" title="P3 启用">通知与推送</a>
+    <a href="/app/config" {% if active == 'config' %}class="on"{% endif %}>设备与设置</a>
+    <a href="/app/farm#logs" {% if active == 'logs' %}class="on"{% endif %}>运行日志</a>
   </aside>
 
   <main class="main">
     <div class="topbar">
       <h1>{% block heading %}{% endblock %}</h1>
       <span class="spacer"></span>
+      <span class="badge {{ 'online' if tunnel_online else 'waiting' }}" id="topTunnel">
+        <span class="dot"></span>{{ '隧道在线' if tunnel_online else '隧道离线' }}
+      </span>
+      <a class="btn ghost sm" href="/app/config#samples">查看已保存样本与框选</a>
       <div class="theme-switch" role="group" aria-label="界面主题">
         <button type="button" data-theme-set="orbital" aria-pressed="true">星穹温室</button>
         <button type="button" data-theme-set="daylight" aria-pressed="false">鸿蒙晴昼</button>

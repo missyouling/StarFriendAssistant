@@ -50,6 +50,7 @@ class TaskSession:
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     device: Any = None
+    runner: Any = None            # 真实 FarmRunner，detect 接口直接调用它
     _logs: deque = field(default_factory=lambda: deque(maxlen=LOG_LINES))
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _seq: int = 0
@@ -109,6 +110,57 @@ class TaskManager:
         if session is None:
             return {"lines": [], "cursor": 0}
         return session.tail(cursor, limit)
+
+    def detect_garden(self, user_id: int) -> dict[str, Any]:
+        """真机截图 + 真实 FarmVision 识别，返回可核对的结构。
+
+        这是「零假实现」的验证点：数字来自 OpenCV 模板匹配，
+        不是任何编造的占位值。
+        """
+        session = self.get(user_id)
+        if session is None or session.runner is None:
+            raise TaskRejected("请先启动种植任务，识别需要活动会话")
+        runner = session.runner
+        image = runner.device.screenshot("farm_detect")
+        report: dict[str, Any] = {
+            "image_size": list(image.size),
+            "device": getattr(runner.device, "device", ""),
+            "screen_size": list(getattr(runner.device, "screen_size", ()) or ()),
+        }
+        try:
+            layout = runner.device.window_layout()
+            roots = [
+                node for node in runner.device.layout_nodes(layout)
+                if str((node.get("attributes") or {}).get("focused", "")).lower() == "true"
+                and (node.get("attributes") or {}).get("bundleName")
+            ]
+            report["foreground"] = sorted({
+                str((n.get("attributes") or {})["bundleName"]) for n in roots
+            })
+        except Exception as exc:  # noqa: BLE001 - 识别失败要如实回报
+            report["foreground_error"] = f"{type(exc).__name__}: {exc}"
+        # 真实识别：调用 main 分支 FarmVision.ground_match（不是自造方法）
+        try:
+            import cv2
+            import numpy as np
+            frame = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+            match = runner.vision.ground_match(frame, force=True)
+            report["garden"] = self._describe_match(match)
+        except Exception as exc:  # noqa: BLE001
+            report["garden"] = {"found": False, "error": f"{type(exc).__name__}: {exc}"}
+        return report
+
+    @staticmethod
+    def _describe_match(match: Any) -> dict[str, Any]:
+        """把 ground_match 的返回值转成可 JSON 化的结构。"""
+        if match is None:
+            return {"found": False}
+        if isinstance(match, dict):
+            return {"found": True, **{k: v for k, v in match.items()
+                                      if isinstance(v, (int, float, str, bool))}}
+        if isinstance(match, (list, tuple)):
+            return {"found": True, "value": [str(x)[:60] for x in match[:8]]}
+        return {"found": True, "value": str(match)[:120]}
 
     def capacity(self) -> dict[str, int]:
         with self._lock:
@@ -196,6 +248,7 @@ class TaskManager:
                 grid_model_beta=bool(options.get("grid_model_beta", False)),
                 resume_current_garden=bool(options.get("resume_current_garden", False)),
             )
+            session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
             session.status = "running"
             session.message = "运行中"
             while not session.stop.is_set():

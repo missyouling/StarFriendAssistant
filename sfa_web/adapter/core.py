@@ -14,13 +14,19 @@ from typing import Any
 # `app.py` / `desktop_*.py` 故意不在列表里：它们需要 PySide6 与窗口句柄。
 # `harvest_reminder` 也不在列表里：它 import 的 `wol_push` 依赖 Windows 的 msvcrt，
 # 在 Linux 容器里必然 ImportError；其职责由邮件通知（M2）接管。
+# 模块名统一加 farm_core. 前缀：真实源码已移植进 sfa_web/farm_core/，
+# 与 main 分支逐字节一致（只改了 import 为包内相对导入）。
 CORE_MODULES: tuple[str, ...] = (
-    "crops",
-    "page_positions",
-    "farm",
-    "garden_orders",
-    "garden_capture",
-    "garden_alerts",
+    "sfa_web.farm_core.crops",
+    "sfa_web.farm_core.page_positions",
+    "sfa_web.farm_core.farm",
+    "sfa_web.farm_core.farm_board",
+    "sfa_web.farm_core.farm_grid_model",
+    "sfa_web.farm_core.garden_orders",
+    "sfa_web.farm_core.garden_capture",
+    "sfa_web.farm_core.seedbar_calibration",
+    "sfa_web.farm_core.saved_previews",
+    "sfa_web.farm_core.diagnostics",
 )
 
 # Windows-only 或已裁剪的上游模块，健康检查里单独说明，避免被误判成部署故障。
@@ -41,10 +47,24 @@ class CoreUnavailable(RuntimeError):
 
 
 def repo_root() -> Path:
+    """仓库根：farm_core 的 assets 通过它定位（根/assets/farm/*.png）。"""
     return Path(__file__).resolve().parents[2]
 
 
+def farm_assets() -> Path:
+    """作物模板目录。
+
+    优先用随镜像打包的 sfa_web/farm_assets（27 个 png 已复制进来），
+    回落到仓库根的 assets/farm（本地开发时存在）。
+    """
+    packaged = Path(__file__).resolve().parents[1] / "farm_assets"
+    if packaged.is_dir():
+        return packaged
+    return repo_root() / "assets" / "farm"
+
+
 def _ensure_path() -> None:
+    # 包内导入：sfa_web 的父目录必须在 sys.path 上，farm_core 才能被 import
     root = str(repo_root())
     if root not in sys.path:
         sys.path.insert(0, root)

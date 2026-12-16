@@ -22,7 +22,8 @@ def test_healthz_deep_loads_upstream_core(client):
     response = client.get("/healthz?deep=1")
     body = response.json()
     assert body["core"]["ok"] is True, body["core"]
-    assert "farm" in body["core"]["loaded"]
+    # 真实源码已移植到 sfa_web/farm_core/，模块名带前缀
+    assert "sfa_web.farm_core.farm" in body["core"]["loaded"]
     assert "app" not in body["core"]["loaded"]
 
 

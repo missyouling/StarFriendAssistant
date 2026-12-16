@@ -13,7 +13,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import codes, config, config_store, db, farm_engine, features, mailer, security, store, tunnel
+from .. import (codes, config, config_store, db, farm_config, farm_engine, features,
+                mailer, security, store, tunnel)
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -147,6 +148,35 @@ async def patch_config(request: Request, body: ConfigPatch):
     return ok(config=merged, note="已保存，下一轮生效")
 
 
+# ---------------------------------------------------------------- 自动种植
+
+@router.get("/farm/schema")
+async def farm_schema(request: Request):
+    """作物清单与默认值：全部来自 main 分支 crops.PRESETS，不自己编。"""
+    return ok(crops=farm_config.CROP_CHOICES, custom=farm_config.CUSTOM_CROP,
+              defaults=farm_config.DEFAULTS)
+
+
+@router.post("/farm/detect")
+async def farm_detect(request: Request):
+    """重新检测地块：真机截图 + 真实 FarmVision 识别。
+
+    这是「零假实现」的验证点：返回的是 OpenCV 模板匹配的真实结果。
+    """
+    user = deps.actor_user(request)
+    device = _active_device(user["id"])
+    if device is None:
+        return fail("尚未绑定设备", 404)
+    runner = _tasks(request).get(user["id"])
+    if runner is None:
+        return fail("请先启动种植任务，或等待任务就绪", 409)
+    try:
+        report = runner.detect_garden()
+    except Exception as exc:
+        return fail(str(exc), 500)
+    return ok(report=report)
+
+
 # ---------------------------------------------------------------- 模块配置（唯一真相源）
 
 @router.get("/config/{module}")
@@ -156,8 +186,8 @@ async def get_module_config(request: Request, module: str):
     device = _active_device(user["id"])
     if device is None:
         return fail("尚未绑定设备", 404)
-    record = config_store.get(device["id"], module, farm_engine.DEFAULT_CONFIG
-                              if module == "farm" else None)
+    default = farm_config.DEFAULTS if module == "farm" else None
+    record = config_store.get(device["id"], module, default)
     return ok(config=record.as_dict())
 
 
@@ -244,11 +274,16 @@ async def metrics(request: Request):
     manager = _tasks(request)
     capacity = manager.capacity()
     task = manager.status(user["id"])
-    farm = config_store.get(device["id"], "farm", farm_engine.DEFAULT_CONFIG) if device else None
-    link = tunnel.link_status(user["id"]) if device else {"online": False}
+    farm = config_store.get(device["id"], "farm", farm_config.DEFAULTS) if device else None
+    # 与 /app/connect 共用同一个真相源：tunnel.link_status 内部的 online(remote_port)。
+    # 不能自己再判断一遍 device 是否存在，否则会出现"connect 在线、farm 离线"的分裂。
+    link = tunnel.link_status(user["id"])
     return ok(
         tunnel_online=bool(link.get("online")),
         online_devices=1 if link.get("online") else 0,
+        tunnel_state=link.get("state", "unbound"),
+        remote_port=(link.get("device") or {}).get("remote_port", 0),
+        last_seen_at=(link.get("device") or {}).get("last_seen_at", 0),
         parallel=capacity.get("running", 0),
         parallel_max=capacity.get("max", 0),
         current_action=(task or {}).get("message", "") or "空闲",

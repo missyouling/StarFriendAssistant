@@ -23,10 +23,14 @@ def test_get_farm_config_returns_defaults(client, helpers):
     assert body["ok"] is True
     assert body["config"]["revision"] == 0
     value = body["config"]["value"]
-    assert value["enabled"] is False
-    assert value["crop"] == "向日葵"
-    assert value["maturity_minutes"] == 120
-    assert value["batch_size"] == 24
+    # 字段与 main 分支 farm_ui.json 对齐，不再是自造的 enabled/maturity_minutes
+    assert value["crop"] == ""
+    assert value["click_interval_ms"] == 600
+    assert value["seedbar_scroll_speed"] == 600
+    assert value["order_scroll_speed"] == 500
+    assert value["device_batch"] is True
+    assert value["auto_open"] is True
+    assert value["auto_recover"] is True
 
 
 def test_put_config_creates_revision(client, helpers):
@@ -103,7 +107,7 @@ def test_read_without_device_returns_defaults(client, helpers):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["config"]["revision"] == 0
-    assert body["config"]["value"]["crop"] == "向日葵"
+    assert body["config"]["value"]["click_interval_ms"] == 600
 
 
 def test_anonymous_write_is_rejected(client):

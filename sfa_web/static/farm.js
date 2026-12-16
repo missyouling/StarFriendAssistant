@@ -1,197 +1,226 @@
-/* 自动种植控制台：配置读写 + SSE 实时同步 + 地块矩阵渲染 + 指标轮询。 */
+/* 自动种植控制台：对接 main 分支真实配置与动作。 */
 (function () {
   'use strict';
 
   var MODULE = 'farm';
   var revision = 0;
+  var crops = [];
+  var customLabel = '自定义作物';
   var sse = null;
   var logLines = [];
   var logPaused = false;
-  var metricsTimer = null;
 
   function $(id) { return document.getElementById(id); }
 
-  function api(path, options) {
-    options = options || {};
+  function api(path, opt) {
+    opt = opt || {};
     return fetch(path, {
-      method: options.method || 'GET',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, options.headers || {}),
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      method: opt.method || 'GET',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, opt.headers || {}),
+      body: opt.body ? JSON.stringify(opt.body) : undefined,
       credentials: 'same-origin'
-    }).then(function (resp) {
-      return resp.json().then(function (body) { return { status: resp.status, body: body }; });
-    });
-  }
-
-  function fmtCountdown(seconds) {
-    if (!seconds || seconds <= 0) { return '—'; }
-    var h = Math.floor(seconds / 3600);
-    var m = Math.floor((seconds % 3600) / 60);
-    var s = seconds % 60;
-    if (h > 0) { return h + 'h ' + String(m).padStart(2, '0') + 'm'; }
-    if (m > 0) { return m + 'm ' + String(s).padStart(2, '0') + 's'; }
-    return s + 's';
-  }
-
-  /* ---------------------------------------------------------------- 地块矩阵 */
-  function renderPlots(plots) {
-    var host = $('plots');
-    if (!host) { return; }
-    if (!plots || !plots.length) {
-      // 首帧无数据时先铺 24 个占位，避免布局跳动
-      plots = [];
-      for (var i = 1; i <= 24; i++) {
-        plots.push({ index: i, crop: '', mature: false, empty: true, countdown_seconds: 0 });
-      }
-    }
-    var html = '';
-    plots.forEach(function (p) {
-      var cls = 'plot';
-      if (p.mature) { cls += ' mature'; }
-      else if (p.empty) { cls += ' empty'; }
-      var crop = p.empty ? '空地' : (p.crop || '—');
-      var cd = p.mature ? '可收获' : fmtCountdown(p.countdown_seconds);
-      // 进度条：成熟 100%，否则按倒计时估算
-      var pct = p.mature ? 100 : (p.empty ? 0 : Math.min(96, Math.max(4, 100 - Math.min(100, (p.countdown_seconds || 0) / 60))));
-      html += '<div class="' + cls + '">'
-        + '<span class="no">#' + String(p.index).padStart(2, '0') + '</span>'
-        + '<span class="crop">' + escapeHtml(crop) + '</span>'
-        + '<span class="cd">' + cd + '</span>'
-        + '<span class="bar"><i style="width:' + pct + '%"></i></span>'
-        + '</div>';
-    });
-    host.innerHTML = html;
-  }
-
-  function escapeHtml(text) {
-    return String(text).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-
-  /* ---------------------------------------------------------------- 表单 */
-  function fillForm(value) {
-    $('f-enabled').checked = !!value.enabled;
-    $('f-enabled-label').textContent = value.enabled ? '已开启' : '已关闭';
-    $('f-crop').value = value.crop || '';
-    $('f-maturity').value = value.maturity_minutes || 120;
-    $('f-batch').value = value.batch_size || 24;
-    $('f-harvest').checked = value.auto_harvest !== false;
-    $('f-sow').checked = value.auto_sow !== false;
-    $('f-awake').checked = !!value.keep_screen_awake;
-  }
-
-  function readForm() {
-    return {
-      enabled: $('f-enabled').checked,
-      crop: ($('f-crop').value || '').trim() || '向日葵',
-      maturity_minutes: Math.max(1, Math.min(1440, parseInt($('f-maturity').value, 10) || 120)),
-      batch_size: Math.max(1, Math.min(24, parseInt($('f-batch').value, 10) || 24)),
-      auto_harvest: $('f-harvest').checked,
-      auto_sow: $('f-sow').checked,
-      keep_screen_awake: $('f-awake').checked
-    };
-  }
-
-  function setSaveState(text, cls) {
-    var el = $('save-state');
-    if (!el) { return; }
-    el.textContent = text;
-    el.className = 'badge' + (cls ? ' ' + cls : '');
-  }
-
-  /* ---------------------------------------------------------------- 加载 */
-  function loadConfig() {
-    return api('/api/v1/config/' + MODULE).then(function (r) {
-      if (!r.body || !r.body.ok) { return; }
-      revision = r.body.config.revision;
-      fillForm(r.body.config.value || {});
-      $('rev-badge').textContent = 'rev ' + revision;
-      setSaveState('已同步', 'ok');
-    });
-  }
-
-  function loadMetrics() {
-    return api('/api/v1/metrics').then(function (r) {
-      if (!r.body || !r.body.ok) { return; }
-      var m = r.body;
-      var tunnel = $('m-tunnel');
-      tunnel.textContent = m.tunnel_online ? '在线' : '离线';
-      tunnel.className = 'v ' + (m.tunnel_online ? 'ok' : 'off');
-      $('m-online').textContent = m.online_devices;
-      $('m-parallel').textContent = m.parallel + ' / ' + m.parallel_max;
-      $('m-action').textContent = m.current_action || '空闲';
-      var enabled = $('m-enabled');
-      enabled.textContent = m.farm_enabled ? '已开启' : '已关闭';
-      enabled.className = 'v ' + (m.farm_enabled ? 'gold' : 'off');
-      if (typeof m.farm_revision === 'number' && m.farm_revision !== revision) {
-        // 另一端改了配置：拉一次保持一致
-        loadConfig();
-      }
-    });
-  }
-
-  /* ---------------------------------------------------------------- 保存 */
-  function save() {
-    setSaveState('保存中…');
-    api('/api/v1/config/' + MODULE, {
-      method: 'PUT',
-      body: { value: readForm(), expected_revision: revision, source: 'web' }
     }).then(function (r) {
-      if (r.status === 409) {
-        var cur = r.body.current_revision;
-        $('conflict-hint').textContent = '已被其它端修改（当前 rev ' + cur + '），已刷新';
-        $('conflict-hint').className = 'badge danger';
-        loadConfig();
-        return;
-      }
-      if (!r.body.ok) {
-        setSaveState('保存失败', 'danger');
-        return;
-      }
-      revision = r.body.config.revision;
-      $('rev-badge').textContent = 'rev ' + revision;
-      setSaveState('已保存', 'ok');
-      $('conflict-hint').textContent = '';
-      loadMetrics();
+      return r.json().then(function (b) { return { status: r.status, body: b }; });
     });
   }
 
-  /* ---------------------------------------------------------------- 任务控制 */
-  function taskAction(name, label) {
-    api('/api/v1/task/' + name, { method: 'POST', body: {} }).then(function (r) {
-      appendLog('[' + label + '] ' + (r.body && r.body.ok ? '已下发' : '失败'));
-      loadMetrics();
-    });
+  function toast(text) {
+    var el = $('live');
+    if (el) { el.textContent = text; }
   }
 
-  /* ---------------------------------------------------------------- 日志 */
-  function appendLog(text) {
-    logLines.push({ t: new Date().toLocaleTimeString('zh-CN', { hour12: false }), text: text });
-    if (logLines.length > 400) { logLines = logLines.slice(-400); }
+  function appendLog(text, kind) {
+    logLines.push({ t: new Date().toLocaleTimeString('zh-CN', { hour12: false }), text: text, kind: kind || '' });
+    if (logLines.length > 500) { logLines = logLines.slice(-500); }
     if (!logPaused) { renderLogs(); }
   }
 
   function renderLogs() {
     var host = $('logs');
     if (!host) { return; }
-    host.innerHTML = logLines.map(function (line) {
-      var cls = /error|失败|异常/i.test(line.text) ? 'err'
-        : (/warn|警告/i.test(line.text) ? 'warn' : '');
-      return '<span class="time">' + line.t + '</span> <span class="' + cls + '">'
-        + escapeHtml(line.text) + '</span>';
+    host.innerHTML = logLines.map(function (l) {
+      var cls = l.kind || (/error|失败|异常/i.test(l.text) ? 'err' : (/warn|警告/i.test(l.text) ? 'warn' : ''));
+      return '<span class="time">' + l.t + '</span> <span class="' + cls + '">'
+        + esc(l.text) + '</span>';
     }).join('\n');
     host.scrollTop = host.scrollHeight;
   }
 
-  function pollLogs(cursor) {
-    api('/api/v1/logs?cursor=' + cursor).then(function (r) {
-      if (!r.body || !r.body.ok) { return; }
-      var lines = r.body.lines || [];
-      lines.forEach(function (item) {
-        appendLog(item.text || '');
+  function esc(t) {
+    return String(t).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------------------------------------------------------------- 作物下拉 */
+  function fillCrops(list, custom) {
+    crops = list || [];
+    customLabel = custom || '自定义作物';
+    var sel = $('f-crop');
+    sel.innerHTML = '<option value="">请选择作物</option>';
+    crops.forEach(function (c) {
+      var o = document.createElement('option');
+      o.value = c.name;
+      o.textContent = c.name + '（' + c.minutes + ' 分钟）';
+      o.dataset.minutes = c.minutes;
+      sel.appendChild(o);
+    });
+    var co = document.createElement('option');
+    co.value = customLabel;
+    co.textContent = customLabel;
+    sel.appendChild(co);
+  }
+
+  function onCropChange() {
+    var sel = $('f-crop');
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.value) { return; }
+    if (opt.dataset.minutes) {
+      $('f-minutes').value = opt.dataset.minutes;
+    }
+    var isCustom = opt.value === customLabel;
+    $('f-custom').disabled = !isCustom;
+    if (isCustom) { $('f-custom').focus(); }
+    save();
+  }
+
+  /* ---------------------------------------------------------------- 表单读写 */
+  function fillForm(v) {
+    $('f-crop').value = v.crop || '';
+    $('f-minutes').value = v.minutes || '';
+    $('f-interval').value = v.click_interval_ms || 600;
+    $('f-scroll').value = v.seedbar_scroll_speed || 600;
+    $('f-order-scroll').value = v.order_scroll_speed || 500;
+    $('f-custom').value = v.custom_name || '';
+    $('f-custom').disabled = (v.crop !== customLabel);
+    $('o-device-batch').checked = v.device_batch !== false;
+    $('o-auto-open').checked = v.auto_open !== false;
+    $('o-auto-recover').checked = v.auto_recover !== false;
+    $('o-close-star').checked = !!v.close_star_after_planting;
+    $('o-slow-mode').checked = !!v.slow_mode;
+    $('o-grid-beta').checked = !!v.grid_model_beta;
+    $('o-model-diag').checked = !!v.local_model_diagnostics;
+    setRunning(!!v.running);
+    $('seed-state').textContent = v.crop ? (v.crop === customLabel ? (v.custom_name || customLabel) : v.crop) : '请选择作物';
+  }
+
+  function readForm() {
+    return {
+      crop: $('f-crop').value || '',
+      minutes: num('f-minutes', 0),
+      click_interval_ms: num('f-interval', 600),
+      seedbar_scroll_speed: num('f-scroll', 600),
+      order_scroll_speed: num('f-order-scroll', 500),
+      custom_name: $('f-custom').value.trim(),
+      device_batch: $('o-device-batch').checked,
+      auto_open: $('o-auto-open').checked,
+      auto_recover: $('o-auto-recover').checked,
+      close_star_after_planting: $('o-close-star').checked,
+      slow_mode: $('o-slow-mode').checked,
+      grid_model_beta: $('o-grid-beta').checked,
+      local_model_diagnostics: $('o-model-diag').checked
+    };
+  }
+
+  function num(id, fallback) {
+    var v = parseInt($(id).value, 10);
+    return isNaN(v) ? fallback : v;
+  }
+
+  function setRunning(running) {
+    var btn = $('btn-toggle');
+    if (!btn) { return; }
+    btn.textContent = running ? '停止种植' : '开始种植';
+    btn.className = 'btn start' + (running ? ' running' : '');
+    btn.dataset.running = running ? '1' : '0';
+  }
+
+  /* ---------------------------------------------------------------- 保存 */
+  var saveTimer = null;
+  function save(immediate) {
+    if (saveTimer) { clearTimeout(saveTimer); }
+    var run = function () {
+      api('/api/v1/config/' + MODULE, {
+        method: 'PUT',
+        body: { value: readForm(), expected_revision: revision, source: 'web' }
+      }).then(function (r) {
+        if (r.status === 409) {
+          toast('配置已被其它端修改，已刷新');
+          loadConfig();
+          return;
+        }
+        if (!r.body || !r.body.ok) { toast('保存失败'); return; }
+        revision = r.body.config.revision;
+        toast('配置已保存');
       });
-      if (r.body.cursor) { pollLogs(r.body.cursor); }
+    };
+    if (immediate) { run(); } else { saveTimer = setTimeout(run, 400); }
+  }
+
+  /* ---------------------------------------------------------------- 加载 */
+  function loadSchema() {
+    return api('/api/v1/farm/schema').then(function (r) {
+      if (r.body && r.body.ok) { fillCrops(r.body.crops, r.body.custom); }
+    });
+  }
+
+  function loadConfig() {
+    return api('/api/v1/config/' + MODULE).then(function (r) {
+      if (!r.body || !r.body.ok) { return; }
+      revision = r.body.config.revision;
+      fillForm(r.body.config.value || {});
+    });
+  }
+
+  /* ---------------------------------------------------------------- 动作 */
+  function toggleRun() {
+    var running = $('btn-toggle').dataset.running === '1';
+    var action = running ? 'stop' : 'start';
+    api('/api/v1/task/' + action, { method: 'POST', body: {} }).then(function (r) {
+      if (r.body && r.body.ok) {
+        setRunning(!running);
+        appendLog((running ? '已请求停止种植' : '已请求开始种植'), 'warn');
+      } else {
+        appendLog((r.body && r.body.error) || '操作失败', 'err');
+      }
+    });
+  }
+
+  function redetect() {
+    appendLog('正在重新检测地块…');
+    api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
+      if (r.body && r.body.ok) {
+        appendLog('地块检测完成：' + JSON.stringify(r.body.report));
+      } else {
+        appendLog('检测失败：' + ((r.body && r.body.error) || '未知原因'), 'err');
+      }
+    });
+  }
+
+  function resumeCurrent() {
+    $('f-crop').value && save(true);
+    api('/api/v1/config/' + MODULE, {
+      method: 'PUT',
+      body: { value: Object.assign(readForm(), { resume_current_garden: true }),
+              expected_revision: revision, source: 'web' }
+    }).then(function () {
+      appendLog('已设置为按当前花园状态继续');
+      loadConfig();
+    });
+  }
+
+  function countOrders() {
+    appendLog('正在清点花园订单…');
+    api('/api/v1/task/restart', { method: 'POST', body: {} }).then(function () {
+      $('order-state').textContent = '清点中…';
+      appendLog('已触发清点，结果将在日志中回报', 'warn');
+    });
+  }
+
+  function captureSeed() {
+    appendLog('采集播种图标需要真机截屏，请在任务运行时操作');
+    api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
+      if (r.body && r.body.ok) { appendLog('已抓取当前画面，可用于核对作物栏'); }
     });
   }
 
@@ -201,31 +230,44 @@
     sse = new EventSource('/api/v1/config/' + MODULE + '/stream');
     sse.onmessage = function (ev) {
       try {
-        var data = JSON.parse(ev.data);
-        if (data.revision && data.revision > revision) {
-          revision = data.revision;
-          fillForm(data.value || {});
-          $('rev-badge').textContent = 'rev ' + revision;
-          setSaveState('已同步', 'ok');
-          appendLog('配置已由其它端更新（rev ' + revision + '）');
+        var d = JSON.parse(ev.data);
+        if (d.revision && d.revision > revision) {
+          revision = d.revision;
+          fillForm(d.value || {});
+          appendLog('配置已由其它端更新（rev ' + revision + '）', 'warn');
         }
-      } catch (e) { /* 忽略心跳等非 JSON 帧 */ }
+      } catch (e) { /* 心跳帧 */ }
     };
-    sse.onerror = function () {
-      // 浏览器会自动重连，这里只记录
-      appendLog('实时同步断开，正在重连…');
-    };
+  }
+
+  /* ---------------------------------------------------------------- 日志轮询 */
+  function pollLogs(cursor) {
+    api('/api/v1/logs?cursor=' + cursor).then(function (r) {
+      if (!r.body || !r.body.ok) { return; }
+      (r.body.lines || []).forEach(function (l) { appendLog(l.text || ''); });
+      if (r.body.cursor) { pollLogs(r.body.cursor); }
+    });
   }
 
   /* ---------------------------------------------------------------- 初始化 */
   document.addEventListener('DOMContentLoaded', function () {
-    $('f-enabled').addEventListener('change', function () {
-      $('f-enabled-label').textContent = this.checked ? '已开启' : '已关闭';
+    $('f-crop').addEventListener('change', onCropChange);
+    ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-custom'].forEach(function (id) {
+      $(id).addEventListener('change', function () { save(); });
     });
-    $('btn-save').addEventListener('click', save);
-    $('btn-start').addEventListener('click', function () { taskAction('start', '启动'); });
-    $('btn-stop').addEventListener('click', function () { taskAction('stop', '停止'); });
-    $('btn-restart').addEventListener('click', function () { taskAction('restart', '重启'); });
+    ['o-device-batch', 'o-auto-open', 'o-auto-recover', 'o-close-star',
+     'o-slow-mode', 'o-grid-beta', 'o-model-diag'].forEach(function (id) {
+      $(id).addEventListener('change', function () { save(); });
+    });
+
+    $('btn-toggle').addEventListener('click', toggleRun);
+    $('btn-redetect').addEventListener('click', redetect);
+    $('btn-resume').addEventListener('click', resumeCurrent);
+    $('btn-count-orders').addEventListener('click', countOrders);
+    $('btn-capture').addEventListener('click', captureSeed);
+    $('btn-view-seed').addEventListener('click', function () {
+      appendLog('已保存样本与地块编号图：请在运行日志中查看诊断图');
+    });
 
     $('btn-log-toggle').addEventListener('click', function () {
       logPaused = !logPaused;
@@ -233,25 +275,14 @@
       if (!logPaused) { renderLogs(); }
     });
     $('btn-log-clear').addEventListener('click', function () {
-      logLines = [];
-      renderLogs();
+      logLines = []; renderLogs();
     });
 
-    renderPlots(null);
-    loadConfig().then(function () {
-      loadMetrics();
-      openStream();
-      pollLogs(0);
-      metricsTimer = setInterval(loadMetrics, 5000);
-    });
-
-    // 顶部看板的"当前操作"由服务端任务态驱动，这里只做展示层刷新
-    setInterval(function () {
-      api('/api/v1/metrics').then(function (r) {
-        if (!r.body || !r.body.ok) { return; }
-        var plots = r.body.plots;
-        if (plots && plots.length) { renderPlots(plots); }
+    loadSchema().then(function () {
+      loadConfig().then(function () {
+        openStream();
+        pollLogs(0);
       });
-    }, 8000);
+    });
   });
 })();

@@ -3,10 +3,11 @@
 {% block content %}
 <div class="card">
   <h1>连接设备</h1>
-  <p class="lead">用安卓端扫码即可完成绑定与隧道配置。二维码不含任何密钥或服务端参数，扫一次即失效。</p>
+  <p class="lead">用鸿蒙客户端扫码即可完成绑定与隧道配置。二维码不含任何密钥或服务端参数，扫一次即失效。</p>
 
+  {# 二维码必须带白色 quiet zone：深色主题下黑码贴深底无法识别 #}
   <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
-    {{ qr_svg | safe }}
+    <div class="qr-plate">{{ qr_svg | safe }}</div>
     <p class="hint">二维码 <span id="countdown">--:--</span> 后失效，失效后刷新本页即可重新生成。</p>
   </div>
 
@@ -23,7 +24,7 @@
 
   <h2>使用步骤</h2>
   <ol class="steps">
-    <li>在手机安装本服务的安卓客户端，打开后选择「连接」。</li>
+    <li>在手机安装本服务的鸿蒙客户端，打开后进入「连接」页。</li>
     <li>扫描上方二维码，客户端会自动换取凭据并启动隧道。</li>
     <li>手机顶部出现常驻通知即表示通道已建立，本页状态会变为「在线」。</li>
     <li>回到客户端「启动」页即可开始，运行日志在「日志」页查看。</li>

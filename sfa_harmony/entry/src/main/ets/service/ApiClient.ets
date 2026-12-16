@@ -2,8 +2,8 @@ import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import {
-  ClaimResult, FarmConfig, LinkStatus, LogsResponse, Metrics, ModuleConfig,
-  ModuleConfigResponse, TaskResponse, TunnelParams,
+  ClaimResult, FarmConfig, FarmSchema, LinkStatus, LogsResponse, Metrics,
+  ModuleConfig, ModuleConfigResponse, TaskResponse, TunnelParams,
 } from '../model/Models';
 
 const TAG: string = 'SfaApi';
@@ -127,6 +127,13 @@ export class ApiClient {
   async metrics(): Promise<Metrics> {
     const text: string = await this.request('/api/v1/metrics', http.RequestMethod.GET);
     const parsed: Metrics = JSON.parse(text) as Metrics;
+    return parsed;
+  }
+
+  /** 作物清单：来自 /api/v1/farm/schema（真实 13 种 + 自定义）。 */
+  async farmSchema(): Promise<FarmSchema> {
+    const text: string = await this.request('/api/v1/farm/schema', http.RequestMethod.GET);
+    const parsed: FarmSchema = JSON.parse(text) as FarmSchema;
     return parsed;
   }
 

@@ -1,0 +1,1 @@
+extend-exclude = ["sfa_web/farm_core"]

@@ -445,3 +445,196 @@ input:focus, select:focus {
   .rail-group { display: none; }
   .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ==========================================================================
+   连接页 / 通用卡片（补齐旧模板类名，避免样式丢失）
+   ========================================================================== */
+
+.card {
+  border-radius: var(--r-card);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  padding: var(--s6);
+  box-shadow: var(--shadow);
+}
+.card h1 { font-size: 21px; font-weight: 600; margin: 0 0 var(--s2); letter-spacing: -.01em; }
+.card h2 { font-size: 14px; font-weight: 600; margin: var(--s6) 0 var(--s3); }
+.card h2:first-of-type { margin-top: var(--s4); }
+.card .lead { margin: 0 0 var(--s4); color: var(--label-secondary); font-size: 13.5px; line-height: 1.65; }
+
+/* 二维码：外层白色 quiet zone，深色主题下也能扫 */
+.qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s3);
+  margin: var(--s4) 0 var(--s2);
+}
+.qr-plate {
+  background: #FFFFFF;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  line-height: 0;
+}
+.qr-plate svg, .qr-plate img { display: block; width: 208px; height: 208px; }
+.qr-box .hint { font-size: 12px; color: var(--label-tertiary); text-align: center; margin: 0; }
+
+/* 键值行 */
+.meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 9px 0;
+  border-bottom: 1px solid var(--divider);
+  font-size: 13px;
+}
+.meta:last-of-type { border-bottom: 0; }
+.meta > span:first-child { color: var(--label-secondary); }
+.meta > span:last-child {
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+/* 状态徽章：兼容旧类名 .online / .waiting */
+.badge.online { background: var(--ok-soft); color: var(--ok); }
+.badge.waiting { background: var(--gold-soft); color: var(--gold); }
+.badge.error { background: var(--danger-soft); color: var(--danger); }
+
+/* 步骤列表 */
+.steps { margin: 0 0 var(--s4); padding-left: 20px; color: var(--label-secondary); font-size: 13px; line-height: 1.9; }
+.steps li::marker { color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* 提示块 */
+.notice {
+  margin: var(--s4) 0;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-field);
+  background: var(--accent-soft);
+  color: var(--label-secondary);
+  font-size: 12.5px;
+  line-height: 1.7;
+  border-left: 2px solid var(--accent);
+}
+
+/* 兼容旧按钮类名 .primary */
+button.primary, .btn.primary-solid {
+  background: var(--accent);
+  color: #fff;
+  border: 1px solid transparent;
+  border-radius: var(--r-field);
+  padding: 9px 18px;
+  font-size: 13.5px;
+  font-family: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+
+/* 旧版 .wrap / .top / .nav（游客页与旧模板可能引用） */
+.wrap { max-width: 880px; margin: 0 auto; padding: var(--s6); }
+
+/* ==========================================================================
+   自动种植页
+   ========================================================================== */
+
+/* 主操作按钮：实心绿，醒目 */
+.btn.start {
+  background: var(--ok);
+  color: #06210F;
+  font-weight: 600;
+  padding: 8px 20px;
+}
+.btn.start:hover { background: color-mix(in srgb, var(--ok) 88%, #000); }
+.btn.start.running { background: var(--danger); color: #fff; }
+.btn.sm { padding: 5px 11px; font-size: 12px; }
+
+/* 运行选项：两列网格，勾选项左对齐 */
+.opt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px 24px;
+}
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--label);
+  cursor: pointer;
+  user-select: none;
+}
+.opt input[type="checkbox"] {
+  width: 15px; height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex: none;
+}
+.opt.muted { color: var(--label-tertiary); cursor: not-allowed; }
+.opt.muted input { cursor: not-allowed; }
+.opt .q {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px; height: 13px;
+  margin-left: 4px;
+  border-radius: 50%;
+  border: 1px solid var(--label-tertiary);
+  color: var(--label-tertiary);
+  font-size: 9px;
+  font-style: normal;
+  cursor: help;
+  vertical-align: middle;
+}
+
+/* 实时动态条 */
+.live {
+  font-size: 12.5px;
+  color: var(--label-secondary);
+  padding: 9px 12px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border-left: 2px solid var(--accent);
+  margin-bottom: var(--s3);
+  font-variant-numeric: tabular-nums;
+}
+.live.err { border-left-color: var(--danger); color: var(--danger); }
+.live.ok { border-left-color: var(--ok); }
+
+/* 诊断图缩略图 */
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.thumbs a {
+  display: block;
+  width: 96px; height: 72px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+}
+.thumbs img { width: 100%; height: 100%; object-fit: cover; }
+
+/* 弹窗 */
+.modal-mask {
+  position: fixed; inset: 0;
+  background: rgba(0, 0, 0, .62);
+  display: grid; place-items: center;
+  z-index: 50;
+  padding: var(--s4);
+}
+.modal {
+  background: var(--surface-solid);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  padding: var(--s6);
+  max-width: min(680px, 100%);
+  max-height: 86vh;
+  overflow: auto;
+  box-shadow: var(--shadow);
+}
+.modal h3 { margin: 0 0 var(--s3); font-size: 15px; }
+.modal img { max-width: 100%; border-radius: 8px; display: block; }

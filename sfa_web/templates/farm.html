@@ -3,127 +3,118 @@
 {% block heading %}自动种植{% endblock %}
 
 {% block content %}
-{# 顶部紧凑看板 #}
-<div class="board" id="board">
-  <div class="cell">
-    <span class="k">隧道</span>
-    <span class="v off" id="m-tunnel">离线</span>
-  </div>
-  <div class="cell">
-    <span class="k">在线连接</span>
-    <span class="v" id="m-online">0</span>
-  </div>
-  <div class="cell">
-    <span class="k">并行任务</span>
-    <span class="v" id="m-parallel">0 / 0</span>
-  </div>
-  <div class="cell">
-    <span class="k">当前操作</span>
-    <span class="v text" id="m-action">空闲</span>
-  </div>
-  <div class="cell">
-    <span class="k">业务总开关</span>
-    <span class="v off" id="m-enabled">已关闭</span>
-  </div>
-</div>
-
-{# 地块矩阵 #}
 <section class="panel">
   <div class="panel-head">
-    <h2>花园地块</h2>
-    <span class="hint">4 × 6 · 共 24 块</span>
+    <h2>自动种植</h2>
+    <span class="hint">设置收获与播种循环，查看订单和运行动态。</span>
     <span class="spacer"></span>
-    <span class="badge" id="phase-badge"><span class="dot"></span><span id="phase-text">待机</span></span>
-    <span class="badge" id="rev-badge">rev 0</span>
-  </div>
-  <div class="grid-wrap">
-    <div class="plots" id="plots"></div>
+    <button class="btn ghost" id="btn-redetect">重新检测地块</button>
+    <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
+    <button class="btn start" id="btn-toggle">开始种植</button>
   </div>
 </section>
 
-{# 参数配置 #}
+{# 区块 1：种植参数 #}
 <section class="panel">
   <div class="panel-head">
-    <h2>参数配置</h2>
-    <span class="hint">与 App 端同一份配置，改动实时同步</span>
+    <h2>种植参数</h2>
     <span class="spacer"></span>
-    <span class="badge" id="save-state"></span>
+    <span class="badge" id="seed-state">请选择作物</span>
+    <button class="btn ghost sm" id="btn-view-seed">查看</button>
   </div>
   <div class="panel-body">
     <div class="form-grid">
       <div class="field">
-        <label for="f-enabled">业务总开关</label>
-        <label class="switch">
-          <input type="checkbox" id="f-enabled">
-          <span class="track"></span>
-          <span class="label" id="f-enabled-label">已关闭</span>
-        </label>
-        <span class="tip">关闭后不执行任何收获/播种</span>
+        <label for="f-crop">循环作物</label>
+        <select id="f-crop">
+          <option value="">请选择作物</option>
+        </select>
       </div>
-
       <div class="field">
-        <label for="f-crop">作物</label>
-        <input type="text" id="f-crop" maxlength="24" placeholder="向日葵">
-        <span class="tip">与元服务作物栏名称一致</span>
+        <label for="f-minutes">成熟时间（分钟）</label>
+        <input type="number" id="f-minutes" min="1" max="1440" step="1" value="">
       </div>
-
       <div class="field">
-        <label for="f-maturity">成熟时间（分钟）</label>
-        <input type="number" id="f-maturity" min="1" max="1440" step="1">
-        <span class="tip">用于计算下一轮检查间隔</span>
+        <label for="f-interval">点击间隔（毫秒）</label>
+        <input type="number" id="f-interval" min="50" max="3000" step="50" value="600">
+        <span class="tip">可设 50～3000；低于 200 请先观察手机是否漏点</span>
       </div>
-
       <div class="field">
-        <label for="f-batch">单批上限（≤24）</label>
-        <input type="number" id="f-batch" min="1" max="24" step="1">
-        <span class="tip">一轮最多处理的地块数</span>
+        <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
+        <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600">
       </div>
-
       <div class="field">
-        <label>自动化动作</label>
-        <label class="switch" style="margin-top:4px">
-          <input type="checkbox" id="f-harvest">
-          <span class="track"></span>
-          <span class="label">自动收获</span>
-        </label>
-        <label class="switch" style="margin-top:6px">
-          <input type="checkbox" id="f-sow">
-          <span class="track"></span>
-          <span class="label">自动播种</span>
-        </label>
+        <label for="f-custom">自定义作物名称</label>
+        <input type="text" id="f-custom" maxlength="30" placeholder="自定义作物名称">
       </div>
-
       <div class="field">
-        <label>亮屏策略</label>
-        <label class="switch" style="margin-top:4px">
-          <input type="checkbox" id="f-awake">
-          <span class="track"></span>
-          <span class="label">轮次内保持亮屏</span>
-        </label>
-        <span class="tip">默认关闭，仅在执行轮次内按需亮屏</span>
+        <label>播种图标</label>
+        <button class="btn ghost" id="btn-capture">采集播种图标</button>
+        <span class="tip" id="seed-tip">采集后用于识别作物栏位置</span>
       </div>
-    </div>
-
-    <div class="row" style="margin-top:24px">
-      <button class="btn primary pill" id="btn-save">保存配置</button>
-      <button class="btn ghost pill" id="btn-start">启动任务</button>
-      <button class="btn ghost pill" id="btn-restart">重启任务</button>
-      <button class="btn danger pill" id="btn-stop">停止任务</button>
-      <span class="spacer" style="flex:1"></span>
-      <span class="badge" id="conflict-hint"></span>
     </div>
   </div>
 </section>
 
-{# 运行日志 #}
+{# 区块 2：花园订单 #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>花园订单</h2>
+    <span class="spacer"></span>
+    <span class="badge" id="order-state">订单数量尚未清点</span>
+    <button class="btn ghost sm" id="btn-count-orders">清点订单</button>
+  </div>
+  <div class="panel-body">
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
+        <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500">
+      </div>
+    </div>
+  </div>
+</section>
+
+{# 区块 3：运行选项 #}
+<section class="panel">
+  <div class="panel-head"><h2>运行选项</h2></div>
+  <div class="panel-body">
+    <div class="opt-grid">
+      <label class="opt"><input type="checkbox" id="o-device-batch" checked>
+        <span>设备端批量点击<i class="q" title="一条命令最多 24 次；暂停在本组结束后生效">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-auto-open" checked>
+        <span>自动打开鸿蒙星空<i class="q" title="需要手机解锁">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-auto-recover" checked>
+        <span>异常后自动恢复<i class="q" title="异常后自动重试一轮">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-close-star">
+        <span>等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-slow-mode">
+        <span>慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-grid-beta">
+        <span>地块视觉补识别 (Beta)<i class="q" title="需要本地模型，未安装时自动跳过">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-model-diag">
+        <span>保存本地模型诊断<i class="q" title="诊断图保存到服务端，可在运行日志中查看">?</i></span></label>
+      <label class="opt muted" title="P2 启用">
+        <input type="checkbox" disabled><span>等待时采集好友</span></label>
+      <label class="opt muted" title="P2 启用">
+        <input type="checkbox" disabled><span>等待时采集高阶好友</span></label>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <span class="badge" id="model-state">本地模型未安装</span>
+      <span class="hint" id="model-note">未安装时「地块视觉补识别」不生效</span>
+    </div>
+  </div>
+</section>
+
+{# 实时动态 + 运行日志 #}
 <section class="panel">
   <div class="panel-head">
     <h2>运行日志</h2>
     <span class="spacer"></span>
-    <button class="btn ghost pill" id="btn-log-toggle">暂停滚动</button>
-    <button class="btn ghost pill" id="btn-log-clear">清屏</button>
+    <button class="btn ghost sm" id="btn-log-toggle">暂停滚动</button>
+    <button class="btn ghost sm" id="btn-log-clear">清屏</button>
   </div>
   <div class="panel-body">
+    <div class="live" id="live">运行动态：请先连接手机并检查连接</div>
     <pre class="logs" id="logs"></pre>
   </div>
 </section>
