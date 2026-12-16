@@ -1624,7 +1624,24 @@ class FarmRunner:
         if detected is None:
             # Resolve moving leaves and sparkles using independent frames. A
             # position may never conflict, even when today's grid is available.
+            #
+            # 移植修正：main 原版固定用 24 格（4×6）作为 evidence 基准，
+            # 隐含假设 24 块地全部解锁。真机常见「部分解锁」花园（本机 16 块），
+            # 未解锁的 8 格草地不会被 detect_grid 返回（既非地块也非遮挡），
+            # 却因在 board 里而被算进 hidden，使 combined 恒为 24 格，
+            # 与 farm_grid.json 的 16 格不等，触发下方「地块与今日记录不一致」。
+            # 这里把基准收敛到「今日已确认的已解锁格子」，草地不再进入比对。
             board = [(row, col) for row in range(6) for col in range(4)]
+            known = (getattr(self.vision, 'grid', None) if self.vision is not None else None)
+            if not known:
+                # 首次运行：用今日已确认记录（read_daily_grid）作为基准
+                try:
+                    saved, _legacy = self.read_daily_grid(self.daily_grid_identity())
+                    known = [tuple(point) for point in saved] if saved else None
+                except Exception:  # noqa: BLE001
+                    known = None
+            if known:
+                board = [tuple(point) for point in known]
             evidence = {point: set() for point in board}
             model_hits = {}
             shoulder_hits = {}
@@ -1789,9 +1806,17 @@ class FarmRunner:
                 detected = combined
             if not detected:
                 raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
+        # 移植修正：main 原版用列表直接比较（顺序敏感），但 detected 可能来自
+        # evidence 字典的插入顺序或 detect_grid 的返回顺序，与 farm_grid.json
+        # 的字典序不同。内容一致却因顺序被判为"不一致"。
+        # 这里改为集合比较：地块清单是集合语义，顺序无意义。
         current = [list(p) for p in detected]
-        if old is not None and old != current and not force:
-            raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
+        if old is not None and not force:
+            if sorted(map(tuple, old)) != sorted(map(tuple, current)):
+                so, sc = set(map(tuple, old)), set(map(tuple, current))
+                self.log(f'今日记录 {len(old)} 格，本次检出 {len(current)} 格；'
+                         f'缺少 {sorted(so - sc)}，多出 {sorted(sc - so)}。')
+                raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
         if used_model:
             self.log(f'地块视觉补识别（Beta）：两帧或以上确认 {len(hidden)} 块被遮挡的地，仅用于本轮。')
         save_grid = (force or old is None or (legacy and not used_saved_plots)) and not used_model

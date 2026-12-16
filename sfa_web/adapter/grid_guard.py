@@ -81,12 +81,19 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                     raise
                 # 兜底：确认是花园画面后，用已校准布局
                 try:
-                    frame = normalized_frame or vision.bgr(image)
+                    # 注意：normalized_frame 是 numpy 数组，不能用 `or` 判断真假
+                    # （会触发 "truth value of an array is ambiguous"）。
+                    frame = normalized_frame if normalized_frame is not None \
+                        else vision.bgr(image)
                     if not vision.is_garden_frame(frame):
+                        log("画面不是花园，不用校准网格兜底")
+                        raise exc from None
+                except Exception as guard_exc:
+                    if guard_exc is exc:
                         raise
-                except Exception:
+                    log(f"花园判定异常，不兜底：{type(guard_exc).__name__}: {guard_exc}")
                     raise exc from None
-                log(f"模板匹配未达标（{type(exc).__name__}），改用已校准网格继续")
+                log(f"模板匹配未达标（{type(exc).__name__}，force={force}），改用已校准网格继续")
                 vision.verified_garden_frame = (image, layout)
                 vision.verified_from_outfit_profile = False
                 vision.verified_unchanged_outfit_pose = False
@@ -201,7 +208,9 @@ def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> 
             except Exception as inner:  # noqa: BLE001
                 log(f"抽查换格失败：{type(inner).__name__}: {inner}")
             # ---- 第二级：满作物兜底放行 ----
-            if not _probe_fallback_allowed(runner, layout, index, anchor):
+            allowed, reason = _probe_fallback_check(runner, layout, index, anchor)
+            if not allowed:
+                log(f"满作物兜底未放行（{reason}），按 main 原逻辑中止")
                 raise
             cell = tuple(runner.vision.grid[index])
             log(f"满作物兜底放行：第 {index + 1} 格 {cell} 交由点击响应判定")
@@ -212,29 +221,35 @@ def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> 
     return True
 
 
-def _probe_fallback_allowed(runner: Any, layout: Any, index: int, anchor: Any) -> bool:
-    """满作物兜底的严格前置条件。任何一条不满足都不放行。"""
+def _probe_fallback_check(runner: Any, layout: Any, index: int,
+                          anchor: Any) -> tuple[bool, str]:
+    """满作物兜底的严格前置条件。返回 (是否放行, 原因)。"""
     vision = getattr(runner, "vision", None)
     image = getattr(runner, "last_image", None)
-    if vision is None or image is None:
-        return False
+    if vision is None:
+        return False, "无 vision"
+    if image is None:
+        return False, "无 last_image"
     grid = getattr(vision, "grid", None)
-    if not grid or not (0 <= index < len(grid)):
-        return False
+    if not grid:
+        return False, "grid 为空"
+    if not (0 <= index < len(grid)):
+        return False, f"index {index} 越界(len={len(grid)})"
     if anchor and tuple(grid[index]) not in set(anchor):
-        return False
+        return False, f"{tuple(grid[index])} 不在锚点内"
     try:
         farm = _farm_module()
-        if runner.device.foreground_bundles() != {farm.STAR_BUNDLE}:
-            return False
+        fg = runner.device.foreground_bundles()
+        if fg != {farm.STAR_BUNDLE}:
+            return False, f"前台是 {fg}"
         frame = vision.bgr(image)
         if not vision.is_garden_frame(frame):
-            return False
+            return False, "is_garden_frame=False"
         if not vision.clear_garden_frame(image, frame, anchor_confirmed=True):
-            return False
-    except Exception:  # noqa: BLE001
-        return False
-    return True
+            return False, "clear_garden_frame=False"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{type(exc).__name__}: {exc}"
+    return True, ""
 
 
 def _anchor_module() -> Any:

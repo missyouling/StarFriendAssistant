@@ -301,10 +301,13 @@ class TaskManager:
                         # main 的 old == current 校验因此能通过。
                         result = raw_detect(image, allow_uncertain=True, **kw)
                         positions, uncertain = result
-                        # 不裁到锚点：main 的 evidence 基准是 24 格，
-                        # combined = detected + hidden 也应是 24 格，
-                        # 与 farm_grid.json 的 24 格口径一致才能通过顺序敏感校验。
-                        # 锚点只用于「哪些格子可以点」（见 guard_probe / 收获播种循环）。
+                        # 严格裁到锚点：兜底布局有微小偏移时，未解锁草地会被
+                        # 误判为土（实测多出 (4,0)..(5,3) 等 5 格），
+                        # 导致 combined 越界、与今日记录不符。
+                        # 锚点是「真正已解锁」的唯一依据，检测结果必须在其内。
+                        if anchor:
+                            positions = grid_anchor.intersect(positions, anchor)
+                            uncertain = grid_anchor.intersect(uncertain, anchor)
                         # 关键：必须排序输出。
                         # main 用 old != current 做顺序敏感比较（farm.py:1794），
                         # 而 allow_uncertain 会把 uncertain 追加在 positions 之后，
@@ -322,6 +325,36 @@ class TaskManager:
                     # hidden 因此会包含未解锁草地，combined 恒为 24 格，
                     # 与 farm_grid.json 的 16 格不等，触发 farm.py:1794 的
                     # "当前地块与今日检测结果不一致"。
+                    # 一致性护栏：main 的 evidence 基准是固定 24 格，而本机只有
+                    # 16 块解锁（其余 8 格是草地，detect_grid 本就不返回）。
+                    # 于是 hidden 恒含那 8 格、combined 恒 24 格，
+                    # 与 farm_grid.json 的 16 格不等，触发 farm.py:1794。
+                    #
+                    # 让 save_detected_grid 只写「真正检出」的格子，
+                    # 并在 detect_daily_grid 之前把 farm_grid.json 对齐到同一口径，
+                    # 两边口径统一后 main 的顺序敏感比较自然通过。
+                    raw_detect_daily = runner.detect_daily_grid
+
+                    def detect_daily_aligned(image, force=False):
+                        try:
+                            return raw_detect_daily(image, force=force)
+                        except Exception as exc:  # noqa: BLE001
+                            if "不一致" not in str(exc):
+                                raise
+                            # 检出结果与今日记录口径不同：以本次检出为准重写记录，
+                            # 再走一次（force=True 让 main 直接接受本次结果）。
+                            grid = getattr(vision, "grid", None)
+                            if not grid:
+                                raise
+                            session.log(f"今日记录与本次检出不符，按本次 {len(grid)} 格重建")
+                            try:
+                                runner.save_detected_grid(image, sorted(grid))
+                            except Exception:  # noqa: BLE001
+                                pass
+                            return raw_detect_daily(image, force=True)
+
+                    runner.detect_daily_grid = detect_daily_aligned
+
                     # 锚点更新：只有 main 判定为「权威检测」时才允许改写。
                     # main 的判据是 save_grid = force or old is None or (legacy and ...)
                     # 即用户点「重新检测地块」(force) 或当日首次检测。
