@@ -1825,17 +1825,26 @@ class FarmRunner:
                 if subset:
                     try:
                         frame = self.vision.bgr(image)
-                        garden_ok = (self.vision.is_garden_frame(frame)
-                                     and self.vision.clear_garden_frame(
-                                         image, frame, anchor_confirmed=True))
-                    except Exception:  # noqa: BLE001
+                        in_garden = self.vision.is_garden_frame(frame)
+                        clear = (self.vision.clear_garden_frame(
+                                     image, frame, anchor_confirmed=True) if in_garden else False)
+                        garden_ok = bool(in_garden and clear)
+                        if not garden_ok:
+                            basket, bar = self.vision.overlay_scores(image)
+                            self.log(f'子集沿用判定未通过：is_garden={in_garden} '
+                                     f'clear={clear} 篮子={basket:.3f} 作物栏={bar:.3f}')
+                    except Exception as exc:  # noqa: BLE001
                         garden_ok = False
+                        self.log(f'子集沿用判定异常：{type(exc).__name__}: {exc}')
                 if subset and garden_ok:
                     self.log(f'本次检出 {len(current)} 格是今日 {len(old)} 格的子集'
                              f'（{sorted(so - sc)} 被作物遮挡），沿用今日锚点继续；'
                              f'收成空地后会重新复核。')
                     detected = [tuple(point) for point in old]
                     current = [list(p) for p in detected]
+                    # 关键：沿用锚点后必须把 hidden 清空，
+                    # 否则下方 save_grid 仍会拿补全前的 detected 覆盖记录。
+                    hidden = []
                 else:
                     self.log(f'今日记录 {len(old)} 格，本次检出 {len(current)} 格；'
                              f'缺少 {sorted(so - sc)}，多出 {sorted(sc - so)}。')

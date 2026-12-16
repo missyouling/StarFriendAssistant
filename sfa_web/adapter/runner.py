@@ -366,14 +366,23 @@ class TaskManager:
                     original_save_grid = runner.save_detected_grid
 
                     def save_grid_and_anchor(image, plots, layout=None):
+                        cells = grid_anchor._normalize(plots) or []
+                        current = grid_anchor.read(session.data_dir)
+                        # 关键：本次检出少于锚点时，不能把 farm_grid.json 写小。
+                        # 满作物会让个别已解锁格被误判成草地（实测 16 → 14），
+                        # 一旦记录变小，后续收获/播种就只处理这 14 格，漏掉 2 块地。
+                        # 所以以锚点为准补全后再落盘。
+                        if current and cells and set(cells) < set(current):
+                            merged = sorted(set(current))
+                            session.log(f"本次检出 {len(cells)} 块少于锚点 {len(current)} 块，"
+                                        f"按锚点补全后保存（避免漏收）")
+                            original_save_grid(image, [list(p) for p in merged], layout)
+                            return
                         original_save_grid(image, plots, layout)
                         try:
-                            cells = grid_anchor._normalize(plots)
                             if not cells:
                                 return
-                            current = grid_anchor.read(session.data_dir)
                             if current is not None and len(cells) <= len(current):
-                                # 不缩减锚点：解锁只会变多，变少说明画面不全或地块被锁。
                                 session.log(f"锚点保持 {len(current)} 块（本次检出 {len(cells)} 块）")
                                 return
                             if grid_anchor.write(session.data_dir, cells,

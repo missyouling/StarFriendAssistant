@@ -84,24 +84,38 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 else vision.bgr(image)
 
             def valid(candidate):
+                """布局是否可用于当前帧。
+
+                除 main 的安全/可见判定外，还要检查四角落点是否都在屏内 ——
+                main 的 GardenViewportUnsafe 正是这个判据（farm.py:2433），
+                标定布局在视角平移后会四角出屏，此时必须让 main 去复位，
+                不能在适配层用标定值掩盖。
+                """
                 try:
-                    return (candidate is not None
-                            and farm_board.board_centers_are_safe(candidate, frame)
-                            and farm_board.board_is_visible(candidate, frame))
+                    if candidate is None:
+                        return False
+                    # 判据只用「可点击 + 不出屏」：
+                    #   board_is_visible 要求整块板完整可见，满作物/轻微裁边时
+                    #   会返回 False，但它并不影响 detect_grid 正确出格
+                    #   （实测 [520,1127,90,42] visible=False 但检测 16/16 全中）。
+                    #   用它做硬门槛会把正确布局误判为失效，反而逼出无谓的复位。
+                    if not farm_board.board_centers_are_safe(candidate, frame):
+                        return False
+                    corners = ((0, 0), (0, 3), (5, 0), (5, 3))
+                    return all(0 <= px < VIRTUAL[0] and 0 <= py < VIRTUAL[1]
+                               for px, py in (candidate.point(r, c) for r, c in corners))
                 except Exception:  # noqa: BLE001
                     return False
 
-            saved_error = None
             # 第一层：main 原生检测（能自适应视角变化）
             try:
                 native = original(image, force=force, normalized_frame=frame)
                 if valid(native):
                     return native
-                log("原生定位结果出屏（可能误命中），尝试标定值")
+                log("原生定位结果出屏，尝试标定值")
             except Exception as exc:  # noqa: BLE001
                 if not _is_position_error(exc):
                     raise
-                saved_error = exc
 
             # 第二层：已校准布局（视角未变时最准）
             if valid(layout):
@@ -115,10 +129,12 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 log("改用已校准网格")
                 return chosen
 
-            # 第三层：都不可用
-            if saved_error is not None:
-                raise saved_error
-            raise _position_error("原生与标定布局都无法在当前画面确认地块位置")
+            # 第三层：原生与标定都不可用 → 视角确实偏移了。
+            # 必须抛 GardenViewportUnsafe 而不是 GardenPositionUnavailable：
+            # main 的 locate_open_garden 只对这个异常调用 reset_garden
+            # （go_space → return_garden 复位视角），抛错类型不对复位链路就不触发。
+            log("原生与标定布局都出屏，交由 main 复位视角（前往星空→返回花园）")
+            raise _viewport_error("当前已定位的网格有实际地块中心出屏。")
 
         vision.board_layout = guarded
         log(f"已启用已校准网格：x={board[0]:.0f} y={board[1]:.0f} "
@@ -138,12 +154,33 @@ def _position_error(message: str) -> BaseException:
         return RuntimeError(message)
 
 
+def _viewport_error(message: str) -> BaseException:
+    """构造 GardenViewportUnsafe：main 据此触发 reset_garden 复位视角。"""
+    try:
+        farm = _farm_module()
+        return farm.GardenViewportUnsafe(message)
+    except Exception:  # noqa: BLE001
+        return _position_error(message)
+
+
+# 这些异常必须透传给 main，不能兜底：
+#   GardenViewportUnsafe  → 地块出屏/视角平移，main 会走 reset_garden
+#                            （go_space → return_garden）把视角复位
+#   GardenReturnRequired  → 已确认不在自己的花园，main 会导航回园
+# 若在适配层吞掉它们，复位链路永远不触发，只能卡死要求人工重校。
+_PASS_THROUGH = ("GardenViewportUnsafe", "GardenReturnRequired",
+                 "FarmNeedsReview", "FarmDeviceLocked")
+
+
 def _is_position_error(exc: BaseException) -> bool:
-    """只对"定位失败"类异常兜底，其它异常照常抛出。"""
-    return type(exc).__name__ in (
-        "GardenPositionUnavailable", "GardenCalibrationRequired",
-        "GardenViewportUnsafe", "GardenReturnRequired",
-    )
+    """只对"可兜底的定位失败"返回 True。
+
+    视角/页面类问题必须交给 main 的复位机制，绝不在这里掩盖。
+    """
+    name = type(exc).__name__
+    if name in _PASS_THROUGH:
+        return False
+    return name in ("GardenPositionUnavailable", "GardenCalibrationRequired")
 
 
 def rim_from_layout(layout: Any) -> tuple[int, int, int, int]:

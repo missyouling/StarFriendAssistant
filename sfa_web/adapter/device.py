@@ -389,11 +389,28 @@ class Device:
         remote = "/data/local/tmp/sfa_capture.jpeg"
         local = self.data / f"{label}.jpg"
         limit = {"timeout": timeout_for(3)} if timeout_for else {}
-        self.command("shell", "snapshot_display", "-f", remote, **limit)
+
+        def retry(fn, what: str, attempts: int = 3):
+            """5G 隧道偶发超时：同一操作重试，截图/传文件都是幂等的。"""
+            last = None
+            for index in range(attempts):
+                try:
+                    return fn()
+                except (TimeoutError, RuntimeError) as exc:
+                    last = exc
+                    if index + 1 >= attempts or self._interrupted():
+                        break
+                    self._note(f"{what}失败，重试 {index + 2}/{attempts}：{exc}")
+                    time.sleep(1.5)
+            raise last  # type: ignore[misc]
+
+        retry(lambda: self.command("shell", "snapshot_display", "-f", remote, **limit),
+              "截图")
         captured = time.perf_counter()
         with tempfile.TemporaryDirectory(dir=self.data) as temporary:
             destination = Path(temporary) / local.name
-            self.command("file", "recv", remote, str(destination), **limit)
+            retry(lambda: self.command("file", "recv", remote, str(destination), **limit),
+                  "传回截图")
             transferred = time.perf_counter()
             with Image.open(destination) as image:
                 self.set_screen_size(image.size)
