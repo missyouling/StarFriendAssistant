@@ -157,6 +157,17 @@ func writeTempConfig(cacheDir string, body string) (string, error) {
 
 // Start 启动隧道；已有实例时先 Stop 再重启，保证幂等。
 func Start(configJSON string) (string, error) {
+	// 先解析出 cacheDir 并记录，再落盘标记：顺序不能反，
+	// 否则 markStart 不知道往哪写。
+	var peek struct {
+		CacheDir string `json:"cache_dir"`
+	}
+	_ = json.Unmarshal([]byte(configJSON), &peek)
+	setCacheDir(peek.CacheDir)
+
+	// 落盘一行 "starting frpc..."：真机上如果诊断日志里连这行都没有，
+	// 说明根本没进 Go 层（ArkTS 侧 import/调用就失败了），这是最快的分流判据。
+	markStart()
 	var cfg StartConfig
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
 		return "", errors.New("参数不是合法 JSON")
@@ -228,6 +239,42 @@ func Start(configJSON string) (string, error) {
 	return `{"ok":true,"probe":` + diag + `}`, nil
 }
 
+// markStart 在进入 Go 层的第一时间落盘一行标记。
+//
+// 为什么单独一个文件：frpc 自己的日志要等 InitLogger 之后才有，
+// 而"是否进到 Go 层"必须在此之前就能判断。
+func markStart() {
+	defer func() { _ = recover() }()
+	dir := filepath.Join(lastCacheDir(), "frpc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "bridge.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	stamp := time.Now().Format("2006-01-02 15:04:05.000")
+	_, _ = file.WriteString(stamp + " [bridge] starting frpc...\n")
+}
+
+// lastCacheDir 记录最近一次 Start 传入的 cacheDir，供 markStart 使用。
+var cacheDirMu sync.Mutex
+var cacheDirValue string
+
+func setCacheDir(dir string) {
+	cacheDirMu.Lock()
+	cacheDirValue = dir
+	cacheDirMu.Unlock()
+}
+
+func lastCacheDir() string {
+	cacheDirMu.Lock()
+	defer cacheDirMu.Unlock()
+	return cacheDirValue
+}
+
 // Diagnose 探测本机调试端口，返回 JSON 诊断（不阻断启动）。
 //
 // 为什么不再拦截：卓易通容器里的 loopback 与鸿蒙宿主不是同一个命名空间，
@@ -278,10 +325,17 @@ func tailLog(cacheDir string) string {
 	if cacheDir == "" {
 		return ""
 	}
+	// 优先读 bridge.log（含"是否进到 Go 层"的标记），再拼 frpc.log
+	var parts []string
+	if mark, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "bridge.log")); err == nil {
+		parts = append(parts, strings.TrimRight(string(mark), "\n"))
+	}
 	body, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "frpc.log"))
 	if err != nil {
-		return ""
+		return strings.Join(parts, "\n")
 	}
+	parts = append(parts, strings.TrimRight(string(body), "\n"))
+	body = []byte(strings.Join(parts, "\n"))
 	text := string(body)
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) > 6 {
@@ -306,10 +360,17 @@ func RecentLog(cacheDir string, lines int) string {
 	if cacheDir == "" || lines <= 0 {
 		return ""
 	}
+	// 优先读 bridge.log（含"是否进到 Go 层"的标记），再拼 frpc.log
+	var parts []string
+	if mark, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "bridge.log")); err == nil {
+		parts = append(parts, strings.TrimRight(string(mark), "\n"))
+	}
 	body, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "frpc.log"))
 	if err != nil {
-		return ""
+		return strings.Join(parts, "\n")
 	}
+	parts = append(parts, strings.TrimRight(string(body), "\n"))
+	body = []byte(strings.Join(parts, "\n"))
 	all := strings.Split(strings.TrimRight(string(body), "\n"), "\n")
 	if len(all) > lines {
 		all = all[len(all)-lines:]

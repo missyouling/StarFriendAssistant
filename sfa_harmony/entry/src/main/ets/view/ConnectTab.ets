@@ -31,6 +31,8 @@ export struct ConnectTab {
   @State private dialSummary: string = '';
   @State private diagText: string = '';
   @State private probing: boolean = false;
+  /** 启动链路的分步错误：任一步失败都原样显示，严禁静默吞掉。 */
+  @State private stepError: string = '';
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
@@ -113,37 +115,100 @@ export struct ConnectTab {
   }
 
   private async startTunnel(): Promise<void> {
-    const tunnel: TunnelParams | null = await Credential.tunnel();
-    if (tunnel === null) {
-      this.detail = '尚未绑定，请点右上角扫码配对';
+    this.stepError = '';
+    this.detail = '';
+
+    // 步骤 1：读取凭据
+    let tunnel: TunnelParams | null = null;
+    try {
+      tunnel = await Credential.tunnel();
+    } catch (error) {
+      this.fail('读取凭据异常', error as Error);
       return;
     }
+    if (tunnel === null) {
+      this.stepError = '[步骤1 读取凭据] 本机没有隧道参数（AssetStore 读出为空），请重新扫码绑定';
+      return;
+    }
+    if (tunnel.server.length === 0 || tunnel.remote_port === 0) {
+      this.stepError = '[步骤1 读取凭据] 隧道参数不完整（server 或 remote_port 为空），请重新扫码绑定';
+      return;
+    }
+
     this.phase = TunnelPhase.STARTING;
-    this.detail = '';
-    await this.runProbe();
-    const host: string = this.hostIp.trim();
-    const params: TunnelParams = new TunnelParams();
-    params.server = tunnel.server;
-    params.server_port = tunnel.server_port;
-    params.user = tunnel.user;
-    params.secret = tunnel.secret;
-    params.token = tunnel.token;
-    params.tls = tunnel.tls;
-    params.remote_port = tunnel.remote_port;
-    params.local_ip = host.length > 0 ? host : '127.0.0.1';
-    params.hdc_port = this.localPort();
-    params.proxy_metadatas = tunnel.proxy_metadatas;
-    const snapshot: TunnelSnapshot =
-      TunnelBridge.start(params, this.localPort(), this.ctx().cacheDir);
+
+    // 步骤 2：本机探测（失败只记录，不阻断）
+    try {
+      await this.runProbe();
+    } catch (error) {
+      this.detail = '本机探测异常（不影响启动）：' + Redactor.clean(String(error));
+    }
+
+    // 步骤 3：拼装配置
+    let params: TunnelParams = new TunnelParams();
+    try {
+      const host: string = this.hostIp.trim();
+      params.server = tunnel.server;
+      params.server_port = tunnel.server_port;
+      params.user = tunnel.user;
+      params.secret = tunnel.secret;
+      params.token = tunnel.token;
+      params.tls = tunnel.tls;
+      params.remote_port = tunnel.remote_port;
+      params.local_ip = host.length > 0 ? host : '127.0.0.1';
+      params.hdc_port = this.localPort();
+      params.proxy_metadatas = tunnel.proxy_metadatas;
+    } catch (error) {
+      this.fail('拼装配置异常', error as Error);
+      return;
+    }
+
+    // 步骤 4：调用原生库（最可能失败的一步，单独 catch）
+    let snapshot: TunnelSnapshot = new TunnelSnapshot();
+    try {
+      snapshot = TunnelBridge.start(params, this.localPort(), this.ctx().cacheDir);
+    } catch (error) {
+      this.fail('调用 libfrpcbridge.start 异常', error as Error);
+      return;
+    }
     this.phase = snapshot.phase;
     if (snapshot.phase === TunnelPhase.FAILED) {
-      this.detail = snapshot.error;
-    } else {
-      if (this.keepAlive) {
+      this.stepError = '[步骤4 frpc 启动] ' + (snapshot.error.length > 0 ? snapshot.error : '未返回具体原因');
+      this.refreshDiag();
+      return;
+    }
+
+    // 步骤 5：保活（独立 try-catch，失败绝不阻断隧道）
+    if (this.keepAlive) {
+      try {
         await KeepAlive.start(this.ctx());
+      } catch (error) {
+        this.detail = '保活启动失败（隧道仍在运行）：' + Redactor.clean(String(error));
       }
+    }
+
+    // 步骤 6：回读服务端状态
+    try {
       await this.refreshServer();
-      this.startPolling();
+    } catch (error) {
+      this.detail = '服务端状态查询失败：' + Redactor.clean(String(error));
+    }
+    this.refreshDiag();
+    this.startPolling();
+  }
+
+  private fail(step: string, error: Error): void {
+    this.phase = TunnelPhase.FAILED;
+    this.stepError = '[' + step + '] ' + Redactor.clean(error.message);
+    this.refreshDiag();
+  }
+
+  private refreshDiag(): void {
+    try {
+      this.diagText = TunnelBridge.recentLog(this.ctx().cacheDir, 60);
+      this.dialSummary = TunnelBridge.dialSummary(this.ctx().cacheDir);
+    } catch (error) {
+      this.diagText = '读取诊断日志失败：' + Redactor.clean(String(error));
     }
   }
 
@@ -251,6 +316,17 @@ export struct ConnectTab {
             await this.startTunnel();
           }
         })
+
+      if (this.stepError.length > 0) {
+        Text(this.stepError)
+          .fontSize(12)
+          .fontFamily('monospace')
+          .fontColor(Sky.alert)
+          .width('100%')
+          .padding(Dimens.radiusSm)
+          .borderRadius(Dimens.radiusSm)
+          .backgroundColor('#33FF7B72')
+      }
 
       ProbePanel({
         results: this.probeResults,

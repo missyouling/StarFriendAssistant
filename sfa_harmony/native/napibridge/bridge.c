@@ -103,5 +103,7 @@ static napi_value init(napi_env env, napi_value exports) {
   return exports;
 }
 
-// NAPI_MODULE 会生成 napi_module_register 的 constructor，运行时自动注册模块
-NAPI_MODULE(sfa_frpc, init)
+// 模块名必须与文件名严格对应：libfrpcbridge.so → 注册名 "frpcbridge"。
+// OHOS 会去掉 "lib" 前缀与 ".so" 后缀再查注册表，名字不符时
+// ArkTS 侧 import 拿到 undefined，调用即抛 TypeError（表现为"点了没反应"）。
+NAPI_MODULE(frpcbridge, init)
