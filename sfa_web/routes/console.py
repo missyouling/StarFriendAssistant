@@ -67,6 +67,15 @@ async def connect(request: Request):
     )
 
 
+@router.get("/farm")
+async def farm_page(request: Request):
+    """自动种植控制台。数据全部由 /api/v1/* 异步拉取，页面只负责骨架。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(request, "farm.html", user=user, active="farm")
+
+
 @router.post("/reconnect")
 async def reconnect(request: Request):
     deps.browser_guard(request)

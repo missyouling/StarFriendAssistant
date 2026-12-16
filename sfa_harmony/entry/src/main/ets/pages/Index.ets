@@ -7,7 +7,7 @@ import { TunnelBridge } from '../service/TunnelBridge';
 import { KeepAlive } from '../service/KeepAlive';
 import { TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
-import { ControlTab } from '../view/ControlTab';
+import { FarmTab } from '../view/FarmTab';
 import { LogsTab } from '../view/LogsTab';
 import { SettingsPage } from '../view/SettingsPage';
 import { AppIcon } from '../view/Icons';
@@ -136,7 +136,7 @@ struct Index {
                 onOpenSettings: () => { this.showSettings = true; },
               })
             } else if (this.tab === 1) {
-              ControlTab()
+              FarmTab()
             } else {
               LogsTab()
             }
@@ -148,7 +148,7 @@ struct Index {
           // 底栏：hairline 顶线 + 选中胶囊
           Row() {
             this.TabItem(0, 'link', '连接')
-            this.TabItem(1, 'play', '控制')
+            this.TabItem(1, 'play', '功能')
             this.TabItem(2, 'logs', '日志')
           }
           .width('100%')

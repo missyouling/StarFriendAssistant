@@ -126,6 +126,54 @@ export class BridgeConfig {
   proxy_metadatas: Metas = new Metas();
 }
 
+/** /api/v1/metrics 返回体：连接页与功能页共用。 */
+export class Metrics {
+  tunnel_online: boolean = false;
+  online_devices: number = 0;
+  parallel: number = 0;
+  parallel_max: number = 0;
+  current_action: string = '空闲';
+  farm_enabled: boolean = false;
+  farm_revision: number = 0;
+  /** 地块矩阵，由后端按当前配置生成。 */
+  plots: Plot[] = [];
+}
+
+/** 单块地。 */
+export class Plot {
+  index: number = 0;
+  row: number = 0;
+  column: number = 0;
+  crop: string = '';
+  mature: boolean = false;
+  countdown_seconds: number = 0;
+  empty: boolean = true;
+}
+
+/** 自动种植模块配置。字段与后端 DEFAULT_CONFIG 一一对应。 */
+export class FarmConfig {
+  enabled: boolean = false;
+  crop: string = '向日葵';
+  maturity_minutes: number = 120;
+  batch_size: number = 24;
+  auto_harvest: boolean = true;
+  auto_sow: boolean = true;
+  keep_screen_awake: boolean = false;
+}
+
+/** /api/v1/config/{module} 返回体。 */
+export class ModuleConfig {
+  module: string = 'farm';
+  value: FarmConfig = new FarmConfig();
+  revision: number = 0;
+  updated_by: string = '';
+  updated_at: number = 0;
+}
+
+export class ModuleConfigResponse {
+  config: ModuleConfig = new ModuleConfig();
+}
+
 export class UiSettings {
   hostIp: string = '';
   port: string = '42555';

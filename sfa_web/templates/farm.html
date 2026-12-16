@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}自动种植 · {{ app_name }}{% endblock %}
+{% block heading %}自动种植{% endblock %}
+
+{% block content %}
+{# 顶部紧凑看板 #}
+<div class="board" id="board">
+  <div class="cell">
+    <span class="k">隧道</span>
+    <span class="v off" id="m-tunnel">离线</span>
+  </div>
+  <div class="cell">
+    <span class="k">在线连接</span>
+    <span class="v" id="m-online">0</span>
+  </div>
+  <div class="cell">
+    <span class="k">并行任务</span>
+    <span class="v" id="m-parallel">0 / 0</span>
+  </div>
+  <div class="cell">
+    <span class="k">当前操作</span>
+    <span class="v text" id="m-action">空闲</span>
+  </div>
+  <div class="cell">
+    <span class="k">业务总开关</span>
+    <span class="v off" id="m-enabled">已关闭</span>
+  </div>
+</div>
+
+{# 地块矩阵 #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>花园地块</h2>
+    <span class="hint">4 × 6 · 共 24 块</span>
+    <span class="spacer"></span>
+    <span class="badge" id="phase-badge"><span class="dot"></span><span id="phase-text">待机</span></span>
+    <span class="badge" id="rev-badge">rev 0</span>
+  </div>
+  <div class="grid-wrap">
+    <div class="plots" id="plots"></div>
+  </div>
+</section>
+
+{# 参数配置 #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>参数配置</h2>
+    <span class="hint">与 App 端同一份配置，改动实时同步</span>
+    <span class="spacer"></span>
+    <span class="badge" id="save-state"></span>
+  </div>
+  <div class="panel-body">
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-enabled">业务总开关</label>
+        <label class="switch">
+          <input type="checkbox" id="f-enabled">
+          <span class="track"></span>
+          <span class="label" id="f-enabled-label">已关闭</span>
+        </label>
+        <span class="tip">关闭后不执行任何收获/播种</span>
+      </div>
+
+      <div class="field">
+        <label for="f-crop">作物</label>
+        <input type="text" id="f-crop" maxlength="24" placeholder="向日葵">
+        <span class="tip">与元服务作物栏名称一致</span>
+      </div>
+
+      <div class="field">
+        <label for="f-maturity">成熟时间（分钟）</label>
+        <input type="number" id="f-maturity" min="1" max="1440" step="1">
+        <span class="tip">用于计算下一轮检查间隔</span>
+      </div>
+
+      <div class="field">
+        <label for="f-batch">单批上限（≤24）</label>
+        <input type="number" id="f-batch" min="1" max="24" step="1">
+        <span class="tip">一轮最多处理的地块数</span>
+      </div>
+
+      <div class="field">
+        <label>自动化动作</label>
+        <label class="switch" style="margin-top:4px">
+          <input type="checkbox" id="f-harvest">
+          <span class="track"></span>
+          <span class="label">自动收获</span>
+        </label>
+        <label class="switch" style="margin-top:6px">
+          <input type="checkbox" id="f-sow">
+          <span class="track"></span>
+          <span class="label">自动播种</span>
+        </label>
+      </div>
+
+      <div class="field">
+        <label>亮屏策略</label>
+        <label class="switch" style="margin-top:4px">
+          <input type="checkbox" id="f-awake">
+          <span class="track"></span>
+          <span class="label">轮次内保持亮屏</span>
+        </label>
+        <span class="tip">默认关闭，仅在执行轮次内按需亮屏</span>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:24px">
+      <button class="btn primary pill" id="btn-save">保存配置</button>
+      <button class="btn ghost pill" id="btn-start">启动任务</button>
+      <button class="btn ghost pill" id="btn-restart">重启任务</button>
+      <button class="btn danger pill" id="btn-stop">停止任务</button>
+      <span class="spacer" style="flex:1"></span>
+      <span class="badge" id="conflict-hint"></span>
+    </div>
+  </div>
+</section>
+
+{# 运行日志 #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>运行日志</h2>
+    <span class="spacer"></span>
+    <button class="btn ghost pill" id="btn-log-toggle">暂停滚动</button>
+    <button class="btn ghost pill" id="btn-log-clear">清屏</button>
+  </div>
+  <div class="panel-body">
+    <pre class="logs" id="logs"></pre>
+  </div>
+</section>
+{% endblock %}
+
+{% block script %}
+<script src="/static/farm.js"></script>
+{% endblock %}

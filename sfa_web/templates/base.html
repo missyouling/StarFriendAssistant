@@ -1,35 +1,71 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="orbital">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  {# 首屏防闪烁：必须在样式表之前同步执行，读到主题立即写到 <html> #}
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('sfa-theme');
+        if (t !== 'orbital' && t !== 'daylight') { t = 'orbital'; }
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) { /* 隐私模式禁用 localStorage 时静默降级 */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/theme.css">
   <link rel="stylesheet" href="/static/app.css">
   {% block head %}{% endblock %}
 </head>
 <body>
-  <header class="top">
-    <a class="brand" href="{{ '/app/connect' if user else '/' }}">{{ app_name }}</a>
-    {% if user %}
-    <nav class="nav">
-      <a href="/app/connect" {% if active == 'connect' %}class="on"{% endif %}>连接</a>
-      <a href="/app/config" {% if active == 'config' %}class="on"{% endif %}>配置</a>
-      <a href="/app/download" {% if active == 'download' %}class="on"{% endif %}>下载</a>
-    </nav>
-    <form class="inline" method="post" action="/logout">
-      <button class="link" type="submit">退出登录</button>
-    </form>
-    {% endif %}
-  </header>
+{% if user %}
+<div class="shell">
+  <aside class="rail">
+    <a class="brand" href="/app/connect">
+      <span class="mark"></span><span>{{ app_name }}</span>
+    </a>
 
-  <main class="wrap">
-    {% block body %}{% endblock %}
+    <div class="rail-group">当前设备</div>
+    <a href="/app/connect" {% if active == 'connect' %}class="on"{% endif %}>连接与隧道</a>
+
+    <div class="rail-group">业务模块</div>
+    <a href="/app/farm" {% if active == 'farm' %}class="on"{% endif %}>自动种植</a>
+    <a class="muted" title="P2 规划中">好友互动</a>
+    <a class="muted" title="P3 规划中">花园订单</a>
+    <a class="muted" title="P4 规划中">桌面自动化</a>
+
+    <div class="rail-group">系统</div>
+    <a href="/app/config" {% if active == 'config' %}class="on"{% endif %}>设备与日志</a>
+    <a href="/app/download" {% if active == 'download' %}class="on"{% endif %}>客户端下载</a>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <h1>{% block heading %}{% endblock %}</h1>
+      <span class="spacer"></span>
+      <div class="theme-switch" role="group" aria-label="界面主题">
+        <button type="button" data-theme-set="orbital" aria-pressed="true">星穹温室</button>
+        <button type="button" data-theme-set="daylight" aria-pressed="false">鸿蒙晴昼</button>
+      </div>
+      <form method="post" action="/logout" style="margin:0">
+        <button class="btn ghost" type="submit">退出</button>
+      </form>
+    </div>
+    {% block content %}{% endblock %}
   </main>
+</div>
+{% else %}
+  {# 游客页（登录/注册/免责声明）不套侧栏外壳 #}
+  {% block body %}{% endblock %}
+{% endif %}
 
-  <footer class="foot">
-    <a href="/disclaimer">免责声明</a><span>·</span><span>仅供个人使用</span>
-  </footer>
-  {% block script %}{% endblock %}
+<footer style="text-align:center;padding:0 0 24px;font-size:12px;color:var(--label-tertiary)">
+  <a href="/disclaimer">免责声明</a> · 仅供个人使用
+</footer>
+
+<script src="/static/theme.js"></script>
+{% block script %}{% endblock %}
 </body>
 </html>

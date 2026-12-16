@@ -1,0 +1,85 @@
+/* ==========================================================================
+   双主题语义层（data-theme 切换，localStorage 持久化，首屏防闪烁见 base.html）
+   A 星穹温室（Orbital Conservatory）· B 鸿蒙晴昼（Harmony Daylight Glass）
+   ========================================================================== */
+
+:root,
+[data-theme="orbital"] {
+  color-scheme: dark;
+
+  /* 画布与表面：半透明磨砂玻璃，与 App 端同源 */
+  --canvas:            #070B18;
+  --canvas-glow:       #0C1428;
+  --surface:           rgba(16, 24, 40, 0.72);
+  --surface-solid:     #101828;
+  --surface-raised:    rgba(24, 35, 58, 0.78);
+  --surface-sunken:    rgba(7, 11, 24, 0.55);
+
+  /* 描边：1px 内高光 + 分割线 */
+  --hairline:          rgba(255, 255, 255, 0.10);
+  --hairline-strong:   rgba(255, 255, 255, 0.18);
+  --divider:           rgba(255, 255, 255, 0.07);
+
+  /* 文字三级 */
+  --label:             #F2F5FC;
+  --label-secondary:   #9AA8C2;
+  --label-tertiary:    #63708C;
+
+  /* 语义色：星海蓝 / 向日葵金 / 生机绿 / 珊瑚红 */
+  --accent:            #5B8DEF;
+  --accent-soft:       rgba(91, 141, 239, 0.16);
+  --gold:              #F5B942;
+  --gold-soft:         rgba(245, 185, 66, 0.16);
+  --ok:                #3DD68C;
+  --ok-soft:           rgba(61, 214, 140, 0.16);
+  --danger:            #F2555A;
+  --danger-soft:       rgba(242, 85, 90, 0.16);
+
+  --shadow:            0 12px 32px rgba(0, 0, 0, 0.42);
+  --blur:              blur(18px) saturate(140%);
+}
+
+[data-theme="daylight"] {
+  color-scheme: light;
+
+  --canvas:            #F2F5FA;
+  --canvas-glow:       #FFFFFF;
+  --surface:           rgba(255, 255, 255, 0.78);
+  --surface-solid:     #FFFFFF;
+  --surface-raised:    rgba(255, 255, 255, 0.94);
+  --surface-sunken:    rgba(233, 238, 247, 0.66);
+
+  --hairline:          rgba(15, 30, 60, 0.10);
+  --hairline-strong:   rgba(15, 30, 60, 0.18);
+  --divider:           rgba(15, 30, 60, 0.08);
+
+  --label:             #0F172A;
+  --label-secondary:   #4A5670;
+  --label-tertiary:    #7A8699;
+
+  --accent:            #2563EB;
+  --accent-soft:       rgba(37, 99, 235, 0.10);
+  --gold:              #D97706;
+  --gold-soft:         rgba(217, 119, 6, 0.12);
+  --ok:                #16A34A;
+  --ok-soft:           rgba(22, 163, 74, 0.12);
+  --danger:            #DC2626;
+  --danger-soft:       rgba(220, 38, 38, 0.10);
+
+  --shadow:            0 8px 24px rgba(15, 23, 42, 0.08);
+  --blur:              blur(16px) saturate(120%);
+}
+
+/* 字体：正文用 IBM Plex Sans 的等宽替代栈；数字强制等宽对齐 */
+:root {
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+               system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  --r-card: 14px;
+  --r-field: 9px;
+  --r-pill: 999px;
+
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s6: 24px; --s8: 32px; --s12: 48px;
+}

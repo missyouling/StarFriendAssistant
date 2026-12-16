@@ -2,7 +2,8 @@ import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import {
-  ClaimResult, LinkStatus, LogsResponse, TaskResponse, TunnelParams,
+  ClaimResult, FarmConfig, LinkStatus, LogsResponse, Metrics, ModuleConfig,
+  ModuleConfigResponse, TaskResponse, TunnelParams,
 } from '../model/Models';
 
 const TAG: string = 'SfaApi';
@@ -120,6 +121,32 @@ export class ApiClient {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'unbind failed: %{public}s', Redactor.clean(String(error)));
     }
+  }
+
+  /** 顶部看板：隧道 / 在线 / 并行 / 当前操作 / 总开关 / 地块。 */
+  async metrics(): Promise<Metrics> {
+    const text: string = await this.request('/api/v1/metrics', http.RequestMethod.GET);
+    const parsed: Metrics = JSON.parse(text) as Metrics;
+    return parsed;
+  }
+
+  /** 读模块配置。 */
+  async moduleConfig(module: string): Promise<ModuleConfig> {
+    const text: string = await this.request('/api/v1/config/' + module, http.RequestMethod.GET);
+    const parsed: ModuleConfigResponse = JSON.parse(text) as ModuleConfigResponse;
+    return parsed.config;
+  }
+
+  /** 写模块配置。409 时抛带 current 的错误，由 UI 提示并刷新。 */
+  async saveModuleConfig(module: string, value: FarmConfig, revision: number): Promise<ModuleConfig> {
+    const body: string = JSON.stringify({
+      value: value,
+      expected_revision: revision,
+      source: 'app',
+    });
+    const text: string = await this.request('/api/v1/config/' + module, http.RequestMethod.PUT, body);
+    const parsed: ModuleConfigResponse = JSON.parse(text) as ModuleConfigResponse;
+    return parsed.config;
   }
 
   sseUrl(cursor: number): string {

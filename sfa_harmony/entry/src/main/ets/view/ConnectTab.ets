@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Color2, Type, Radius, Space, Motion } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
+import { Metrics, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
@@ -39,6 +39,7 @@ export struct ConnectTab {
   @State private keepAliveActive: boolean = false;
   @State private keepAliveError: string = '';
   @State private pressed: boolean = false;
+  @State private metrics: Metrics = new Metrics();
   private runtime: RuntimeState = RuntimeState.get();
 
   private api: ApiClient = new ApiClient();
@@ -88,6 +89,7 @@ export struct ConnectTab {
       this.runtime.syncFromNative(TunnelBridge.status().phase);
       this.phase = this.runtime.localPhase;
       await this.refreshServer();
+      await this.refreshMetrics();
     } catch (error) {
       // 轮询失败不改 UI，等下一轮
     }
@@ -109,6 +111,7 @@ export struct ConnectTab {
       this.runtime.syncFromNative(phase);
       this.applyRuntime();
       await this.refreshServer();
+      await this.refreshMetrics();
       this.startPolling();
     } catch (error) {
       this.stepError = '初始化失败：' + Redactor.clean((error as Error).message);
@@ -122,6 +125,15 @@ export struct ConnectTab {
     this.serverOnline = this.runtime.serverOnline;
     this.keepAliveActive = this.runtime.keepAlive === KeepAliveState.ACTIVE;
     this.keepAliveError = this.runtime.keepAliveDetail;
+  }
+
+  /** 拉取顶部看板数据；失败保持上次值，不打断用户。 */
+  private async refreshMetrics(): Promise<void> {
+    try {
+      this.metrics = await this.api.metrics();
+    } catch (error) {
+      // 看板失败不影响隧道主流程
+    }
   }
 
   private async refreshServer(): Promise<void> {
@@ -303,21 +315,16 @@ export struct ConnectTab {
 
   build() {
     Column() {
-      // 顶栏
+      // 顶栏：不放大标题，只留右侧两个图标（极简）
       Row() {
-        Text('连接')
-          .fontSize(Type.display)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color2.label)
-          .layoutWeight(1)
-
+        Blank()
         Row({ space: Space.x2 }) {
           this.IconButton('scan', () => { this.scan(); })
           this.IconButton('settings', () => { this.onOpenSettings(); })
         }
       }
       .width('100%')
-      .padding({ top: Space.x2, bottom: Space.x4 })
+      .padding({ top: Space.x2, bottom: Space.x3 })
 
       Scroll() {
         Column({ space: Space.x3 }) {
@@ -361,6 +368,36 @@ export struct ConnectTab {
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
+
+          // 实时看板：4 项真实后端数据
+          Row({ space: Space.x3 }) {
+            this.MetricCell('在线', String(this.metrics.online_devices),
+              this.metrics.online_devices > 0 ? Color2.ok : Color2.labelSecondary)
+            this.MetricCell('并行',
+              this.metrics.parallel + '/' + this.metrics.parallel_max, Color2.label)
+            this.MetricCell('业务', this.metrics.farm_enabled ? '开启' : '关闭',
+              this.metrics.farm_enabled ? Color2.warn : Color2.labelTertiary)
+          }
+          .width('100%')
+          .padding(Space.x3)
+          .borderRadius(Radius.card)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
+
+          // 当前操作（仅在有实际动作时显示，避免常态噪音）
+          if (this.metrics.current_action.length > 0 && this.metrics.current_action !== '空闲') {
+            Row({ space: Space.x2 }) {
+              LoadingProgress().width(13).height(13).color(Color2.accent)
+              Text(this.metrics.current_action)
+                .fontSize(Type.caption)
+                .fontColor(Color2.accent)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding(Space.x3)
+            .borderRadius(Radius.field)
+            .backgroundColor(Color2.accentSoft)
+          }
 
           // 唯一主按钮
           Button(this.phase === TunnelPhase.RUNNING ? '停止隧道' : '启动隧道')
@@ -453,6 +490,21 @@ export struct ConnectTab {
     .height(36)
     .backgroundColor(Color2.raised)
     .onClick(action)
+  }
+
+  @Builder
+  MetricCell(title: string, value: string, valueColor: string) {
+    Column({ space: 3 }) {
+      Text(title)
+        .fontSize(Type.micro)
+        .fontColor(Color2.labelTertiary)
+      Text(value)
+        .fontSize(Type.title)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(valueColor)
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
