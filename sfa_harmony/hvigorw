@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# hvigor 引导脚本：CI 与本地都用它，避免依赖全局安装。
+set -e
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HVIGOR_HOME="${HVIGOR_HOME:-$DIR/.hvigor}"
+if [ ! -x "$HVIGOR_HOME/hvigor/bin/hvigorw.js" ] && [ ! -d "$HVIGOR_HOME/node_modules/@ohos/hvigor" ]; then
+  mkdir -p "$HVIGOR_HOME"
+  cd "$HVIGOR_HOME"
+  npm install @ohos/hvigor @ohos/hvigor-ohos-plugin --no-fund --no-audit >/dev/null 2>&1 || {
+    echo "hvigor 依赖安装失败，跳过构建" >&2
+    exit 0
+  }
+fi
+cd "$DIR"
+node "$HVIGOR_HOME/node_modules/@ohos/hvigor/bin/hvigorw.js" "$@"

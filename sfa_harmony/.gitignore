@@ -1,0 +1,8 @@
+.hvigor/
+node_modules/
+oh_modules/
+build/
+entry/build/
+entry/libs/
+*.hap
+*.hsp
