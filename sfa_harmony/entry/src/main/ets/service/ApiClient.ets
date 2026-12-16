@@ -1,0 +1,132 @@
+import { http } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { Redactor } from '../common/Redactor';
+import {
+  ClaimResult, LinkStatus, LogsResponse, TaskResponse, TunnelParams,
+} from '../model/Models';
+
+const TAG: string = 'SfaApi';
+const DOMAIN: number = 0x0001;
+const DEFAULT_BASE: string = 'https://sky.mozuiapp.com';
+const TIMEOUT_MS: number = 15000;
+
+/** HTTP 头。ArkTS 不接受 Record 字面量，显式建模。 */
+class RequestHeaders {
+  'Content-Type': string = 'application/json';
+  Authorization: string = '';
+  Accept: string = '';
+}
+
+/** 与 sfa_web 的 v1 接口对接；除 claim 外一律 Bearer 鉴权。 */
+export class ApiClient {
+  private base: string = DEFAULT_BASE;
+  private token: string = '';
+
+  setToken(token: string): void {
+    this.token = token;
+  }
+
+  setBase(base: string | undefined): void {
+    if (base !== undefined && base.length > 0) {
+      this.base = base.replace(/\/+$/, '');
+    }
+  }
+
+  private async request(
+    path: string,
+    method: http.RequestMethod,
+    body?: string,
+    acceptSse: boolean = false,
+  ): Promise<string> {
+    const client: http.HttpRequest = http.createHttp();
+    try {
+      // ArkTS 不允许 Record 字面量作类型；http 模块接受 Object，用显式类承载
+      const headers: RequestHeaders = new RequestHeaders();
+      if (this.token.length > 0) {
+        headers.Authorization = 'Bearer ' + this.token;
+      }
+      if (acceptSse) {
+        headers.Accept = 'text/event-stream';
+      }
+      const options: http.HttpRequestOptions = {
+        method: method,
+        header: headers,
+        connectTimeout: TIMEOUT_MS,
+        readTimeout: TIMEOUT_MS,
+        expectDataType: http.HttpDataType.STRING,
+      };
+      if (body !== undefined) {
+        options.extraData = body;
+      }
+      const response: http.HttpResponse = await client.request(this.base + path, options);
+      const text: string = typeof response.result === 'string' ? response.result : '';
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        throw new Error('HTTP ' + response.responseCode + ' ' + Redactor.clean(text).slice(0, 120));
+      }
+      return text;
+    } finally {
+      client.destroy();
+    }
+  }
+
+  /** 一次性票据换凭据。返回的 tunnel 只进加密存储，不进任何 UI 状态。 */
+  async claim(ticket: string): Promise<ClaimResult> {
+    const body: string = JSON.stringify({ ticket: ticket });
+    const text: string = await this.request('/api/v1/bind/claim', http.RequestMethod.POST, body);
+    const parsed: ClaimResult = JSON.parse(text) as ClaimResult;
+    if (parsed.tunnel === undefined || parsed.tunnel === null) {
+      throw new Error('服务端未返回隧道参数');
+    }
+    this.setBase(parsed.api_base);
+    if (parsed.device_token !== undefined && parsed.device_token.length > 0) {
+      this.setToken(parsed.device_token);
+    }
+    return parsed;
+  }
+
+  async linkStatus(): Promise<LinkStatus> {
+    const text: string = await this.request('/api/v1/link/status', http.RequestMethod.GET);
+    return JSON.parse(text) as LinkStatus;
+  }
+
+  async task(): Promise<TaskResponse> {
+    const text: string = await this.request('/api/v1/task', http.RequestMethod.GET);
+    return JSON.parse(text) as TaskResponse;
+  }
+
+  async startTask(): Promise<TaskResponse> {
+    const text: string = await this.request('/api/v1/task/start', http.RequestMethod.POST, '{}');
+    return JSON.parse(text) as TaskResponse;
+  }
+
+  async stopTask(): Promise<TaskResponse> {
+    const text: string = await this.request('/api/v1/task/stop', http.RequestMethod.POST, '{}');
+    return JSON.parse(text) as TaskResponse;
+  }
+
+  async restartTask(): Promise<TaskResponse> {
+    const text: string = await this.request('/api/v1/task/restart', http.RequestMethod.POST, '{}');
+    return JSON.parse(text) as TaskResponse;
+  }
+
+  async logs(cursor: number): Promise<LogsResponse> {
+    const text: string = await this.request('/api/v1/logs?cursor=' + cursor, http.RequestMethod.GET);
+    return JSON.parse(text) as LogsResponse;
+  }
+
+  async unbind(): Promise<void> {
+    try {
+      await this.request('/api/v1/unbind', http.RequestMethod.POST, '{}');
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'unbind failed: %{public}s', Redactor.clean(String(error)));
+    }
+  }
+
+  sseUrl(cursor: number): string {
+    return this.base + '/api/v1/logs/stream?cursor=' + cursor;
+  }
+
+  authHeader(): string {
+    return this.token.length > 0 ? 'Bearer ' + this.token : '';
+  }
+}
