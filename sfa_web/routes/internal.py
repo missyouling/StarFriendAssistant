@@ -35,7 +35,7 @@ def _token_ok(request: Request) -> bool:
     return hmac.compare_digest(expected, supplied.strip())
 
 
-@router.get("/ohos-cli.zip")
+@router.api_route("/ohos-cli.zip", methods=["GET", "HEAD"])
 async def ohos_cli(request: Request):
     if not _token_ok(request):
         # 统一 404：不泄露"该端点存在但鉴权失败"
