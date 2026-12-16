@@ -77,21 +77,28 @@ jobs:
 
       - name: 解包 native NDK
         run: |
-          NATIVE_ZIP="$(find "$OHOS_SDK_HOME" -name "native-*.zip" | head -1)"
+          set -e
+          # SDK 包同时含 windows/ 与 linux/，必须限定 linux，否则会取到 windows 版 zip
+          NATIVE_ZIP="$(find "$OHOS_SDK_HOME/linux" -maxdepth 1 -name "native-*.zip" | head -1)"
           echo "NATIVE_ZIP=$NATIVE_ZIP"
           test -n "$NATIVE_ZIP"
           mkdir -p "$OHOS_SDK_HOME/native"
           unzip -q -o "$NATIVE_ZIP" -d "$OHOS_SDK_HOME/native"
-          ls "$OHOS_SDK_HOME/native"
+          find "$OHOS_SDK_HOME/native" -maxdepth 2 -type d | head -10
           CLANG="$(find "$OHOS_SDK_HOME/native" -name "clang" -type f | head -1)"
           echo "CLANG=$CLANG"
+          test -n "$CLANG"
           echo "OHOS_NATIVE=$OHOS_SDK_HOME/native" >> "$GITHUB_ENV"
           echo "OHOS_CLANG=$CLANG" >> "$GITHUB_ENV"
 
       - name: 编译 libfrpcbridge.so（N-API 桥接 + 静态库）
         run: |
           set -e
-          INC="$(find "$OHOS_NATIVE" -path "*napi*" -name "node_api.h" | head -1)"
+          INC="$(find "$OHOS_NATIVE" -name "node_api.h" | head -1)"
+          if [ -z "$INC" ]; then
+            # 老版本 NDK 放在 sysroot/usr/include/napi 下，做一次兜底
+            INC="$(find "$OHOS_NATIVE" -name "native_api.h" | head -1)"
+          fi
           echo "NAPI_HEADER=$INC"
           test -n "$INC"
           INCDIR="$(dirname "$INC")"
