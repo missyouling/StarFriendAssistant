@@ -1,0 +1,141 @@
+"""按需亮熄屏：无人值守种植的省电与准时唤醒。
+
+main 分支靠桌面端手动控制（Windows 定时任务 + 用户自己保持亮屏）。
+Web/App 无人值守必须做到：
+
+  执行期（检测/收获/播种/清点）  → 屏幕常亮，ScreenAwake 每 10 秒补一次 wakeup
+  等待期（成熟倒计时）          → 暂停 ScreenAwake，主动 suspend 熄屏
+  到点前 8 秒                   → 恢复 ScreenAwake → wakeup → 上滑解锁 → 拉起星空
+
+上滑解锁用 `uitest uiInput swipe`，与 Device.swipe 同一套手势。
+"""
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+# 熄屏后到亮屏的最短间隔，避免频繁开关
+MIN_SLEEP_SECONDS = 20
+# 到点前多久开始唤醒（要留足解锁 + 拉起星空 + 定位花园的时间）
+WAKE_LEAD_SECONDS = 25
+
+
+class PowerManager:
+    """把亮屏/熄屏/解锁封装成可幂等调用的操作。"""
+
+    def __init__(self, device: Any, log: Callable[[str], None],
+                 *, awake: Any = None) -> None:
+        self.device = device
+        self.log = log
+        self.awake = awake
+        self.asleep = False
+        self.last_wake = 0.0
+
+    # ------------------------------------------------------------------ 基础动作
+    def wake(self) -> bool:
+        """亮屏。返回是否成功发出命令。"""
+        try:
+            self.device.command("shell", "power-shell", "wakeup", timeout=6)
+            self.asleep = False
+            self.last_wake = time.time()
+            return True
+        except Exception as exc:  # noqa: BLE001 - 唤醒失败要能降级
+            self.log(f"亮屏命令失败：{type(exc).__name__}: {exc}")
+            return False
+
+    def suspend(self) -> bool:
+        """熄屏。手机不支持时会报错，按失败处理但不中断任务。"""
+        try:
+            self.device.command("shell", "power-shell", "suspend", timeout=6)
+            self.asleep = True
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"熄屏命令失败（不影响种植）：{type(exc).__name__}: {exc}")
+            return False
+
+    def unlock(self) -> bool:
+        """上滑解锁。假定手机无锁屏密码。"""
+        try:
+            size = getattr(self.device, "screen_size", None) or (1280, 2832)
+            width, height = int(size[0]), int(size[1])
+            # Device.swipe 内部按 box 的 78%→27% 高度上滑，传整屏下半部即可
+            self.device.swipe((0, round(height * .22), width, height))
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"上滑解锁失败：{type(exc).__name__}: {exc}")
+            return False
+
+    def is_locked(self) -> bool:
+        """判断是否仍在锁屏：用 uitest dumpLayout 找锁屏特征。"""
+        try:
+            out = self.device.command("shell", "uitest", "dumpLayout", timeout=20)
+            lowered = out.lower()
+            for marker in ("lockscreen", "keyguard", "screenlock"):
+                if marker in lowered:
+                    return True
+            return False
+        except Exception:  # noqa: BLE001
+            return False
+
+    # ------------------------------------------------------------------ 组合动作
+    def wake_and_unlock(self, *, star_bundle: str = "") -> bool:
+        """亮屏 → 等一会 → 上滑 → 确认离开锁屏 → 可选拉起星空。"""
+        self.wake()
+        time.sleep(1.2)
+        if self.is_locked():
+            self.log("检测到锁屏，执行上滑解锁")
+            self.unlock()
+            time.sleep(1.5)
+            if self.is_locked():
+                self.log("首次上滑未离开锁屏，再试一次")
+                self.unlock()
+                time.sleep(1.5)
+        else:
+            # 已经亮屏且未锁屏：仍补一次上滑，避免停在锁屏壁纸上
+            self.unlock()
+            time.sleep(1.0)
+        if star_bundle:
+            try:
+                self.device.command("shell", "aa", "start", "-b", star_bundle,
+                                    "-a", "EntryAbility", timeout=20)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"拉起星空失败：{type(exc).__name__}: {exc}")
+        return not self.is_locked()
+
+    def enter_wait(self, seconds: float, *, close_star: bool = False,
+                   star_bundle: str = "") -> None:
+        """进入等待期：暂停保活 → 可选关闭星空 → 熄屏。"""
+        if seconds < MIN_SLEEP_SECONDS:
+            self.log(f"等待仅 {seconds:.0f} 秒，保持亮屏不熄")
+            return
+        self._pause_awake()
+        if close_star and star_bundle:
+            try:
+                self.device.command("shell", "aa", "force-stop", star_bundle, timeout=15)
+                self.log("已关闭鸿蒙星空（等待期省电）")
+            except Exception:  # noqa: BLE001
+                pass
+        if self.suspend():
+            self.log(f"已熄屏等待，计划 {seconds:.0f} 秒后唤醒")
+
+    def leave_wait(self, *, star_bundle: str = "") -> None:
+        """等待结束：恢复保活 → 亮屏解锁 → 拉起星空。"""
+        self._resume_awake()
+        self.log("等待结束，开始唤醒手机")
+        ok = self.wake_and_unlock(star_bundle=star_bundle)
+        self.log("唤醒完成" if ok else "唤醒后仍疑似锁屏，继续尝试")
+
+    # ------------------------------------------------------------------ 保活开关
+    def _pause_awake(self) -> None:
+        if self.awake is not None:
+            try:
+                self.awake.configure(False, 10)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _resume_awake(self) -> None:
+        if self.awake is not None:
+            try:
+                self.awake.configure(True, 10)
+            except Exception:  # noqa: BLE001
+                pass

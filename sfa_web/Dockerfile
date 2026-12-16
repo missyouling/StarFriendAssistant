@@ -19,7 +19,7 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
-      libusb-1.0-0 curl ca-certificates tini \
+      libusb-1.0-0 curl ca-certificates tini tzdata \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
@@ -60,7 +60,9 @@ RUN mkdir -p /data && chown -R sfa:sfa /data
 
 USER sfa
 
-ENV SFA_DATA_DIR=/data \
+# 统一东八区：日志与倒计时都以北京时间输出
+ENV TZ=Asia/Shanghai \
+    SFA_DATA_DIR=/data \
     SFA_DB=/data/sfa.db \
     SFA_BIND_HOST=127.0.0.1 \
     SFA_BIND_PORT=8100 \

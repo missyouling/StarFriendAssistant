@@ -277,6 +277,72 @@ class TaskManager:
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
 
+            # 网格定位护栏：已校准设备跳过模板匹配，解除满作物遮挡死锁。
+            # 未校准设备完全走 main 原逻辑。
+            try:
+                from . import grid_guard
+                if grid_guard.apply(runner, getattr(device, "page_positions", lambda _p: None)("farm"),
+                                    session.log):
+                    # detect_grid 在已校准设备上带 allow_uncertain=True，
+                    # 让土面被盖的地块进入 uncertain 而非抛异常。
+                    vision = runner.vision
+                    raw_detect = vision.detect_grid
+
+                    # 地块锚点：独立于单次检测的「已解锁格子」基准。
+                    # 宽松模式（allow_uncertain）只允许在锚点内兜底，绝不扩增。
+                    from . import grid_anchor
+                    anchor = grid_anchor.ensure(session.data_dir, session.log)
+                    if anchor:
+                        session.log(f"地块锚点：{len(anchor)} 块已确认（宽松检测不扩增）")
+
+                    def detect_with_uncertain(image, allow_uncertain=False, **kw):
+                        # 用锚点裁掉未解锁草地（allow_uncertain 会把 row4/row5 也算进来）。
+                        # 裁完后 detect_grid 的返回值与 farm_grid.json 都是锚点那批格子，
+                        # main 的 old == current 校验因此能通过。
+                        result = raw_detect(image, allow_uncertain=True, **kw)
+                        positions, uncertain = result
+                        if anchor:
+                            positions = grid_anchor.intersect(positions, anchor)
+                            uncertain = grid_anchor.intersect(uncertain, anchor)
+                        if allow_uncertain:
+                            return positions, uncertain
+                        # 调用方未要求 allow_uncertain 时保持列表返回类型
+                        return positions + uncertain
+
+                    # 锚点更新：只有 main 判定为「权威检测」时才允许改写。
+                    # main 的判据是 save_grid = force or old is None or (legacy and ...)
+                    # 即用户点「重新检测地块」(force) 或当日首次检测。
+                    #
+                    # 注意语义分工：
+                    #   farm_grid.json  → main 的当日记录，保存 detected+hidden（可能是 24 格）
+                    #   grid_anchor.json → 我们的「真正已解锁」锚点（本机 16 格）
+                    # 两者不互相覆盖：锚点只记录 unlocked，farm_grid 保持 main 的完整语义。
+                    original_save_grid = runner.save_detected_grid
+
+                    def save_grid_and_anchor(image, plots, layout=None):
+                        original_save_grid(image, plots, layout)
+                        try:
+                            cells = grid_anchor._normalize(plots)
+                            if not cells:
+                                return
+                            current = grid_anchor.read(session.data_dir)
+                            if current is not None and len(cells) <= len(current):
+                                # 不缩减锚点：解锁只会变多，变少说明画面不全或地块被锁。
+                                session.log(f"锚点保持 {len(current)} 块（本次检出 {len(cells)} 块）")
+                                return
+                            if grid_anchor.write(session.data_dir, cells,
+                                                 source="authoritative-detection"):
+                                session.log(f"地块锚点已更新：{len(cells)} 块（本次解锁更多）")
+                        except Exception as exc:  # noqa: BLE001
+                            session.log(f"锚点更新跳过：{type(exc).__name__}: {exc}")
+
+                    runner.save_detected_grid = save_grid_and_anchor
+
+                    vision.detect_grid = detect_with_uncertain
+                    session.log("已启用宽松地块检测（结果仍由点击回执确认）")
+            except Exception as exc:  # noqa: BLE001 - 护栏失败降级
+                session.log(f"网格护栏启用失败（继续用原生逻辑）：{type(exc).__name__}: {exc}")
+
             # 息屏保活：main 分支靠桌面端定时发 power-shell wakeup，
             # Web 版由 ScreenAwake 线程按配置间隔补上，否则息屏后
             # 截图全黑、引擎会一直等到超时（页面及遮挡 21008ms）。
@@ -302,6 +368,13 @@ class TaskManager:
             if hasattr(runner, "set_phase_hook"):
                 runner.set_phase_hook(phase_hook)
 
+            # 按需亮熄屏：执行期常亮，等待期真实熄屏省电，到点前自动唤醒
+            from .power import PowerManager, WAKE_LEAD_SECONDS
+            power = PowerManager(device, session.log, awake=awake)
+            star_bundle = getattr(farm, "STAR_BUNDLE",
+                                  "com.atomicservice.6917586830203553346")
+            close_star = bool(options.get("close_star_after_planting", False))
+
             while not session.stop.is_set():
                 session.phase = "inspect"
                 session.message = "检查本批状态"
@@ -310,6 +383,21 @@ class TaskManager:
                 delay = farm.runner_next_check_seconds(runner, planted)
                 session.phase = "idle"
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
+
+                # 只有播种成功且确实需要等成熟，才进入"熄屏等待"
+                if planted > 0 and delay >= 60:
+                    power.enter_wait(delay, close_star=close_star, star_bundle=star_bundle)
+                    session.phase = "waiting"
+                    session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
+                    # 到点前 WAKE_LEAD_SECONDS 秒唤醒
+                    sleep_for = max(2, delay - WAKE_LEAD_SECONDS)
+                    if session.stop.wait(sleep_for):
+                        power.leave_wait(star_bundle="")   # 被停止：只亮屏不拉起
+                        break
+                    power.leave_wait(star_bundle=star_bundle)
+                    session.phase = "waking"
+                    session.message = "已唤醒，准备收获"
+                    continue
                 if session.stop.wait(max(2, min(delay, 3600))):
                     break
             if awake is not None:
