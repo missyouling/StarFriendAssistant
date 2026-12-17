@@ -348,7 +348,17 @@ class TaskManager:
 
                     def detect_daily_aligned(image, force=False):
                         try:
-                            return raw_detect_daily(image, force=force)
+                            result = raw_detect_daily(image, force=force)
+                            # 满作物遮挡会让 vision.grid 少于锚点（实测 9 vs 16）。
+                            # 收成/播种循环用的是 vision.grid，不补全就会漏掉地块。
+                            anchor_now = grid_anchor.read(session.data_dir)
+                            grid_now = getattr(vision, "grid", None) or []
+                            if anchor_now and grid_now and set(grid_now) < set(anchor_now):
+                                merged = sorted(anchor_now)
+                                session.log(f"本次检出 {len(grid_now)} 块少于锚点 "
+                                            f"{len(anchor_now)} 块，按锚点补全 vision.grid")
+                                vision.grid = [tuple(p) for p in merged]
+                            return result
                         except Exception as exc:  # noqa: BLE001
                             if "不一致" not in str(exc):
                                 raise
@@ -370,7 +380,10 @@ class TaskManager:
                             session.log(
                                 f"[诊断] old={len(old_set)} current={len(cur_set)} "
                                 f"是子集={cur_set < old_set} 多出={sorted(cur_set - old_set)}")
-                            if cur_set and cur_set < old_set:
+                            # cur_set == old_set 也要处理：集合完全相同但顺序不同
+                            # （evidence 字典序 vs farm_grid.json 字典序），
+                            # 上游用列表比较 old != current 会误判「不一致」。
+                            if cur_set and cur_set <= old_set:
                                 try:
                                     frame = vision.bgr(image)
                                     clean = (vision.is_garden_frame(frame)
@@ -379,10 +392,15 @@ class TaskManager:
                                 except Exception:  # noqa: BLE001
                                     clean = False
                                 if clean:
-                                    session.log(
-                                        f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
-                                        f"（{sorted(old_set - cur_set)} 被作物遮挡），"
-                                        f"沿用今日记录继续；收成空地后会重新复核。")
+                                    if cur_set == old_set:
+                                        session.log(
+                                            f"本次检出与今日记录集合一致（{len(cur_set)} 格），"
+                                            f"仅顺序不同，按今日记录继续。")
+                                    else:
+                                        session.log(
+                                            f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
+                                            f"（{sorted(old_set - cur_set)} 被作物遮挡），"
+                                            f"沿用今日记录继续；收成空地后会重新复核。")
                                     # 以今日记录为准重跑：先写入记录，再 force 走一遍
                                     runner.save_detected_grid(
                                         image, sorted(old_set))

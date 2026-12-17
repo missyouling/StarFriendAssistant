@@ -305,7 +305,9 @@ def _probe_fallback_check(runner: Any, layout: Any, index: int,
             return False, f"前台是 {fg}"
         frame = vision.bgr(image)
         if not vision.is_garden_frame(frame):
-            return False, "is_garden_frame=False"
+            score, loc = vision.match(frame, vision.go_space)
+            return False, (f"is_garden_frame=False(go_space={score:.3f} loc={loc} "
+                           f"篮子={basket:.2f} 作物栏={bar:.2f} 弹窗={popup:.2f})")
         if not vision.clear_garden_frame(image, frame, anchor_confirmed=True):
             return False, "clear_garden_frame=False"
     except Exception as exc:  # noqa: BLE001
