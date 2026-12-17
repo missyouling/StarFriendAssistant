@@ -227,12 +227,31 @@ def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> 
 
     original = runner.checked_probe_point
 
+    def current_layout() -> Any:
+        """取当前帧实际验证过的布局（优先），退化到 confirmed_board。
+
+        为什么不能直接用 confirmed_board：它是「上次校准/检测」的快照，
+        游戏视角平移后它算出的点位会落在空处（实测点击 (470,781) 无响应，
+        而当前帧 board_layout 给的是 (520,1038)）。
+        """
+        verified = getattr(runner.vision, "verified_garden_frame", None)
+        if verified is not None and verified[1] is not None:
+            return verified[1]
+        try:
+            fresh = runner.vision.board_layout(runner.last_image)
+            if fresh is not None:
+                return fresh
+        except Exception:  # noqa: BLE001
+            pass
+        return layout
+
     def guarded(points: Any, index: int) -> Any:
         try:
             return original(points, index)
         except Exception as exc:  # noqa: BLE001
             if type(exc).__name__ != "ProbeLandingUnconfirmed":
                 raise
+            live = current_layout()
             # ---- 第一级：换一个土面可验证的格子 ----
             try:
                 frame = runner.vision.bgr(runner.last_image)
@@ -241,21 +260,22 @@ def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> 
                 order = sorted(range(len(grid)), key=lambda i: abs(i - index))
                 for candidate in order:
                     cell = tuple(grid[candidate])
-                    if farm_board.probe_tile_supported(frame, layout, cell, soil=soil):
+                    if farm_board.probe_tile_supported(frame, live, cell, soil=soil):
                         runner._probe_selected_index = candidate
                         log(f"抽查落点换格：第 {index + 1} 格土面不可验，"
                             f"改用第 {candidate + 1} 格（土面可验）")
-                        return layout.point(*cell)
+                        return live.point(*cell)
             except Exception as inner:  # noqa: BLE001
                 log(f"抽查换格失败：{type(inner).__name__}: {inner}")
             # ---- 第二级：满作物兜底放行 ----
-            allowed, reason = _probe_fallback_check(runner, layout, index, anchor)
+            allowed, reason = _probe_fallback_check(runner, live, index, anchor)
             if not allowed:
                 log(f"满作物兜底未放行（{reason}），按 main 原逻辑中止")
                 raise
             cell = tuple(runner.vision.grid[index])
-            log(f"满作物兜底放行：第 {index + 1} 格 {cell} 交由点击响应判定")
-            return layout.point(*cell)
+            log(f"满作物兜底放行：第 {index + 1} 格 {cell} "
+                f"用当前布局 ({live.x:.0f},{live.y:.0f}) 交由点击响应判定")
+            return live.point(*cell)
 
     runner.checked_probe_point = guarded
     log("抽查落点已启用分级放行（优先土面可验，满作物兜底交点击响应）")

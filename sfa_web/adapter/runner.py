@@ -270,7 +270,8 @@ class TaskManager:
                 settings_provider=lambda _o=options: _o,
                 slow_mode=bool(options.get("slow_mode", False)),
                 grid_model_beta=bool(options.get("grid_model_beta", False)),
-                resume_current_garden=bool(options.get("resume_current_garden", False)),
+                # v0.2.55 的 FarmRunner 已移除 resume_current_garden 参数；
+                # 「按当前花园状态继续」改由上游的 pending 记录机制自动完成。
                 seedbar_scroll_speed=int(options.get("seedbar_scroll_speed", 600)),
                 local_seedbar_model=bool(options.get("grid_model_beta", False)),
                 local_model_diagnostics=bool(options.get("local_model_diagnostics", False)),
