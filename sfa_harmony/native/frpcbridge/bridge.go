@@ -12,11 +12,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fatedier/frp/client"
@@ -43,13 +46,113 @@ type StartConfig struct {
 }
 
 type instance struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	mu     sync.Mutex
+	cancel   context.CancelFunc
+	done     chan struct{}
+	mu       sync.Mutex
 	err      string
 	alive    bool
 	cacheDir string
 	start    time.Time
+	relay    *relay
+}
+
+// relay 是本地 TCP 流量中继：frpc 连接 relay，relay 转发到真正的 hdc 端口。
+//
+// 为什么需要它：frps 未开启 dashboard/统计 API，服务端拿不到「服务端→客户端」的
+// 真实代理流量；在客户端隧道层做一次透明中继即可精确统计本次连接的上/下行字节，
+// 供连接页监测面板展示真实网速与流量曲线（纯转发，不改变任何协议行为）。
+//
+// 方向约定（以手机客户端视角）：
+//   - 下行 = 服务端→客户端：frpc(relay 的 client 连接) → relay → hdc，计入 down
+//   - 上行 = 客户端→服务端：hdc → relay → frpc，计入 up
+type relay struct {
+	listener net.Listener
+	target   string
+	port     int
+	up       atomic.Int64
+	down     atomic.Int64
+}
+
+func startRelay(target string) (*relay, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		return nil, errors.New("无法获取中继端口")
+	}
+	r := &relay{listener: ln, target: target, port: addr.Port}
+	go r.serve()
+	return r, nil
+}
+
+func (r *relay) serve() {
+	for {
+		client, err := r.listener.Accept()
+		if err != nil {
+			return
+		}
+		go r.handle(client)
+	}
+}
+
+// countingWriter 在每次写入成功后立刻累加计数，保证连接存活期间也能读到实时速率
+// （不能等 io.Copy 返回才统计——那样要等连接断开才有数）。
+type countingWriter struct {
+	dst     io.Writer
+	counter *atomic.Int64
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.counter.Add(int64(n))
+	}
+	return n, err
+}
+
+func (r *relay) handle(client net.Conn) {
+	defer client.Close()
+	upstream, err := net.DialTimeout("tcp", r.target, 5*time.Second)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		// client → upstream（hdc → frpc）：客户端上行
+		_, _ = io.Copy(&countingWriter{dst: upstream, counter: &r.up}, client)
+		if tcp, ok := upstream.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		// upstream → client（frpc → hdc）：服务端下行
+		_, _ = io.Copy(&countingWriter{dst: client, counter: &r.down}, upstream)
+		if tcp, ok := client.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+		}
+	}()
+	wg.Wait()
+}
+
+func (r *relay) close() {
+	if r == nil || r.listener == nil {
+		return
+	}
+	_ = r.listener.Close()
+}
+
+func (r *relay) counters() (int64, int64) {
+	if r == nil {
+		return 0, 0
+	}
+	return r.up.Load(), r.down.Load()
 }
 
 var (
@@ -189,7 +292,21 @@ func Start(configJSON string) (string, error) {
 	// 否则在容器 loopback 不通的场景下隧道永远起不来（v0.1.3/v0.1.4 的教训）。
 	Stop()
 
-	path, err := writeTempConfig(cfg.CacheDir, renderConfig(cfg))
+	// 本地流量中继：frpc 连 relay，relay 转发到 cfg.LocalIP:cfg.LocalPort，
+	// 在转发过程中累计真实上/下行字节（供连接页实时网速与流量曲线使用）。
+	localIP := cfg.LocalIP
+	if localIP == "" {
+		localIP = "127.0.0.1"
+	}
+	relaySrv, relayErr := startRelay(net.JoinHostPort(localIP, strconv.Itoa(cfg.LocalPort)))
+	if relayErr != nil {
+		return "", errors.New("隧道本地流量中继启动失败")
+	}
+	frpCfg := cfg
+	frpCfg.LocalIP = "127.0.0.1"
+	frpCfg.LocalPort = relaySrv.port
+
+	path, err := writeTempConfig(cfg.CacheDir, renderConfig(frpCfg))
 	if err != nil {
 		return "", err
 	}
@@ -197,6 +314,7 @@ func Start(configJSON string) (string, error) {
 	common, proxies, visitors, _, loadErr := config.LoadClientConfig(path, false)
 	os.Remove(path)
 	if loadErr != nil {
+		relaySrv.close()
 		return "", errors.New("隧道配置解析失败")
 	}
 	// 关键：NewConfigSource() 是空的，必须把解析出的 proxies/visitors 注入，
@@ -216,18 +334,20 @@ func Start(configJSON string) (string, error) {
 		ConfigSourceAggregator: aggregator,
 	})
 	if err != nil {
+		relaySrv.close()
 		return "", errors.New("隧道服务初始化失败")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	inst := &instance{cancel: cancel, done: make(chan struct{}), alive: true,
-		cacheDir: cfg.CacheDir, start: time.Now()}
+		cacheDir: cfg.CacheDir, start: time.Now(), relay: relaySrv}
 	mu.Lock()
 	current = inst
 	mu.Unlock()
 
 	go func() {
 		defer close(inst.done)
+		defer relaySrv.close()
 		runErr := svr.Run(ctx)
 		inst.mu.Lock()
 		inst.alive = false
@@ -415,6 +535,7 @@ func Stop() (string, error) {
 	if inst == nil {
 		return `{"ok":true,"stopped":false}`, nil
 	}
+	inst.relay.close()
 	inst.cancel()
 	select {
 	case <-inst.done:
@@ -429,7 +550,7 @@ func Status() string {
 	inst := current
 	mu.Unlock()
 	if inst == nil {
-		return `{"running":false,"since":0,"error":""}`
+		return `{"running":false,"since":0,"error":"","up_bytes":0,"down_bytes":0}`
 	}
 	inst.mu.Lock()
 	errText := inst.err
@@ -439,10 +560,13 @@ func Status() string {
 	if errText == "" && alive {
 		errText = tailLog(cacheDir)
 	}
+	upBytes, downBytes := inst.relay.counters()
 	payload := map[string]any{
-		"running": alive,
-		"since":   inst.start.Unix(),
-		"error":   errText,
+		"running":    alive,
+		"since":      inst.start.Unix(),
+		"error":      errText,
+		"up_bytes":   upBytes,
+		"down_bytes": downBytes,
 	}
 	body, _ := json.Marshal(payload)
 	return string(body)

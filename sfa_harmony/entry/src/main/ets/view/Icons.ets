@@ -47,6 +47,9 @@ export struct AppIcon {
     if (this.kind === 'pause') {
       return $r('app.media.ic_pause');
     }
+    if (this.kind === 'power') {
+      return $r('app.media.ic_power');
+    }
     return $r('app.media.ic_link');
   }
 

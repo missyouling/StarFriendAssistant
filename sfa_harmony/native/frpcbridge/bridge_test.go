@@ -2,8 +2,11 @@ package frpcbridge
 
 import (
 	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +128,68 @@ func TestRecentLogAfterStart(t *testing.T) {
 	for _, marker := range []string{"device-secret-abc", "global-token-xyz"} {
 		if strings.Contains(lower, marker) {
 			t.Fatalf("RecentLog 泄露了密钥：%s", marker)
+		}
+	}
+}
+
+func TestRelayCountsUpAndDown(t *testing.T) {
+	// 起一个假的 hdc 上游：收到多少字节就原样回写多少
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	defer upstream.Close()
+	go func() {
+		for {
+			c, err := upstream.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	r, err := startRelay(upstream.Addr().String())
+	if err != nil {
+		t.Fatalf("startRelay: %v", err)
+	}
+	defer r.close()
+
+	client, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(r.port)))
+	if err != nil {
+		t.Fatalf("dial relay: %v", err)
+	}
+	defer client.Close()
+
+	payload := []byte(strings.Repeat("A", 4096))
+	if _, err := client.Write(payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	buf := make([]byte, len(payload))
+	if _, err := io.ReadFull(client, buf); err != nil {
+		t.Fatalf("read echo: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		up, down := r.counters()
+		if up >= int64(len(payload)) && down >= int64(len(payload)) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	up, down := r.counters()
+	t.Fatalf("relay counters not updated: up=%d down=%d", up, down)
+}
+
+func TestStatusIncludesByteCounters(t *testing.T) {
+	Stop()
+	body := Status()
+	for _, key := range []string{`"up_bytes"`, `"down_bytes"`, `"running":false`} {
+		if !strings.Contains(body, key) {
+			t.Fatalf("Status 缺少 %s：%s", key, body)
 		}
 	}
 }

@@ -42,6 +42,8 @@ export class TaskSnapshot {
   status: string = 'idle';
   message: string = '';
   error: string = '';
+  phase: string = '';
+  running: boolean = false;
   started_at: number = 0;
 }
 
@@ -83,6 +85,10 @@ export class TunnelSnapshot {
   since: number = 0;
   error: string = '';
   probe: string = '';
+  /** 本次连接累计上行字节（客户端→服务端），来自 Go 隧道中继。 */
+  upBytes: number = 0;
+  /** 本次连接累计下行字节（服务端→客户端），来自 Go 隧道中继。 */
+  downBytes: number = 0;
 }
 
 export class ProbeResult {
@@ -107,11 +113,13 @@ export class StartPayload {
   probe: ProbePayload = new ProbePayload();
 }
 
-/** Go 侧 status() 的返回体。 */
+/** Go 侧 status() 的返回体。up_bytes/down_bytes 为隧道本地中继统计的真实字节数。 */
 export class StatusPayload {
   running: boolean = false;
   since: number = 0;
   error: string = '';
+  up_bytes: number = 0;
+  down_bytes: number = 0;
 }
 
 /** 传给 libfrpcbridge.so 的配置。字段名必须与 Go 侧 json tag 一致。 */
@@ -144,6 +152,8 @@ export class Metrics {
   tunnel_state: string = '';
   remote_port: number = 0;
   last_seen_at: number = 0;
+  /** 任务快照（后端返回），业务运行态 = farm_enabled || task.running。 */
+  task: TaskSnapshot = new TaskSnapshot();
 }
 
 /** 单块地。 */

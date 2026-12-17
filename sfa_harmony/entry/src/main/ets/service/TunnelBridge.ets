@@ -75,6 +75,8 @@ export class TunnelBridge {
       const snapshot: TunnelSnapshot = new TunnelSnapshot();
       snapshot.since = parsed.since;
       snapshot.error = Redactor.clean(parsed.error);
+      snapshot.upBytes = typeof parsed.up_bytes === 'number' ? parsed.up_bytes : 0;
+      snapshot.downBytes = typeof parsed.down_bytes === 'number' ? parsed.down_bytes : 0;
       if (parsed.running) {
         snapshot.phase = TunnelPhase.RUNNING;
       } else {
