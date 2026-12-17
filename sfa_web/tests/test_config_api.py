@@ -45,13 +45,15 @@ def test_put_config_creates_revision(client, helpers):
 
 
 def test_put_stale_revision_returns_409_with_current(client, helpers):
+    # Gate 5：冲突规则改为「以 App 为准」——仅 Web 端（source=web）冲突仍返回 409；
+    # App 端（source=app 或 Bearer 设备令牌）冲突会胜出覆盖，见 test_config_conflict_app_wins.py。
     token = _bind(client, helpers, "cfg3@example.com")
     client.put("/api/v1/config/farm", headers=_auth(token),
-               json={"value": {"enabled": True}, "expected_revision": 0})
+               json={"value": {"enabled": True}, "expected_revision": 0, "source": "web"})
     client.put("/api/v1/config/farm", headers=_auth(token),
-               json={"value": {"enabled": False}, "expected_revision": 1})
+               json={"value": {"enabled": False}, "expected_revision": 1, "source": "web"})
     stale = client.put("/api/v1/config/farm", headers=_auth(token),
-                       json={"value": {"enabled": True}, "expected_revision": 1})
+                       json={"value": {"enabled": True}, "expected_revision": 1, "source": "web"})
     assert stale.status_code == 409
     body = stale.json()
     assert body["ok"] is False

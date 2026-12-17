@@ -40,7 +40,8 @@ class ModuleConfigPut(BaseModel):
     """模块配置写入体。expected_revision 为 None 时强制覆盖（仅内部用）。"""
     value: dict[str, Any] = Field(default_factory=dict)
     expected_revision: int | None = None
-    source: str = "web"
+    # 客户端来源：app / web。留空时按鉴权方式自动识别（Bearer 设备令牌 = App）。
+    source: str = ""
 
 
 def _active_device(user_id: int) -> dict[str, Any] | None:
@@ -202,11 +203,26 @@ async def put_module_config(request: Request, module: str, body: ModuleConfigPut
     device = _active_device(user["id"])
     if device is None:
         return fail("尚未绑定设备", 404)
-    source = (body.source or "web")[:16]
+    # 双端配置同步冲突规则：以 App 为准。
+    # 1) 显式 source=app / web 优先；
+    # 2) 留空时按鉴权方式自动识别：带设备令牌即 App 端（鸿蒙 App 一律 Bearer 鉴权）。
+    declared = (body.source or "").strip().lower()
+    if declared == "app":
+        is_app = True
+    elif declared == "web":
+        is_app = False
+    else:
+        is_app = deps.current_device(request) is not None
+    source = ("app" if is_app else (declared or "web"))[:16]
+    default = farm_config.DEFAULTS if module == "farm" else None
+    before = config_store.get(device["id"], module, default)
+    conflict = (body.expected_revision is not None
+                and body.expected_revision != before.revision)
     try:
         record = config_store.put(
             device["id"], module, body.value,
             expected_revision=body.expected_revision, source=source,
+            win_on_conflict=is_app,
         )
     except config_store.ConfigConflict as exc:
         return JSONResponse(
@@ -214,9 +230,11 @@ async def put_module_config(request: Request, module: str, body: ModuleConfigPut
              "current_revision": exc.current_revision, "current": exc.current},
             status_code=409,
         )
+    # overrode=True 表示 App 端在 revision 冲突时按「以 App 为准」强制覆盖成功
+    overrode = bool(is_app and conflict)
     db.audit("config.module.save", actor_type="user", actor_id=user["id"],
-             detail=f"{module}@r{record.revision}", ip=security.client_ip(request))
-    return ok(config=record.as_dict())
+             detail=f"{module}@r{record.revision}@{source}", ip=security.client_ip(request))
+    return ok(config=record.as_dict(), overrode=overrode)
 
 
 @router.get("/config/{module}/events")

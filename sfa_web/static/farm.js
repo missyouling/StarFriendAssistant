@@ -153,7 +153,8 @@
         body: { value: readForm(), expected_revision: revision, source: 'web' }
       }).then(function (r) {
         if (r.status === 409) {
-          toast('配置已被其它端修改，已刷新');
+          // 冲突时以 App 为准：Web 端不覆盖，自动拉取最新配置（App 已更新的值）
+          toast('已被 App 端更新，已同步最新设置');
           loadConfig();
           return;
         }

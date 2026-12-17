@@ -74,11 +74,14 @@ def get(device_id: int, module: str, default: dict[str, Any] | None = None) -> C
 
 
 def put(device_id: int, module: str, value: dict[str, Any], *,
-        expected_revision: int | None = None, source: str = "system") -> ConfigRecord:
+        expected_revision: int | None = None, source: str = "system",
+        win_on_conflict: bool = False) -> ConfigRecord:
     """写配置。
 
     expected_revision 为 None 表示强制覆盖（仅内部初始化用）；
     否则必须与当前 revision 相等，不等抛 ConfigConflict。
+    win_on_conflict=True 时（仅 App 端使用）忽略旧 revision，以本次写入胜出覆盖：
+    直接在当前 revision 上递增，并照常追加 config_events，供 Web 端 SSE 立即同步。
     """
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True)
     stamp = db.now()
@@ -89,8 +92,10 @@ def put(device_id: int, module: str, value: dict[str, Any], *,
         ).fetchone()
         current_revision = int(row["revision"]) if row else 0
         if expected_revision is not None and expected_revision != current_revision:
-            current = _row_to_record(row).value if row else {}
-            raise ConfigConflict(current_revision, current)
+            if not win_on_conflict:
+                current = _row_to_record(row).value if row else {}
+                raise ConfigConflict(current_revision, current)
+            # App 端胜出：不拒绝，继续往下写（revision 在 current 基础上 +1）
 
         new_revision = current_revision + 1
         if row is None:
