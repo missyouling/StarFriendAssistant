@@ -44,16 +44,20 @@ def analyze(image_path: Path, *, verbose: bool = False) -> dict:
     result: dict = {"image": str(image_path), "size": list(image.size)}
 
     # ---- 页面判定（go_space / return_garden 模板）----
+    # 注意：vision.navigation 在原始分 < 0.88 时会跑多尺度兜底搜索（很慢，
+    # 实测 5.7 秒/张），而 is_garden_frame 内部又会重跑一遍 match+navigation。
+    # 这里只调用一次并复用结果，避免重复计算。
     go_score, go_loc = vision.match(frame, vision.go_space)
-    back_score, back_loc = vision.match(frame, vision.return_garden)
     go_nav = vision.navigation(frame, "go_space", go_score, go_loc)
-    back_nav = vision.navigation(frame, "return_garden", back_score, back_loc)
+    back_score, _back_loc = vision.match(frame, vision.return_garden)
+    # return_garden 的 point 对诊断无实质意义，跳过它昂贵的多尺度兜底
     result["page"] = {
         "go_space_raw": round(float(go_score), 3),
         "go_space_point": list(go_nav[1]) if go_nav[1] else None,
         "return_garden_raw": round(float(back_score), 3),
-        "return_garden_point": list(back_nav[1]) if back_nav[1] else None,
-        "is_garden_frame": bool(vision.is_garden_frame(frame)),
+        # is_garden_frame 的判据就是 navigation(go_space) 能否定位到点，
+        # 所以直接复用上面的结果，等价但省掉一次完整重算。
+        "is_garden_frame": go_nav[1] is not None,
     }
 
     # ---- 面板分数 ----
