@@ -228,6 +228,7 @@ class TaskManager:
         options = {**options, **self._farm_options(session.user_id), **runtime_only}
         session.log(f"任务启动，参数：{options}")
         awake = None
+        awake_key = None
         try:
             farm = core.load("farm")
             device_module = self._device_module()
@@ -463,14 +464,21 @@ class TaskManager:
             # 息屏保活：main 分支靠桌面端定时发 power-shell wakeup，
             # Web 版由 ScreenAwake 线程按配置间隔补上，否则息屏后
             # 截图全黑、引擎会一直等到超时（页面及遮挡 21008ms）。
+            # 同一设备只允许一个唤醒线程：旧实例（若上次任务异常残留）会先被停掉。
+            awake_key = str(getattr(device, "device", "") or session.user_id)
             try:
                 awake_module = core.load("screen_awake")
+
                 def _wake() -> None:
+                    # 停止中绝不再发唤醒命令（含设备已 close 的窗口期）
+                    if session.stop.is_set():
+                        return
                     device.command("shell", "power-shell", "wakeup", timeout=5)
 
-                awake = awake_module.ScreenAwake(session.log)
-                awake.configure(bool(options.get("keep_screen_on", False)) or True, 10)
-                awake.start(_wake)
+                awake = awake_module.acquire(
+                    awake_key, session.log,
+                    enabled=bool(options.get("keep_screen_on", False)) or True,
+                    interval=10, send=_wake)
                 session.log("已启动屏幕唤醒线程（每 10 秒）")
             except Exception as exc:  # noqa: BLE001 - 唤醒失败不阻断主流程
                 session.log(f"屏幕唤醒线程启动失败：{type(exc).__name__}: {exc}")
@@ -515,7 +523,6 @@ class TaskManager:
                     # 到点前 WAKE_LEAD_SECONDS 秒唤醒
                     sleep_for = max(2, delay - WAKE_LEAD_SECONDS)
                     if session.stop.wait(sleep_for):
-                        power.leave_wait(star_bundle="")   # 被停止：只亮屏不拉起
                         break
                     power.leave_wait(star_bundle=star_bundle)
                     session.phase = "waking"
@@ -523,11 +530,6 @@ class TaskManager:
                     continue
                 if session.stop.wait(max(2, min(delay, 3600))):
                     break
-            if awake is not None:
-                try:
-                    awake.stop()
-                except Exception:  # noqa: BLE001
-                    pass
         except InterruptedError:
             session.message = "已停止"
         except DeviceNotReady as exc:
@@ -544,6 +546,21 @@ class TaskManager:
             for line in traceback.format_exc().splitlines()[-6:]:
                 session.log(line)
         finally:
+            # P0：唤醒线程必须在所有退出路径（停止/异常/正常结束）回收，
+            # 且要在关闭设备之前停止，避免线程在 close 窗口期再发一次 wakeup。
+            if awake is not None:
+                try:
+                    awake_module = core.load("screen_awake")
+                    release = getattr(awake_module, "release", None)
+                    if callable(release):
+                        release(awake_key, awake)
+                    else:
+                        awake.stop()
+                except Exception:  # noqa: BLE001
+                    try:
+                        awake.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
             device = session.device
             if device is not None:
                 try:
