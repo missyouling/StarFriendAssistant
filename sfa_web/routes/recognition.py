@@ -1,0 +1,184 @@
+"""识别与定位管理 API（对齐上游 v0.2.53 的「识别与定位管理」）。
+
+提供三组能力，全部复用上游 farm_core 原生实现，不改任何阈值：
+  1. 11 项图标模板按「设备指纹 + 截图尺寸」读写（friend_icons.IconLibrary）
+  2. 新设备体检（device_preflight.check_device_preflight，只读，不点按手机）
+  3. 重新识别页面位置（复用 v0.2.52 的 page_redetect 基准图 + 当前帧比对）
+
+Gate 2 只落后端能力；Web 端完整页面留到 Gate 4 统一精修。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from .. import config, db
+from ..adapter import core
+from . import deps
+from .v1 import fail, ok
+
+router = APIRouter(prefix="/api/v1/recognition")
+
+
+# ---------------------------------------------------------------- 辅助
+
+def _device_row(user_id: int) -> dict[str, Any] | None:
+    with db.tx() as conn:
+        row = conn.execute(
+            "SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0"
+            " ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _user_data(user_id: int):
+    path = config.get().data_dir / "users" / str(user_id)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _open_device(user_id: int, device_row: dict[str, Any]):
+    from ..adapter.device import Device
+    dev = Device(config.get().hdc_bin, config.get().ocr_bin,
+                 address=f"127.0.0.1:{device_row['remote_port']}",
+                 data_dir=_user_data(user_id), log=None)
+    dev.connect()
+    return dev
+
+
+def _icons_module():
+    return core.load("friend_icons")
+
+
+# ---------------------------------------------------------------- 11 项模板清单
+
+@router.get("/icons")
+async def icons_list(request: Request):
+    """列出 11 项图标模板及其当前已保存的版本数（按设备+分辨率隔离）。"""
+    user = deps.actor_user(request)
+    device_row = _device_row(user["id"])
+    icons = _icons_module()
+    items = []
+    for name, label in icons.LABELS.items():
+        items.append({
+            "name": name,
+            "label": label,
+            "threshold": float(icons.THRESHOLDS.get(name, 0.88)),
+            "region": list(icons.REGIONS.get(name, ())),
+            "versions": 0,
+        })
+    if device_row is not None:
+        try:
+            dev = _open_device(user["id"], device_row)
+            try:
+                library = icons.IconLibrary(_user_data(user["id"]), dev)
+                for item in items:
+                    item["versions"] = len(library.versions(item["name"]))
+            finally:
+                dev.close()
+        except Exception as exc:  # noqa: BLE001 - 未连接时仍返回清单
+            return ok(items=items, device_connected=False,
+                      warning=f"{type(exc).__name__}: {exc}")
+    return ok(items=items, device_connected=device_row is not None)
+
+
+# ---------------------------------------------------------------- 新设备体检
+
+@router.post("/preflight")
+async def device_preflight(request: Request):
+    """新设备体检：只核对 HDC / 竖屏 / 自家花园 / 地块，绝不执行收种点击。
+
+    直接调用上游 device_preflight.check_device_preflight。
+    """
+    user = deps.actor_user(request)
+    device_row = _device_row(user["id"])
+    if device_row is None:
+        return fail("尚未绑定设备", 404)
+    preflight = core.load("device_preflight")
+    farm = core.load("farm")
+    logs: list[str] = []
+    dev = None
+    try:
+        dev = _open_device(user["id"], device_row)
+        assets = core.farm_assets()
+        vision = farm.FarmVision(assets)
+        # 只读体检不需要真实 runner：用一个最小替身承载 vision / garden_page
+        class _Probe:
+            def __init__(self):
+                self.vision = vision
+                self.garden_page = farm.FarmRunner.garden_page.__get__(self)
+        result = preflight.check_device_preflight(dev, _Probe(), logs.append)
+    except preflight.PreflightFailure as exc:
+        return JSONResponse(
+            {"ok": False, "msg": str(exc), "target": getattr(exc, "target", "unknown"),
+             "logs": logs}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        # 设备未就绪（hdc 缺失 / 未连接 / 授权未通过）属于可预期状态，
+        # 用 502 表达"上游设备不可用"，不用 500 掩盖。
+        status = 502 if type(exc).__name__ in (
+            "DeviceNotReady", "DeviceLocked", "FarmDeviceLocked") else 500
+        return JSONResponse(
+            {"ok": False, "msg": f"体检异常：{type(exc).__name__}: {exc}",
+             "logs": logs}, status_code=status)
+    finally:
+        if dev is not None:
+            try:
+                dev.close()
+            except Exception:  # noqa: BLE001
+                pass
+    return ok(**result, logs=logs)
+
+
+# ---------------------------------------------------------------- 重新识别页面位置
+
+@router.get("/pages")
+async def pages_list(request: Request):
+    """列出可重新识别的页面基准（上游 assets/page_redetect/*.jpg）。"""
+    assets = core.assets_root()
+    folder = assets / "page_redetect"
+    items = []
+    if folder.is_dir():
+        for path in sorted(folder.glob("*.jpg")):
+            items.append({"key": path.stem, "file": path.name})
+    return ok(items=items)
+
+
+@router.post("/pages/redetect")
+async def pages_redetect(request: Request):
+    """用当前截图比对页面基准，判断当前处于哪个页面。
+
+    只做只读识别，不点击手机；返回每个页面的相似度与最佳匹配。
+    """
+    user = deps.actor_user(request)
+    device_row = _device_row(user["id"])
+    if device_row is None:
+        return fail("尚未绑定设备", 404)
+    assets = core.assets_root()
+    folder = assets / "page_redetect"
+    if not folder.is_dir():
+        return fail("缺少页面基准图（assets/page_redetect）", 500)
+    try:
+        import cv2
+        import numpy as np
+        from PIL import Image
+
+        dev = _open_device(user["id"], device_row)
+        try:
+            image = dev.screenshot("page_redetect")
+        finally:
+            dev.close()
+        frame = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        scores: list[dict[str, Any]] = []
+        for path in sorted(folder.glob("*.jpg")):
+            with Image.open(path) as raw:
+                template = cv2.cvtColor(np.asarray(raw.convert("RGB")), cv2.COLOR_RGB2BGR)
+            if template.shape[0] > frame.shape[0] or template.shape[1] > frame.shape[1]:
+                template = cv2.resize(template, (frame.shape[1], frame.shape[0]))
+            result = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, _ = cv2.minMaxLoc(result)
+            scores.append({"key": path.stem, "score": round(float(max_val), 4)})
+        scores.sort(key=lambda item: item["score"], reverse=True)
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"页面识别失败：{type(exc).__name__}: {exc}", 502)
+    return ok(pages=scores, best=scores[0]["key"] if scores else None)

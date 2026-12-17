@@ -196,8 +196,15 @@ def runner_next_check_seconds(runner, planted):
     if type(retry) is int and retry > 0:
         return retry
     observed = getattr(runner, 'observed_maturity_at', None)
+    now = time.time()
     if observed is not None:
-        return max(2, observed - time.time())
+        # 2 秒占位值不能当成成熟时间：播种批次下应按作物周期推算，
+        # 否则 runner 的「熄屏等待」（delay >= 30）永远进不去。
+        placeholder = getattr(runner, 'maturity_placeholder', False)
+        if placeholder and planted:
+            return max(30, next_check_seconds(
+                runner.data, runner.crop_name, runner.minutes, planted))
+        return max(2, observed - now)
     return next_check_seconds(runner.data, runner.crop_name, runner.minutes, planted)
 
 def run_scheduled_cycle(runner):
@@ -1602,6 +1609,9 @@ class FarmRunner:
         self.last_capture_started = None
         self.retry_soon = False
         self.observed_maturity_at = None
+        # 区分「真实成熟时间」与「2 秒后复查」占位值：两者语义不同，
+        # 共用一个字段会让播种批次误把占位值当成熟时间（熄屏等待进不去）。
+        self.maturity_placeholder = False
         self.confirmed_countdown_frame = None
         self.confirmed_harvest_frame = None
         self.pending_phase = None
@@ -3400,6 +3410,7 @@ class FarmRunner:
                 if remaining is not None:
                     self.confirmed_countdown_frame = image
                     self.observed_maturity_at = time.time() + remaining + 2
+                    self.maturity_placeholder = False
                     self.log('当前花园已显示目标作物倒计时，本轮不再点击地块。')
                     return 'growing', image, None
         expected = list(self.vision.grid)
@@ -3942,7 +3953,9 @@ class FarmRunner:
                     self._batch_probe_reference = (image, layout, tuple(self.vision.grid), capture)
                 return response
             if batch == '播种' and state == 'mature':
+                # 播种后抽查已成熟（极短周期或误判）：2 秒后复查，标记为占位值
                 self.observed_maturity_at = time.time() + 2
+                self.maturity_placeholder = True
                 return response
             raise FarmBatchConflict(f'{batch}后抽查结果与预期不符，保留待确认记录，不重发批量操作。')
         if receipt_confirmed:
@@ -4000,10 +4013,21 @@ class FarmRunner:
             previous_state = state
             if state == 'growing':
                 maturities.append(self.observed_maturity_at)
-        if maturities:
-            self.observed_maturity_at = max(maturities)
+        # 只采纳「真的读到了倒计时」的值：过滤 None 与 2 秒占位值，
+        # 否则 max() 会把占位值当成熟时间（且含 None 时会抛 TypeError）。
+        real = [m for m in maturities if isinstance(m, (int, float))
+                and m > time.time() + 5]
+        if real:
+            self.observed_maturity_at = max(real)
+            self.maturity_placeholder = False
         elif batch == '播种':
-            self.observed_maturity_at = time.time() + 2
+            # 播种后没读到倒计时：按作物周期估算，而不是 2 秒占位。
+            estimated = time.time() + max(30, float(self.minutes) * 60)
+            if self.observed_maturity_at is None or self.observed_maturity_at <= time.time() + 5:
+                self.observed_maturity_at = estimated
+                self.maturity_placeholder = False
+                self.log(f'未读到倒计时，按作物周期估算成熟时间：'
+                         f'{int(self.minutes * 60)} 秒后')
         if batch is not None:
             result_label = '为空地' if batch == '收获' else '已有作物'
             self.log(f'{batch}抽查 {sample_count}/{sample_count} 块{result_label}。')
@@ -4112,6 +4136,7 @@ class FarmRunner:
                 if clock >= .80:
                     self.confirmed_countdown_frame = image
                 self.observed_maturity_at = observed_at + remaining + 2
+                self.maturity_placeholder = False
                 self.record_decision('structure', image, 'growing', _monitor_ms=timer_ms, **response_proof,
                                      remaining_seconds=remaining, maturity_at=self.observed_maturity_at)
                 self.log(f'点击结果：作物尚未成熟，剩余 {remaining} 秒，额外留 2 秒后检查。')

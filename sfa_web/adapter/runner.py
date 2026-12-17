@@ -277,6 +277,16 @@ class TaskManager:
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
 
+            # 接入上游 v0.2.54 的作物栏位置缓存（tray_has_icon_row 要用）。
+            # 注意：**不能**注入 outfit_positions_provider —— 上游
+            # confirmed_outfit_layout 在 provider 非 None 且没有
+            # farm_outfit_profiles 档案时会直接返回 None，
+            # 反而让我们已有的 confirmed_board 兼容路径失效（实测确认）。
+            try:
+                runner.vision.seedbar_positions = device.page_positions("farm_seedbar")
+            except Exception as exc:  # noqa: BLE001 - 注入失败不阻断主链路
+                session.log(f"作物栏位置注入跳过：{type(exc).__name__}: {exc}")
+
             # 网格定位护栏：已校准设备跳过模板匹配，解除满作物遮挡死锁。
             # 未校准设备完全走 main 原逻辑。
             try:

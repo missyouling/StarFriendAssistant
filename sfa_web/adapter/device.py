@@ -79,6 +79,10 @@ class Device:
         self._page_positions: dict[str, object] = {}
         self.garden_capture = None
         self.last_screenshot_timing: str | None = None
+        # 上游 v0.2.53+ 视角档案（farm_outfits）所需字段，语义与 app.py 一致
+        self.verified_fingerprint: str | None = None
+        self._outfit_identity: tuple[str, str | None] | None = None
+        self._farm_outfit_key: tuple[str, tuple[int, int]] | None = None
 
     # ------------------------------------------------------------------ 基础
     def _interrupted(self) -> bool:
@@ -222,6 +226,49 @@ class Device:
         if not matched or len(set(matched[1].lower())) == 1:
             raise DeviceNotReady("bm get --udid 未返回有效标识，请检查手机调试授权")
         return hashlib.sha256(matched[1].lower().encode("ascii")).hexdigest()
+
+    def farm_view_identity(self):
+        """已确认的手机指纹 + 截图尺寸（上游 app.py:444 的等价实现）。
+
+        为什么不能直接用 transport address 做身份：隧道地址会变，
+        而视角档案必须跟随「同一台手机 + 同一截图尺寸」，否则换端口就丢档案。
+        """
+        target, size = self.target, self.screen_size
+        if not target or not size:
+            return None
+        fingerprint = self.verified_fingerprint
+        if not fingerprint:
+            if self._outfit_identity is None or self._outfit_identity[0] != target:
+                try:
+                    fingerprint = self.device_fingerprint(timeout=2)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    fingerprint = None
+                if (self.target, self.screen_size) != (target, size):
+                    return None
+                self._outfit_identity = (target, fingerprint)
+            else:
+                fingerprint = self._outfit_identity[1]
+        if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            return None
+        return fingerprint, size
+
+    def farm_outfit_positions(self):
+        """已确认的视角档案存储（上游 app.py:465 的等价实现）。
+
+        按 `udid:<指纹>` + 截图尺寸 隔离；换手机或换分辨率不会串用档案。
+        """
+        identity = self.farm_view_identity()
+        if identity is None:
+            return None
+        fingerprint, size = identity
+        positions = self._page_positions.get("farm_outfits")
+        if positions is None or self._farm_outfit_key != identity:
+            from .core import load as _core_load
+            PagePositions = _core_load("page_positions").PagePositions
+            positions = PagePositions(self.data, f"udid:{fingerprint}", size, "farm_outfits")
+            self._page_positions["farm_outfits"] = positions
+            self._farm_outfit_key = identity
+        return positions
 
     def reconnect_expected(self, expected: str) -> bool:
         if self.target and self.target == expected:

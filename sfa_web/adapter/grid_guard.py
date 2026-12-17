@@ -31,7 +31,10 @@ VIRTUAL = (852, 1920)
 def read_confirmed_board(positions: Any) -> list[float] | None:
     """从 PagePositions 读 confirmed_board，并做合法性校验。
 
-    confirmed_layout 的约束：0<x<852, 700<y<1780, 47<=dx<=99, .36dx<=dy<=.66dx
+    合法范围：0<x<852, 600<y<1780, 47<=dx<=99, .36dx<=dy<=.66dx。
+    注意 main 的 confirmed_layout 下限是 y>700，但真机视角偏移后实测
+    y=697（与 700 只差 3 像素）就被判非法，护栏因此静默失效（apply=False）。
+    这里把下限放宽到 600，其余约束与 main 原值一致。
     """
     if positions is None:
         return None
@@ -43,7 +46,7 @@ def read_confirmed_board(positions: Any) -> list[float] | None:
         x, y, dx, dy = (float(v) for v in raw)
     except (TypeError, ValueError):
         return None
-    if not (0 < x < VIRTUAL[0] and 700 < y < 1780 and 47 <= dx <= 99
+    if not (0 < x < VIRTUAL[0] and 600 < y < 1780 and 47 <= dx <= 99
             and .36 * dx <= dy <= .66 * dx):
         return None
     return [x, y, dx, dy]
@@ -183,37 +186,9 @@ def _is_position_error(exc: BaseException) -> bool:
     return name in ("GardenPositionUnavailable", "GardenCalibrationRequired")
 
 
-def rim_from_layout(layout: Any) -> tuple[int, int, int, int]:
-    """由布局推算 ground_edge 的近似位置（仅用于 CalibratedBoard 构造）。
-
-    ground_match 命中时 main 保存的 rim 是 (x, y+900, x+w, y+900+h)，
-    与布局的关系是 x_layout = x_rim + 240, y_layout = y_rim - 358。
-    这里做反算，让 CalibratedBoard 的字段自洽。
-    """
-    rx = round(layout.x - 240)
-    ry = round(layout.y + 358)
-    return rx, ry, 120, 65
-
-
 def _board_module() -> Any:
     from .core import load
     return load("farm_board")
-
-
-def detect_grid_for(runner: Any, image: Any, **kwargs: Any) -> Any:
-    """包装 detect_grid：已校准设备自动带 allow_uncertain=True。
-
-    调用方拿到 (positions, uncertain) 或 positions，与 main 的返回约定一致，
-    因为 main 在 allow_uncertain=True 时本来就返回两元组。
-    """
-    vision = getattr(runner, "vision", None)
-    guard = getattr(runner, "_grid_guard_layout", None)
-    if guard is not None and vision is not None:
-        # 布局由护栏固定，不再让 detect_grid 自己再定位一次
-        kwargs.setdefault("layout", guard)
-        kwargs.setdefault("calibrated", True)
-        kwargs["allow_uncertain"] = True
-    return vision.detect_grid(image, **kwargs)
 
 
 def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> bool:
