@@ -110,6 +110,11 @@ export class ApiClient {
     return JSON.parse(text) as TaskResponse;
   }
 
+  /** 手动清点花园订单（只读，不提交）；需任务正在运行。 */
+  async countOrders(): Promise<void> {
+    await this.request('/api/v1/orders/count', http.RequestMethod.POST, '{}');
+  }
+
   async logs(cursor: number): Promise<LogsResponse> {
     const text: string = await this.request('/api/v1/logs?cursor=' + cursor, http.RequestMethod.GET);
     return JSON.parse(text) as LogsResponse;

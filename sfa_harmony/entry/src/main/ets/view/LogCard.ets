@@ -50,7 +50,7 @@ export struct LogCard {
         ForEach(this.lines, (item: LogLine) => {
           ListItem() {
             Row({ space: 8 }) {
-              Text(LogCard.time(item.ts))
+              Text(LogCard.stamp(item))
                 .fontSize(Type.micro)
                 .fontFamily('monospace')
                 .fontColor(Color2.labelSecondary)
@@ -63,7 +63,7 @@ export struct LogCard {
             .width('100%')
             .padding({ top: 2, bottom: 2 })
           }
-        }, (item: LogLine, index: number) => String(item.ts) + '_' + index)
+        }, (item: LogLine, index: number) => String(item.ts) + '_' + item.time + '_' + index)
       }
       .width('100%')
       .layoutWeight(1)
@@ -103,10 +103,19 @@ export struct LogCard {
     }
   }
 
+  /** 优先使用后端返回的东八区 line.time；缺省时按 UTC+8 固定偏移兜底。 */
+  private static stamp(item: LogLine): string {
+    if (item.time.length > 0) {
+      return item.time;
+    }
+    return LogCard.time(item.ts);
+  }
+
+  /** 东八区 HH:MM:SS：用固定 +8h 偏移，不依赖设备本地时区设置。 */
   private static time(ts: number): string {
-    const d: Date = new Date(ts * 1000);
+    const d: Date = new Date((ts + 8 * 3600) * 1000);
     const pad = (n: number): string => n.toString().padStart(2, '0');
-    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+    return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
   }
 
   private static levelColor(level: string): string {

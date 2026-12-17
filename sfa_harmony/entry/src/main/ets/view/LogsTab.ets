@@ -135,6 +135,8 @@ export struct LogsTab {
         ? item.ts
         : (typeof item.at === 'number' && item.at > 0 ? item.at : Math.floor(Date.now() / 1000));
       line.ts = stamp;
+      // 优先采用后端东八区 HH:MM:SS（line.time），杜绝按本地时区格式化导致 08:00:00 错位
+      line.time = typeof item.time === 'string' && item.time.length > 0 ? item.time : '';
       line.level = typeof item.level === 'string' ? item.level : 'INFO';
       line.text = typeof item.text === 'string' ? item.text : '';
       if (line.text.length === 0) {
@@ -157,6 +159,7 @@ export struct LogsTab {
     for (const item of batch) {
       const line: LogLine = new LogLine();
       line.ts = item.ts;
+      line.time = item.time;
       line.level = item.level;
       line.text = Redactor.clean(item.text);
       cleaned.push(line);

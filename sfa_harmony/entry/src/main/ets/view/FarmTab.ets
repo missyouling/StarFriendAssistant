@@ -7,13 +7,14 @@ import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
 
 /**
- * 功能页：自动种植（与 Web 端 1:1 对齐）。
+ * 功能页：自动种植 + 花园订单（与 Web 端 Gate 4A 最终保留项 100% 对齐）。
  *
- * 字段全部来自 main 分支 farm_ui.json：
- *  crop / minutes / click_interval_ms / seedbar_scroll_speed / order_scroll_speed
- *  / custom_name / device_batch / auto_open / auto_recover / close_star_after_planting
- *  / slow_mode / grid_model_beta / local_model_diagnostics
- * 作物清单来自 /api/v1/farm/schema（真实 13 种 + 自定义）。
+ * 字段：crop / minutes / click_interval_ms / seedbar_scroll_speed / custom_name
+ *      / order_scroll_speed / order_interval_ms / order_auto_submit
+ *      / device_batch / auto_open / auto_recover / close_star_after_planting / slow_mode
+ * 作物清单来自 /api/v1/farm/schema（真实 13 种 + 自定义），选作物自动回填成熟时间。
+ * 已清理弃用项：本地模型、地块视觉补识别、模型诊断、防烧屏、续跑旧开关。
+ * 同步纪律：仅乐观锁 revision 保存 + 409 刷新 + 回前台按需同步，绝不后台轮询/SSE。
  */
 @Component
 export struct FarmTab {
@@ -135,6 +136,22 @@ export struct FarmTab {
     this.busy = false;
   }
 
+  /** 手动清点花园订单：运行中的任务会在等待期临时唤醒执行，只读不提交。 */
+  private async countOrders(): Promise<void> {
+    this.busy = true;
+    try {
+      await this.api.countOrders();
+      this.note = '已请求清点花园订单，结果见日志';
+      promptAction.showToast({ message: '已请求清点订单', duration: 1400, bottom: '18vp' });
+      await this.refreshMetrics();
+    } catch (error) {
+      const text: string = Redactor.clean((error as Error).message);
+      this.note = '清点失败：' + text;
+      promptAction.showToast({ message: '请先启动种植任务再清点', duration: 1800, bottom: '18vp' });
+    }
+    this.busy = false;
+  }
+
   private async taskAction(action: string, label: string): Promise<void> {
     this.busy = true;
     try {
@@ -214,8 +231,10 @@ export struct FarmTab {
               this.taskAction('restart', '重新检测');
             })
             this.ActionButton('按当前花园状态继续', this.metrics.tunnel_online, () => {
-              this.config.resume_current_garden = true;
+              // 上游 v0.2.55 用 farm_pending.json 自动续跑，只需保存当前配置即可
               this.save();
+              promptAction.showToast({ message: '已保存；存在待确认批次时下次启动自动续跑',
+                duration: 1800, bottom: '18vp' });
             })
           }
           .width('100%')
@@ -292,10 +311,23 @@ export struct FarmTab {
 
             Divider().color(Color2.separator)
 
-            Text('花园订单')
-              .fontSize(Type.caption).fontColor(Color2.labelSecondary).width('100%')
+            Row() {
+              Text('花园订单')
+                .fontSize(Type.caption).fontColor(Color2.labelSecondary).layoutWeight(1)
+              this.ActionButton('清点订单', this.metrics.tunnel_online, () => {
+                this.countOrders();
+              })
+            }
+            .width('100%')
+
             this.NumberRow('订单滑动速度', this.config.order_scroll_speed, (v: number) => {
               this.config.order_scroll_speed = Math.max(100, Math.min(2000, v));
+            })
+            this.NumberRow('订单点击间隔', this.config.order_interval_ms, (v: number) => {
+              this.config.order_interval_ms = Math.max(50, Math.min(3000, v));
+            })
+            this.ToggleRow('自动提交订单', this.config.order_auto_submit, (v: boolean) => {
+              this.config.order_auto_submit = v; this.save();
             })
           }
           .width('100%')
@@ -323,14 +355,15 @@ export struct FarmTab {
             this.ToggleRow('慢速兼容模式', this.config.slow_mode, (v: boolean) => {
               this.config.slow_mode = v; this.save();
             })
-            this.ToggleRow('地块视觉补识别 (Beta)', this.config.grid_model_beta, (v: boolean) => {
-              this.config.grid_model_beta = v; this.save();
-            })
-            this.ToggleRow('保存本地模型诊断', this.config.local_model_diagnostics, (v: boolean) => {
-              this.config.local_model_diagnostics = v; this.save();
-            })
             Row() {
-              Text('等待时采集好友').fontSize(Type.caption).fontColor(Color2.labelTertiary)
+              Text('好友采集').fontSize(Type.caption).fontColor(Color2.labelTertiary)
+              Blank()
+              Text('P2 启用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+            Row() {
+              Text('好友添加').fontSize(Type.caption).fontColor(Color2.labelTertiary)
               Blank()
               Text('P2 启用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
             }

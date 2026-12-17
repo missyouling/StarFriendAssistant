@@ -59,6 +59,8 @@ export class LogLine {
   ts: number = 0;
   /** 后端历史字段名，与 ts 等价；解析时二者取其一。 */
   at: number = 0;
+  /** 东八区 HH:MM:SS（后端 line.time）；优先使用，杜绝本地时区错位。 */
+  time: string = '';
   level: string = 'INFO';
   text: string = '';
 }
@@ -157,25 +159,20 @@ export class Plot {
 
 /** 自动种植模块配置。字段与后端 DEFAULT_CONFIG 一一对应。 */
 export class FarmConfig {
-  // 字段与 main 分支 farm_ui.json 一一对应，不再自造
+  // 与后端 farm_config.DEFAULTS 一一对应（Gate 3B 起已清理弃用键）
   crop: string = '';
   minutes: number = 0;
   click_interval_ms: number = 600;
   seedbar_scroll_speed: number = 600;
   order_scroll_speed: number = 500;
+  order_interval_ms: number = 600;
+  order_auto_submit: boolean = true;
   custom_name: string = '';
   device_batch: boolean = true;
   auto_open: boolean = true;
   auto_recover: boolean = true;
   close_star_after_planting: boolean = false;
   slow_mode: boolean = false;
-  grid_model_beta: boolean = false;
-  local_model_diagnostics: boolean = false;
-  overlay_when_star_closed: boolean = false;
-  keep_screen_on: boolean = false;
-  resume_current_garden: boolean = false;
-  friend_harvest: boolean = false;
-  friend_harvest_high: boolean = false;
   running: boolean = false;
 }
 
