@@ -304,12 +304,15 @@ def _probe_fallback_check(runner: Any, layout: Any, index: int,
         if fg != {farm.STAR_BUNDLE}:
             return False, f"前台是 {fg}"
         frame = vision.bgr(image)
+        basket, bar = vision.overlay_scores(image)
+        popup = vision.countdown_popup_score(image)
         if not vision.is_garden_frame(frame):
             score, loc = vision.match(frame, vision.go_space)
             return False, (f"is_garden_frame=False(go_space={score:.3f} loc={loc} "
                            f"篮子={basket:.2f} 作物栏={bar:.2f} 弹窗={popup:.2f})")
         if not vision.clear_garden_frame(image, frame, anchor_confirmed=True):
-            return False, "clear_garden_frame=False"
+            return False, (f"clear_garden_frame=False(篮子={basket:.2f} "
+                           f"作物栏={bar:.2f} 弹窗={popup:.2f})")
     except Exception as exc:  # noqa: BLE001
         return False, f"{type(exc).__name__}: {exc}"
     return True, ""
