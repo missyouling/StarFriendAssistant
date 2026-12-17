@@ -331,6 +331,17 @@ async def task_stop(request: Request):
     return ok(task=manager.status(user["id"]), **result)
 
 
+@router.post("/orders/count")
+async def orders_count(request: Request):
+    """手动清点花园订单：运行中的任务会在等待期临时唤醒执行，不提交订单。"""
+    user = deps.actor_user(request)
+    manager = _tasks(request)
+    if not manager.request_order_count(user["id"]):
+        return fail("请先启动种植任务，再清点花园订单", 409)
+    db.audit("order.count", actor_type="user", actor_id=user["id"], ip=security.client_ip(request))
+    return ok(queued=True, msg="已请求清点花园订单，结果会显示在运行日志中")
+
+
 @router.post("/task/restart")
 async def task_restart(request: Request):
     """一键重启：先干净停止，确认退出后再启动。

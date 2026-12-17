@@ -16,19 +16,14 @@ DEFAULTS: dict[str, Any] = {
     "click_interval_ms": 600,          # 50~3000
     "seedbar_scroll_speed": 600,       # 像素/秒
     "order_scroll_speed": 500,
+    "order_interval_ms": 600,          # 订单连点间隔 50~3000
+    "order_auto_submit": True,         # 订单气泡出现绿勾时自动提交
     "custom_name": "",
     "device_batch": True,
     "auto_open": True,
     "auto_recover": True,
     "close_star_after_planting": False,
     "slow_mode": False,
-    "grid_model_beta": False,
-    "local_model_diagnostics": False,
-    "overlay_when_star_closed": False,
-    "keep_screen_on": False,
-    "resume_current_garden": False,
-    "friend_harvest": False,           # P2
-    "friend_harvest_high": False,      # P2
     "running": False,                  # 运行态，不参与表单
 }
 
@@ -53,14 +48,13 @@ def normalize(value: dict[str, Any] | None) -> dict[str, Any]:
     out["click_interval_ms"] = _clamp_int(src.get("click_interval_ms"), 50, 3000, 600)
     out["seedbar_scroll_speed"] = _clamp_int(src.get("seedbar_scroll_speed"), 100, 2000, 600)
     out["order_scroll_speed"] = _clamp_int(src.get("order_scroll_speed"), 100, 2000, 500)
+    out["order_interval_ms"] = _clamp_int(src.get("order_interval_ms"), 50, 3000, 600)
 
     name = src.get("custom_name")
     out["custom_name"] = name.strip()[:30] if isinstance(name, str) else ""
 
     for key in ("device_batch", "auto_open", "auto_recover", "close_star_after_planting",
-                "slow_mode", "grid_model_beta", "local_model_diagnostics",
-                "overlay_when_star_closed", "keep_screen_on", "resume_current_garden",
-                "friend_harvest", "friend_harvest_high", "running"):
+                "slow_mode", "order_auto_submit", "running"):
         out[key] = bool(src.get(key, DEFAULTS[key]))
 
     # 选了作物但没填成熟时间 → 按 PRESETS 自动回填（与桌面端联动一致）
@@ -79,19 +73,23 @@ def _clamp_int(raw: Any, low: int, high: int, fallback: int) -> int:
 
 
 def runner_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
-    """映射成 FarmRunner 的构造参数（真实签名，不是自造的）。"""
+    """映射成执行器参数（FarmRunner 构造 + live_setting + 订单/恢复开关）。
+
+    返回的 dict 同时作为 TaskManager 的 options 与 settings_provider() 的返回值，
+    所以必须包含全部保留键 —— 缺任何一个，执行器就会回落到旧默认值。
+    """
     return {
         "crop_name": cfg.get("custom_name") or cfg.get("crop") or "",
         "minutes": cfg.get("minutes", 0),
+        "click_interval_ms": cfg.get("click_interval_ms", 600),
         "click_interval": cfg.get("click_interval_ms", 600) / 1000.0,
+        "seedbar_scroll_speed": cfg.get("seedbar_scroll_speed", 600),
+        "order_scroll_speed": cfg.get("order_scroll_speed", 500),
+        "order_interval_ms": cfg.get("order_interval_ms", 600),
+        "order_auto_submit": cfg.get("order_auto_submit", True),
         "device_batch": cfg.get("device_batch", True),
         "auto_open": cfg.get("auto_open", True),
-        "overlay_when_star_closed": cfg.get("overlay_when_star_closed", False),
-        "friend_harvest": cfg.get("friend_harvest", False),
-        "grid_model_beta": cfg.get("grid_model_beta", False),
+        "auto_recover": cfg.get("auto_recover", True),
+        "close_star_after_planting": cfg.get("close_star_after_planting", False),
         "slow_mode": cfg.get("slow_mode", False),
-        "seedbar_scroll_speed": cfg.get("seedbar_scroll_speed", 600),
-        "resume_current_garden": cfg.get("resume_current_garden", False),
-        "local_seedbar_model": cfg.get("grid_model_beta", False),
-        "local_model_diagnostics": cfg.get("local_model_diagnostics", False),
     }

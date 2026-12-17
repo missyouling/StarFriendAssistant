@@ -70,6 +70,16 @@
         <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
         <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500">
       </div>
+      <div class="field">
+        <label for="f-order-interval">订单点击间隔（毫秒）</label>
+        <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600">
+        <span class="tip">可设 50～3000；默认 600 毫秒</span>
+      </div>
+      <div class="field">
+        <label>自动提交订单</label>
+        <label class="opt"><input type="checkbox" id="o-order-auto" checked>
+          <span>气泡出现绿勾时自动提交<i class="q" title="关闭后只清点与读倒计时，绝不提交订单">?</i></span></label>
+      </div>
     </div>
   </div>
 </section>
@@ -89,18 +99,10 @@
         <span>等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span></label>
       <label class="opt"><input type="checkbox" id="o-slow-mode">
         <span>慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-grid-beta">
-        <span>地块视觉补识别 (Beta)<i class="q" title="需要本地模型，未安装时自动跳过">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-model-diag">
-        <span>保存本地模型诊断<i class="q" title="诊断图保存到服务端，可在运行日志中查看">?</i></span></label>
       <label class="opt muted" title="P2 启用">
         <input type="checkbox" disabled><span>等待时采集好友</span></label>
       <label class="opt muted" title="P2 启用">
         <input type="checkbox" disabled><span>等待时采集高阶好友</span></label>
-    </div>
-    <div class="row" style="margin-top:16px">
-      <span class="badge" id="model-state">本地模型未安装</span>
-      <span class="hint" id="model-note">未安装时「地块视觉补识别」不生效</span>
     </div>
   </div>
 </section>

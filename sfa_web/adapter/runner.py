@@ -29,6 +29,17 @@ LOG_LINES = 500
 DEFAULT_HDC_PORT_BASE = 20000
 DEFAULT_ASSETS = "assets"
 IDLE_TIMEOUT = 60.0
+# 订单轮询间隔（等待期也会按此节拍检查订单倒计时/手动清点请求）
+ORDER_POLL_SECONDS = 5.0
+# 异常后自动恢复的等待时间（秒）
+RECOVERY_DELAY_SECONDS = 60.0
+RECOVERY_MAX_ATTEMPTS = 3
+# 日志展示用东八区：容器默认 UTC，直接 strftime 会慢 8 小时
+SHANGHAI_OFFSET_SECONDS = 8 * 3600
+
+
+def _shanghai_hms(stamp: int) -> str:
+    return time.strftime("%H:%M:%S", time.gmtime(int(stamp) + SHANGHAI_OFFSET_SECONDS))
 
 
 class ServerBusy(RuntimeError):
@@ -54,6 +65,8 @@ class TaskSession:
     thread: threading.Thread | None = None
     device: Any = None
     runner: Any = None            # 真实 FarmRunner，detect 接口直接调用它
+    order_state: str = ""         # 花园订单最近一次状态文案
+    order_count_requested: threading.Event = field(default_factory=threading.Event)
     _logs: deque = field(default_factory=lambda: deque(maxlen=LOG_LINES))
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _seq: int = 0
@@ -70,6 +83,7 @@ class TaskSession:
             "message": self.message,
             "phase": self.phase,
             "error": self.error,
+            "order_state": self.order_state,
             "started_at": int(self.started_at),
             "ended_at": int(self.ended_at),
             "running": self.status in {"starting", "running", "stopping"},
@@ -79,7 +93,9 @@ class TaskSession:
         with self._lock:
             # 同时给 at 与 ts：App 端模型字段是 ts，Web 端用 at。
             # 之前只给 at，App 读 item.ts 恒为 0 → new Date(0) → 全部显示 08:00:00。
-            lines = [{"seq": seq, "at": at, "ts": at, "text": text}
+            # time 为东八区 HH:MM:SS，供旧客户端/日志排查直接展示。
+            lines = [{"seq": seq, "at": at, "ts": at, "time": _shanghai_hms(at),
+                      "text": text}
                      for seq, at, text in self._logs if seq > cursor][-limit:]
             return {"lines": lines, "cursor": self._seq}
 
@@ -195,6 +211,14 @@ class TaskManager:
         self._emit(user_id, "task.started")
         return session
 
+    def request_order_count(self, user_id: int) -> bool:
+        """请求在正在运行的任务里手动清点一次花园订单（不提交）。"""
+        session = self.get(user_id)
+        if session is None or not session.snapshot()["running"]:
+            return False
+        session.order_count_requested.set()
+        return True
+
     def stop(self, user_id: int, *, wait: float = 15.0) -> dict[str, Any]:
         session = self.get(user_id)
         if session is None or not session.snapshot()["running"]:
@@ -220,12 +244,13 @@ class TaskManager:
     def _run(self, session: TaskSession, options: dict[str, Any]) -> None:
         started = time.time()
         # 关键：以配置中心为唯一真相源。
-        # options 来自 store.run_options（旧的用户级扁平配置，含 '白晶' 等历史默认值），
-        # 它绝不能覆盖配置中心的真实值 —— 所以合并顺序是 options 在前、配置中心在后。
-        # 只把 options 里的运行期指令（address / seed_template 等）透传过去。
+        # options 里只透传运行期指令（address / seed_template），其余键全部由
+        # _farm_options() 从配置中心读出来；旧 store.run_options 不再携带任何业务参数，
+        # 避免 600ms / 旧作物名之类的历史默认值覆盖用户刚保存的配置。
         runtime_only = {k: v for k, v in options.items()
                         if k in ("address", "seed_template")}
-        options = {**options, **self._farm_options(session.user_id), **runtime_only}
+        config_options = self._farm_options(session.user_id)
+        options = {**config_options, **runtime_only}
         session.log(f"任务启动，参数：{options}")
         awake = None
         awake_key = None
@@ -264,18 +289,16 @@ class TaskManager:
                 session.stop,
                 session.log,
                 click_interval=max(.05, min(3, int(options.get("click_interval_ms", 600)) / 1000)),
-                auto_open=bool(options.get("auto_open", False)),
-                device_batch=bool(options.get("device_batch", False)),
-                friend_harvest=bool(options.get("friend_harvest", False)),
-                friend_interval_ms=int(options.get("friend_interval_ms", 100)),
+                auto_open=bool(options.get("auto_open", True)),
+                device_batch=bool(options.get("device_batch", True)),
+                # 好友采集（P2）不在本轮保留范围，固定关闭
+                friend_harvest=False,
+                friend_interval_ms=100,
                 settings_provider=lambda _o=options: _o,
                 slow_mode=bool(options.get("slow_mode", False)),
-                grid_model_beta=bool(options.get("grid_model_beta", False)),
                 # v0.2.55 的 FarmRunner 已移除 resume_current_garden 参数；
                 # 「按当前花园状态继续」改由上游的 pending 记录机制自动完成。
                 seedbar_scroll_speed=int(options.get("seedbar_scroll_speed", 600)),
-                local_seedbar_model=bool(options.get("grid_model_beta", False)),
-                local_model_diagnostics=bool(options.get("local_model_diagnostics", False)),
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
 
@@ -477,8 +500,7 @@ class TaskManager:
 
                 awake = awake_module.acquire(
                     awake_key, session.log,
-                    enabled=bool(options.get("keep_screen_on", False)) or True,
-                    interval=10, send=_wake)
+                    enabled=True, interval=10, send=_wake)
                 session.log("已启动屏幕唤醒线程（每 10 秒）")
             except Exception as exc:  # noqa: BLE001 - 唤醒失败不阻断主流程
                 session.log(f"屏幕唤醒线程启动失败：{type(exc).__name__}: {exc}")
@@ -499,11 +521,85 @@ class TaskManager:
             star_bundle = getattr(farm, "STAR_BUNDLE",
                                   "com.atomicservice.6917586830203553346")
             close_star = bool(options.get("close_star_after_planting", False))
+            auto_recover = bool(options.get("auto_recover", True))
+            order_auto_submit = bool(options.get("order_auto_submit", True))
+            order_scroll = int(options.get("order_scroll_speed", 500))
+            recovery_attempts = 0
+
+            # 花园订单服务：手动清点立即执行；自动检查按 due 节拍在等待期运行。
+            # 订单提交开关 order_auto_submit=False 时只清点/读倒计时，绝不提交。
+            orders = None
+            orders_error_logged = False
+
+            def make_orders() -> Any:
+                orders_module = core.load("garden_orders")
+                assets_root = Path(self.assets).parent
+                return orders_module.GardenOrders(
+                    runner, assets_root / "orders",
+                    lambda status: _publish_order(status),
+                    scroll_speed=order_scroll)
+
+            def _publish_order(status: str) -> None:
+                session.order_state = status
+                session.log(status)
+
+            def service_orders() -> None:
+                nonlocal orders, orders_error_logged
+                manual = session.order_count_requested.is_set()
+                if manual:
+                    session.order_count_requested.clear()
+                if orders is None:
+                    try:
+                        orders = make_orders()
+                    except Exception as exc:  # noqa: BLE001 - 订单不可用不拖垮种植
+                        if not orders_error_logged:
+                            session.log(f"花园订单服务不可用：{type(exc).__name__}: {exc}")
+                            orders_error_logged = True
+                        return
+                due = getattr(orders, "due", 0.0) or 0.0
+                if not manual and time.monotonic() < due:
+                    return
+                try:
+                    if manual and hasattr(runner, "prepare_order_garden"):
+                        runner.prepare_order_garden()
+                    orders.step(
+                        manual=manual,
+                        can_submit=lambda: order_auto_submit and not session.stop.is_set())
+                except Exception as exc:  # noqa: BLE001 - 订单失败按节拍重试
+                    session.log(f"花园订单：{type(exc).__name__}: {exc}")
+                    try:
+                        orders.due = time.monotonic() + max(10.0, ORDER_POLL_SECONDS)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            # 这些异常属于业务终态，自动恢复没有意义，直接按原逻辑结束。
+            non_recoverable = ("FarmStopped", "FarmDeviceLocked", "FarmNeedsReview",
+                               "GardenCalibrationRequired", "GardenReturnRequired",
+                               "ProbeLandingUnconfirmed", "FarmBatchConflict",
+                               "PlotResponseUnconfirmed", "SeedBarUnavailable")
 
             while not session.stop.is_set():
                 session.phase = "inspect"
                 session.message = "检查本批状态"
-                harvested, planted = farm.run_scheduled_cycle(runner)
+                try:
+                    harvested, planted = farm.run_scheduled_cycle(runner)
+                    recovery_attempts = 0
+                except InterruptedError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    # 异常后自动恢复：关闭时按原样失败退出；开启时最多重试 N 次。
+                    if (not auto_recover or recovery_attempts >= RECOVERY_MAX_ATTEMPTS
+                            or type(exc).__name__ in non_recoverable
+                            or any(base.__name__ in non_recoverable
+                                   for base in type(exc).__mro__)):
+                        raise
+                    recovery_attempts += 1
+                    session.log(f"本轮异常：{type(exc).__name__}: {exc}；"
+                                f"{RECOVERY_DELAY_SECONDS:.0f} 秒后自动恢复"
+                                f"（{recovery_attempts}/{RECOVERY_MAX_ATTEMPTS}）")
+                    if session.stop.wait(RECOVERY_DELAY_SECONDS):
+                        break
+                    continue
                 session.log(f"本轮结束：收获 {harvested}，播种 {planted}")
                 delay = farm.runner_next_check_seconds(runner, planted)
                 session.phase = "idle"
@@ -520,16 +616,43 @@ class TaskManager:
                     power.enter_wait(delay, close_star=close_star, star_bundle=star_bundle)
                     session.phase = "waiting"
                     session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
-                    # 到点前 WAKE_LEAD_SECONDS 秒唤醒
-                    sleep_for = max(2, delay - WAKE_LEAD_SECONDS)
-                    if session.stop.wait(sleep_for):
+                    # 到点前 WAKE_LEAD_SECONDS 秒唤醒；等待期间按节拍响应
+                    # 「手动清点订单」请求，并在订单到期时短暂亮屏处理。
+                    wake_at = time.monotonic() + max(2, delay - WAKE_LEAD_SECONDS)
+                    while not session.stop.is_set():
+                        if session.order_count_requested.is_set():
+                            session.log("收到手动清点订单请求，临时唤醒处理。")
+                            power.leave_wait(star_bundle=star_bundle)
+                            service_orders()
+                            if session.stop.is_set():
+                                break
+                            session.log("订单处理结束，恢复熄屏等待。")
+                            power.enter_wait(max(0.0, wake_at - time.monotonic()) + WAKE_LEAD_SECONDS,
+                                             close_star=close_star, star_bundle=star_bundle)
+                            continue
+                        remaining = wake_at - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        step = min(remaining, max(0.05, ORDER_POLL_SECONDS))
+                        if session.stop.wait(step):
+                            break
+                    if session.stop.is_set():
                         break
                     power.leave_wait(star_bundle=star_bundle)
                     session.phase = "waking"
                     session.message = "已唤醒，准备收获"
                     continue
-                if session.stop.wait(max(2, min(delay, 3600))):
-                    break
+                # 短周期/未播种：保持亮屏等待，期间同样响应订单请求
+                end_at = time.monotonic() + max(2, min(delay, 3600))
+                while not session.stop.is_set():
+                    service_orders()
+                    if session.stop.is_set():
+                        break
+                    remaining = end_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if session.stop.wait(min(remaining, max(0.05, ORDER_POLL_SECONDS))):
+                        break
         except InterruptedError:
             session.message = "已停止"
         except DeviceNotReady as exc:
@@ -603,25 +726,28 @@ class TaskManager:
             record = config_store.get(device["id"], "farm", farm_config.DEFAULTS)
             cfg = farm_config.normalize(record.value)
             out = farm_config.runner_kwargs(cfg)
-            # 作物模板路径：内置取 assets，自定义取 data 目录
-            out["seed_template"] = self._seed_template(record, cfg)
+            # 作物模板路径：内置取 assets，自定义取该用户的数据目录
+            out["seed_template"] = self._seed_template(record, cfg, user_id=user_id)
+            out["_farm_config"] = cfg
             return out
         except Exception as exc:  # noqa: BLE001 - 配置读失败不能拦住启动
             return {"crop_name": "", "minutes": 0,
                     "_config_error": f"{type(exc).__name__}: {exc}"}
 
-    def _seed_template(self, record: Any, cfg: dict[str, Any]) -> str:
+    def _seed_template(self, record: Any, cfg: dict[str, Any],
+                       *, user_id: int | None = None) -> str:
         """解析作物模板图路径；没有就返回空串（FarmRunner 会走视觉识别）。"""
         try:
             from ..farm_core import crops as crops_mod
             crop = cfg.get("crop") or ""
             if not crop:
                 return ""
-            data_dir = Path(self.data_root) / str(getattr(record, "module", "farm"))
-            # self.assets 是 assets 根目录（含 farm/ 子目录）。
-            # template_path 期望 root，内部会拼 root/assets/farm/<file>，
-            # 所以这里传 assets 根即可，它会命中 sfa_web/assets/farm/*.png。
-            # self.assets 现在是 assets/farm，模板直接就在里面。
+            # 自定义作物模板存于「该用户的数据目录」，与采集接口 calibration_service
+            # 写入的位置保持一致（_user_data(user_id) = data_root/<user_id>）。
+            # record.module 是 "farm" 而不是用户 id，用它拼路径会永远找不到自定义图标。
+            data_dir = Path(self.data_root) / str(user_id) if user_id is not None \
+                else Path(self.data_root)
+            # self.assets 是 assets/farm；内置作物模板直接就在里面。
             preset = crops_mod.PRESETS.get(crop)
             if preset:
                 direct = Path(self.assets) / preset[1]

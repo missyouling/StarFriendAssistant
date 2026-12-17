@@ -29,8 +29,10 @@
     if (el) { el.textContent = text; }
   }
 
-  function appendLog(text, kind) {
-    logLines.push({ t: new Date().toLocaleTimeString('zh-CN', { hour12: false }), text: text, kind: kind || '' });
+  function appendLog(text, kind, time) {
+    var stamp = time || new Date().toLocaleTimeString('zh-CN',
+      { hour12: false, timeZone: 'Asia/Shanghai' });
+    logLines.push({ t: stamp, text: text, kind: kind || '' });
     if (logLines.length > 500) { logLines = logLines.slice(-500); }
     if (!logPaused) { renderLogs(); }
   }
@@ -91,6 +93,8 @@
     $('f-interval').value = v.click_interval_ms || 600;
     $('f-scroll').value = v.seedbar_scroll_speed || 600;
     $('f-order-scroll').value = v.order_scroll_speed || 500;
+    $('f-order-interval').value = v.order_interval_ms || 600;
+    $('o-order-auto').checked = v.order_auto_submit !== false;
     $('f-custom').value = v.custom_name || '';
     $('f-custom').disabled = (v.crop !== customLabel);
     $('o-device-batch').checked = v.device_batch !== false;
@@ -98,8 +102,6 @@
     $('o-auto-recover').checked = v.auto_recover !== false;
     $('o-close-star').checked = !!v.close_star_after_planting;
     $('o-slow-mode').checked = !!v.slow_mode;
-    $('o-grid-beta').checked = !!v.grid_model_beta;
-    $('o-model-diag').checked = !!v.local_model_diagnostics;
     setRunning(!!v.running);
     $('seed-state').textContent = v.crop ? (v.crop === customLabel ? (v.custom_name || customLabel) : v.crop) : '请选择作物';
   }
@@ -111,14 +113,14 @@
       click_interval_ms: num('f-interval', 600),
       seedbar_scroll_speed: num('f-scroll', 600),
       order_scroll_speed: num('f-order-scroll', 500),
+      order_interval_ms: num('f-order-interval', 600),
+      order_auto_submit: $('o-order-auto').checked,
       custom_name: $('f-custom').value.trim(),
       device_batch: $('o-device-batch').checked,
       auto_open: $('o-auto-open').checked,
       auto_recover: $('o-auto-recover').checked,
       close_star_after_planting: $('o-close-star').checked,
-      slow_mode: $('o-slow-mode').checked,
-      grid_model_beta: $('o-grid-beta').checked,
-      local_model_diagnostics: $('o-model-diag').checked
+      slow_mode: $('o-slow-mode').checked
     };
   }
 
@@ -203,22 +205,21 @@
   }
 
   function resumeCurrent() {
-    $('f-crop').value && save(true);
-    api('/api/v1/config/' + MODULE, {
-      method: 'PUT',
-      body: { value: Object.assign(readForm(), { resume_current_garden: true }),
-              expected_revision: revision, source: 'web' }
-    }).then(function () {
-      appendLog('已设置为按当前花园状态继续');
-      loadConfig();
-    });
+    // 上游 v0.2.55 已用 farm_pending.json 自动续跑，无需再写 resume_current_garden 键。
+    // 这里只保存当前表单，下一次启动会按 pending 记录自动确认当前花园状态。
+    save(true);
+    appendLog('已保存当前配置；存在待确认批次时，下次启动会自动按当前花园状态继续');
   }
 
   function countOrders() {
     appendLog('正在清点花园订单…');
-    api('/api/v1/task/restart', { method: 'POST', body: {} }).then(function () {
-      $('order-state').textContent = '清点中…';
-      appendLog('已触发清点，结果将在日志中回报', 'warn');
+    api('/api/v1/orders/count', { method: 'POST', body: {} }).then(function (r) {
+      if (r.body && r.body.ok) {
+        $('order-state').textContent = r.body.queued ? '已排队，等待当前操作结束' : '清点中…';
+        appendLog(r.body.msg || '已触发清点，结果将在日志中回报', 'warn');
+      } else {
+        appendLog((r.body && (r.body.msg || r.body.error)) || '清点请求失败', 'err');
+      }
     });
   }
 
@@ -251,7 +252,7 @@
   function pollLogs(cursor) {
     api('/api/v1/logs?cursor=' + cursor).then(function (r) {
       if (!r.body || !r.body.ok) { return; }
-      (r.body.lines || []).forEach(function (l) { appendLog(l.text || ''); });
+      (r.body.lines || []).forEach(function (l) { appendLog(l.text || '', '', l.time); });
       if (r.body.cursor) { pollLogs(r.body.cursor); }
     });
   }
@@ -259,11 +260,12 @@
   /* ---------------------------------------------------------------- 初始化 */
   document.addEventListener('DOMContentLoaded', function () {
     $('f-crop').addEventListener('change', onCropChange);
-    ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-custom'].forEach(function (id) {
+    ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-order-interval',
+     'f-custom'].forEach(function (id) {
       $(id).addEventListener('change', function () { save(); });
     });
     ['o-device-batch', 'o-auto-open', 'o-auto-recover', 'o-close-star',
-     'o-slow-mode', 'o-grid-beta', 'o-model-diag'].forEach(function (id) {
+     'o-slow-mode', 'o-order-auto'].forEach(function (id) {
       $(id).addEventListener('change', function () { save(); });
     });
 

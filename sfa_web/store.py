@@ -33,20 +33,13 @@ def save(user_id: int, patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_options(user_id: int) -> dict[str, Any]:
-    """把配置收敛成 `FarmRunner` 能直接吃的参数。"""
-    config = load(user_id)
-    return {
-        "crop_name": config["crop_name"],
-        "minutes": config["minutes"],
-        "click_interval_ms": config["click_interval_ms"],
-        "auto_open": config["auto_open"],
-        "device_batch": config["device_batch"],
-        "friend_harvest": config["friend_harvest"],
-        "friend_interval_ms": config["friend_interval_ms"],
-        "slow_mode": config["slow_mode"],
-        "grid_model_beta": config["grid_model_beta"],
-        "resume_current_garden": config["resume_current_garden"],
-    }
+    """运行期启动指令。
+
+    业务参数一律以配置中心（device_config 的 farm 模块）为唯一真相源，
+    这里不再携带任何种植参数，避免历史默认值（白晶 / 600ms 等）覆盖用户配置。
+    返回空 dict 表示「只走配置中心」。
+    """
+    return {}
 
 
 def short_links() -> dict[str, str]:

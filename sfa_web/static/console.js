@@ -50,7 +50,8 @@
         if (!data || !data.lines || !data.lines.length) return;
         cursor = data.cursor;
         var text = data.lines.map(function (line) {
-          var at = new Date(line.at * 1000).toLocaleTimeString();
+          var at = line.time || new Date(line.at * 1000).toLocaleTimeString('zh-CN',
+            { hour12: false, timeZone: 'Asia/Shanghai' });
           return '[' + at + '] ' + line.text;
         }).join('\n');
         pane.textContent = pane.textContent === '（暂无日志）' ? text : pane.textContent + '\n' + text;
