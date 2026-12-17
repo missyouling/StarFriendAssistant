@@ -35,6 +35,9 @@ BATCH_CLICK_INTERVAL = .6
 SEEDBAR_SCROLL_SPEED = 600
 FRIEND_REFRESH_SPEED = 500
 GARDEN_SWIPE_SPEED_RANGE = (250, 1000)
+# 「回到花园」导航的时间预算：5G 隧道单张截图约 7.5 秒，24 秒不够完成
+# 「稳定按钮确认 + 点击 + 到达复核」；只放宽时间，不改任何像素容差或阈值。
+RETURN_FROM_SPACE_SECONDS = 60
 MAX_DEVICE_BATCH = 24  # Maximum number of plots in the calibrated 4×6 garden.
 CURRENT_PROBE_FRAME_SECONDS = 5.0
 BATCH_PROBE_FRAME_SECONDS = 7.0  # Includes transfer and an independent foreground check.
@@ -1677,7 +1680,9 @@ class FarmRunner:
     def return_from_space(self, first=None, *, leaving_garden=False, page_only=False):
         """Confirm a stable button, then verify arrival; at most one fresh retry."""
         started = time.monotonic()
-        deadline = started + 24
+        # 5G 隧道单张截图约 7.5 秒，24 秒预算只够 3~4 轮；放宽到 60 秒。
+        # 仅放宽时间预算，双帧像素容差与模板阈值保持原值。
+        deadline = started + RETURN_FROM_SPACE_SECONDS
         presses = 0
         candidate = None
         latest_page = None
@@ -1710,7 +1715,8 @@ class FarmRunner:
                     self.click(point)
                     presses += 1
                     candidate = None
-                    deadline = min(started + 45, time.monotonic() + 24)
+                    deadline = min(started + RETURN_FROM_SPACE_SECONDS + 21,
+                                   time.monotonic() + RETURN_FROM_SPACE_SECONDS)
                 else:
                     candidate = (image, point)
             else:
