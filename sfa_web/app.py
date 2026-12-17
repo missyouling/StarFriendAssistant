@@ -109,7 +109,6 @@ def create_app(**overrides: Any) -> FastAPI:
             "db_version": db.SCHEMA_VERSION,
             "tunnel_mode": config.frp_auth_mode(),
             "mail_mode": cfg.mail_mode,
-            "hot_reload_probe": "HOT_RELOAD_OK_20261217_0942",
         }
         if deep:
             payload["core"] = adapter.probe()
