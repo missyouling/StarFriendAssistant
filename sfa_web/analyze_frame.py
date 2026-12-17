@@ -25,7 +25,6 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
 from .adapter import core
@@ -39,7 +38,6 @@ def analyze(image_path: Path, *, verbose: bool = False) -> dict:
         image = raw.convert("RGB")
     vision = farm.FarmVision(assets)
     frame = vision.bgr(image)
-    gray = __import__("cv2").cvtColor(frame, __import__("cv2").COLOR_BGR2GRAY)
 
     result: dict = {"image": str(image_path), "size": list(image.size)}
 
