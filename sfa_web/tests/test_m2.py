@@ -85,11 +85,14 @@ def test_config_rejects_legacy_push_keys(client, helpers):
     assert "停用" in response.json()["msg"]
 
 
-def test_config_page_hides_wol_and_push(client, helpers):
+def test_config_page_redirects_to_recognition(client, helpers):
+    """旧「设备与设置」页已废弃，入口收敛到识别与定位管理。"""
     _login(client, helpers, "page@example.com")
-    body = client.get("/app/config").text
-    assert "应用功能配置" in body
-    assert "邮件通知" in body
+    resp = client.get("/app/config", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/app/recognition"
+    body = client.get("/app/recognition").text
+    assert "识别与定位管理" in body
     for word in ("WOL", "Push Kit", "悬浮窗"):
         assert word not in body
 

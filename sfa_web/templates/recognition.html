@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}识别与定位管理 · {{ app_name }}{% endblock %}
+{% block heading %}识别与定位管理{% endblock %}
+
+{% block content %}
+{# 1. 11 项共享模板清单 #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>共享识别模板</h2>
+    <span class="hint">按设备指纹与截图尺寸隔离，阈值与参考区域来自上游 v0.2.53</span>
+    <span class="spacer"></span>
+    <span class="badge" id="icons-device">检查设备中…</span>
+    <button class="btn ghost sm" id="btn-refresh-icons">刷新</button>
+  </div>
+  <div class="panel-body">
+    <div id="icons-warning" class="msg err" hidden></div>
+    <table class="data-table" id="icons-table">
+      <thead>
+        <tr>
+          <th>模板</th>
+          <th>名称</th>
+          <th class="num">阈值</th>
+          <th>参考区域</th>
+          <th class="num">已保存版本</th>
+        </tr>
+      </thead>
+      <tbody><tr><td colspan="5" class="empty-cell">正在读取模板清单…</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
+<div class="two-col">
+  {# 2. 新设备体检 #}
+  <section class="panel">
+    <div class="panel-head">
+      <h2>新设备体检</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="preflight-badge">未运行</span>
+      <button class="btn primary sm" id="btn-preflight">开始体检</button>
+    </div>
+    <div class="panel-body">
+      <p class="hint">只读检查：连接状态、竖屏画面、自家花园、地块定位。不会点击手机，也不会执行收种。</p>
+      <pre class="logs" id="preflight-logs">尚未执行体检。</pre>
+    </div>
+  </section>
+
+  {# 3. 页面基准与重新识别 #}
+  <section class="panel">
+    <div class="panel-head">
+      <h2>页面基准</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="redetect-best">未识别</span>
+      <button class="btn ghost sm" id="btn-redetect-pages">重新识别页面位置</button>
+    </div>
+    <div class="panel-body">
+      <ul class="page-list" id="pages-list">
+        <li class="empty-cell">正在读取页面基准…</li>
+      </ul>
+      <p class="hint" id="redetect-note">「重新识别页面位置」会截取当前手机画面，与 6 项页面基准逐一比对相似度，只读不点击。</p>
+    </div>
+  </section>
+</div>
+
+{# 4. 四角手动校准与已保存样本 #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>定位校准与样本</h2>
+    <span class="hint">四角校准写入 confirmed_board；样本查看复用上游 saved_previews</span>
+    <span class="spacer"></span>
+    <button class="btn ghost sm" id="btn-corners">手动标记四角地块中心</button>
+    <button class="btn ghost sm" id="btn-seed-capture">采集播种图标</button>
+    <button class="btn ghost sm" id="btn-samples">查看已保存样本与框选</button>
+  </div>
+  <div class="panel-body">
+    <div class="notice" id="cal-note">
+      游戏更新后地块位置变化、或日志出现 GardenCalibrationRequired 时，使用「手动标记四角地块中心」重新校准。
+      图标样式变化时，用「采集播种图标」在作物栏重新取样。
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block script %}
+<script src="/static/recognition.js?v={{ asset_ver }}"></script>
+{% endblock %}

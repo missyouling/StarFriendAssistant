@@ -30,14 +30,12 @@
     <div class="rail-group">任务</div>
     <a href="/app/connect" {% if active == 'connect' %}class="on"{% endif %}>连接与隧道</a>
     <a href="/app/farm" {% if active == 'farm' %}class="on"{% endif %}>自动种植</a>
-    <a class="muted" title="P2 启用">好友添加</a>
     <a class="muted" title="P2 启用">好友采集</a>
-    <a class="muted" title="P3 启用">花园订单与提醒</a>
+    <a class="muted" title="P2 启用">好友添加</a>
 
     <div class="rail-group">管理</div>
-    <a class="muted" title="P3 启用">通知与推送</a>
-    <a href="/app/config" {% if active == 'config' %}class="on"{% endif %}>设备与设置</a>
-    <a href="/app/farm#logs" {% if active == 'logs' %}class="on"{% endif %}>运行日志</a>
+    <a href="/app/recognition" {% if active == 'recognition' %}class="on"{% endif %}>识别与定位管理</a>
+    <a href="/app/logs" {% if active == 'logs' %}class="on"{% endif %}>运行日志</a>
   </aside>
 
   <main class="main">
@@ -47,6 +45,8 @@
       <span class="badge {{ 'online' if tunnel_online else 'waiting' }}" id="topTunnel">
         <span class="dot"></span>{{ '隧道在线' if tunnel_online else '隧道离线' }}
       </span>
+      <span class="badge" id="topParallel" title="当前运行任务 / 最大并发">0 / 8</span>
+      <span class="badge" id="topAction" title="当前执行操作">空闲</span>
       <button class="btn ghost sm" type="button" id="btnSamples">查看已保存样本与框选</button>
       <div class="theme-switch" role="group" aria-label="界面主题">
         <button type="button" data-theme-set="orbital" aria-pressed="true">星穹温室</button>
@@ -77,6 +77,29 @@
     if (btn && window.SfaCalibrate) {
       btn.addEventListener('click', function () { window.SfaCalibrate.previews(); });
     }
+  })();
+  // 顶栏指标：并行连接数与当前执行操作，统一读 /api/v1/metrics（单一真相源）
+  (function () {
+    var parallel = document.getElementById('topParallel');
+    var action = document.getElementById('topAction');
+    var tunnel = document.getElementById('topTunnel');
+    if (!parallel || !action) { return; }
+    function poll() {
+      fetch('/api/v1/metrics', { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !d.ok) { return; }
+          parallel.textContent = (d.parallel || 0) + ' / ' + (d.parallel_max || 0);
+          action.textContent = d.current_action || '空闲';
+          if (tunnel) {
+            tunnel.className = 'badge ' + (d.tunnel_online ? 'online' : 'waiting');
+            tunnel.innerHTML = '<span class="dot"></span>' + (d.tunnel_online ? '隧道在线' : '隧道离线');
+          }
+        })
+        .catch(function () {});
+    }
+    poll();
+    setInterval(poll, 5000);
   })();
 </script>
 {% block script %}{% endblock %}

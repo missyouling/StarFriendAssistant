@@ -113,7 +113,7 @@ def test_sse_stream_headers_are_cloudflare_friendly():
     assert 0 < v1.HEARTBEAT_SECONDS <= 30
 
 
-@pytest.mark.parametrize("path", ["/app/config", "/app/download", "/app/connect"])
+@pytest.mark.parametrize("path", ["/app/recognition", "/app/logs", "/app/download", "/app/connect"])
 def test_console_pages_require_session(client, path):
     assert client.get(path, follow_redirects=False).status_code == 303
 

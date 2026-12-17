@@ -1,42 +1,57 @@
 {% extends "base.html" %}
-{% block title %}连接设备 · {{ app_name }}{% endblock %}
+{% block title %}连接与隧道 · {{ app_name }}{% endblock %}
+{% block heading %}连接与隧道{% endblock %}
+
 {% block content %}
-<div class="card">
-  <h1>连接设备</h1>
-  <p class="lead">用鸿蒙客户端扫码即可完成绑定与隧道配置。二维码不含任何密钥或服务端参数，扫一次即失效。</p>
+<div class="connect-layout">
+  {# 左：扫码绑定。二维码必须落在白色留白底板上，深色主题下才可被手机稳定识别 #}
+  <section class="panel qr-panel">
+    <div class="panel-head">
+      <h2>扫码绑定</h2>
+      <span class="spacer"></span>
+      <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
+        <span class="dot"></span>{{ '在线' if status.online else '等待手机上线' }}
+      </span>
+    </div>
+    <div class="panel-body qr-body">
+      <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
+        <div class="qr-plate">{{ qr_svg | safe }}</div>
+        <p class="qr-count">有效期 <span class="mono" id="countdown">--:--</span></p>
+      </div>
+      <p class="qr-note">用「鸿蒙星友助手」扫描上方二维码即可完成绑定与隧道配置。二维码只含一次性票据，不含任何密钥或服务端参数，扫一次即失效。</p>
+    </div>
+  </section>
 
-  {# 二维码必须带白色 quiet zone：深色主题下黑码贴深底无法识别 #}
-  <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
-    <div class="qr-plate">{{ qr_svg | safe }}</div>
-    <p class="hint">二维码 <span id="countdown">--:--</span> 后失效，失效后刷新本页即可重新生成。</p>
+  {# 右：隧道状态与操作步骤 #}
+  <div class="connect-side">
+    <section class="panel">
+      <div class="panel-head"><h2>隧道状态</h2></div>
+      <div class="panel-body">
+        <div class="meta"><span>设备名称</span><span>{{ device.name }}</span></div>
+        <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
+        <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
+        <div class="meta"><span>穿透端口</span><span class="mono">{{ device.remote_port }}</span></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>绑定步骤</h2></div>
+      <div class="panel-body">
+        <ol class="steps">
+          <li>在手机安装「鸿蒙星友助手」，并允许自启动、后台活动与保持网络连接。</li>
+          <li>打开星友助手「连接」页，扫描左侧二维码，自动换取凭据并启动隧道。</li>
+          <li>本页状态变为「在线」后，回到「自动种植」页选择作物并开始任务。</li>
+          <li>运行日志在「运行日志」页实时查看，时间统一为东八区。</li>
+        </ol>
+        <div class="notice">
+          二维码过期不必担心：刷新本页会生成新的一次性票据，旧票据立即作废。请不要把二维码截图转发给任何人。
+        </div>
+        <form method="post" action="/app/reconnect">
+          <button class="btn danger" type="submit">重新生成配置（旧凭据立即失效）</button>
+        </form>
+      </div>
+    </section>
   </div>
-
-  <h2>设备状态</h2>
-  <div class="meta">
-    <span>隧道</span>
-    <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
-      {{ '在线' if status.online else '等待手机上线' }}
-    </span>
-  </div>
-  <div class="meta"><span>设备名称</span><span>{{ device.name }}</span></div>
-  <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
-  <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
-
-  <h2>使用步骤</h2>
-  <ol class="steps">
-    <li>在手机安装本服务的鸿蒙客户端，打开后进入「连接」页。</li>
-    <li>扫描上方二维码，客户端会自动换取凭据并启动隧道。</li>
-    <li>手机顶部出现常驻通知即表示通道已建立，本页状态会变为「在线」。</li>
-    <li>回到客户端「功能」页配置自动种植参数，运行日志在「日志」页查看。</li>
-  </ol>
-
-  <div class="notice">
-    二维码过期不必担心：每刷新一次都会生成新的一次性票据，旧票据立即作废。请不要把二维码截图转发给任何人。
-  </div>
-
-  <form method="post" action="/app/reconnect">
-    <button class="primary" type="submit">重新生成配置（旧凭据立即失效）</button>
-  </form>
 </div>
 {% endblock %}
 {% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>{% endblock %}

@@ -3,86 +3,92 @@
 {% block heading %}自动种植{% endblock %}
 
 {% block content %}
-<section class="panel">
+{# 顶部操作条：状态徽章 + 主操作按钮 #}
+<section class="panel action-bar">
   <div class="panel-head">
     <h2>自动种植</h2>
     <span class="hint">设置收获与播种循环，查看订单和运行动态。</span>
     <span class="spacer"></span>
+    <span class="badge" id="task-badge">未运行</span>
     <button class="btn ghost" id="btn-redetect">重新检测地块</button>
     <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
     <button class="btn start" id="btn-toggle">开始种植</button>
   </div>
+  <div class="panel-body">
+    <div class="live" id="live">运行动态：请先连接手机并检查连接</div>
+  </div>
 </section>
 
-{# 区块 1：种植参数 #}
-<section class="panel">
-  <div class="panel-head">
-    <h2>种植参数</h2>
-    <span class="spacer"></span>
-    <span class="badge" id="seed-state">请选择作物</span>
-    <button class="btn ghost sm" id="btn-view-seed">查看</button>
-  </div>
-  <div class="panel-body">
-    <div class="form-grid">
-      <div class="field">
-        <label for="f-crop">循环作物</label>
-        <select id="f-crop">
-          <option value="">请选择作物</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="f-minutes">成熟时间（分钟）</label>
-        <input type="number" id="f-minutes" min="1" max="1440" step="1" value="">
-      </div>
-      <div class="field">
-        <label for="f-interval">点击间隔（毫秒）</label>
-        <input type="number" id="f-interval" min="50" max="3000" step="50" value="600">
-        <span class="tip">可设 50～3000；低于 200 请先观察手机是否漏点</span>
-      </div>
-      <div class="field">
-        <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
-        <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600">
-      </div>
-      <div class="field">
-        <label for="f-custom">自定义作物名称</label>
-        <input type="text" id="f-custom" maxlength="30" placeholder="自定义作物名称">
-      </div>
-      <div class="field">
-        <label>播种图标</label>
-        <button class="btn ghost" id="btn-capture">采集播种图标</button>
-        <span class="tip" id="seed-tip">采集后用于识别作物栏位置</span>
+<div class="two-col">
+  {# 区块 1：种植参数 #}
+  <section class="panel">
+    <div class="panel-head">
+      <h2>种植参数</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="seed-state">请选择作物</span>
+      <button class="btn ghost sm" id="btn-view-seed">查看</button>
+    </div>
+    <div class="panel-body">
+      <div class="form-grid">
+        <div class="field">
+          <label for="f-crop">循环作物</label>
+          <select id="f-crop">
+            <option value="">请选择作物</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-minutes">成熟时间（分钟）</label>
+          <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
+        </div>
+        <div class="field">
+          <label for="f-interval">点击间隔（毫秒）</label>
+          <input type="number" id="f-interval" min="50" max="3000" step="50" value="600" class="mono">
+          <span class="tip">可设 50～3000；低于 200 请先观察手机是否漏点</span>
+        </div>
+        <div class="field">
+          <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
+          <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600" class="mono">
+        </div>
+        <div class="field">
+          <label for="f-custom">自定义作物名称</label>
+          <input type="text" id="f-custom" maxlength="30" placeholder="自定义作物名称">
+        </div>
+        <div class="field">
+          <label>播种图标</label>
+          <button class="btn ghost" id="btn-capture">采集播种图标</button>
+          <span class="tip" id="seed-tip">采集后用于识别作物栏位置</span>
+        </div>
       </div>
     </div>
-  </div>
-</section>
+  </section>
 
-{# 区块 2：花园订单 #}
-<section class="panel">
-  <div class="panel-head">
-    <h2>花园订单</h2>
-    <span class="spacer"></span>
-    <span class="badge" id="order-state">订单数量尚未清点</span>
-    <button class="btn ghost sm" id="btn-count-orders">清点订单</button>
-  </div>
-  <div class="panel-body">
-    <div class="form-grid">
-      <div class="field">
-        <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
-        <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500">
+  {# 区块 2：花园订单 #}
+  <section class="panel">
+    <div class="panel-head">
+      <h2>花园订单</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="order-state">订单数量尚未清点</span>
+      <button class="btn ghost sm" id="btn-count-orders">清点订单</button>
+    </div>
+    <div class="panel-body">
+      <div class="form-grid">
+        <div class="field">
+          <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
+          <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500" class="mono">
+        </div>
+        <div class="field">
+          <label for="f-order-interval">订单点击间隔（毫秒）</label>
+          <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600" class="mono">
+          <span class="tip">可设 50～3000；默认 600 毫秒</span>
+        </div>
       </div>
-      <div class="field">
-        <label for="f-order-interval">订单点击间隔（毫秒）</label>
-        <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600">
-        <span class="tip">可设 50～3000；默认 600 毫秒</span>
-      </div>
-      <div class="field">
-        <label>自动提交订单</label>
+      <div class="opt-grid" style="margin-top:14px">
         <label class="opt"><input type="checkbox" id="o-order-auto" checked>
-          <span>气泡出现绿勾时自动提交<i class="q" title="关闭后只清点与读倒计时，绝不提交订单">?</i></span></label>
+          <span>自动提交订单<i class="q" title="关闭后只清点与读倒计时，绝不提交订单">?</i></span></label>
       </div>
     </div>
-  </div>
-</section>
+  </section>
+</div>
 
 {# 区块 3：运行选项 #}
 <section class="panel">
@@ -99,24 +105,20 @@
         <span>等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span></label>
       <label class="opt"><input type="checkbox" id="o-slow-mode">
         <span>慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span></label>
-      <label class="opt muted" title="P2 启用">
-        <input type="checkbox" disabled><span>等待时采集好友</span></label>
-      <label class="opt muted" title="P2 启用">
-        <input type="checkbox" disabled><span>等待时采集高阶好友</span></label>
     </div>
   </div>
 </section>
 
-{# 实时动态 + 运行日志 #}
+{# 实时日志（完整日志与诊断图见「运行日志」页） #}
 <section class="panel">
   <div class="panel-head">
-    <h2>运行日志</h2>
+    <h2>最近日志</h2>
     <span class="spacer"></span>
+    <a class="btn ghost sm" href="/app/logs">查看完整日志</a>
     <button class="btn ghost sm" id="btn-log-toggle">暂停滚动</button>
     <button class="btn ghost sm" id="btn-log-clear">清屏</button>
   </div>
   <div class="panel-body">
-    <div class="live" id="live">运行动态：请先连接手机并检查连接</div>
     <pre class="logs" id="logs"></pre>
   </div>
 </section>

@@ -131,10 +131,16 @@
 
   function setRunning(running) {
     var btn = $('btn-toggle');
-    if (!btn) { return; }
-    btn.textContent = running ? '停止种植' : '开始种植';
-    btn.className = 'btn start' + (running ? ' running' : '');
-    btn.dataset.running = running ? '1' : '0';
+    if (btn) {
+      btn.textContent = running ? '停止种植' : '开始种植';
+      btn.className = 'btn start' + (running ? ' running' : '');
+      btn.dataset.running = running ? '1' : '0';
+    }
+    var badge = $('task-badge');
+    if (badge) {
+      badge.textContent = running ? '运行中' : '未运行';
+      badge.className = 'badge ' + (running ? 'online' : 'waiting');
+    }
   }
 
   /* ---------------------------------------------------------------- 保存 */

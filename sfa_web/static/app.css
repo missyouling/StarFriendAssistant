@@ -724,3 +724,108 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .sample figcaption b { font-size: 12px; font-weight: 500; color: var(--label); }
 .sample figcaption span { font-size: 10.5px; color: var(--label-tertiary); }
+
+/* ==========================================================================
+   Gate 4A · 双主题精修：连接页、种植页双列、识别与定位管理、运行日志
+   ========================================================================== */
+
+/* 等宽数字：所有数值/时间/端口/阈值都用 tabular-nums，避免跳动 */
+.mono, .num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+.small { font-size: 11.5px; }
+
+/* 连接页：左码右状态 */
+.connect-layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  gap: var(--s4);
+  align-items: start;
+}
+.connect-side { display: flex; flex-direction: column; gap: var(--s4); }
+.qr-panel .qr-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s4);
+}
+/* 二维码白底留白：深色主题下黑码不能贴深底，quiet zone 至少 16px */
+.qr-plate {
+  background: #FFFFFF;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+  line-height: 0;
+}
+.qr-plate svg, .qr-plate img { display: block; width: 216px; height: 216px; }
+.qr-count { margin: 0; font-size: 12px; color: var(--label-tertiary); }
+.qr-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--label-secondary);
+  max-width: 46ch;
+  text-align: center;
+}
+
+/* 种植页：参数与订单并排，信息层级清晰 */
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: var(--s4);
+  align-items: start;
+}
+.action-bar .panel-body { padding-top: 0; }
+.action-bar .live { margin-bottom: 0; }
+
+/* 识别与定位管理：数据表 */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.data-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--label-tertiary);
+  font-size: 11.5px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.data-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--label);
+  vertical-align: middle;
+}
+.data-table tr:last-child td { border-bottom: 0; }
+.data-table td.num, .data-table th.num { text-align: right; }
+.data-table td.small { color: var(--label-secondary); }
+.empty-cell { color: var(--label-tertiary); font-size: 12.5px; }
+
+/* 页面基准列表：名称 + 相似度 */
+.page-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.page-list li {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: var(--s3);
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--label-secondary);
+}
+.page-list li:nth-child(odd) { background: var(--surface-sunken); }
+.page-list .score { text-align: right; color: var(--label); }
+
+/* 运行日志页：更高的日志视窗 */
+.logs-tall { max-height: 56vh; min-height: 220px; }
+
+@media (max-width: 860px) {
+  .connect-layout { grid-template-columns: 1fr; }
+  .two-col { grid-template-columns: 1fr; }
+}

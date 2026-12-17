@@ -93,23 +93,33 @@ async def status(request: Request):
     return payload
 
 
-# ---------------------------------------------------------------- 配置
+# ---------------------------------------------------------------- 识别与定位管理
 
+@router.get("/recognition")
+async def recognition_page(request: Request):
+    """识别与定位管理：11 项共享模板、新设备体检、6 项页面基准与重识别。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(request, "recognition.html", user=user, active="recognition")
+
+
+@router.get("/logs")
+async def logs_page(request: Request):
+    """运行日志：实时日志流（东八区时间）+ 诊断图预览。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(request, "logs.html", user=user, active="logs")
+
+
+# 旧「设备与设置」页已废弃：统一收敛到「识别与定位管理」。
 @router.get("/config")
 async def config_page(request: Request):
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return ui.render(
-        request,
-        "config.html",
-        user=user,
-        groups=features.GROUPS,
-        values=store.load(user["id"]),
-        saved=request.query_params.get("saved") == "1",
-        error=request.query_params.get("error", ""),
-        active="config",
-    )
+    return RedirectResponse("/app/recognition", status_code=303)
 
 
 @router.post("/config")
@@ -128,9 +138,9 @@ async def config_save(request: Request):
     try:
         store.save(user["id"], patch)
     except ValueError as exc:
-        return RedirectResponse(f"/app/config?error={str(exc)}", status_code=303)
+        return RedirectResponse(f"/app/recognition?error={str(exc)}", status_code=303)
     db.audit("config.save", actor_type="user", actor_id=user["id"], detail="form")
-    return RedirectResponse("/app/config?saved=1", status_code=303)
+    return RedirectResponse("/app/recognition?saved=1", status_code=303)
 
 
 # ---------------------------------------------------------------- 下载

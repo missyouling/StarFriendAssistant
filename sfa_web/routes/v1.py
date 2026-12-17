@@ -402,6 +402,40 @@ async def logs_stream(request: Request, cursor: int = 0):
         headers=SSE_HEADERS,
     )
 
+# ---------------------------------------------------------------- 诊断图
+
+@router.get("/diagnostics")
+async def diagnostics_list(request: Request):
+    """列出该用户最近保存的诊断截图（farm_diagnostics 目录）。"""
+    user = deps.actor_user(request)
+    folder = config.get().data_dir / "users" / str(user["id"]) / "farm_diagnostics"
+    items: list[dict[str, Any]] = []
+    if folder.is_dir():
+        files = sorted((p for p in folder.glob("*.jpg") if p.is_file()),
+                       key=lambda p: p.stat().st_mtime, reverse=True)[:60]
+        for path in files:
+            items.append({
+                "name": path.name,
+                "size": path.stat().st_size,
+                "at": int(path.stat().st_mtime),
+                "url": f"/api/v1/diagnostics/{path.name}",
+            })
+    return ok(items=items)
+
+
+@router.get("/diagnostics/{name}")
+async def diagnostics_file(request: Request, name: str):
+    """读取单张诊断图（只允许访问本用户目录下的 .jpg，防目录穿越）。"""
+    from fastapi.responses import FileResponse
+    user = deps.actor_user(request)
+    if "/" in name or "\\" in name or not name.endswith(".jpg"):
+        return fail("文件名不合法", 400)
+    path = config.get().data_dir / "users" / str(user["id"]) / "farm_diagnostics" / name
+    if not path.is_file():
+        return fail("诊断图不存在", 404)
+    return FileResponse(str(path), media_type="image/jpeg")
+
+
 @router.post("/unbind")
 async def unbind(request: Request):
     """解绑当前设备：吊销凭据并释放端口，App 侧同时清空本地加密存储。"""
