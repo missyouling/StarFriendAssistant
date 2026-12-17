@@ -127,7 +127,7 @@ def _print_human(result: dict) -> None:
     print(f"  go_space       原始分 {page['go_space_raw']:.3f}  "
           f"点位 {page['go_space_point']}   (阈值 0.88)")
     print(f"  return_garden  原始分 {page['return_garden_raw']:.3f}  "
-          f"点位 {page['return_garden_point']}")
+          f"(仅参考，不做多尺度兜底)")
     print(f"  is_garden_frame: {page['is_garden_frame']}")
     print("面板分数")
     ov = result["overlay"]
