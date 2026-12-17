@@ -1653,7 +1653,19 @@ class FarmRunner:
         elif back_point is not None and go_point is None:
             result = ('space', space_score, back_point)
         else:
+            # 移植修正：真机「前往星空」会被挤出屏幕（视角偏移时）或被子被遮挡，
+            # go_space 模板失配（实测 0.363 < 阈值 0.88），两个模板都判不出 → unknown。
+            # 兜底：能否定位到地块板作为在花园的证据 ——
+            # 花园帧 board_layout 可用；星空页必然失败（实测抛 GardenPositionUnavailable），
+            # 因此不会把星空页误判成花园。
             result = ('unknown', max(home_score, space_score), None)
+            if isinstance(self.vision, FarmVision):
+                try:
+                    self.vision.board_layout(image, normalized_frame=frame)
+                except Exception:  # noqa: BLE001 - 定位失败即不是花园
+                    pass
+                else:
+                    result = ('garden', home_score, None)
         if current:
             self._page_in_capture = (image, pixels, result)
         monitor.anchor(image, self.vision, 'go_space' if result[0] == 'garden' else 'return_garden', result[0])
