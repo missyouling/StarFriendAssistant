@@ -352,17 +352,44 @@ class TaskManager:
                         except Exception as exc:  # noqa: BLE001
                             if "不一致" not in str(exc):
                                 raise
-                            # 检出结果与今日记录口径不同：以本次检出为准重写记录，
-                            # 再走一次（force=True 让 main 直接接受本次结果）。
-                            grid = getattr(vision, "grid", None)
-                            if not grid:
-                                raise
-                            session.log(f"今日记录与本次检出不符，按本次 {len(grid)} 格重建")
+                            # 满作物遮挡时 detect_grid 会把个别已解锁格判成草地，
+                            # 导致 detected 少于今日记录（实测 15 vs 16）。
+                            # 若本次检出是今日记录的真子集、且画面确认为无遮挡花园，
+                            # 就沿用今日记录继续，不误报「地块变化」中断任务。
+                            # 收成空地后 main 会重新严格复核 16 格。
+                            old, _legacy = runner.read_daily_grid(
+                                runner.daily_grid_identity())
                             try:
-                                runner.save_detected_grid(image, sorted(grid))
+                                visible, unclear = vision.detect_grid(
+                                    image, allow_uncertain=True)
                             except Exception:  # noqa: BLE001
-                                pass
-                            return raw_detect_daily(image, force=True)
+                                raise exc
+                            current = sorted(set(visible) | set(unclear))
+                            old_set = {tuple(p) for p in (old or [])}
+                            cur_set = set(current)
+                            session.log(
+                                f"[诊断] old={len(old_set)} current={len(cur_set)} "
+                                f"是子集={cur_set < old_set} 多出={sorted(cur_set - old_set)}")
+                            if cur_set and cur_set < old_set:
+                                try:
+                                    frame = vision.bgr(image)
+                                    clean = (vision.is_garden_frame(frame)
+                                             and vision.clear_garden_frame(
+                                                 image, frame, anchor_confirmed=True))
+                                except Exception:  # noqa: BLE001
+                                    clean = False
+                                if clean:
+                                    session.log(
+                                        f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
+                                        f"（{sorted(old_set - cur_set)} 被作物遮挡），"
+                                        f"沿用今日记录继续；收成空地后会重新复核。")
+                                    # 以今日记录为准重跑：先写入记录，再 force 走一遍
+                                    runner.save_detected_grid(
+                                        image, sorted(old_set))
+                                    return raw_detect_daily(image, force=True)
+                            session.log(f"今日记录 {len(old_set)} 格，本次检出 {len(cur_set)} 格，"
+                                        f"确实不一致，按 main 原逻辑中止")
+                            raise exc
 
                     runner.detect_daily_grid = detect_daily_aligned
 
