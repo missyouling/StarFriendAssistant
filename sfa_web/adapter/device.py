@@ -293,18 +293,34 @@ class Device:
         return self._page_positions[page]
 
     def window_layout(self) -> dict:
-        result = self.command("shell", "uitest", "dumpLayout")
-        matched = re.search(r"DumpLayout saved to:\s*(/\S+\.json)", result)
-        if not matched:
-            raise RuntimeError("无法获取前台窗口信息")
-        raw = self.command("shell", "cat", matched[1], check_output=False)
-        try:
-            data = json.loads(raw)
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("前台窗口信息无法解析") from exc
-        if not isinstance(data, dict):
-            raise RuntimeError("前台窗口信息格式不正确")
-        return data
+        """取前台窗口树。
+
+        5G 隧道上 `cat` 大 JSON 会被截断（实测 12:51 报「前台窗口信息无法解析」），
+        改为 `file recv` 传回本地读取，并对整个流程重试（与 screenshot 同一套思路）。
+        """
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                result = self.command("shell", "uitest", "dumpLayout", timeout=30)
+                matched = re.search(r"DumpLayout saved to:\s*(/\S+\.json)", result)
+                if not matched:
+                    raise RuntimeError("无法获取前台窗口信息")
+                remote = matched[1]
+                with tempfile.TemporaryDirectory(dir=self.data) as temporary:
+                    local = Path(temporary) / "layout.json"
+                    self.command("file", "recv", remote, str(local), timeout=30)
+                    raw = local.read_text(encoding="utf-8", errors="replace")
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    raise RuntimeError("前台窗口信息格式不正确")
+                return data
+            except (RuntimeError, TimeoutError, ValueError, OSError) as exc:
+                last = exc
+                if attempt >= 2 or self._interrupted():
+                    break
+                self._note(f"读取前台窗口失败，重试 {attempt + 2}/3：{exc}")
+                time.sleep(1.5)
+        raise RuntimeError(f"前台窗口信息无法解析：{last}")
 
     @staticmethod
     def layout_nodes(node):
