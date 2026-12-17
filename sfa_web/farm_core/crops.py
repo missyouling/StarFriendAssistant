@@ -67,23 +67,42 @@ def friend_crop_choices(data):
     return (*builtins, *names)
 
 
+def farm_catalog(settings):
+    entries = settings.get('farm_catalog')
+    result = {}
+    if isinstance(entries, dict):
+        for name, minutes in entries.items():
+            try:
+                named_friend_crop(name)
+                if type(minutes) in (int, float) and .1 <= minutes <= 1440:
+                    result[name] = minutes
+            except ValueError:
+                continue
+    return result
+
+
+def named_seed_path(data, crop):
+    return Path(data) / 'farm_crop_templates' / 'named' / f'crop-{named_friend_crop(crop)}.png'
+
+
 def template_path(root, data, crop):
     root, data = Path(root), Path(data)
     if crop == CUSTOM:
         return data / 'farm_custom_seed.png'
     if crop not in PRESETS:
-        raise ValueError('未知作物：' + str(crop))
+        return named_seed_path(data, crop)
     filename = PRESETS[crop][1]
     override = data / 'farm_crop_templates' / filename
     return override if override.is_file() else root / 'assets' / 'farm' / filename
 
 def save_template(image, data, crop, x, y, *, bar=(80, 1620, 790, 1750), path=None):
     if crop not in CHOICES:
-        raise ValueError('请先选择作物。')
+        named_friend_crop(crop)
     device_sample = path is not None
     if path is None:
         path = (Path(data) / 'farm_custom_seed.png' if crop == CUSTOM else
-                Path(data) / 'farm_crop_templates' / PRESETS[crop][1])
+                Path(data) / 'farm_crop_templates' / PRESETS[crop][1] if crop in PRESETS else
+                named_seed_path(data, crop))
     # Icons at either edge may be clipped by the scrolling viewport.  Keep the
     # entire template inside it, and use a consistent vertical crop so the
     # seed count below the icon is not captured when the user clicks low.

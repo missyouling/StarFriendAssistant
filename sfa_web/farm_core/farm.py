@@ -10,6 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw
+from . import friend_icons as icons_api
 from .diagnostics import diagnostic_chinese_font, draw_match_label, save_diagnostic
 from .farm_board import (BoardLayout, CalibratedBoard, board_centers_are_safe, board_is_visible,
                         fit_open_board, plot_center_is_safe, seam_evidence, soil_pixels, soil_support,
@@ -22,12 +23,13 @@ from .farm_board import (BoardLayout, CalibratedBoard, board_centers_are_safe, b
                         probe_tile_supported, board_scenery_shift,
                         surface_samples, match_surface_samples)
 from .garden_capture import CaptureUnavailable
-from .page_positions import REFERENCE_SIZE, around, locate_template, map_point
+from .page_positions import PreviewPositions, REFERENCE_SIZE, around, locate_template, map_point
 from .local_model_install import model_endpoint
 from .local_model_diagnostics import ModelTrace
-from .seedbar_calibration import propose_garden_board, refine_tray, seed_template_path, suggest_tray, verified_tray
+from . import recognition_monitor as monitor
+from .seedbar_calibration import propose_garden_board, refine_tray, seed_template_path, suggest_tray, verified_tray, tray_has_icon_row
 
-VIRTUAL = (852, 1920)
+VIRTUAL = icons_api.FARM_SIZE
 STAR_BUNDLE = 'com.atomicservice.6917586830203553346'
 BATCH_CLICK_INTERVAL = .6
 SEEDBAR_SCROLL_SPEED = 600
@@ -36,13 +38,13 @@ GARDEN_SWIPE_SPEED_RANGE = (250, 1000)
 MAX_DEVICE_BATCH = 24  # Maximum number of plots in the calibrated 4×6 garden.
 CURRENT_PROBE_FRAME_SECONDS = 5.0
 BATCH_PROBE_FRAME_SECONDS = 7.0  # Includes transfer and an independent foreground check.
-COUNTDOWN_ROI = (80, 800, 790, 1700)
+COUNTDOWN_ROI = icons_api.COUNTDOWN_ROI
 PLOT_RESPONSE_AREA = (0, 790, 852, 1840)
 SEEDBAR_AREA = (0, 1510, 852, 1840)
 
 MATCH_LABELS = {
     'ground_edge': '地块边界', 'go_space': '前往星空', 'return_garden': '返回花园',
-    'basket': '收获篮子', 'harvest_label': '收获提示', 'seedbar_bottom': '作物栏底部',
+    'basket': '收获篮子', 'harvest_label': '收获提示',
     'seedbar_top': '作物栏顶部', 'countdown': '倒计时图标',
 }
 PHASE_LABELS = {
@@ -51,6 +53,32 @@ PHASE_LABELS = {
     'garden_ready': '花园就绪', 'prepare_garden': '定位花园', 'inspect': '检查本批状态',
     'verify_harvest': '收获后抽查', 'verify_sow': '播种后抽查', 'harvest': '收获', 'sow': '播种',
 }
+
+DECISION_STAGES = {'page': '页面', 'structure': '结构', 'target': '目标', 'action': '动作'}
+DECISION_STATES = {
+    'garden': '自家花园', 'space': '星空', 'unknown': '未确认', 'grid': '地块已确认',
+    'seedbar': '作物栏已确认', 'growing': '生长中', 'mature': '已成熟',
+    'found': '已识别', 'not_found': '未找到', 'not_attempted': '未执行',
+    'dispatching': '派发待核对', 'sent': '触摸命令已返回', 'verified': '游戏已回执',
+    'blocked': '未派发本批操作', 'overlay_conflict': '作物栏与倒计时识别冲突',
+}
+DECISION_SOURCES = {
+    'navigation': '导航锚点', 'capture_cache': '本帧复用', 'board': '当前网格', 'board_cache': '网格缓存',
+    'position_cache': '位置缓存复核', 'fixed_corner': '角点模板', 'long_border': '上边线',
+    'paired_borders': '成对边框', 'anchor_fallback': '局部锚点', 'overlay_response': '面板回执',
+    'device_seed': '本机作物图标', 'built_in_seed': '预选作物图标',
+    'timer_recheck': '排除作物栏缓存后复核倒计时',
+    'model_confirmation': '模型候选经新帧复核',
+}
+
+def decision_line(item):
+    label = DECISION_STAGES[item['stage']]
+    state = DECISION_STATES.get(item['status'], item['status'])
+    source = DECISION_SOURCES.get(item.get('source'), item.get('source')) or ''
+    score = item.get('score')
+    detail = f'（{source}{f" {score:.3f}" if score is not None else ""}）' if source else ''
+    count = item.get('count')
+    return f'{label}：{state}{detail}' + (f' {count} 次' if count is not None else '')
 
 class FarmStopped(Exception):
     pass
@@ -75,6 +103,14 @@ class FarmNeedsReview(FarmStopped):
     """Stop the current cycle until a fresh check can confirm the game state."""
     pass
 
+class PanelRecognitionConflict(FarmNeedsReview):
+    """Ambiguous timer/tray: retry in place, not by relaunching the game."""
+
+    def __init__(self, detail):
+        super().__init__(f'作物栏与倒计时识别冲突：{detail}。未按该画面执行收种。'
+                         '请关闭遮挡后重测，必要时在「识别与定位管理」清除当前设备作物栏缓存。')
+
+
 class PlotResponseUnconfirmed(FarmNeedsReview):
     """The selected plot did not give a clear response on repeated captures."""
 
@@ -82,8 +118,8 @@ class FarmBatchConflict(FarmNeedsReview):
     """The verified plot state conflicts with the batch or with another sample."""
 
     def __init__(self, detail):
-        super().__init__(f'{detail}已保留待确认记录。请在手机上核对地块，'
-                         '处理后点击「按当前花园状态继续」。')
+        super().__init__(f'{detail.rstrip("。")}。已保留待确认记录，不重发旧批次。')
+
 
 class GardenPositionUnavailable(FarmStopped):
     """The plot grid cannot be located reliably in the current screenshot."""
@@ -156,6 +192,9 @@ def parse_crop_countdown(text, crop, minutes, allow_growth_label=False):
     return remaining
 
 def runner_next_check_seconds(runner, planted):
+    retry = getattr(runner, 'batch_retry_seconds', None)
+    if type(retry) is int and retry > 0:
+        return retry
     observed = getattr(runner, 'observed_maturity_at', None)
     if observed is not None:
         return max(2, observed - time.time())
@@ -174,12 +213,13 @@ def run_scheduled_cycle(runner):
 
 class FarmVision:
     def __init__(self, assets, positions=None):
+        self.icons = None
+        self.icon_evidence = {}
         self.positions = positions
         self.outfit_positions_provider = None
         self.seedbar_positions = None
         self.assets = Path(assets)
         self.basket = self.load('basket.png')
-        self.seedbar = self.load('seedbar.png')
         self.seedbar_top = self.load('seedbar_top.png')
         self.white_sprout = self.load('white_sprout.png')
         self.white_bud = self.load('white_bud.png')
@@ -203,7 +243,65 @@ class FarmVision:
         self.rimless_reference = None
         self.repeated_board_reference = None
 
+    def use_preview_positions(self, device):
+        # Re-test using the same confirmed calibrations that automation sees,
+        # but do not promote a probe into a new calibration or pose.
+        positions = getattr(device, 'page_positions', None)
+        if callable(positions):
+            self.positions = PreviewPositions(positions('farm'))
+            self.seedbar_positions = PreviewPositions(positions('farm_seedbar'))
+        outfits = getattr(device, 'farm_outfit_positions', None)
+        if callable(outfits):
+            self.outfit_positions_provider = lambda: PreviewPositions(outfits())
+
+    def resolved_icon(self, frame, name, score, box, accepted):
+        threshold = icons_api.THRESHOLDS[name]
+        detail = dict(name=name, source='内置', score=float(score), box=box,
+                      roi=icons_api.REGIONS[name], threshold=threshold, accepted=bool(accepted))
+        if name in ('go_space', 'return_garden'):
+            detail['roi'] = (0, 0, *VIRTUAL)
+        self.icon_evidence[name] = detail
+        if self.icons is not None:
+            try:
+                attempts = []
+                versions = self.icons.versions(name)
+                hit = icons_api.version_hit(frame, name, versions, attempts)
+                if hit:
+                    icons_api.check_scene(frame, name, hit[1])
+                    icons_api.compatible(hit, (score, box) if accepted else None)
+                    chosen = next(d for d in attempts if d['accepted'] and d['box'] == hit[1] and d['score'] == hit[0])
+                    detail.update(chosen)
+                    # A higher score at the same location can be required for
+                    # an existing receipt. Never relax a business threshold.
+                    if accepted and score > hit[0]:
+                        detail.update(score=float(score), box=box, source='内置（与自定义一致）')
+                elif attempts and not accepted:
+                    # A failed custom score (e.g. .84/.88) is not a valid
+                    # positive for the native .80 clock or basket threshold.
+                    detail['custom_miss'] = max((d['score'] or 0.) for d in attempts)
+            except (icons_api.IconError, OSError) as exc:
+                detail.update(accepted=False, error=str(exc))
+                failure = GardenPositionUnavailable(f'{icons_api.LABELS[name]}：{exc} 请到「识别与定位管理」核对。')
+                failure.icon_target = name
+                raise failure from exc
+        return detail['score'], detail['box']
+
     def navigation(self, frame, name, score, location):
+        # When a custom version matches, avoid the expensive full-screen
+        # multi-scale fallback; still veto conflicting native matches.
+        h, w = getattr(self, name).shape[:2]
+        x, y = location
+        raw = self.resolved_icon(frame, name, score, (x, y, x+w, y+h), score >= .88)
+        if self.icon_evidence[name]['accepted']:
+            return raw[0], icons_api.center(raw[1])
+        score, point = self._builtin_navigation(frame, name, score, location)
+        if point is not None:
+            x, y = point[0]-w//2, point[1]-h//2
+            self.icon_evidence[name].update(score=float(score), box=(x, y, x+w, y+h),
+                                            source='内置多尺度', threshold=.88, accepted=True)
+        return score, point
+
+    def _builtin_navigation(self, frame, name, score, location):
         template = getattr(self, name)
         threshold = .88
         if score >= threshold:
@@ -319,6 +417,7 @@ class FarmVision:
 
     def remember_verified_frame(self, image, layout, *, from_outfit_profile=False, unchanged_pose=False,
                                 from_runtime_cache=False):
+        monitor.track_layout(image, layout)
         self.verified_garden_frame = (image, layout)
         self.verified_from_outfit_profile = from_outfit_profile
         self.verified_unchanged_outfit_pose = from_outfit_profile and unchanged_pose
@@ -883,47 +982,51 @@ class FarmVision:
         details.append(dict(name='ground_edge', score=float(score), threshold=.90,
                             accepted=bool(score >= .90), roi=[0, 900, 852, 1700],
                             box=[x, y+900, x+self.ground_edge.shape[1], y+900+self.ground_edge.shape[0]]))
-        specs = [('go_space', self.go_space, (0, 0, 852, 1920), .88),
-                 ('return_garden', self.return_garden, (0, 0, 852, 1920), .88),
-                 ('basket', self.basket, (180, 1600, 650, 1820), .80),
-                 ('harvest_label', self.harvest_label, (0, 700, 852, 1500), .92),
-                 ('seedbar_bottom', self.seedbar, (85, 1750, 145, 1790), .72),
-                 ('seedbar_top', self.seedbar_top, (80, 1620, 140, 1650), .72)]
-        for name, template, roi, threshold in specs:
-            left, top, right, bottom = roi
-            score, (x, y) = self.match(frame[top:bottom, left:right], template)
-            x, y = x + left, y + top
-            details.append(dict(name=name, score=float(score), threshold=threshold,
-                                accepted=bool(score >= threshold), roi=list(roi),
-                                box=[x, y, x + template.shape[1], y + template.shape[0]]))
-        _, score, (x, y) = self.locate_countdown(frame)
-        left, top, _, _ = COUNTDOWN_ROI
-        height, width = self.countdown_clock.shape[:2]
-        details.append(dict(name='countdown', score=float(score), threshold=.80,
-                            accepted=bool(score >= .80), roi=list(COUNTDOWN_ROI),
-                            box=[left+x//2, top+y//2, left+(x+width)//2, top+(y+height)//2]))
+        for name in ('go_space', 'return_garden'):
+            self.navigation(frame, name, *self.match(frame, getattr(self, name)))
+            details.append(self.icon_evidence[name].copy())
+        for name in ('basket', 'harvest_label'):
+            self.overlay_icon(frame, name)
+            details.append(self.icon_evidence[name].copy())
+        score, (x, y) = self.match(frame[1620:1650, 80:140], self.seedbar_top)
+        h, w = self.seedbar_top.shape[:2]
+        details.append(dict(name='seedbar_top', score=float(score), threshold=.72,
+                            accepted=bool(score >= .72), roi=[80, 1620, 140, 1650],
+                            box=[80+x, 1620+y, 80+x+w, 1620+y+h]))
+        self.locate_countdown(frame)
+        details.append(dict(self.icon_evidence['countdown_clock'], name='countdown'))
         return details
 
-    def diagnostic_image(self, image, details, click=None, phase=''):
+    def diagnostic_image(self, image, details, click=None, phase='', decisions=()):
         marked = image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)
         draw = ImageDraw.Draw(marked)
         font = diagnostic_chinese_font(16)
-        for item in details:
-            color = '#32ff70' if item['accepted'] else '#ff5555'
-            draw.rectangle(item['roi'], outline='#55bfff', width=1)
-            draw.rectangle(item['box'], outline=color, width=3)
-            name = item['name']
-            label = MATCH_LABELS.get(name, '识别项') if font else name
-            label += f" {item['score']:.3f}/{item['threshold']:.2f}"
-            draw_match_label(draw, item['box'][:2], label, font, marked.width, color)
-        try:
-            grid = self.grid if self.grid is not None else self.detect_grid(image)
-            for number, ((row, col), (x, y)) in enumerate(zip(grid, self.plot_points(image, grid)), 1):
-                draw.rectangle((x-25, y-18, x+25, y+18), outline='yellow', width=2)
-                label = f'{number}：{row+1}行{col+1}列' if font else f'{number}:r{row+1}c{col+1}'
-                draw_match_label(draw, (x-25, y+18), label, font, marked.width, 'yellow')
-        except FarmStopped:
-            pass
+        if decisions:
+            for item in decisions:
+                if not item['current_frame'] or item.get('box') is None:
+                    continue
+                color = '#ff5555' if item['status'] in ('not_found', 'unknown', 'overlay_conflict') else '#32ff70'
+                if item.get('roi') is not None:
+                    draw.rectangle(item['roi'], outline='#55bfff', width=1)
+                draw.rectangle(item['box'], outline=color, width=3)
+                draw_match_label(draw, item['box'][:2],
+                                 decision_line(item) if font else item['stage'], font, marked.width, color)
+            for item in decisions:
+                if item['current_frame']:
+                    for number, point in enumerate(item.get('points', ()), 1):
+                        x, y = point
+                        draw.rectangle((x-25, y-18, x+25, y+18), outline='yellow', width=2)
+                        draw_match_label(draw, (x-25, y+18), str(number), font, marked.width, 'yellow')
+        else:
+            # Standalone inspection has no previous runtime decision to paint.
+            for item in details:
+                color = '#32ff70' if item['accepted'] else '#ff5555'
+                draw.rectangle(item['roi'], outline='#55bfff', width=1)
+                draw.rectangle(item['box'], outline=color, width=3)
+                name = item['name']
+                label = MATCH_LABELS.get(name, '识别项') if font else name
+                label += f" {item['score']:.3f}/{item['threshold']:.2f}"
+                draw_match_label(draw, item['box'][:2], label, font, marked.width, color)
         if click is not None:
             x, y = click
             draw.line((x-15, y, x+15, y), fill='magenta', width=3)
@@ -935,6 +1038,14 @@ class FarmVision:
         else:
             legend = f'{phase} | green=pass red=fail blue=search yellow=plots pink=last click'
         draw.text((8, 14), legend, font=font, anchor='lm', fill='white')
+        for index, item in enumerate(decisions, 1):
+            summary = decision_line(item) if font else f"{item['stage']}: {item['status']}"
+            if not item['current_frame'] and item['status'] not in ('not_attempted', 'blocked'):
+                summary += '（前帧）' if font else ' (earlier frame)'
+            if font and item.get('detail'):
+                summary += '｜' + item['detail'].splitlines()[0][:36]
+            draw.rectangle((0, 28*index, marked.width, 28*(index+1)), fill='black')
+            draw.text((8, 28*index+14), summary, font=font, anchor='lm', fill='white')
         return marked
 
     def plot_points(self, image, grid=None):
@@ -942,6 +1053,7 @@ class FarmVision:
         if not grid:
             raise GardenPositionUnavailable('尚未确认已解锁地块，不能点击。')
         layout = self.board_layout(image)
+        monitor.track_layout(image, layout)
         points = [layout.point(row, col) for row, col in grid]
         edge_proof = getattr(self, 'edge_count_frame', None)
         count_only_edges = edge_proof is not None and edge_proof[0] is image and edge_proof[1] == layout
@@ -952,8 +1064,14 @@ class FarmVision:
     def locate_countdown(self, frame):
         left, top, right, bottom = COUNTDOWN_ROI
         region = cv2.resize(frame[top:bottom, left:right], None, fx=2, fy=2)
-        score, position = self.match(region, self.countdown_clock)
-        return region, score, position
+        score, (x, y) = self.match(region, self.countdown_clock)
+        h, w = self.countdown_clock.shape[:2]
+        box = (left+x//2, top+y//2, left+(x+w)//2, top+(y+h)//2)
+        score, found = self.resolved_icon(frame, 'countdown_clock', score, box, score >= .80)
+        if found != box:
+            # Convert to the 2x crop only here, just before the normal OCR path.
+            x, y = 2*(found[0]-left), 2*(found[1]-top)
+        return region, score, (x, y)
 
     def countdown_popup_score(self, image, *, normalized_frame=None):
         return self.locate_countdown(self.bgr(image) if normalized_frame is None else normalized_frame)[1]
@@ -961,6 +1079,7 @@ class FarmVision:
     def detect_grid(self, image, allow_uncertain=False, *, layout=None, calibrated=False, normalized_frame=None):
         """Locate the visible 4-by-6 board using its own boundary."""
         layout = self.board_layout(image) if layout is None else layout
+        monitor.track_layout(image, layout)
         edge_proof = getattr(self, 'edge_count_frame', None)
         if edge_proof is not None and edge_proof[0] is image and edge_proof[1] == layout:
             plots = [(row, col) for row in range(6) for col in range(4)]
@@ -1196,37 +1315,42 @@ class FarmVision:
             if sum(score >= .88 for score in shifted_scores) >= 3:
                 output[index] = ('plant', (x, y))
         return output
+    def overlay_icon(self, frame, name):
+        left, top, right, bottom = icons_api.REGIONS[name]
+        template = getattr(self, name)
+        score, (x, y) = self.match(frame[top:bottom, left:right], template)
+        h, w = template.shape[:2]
+        box = (x+left, y+top, x+left+w, y+top+h)
+        return self.resolved_icon(frame, name, score, box, score >= icons_api.THRESHOLDS[name])
+
     def basket_position(self, image, *, normalized_frame=None):
         frame = self.bgr(image) if normalized_frame is None else normalized_frame
-        score, (x, y) = self.match(frame[1600:1820, 180:650], self.basket)
-        if score < .80:
-            return None
-        return (x + 180 + self.basket.shape[1] // 2, y + 1600 + self.basket.shape[0] // 2)
+        score, box = self.overlay_icon(frame, 'basket')
+        return icons_api.center(box) if self.icon_evidence['basket']['accepted'] else None
 
     def harvest_label_score(self, image):
-        frame = self.bgr(image)
-        score, _ = self.match(frame[700:1500, :], self.harvest_label)
-        return score
+        return self.overlay_icon(self.bgr(image), 'harvest_label')[0]
 
     def overlay_scores(self, image, *, normalized_frame=None):
         frame = self.bgr(image) if normalized_frame is None else normalized_frame
-        basket, _ = self.match(frame[1600:1820, 180:650], self.basket)
+        basket, _ = self.overlay_icon(frame, 'basket')
         return basket, self.seedbar_score(frame)
 
     def seedbar_anchor(self, frame):
-        for name, template, (x, y) in (('seedbar_top', self.seedbar_top, (80, 1620)),
-                                        ('seedbar_bottom', self.seedbar, (85, 1750))):
-            height, width = template.shape[:2]
-            expected = (x, y, x+width, y+height)
-            cached = self.positions.box(name)
-            for box, padding in ((cached or expected, 25), (expected, 85)):
-                hit = locate_template(frame, template, around(box, padding, VIRTUAL), .80)
-                if hit:
-                    score, found = hit
-                    dx, dy = found[0]-x, found[1]-y
-                    if -80 <= dx <= 62 and 0 <= 1620+dy < 1750+dy <= VIRTUAL[1]:
-                        self.positions.save(**{name: found})
-                        return score, (dx, dy)
+        # Only the top corner is independent of the harvested-amount badge.
+        x, y = 80, 1620
+        template = self.seedbar_top
+        height, width = template.shape[:2]
+        expected = (x, y, x+width, y+height)
+        cached = self.positions.box('seedbar_top')
+        for box, padding in ((cached or expected, 25), (expected, 85)):
+            hit = locate_template(frame, template, around(box, padding, VIRTUAL), .80)
+            if hit:
+                score, found = hit
+                dx, dy = found[0]-x, found[1]-y
+                if -80 <= dx <= 62 and 0 <= 1620+dy < 1750+dy <= VIRTUAL[1]:
+                    self.positions.save(seedbar_top=found)
+                    return score, (dx, dy)
         return 0., (0, 0)
 
     def seedbar_offset(self, image):
@@ -1240,29 +1364,106 @@ class FarmVision:
         left, top, right, _ = bar
         return (left + right) // 2 - 450, top - 1618
 
-    def saved_seedbar(self, frame):
+    @staticmethod
+    def validated_seedbar(frame, saved, rejected=None):
+        """A narrower single-bag card can match both borders of a real tray."""
+        if saved is None:
+            return None
+        current = verified_tray(frame, saved)
+        if current is None:
+            return None
+        if not tray_has_icon_row(frame, current):
+            reason = '没有多个作物图标'
+        elif current[2] - current[0] < .75 * (saved[2] - saved[0]):
+            reason = '候选宽度相对缓存明显缩小'
+        else:
+            return current
+        if rejected is not None:
+            rejected.update(box=current, reason=reason)
+        return None
+
+    def saved_seedbar(self, frame, *, rejected=None):
         if self.seedbar_positions is None:
             return None
-        saved = self.seedbar_positions.box('tray')
-        return verified_tray(frame, saved) if saved is not None else None
+        for name in ('tray', 'runtime_tray'):
+            current = self.validated_seedbar(frame, self.seedbar_positions.box(name), rejected)
+            if current is not None:
+                return current
+        return None
 
-    def seedbar_score(self, frame):
-        if self.saved_seedbar(frame) is not None:
-            return 1.
-        bottom, _ = self.match(frame[1750:1790, 85:145], self.seedbar)
-        top, _ = self.match(frame[1620:1650, 80:140], self.seedbar_top)
-        # The left corner templates can be covered by a partially visible seed.
+    def remember_seedbar(self, image):
+        """Save a geometry hint from the panel of a game-confirmed sow."""
+        positions = self.seedbar_positions
+        if positions is None or image.width >= image.height:
+            return
+        frame = self.bgr(image)
+        if self.validated_seedbar(frame, positions.box('tray')) is not None:
+            return
+        previous = positions.box('runtime_tray')
+        current = self.validated_seedbar(frame, previous)
+        if current is None:
+            _, detected = self._locate_seedbar(frame, full_box=True)
+            current = self.validated_seedbar(frame, detected)
+        if current is not None and (previous is None or any(abs(a-b) > 4 for a, b in zip(current, previous))):
+            positions.save(runtime_tray=current)
+
+    def seedbar_score(self, frame, *, use_cache=True):
+        rejected = {}
+        tray = self.saved_seedbar(frame, rejected=rejected) if use_cache else None
+        if tray is not None:
+            self.seedbar_evidence = dict(source='position_cache', score=None, box=tray)
+            return 1.  # Internal sentinel; there is no template score for a verified box.
+        top, (tx, ty) = self.match(frame[1620:1650, 80:140], self.seedbar_top)
+        # The top corner can be covered by a partially visible seed.
         # The long upper border remains fixed while the contents scroll.
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        contrast = gray[1625, 150:700] - (gray[1621, 150:700] + gray[1629, 150:700]) / 2
+        gray = cv2.cvtColor(frame[1621:1630, 150:700], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        contrast = gray[4] - (gray[0] + gray[8]) / 2
         border = float(np.mean(contrast > 20))
-        score = max(bottom, top, border)
+        score = max(top, border)
+        if score == top:
+            x, y = tx+80, ty+1620
+            box = (x, y, x+self.seedbar_top.shape[1], y+self.seedbar_top.shape[0])
+            source = 'fixed_corner'
+        else:
+            box, source = (150, 1621, 700, 1630), 'long_border'
         if score < .72:
-            paired_score, _ = self._locate_seedbar(frame)
-            score = max(score, paired_score)
-            if score < .72 and self.positions is not None:
-                score = max(score, self.seedbar_anchor(frame)[0])
+            paired_score, paired_box = self._locate_seedbar(frame, full_box=True)
+            if paired_score > score:
+                score, box, source = paired_score, paired_box, 'paired_borders'
+            if score < .72 and use_cache and self.positions is not None and not rejected:
+                anchor, (dx, dy) = self.seedbar_anchor(frame)
+                if anchor > score:
+                    x, y = 80+dx, 1620+dy
+                    box = (x, y, x+self.seedbar_top.shape[1], y+self.seedbar_top.shape[0])
+                    score, source = anchor, 'anchor_fallback'
+        # A long line or fixed corner on the rejected card must not restore it.
+        if rejected and score >= .72:
+            paired_score, paired_box = self._locate_seedbar(frame, full_box=True)
+            if paired_box is None or not tray_has_icon_row(frame, paired_box):
+                score, box = 0., rejected['box']
+            else:
+                score, box, source = paired_score, paired_box, 'paired_borders'
+        self.seedbar_evidence = dict(source=source, score=float(score), box=box, threshold=.72)
+        if rejected:
+            self.seedbar_evidence['cache_rejected'] = rejected
         return score
+
+    def timer_tray_review(self, frame, visible, clock):
+        """Call after seedbar_score on this frame. Never discard the stored calibration."""
+        proof = getattr(self, 'seedbar_evidence', {})
+        rejected = proof.get('cache_rejected')
+        if clock < .80 or not (visible or rejected):
+            return None
+        # Rejected hints have already taken the independent current-frame path.
+        # A positive cached hit is not an independent second vote for the tray.
+        if proof.get('source') in ('position_cache', 'anchor_fallback'):
+            uncached = self.seedbar_score(frame, use_cache=False)
+        else:
+            uncached = proof.get('score', 1. if visible else 0.)
+        return dict(source='timer_recheck', clock_score=float(clock),
+                    box=(rejected or proof).get('box'), tray_source=proof.get('source'),
+                    uncached_score=float(uncached), cache_rejected=rejected,
+                    tray_confirmed=bool(uncached >= .72))
 
     def seedbar_visible(self, image, *, normalized_frame=None):
         frame = self.bgr(image) if normalized_frame is None else normalized_frame
@@ -1281,7 +1482,7 @@ class FarmVision:
         return left, top - 5, right, top - 5 + round((bottom - top) * 130 / 179)
 
     @staticmethod
-    def _locate_seedbar(frame):
+    def _locate_seedbar(frame, *, full_box=False):
         # Match both borders over the same columns. Allow a small change in
         # their spacing and prefer the reference gap when candidates tie.
         first_row, reference_gap = 1510, 179
@@ -1302,10 +1503,14 @@ class FarmVision:
                 return 0., None
         columns = np.flatnonzero(edges[row] & edges[row + gap])
         left, right = np.percentile(columns, (1, 99)).astype(int)
-        top = first_row + row - 5
-        return score, (int(left), top, int(right) + 1, top + 130)
+        top = first_row + row
+        if full_box:
+            return score, (int(left), top, int(right) + 1, top + gap)
+        return score, (int(left), top - 5, int(right) + 1, top + 125)
 
     def seed_position(self, image, template):
+        self.seed_match_adapted = False
+        self.seed_match_evidence = {}
         frame = self.bgr(image)
         tray = self.saved_seedbar(frame)
         bar = self.tray_icon_area(tray) if tray is not None else self._locate_seedbar(frame)[1]
@@ -1319,10 +1524,27 @@ class FarmVision:
             scales = (1., *((height_ratio * factor) for factor in factors),
                       *((width_ratio * factor, height_ratio * factor) for factor in factors))
         # Adjacent white and pink flowers can exceed .90 similarity.
-        hit = locate_template(frame, template, bar, .95, scales)
+        evidence = {}
+        hit = locate_template(frame, template, bar, .95, scales, evidence=evidence)
+        if hit is None and tray is None and not evidence.get('ambiguous'):
+            # On a new device the directly measured border may be a few
+            # percent narrower/wider than the screenshot that supplied the
+            # reference icon. Keep the size search tied to this bar, and
+            # do not lower the match threshold or guess a slot position.
+            width_ratio = (bar[2] - bar[0]) / 650
+            if .88 <= width_ratio <= 1.12:
+                scales = tuple((width_ratio * factor, 1.) for factor in (.96, 1., 1.04)
+                               if .88 <= width_ratio * factor <= 1.12)
+                hit = locate_template(frame, template, bar, .95, scales, evidence=evidence)
+                self.seed_match_adapted = hit is not None
         if hit is None:
+            candidate_score = evidence.get('score')
+            self.seed_match_evidence = dict(roi=bar, threshold=.95, box=evidence.get('box'),
+                                            score=float(candidate_score) if candidate_score is not None else None,
+                                            ambiguous=bool(evidence.get('ambiguous')))
             return None
-        _, (left, top, right, bottom) = hit
+        score, (left, top, right, bottom) = hit
+        self.seed_match_evidence = dict(roi=bar, box=(left, top, right, bottom), score=float(score), threshold=.95)
         return (left + right) // 2, (top + bottom) // 2
 
     def visibly_inconsistent_plants(self, image, plots):
@@ -1344,11 +1566,12 @@ class FarmRunner:
                  click_interval=BATCH_CLICK_INTERVAL, auto_open=False, device_batch=False,
                  friend_harvest=False, overlay_when_star_closed=False,
                  friend_interval_ms=100, settings_provider=None, grid_model_beta=False, slow_mode=False,
-                 *, seedbar_scroll_speed=SEEDBAR_SCROLL_SPEED, resume_current_garden=False,
+                 *, seedbar_scroll_speed=SEEDBAR_SCROLL_SPEED,
                  local_seedbar_model=False, local_model_diagnostics=False):
         self.device = device
         self.vision = FarmVision(assets)
         self.data = Path(data)
+        self.vision.icons = icons_api.IconLibrary(self.data, device)
         self.crop_name = crop_name
         self.minutes = minutes
         self.seed_template = None
@@ -1385,7 +1608,6 @@ class FarmRunner:
         self._pending_batch_recenter_grid = None
         self.confirmed_seedbar_response = None
         self.phase = 'idle'
-        self.resume_current_garden = resume_current_garden
         self.verify_pending_after_reconnect = False
         self.last_click = None
 
@@ -1401,14 +1623,34 @@ class FarmRunner:
 
     def garden_page(self, image, *, normalized_frame=None):
         """Return an unambiguous visible page, independently of the grid."""
+        # Reuse only a bound current capture. Its real bytes guard against an
+        # accidental in-place edit; a new capture or input clears this cache.
+        current = (type(self.vision) is FarmVision and image is getattr(self, 'last_image', None) and
+                   image is getattr(self.vision, '_normalization_image', None))
+        pixels = image.tobytes() if current else None
+        saved = getattr(self, '_page_in_capture', None)
+        if current and saved is not None and saved[0] is image and saved[1] == pixels:
+            result = saved[2]
+            self.record_decision('page', image, result[0], source='capture_cache',
+                                 score=float(result[1]), point=result[2])
+            return result
         frame = self.vision.bgr(image) if normalized_frame is None else normalized_frame
+        started = time.perf_counter()
         home_score, go_point = self.navigation(frame, 'go_space')
         space_score, back_point = self.navigation(frame, 'return_garden')
         if go_point is not None and back_point is None:
-            return 'garden', home_score, go_point
-        if back_point is not None and go_point is None:
-            return 'space', space_score, back_point
-        return 'unknown', max(home_score, space_score), None
+            result = ('garden', home_score, go_point)
+        elif back_point is not None and go_point is None:
+            result = ('space', space_score, back_point)
+        else:
+            result = ('unknown', max(home_score, space_score), None)
+        if current:
+            self._page_in_capture = (image, pixels, result)
+        monitor.anchor(image, self.vision, 'go_space' if result[0] == 'garden' else 'return_garden', result[0])
+        self.record_decision('page', image, result[0], source='navigation',
+                             _monitor_ms=(time.perf_counter()-started)*1000,
+                             score=float(result[1]), point=result[2])
+        return result
 
     def return_from_space(self, first=None, *, leaving_garden=False, page_only=False):
         """Confirm a stable button, then verify arrival; at most one fresh retry."""
@@ -1624,24 +1866,7 @@ class FarmRunner:
         if detected is None:
             # Resolve moving leaves and sparkles using independent frames. A
             # position may never conflict, even when today's grid is available.
-            #
-            # 移植修正：main 原版固定用 24 格（4×6）作为 evidence 基准，
-            # 隐含假设 24 块地全部解锁。真机常见「部分解锁」花园（本机 16 块），
-            # 未解锁的 8 格草地不会被 detect_grid 返回（既非地块也非遮挡），
-            # 却因在 board 里而被算进 hidden，使 combined 恒为 24 格，
-            # 与 farm_grid.json 的 16 格不等，触发下方「地块与今日记录不一致」。
-            # 这里把基准收敛到「今日已确认的已解锁格子」，草地不再进入比对。
             board = [(row, col) for row in range(6) for col in range(4)]
-            known = (getattr(self.vision, 'grid', None) if self.vision is not None else None)
-            if not known:
-                # 首次运行：用今日已确认记录（read_daily_grid）作为基准
-                try:
-                    saved, _legacy = self.read_daily_grid(self.daily_grid_identity())
-                    known = [tuple(point) for point in saved] if saved else None
-                except Exception:  # noqa: BLE001
-                    known = None
-            if known:
-                board = [tuple(point) for point in known]
             evidence = {point: set() for point in board}
             model_hits = {}
             shoulder_hits = {}
@@ -1654,7 +1879,7 @@ class FarmRunner:
             previous_plot_frame = None
             model = None
             if not force and self.live_setting('grid_model_beta', self.grid_model_beta):
-                from farm_grid_model import PlotClassifier
+                from .farm_grid_model import PlotClassifier
 
                 try:
                     model = PlotClassifier(self.vision.assets)
@@ -1806,50 +2031,9 @@ class FarmRunner:
                 detected = combined
             if not detected:
                 raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
-        # 移植修正：main 原版用列表直接比较（顺序敏感），但 detected 可能来自
-        # evidence 字典的插入顺序或 detect_grid 的返回顺序，与 farm_grid.json
-        # 的字典序不同。内容一致却因顺序被判为"不一致"。
-        # 这里改为集合比较：地块清单是集合语义，顺序无意义。
         current = [list(p) for p in detected]
-        if old is not None and not force:
-            so, sc = set(map(tuple, old)), set(map(tuple, current))
-            if so != sc:
-                # 成熟作物的花叶会盖住地块边缘，使个别已解锁格子被误判成草地
-                # （实测满作物时 (0,0)/(0,1) 被判 {False}）。
-                # 只要本次检出是今日记录的真子集、没有多出新格子，
-                # 且当前画面确认为无遮挡花园，就沿用今日锚点继续，
-                # 不因遮挡误报"地块变化"中断任务。
-                # 收成空地后 strict 检测会重新复核 16 格精度。
-                subset = sc and sc < so
-                garden_ok = False
-                if subset:
-                    try:
-                        frame = self.vision.bgr(image)
-                        in_garden = self.vision.is_garden_frame(frame)
-                        clear = (self.vision.clear_garden_frame(
-                                     image, frame, anchor_confirmed=True) if in_garden else False)
-                        garden_ok = bool(in_garden and clear)
-                        if not garden_ok:
-                            basket, bar = self.vision.overlay_scores(image)
-                            self.log(f'子集沿用判定未通过：is_garden={in_garden} '
-                                     f'clear={clear} 篮子={basket:.3f} 作物栏={bar:.3f}')
-                    except Exception as exc:  # noqa: BLE001
-                        garden_ok = False
-                        self.log(f'子集沿用判定异常：{type(exc).__name__}: {exc}')
-                if subset and garden_ok:
-                    self.log(f'本次检出 {len(current)} 格是今日 {len(old)} 格的子集'
-                             f'（{sorted(so - sc)} 被作物遮挡），沿用今日锚点继续；'
-                             f'收成空地后会重新复核。')
-                    detected = [tuple(point) for point in old]
-                    current = [list(p) for p in detected]
-                    # 关键：沿用锚点后必须把 hidden 清空，
-                    # 否则下方 save_grid 仍会拿补全前的 detected 覆盖记录。
-                    hidden = []
-                else:
-                    self.log(f'今日记录 {len(old)} 格，本次检出 {len(current)} 格；'
-                             f'缺少 {sorted(so - sc)}，多出 {sorted(sc - so)}。')
-                    raise FarmStopped('当前地块与今日检测结果不一致；'
-                                      '请确认地块变化后点击“重新检测地块”。')
+        if old is not None and old != current and not force:
+            raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
         if used_model:
             self.log(f'地块视觉补识别（Beta）：两帧或以上确认 {len(hidden)} 块被遮挡的地，仅用于本轮。')
         save_grid = (force or old is None or (legacy and not used_saved_plots)) and not used_model
@@ -1862,6 +2046,9 @@ class FarmRunner:
             source = '命中已保存校准' if self.vision.used_outfit_profile(image) is True else '使用通用识别'
             if self.vision.used_outfit_profile(image) and getattr(self.vision, 'verified_from_runtime_cache', False):
                 source = '命中自动定位缓存'
+            self.record_decision('structure', image, 'grid',
+                                 source='board_cache' if used_saved_plots or source != '使用通用识别' else 'board',
+                                 cells=detected)
             if source != getattr(self, '_last_grid_location_source', None):
                 self.log(f'地块定位来源：{source}。')
                 self._last_grid_location_source = source
@@ -1904,11 +2091,13 @@ class FarmRunner:
                 enabled = False  # Diagnostic preferences cannot interrupt a calibration.
         return ModelTrace(getattr(self, 'data', None), enabled is True, self.log)
 
-    def calibrate_decorated_board(self, image, use_model, confirm, choose_outline=None, choose_corners=None):
+    def calibrate_decorated_board(self, image, use_model, confirm, choose_outline=None, choose_corners=None,
+                                 *, fallback=False):
         with self._local_model_trace() as trace:
-            return self._calibrate_decorated_board(image, use_model, confirm, choose_outline, choose_corners, trace)
+            return self._calibrate_decorated_board(image, use_model, confirm, choose_outline, choose_corners,
+                                                   trace, fallback)
 
-    def _calibrate_decorated_board(self, image, use_model, confirm, choose_outline, choose_corners, trace):
+    def _calibrate_decorated_board(self, image, use_model, confirm, choose_outline, choose_corners, trace, fallback):
         context = f'我的花园（{image.width}×{image.height}）'
         if isinstance(self.vision, FarmVision):
             self.require_calibration_frame(image)
@@ -1924,6 +2113,7 @@ class FarmRunner:
         outline = None
         if use_model and not legacy:
             try:
+                trace.observer = monitor.model_observer(image, 'garden_board', fallback)
                 self.log(f'{context}：旧边缘无法确认，正在用本地模型查找地块范围。')
                 with model_endpoint(self.data, self.stop, self.log) as (port, key):
                     outline = propose_garden_board(image, port=port, key=key, **trace.options())
@@ -2049,6 +2239,7 @@ class FarmRunner:
         self.last_capture_started = started
         limits = {'timeout_for': timeout_for} if timeout_for is not None else {}
         self.last_image = self.device.screenshot('farm_current', **limits)
+        self._page_in_capture = self._reward_in_capture = None
         if type(self.vision) is FarmVision:
             self.vision.bind_normalization_capture(self.last_image)
         if getattr(self, '_timer_measure_start', None) is not None:
@@ -2069,6 +2260,7 @@ class FarmRunner:
                 if identity and identity.get('fingerprint'):
                     self._probe_capture = (self.last_image, started, target, identity, positions)
         elapsed = time.monotonic() - started
+        monitor.capture(self.last_image, getattr(self, 'phase', ''), elapsed)
         if elapsed >= 1:
             self.log(f'手机截图获取完成，耗时 {elapsed:.1f} 秒。')
         return self.last_image
@@ -2105,20 +2297,43 @@ class FarmRunner:
             previous = current
         raise FarmNeedsReview('慢速兼容模式：连续截图仍有明显变化，请等手机画面稳定后复查。')
 
+    def record_decision(self, stage, image, status, *, _monitor_ms=None, **facts):
+        if not hasattr(self, '_decision_trace'):
+            self._decision_trace = {}
+        self._decision_trace[stage] = (image, dict(stage=stage, status=status, **facts))
+        monitor.decision(image, self._decision_trace[stage][1], _monitor_ms)
+
     def diagnostic(self, reason):
         if self.last_image is not None:
+            monitor.problem(self.last_image, reason)
             try:
-                basket, bar = self.vision.overlay_scores(self.last_image)
                 path = save_diagnostic(self.last_image, self.data)
-                self.log(f'诊断原图：{path}；篮子相似度 {basket:.3f}，作物栏相似度 {bar:.3f}；原因：{reason}')
-                details = self.vision.recognition_details(self.last_image)
-                marked = self.vision.diagnostic_image(self.last_image, details, self.last_click, self.phase)
+                recorded = getattr(self, '_decision_trace', {})
+                if recorded or self.phase != 'idle':
+                    decisions = []
+                    for stage in DECISION_STAGES:
+                        if stage in recorded:
+                            frame, entry = recorded[stage]
+                            decisions.append(dict(entry, current_frame=frame is self.last_image))
+                        else:
+                            status = 'blocked' if stage == 'action' else 'not_attempted'
+                            decisions.append(dict(stage=stage, status=status, current_frame=False))
+                    if reason:
+                        decisions[-1]['detail'] = str(reason)
+                    details = []
+                else:
+                    # A manually requested diagnostic has no runtime trace.
+                    decisions = []
+                    details = self.vision.recognition_details(self.last_image)
+                self.log(f'诊断原图：{path}；原因：{reason}')
+                marked = self.vision.diagnostic_image(self.last_image, details, self.last_click, self.phase,
+                                                      decisions=decisions)
                 marked_path = path.with_name(path.stem + '_marked.jpg')
                 marked.save(marked_path, 'JPEG', quality=95)
-                report = dict(reason=str(reason), phase=self.phase, pending_batch=self.pending_phase,
-                              virtual_size=list(VIRTUAL),
-                              original_size=list(self.last_image.size), last_click=self.last_click,
-                              seedbar_score=float(bar), matches=details)
+                report = dict(schema_version=2, reason=str(reason), phase=self.phase, pending_batch=self.pending_phase,
+                              virtual_size=list(VIRTUAL), original_size=list(self.last_image.size),
+                              last_click=self.last_click, decisions=decisions, matches=details,
+                              matches_origin='standalone_recheck' if details else None)
                 before_slide = getattr(self, 'seedbar_before_slide', None)
                 if before_slide is not None:
                     before_path = path.with_name(path.stem + '_before_slide.jpg')
@@ -2126,9 +2341,13 @@ class FarmRunner:
                     report['seedbar_before_slide'] = before_path.name
                     self.log(f'作物栏滑动前截图：{before_path}')
                 path.with_suffix('.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-                scores = '，'.join(f"{MATCH_LABELS.get(d['name'], d['name'])} {d['score']:.3f}/{d['threshold']:.2f}"
-                                  for d in details)
-                self.log(f'诊断标注图：{marked_path}；{scores}。蓝框=搜索范围，绿框=通过，红框=未通过的最佳候选，黄框=地块，粉色十字=最近点击。')
+                if decisions:
+                    summary = '｜'.join(decision_line(d) for d in decisions)
+                else:
+                    summary = '辅助复测（非运行决策）：' + '，'.join(
+                        f"{MATCH_LABELS.get(d['name'], d['name'])} {d['score']:.3f}/{d['threshold']:.2f}"
+                        for d in details)
+                self.log(f'诊断标注图：{marked_path}；{summary}。')
             except Exception as exc:
                 self.log(f'保存诊断截图失败：{exc}')
 
@@ -2142,8 +2361,20 @@ class FarmRunner:
         except Exception as exc:
             raise FarmNeedsReview(f'无法核对上一次点击的倒计时是否已关闭：{exc}') from exc
 
+    def confirmed_basket(self, image):
+        if image is not self.confirmed_harvest_frame:
+            return False
+        basket, bar = self.vision.overlay_scores(image)
+        return (basket >= .95 and bar < .72 and self.vision.countdown_popup_score(image) < .80
+                and self.vision.harvest_label_score(image) >= .92 and not self.is_reward_popup(image))
+
     def prepare_batch_probe(self, image, batch, expected, *, previous_state=None):
         """Use current-frame plot coordinates and navigate only after a fresh recheck."""
+        def unavailable(reason):
+            if batch == '恢复抽查':
+                return FarmBatchConflict(f'恢复抽查未完成，本轮未发送批量点击：{str(reason).rstrip("。")}。')
+            return PostBatchGardenUnavailable(batch, reason)
+
         clock = self.vision.countdown_popup_score(image)
         check_timer_text = previous_state == 'growing' and clock < .80
         verify_closed_grid = False
@@ -2154,7 +2385,12 @@ class FarmRunner:
                 panel_open = self.countdown_text_visible(image)
             try:
                 if panel_open:
-                    if image is not self.confirmed_countdown_frame:
+                    harvest_response = previous_state == 'mature' and self.confirmed_basket(image)
+                    if harvest_response:
+                        self.confirmed_harvest_frame = None
+                        verify_closed_grid = True
+                        self.log('已确认本次抽查的收获篮和可收获提示，关闭面板后复核地块。')
+                    elif image is not self.confirmed_countdown_frame:
                         try:
                             self.vision.board_position(image)
                         except GardenPositionUnavailable:
@@ -2169,7 +2405,8 @@ class FarmRunner:
                             verify_closed_grid = True
                             self.log(f'{batch}后作物栏挡住花园定位；确认是刚才的抽查响应，先关闭再复核地块。')
                     self.log(f'{batch}后确认有面板，关闭后重新定位地块。')
-                    image = self.dismiss_garden_overlay()
+                    image = (self.dismiss_garden_overlay(first_response=image) if harvest_response
+                             else self.dismiss_garden_overlay())
                     if check_timer_text and self.countdown_text_visible(image):
                         raise FarmNeedsReview('上一次点击的倒计时仍未关闭，已保留待确认记录。')
                     check_timer_text = panel_open = False
@@ -2180,7 +2417,7 @@ class FarmRunner:
                 same_proven_grid = (paired is not None and paired[0] is image
                                     and list(map(tuple, paired[2])) == expected)
                 if verify_closed_grid and not same_proven_grid and list(self.vision.detect_grid(image)) != expected:
-                    raise FarmNeedsReview('关闭作物栏后地块与本轮记录不一致，已保留待确认记录。')
+                    raise FarmNeedsReview('关闭面板后地块与本轮记录不一致，已保留待确认记录。')
                 return self.probe_points(image)
             except PostBatchGardenUnavailable:
                 raise  # Already classified for the scheduler's short post-batch retry.
@@ -2188,7 +2425,7 @@ class FarmRunner:
                 size = getattr(image, 'size', None)
                 if attempt:
                     if panel_open or self.navigation(self.vision.bgr(image), 'go_space')[1] is None:
-                        raise PostBatchGardenUnavailable(batch, exc) from exc
+                        raise unavailable(exc) from exc
                     if isinstance(self.vision, FarmVision) and self.garden_page(image)[0] == 'garden':
                         self.log(f'{batch}后仍在自己的花园，原地复核，不复位、不重放批量点击。')
                         try:
@@ -2210,7 +2447,7 @@ class FarmRunner:
                             raise FarmNeedsReview('复位后地块与本轮记录不一致，已保留待确认记录。')
                         return self.probe_points(image)
                     except GardenPositionUnavailable as reset_error:
-                        raise PostBatchGardenUnavailable(batch, reset_error) from reset_error
+                        raise unavailable(reset_error) from reset_error
                 self.log(f'{batch}后暂未确认地块（截图 {size}）：{exc} 等待动画后重新截图。')
             self.wait(.75)
             image = self.transition_screenshot()
@@ -2298,11 +2535,59 @@ class FarmRunner:
                                and getattr(self, 'observed_maturity_at', None) is not None)
             self.close_overlay(image, force=True, **({'page_only': True} if timer_confirmed else {}))
 
-    def dismiss_garden_overlay(self, *, page_only=False, first_response=None):
+    def review_timer_panel(self, image, bar, clock, basket, *, frame=None):
+        """On conflict use only clock-local OCR. Never choose a tray from a timer."""
+        if clock < .80 or not isinstance(self.vision, FarmVision):
+            return None
+        if not bar and not getattr(self.vision, 'seedbar_evidence', {}).get('cache_rejected'):
+            return None
+        if frame is None:
+            frame = self.vision.bgr(image)
+        review = self.vision.timer_tray_review(frame, bar, clock)
+        if review is None:
+            return None
+        reason = (review['cache_rejected'] or {}).get('reason', '两个面板同时命中')
+        self.log(f'作物栏与倒计时识别冲突：{reason}；忽略作物栏缓存复查，'
+                 f'作物栏 {review["uncached_score"]:.3f}，时钟 {clock:.3f}。')
+        try:
+            remaining = parse_crop_countdown(self.popup_countdown_text(image), self.crop_name, self.minutes)
+        except FarmStopped:
+            raise
+        except Exception as exc:
+            self.log(f'冲突复核的倒计时 OCR 失败：{exc}')
+            remaining = None
+        if review['tray_confirmed'] or basket or remaining is None:
+            reason = ('排除缓存后仍有多个面板' if review['tray_confirmed'] or basket
+                      else '未读到唯一有效的倒计时')
+            self.record_decision('structure', image, 'overlay_conflict', **review,
+                                 remaining_seconds=remaining, detail=reason)
+            raise PanelRecognitionConflict(reason)
+        return remaining, review
+
+    def dismiss_garden_overlay(self, *, page_only=False, first_response=None, timer_only=False):
         """Never tap a presumed blank part of a skin. Back is bounded and verified."""
+        timers = []
+
         def panel(image):
             basket, bar = self.vision.overlay_scores(image)
             clock = self.vision.countdown_popup_score(image)
+            review = self.review_timer_panel(image, bar >= .72, clock, basket >= .80)
+            if review is not None:
+                bar = 0.
+            if timer_only and clock >= .80:
+                if clock < .90 or basket >= .80:
+                    raise PanelRecognitionConflict('残留倒计时面板无法唯一确认')
+                try:
+                    remaining = (review[0] if review is not None else
+                                 parse_crop_countdown(self.popup_countdown_text(image), self.crop_name, self.minutes))
+                except FarmStopped:
+                    raise
+                except Exception as exc:
+                    raise PanelRecognitionConflict('残留面板的倒计时 OCR 失败') from exc
+                now = time.monotonic()
+                if remaining is None or (timers and abs(now + remaining - timers[0]) > 5):
+                    raise PanelRecognitionConflict('两帧未确认同一个残留倒计时')
+                timers.append(now + remaining)
             hits = [kind for kind, found in (('篮子', basket >= .80),
                     ('作物栏', bar >= .72), ('倒计时', clock >= .80)) if found]
             return hits[0] if len(hits) == 1 else ('不明确' if hits else None)
@@ -2337,6 +2622,8 @@ class FarmRunner:
                     raise recovery_error(f'返回后仍未能确认回园，不继续导航：{exc}') from None
 
         def recovery_error(message):
+            if self.pending_phase and getattr(self, 'phase', None) == 'inspect':
+                return FarmBatchConflict(f'恢复抽查未完成，本轮未发送批量点击：{message}')
             if self.pending_phase:
                 return PostBatchGardenUnavailable(self.pending_phase, message)
             return FarmNeedsReview(message)
@@ -2360,6 +2647,8 @@ class FarmRunner:
                 if clean is not None:
                     return clean
             if stable_size and fresh_kind == kind and not self.is_reward_popup(fresh):
+                if timer_only and (kind != '倒计时' or len(timers) != 2):
+                    raise PanelRecognitionConflict('没有两张独立截图确认残留倒计时')
                 foreground()
                 self.log(f'连续两帧确认{kind}面板，发送一次系统返回键，不点击推测位置。')
                 if self.stop.is_set():
@@ -2373,6 +2662,8 @@ class FarmRunner:
                         clean = clean_or_space(image)
                         if clean is not None:
                             return clean
+        if timer_only:
+            raise PanelRecognitionConflict('残留面板或返回花园的结果未确认，请手动关闭面板后再试')
         raise recovery_error('面板状态未确认，不重复发键或补点；交由恢复流程重新进入，保留待核对批次。')
 
     def reuse_stationary_full_grid(self, image, frame):
@@ -2575,6 +2866,12 @@ class FarmRunner:
             page, _, _ = self.garden_page(image, normalized_frame=frame)
             if page == 'space':
                 return self.return_from_space(image)
+            # An old failed probe can leave the timer covering both the grid and
+            # the navigation button. Require two matching clock+OCR observations,
+            # then use the same one-Back and clean-garden checks as other panels.
+            if (frame is not None and self.vision.countdown_popup_score(image, normalized_frame=frame) >= .90):
+                self.log('地块被倒计时面板遮挡，先复核两帧时钟与倒计时数字，不按旧地块坐标操作。')
+                return self.dismiss_garden_overlay(first_response=image, timer_only=True)
             basket, bar = self.vision.overlay_scores(image) if recover_basket else (0, 0)
             recover = basket >= .95 and bar < .72 and self.vision.harvest_label_score(image) >= .92
             if not recover and page == 'garden':
@@ -2605,6 +2902,8 @@ class FarmRunner:
         self.log('已确认鸿蒙星空的收获篮和“可收获”标签，先关闭面板，再重新定位地块。')
         try:
             image = self.dismiss_garden_overlay()
+        except PanelRecognitionConflict:
+            raise
         except FarmNeedsReview as error:
             raise GardenPositionUnavailable(str(error)) from error
         return self.locate_open_garden(image)
@@ -2787,6 +3086,7 @@ class FarmRunner:
 
     def garden_input(self, points, *args, **kwargs):
         self._probe_capture = None
+        self._page_in_capture = self._reward_in_capture = None
         if isinstance(self.vision, FarmVision):
             self.vision.clear_normalization_capture()
         if callable(getattr(type(self.device), 'garden_input', None)):
@@ -2797,6 +3097,7 @@ class FarmRunner:
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
         self._probe_capture = None
+        self._page_in_capture = self._reward_in_capture = None
         if isinstance(self.vision, FarmVision):
             self.vision.clear_normalization_capture()
         self.last_click = map_point(pos, reference, VIRTUAL)
@@ -2804,6 +3105,7 @@ class FarmRunner:
         if self.phase in ('go_space', 'return_garden'):
             self.log(f'复位点击：{self.phase}，识别坐标 {pos}，手机坐标 {target}。')
         self.device.click(*target)
+        monitor.tap(getattr(self, 'last_image', None), self.last_click)
 
     def live_setting(self, key, default):
         return self.settings_provider().get(key, default) if self.settings_provider else default
@@ -2882,6 +3184,7 @@ class FarmRunner:
             if on_attempt: on_attempt()
         self.log(f'设备端批量命令已返回：按下/抬起 {downs}/{ups}，总耗时 {(time.monotonic()-started)*1000:.0f} 毫秒；仍需检查画面。')
         self._full_batch_receipt = count
+        monitor.tap(getattr(self, 'last_image', None), pos, count, reference)
         if self.stop.is_set():
             try: self.last_image = self.device.screenshot('farm_pause_after_batch')
             except Exception: pass
@@ -2902,6 +3205,8 @@ class FarmRunner:
             right, bottom = min(region.width, x + 250), min(region.height, y + 55)
             if right - left >= 180 and bottom - top >= 55:
                 try:
+                    monitor.ocr_box(image, (COUNTDOWN_ROI[0] + left//2, COUNTDOWN_ROI[1] + top//2,
+                                            COUNTDOWN_ROI[0] + right//2, COUNTDOWN_ROI[1] + bottom//2))
                     text = self.device.recognize(region.crop((left, top, right, bottom)),
                                                  'farm_countdown_digits', 'eng', '7')
                     if parse_crop_countdown(text, self.crop_name, self.minutes) is not None:
@@ -2919,22 +3224,32 @@ class FarmRunner:
 
     def is_reward_popup(self, image):
         try:
+            current = (type(self.vision) is FarmVision and image is getattr(self, 'last_image', None) and
+                       image is getattr(self.vision, '_normalization_image', None))
+            pixels = image.tobytes() if current else None
+            saved = getattr(self, '_reward_in_capture', None)
+            if current and saved is not None and saved[0] is image and saved[1] == pixels:
+                return saved[2]
             frame = image.convert('RGB').resize(REFERENCE_SIZE, Image.Resampling.LANCZOS)
             title = frame.crop((370, 450, 890, 570)).resize((1040, 240))
             text = self.device.recognize(title, 'farm_modal_title', 'chi_sim+eng', '11')
-            return '图鉴' in text and '奖励' in text
+            result = '图鉴' in text and '奖励' in text
+            if current:
+                self._reward_in_capture = (image, pixels, result)
+            return result
         except Exception:
             return False
 
 
 
-    def calibrate_seedbar(self, image):
+    def calibrate_seedbar(self, image, *, fallback=False):
         positions = getattr(self.vision, 'seedbar_positions', None)
         if (self.seedbar_model_attempted or positions is None or
                 not self.live_setting('local_seedbar_model', self.local_seedbar_model)):
             return None
         self.seedbar_model_attempted = True
         with self._local_model_trace() as trace:
+            trace.observer = monitor.model_observer(image, 'seed_tray', fallback)
             return self._calibrate_seedbar(image, positions, trace)
 
     def _calibrate_seedbar(self, image, positions, trace):
@@ -2946,24 +3261,32 @@ class FarmRunner:
             with model_endpoint(self.data, self.stop, self.log) as (port, key):
                 candidate = suggest_tray(preview, port=port, key=key, **trace.options())
             frame = self.vision.bgr(image)
-            tray = (verified_tray(frame, candidate) or refine_tray(frame, candidate)) if candidate is not None else None
+            tray = None
+            if candidate is not None:
+                tray = verified_tray(frame, candidate)
+                if tray is None or not tray_has_icon_row(frame, tray):
+                    tray = refine_tray(frame, candidate)
             if tray is not None:
                 if self.stop.is_set():
                     trace.decision('cancelled', '任务已暂停，未保存作物栏范围')
                     raise FarmStopped('已暂停。')
                 trace.decision('pending', '当前画面已验证候选，等待新截图复核')
                 fresh = self.screenshot()
-                confirmed = verified_tray(self.vision.bgr(fresh), tray) if fresh.size == image.size else None
+                fresh_frame = self.vision.bgr(fresh) if fresh.size == image.size else None
+                confirmed = verified_tray(fresh_frame, tray) if fresh_frame is not None else None
                 if (confirmed is not None and all(abs(a - b) <= 12 for a, b in zip(tray, confirmed)) and
+                        tray_has_icon_row(fresh_frame, confirmed) and
                         self.vision.basket_position(fresh) is None and
                         self.vision.countdown_popup_score(fresh) < .80):
                     positions.save(tray=confirmed)
+                    self.record_decision('structure', fresh, 'seedbar', source='model_confirmation',
+                                         box=confirmed)
                     trace.decision('accepted', '候选范围经当前画面和新截图复核，已保存作物栏范围')
                     self.log(f'{context}：已复核并保存本机模型校准范围 {confirmed}。')
                     return fresh
-                trace.decision('rejected', '新截图尺寸、作物栏边界一致性或遮挡检查未通过，未保存')
+                trace.decision('rejected', '新截图尺寸、作物栏边界、作物图标行或遮挡复核未通过，未保存')
             else:
-                trace.decision('rejected', '候选框未通过当前画面的边界校验及修正，未采用')
+                trace.decision('rejected', '候选框未通过当前画面的边界和作物图标行复核，未采用')
         except (OSError, ValueError) as exc:
             trace.decision('error', '本机模型、截图复核或保存过程出错，未完成校准')
             self.log(f'{context}：校准失败。{exc} {hint}')
@@ -2985,10 +3308,22 @@ class FarmRunner:
                     with Image.open(path) as sample:
                         template = cv2.cvtColor(np.asarray(sample.convert('RGB')), cv2.COLOR_RGB2BGR)
                     self.device_seed = path, stamp, template
-                return self.vision.seed_position(image, template)
+                return self.match_selected_seed(image, template, 'device_seed')
             except OSError:
                 pass
-        return self.vision.seed_position(image, self.seed_template) if self.seed_template is not None else None
+        if self.seed_template is not None:
+            return self.match_selected_seed(image, self.seed_template, 'built_in_seed')
+        return None
+
+    def match_selected_seed(self, image, template, source):
+        started = time.perf_counter()
+        point = self.vision.seed_position(image, template)
+        if type(self.vision) is FarmVision:
+            self.record_decision('target', image, 'found' if point is not None else 'not_found',
+                                 crop=self.crop_name, source=source, point=point,
+                                 _monitor_ms=(time.perf_counter()-started)*1000,
+                                 **getattr(self.vision, 'seed_match_evidence', {}))
+        return point
 
     def confirm_seed(self, image):
         if self.vision.seedbar_visible(image):
@@ -3006,7 +3341,7 @@ class FarmRunner:
                 x1, x2 = (550, 350) if direction < 0 else (350, 550)
                 offset = self.vision.seedbar_offset(image) if isinstance(self.vision, FarmVision) else (0, 0)
                 if offset is None:
-                    refreshed = self.calibrate_seedbar(image)
+                    refreshed = self.calibrate_seedbar(image, fallback=True)
                     if refreshed is not None:
                         image = refreshed
                         offset = self.vision.seedbar_offset(image)
@@ -3027,15 +3362,23 @@ class FarmRunner:
                     self.wait(.3)
                     image = self.transition_screenshot(focus=SEEDBAR_AREA)
             else:
-                refreshed = self.calibrate_seedbar(image)
+                refreshed = self.calibrate_seedbar(image, fallback=True)
                 if refreshed is None:
                     raise SeedBarUnavailable('未识别到作物选择栏。请关闭遮挡，并在自己的花园点击空地确认作物栏。')
                 image = refreshed
             pos = self.selected_seed(image)
             if pos:
+                if getattr(self.vision, 'seed_match_adapted', False) is True:
+                    fresh = self.transition_screenshot(focus=SEEDBAR_AREA)
+                    current = (self.confirm_seed(fresh)
+                               if fresh is not image and fresh.size == image.size else None)
+                    if current is None or any(abs(a - b) > 8 for a, b in zip(pos, current)):
+                        raise FarmNeedsReview('按栏宽复核后，两张画面的预选作物位置未确认一致，本轮不播种。')
+                    self.log('按当前作物栏宽度复核种子，已确认两张截图位置一致。')
+                    pos, image = current, fresh
                 self.seedbar_before_slide = None
                 return pos, image
-        raise SeedBarUnavailable(f'未找到预选作物“{self.crop_name}”，请检查作物栏和种子数量。图标换样式时，请使用「从手机作物栏采集图标」。')
+        raise SeedBarUnavailable(f'未找到预选作物“{self.crop_name}”，请检查作物栏是否有此图标。图标换样式时，请使用「从手机作物栏采集图标」。')
 
     def inspect_plot(self, image, phase):
         """Probe the central plot, with one recovery probe if its response is unclear."""
@@ -3103,6 +3446,10 @@ class FarmRunner:
     def probe_points(self, image):
         points = self.vision.plot_points(image)
         self.probe_reference = (image, tuple(points))
+        if type(self.vision) is FarmVision:
+            traced = getattr(self, '_decision_trace', {}).get('structure')
+            source = traced[1].get('source') if traced and traced[0] is image else 'board'
+            self.record_decision('structure', image, 'grid', source=source, points=points)
         capture = getattr(self, '_probe_capture', None)
         self._batch_probe_reference = (
             (image, self.vision.board_layout(image), tuple(self.vision.grid), capture[2:])
@@ -3377,13 +3724,13 @@ class FarmRunner:
             raise PostBatchGardenUnavailable(batch, exc) from None
         return image
 
-    def pending_sow_timer(self, image):
-        """One current timer is enough to wait, not to clear the old batch."""
+    def pending_sow_probe(self, image):
+        """Keep the first observed cell so any second probe is on a different plot."""
         if not isinstance(self.vision, FarmVision):
-            return False, image
+            return None
         proof = self.vision.verified_garden_frame
         if proof is None or proof[0] is not image:
-            return False, image
+            return None
         layout = proof[1]
         cx, cy = layout.point(2.5, 1.5)
         cells = sorted(self.vision.grid,
@@ -3393,20 +3740,15 @@ class FarmRunner:
             if point is not None:
                 break
         else:
-            return False, image
+            return None
         self.phase = 'verify_sow'
-        self.log(f'恢复上次播种：只读中心地块倒计时 {point}，本轮不补播。')
+        self.log(f'恢复上次播种：抽查中心地块 {point}，本轮不补播。')
         self.click(point)
         self.wait(.8)
         try:
-            state, response, _ = self.read_plot_response()
+            return cell, self.read_plot_response()
         except PlotResponseUnconfirmed as exc:
             raise PostBatchGardenUnavailable('播种', exc) from None
-        if state == 'growing' and self.observed_maturity_at is not None and self.observed_maturity_at > time.time():
-            return True, response
-        if state == 'empty':
-            raise FarmBatchConflict('旧播种批次抽查到空地，保留记录，不自动补播。')
-        return False, response
 
     def quick_batch_target(self, image, count):
         """Align the current frame to the known board, only verify the tile we tap."""
@@ -3607,7 +3949,7 @@ class FarmRunner:
             return self.inspect_batch(image, batch, receipt_confirmed=True)
         return self.inspect_batch(image, batch)
 
-    def inspect_batch_samples(self, image, batch=None, *, sample_limit=2):
+    def inspect_batch_samples(self, image, batch=None, *, sample_limit=2, first_probe=None):
         expected = list(self.vision.grid)
         if batch is None:
             phase, label, valid = 'inspect', '恢复前抽查', None
@@ -3618,20 +3960,28 @@ class FarmRunner:
         preparation_label = batch or '恢复抽查'
         sample_count = min(sample_limit, len(expected))
         self.phase = phase
-        points = self.prepare_batch_probe(image, preparation_label, expected)
-        cx = sum(x for x, _ in points) / len(points)
-        cy = sum(y for _, y in points) / len(points)
-        by_center = sorted(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
-        first = by_center[0]
+        if first_probe is None:
+            points = self.prepare_batch_probe(image, preparation_label, expected)
+            cx = sum(x for x, _ in points) / len(points)
+            cy = sum(y for _, y in points) / len(points)
+            by_center = sorted(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
+            first = by_center[0]
+        else:
+            first = expected.index(first_probe[0])
+            by_center = sorted(range(len(expected)), key=lambda i: (expected[i][0]-2.5)**2 + (expected[i][1]-1.5)**2)
         indices = [first]
         if sample_count == 2:
             row, col = expected[first]
             # Prefer a separation of at least two grid steps without favoring the corners.
-            indices.append(max(by_center[1:], key=lambda i: min(
+            indices.append(max((i for i in by_center if i != first), key=lambda i: min(
                 4, (expected[i][0]-row)**2 + (expected[i][1]-col)**2)))
         maturities = []
         previous_state = None
         for checked, index in enumerate(indices):
+            if not checked and first_probe is not None:
+                state, image, basket = first_probe[1]
+                previous_state = state
+                continue
             if checked:
                 points = self.prepare_batch_probe(image, preparation_label, expected, previous_state=previous_state)
             try:
@@ -3699,9 +4049,14 @@ class FarmRunner:
             options = ({'normalized_frame': self.vision.bgr(image)}
                        if type(self.vision) is FarmVision and isinstance(image, Image.Image) else {})
             bar = self.vision.seedbar_visible(image, **options)
+            seedbar_proof = getattr(self.vision, 'seedbar_evidence', {}) if type(self.vision) is FarmVision else {}
             basket = self.vision.basket_position(image, **options)
             clock = self.vision.countdown_popup_score(image, **options)
             signals_ms = (time.perf_counter() - signals_start) * 1000
+            if clock >= .80:
+                monitor.anchor(image, self.vision, 'countdown_clock', 'clock')
+            if basket is not None:
+                monitor.anchor(image, self.vision, 'basket', 'basket')
             timer_ms = None
 
             def log_timing():
@@ -3712,11 +4067,28 @@ class FarmRunner:
 
             if bar and basket is None and clock < .80:
                 self.confirmed_seedbar_response = image
+                self.record_decision('structure', image, 'seedbar', _monitor_ms=signals_ms, **seedbar_proof)
                 log_timing()
                 self.log('点击结果：作物栏已打开，确认抽查地块为空地。')
                 return 'empty', image, None
             remaining = None
-            if not bar and (basket is None or clock >= .80):
+            response_proof = dict(source='overlay_response')
+            timer_start = time.perf_counter()
+            try:
+                review = self.review_timer_panel(image, bar, clock, basket is not None,
+                                                 frame=options.get('normalized_frame'))
+            except PanelRecognitionConflict as exc:
+                timer_ms = (time.perf_counter() - timer_start) * 1000
+                log_timing()
+                if attempt + 1 == max_frames:
+                    raise
+                self.log(f'{exc} 等待新截图复查。')
+                self.wait(.5)
+                continue
+            if review is not None:
+                remaining, response_proof = review
+                timer_ms = (time.perf_counter() - timer_start) * 1000
+            elif not bar and (basket is None or clock >= .80):
                 if clock < .80 and self.is_reward_popup(image):
                     raise FarmNeedsReview('检测到“图鉴等级奖励”弹窗，需重新核对批量操作结果。')
                 timer_start = time.perf_counter()
@@ -3740,6 +4112,8 @@ class FarmRunner:
                 if clock >= .80:
                     self.confirmed_countdown_frame = image
                 self.observed_maturity_at = observed_at + remaining + 2
+                self.record_decision('structure', image, 'growing', _monitor_ms=timer_ms, **response_proof,
+                                     remaining_seconds=remaining, maturity_at=self.observed_maturity_at)
                 self.log(f'点击结果：作物尚未成熟，剩余 {remaining} 秒，额外留 2 秒后检查。')
                 start = getattr(self, '_timer_measure_start', None)
                 if start is not None:
@@ -3749,13 +4123,16 @@ class FarmRunner:
                 return 'growing', image, None
             if not bar and basket is not None and clock < .80:
                 self.confirmed_harvest_frame = image
+                self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
+                                     source='overlay_response', point=basket)
                 self.log(f'点击结果：已识别收获篮，坐标 {basket}。')
                 return 'mature', image, basket
             if attempt == 2 and not bar and basket is None and clock < .80 and self.phase != 'verify_sow':
-                refreshed = self.calibrate_seedbar(image)
+                refreshed = self.calibrate_seedbar(image, fallback=True)
                 if refreshed is not None:
                     self.log('点击结果：已校准作物栏，确认抽查地块为空地。')
                     return 'empty', refreshed, None
+            self.record_decision('structure', image, 'unknown', _monitor_ms=signals_ms, **seedbar_proof)
             self.log(f'点击响应未确认（{attempt+1}/{max_frames}）：作物栏={bar}，篮子={basket is not None}，倒计时图标={clock:.3f}。')
             if attempt + 1 < max_frames:
                 self.wait(.5)
@@ -3763,6 +4140,7 @@ class FarmRunner:
         raise PlotResponseUnconfirmed(f'点击地块后无法确认倒计时、收获篮或作物栏{detail}，请检查诊断图。')
 
     def run_cycle(self):
+        self.batch_retry_seconds = None
         self.seedbar_model_attempted = False
         # An interrupted cycle may already have changed the batch.
         maturity_path = self.data / 'farm_maturity.json'
@@ -3822,6 +4200,7 @@ class FarmRunner:
         return True
 
     def _run_cycle(self):
+        self._decision_trace = {}
         self.retry_soon = False
         self._timer_measure_start = None
         self.deferred_countdown_frame = None
@@ -3837,95 +4216,60 @@ class FarmRunner:
         self.confirmed_seedbar_response = None
         pending_path = self.data / 'farm_pending.json'
         if not pending_path.exists():
+            self.pending_phase = None
             self.verify_pending_after_reconnect = False
-        resume = self.resume_current_garden
         try:
-            try:
+            image = self.prepare_garden()
+        except GardenCalibrationRequired:
+            image = self.recenter_pending_batch(self.last_image)
+            if image is None:
+                raise
+        if not pending_path.exists():
+            countdown = self.try_cached_countdown(image)
+            if countdown is True:
+                return 0, 0
+            if countdown is False:
+                self.log('倒计时快查未得到生长回执，回到正常检查；不按快查结果收种。')
+                self.phase = 'prepare_garden'
                 image = self.prepare_garden()
-            except GardenCalibrationRequired:
-                image = self.recenter_pending_batch(self.last_image) if not resume else None
-                if image is None:
-                    raise
-            if not resume and not pending_path.exists():
-                countdown = self.try_cached_countdown(image)
-                if countdown is True:
-                    return 0, 0
-                if countdown is False:
-                    self.log('倒计时快查未得到生长回执，回到正常检查；不按快查结果收种。')
-                    self.phase = 'prepare_garden'
-                    image = self.prepare_garden()
-            path = self.device_seed_path()
-            if self.seed_template is None and (path is None or not path.is_file()):
-                raise SeedBarUnavailable('当前设备尚未配置预选种子的图标，请使用「从手机作物栏采集图标」。')
-            image = self.detect_daily_grid(image)
-            if (self._pending_batch_recenter_grid is not None
-                    and list(map(tuple, self.vision.grid)) != self._pending_batch_recenter_grid):
-                raise FarmBatchConflict('复位后的网格编号与待确认批次不一致，未进行任何收种。')
-            count = len(self.vision.grid)
-            if not 1 <= count <= MAX_DEVICE_BATCH:
-                raise FarmNeedsReview('已解锁地块数量无效。')
-        except (FarmNeedsReview, GardenPositionUnavailable) as exc:
-            if resume:
-                raise FarmBatchConflict(f'恢复前无法确认花园或地块：{exc}') from exc
-            raise
+        path = self.device_seed_path()
+        if self.seed_template is None and (path is None or not path.is_file()):
+            raise SeedBarUnavailable('当前设备尚未配置预选种子的图标，请使用「从手机作物栏采集图标」。')
+        image = self.detect_daily_grid(image)
+        if (self._pending_batch_recenter_grid is not None
+                and list(map(tuple, self.vision.grid)) != self._pending_batch_recenter_grid):
+            raise FarmBatchConflict('复位后的网格编号与待确认批次不一致，未进行任何收种。')
+        count = len(self.vision.grid)
+        if not 1 <= count <= MAX_DEVICE_BATCH:
+            raise FarmNeedsReview('已解锁地块数量无效。')
         self.log(f'已确认 {count} 块已解锁地块；点击抽查状态，不按作物颜色或外观分类。')
-        pending_phase = None
-        obsolete_pending = False
-        if pending_path.exists() and not resume:
+        if pending_path.exists():
             try:
                 pending = json.loads(pending_path.read_text(encoding='utf-8'))
-                pending_phase = pending['phase']
-                if pending_phase not in ('收获', '播种'):
+                if pending['phase'] not in ('收获', '播种'):
                     raise ValueError('批量操作阶段无效')
-                pending_crop = pending['crop']
-                if not isinstance(pending_crop, str) or not pending_crop.strip():
+                if not isinstance(pending['crop'], str) or not pending['crop'].strip():
                     raise ValueError('记录的作物名称无效')
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise FarmNeedsReview(f'上次批量操作记录无法确认：{exc}') from exc
-            obsolete_pending = pending_crop != self.crop_name or (
-                'grid' in pending and pending['grid'] != [list(p) for p in self.vision.grid]
-            )
-            if obsolete_pending and self.verify_pending_after_reconnect:
-                raise FarmBatchConflict('无线重连后，上次待确认批次与当前地块或作物设置不一致。请核对后使用「按当前花园状态继续」。')
-        if resume:
-            try:
-                state, image, basket = self.inspect_batch_samples(image)
-                if state == 'growing':
-                    self.close_overlay(image, force=True)
-            except FarmBatchConflict:
-                raise
-            except (FarmNeedsReview, GardenPositionUnavailable) as exc:
-                raise FarmBatchConflict(f'恢复前无法确认当前地块状态：{exc}。') from exc
+                raise FarmBatchConflict(f'上次批量操作记录无法确认：{exc}') from exc
+            self.pending_phase = pending['phase']
+            state, image, basket = self.resume_pending(image, pending)
             if self.stop.is_set():
                 raise FarmStopped('已暂停。')
-            self.clear_pending()
-            self.resume_current_garden = False
-            self.log('已按当前花园状态结束旧批次，根据本轮抽查结果继续。')
-        elif pending_phase and not obsolete_pending:
-            self.pending_phase = pending_phase
-            if pending_phase == '播种' and 'grid' in pending:
-                waiting, image = self.pending_sow_timer(image)
-                if waiting:
-                    self.log('已取得游戏倒计时；保留上次播种记录，到期再核对，不做第二次抽查。')
-                    self.finish_countdown(image)
-                    return 0, 0
-            image = self.inspect_batch(image, pending_phase)
-            self.log(f'已抽查上次{pending_phase}结果，不重发原批次。')
-            if pending_phase == '播种':
-                self.record_planting(confirmed=True)
-                self.clear_pending()
+            if state == 'waiting':
                 self.finish_countdown(image)
                 return 0, 0
-            self.clear_pending()
-            state, basket = 'empty', None
+            if state == 'growing':
+                if self.pending_phase == '播种' and pending['crop'] == self.crop_name:
+                    self.record_planting(confirmed=True)
+                self.clear_pending()
+            # For a new action mark_pending atomically replaces the old record
+            # only once the new target has actually been confirmed.
+            self.log('已核实当前花园状态，根据本轮抽查结果继续。')
         else:
             state, image, basket = self.inspect_plot(image, '检查本批状态')
-            if obsolete_pending:
-                self.clear_pending()
-                self.log('作物设置或已确认地块已变化，已清除旧批次记录，按当前地块的点击结果继续。')
         if state == 'growing':
-            if not resume:
-                self.finish_countdown(image)
+            self.finish_countdown(image)
             self.log('本批尚未成熟，本轮只读取游戏剩余时间，不收获或播种。')
             return 0, 0
         harvested = planted = 0
@@ -3933,9 +4277,12 @@ class FarmRunner:
             self.phase = 'harvest'
             self.log(f'按同一批次的 {count} 块地连续点击收获篮 {count} 次。')
             self.mark_pending('收获')
+            self.record_decision('action', image, 'dispatching', batch='收获', point=basket, count=count)
             harvested = self.click_batch(basket, count)
+            self.record_decision('action', image, 'sent', batch='收获', point=basket, count=harvested)
             self.log(f'收获触摸回执 {harvested}/{count}。')
             image = self.verify_dispatched_batch(self.transition_screenshot(), '收获', count, harvested)
+            self.record_decision('action', image, 'verified', batch='收获', device_touches=harvested)
             state = 'empty'
             self.clear_pending()
         if state == 'empty':
@@ -3948,13 +4295,28 @@ class FarmRunner:
             if current is None or any(abs(a - b) > 8 for a, b in zip(position, current)):
                 raise FarmNeedsReview('暂未确认作物栏或预选种子。')
             position = current
+            seed_image = image
             self.phase = 'sow'
             self.log(f'已确认预选种子，按同一批次播种 {count} 次：{self.crop_name}。')
-            self.mark_pending('播种')
+            pending = self.mark_pending('播种')
             self.record_planting(confirmed=False)
+            self.record_decision('action', image, 'dispatching', batch='播种', point=position, count=count)
+            self._full_batch_receipt = None
             planted = self.click_batch(position, count)
+            self.record_decision('action', image, 'sent', batch='播种', point=position, count=planted)
+            if planted == count:
+                pending['dispatch_finished'] = True
+                if self._full_batch_receipt == count:
+                    pending['receipt_count'] = count
+                self.save_pending(pending)
             self.log(f'播种触摸回执 {planted}/{count}。')
             image = self.verify_dispatched_batch(self.transition_screenshot(), '播种', count, planted)
+            self.record_decision('action', image, 'verified', batch='播种', device_touches=planted)
+            if type(self.vision) is FarmVision:
+                try:
+                    self.vision.remember_seedbar(seed_image)
+                except OSError as exc:
+                    self.log(f'保存作物栏位置缓存失败，本轮继续：{exc}')
             self.record_planting(confirmed=True)
             self.clear_pending()
             self.finish_countdown(image)
@@ -3968,17 +4330,135 @@ class FarmRunner:
         temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
         temp.replace(self.data / 'farm_state.json')
 
-    def mark_pending(self, phase):
+    def resume_pending(self, image, pending):
+        phase = pending['phase']
+        identity = self.daily_grid_identity() or {}
+        fingerprint = pending.get('fingerprint')
+        if fingerprint and fingerprint != identity.get('fingerprint'):
+            raise FarmBatchConflict('当前设备与原批次不一致，暂不进行收种。')
+        same_grid = pending.get('grid') == [list(p) for p in self.vision.grid]
+        same_crop = pending['crop'] == self.crop_name
+        if self.verify_pending_after_reconnect and (not same_grid or not same_crop):
+            raise FarmBatchConflict('无线重连后，上次待确认批次与当前地块或作物设置不一致。')
+
+        first = None
+        if phase == '播种' and same_grid and same_crop:
+            first = self.pending_sow_probe(image)
+            if first:
+                cell, (state, response, basket) = first
+                now = time.time()
+                scoped = (fingerprint and identity.get('size') == pending.get('size')
+                          and type(pending.get('receipt_count')) is int
+                          and pending['receipt_count'] == len(self.vision.grid)
+                          and type(pending.get('started_at')) in (int, float)
+                          and 0 < pending['started_at'] <= now)
+                if state == 'growing' and self.observed_maturity_at and self.observed_maturity_at > now:
+                    if scoped:
+                        pending.update(maturity_at=self.observed_maturity_at, timer_cell=list(cell))
+                        self.save_pending(pending)
+                    self.log('已取得游戏倒计时，保留上次播种记录，到期再核对，不做第二次抽查。')
+                    return 'waiting', response, None
+                if (state == 'mature' and scoped and pending.get('timer_cell') == list(cell)
+                        and type(pending.get('maturity_at')) in (int, float)
+                        and pending['started_at'] < pending['maturity_at'] <= now
+                        and self.confirmed_basket(response)):
+                    self.log('同设备同地块的游戏倒计时已到期，本次抽查确认成熟，接续收获。')
+                    return state, response, basket
+        state, response, basket = self.inspect_batch_samples(image, first_probe=first)
+        if phase == '收获' and state == 'mature':
+            raise FarmBatchConflict('当前状态仍可能重复收获，本轮不会重复点击。')
+        if phase == '播种' and state == 'empty':
+            count = len(self.vision.grid)
+            receipt = pending.get('receipt_count')
+            finished = (pending.get('dispatch_finished') is True
+                        or (type(receipt) is int and receipt == count))
+            if (not finished or not fingerprint or not same_grid or not identity.get('size')
+                    or identity['size'] != pending.get('size')):
+                raise FarmBatchConflict('旧播种尚不能确认已结束，或设备、画面尺寸、地块不一致；不重发旧批次。')
+            response = self.confirm_empty_board_for_new_sow(response, identity)
+            self.log(f'旧播种已结束，当前确认 {count}/{count} 块空地；按当前作物建立新批次，不重发旧批次。')
+        return state, response, basket
+
+    def recovery_empty_frame(self, image, expected):
+        # Get current geometry and visible empty candidates, not historical count.
+        vision = self.vision
+        frame = vision.bgr(image)
+        if (self.garden_page(image, normalized_frame=frame)[0] != 'garden'
+                or not vision.clear_garden_frame(image, frame, anchor_confirmed=True)
+                or self.is_reward_popup(image)):
+            raise FarmBatchConflict('全盘复核未确认无面板的自家花园；不重发旧批次。')
+        layout = vision.board_layout(image)
+        visible, _ = vision.detect_grid(image, allow_uncertain=True, layout=layout, normalized_frame=frame)
+        allowed = set(expected)
+        if not set(visible) <= allowed:
+            raise FarmBatchConflict('当前可见地块超出旧批次范围；不重发旧批次。')
+        visible = [cell for cell in visible if probe_tile_supported(frame, layout, cell)]
+        results = vision.classify_plots(frame, [layout.point(*cell) for cell in visible])
+        return layout, {cell: state for cell, (state, _) in zip(visible, results)}
+
+    def confirm_empty_board_for_new_sow(self, response, identity):
+        # Verify the full board and return the live game seed-panel response.
+        expected = list(map(tuple, self.vision.grid))
+
+        def check_scope():
+            if self.stop.is_set():
+                raise FarmStopped('已暂停。')
+            if (list(map(tuple, self.vision.grid)) != expected
+                    or self.daily_grid_identity() != identity):
+                raise FarmBatchConflict('全盘复核时设备或地块发生变化；不重发旧批次。')
+
+        check_scope()
+        self.prepare_batch_probe(response, '恢复抽查', expected, previous_state='empty')
+        first = self.probe_reference[0]
+        first_layout, first_states = self.recovery_empty_frame(first, expected)
+        fresh = self.transition_screenshot()
+        self.prepare_batch_probe(fresh, '恢复抽查', expected)
+        fresh = self.probe_reference[0]
+        fresh_layout, fresh_states = self.recovery_empty_frame(fresh, expected)
+        if fresh is first or not same_plot_centers(first_layout, fresh_layout, 6):
+            raise FarmBatchConflict('相邻新图的地块布局不一致，不能确认整园为空。')
+        check_scope()
+        if any(first_states.get(c) == fresh_states.get(c) == 'plant' for c in expected):
+            raise FarmBatchConflict('全盘复核发现仍有作物，不开始新的整园播种。')
+        unclear = [i for i, c in enumerate(expected)
+                   if not (first_states.get(c) == fresh_states.get(c) == 'empty')]
+        self.log(f'空地复核：{len(expected) - len(unclear)}/{len(expected)} 块双图确认，'
+                 f'{len(unclear)} 块需游戏回执。')
+        # A final real empty-plot response opens the seed panel for the existing
+        # current-crop confirmation. If some cells were unclear, reuse the last
+        # of those responses rather than opening the panel again.
+        indices = unclear or [len(expected) // 2]
+        for step, index in enumerate(indices):
+            check_scope()
+            points = self.prepare_batch_probe(fresh, '恢复抽查', expected,
+                                              previous_state='empty' if step else None)
+            current_layout = self.vision.board_layout(self.probe_reference[0])
+            if not same_plot_centers(fresh_layout, current_layout, 6):
+                raise FarmBatchConflict('补查空地时画面布局已变化，本轮不播种。')
+            state, fresh, _ = self.probe_plot(points, index, '全盘空地复核', 'inspect')
+            if state != 'empty':
+                raise FarmBatchConflict(f'第 {index + 1} 块未确认空地，不开始新的整园播种。')
+        check_scope()
+        return fresh
+
+    def save_pending(self, record):
         path = self.data / 'farm_pending.json'
         temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps({'phase': phase, 'crop': self.crop_name,
-                                    'grid': [list(p) for p in self.vision.grid]}, ensure_ascii=False), encoding='utf-8')
+        temp.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
         temp.replace(path)
+
+    def mark_pending(self, phase):
+        identity = self.daily_grid_identity() or {}
+        record = dict(phase=phase, crop=self.crop_name, started_at=time.time(),
+                      fingerprint=identity.get('fingerprint'), size=identity.get('size'),
+                      grid=[list(p) for p in self.vision.grid])
+        self.save_pending(record)
         # Harvest and sow are two independently journaled batches, even when
         # dispatched in one run_cycle. A proven harvest recenter must not
         # consume the one allowed for a subsequently dispatched sow batch.
         self._pending_batch_recenter_grid = None
         self.pending_phase = phase
+        return record
 
     def clear_pending(self):
         self.verify_pending_after_reconnect = False

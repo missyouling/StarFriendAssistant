@@ -9,9 +9,9 @@ import time
 
 from PIL import Image
 
-# WOL（防烧屏兼容模式）是 Windows 桌面端专属能力，Web 容器里不部署。
-# 这里改为惰性导入：只有真正启用「慢速兼容模式」时才会用到，缺失即降级报错，
-# 不影响常规种植链路。
+# 这两个模块是 Windows 桌面端专属（WOL / 抖音采集），Web 容器内不存在。
+# 与本地既有约定一致：改为惰性导入，只有启用「慢速兼容模式」时才用到，
+# 缺失即降级报错，不影响常规自动种植链路。
 try:
     from douyin_monitor import (HdcClient, WolTcp, require_placement_capabilities,
                                 validate_placement)

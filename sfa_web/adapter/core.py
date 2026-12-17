@@ -28,6 +28,9 @@ CORE_MODULES: tuple[str, ...] = (
     "sfa_web.farm_core.saved_previews",
     "sfa_web.farm_core.diagnostics",
     "sfa_web.farm_core.screen_awake",
+    # v0.2.53+ 新增：11 项图标模板共享库 + 实时识别监视器（离线分析用）
+    "sfa_web.farm_core.friend_icons",
+    "sfa_web.farm_core.recognition_monitor",
 )
 
 # Windows-only 或已裁剪的上游模块，健康检查里单独说明，避免被误判成部署故障。
@@ -55,6 +58,8 @@ ALIASES: dict[str, str] = {
     "saved_previews": "sfa_web.farm_core.saved_previews",
     "diagnostics": "sfa_web.farm_core.diagnostics",
     "screen_awake": "sfa_web.farm_core.screen_awake",
+    "friend_icons": "sfa_web.farm_core.friend_icons",
+    "recognition_monitor": "sfa_web.farm_core.recognition_monitor",
 }
 
 _CACHE: dict[str, Any] = {}
