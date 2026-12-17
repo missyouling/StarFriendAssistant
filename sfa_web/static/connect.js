@@ -27,22 +27,37 @@
   setInterval(tick, 1000);
 
   function paint(data) {
-    if (!data.ok || !data.device) return;
+    // /app/status 返回体没有 ok 字段（只有 state/online/device），
+    // 只能按 online 布尔值判断，否则徽章永远停在「等待手机上线」。
+    if (!data || typeof data.online !== 'boolean') return;
     if (badge) {
       badge.textContent = data.online ? '在线' : '等待手机上线';
       badge.className = 'badge ' + (data.online ? 'online' : 'waiting');
     }
     if (seen) {
-      seen.textContent = data.device.last_seen_at ? new Date(data.device.last_seen_at * 1000).toLocaleString() : '尚无';
+      if (data.device && data.device.last_seen_at) {
+        seen.textContent = new Date(data.device.last_seen_at * 1000).toLocaleString('zh-CN', {
+          hour12: false, timeZone: 'Asia/Shanghai'
+        });
+      } else {
+        seen.textContent = '尚无';
+      }
     }
   }
 
   function poll() {
-    fetch('/app/status', { headers: { 'Accept': 'application/json' } })
+    fetch('/app/status', {
+      headers: { 'Accept': 'application/json' },
+      credentials: 'same-origin'
+    })
       .then(function (res) { return res.ok ? res.json() : null; })
       .then(function (data) { if (data) paint(data); })
       .catch(function () { /* 网络抖动时静默，下一轮继续 */ });
   }
 
+  poll();
   setInterval(poll, 3000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { poll(); }
+  });
 })();

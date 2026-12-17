@@ -612,7 +612,21 @@ class TaskManager:
                 left = f"{observed - time.time():.0f} 秒后" if observed else "未设置"
                 session.log(f"本轮播种 {planted} 块，下次检查在 {delay:.0f} 秒后"
                             f"（observed_maturity_at={left}）")
-                if planted > 0 and delay >= 30:
+                # 只要下一次检查等待 >= 30 秒就主动熄屏，无论本轮是否播种：
+                # 刚重启/只读到成熟倒计时的轮次（harvest=0, plant=0）同样不能亮屏干等。
+                # 若订单倒计时更早到期，则取两者较早者作为本次唤醒时间。
+                order_left = 0.0
+                if orders is not None:
+                    try:
+                        due = float(getattr(orders, "due", 0.0) or 0.0)
+                        if due > 0:
+                            order_left = max(0.0, due - time.monotonic())
+                    except Exception:  # noqa: BLE001
+                        order_left = 0.0
+                if 0 < order_left < delay:
+                    session.log(f"订单倒计时 {order_left:.0f} 秒早于作物 {delay:.0f} 秒，按订单时间唤醒。")
+                    delay = order_left
+                if delay >= 30:
                     power.enter_wait(delay, close_star=close_star, star_bundle=star_bundle)
                     session.phase = "waiting"
                     session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
@@ -642,8 +656,8 @@ class TaskManager:
                     session.phase = "waking"
                     session.message = "已唤醒，准备收获"
                     continue
-                # 短周期/未播种：保持亮屏等待，期间同样响应订单请求
-                end_at = time.monotonic() + max(2, min(delay, 3600))
+                # 短等待（< 30 秒）：保持亮屏，期间同样响应订单请求
+                end_at = time.monotonic() + max(2, delay)
                 while not session.stop.is_set():
                     service_orders()
                     if session.stop.is_set():

@@ -5,16 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
-  {# 首屏防闪烁：必须在样式表之前同步执行，读到主题立即写到 <html> #}
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('sfa-theme');
-        if (t !== 'orbital' && t !== 'daylight') { t = 'orbital'; }
-        document.documentElement.setAttribute('data-theme', t);
-      } catch (e) { /* 隐私模式禁用 localStorage 时静默降级 */ }
-    })();
-  </script>
+  {# 首屏防闪烁：必须在样式表之前同步执行，读到主题立即写到 <html>。
+     CSP 为 script-src 'self'，内联脚本会被浏览器拦截，因此放到外部文件。 #}
+  <script src="/static/theme-boot.js?v={{ asset_ver }}"></script>
   <link rel="stylesheet" href="/static/theme.css?v={{ asset_ver }}">
   <link rel="stylesheet" href="/static/app.css?v={{ asset_ver }}">
   {% block head %}{% endblock %}
@@ -70,38 +63,7 @@
 
 <script src="/static/theme.js?v={{ asset_ver }}"></script>
 <script src="/static/calibrate.js?v={{ asset_ver }}"></script>
-<script>
-  // 顶栏「查看已保存样本与框选」在所有页面都可用
-  (function () {
-    var btn = document.getElementById('btnSamples');
-    if (btn && window.SfaCalibrate) {
-      btn.addEventListener('click', function () { window.SfaCalibrate.previews(); });
-    }
-  })();
-  // 顶栏指标：并行连接数与当前执行操作，统一读 /api/v1/metrics（单一真相源）
-  (function () {
-    var parallel = document.getElementById('topParallel');
-    var action = document.getElementById('topAction');
-    var tunnel = document.getElementById('topTunnel');
-    if (!parallel || !action) { return; }
-    function poll() {
-      fetch('/api/v1/metrics', { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) {
-          if (!d || !d.ok) { return; }
-          parallel.textContent = (d.parallel || 0) + ' / ' + (d.parallel_max || 0);
-          action.textContent = d.current_action || '空闲';
-          if (tunnel) {
-            tunnel.className = 'badge ' + (d.tunnel_online ? 'online' : 'waiting');
-            tunnel.innerHTML = '<span class="dot"></span>' + (d.tunnel_online ? '隧道在线' : '隧道离线');
-          }
-        })
-        .catch(function () {});
-    }
-    poll();
-    setInterval(poll, 5000);
-  })();
-</script>
+<script src="/static/topbar.js?v={{ asset_ver }}"></script>
 {% block script %}{% endblock %}
 </body>
 </html>

@@ -41,8 +41,8 @@ def test_base_has_dual_theme_and_anti_flash(client, helpers):
     assert 'data-theme="orbital"' in body
     assert 'data-theme-set="orbital"' in body
     assert 'data-theme-set="daylight"' in body
-    # 首屏防闪烁内联脚本必须在样式表之前
-    script_pos = body.index("sfa-theme")
+    # 首屏防闪烁脚本（外部文件，CSP 不允许内联）必须在样式表之前
+    script_pos = body.index("theme-boot.js")
     css_pos = body.index("/static/theme.css")
     assert script_pos < css_pos, "主题恢复脚本必须位于样式表之前"
 

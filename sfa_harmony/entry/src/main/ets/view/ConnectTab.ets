@@ -40,10 +40,14 @@ export struct ConnectTab {
   @State private keepAliveError: string = '';
   @State private pressed: boolean = false;
   @State private metrics: Metrics = new Metrics();
+  /** 每次显式刷新 +1：ArkUI 对「多次 await 后批量赋值」不保证立刻重绘，用它强制刷新。 */
+  @State private refreshTick: number = 0;
   private runtime: RuntimeState = RuntimeState.get();
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
+  /** 绑定/启动后的快速建连追踪剩余次数（每 1.2s 查一次 link/status，直到服务端确认在线）。 */
+  private fastRetries: number = 0;
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.startPolling();
@@ -78,10 +82,11 @@ export struct ConnectTab {
 
   private startPolling(): void {
     this.stopPolling();
-    const waiting: boolean = this.phase === TunnelPhase.RUNNING && !this.serverOnline;
+    const waiting: boolean = this.fastRetries > 0
+      || (this.phase === TunnelPhase.RUNNING && !this.serverOnline);
     this.timer = setInterval(() => {
       this.tick();
-    }, waiting ? 1500 : 10000);
+    }, waiting ? 1200 : 10000);
   }
 
   private async tick(): Promise<void> {
@@ -90,6 +95,15 @@ export struct ConnectTab {
       this.phase = this.runtime.localPhase;
       await this.refreshServer();
       await this.refreshMetrics();
+      if (this.fastRetries > 0) {
+        if (this.serverOnline) {
+          this.fastRetries = 0;
+          this.startPolling();
+        } else {
+          this.fastRetries -= 1;
+        }
+      }
+      this.refreshTick += 1;
     } catch (error) {
       // 轮询失败不改 UI，等下一轮
     }
@@ -125,6 +139,7 @@ export struct ConnectTab {
     this.serverOnline = this.runtime.serverOnline;
     this.keepAliveActive = this.runtime.keepAlive === KeepAliveState.ACTIVE;
     this.keepAliveError = this.runtime.keepAliveDetail;
+    this.refreshTick += 1;
   }
 
   /** 拉取顶部看板数据；失败保持上次值，不打断用户。 */
@@ -225,7 +240,14 @@ export struct ConnectTab {
     }
 
     await this.refreshServer();
+    // 隧道进程刚拉起时 frpc 尚未完成握手：服务端 /link/status 仍可能短暂 offline，
+    // 这里显式重投影并开启 12 次 × 1.2s 快速追踪，直到服务端确认在线再恢复 10s 节奏。
+    this.applyRuntime();
+    if (!this.serverOnline && this.phase === TunnelPhase.RUNNING) {
+      this.fastRetries = 12;
+    }
     this.startPolling();
+    this.refreshTick += 1;
     this.busy = false;
   }
 
@@ -263,14 +285,19 @@ export struct ConnectTab {
       this.runtime.bound = true;
       this.runtime.localPhase = TunnelPhase.STOPPED;
       this.runtime.serverOnline = false;
+      // 先直接写 @State 再 applyRuntime：ArkUI 对「连续 await 后仅改全局对象」不保证立刻重绘，
+      // 直接赋值 + refreshTick 自增可确保扫码后「已绑定」立即出现，无需切 Tab。
+      this.paired = true;
+      this.phase = TunnelPhase.STOPPED;
+      this.serverOnline = false;
       this.applyRuntime();
       this.detail = '绑定成功';
       await this.refreshMetrics();
-      this.applyRuntime();
       await this.startTunnel();
-      // startTunnel 内部也会写全局态，结束后再同步一次，确保三栏与主卡片一致
+      // startTunnel 内部已写全局态；这里再投影一次并强制刷新，确保三栏与主卡片一致
       this.applyRuntime();
       await this.refreshMetrics();
+      this.refreshTick += 1;
     } catch (error) {
       this.detail = '绑定失败：' + Redactor.clean((error as Error).message);
     }
@@ -495,6 +522,7 @@ export struct ConnectTab {
     .height('100%')
     .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
+    .id('connect-tab-' + this.refreshTick)
   }
 
   @Builder
