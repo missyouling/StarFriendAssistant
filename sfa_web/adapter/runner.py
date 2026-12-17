@@ -455,8 +455,14 @@ class TaskManager:
                 session.phase = "idle"
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
 
-                # 只有播种成功且确实需要等成熟，才进入"熄屏等待"
-                if planted > 0 and delay >= 60:
+                # 播种成功且需要等成熟时进入"熄屏等待"。
+                # 门槛 30 秒：1 分钟作物播完实际只剩 ~35 秒倒计时
+                # （实测「剩余 35 秒」），要求 60 秒会让短周期作物永远进不了熄屏分支。
+                observed = getattr(runner, "observed_maturity_at", None)
+                left = f"{observed - time.time():.0f} 秒后" if observed else "未设置"
+                session.log(f"本轮播种 {planted} 块，下次检查在 {delay:.0f} 秒后"
+                            f"（observed_maturity_at={left}）")
+                if planted > 0 and delay >= 30:
                     power.enter_wait(delay, close_star=close_star, star_bundle=star_bundle)
                     session.phase = "waiting"
                     session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
