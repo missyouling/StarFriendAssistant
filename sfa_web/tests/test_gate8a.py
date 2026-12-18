@@ -36,10 +36,14 @@ def test_keepalive_audio_stable_without_mix_session():
     src = _text(ETS / "service" / "KeepAlive.ets")
     # 禁止实际调用（注释里的说明不算）
     assert "renderer.setSilentModeAndMixWithOthers(true);" not in src
-    # Gate 8D：混音并发 API 一并移除，恢复 Gate 5 默认焦点活跃播放
-    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
-    assert "activateAudioSession" not in src
-    assert "deactivateAudioSession" not in src
+    code = "\n".join(line for line in src.splitlines()
+                      if not line.strip().startswith(("//", "*", "/*")))
+    assert "setSilentModeAndMixWithOthers" not in code
+    # Gate 8G：GAME 流 + AudioSession 并发混音（不打断视频/音乐）+ AVSession/长时任务真保活
+    assert "STREAM_USAGE_GAME" in src
+    assert "CONCURRENCY_MIX_WITH_OTHERS" in src
+    assert "activateAudioSession" in src
+    assert "deactivateAudioSession" in src
     # 真实 8kHz ±1 底噪流保留
     assert "SAMPLE_RATE: number = 8000" in src
     assert "DITHER_AMPLITUDE: number = 1" in src

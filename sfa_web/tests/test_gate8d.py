@@ -38,10 +38,11 @@ def _register_bound(client, helpers, email: str) -> None:
 # ================================================================ 1) 鸿蒙双模式保活
 def test_harmony_dual_keepalive_audio_stable_and_location_mode():
     src = _text(ETS / "service" / "KeepAlive.ets")
-    # 音频模式：彻底移除 Gate 6B/8A 混音并发与静音模式，恢复 Gate 5 默认焦点活跃播放
-    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
-    assert "activateAudioSession" not in src
-    assert "deactivateAudioSession" not in src
+    # Gate 8G：GAME 流 + AudioSession 并发混音（不抢焦点），同时保留 AVSession/长时任务
+    assert "STREAM_USAGE_GAME" in src
+    assert "CONCURRENCY_MIX_WITH_OTHERS" in src
+    assert "activateAudioSession" in src
+    assert "deactivateAudioSession" in src
     code = "\n".join(line for line in src.splitlines()
                      if not line.strip().startswith(("//", "*", "/*")))
     assert "setSilentModeAndMixWithOthers" not in code
@@ -238,8 +239,8 @@ def test_web_menu_pages_have_no_big_heading(client, helpers):
 # ================================================================ 5) 版本 / 手册
 def test_version_0_2_6():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000009' in app
-    assert '"versionName": "0.2.8"' in app
+    assert '"versionCode": 1000010' in app
+    assert '"versionName": "0.2.9"' in app
 
 
 def test_manual_01_synced_for_gate8d():

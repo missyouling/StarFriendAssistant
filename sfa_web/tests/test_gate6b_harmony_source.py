@@ -15,10 +15,11 @@ def _text(path: Path) -> str:
 # ---------------------------------------------------------------- 音频 + 定位双模式保活
 def test_keepalive_audio_and_location_modes():
     src = _text(ETS / "service" / "KeepAlive.ets")
-    # Gate 8D：彻底移除混音并发路径（会让 RMS 误判非活跃焦点流并冻结进程）
-    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
-    assert "activateAudioSession" not in src
-    assert "deactivateAudioSession" not in src
+    # Gate 8G：STREAM_USAGE_GAME + AudioSession 并发混音（不抢焦点、不打断视频/音乐）
+    assert "STREAM_USAGE_GAME" in src
+    assert "CONCURRENCY_MIX_WITH_OTHERS" in src
+    assert "activateAudioSession" in src
+    assert "deactivateAudioSession" in src
     # Gate 8A P0：绝不能再调用 setSilentModeAndMixWithOthers(true)（注释里的说明不算）
     # 会被 RMS 判成静音流，锁屏几分钟后冻结进程导致隧道断联
     code_lines = [line for line in src.splitlines()

@@ -337,10 +337,11 @@ def test_device_not_ready_abnormal_exit_attempts_suspend(tmp_path, monkeypatch):
 # ================================================================ 3) App 双独立保活静态校验
 def test_harmony_keepalive_dual_independent_switches_and_multimode():
     src = _text(ETS / "service" / "KeepAlive.ets")
-    # 禁止混音并发/静音模式旧坑
-    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
-    assert "activateAudioSession" not in src
-    assert "deactivateAudioSession" not in src
+    # Gate 8G：GAME 流 + AudioSession 并发混音（不抢焦点），严禁静音模式开关
+    assert "STREAM_USAGE_GAME" in src
+    assert "CONCURRENCY_MIX_WITH_OTHERS" in src
+    assert "activateAudioSession" in src
+    assert "deactivateAudioSession" in src
     code = "\n".join(line for line in src.splitlines()
                      if not line.strip().startswith(("//", "*", "/*")))
     assert "setSilentModeAndMixWithOthers" not in code
@@ -430,8 +431,8 @@ def test_harmony_index_migrates_legacy_and_applies_immediately():
 
 def test_version_0_2_7_and_manuals_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000009' in app
-    assert '"versionName": "0.2.8"' in app
+    assert '"versionCode": 1000010' in app
+    assert '"versionName": "0.2.9"' in app
     doc1 = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8E", "keep_alive_audio", "keep_alive_location",
                   "音频 + 定位", "状态栏定位图标", "不上报", "错误码", "回弹",
