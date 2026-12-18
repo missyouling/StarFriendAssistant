@@ -1,0 +1,250 @@
+"""Gate 8D：双模式后台保活 + App/Web 状态文案与红绿状态色 + Web 去大标题/卡片底对齐（v0.2.6）。
+
+覆盖：
+  1. 音频保活彻底移除混音并发 API，恢复 Gate 5 稳定路径；新增定位长任务保活
+     （module 声明 audioPlayback+location 与三项定位权限；geoLocationManager 极低频监听、
+     不读取/不上报坐标；停止时 off + stopBackgroundRunning）；
+  2. 设置页新增「后台保活方式」切换（音频保活 / 定位保活（不打断视频）），Index 持久化并平滑重启；
+  3. App 与 Web 文案统一：绑定状态/隧道状态/业务状态、本次时长/累计时长/下行流量/累计流量、
+     内存仅显示 MB 占用量；正常绿/异常红；业务状态纯文字无圆点；
+  4. Web 去掉顶栏大标题，侧栏顶部基准线平齐；状态页/向导页/种植页等网格卡片底边严格对齐；
+  5. 版本 0.2.6 / 1000007；手册 01 与 README 同步。
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ETS = ROOT / "sfa_harmony" / "entry" / "src" / "main" / "ets"
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _block(css: str, selector: str) -> str:
+    start = css.index(selector)
+    end = css.index("}", start)
+    return css[start:end + 1]
+
+
+def _register_bound(client, helpers, email: str) -> None:
+    helpers.register(client, email)
+    claim = client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket(email)})
+    assert claim.status_code == 200, claim.text
+
+
+# ================================================================ 1) 鸿蒙双模式保活
+def test_harmony_dual_keepalive_audio_stable_and_location_mode():
+    src = _text(ETS / "service" / "KeepAlive.ets")
+    # 音频模式：彻底移除 Gate 6B/8A 混音并发与静音模式，恢复 Gate 5 默认焦点活跃播放
+    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
+    assert "activateAudioSession" not in src
+    assert "deactivateAudioSession" not in src
+    code = "\n".join(line for line in src.splitlines()
+                     if not line.strip().startswith(("//", "*", "/*")))
+    assert "setSilentModeAndMixWithOthers" not in code
+    assert "renderer.setVolume(VOLUME);" in src
+    assert "await renderer.start();" in src
+    assert "renderer.on('audioInterrupt'" in src
+    assert "backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK" in src
+    assert "SAMPLE_RATE: number = 8000" in src
+    assert "DITHER_AMPLITUDE: number = 1" in src
+    # 定位模式：动态权限 + 低频定位监听 + LOCATION 长时任务，不读取坐标
+    for token in ("MODE_LOCATION", "LOCATION_INTERVAL_SECONDS",
+                  "abilityAccessCtrl.createAtManager()",
+                  "requestPermissionsFromUser(",
+                  "APPROXIMATELY_LOCATION", "ohos.permission.LOCATION",
+                  "LOCATION_IN_BACKGROUND",
+                  "geoLocationManager.on('locationChange'",
+                  "PowerConsumptionScenario.LOW_POWER_CONSUMPTION",
+                  "backgroundTaskManager.BackgroundMode.LOCATION",
+                  "geoLocationManager.off('locationChange')",
+                  "stopBackgroundRunning(context)"):
+        assert token in src, f"KeepAlive.ets 缺少 {token}"
+    # 回调内绝不读取任何坐标字段
+    assert "latitude" not in src and "longitude" not in src
+
+
+def test_harmony_module_declares_dual_background_modes_and_location_permissions():
+    manifest = _text(ROOT / "sfa_harmony" / "entry" / "src" / "main" / "module.json5")
+    assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
+    for permission in ("ohos.permission.APPROXIMATELY_LOCATION",
+                       "ohos.permission.LOCATION",
+                       "ohos.permission.LOCATION_IN_BACKGROUND"):
+        assert permission in manifest, f"module.json5 缺少权限 {permission}"
+    for reason in ("$string:reason_approximately_location", "$string:reason_location",
+                   "$string:reason_location_background"):
+        assert reason in manifest, f"module.json5 缺少权限理由 {reason}"
+    strings = _text(ROOT / "sfa_harmony" / "entry" / "src" / "main" / "resources"
+                    / "base" / "element" / "string.json")
+    for name in ("reason_approximately_location", "reason_location",
+                 "reason_location_background"):
+        assert name in strings, f"string.json 缺少 {name}"
+
+
+def test_harmony_settings_and_index_keepalive_mode_switch():
+    settings = _text(ETS / "view" / "SettingsPage.ets")
+    assert "@Link keepAliveMode: string;" in settings
+    assert "音频保活" in settings and "定位保活（不打断视频）" in settings
+    assert "this.keepAliveMode = 'audio';" in settings
+    assert "this.keepAliveMode = 'location';" in settings
+    assert "后台保活方式" in settings
+    index = _text(ETS / "pages" / "Index.ets")
+    for token in ("keepAliveMode", "SettingsStore.getString('keep_alive_mode', 'audio')",
+                  "SettingsStore.put('keep_alive_mode', this.keepAliveMode)",
+                  "KeepAlive.setMode(this.keepAliveMode)",
+                  "keepAliveModeChanged", "KeepAlive.start(ctx, this.keepAliveMode)"):
+        assert token in index, f"Index.ets 缺少 {token}"
+
+
+# ================================================================ 2) App 文案 / 颜色 / 内存单位
+def test_harmony_connect_labels_colors_and_memory_units():
+    src = _text(ETS / "view" / "ConnectTab.ets")
+    for label in ("Text('绑定状态')", "Text('隧道状态')", "Text('服务端')",
+                  "Text('在线人数')", "Text('活动任务')", "Text('业务状态')",
+                  "Text('累计时长')", "Text('下行流量')",
+                  "Text('累计流量')", "Text('CPU 占用')", "Text('内存占用')"):
+        assert label in src, f"ConnectTab 缺少 {label}"
+    assert "Text('本次时长 ' + this.sessionDurationText())" in src
+    for gone in ("Text('绑定')", "Text('本地')", "Text('业务')",
+                 "Text('本次在线时长')", "Text('累计在线时长')",
+                 "Text('本次下行（服务端→客户端）')", "Text('累计下行流量')"):
+        assert gone not in src, f"ConnectTab 仍含旧文案 {gone}"
+    # 正常绿 / 异常红
+    for token in ("this.paired ? Color2.ok : Color2.danger",
+                  "this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.danger",
+                  "this.serverOnline ? Color2.ok : Color2.danger",
+                  "this.metrics.online_devices > 0 ? Color2.ok : Color2.danger",
+                  "this.metrics.parallel > 0 ? Color2.ok : Color2.danger",
+                  "this.businessOn() ? Color2.ok : Color2.danger"):
+        assert token in src, f"ConnectTab 缺少状态颜色 {token}"
+    assert "Text(this.businessOn() ? '运行中' : '已停止')" in src
+    assert "Text(this.businessOn() ? '开启' : '关闭')" not in src
+    # 内存仅显示占用量 MB，不再显示百分比；业务状态无圆点指示灯
+    assert "Text(this.serverMemUsedMb.toFixed(1) + ' MB')" in src
+    assert "' MB / '" not in src
+    assert "serverMemPct" not in src
+    # 业务状态列不再包含 Circle 圆点
+    start = src.index("Text('业务状态')")
+    biz_block = src[start:src.index("// 实时监测面板", start)]
+    assert "Circle()" not in biz_block
+
+
+# ================================================================ 3) Web 状态页文案 / 颜色 / 无圆点 / 内存 MB
+def test_web_status_labels_colors_no_dot_and_memory_only_mb(client, helpers):
+    _register_bound(client, helpers, "g8d-web@example.com")
+    body = client.get("/app/status").text
+    for label in ("绑定状态", "隧道状态", "服务端", "在线人数", "活动任务", "业务状态",
+                  "本次时长", "累计时长", "下行流量", "累计流量", "CPU 占用", "内存占用"):
+        assert label in body, f"状态页缺少文案 {label}"
+    for gone in ("本次在线时长", "累计在线时长", "本次下行流量", "累计下行流量",
+                 "本次下行（服务端→客户端）"):
+        assert gone not in body, f"状态页仍含旧文案 {gone}"
+    assert 'id="monBusinessDot"' not in body
+    assert ">业务<" not in body
+    assert "0.0 MB /" not in body and "%" not in body[body.index('id="monMem"'):body.index('id="monMem"') + 60]
+    # 已绑定用户：绑定状态绿；未启动/离线为红
+    assert 'class="v ok" id="stateBind"' in body
+    assert 'class="v bad" id="stateLocal"' in body
+    assert 'class="v bad" id="stateServer"' in body
+    # 业务状态默认纯文字「已停止」红色
+    assert 'class="stat-value bad" id="monBusiness">已停止<' in body
+    assert '<span class="stat-value mono bad" id="monOnline">0<' in body
+    assert '<span class="stat-value mono bad" id="monParallel">0 / 8<' in body
+
+
+def test_web_unbound_status_uses_red_binding_state(client, helpers):
+    helpers.register(client, "g8d-unbound@example.com")
+    body = client.get("/app/status").text
+    assert 'class="v bad" id="stateBind"' in body
+    assert 'class="qr-plate"' in body
+
+
+def test_web_js_unified_status_colors_and_memory_format():
+    monitor = _text(ROOT / "sfa_web" / "static" / "monitor.js")
+    assert "onlineCount > 0 ? 'ok' : 'bad'" in monitor
+    assert "parallelCount > 0 ? 'ok' : 'bad'" in monitor
+    assert "on ? '运行中' : '已停止'" in monitor
+    assert "on ? 'ok' : 'bad'" in monitor
+    assert "monBusinessDot" not in monitor
+    assert "memUsed.toFixed(1) + ' MB'" in monitor
+    assert "memPct" not in monitor
+    assert "session.textContent = '本次时长 ' + fmtHms(d.session_online_seconds)" in monitor
+    status = _text(ROOT / "sfa_web" / "templates" / "status.html")
+    assert "本次在线" not in status
+    connect = _text(ROOT / "sfa_web" / "static" / "connect.js")
+    assert "'v ' + (ok ? 'ok' : 'bad')" in connect
+    assert "setState('stateBind', bound ? '已绑定' : '未绑定', bound)" in connect
+    assert "setState('stateLocal', online ? '运行中' : '未启动', online)" in connect
+    assert "setState('stateServer', online ? '在线' : '离线', online)" in connect
+
+
+# ================================================================ 4) Web 去大标题 + 卡片底部对齐
+def test_web_topbar_removed_heading_and_rail_baseline():
+    base = _text(ROOT / "sfa_web" / "templates" / "base.html")
+    topbar = base[base.index('<header class="topbar">'):base.index("</header>")]
+    assert "<h1" not in topbar and "block heading" not in base
+    assert len(re.findall(r"<button", topbar)) == 2
+    assert 'data-theme-toggle' in topbar and 'action="/logout"' in topbar
+    for template in (ROOT / "sfa_web" / "templates").glob("*.html"):
+        assert "block heading" not in _text(template), f"{template.name} 仍保留页面大标题块"
+    css = _text(ROOT / "sfa_web" / "static" / "app.css")
+    rail = _block(css, ".rail {")
+    assert "margin-top: 0;" in rail
+    topbar_css = _block(css, ".topbar {")
+    assert "justify-content: flex-end" in topbar_css
+    assert "height: var(--topbar-h)" in topbar_css
+    assert ".topbar h1" not in css
+
+
+def test_web_cards_stretch_equal_bottom_in_grids():
+    css = _text(ROOT / "sfa_web" / "static" / "app.css")
+    status = _block(css, ".status-layout {")
+    assert "align-items: stretch" in status
+    main_side = _block(css, ".status-main,")
+    assert "height: 100%" in main_side
+    last_card = _block(css, ".status-main > .panel:last-of-type,")
+    assert "flex: 1 1 auto" in last_card
+    assert "flex-direction: column" in last_card
+    two_col = _block(css, ".two-col {")
+    assert "align-items: stretch" in two_col
+    two_child = _block(css, ".two-col > .panel,")
+    assert "display: flex" in two_child
+    assert "flex-direction: column" in two_child
+    assert "height: 100%" in two_child
+    onboarding = _block(css, ".onboarding-channels {")
+    assert "align-items: stretch" in onboarding
+    channel = _block(css, ".onboarding-channels > .channel-card {")
+    assert "display: flex" in channel and "height: 100%" in channel
+    assert "align-items: start" not in two_col and "align-items: start" not in onboarding
+
+
+def test_web_menu_pages_have_no_big_heading(client, helpers):
+    helpers.register(client, "g8d-menu@example.com")
+    for path in ("/app/status", "/app/onboarding", "/app/farm", "/app/logs",
+                 "/app/recognition", "/app/collect", "/app/friends"):
+        body = client.get(path).text
+        assert "<h1" not in body, f"{path} 仍存在顶部大标题"
+        assert re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", body) == [], f"{path} 出现内联脚本"
+
+
+# ================================================================ 5) 版本 / 手册
+def test_version_0_2_6():
+    app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
+    assert '"versionCode": 1000007' in app
+    assert '"versionName": "0.2.6"' in app
+
+
+def test_manual_01_synced_for_gate8d():
+    doc = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
+    for token in ("Gate 8D", "音频保活", "定位保活（不打断视频）", "keep_alive_mode",
+                  "geoLocationManager.on('locationChange'", "BackgroundMode.LOCATION",
+                  "不上报", "绑定状态", "隧道状态", "业务状态", "本次时长", "累计时长",
+                  "下行流量", "累计流量", "仅显示占用量", "align-items: stretch",
+                  "极简顶栏"):
+        assert token in doc, f"手册 01 缺少 {token}"
+    readme = _text(ROOT / "docs" / "manual" / "README.md")
+    for token in ("绑定状态", "隧道状态", "业务状态", "音频保活", "定位保活", "模式"):
+        assert token in readme, f"手册 README 缺少 {token}"

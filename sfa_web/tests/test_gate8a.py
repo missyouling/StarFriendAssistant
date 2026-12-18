@@ -32,18 +32,20 @@ def _text(path: Path) -> str:
 
 
 # ================================================================ 1) KeepAlive 保活
-def test_keepalive_removed_silent_mode_and_keeps_mix_session():
+def test_keepalive_audio_stable_without_mix_session():
     src = _text(ETS / "service" / "KeepAlive.ets")
     # 禁止实际调用（注释里的说明不算）
     assert "renderer.setSilentModeAndMixWithOthers(true);" not in src
-    assert "CONCURRENCY_MIX_WITH_OTHERS" in src
-    assert "activateAudioSession" in src
-    assert "deactivateAudioSession" in src
+    # Gate 8D：混音并发 API 一并移除，恢复 Gate 5 默认焦点活跃播放
+    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
+    assert "activateAudioSession" not in src
+    assert "deactivateAudioSession" not in src
     # 真实 8kHz ±1 底噪流保留
     assert "SAMPLE_RATE: number = 8000" in src
     assert "DITHER_AMPLITUDE: number = 1" in src
     assert "view[i] = (i % 2 === 0) ? DITHER_AMPLITUDE : -DITHER_AMPLITUDE;" in src
     assert "backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK" in src
+    assert "backgroundTaskManager.BackgroundMode.LOCATION" in src
 
 
 def test_frpc_config_sets_pool_count_and_watchdog():
@@ -60,6 +62,7 @@ def test_frpc_config_sets_pool_count_and_watchdog():
 def test_hap_manifest_still_has_audio_playback():
     manifest = _text(ROOT / "sfa_harmony" / "entry" / "src" / "main" / "module.json5")
     assert "audioPlayback" in manifest
+    assert "location" in manifest
 
 
 # ================================================================ 2) FarmTab 同步

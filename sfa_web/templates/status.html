@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% block title %}服务状态 · {{ app_name }}{% endblock %}
-{% block heading %}服务状态{% endblock %}
 
 {% block content %}
 {# 默认主页：与鸿蒙 App 连接页（ConnectTab）完全一致的信息层级与视觉语言。
@@ -21,36 +20,36 @@
         </div>
         <div class="status-cols">
           <div class="status-col">
-            <span class="k">绑定</span>
-            <span class="v" id="stateBind">{{ '已绑定' if bound else '未绑定' }}</span>
+            <span class="k">绑定状态</span>
+            <span class="v {{ 'ok' if bound else 'bad' }}" id="stateBind">{{ '已绑定' if bound else '未绑定' }}</span>
           </div>
           <div class="status-col">
-            <span class="k">本地</span>
-            <span class="v {{ 'ok' if status.online else '' }}" id="stateLocal">{{ '运行中' if status.online else '未启动' }}</span>
+            <span class="k">隧道状态</span>
+            <span class="v {{ 'ok' if status.online else 'bad' }}" id="stateLocal">{{ '运行中' if status.online else '未启动' }}</span>
           </div>
           <div class="status-col">
             <span class="k">服务端</span>
-            <span class="v {{ 'ok' if status.online else '' }}" id="stateServer">{{ '在线' if status.online else '离线' }}</span>
+            <span class="v {{ 'ok' if status.online else 'bad' }}" id="stateServer">{{ '在线' if status.online else '离线' }}</span>
           </div>
         </div>
       </div>
     </section>
 
-    {# 2. 任务指标三栏卡：在线人数 / 活动任务 / 业务（含绿灰状态指示灯） #}
+    {# 2. 任务指标三栏卡：在线人数 / 活动任务 / 业务状态（绿=正常，红=异常/停止，纯文字无圆点） #}
     <section class="panel" id="taskStatusPanel">
       <div class="panel-body">
         <div class="stat-row">
           <div class="stat">
             <span class="stat-label">在线人数</span>
-            <span class="stat-value mono" id="monOnline">0</span>
+            <span class="stat-value mono bad" id="monOnline">0</span>
           </div>
           <div class="stat">
             <span class="stat-label">活动任务</span>
-            <span class="stat-value mono" id="monParallel">0 / 8</span>
+            <span class="stat-value mono bad" id="monParallel">0 / 8</span>
           </div>
           <div class="stat">
-            <span class="stat-label">业务</span>
-            <span class="stat-value"><span class="status-dot" id="monBusinessDot"></span><span id="monBusiness">关闭</span></span>
+            <span class="stat-label">业务状态</span>
+            <span class="stat-value bad" id="monBusiness">已停止</span>
           </div>
         </div>
       </div>
@@ -62,7 +61,7 @@
         <h2>实时监测</h2>
         <span class="spacer"></span>
         <span class="hint mono" id="monPhase">阶段：--</span>
-        <span class="hint mono" id="monSession">本次在线 00:00:00</span>
+        <span class="hint mono" id="monSession">本次时长 00:00:00</span>
       </div>
       <div class="panel-body">
         <div class="legend">
@@ -86,19 +85,19 @@
         </div>
         <div class="kpi-grid kpi-six">
           <div class="kpi">
-            <span class="kpi-label">本次在线时长</span>
+            <span class="kpi-label">本次时长</span>
             <span class="kpi-value mono" id="monSessionValue">00:00:00</span>
           </div>
           <div class="kpi">
-            <span class="kpi-label">累计在线时长</span>
+            <span class="kpi-label">累计时长</span>
             <span class="kpi-value mono" id="monTotal">00:00:00</span>
           </div>
           <div class="kpi">
-            <span class="kpi-label">本次下行流量</span>
-            <span class="kpi-value mono" id="monSessionDown" title="本次下行流量由手机端隧道统计上报">—</span>
+            <span class="kpi-label">下行流量</span>
+            <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">—</span>
           </div>
           <div class="kpi">
-            <span class="kpi-label">累计下行流量</span>
+            <span class="kpi-label">累计流量</span>
             <span class="kpi-value mono" id="monDown">0 B</span>
           </div>
           <div class="kpi">
@@ -107,7 +106,7 @@
           </div>
           <div class="kpi">
             <span class="kpi-label">内存占用</span>
-            <span class="kpi-value mono" id="monMem">0.0 MB / 0.0%</span>
+            <span class="kpi-value mono" id="monMem">0.0 MB</span>
           </div>
         </div>
         <p class="monitor-note">CPU 曲线来自服务端 /api/v1/metrics 实时采样（约 2.5 秒一点，保留最近 60 点）；延迟竖条为每次心跳的真实往返耗时，仅本页在前台时刷新。</p>

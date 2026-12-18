@@ -1,8 +1,8 @@
+import { abilityAccessCtrl, common, Permissions, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
-import { wantAgent, WantAgent } from '@kit.AbilityKit';
-import { common } from '@kit.AbilityKit';
+import { geoLocationManager } from '@kit.LocationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 
@@ -16,6 +16,10 @@ const BUFFER_SECONDS: number = 2;
 /** 极小非零底噪，避免全零 PCM 被系统判定为无效播放而冻结长时任务。 */
 const DITHER_AMPLITUDE: number = 1;
 const VOLUME: number = 0.001;
+/** 定位保活：极低频上报（秒），仅维持 LOCATION 长时任务活跃，不上报坐标。 */
+const LOCATION_INTERVAL_SECONDS: number = 10;
+const MODE_AUDIO: string = 'audio';
+const MODE_LOCATION: string = 'location';
 
 export enum KeepAliveState {
   OFF = 'OFF',
@@ -28,53 +32,81 @@ export enum KeepAliveState {
 export class KeepAliveStatus {
   state: KeepAliveState = KeepAliveState.OFF;
   detail: string = '';
+  mode: string = '';
 }
 
 /**
- * 后台保活：AVSession + AUDIO_PLAYBACK 长时任务 + 极低功耗静音渲染。
+ * 后台保活（Gate 8D 双模式）：
+ *  - audio（默认）：恢复 Gate 5 验证过的 AVSession + AUDIO_PLAYBACK 长时任务 + 8kHz ±1 底噪流。
+ *    Gate 6B/8A 引入的 AudioSessionManager 混音并发（concurrency 混音）会让鸿蒙 RMS
+ *    把本流判成非活跃焦点流，退后台/锁屏后冻结进程导致隧道断联；Gate 8D 彻底移除该路径，
+ *    音频模式严格回到默认焦点活跃播放（来电/语音打断后自动恢复）。
+ *  - location：动态申请定位权限 → 注册极低频省电定位监听（只维持长时任务活跃，
+ *    不读取、不记录、不上报任何坐标）→ BackgroundMode.LOCATION 长时任务；
+ *    不占用音频焦点、不打断手机视频/音乐。
  *
- * 硬约束（缺一不可，顺序也不能错）：
- *  1. module.json5 的 abilities 必须声明 backgroundModes: ["audioPlayback"]；
- *  2. 必须先创建并激活 AVSession 并置 PLAYBACK_STATE_PLAY，再申请长时任务，
- *     最后才启动 AudioRenderer —— 顺序颠倒会被系统判定为"无真实播放"而冻结；
- *  3. 必须监听 audioInterrupt，被打断后自动恢复，否则来电/语音后保活失效；
- *  4. 绝不持有 runningLock：待机功耗会失控；
- *  5. **混音防抢焦点（Gate 6B / Gate 8A 修正）**：静音流不能把手机正在播放的视频/音乐踢停 ——
- *      - AudioSessionManager.activateAudioSession({ concurrencyMode: CONCURRENCY_MIX_WITH_OTHERS })；
- *      - 被打断时只做自身恢复，绝不向系统抢占媒体焦点。
- *  6. **绝不调用 renderer.setSilentModeAndMixWithOthers(true)（Gate 8A P0 修复）**：
- *      该 API 会让系统把本流判定为「静音流」，鸿蒙 RMS 在锁屏几分钟后直接冻结进程，
- *      隧道随之断联（Gate 5 时没有这个调用，长驻稳定）。混音并发只靠第 5 条的
- *      activateAudioSession 实现，并用真实 ±1 底噪 PCM 保证流是「活跃播放」。
+ * 注意顺序：音频模式必须先建立 AVSession 并置 PLAYBACK_STATE_PLAY，再申请长时任务，
+ * 最后启动 AudioRenderer；定位模式先启动定位监听，再申请 LOCATION 长时任务。
  */
 export class KeepAlive {
   private static status: KeepAliveStatus = new KeepAliveStatus();
+  private static mode: string = MODE_AUDIO;
+  private static activeMode: string = '';
   private static renderer: audio.AudioRenderer | null = null;
   private static session: avSession.AVSession | null = null;
-  private static sessionManager: audio.AudioSessionManager | null = null;
-  /** 是否已成功启用混音并发（用于状态文案与停止时反激活）。 */
-  private static mixing: boolean = false;
   private static context: common.UIAbilityContext | null = null;
   private static writeTimer: number = -1;
   private static buffer: ArrayBuffer = new ArrayBuffer(0);
+  private static locationListening: boolean = false;
 
   static current(): KeepAliveStatus {
     return KeepAlive.status;
+  }
+
+  /** 当前选定的保活模式（audio / location），由设置页持久化后在 Index 初始化。 */
+  static getMode(): string {
+    return KeepAlive.mode;
+  }
+
+  static setMode(mode: string): void {
+    KeepAlive.mode = mode === MODE_LOCATION ? MODE_LOCATION : MODE_AUDIO;
   }
 
   private static set(state: KeepAliveState, detail: string): void {
     KeepAlive.status = new KeepAliveStatus();
     KeepAlive.status.state = state;
     KeepAlive.status.detail = detail;
-    hilog.info(DOMAIN, TAG, 'state=%{public}s detail=%{public}s', state, detail);
+    KeepAlive.status.mode = KeepAlive.activeMode.length > 0 ? KeepAlive.activeMode : KeepAlive.mode;
+    hilog.info(DOMAIN, TAG, 'state=%{public}s mode=%{public}s detail=%{public}s',
+      state, KeepAlive.status.mode, detail);
   }
 
-  static async start(context: common.UIAbilityContext): Promise<KeepAliveStatus> {
-    if (KeepAlive.status.state === KeepAliveState.ACTIVE) {
+  /**
+   * 启动保活。mode 为空时使用 KeepAlive.mode（与设置页持久化的保活方式一致）；
+   * 若当前已有另一种模式在运行，会先完整停止旧模式再按新方式平滑重启。
+   */
+  static async start(context: common.UIAbilityContext, mode: string = ''): Promise<KeepAliveStatus> {
+    const target: string = (mode.length > 0 ? mode : KeepAlive.mode) === MODE_LOCATION
+      ? MODE_LOCATION : MODE_AUDIO;
+    if (KeepAlive.status.state === KeepAliveState.ACTIVE && KeepAlive.activeMode === target) {
       return KeepAlive.status;
     }
+    if (KeepAlive.activeMode.length > 0 || KeepAlive.renderer !== null || KeepAlive.session !== null
+      || KeepAlive.locationListening) {
+      await KeepAlive.stop(context);
+    }
+    KeepAlive.mode = target;
     KeepAlive.context = context;
-    KeepAlive.set(KeepAliveState.STARTING, '正在激活');
+    KeepAlive.activeMode = target;
+    if (target === MODE_LOCATION) {
+      return KeepAlive.startLocation(context);
+    }
+    return KeepAlive.startAudio(context);
+  }
+
+  // ---------------------------------------------------------------- 音频保活（Gate 5 稳定路径）
+  private static async startAudio(context: common.UIAbilityContext): Promise<KeepAliveStatus> {
+    KeepAlive.set(KeepAliveState.STARTING, '正在激活音频保活');
 
     // 步骤 1：AVSession 先就位（系统据此判断"确实在播放"）
     try {
@@ -84,15 +116,15 @@ export class KeepAlive {
       return KeepAlive.status;
     }
 
-    // 步骤 2：申请长时任务
+    // 步骤 2：申请 AUDIO_PLAYBACK 长时任务
     try {
-      await KeepAlive.requestContinuousTask(context);
+      await KeepAlive.requestContinuousTask(context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK);
     } catch (error) {
       KeepAlive.set(KeepAliveState.FAILED, '长时任务申请失败：' + Redactor.clean((error as Error).message));
       return KeepAlive.status;
     }
 
-    // 步骤 3：最后启动渲染（先开启混音并发，再启动静音流，避免抢走视频焦点）
+    // 步骤 3：最后启动 8kHz ±1 底噪渲染
     try {
       await KeepAlive.startRenderer();
     } catch (error) {
@@ -100,31 +132,8 @@ export class KeepAlive {
       return KeepAlive.status;
     }
 
-    KeepAlive.set(KeepAliveState.ACTIVE,
-      KeepAlive.mixing ? '已激活（8kHz 静音 · 混音不打断视频）' : '已激活（8kHz 静音）');
+    KeepAlive.set(KeepAliveState.ACTIVE, '已激活（8kHz 音频保活）');
     return KeepAlive.status;
-  }
-
-  /**
-   * 开启混音并发会话：允许本 App 的静音流与其他媒体（视频/音乐）同时播放，
-   * 而不是抢占音频焦点把正在播放的视频踢停。不支持的设备安全降级。
-   */
-  private static async activateMixSession(): Promise<void> {
-    try {
-      const manager: audio.AudioSessionManager = audio.getAudioManager().getSessionManager();
-      const strategy: audio.AudioSessionStrategy = {
-        concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS,
-      };
-      await manager.activateAudioSession(strategy);
-      KeepAlive.sessionManager = manager;
-      KeepAlive.mixing = true;
-      hilog.info(DOMAIN, TAG, 'audio session mix-with-others activated');
-    } catch (error) {
-      // 旧设备/旧系统不支持混音会话时降级为默认会话；底噪 PCM 仍持续写入
-      KeepAlive.mixing = false;
-      hilog.warn(DOMAIN, TAG, 'mix session unavailable: %{public}s',
-        Redactor.clean((error as Error).message));
-    }
   }
 
   private static async ensureSession(context: common.UIAbilityContext): Promise<void> {
@@ -147,7 +156,10 @@ export class KeepAlive {
     KeepAlive.session = session;
   }
 
-  private static async requestContinuousTask(context: common.UIAbilityContext): Promise<void> {
+  private static async requestContinuousTask(
+    context: common.UIAbilityContext,
+    mode: backgroundTaskManager.BackgroundMode,
+  ): Promise<void> {
     const agent: WantAgent = await wantAgent.getWantAgent({
       wants: [{
         bundleName: context.abilityInfo.bundleName,
@@ -157,8 +169,7 @@ export class KeepAlive {
       requestCode: 0,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
     });
-    await backgroundTaskManager.startBackgroundRunning(
-      context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
+    await backgroundTaskManager.startBackgroundRunning(context, mode, agent);
   }
 
   private static async startRenderer(): Promise<void> {
@@ -180,27 +191,13 @@ export class KeepAlive {
       rendererInfo: rendererInfo,
     });
     await renderer.setVolume(VOLUME);
-
-    // Gate 8A P0：绝不调用 setSilentModeAndMixWithOthers(true)。
-    // 它会让系统把本流判成静音流，锁屏几分钟后 RMS 冻结进程 → 隧道断联。
-    // 混音并发由 activateMixSession()（CONCURRENCY_MIX_WITH_OTHERS）保证；
-    // 流本身是真实 ±1 底噪 PCM（非全零），系统判定为活跃播放，不会被回收。
-    await KeepAlive.activateMixSession();
-
     await renderer.start();
 
-    // 打断恢复：仅在系统确实要求暂停/恢复时处理自身流；绝不反过来抢占媒体焦点。
+    // 打断恢复：来电/语音结束后必须重新 start 并刷新 AVSession，
+    // 否则长时任务会因"无真实播放"被系统撤销。
     renderer.on('audioInterrupt', (event: audio.InterruptEvent) => {
-      hilog.info(DOMAIN, TAG, 'interrupt type=%{public}d hint=%{public}d',
-        event.forceType, event.hintType);
-      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_NONE) {
-        return;
-      }
-      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME
-          || event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE
-          || event.forceType === audio.InterruptForceType.INTERRUPT_FORCE) {
-        KeepAlive.recoverAfterInterrupt();
-      }
+      hilog.info(DOMAIN, TAG, 'interrupt type=%{public}d', event.forceType);
+      KeepAlive.recoverAfterInterrupt();
     });
 
     KeepAlive.renderer = renderer;
@@ -239,10 +236,12 @@ export class KeepAlive {
   }
 
   private static async recoverAfterInterrupt(): Promise<void> {
+    if (KeepAlive.activeMode !== MODE_AUDIO) {
+      return;
+    }
     try {
       const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
       if (renderer !== null) {
-        await KeepAlive.activateMixSession();
         await renderer.start();
       }
       if (KeepAlive.session !== null) {
@@ -254,12 +253,94 @@ export class KeepAlive {
         await KeepAlive.session.activate();
       }
       if (KeepAlive.context !== null) {
-        await KeepAlive.requestContinuousTask(KeepAlive.context);
+        await KeepAlive.requestContinuousTask(
+          KeepAlive.context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK);
       }
-      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复（混音模式）');
+      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复');
     } catch (error) {
       KeepAlive.set(KeepAliveState.FAILED, '打断恢复失败：' + Redactor.clean((error as Error).message));
     }
+  }
+
+  // ---------------------------------------------------------------- 定位长任务保活
+  private static async requestLocationPermissions(context: common.UIAbilityContext): Promise<boolean> {
+    const manager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+    const foreground: Permissions[] = [
+      'ohos.permission.APPROXIMATELY_LOCATION',
+      'ohos.permission.LOCATION',
+    ];
+    const foregroundResult = await manager.requestPermissionsFromUser(context, foreground);
+    let foregroundGranted: boolean = false;
+    for (let i = 0; i < foregroundResult.authResults.length; i++) {
+      if (foregroundResult.authResults[i] === 0) {
+        foregroundGranted = true;
+      }
+    }
+    if (!foregroundGranted) {
+      return false;
+    }
+    const background: Permissions[] = ['ohos.permission.LOCATION_IN_BACKGROUND'];
+    const backgroundResult = await manager.requestPermissionsFromUser(context, background);
+    for (let i = 0; i < backgroundResult.authResults.length; i++) {
+      if (backgroundResult.authResults[i] === 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static stopLocationListener(): void {
+    if (!KeepAlive.locationListening) {
+      return;
+    }
+    KeepAlive.locationListening = false;
+    try {
+      geoLocationManager.off('locationChange');
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'off locationChange failed: %{public}s',
+        Redactor.clean((error as Error).message));
+    }
+  }
+
+  private static async startLocation(context: common.UIAbilityContext): Promise<KeepAliveStatus> {
+    KeepAlive.set(KeepAliveState.STARTING, '正在申请定位权限与定位保活');
+    try {
+      const granted: boolean = await KeepAlive.requestLocationPermissions(context);
+      if (!granted) {
+        KeepAlive.set(KeepAliveState.FAILED, '定位权限未授予，无法启用定位保活');
+        return KeepAlive.status;
+      }
+    } catch (error) {
+      KeepAlive.set(KeepAliveState.FAILED, '定位权限申请失败：' + Redactor.clean((error as Error).message));
+      return KeepAlive.status;
+    }
+
+    try {
+      const request: geoLocationManager.ContinuousLocationRequest = {
+        interval: LOCATION_INTERVAL_SECONDS,
+        locationScenario: geoLocationManager.PowerConsumptionScenario.LOW_POWER_CONSUMPTION,
+      };
+      // 仅用于维持 LOCATION 长时任务处于"正在使用定位"状态；
+      // 回调内不读取、不记录、不上报任何坐标，系统回调值直接丢弃。
+      const listener = (_location: geoLocationManager.Location): void => {
+      };
+      geoLocationManager.on('locationChange', request, listener);
+      KeepAlive.locationListening = true;
+    } catch (error) {
+      KeepAlive.set(KeepAliveState.FAILED, '定位监听启动失败：' + Redactor.clean((error as Error).message));
+      return KeepAlive.status;
+    }
+
+    try {
+      await KeepAlive.requestContinuousTask(context, backgroundTaskManager.BackgroundMode.LOCATION);
+    } catch (error) {
+      KeepAlive.stopLocationListener();
+      KeepAlive.set(KeepAliveState.FAILED, '定位长时任务申请失败：' + Redactor.clean((error as Error).message));
+      return KeepAlive.status;
+    }
+
+    KeepAlive.set(KeepAliveState.ACTIVE, '已激活（定位长时任务 · 不打断视频）');
+    return KeepAlive.status;
   }
 
   static async stop(context: common.UIAbilityContext): Promise<void> {
@@ -267,6 +348,8 @@ export class KeepAlive {
       clearInterval(KeepAlive.writeTimer);
       KeepAlive.writeTimer = -1;
     }
+    // 立即注销定位监听：绝不在停止后继续持有定位（也避免系统判定持续使用定位）。
+    KeepAlive.stopLocationListener();
     try {
       if (KeepAlive.renderer !== null) {
         await KeepAlive.renderer.stop();
@@ -275,15 +358,6 @@ export class KeepAlive {
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'renderer stop failed');
-    }
-    try {
-      if (KeepAlive.sessionManager !== null) {
-        await KeepAlive.sessionManager.deactivateAudioSession();
-        KeepAlive.sessionManager = null;
-      }
-      KeepAlive.mixing = false;
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'deactivateAudioSession failed');
     }
     try {
       if (KeepAlive.session !== null) {
@@ -298,6 +372,7 @@ export class KeepAlive {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'stopBackgroundRunning failed');
     }
+    KeepAlive.activeMode = '';
     KeepAlive.set(KeepAliveState.OFF, '已关闭');
   }
 }

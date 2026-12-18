@@ -213,7 +213,8 @@ def test_sidebar_top_aligned_with_main_content_baseline():
     assert "height: var(--topbar-h)" in topbar
     rail = css[css.index(".rail {"):]
     rail = rail[:rail.index("}")]
-    assert "margin-top: calc(var(--topbar-h) + var(--s4))" in rail
+    # Gate 8D：顶栏去大标题后，左侧栏与右上角顶栏按钮顶部共用同一基准线
+    assert "margin-top: 0;" in rail
     # 移动端横向布局时不需要偏移
     assert "margin-top: 0" in css
 

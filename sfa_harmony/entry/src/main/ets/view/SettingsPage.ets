@@ -16,6 +16,7 @@ export struct SettingsPage {
   @Link hostIp: string;
   @Link port: string;
   @Link keepAlive: boolean;
+  @Link keepAliveMode: string;
   @Link autoReconnect: boolean;
   @State private theme: string = 'orbital';
 
@@ -108,10 +109,46 @@ export struct SettingsPage {
           Column({ space: Space.x2 }) {
             this.GroupLabel('后台与自动重连')
             Column() {
-              this.ToggleRow('后台音频保活', '息屏保持隧道在线',
+              this.ToggleRow('后台保活', '息屏保持隧道在线',
                 this.keepAlive, (value: boolean) => {
                   this.keepAlive = value;
                 })
+              Divider().color(Color2.separator).margin({ left: Space.x4 })
+              Column({ space: Space.x3 }) {
+                Column({ space: 2 }) {
+                  Text('后台保活方式')
+                    .fontSize(Type.body).fontColor(Color2.label)
+                  Text('音频保活稳定；定位保活不打断视频播放，且不上报坐标')
+                    .fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+                Row({ space: Space.x2 }) {
+                  Text('音频保活')
+                    .fontSize(Type.caption)
+                    .fontColor(this.keepAliveMode === 'audio' ? Color2.accent : Color2.labelSecondary)
+                    .fontWeight(this.keepAliveMode === 'audio' ? FontWeight.Medium : FontWeight.Normal)
+                    .textAlign(TextAlign.Center)
+                    .layoutWeight(1)
+                    .height(40)
+                    .borderRadius(Radius.field)
+                    .backgroundColor(this.keepAliveMode === 'audio' ? Color2.accentSoft : Color2.raised)
+                    .onClick(() => { this.keepAliveMode = 'audio'; })
+                  Text('定位保活（不打断视频）')
+                    .fontSize(Type.caption)
+                    .fontColor(this.keepAliveMode === 'location' ? Color2.accent : Color2.labelSecondary)
+                    .fontWeight(this.keepAliveMode === 'location' ? FontWeight.Medium : FontWeight.Normal)
+                    .textAlign(TextAlign.Center)
+                    .layoutWeight(1)
+                    .height(40)
+                    .borderRadius(Radius.field)
+                    .backgroundColor(this.keepAliveMode === 'location' ? Color2.accentSoft : Color2.raised)
+                    .onClick(() => { this.keepAliveMode = 'location'; })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: Space.x4, right: Space.x4, top: Space.x3, bottom: Space.x3 })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
               this.ToggleRow('自动重连隧道', '断网或切换网络后自动恢复',
                 this.autoReconnect, (value: boolean) => {

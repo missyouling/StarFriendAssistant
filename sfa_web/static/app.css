@@ -45,8 +45,8 @@ a:hover { text-decoration: underline; }
 .rail {
   position: sticky;
   top: var(--s6);
-  /* Gate 8C：与右侧首张主卡片严丝合缝对齐（顶栏 44 + 主列 gap 16） */
-  margin-top: calc(var(--topbar-h) + var(--s4));
+  /* Gate 8D：去掉顶栏大标题后，左侧栏与右上角顶栏按钮顶部共用同一基准线 */
+  margin-top: 0;
   align-self: start;
   display: flex;
   flex-direction: column;
@@ -132,15 +132,10 @@ a:hover { text-decoration: underline; }
 .topbar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--s2);
   height: var(--topbar-h);
   padding: 0;
-}
-.topbar h1 {
-  font-size: 19px;
-  font-weight: 600;
-  margin: 0;
-  letter-spacing: -.01em;
 }
 .topbar .spacer { flex: 1; }
 .topbar-form { margin: 0; display: inline-flex; }
@@ -786,12 +781,22 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   text-align: center;
 }
 
-/* 种植页：参数与订单并排，信息层级清晰 */
+/* 种植页 / 识别页：参数与订单并排；gate8D：同一网格内卡片等高、底边对齐 */
 .two-col {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
   gap: var(--s4);
-  align-items: start;
+  align-items: stretch;
+}
+.two-col > .panel,
+.two-col > .card,
+.two-col > .mini-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.two-col > .panel > .panel-body {
+  flex: 1 1 auto;
 }
 /* Gate 8C · 自动种植顶部控制卡：左侧标题/徽章 + 单行动态条，右侧操作按钮组 */
 .action-bar-body {
@@ -956,7 +961,15 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s4);
-  align-items: start;
+  align-items: stretch;
+}
+.onboarding-channels > .channel-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.onboarding-channels > .channel-card > .panel-body {
+  flex: 1 1 auto;
 }
 .channel-card .channel-lead {
   margin: 0 0 var(--s3);
@@ -1091,7 +1104,7 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr);
   gap: var(--s4);
-  align-items: start;
+  align-items: stretch;
 }
 .status-main,
 .status-side {
@@ -1099,9 +1112,20 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   flex-direction: column;
   gap: var(--s4);
   min-width: 0;
+  height: 100%;
+}
+/* 两列最后一张卡片自动吃掉剩余高度，保证同一网格底边严格齐平 */
+.status-main > .panel:last-of-type,
+.status-side > .panel:last-child {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
 }
 @media (max-width: 1080px) {
   .status-layout { grid-template-columns: 1fr; }
+  .status-main, .status-side { height: auto; }
+  .status-main > .panel:last-of-type,
+  .status-side > .panel:last-child { flex: 0 0 auto; }
 }
 
 .status-hero .panel-body { display: flex; flex-direction: column; gap: var(--s3); }
@@ -1141,8 +1165,11 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .status-col .k { font-size: 11.5px; color: var(--label-tertiary); }
 .status-col .v { font-size: 13px; font-weight: 500; color: var(--label-secondary); }
 .status-col .v.ok { color: var(--ok); }
+.status-col .v.bad { color: var(--danger); }
 
 .status-main .stat-row .stat-value { font-size: 20px; }
+.status-main .stat-value.ok { color: var(--ok); }
+.status-main .stat-value.bad { color: var(--danger); }
 .status-main .stat-value:empty { min-height: 1em; }
 
 .kpi-grid.kpi-six { grid-template-columns: repeat(3, minmax(0, 1fr)); }

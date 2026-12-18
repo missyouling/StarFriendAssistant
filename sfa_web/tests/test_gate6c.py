@@ -43,11 +43,11 @@ def test_connect_page_has_task_status_and_monitor_panel(client, helpers):
     _login(client, helpers)
     body = client.get("/app/connect").text
     for marker in ('id="taskStatusPanel"', 'id="monitorPanel"', 'id="monOnline"',
-                   'id="monParallel"', 'id="monBusiness"', 'id="monBusinessDot"',
+                   'id="monParallel"', 'id="monBusiness"',
                    'id="monCanvas"', 'id="monCpu"', 'id="monMem"', 'id="monTotal"',
                    'id="monDown"', 'id="monSession"', "/static/monitor.js?v="):
         assert marker in body, f"连接页缺少 {marker}"
-    for label in ("在线人数", "活动任务", "实时监测", "累计在线时长", "累计下行流量",
+    for label in ("在线人数", "活动任务", "业务状态", "实时监测", "累计时长", "累计流量",
                   "CPU 占用", "内存占用"):
         assert label in body, f"连接页缺少文案 {label}"
     # 旧的上行/下行网速展示已移除
@@ -71,9 +71,10 @@ def test_status_page_has_task_metrics_and_topbar_is_clean(client, helpers):
     """Gate 8B：在线人数/活动任务/业务指示灯回归「服务状态」页内，顶栏不再挂状态胶囊。"""
     _login(client, helpers)
     body = client.get("/app/connect").text
-    for marker in ('id="monOnline"', 'id="monParallel"', 'id="monBusinessDot"',
+    for marker in ('id="monOnline"', 'id="monParallel"',
                    'id="monBusiness"', 'id="statusHero"'):
         assert marker in body, f"服务状态页缺少 {marker}"
+    assert 'id="monBusinessDot"' not in body, "Gate 8D：业务状态只显示纯文字，不再有圆点指示灯"
     js = _static("monitor.js")
     for token in ("online_devices", "parallel_max", "business_active", "farm_enabled",
                   "taskStrip", "taskAction"):

@@ -40,16 +40,23 @@
 
   function paintStats(d) {
     var online = $('monOnline');
-    if (online) { online.textContent = String(d.online_devices || 0); }
+    var onlineCount = Number(d.online_devices) || 0;
+    if (online) {
+      online.textContent = String(onlineCount);
+      online.className = 'stat-value mono ' + (onlineCount > 0 ? 'ok' : 'bad');
+    }
     var parallel = $('monParallel');
+    var parallelCount = Number(d.parallel) || 0;
     if (parallel) {
-      parallel.textContent = (d.parallel || 0) + ' / ' + (d.parallel_max || 0);
+      parallel.textContent = parallelCount + ' / ' + (d.parallel_max || 0);
+      parallel.className = 'stat-value mono ' + (parallelCount > 0 ? 'ok' : 'bad');
     }
     var on = !!(d.business_active || d.farm_enabled);
-    var dot = $('monBusinessDot');
-    if (dot) { dot.className = 'status-dot' + (on ? ' on' : ''); }
     var biz = $('monBusiness');
-    if (biz) { biz.textContent = on ? '开启' : '关闭'; }
+    if (biz) {
+      biz.textContent = on ? '运行中' : '已停止';
+      biz.className = 'stat-value ' + (on ? 'ok' : 'bad');
+    }
     var phase = $('monPhase');
     if (phase) {
       var p = d.phase || (d.task && d.task.phase) || '';
@@ -71,18 +78,17 @@
   function paintMonitor(d) {
     var cpu = Number(d.server_cpu_pct) || 0;
     var memUsed = Number(d.server_mem_used_mb) || 0;
-    var memPct = Number(d.server_mem_pct) || 0;
     var cpuEl = $('monCpu');
     if (cpuEl) { cpuEl.textContent = cpu.toFixed(1) + ' %'; }
     var memEl = $('monMem');
-    if (memEl) { memEl.textContent = memUsed.toFixed(1) + ' MB / ' + memPct.toFixed(1) + '%'; }
+    if (memEl) { memEl.textContent = memUsed.toFixed(1) + ' MB'; }
     var cpuLegend = $('monCpuLegend');
     if (cpuLegend) { cpuLegend.textContent = fmtRatePct(cpu); }
     paintHeartbeats(d);
 
     var session = $('monSession');
     if (session) {
-      session.textContent = '本次在线 ' + fmtHms(d.session_online_seconds);
+      session.textContent = '本次时长 ' + fmtHms(d.session_online_seconds);
     }
     var sessionValue = $('monSessionValue');
     if (sessionValue) { sessionValue.textContent = fmtHms(d.session_online_seconds); }

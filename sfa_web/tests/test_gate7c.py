@@ -163,8 +163,9 @@ def test_web_monitor_has_uptime_bars_and_no_mem_curve():
     # 曲线只画 CPU：不再读取 mem_pct 参与 drawSeries
     assert "drawSeries(history, function (p) { return Number(p.mem_pct)" not in js
     assert "memMax" not in js
-    # 内存只在 KPI 以 MB / % 展示
-    assert "memUsed.toFixed(1) + ' MB / ' + memPct.toFixed(1) + '%'" in js
+    # 内存只在 KPI 以占用量 MB 展示（Gate 8D：不再显示百分比）
+    assert "memUsed.toFixed(1) + ' MB'" in js
+    assert "' MB / '" not in js
 
 
 def test_harmony_connect_tab_renders_heartbeat_bars_and_cpu_only_chart():
@@ -175,8 +176,9 @@ def test_harmony_connect_tab_renders_heartbeat_bars_and_cpu_only_chart():
     # 内存曲线已移除：只画 CPU
     assert "this.memHist" not in src
     assert "drawSeries(ctx, this.memHist" not in src
-    # 内存 KPI 以 MB / % 展示
-    assert "' MB / '" in src
+    # 内存 KPI 仅显示占用 MB（Gate 8D：删除百分比）
+    assert "this.serverMemUsedMb.toFixed(1) + ' MB'" in src
+    assert "' MB / '" not in src
     # 心跳上报带 RTT
     assert "pingRtt(" in src
     assert "this.lastPingRtt" in src

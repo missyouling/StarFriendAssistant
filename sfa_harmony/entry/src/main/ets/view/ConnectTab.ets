@@ -27,10 +27,10 @@ import { AppIcon } from './Icons';
  *
  * Gate 6B 调整（对齐截图标注）：
  *  - 右上角按钮顺序：扫码 → 设置 → 电源；
- *  - 三栏卡片文案：「在线人数 / 活动任务 / 业务（带状态指示灯）」；
+ *  - 三栏卡片文案：「在线人数 / 活动任务 / 业务状态（纯文字无圆点）」；
  *  - 「实时任务状态卡片」移到「实时监测」面板下方；
  *  - 实时监测改为服务端真实 CPU/内存曲线（消费 server_metrics_history）、
- *    本次/累计在线时长、本次/累计下行流量、CPU/内存 KPI；
+ *    本次/累计时长、下行/累计流量、CPU/内存 KPI；
  *  - 心跳 POST /api/v1/link/ping 按增量 delta 上报 online_seconds / down_bytes，仅前台运行。
  *
  * Gate 7A：
@@ -66,7 +66,6 @@ export struct ConnectTab {
   @State private serverCpuPct: number = 0;
   @State private serverMemUsedMb: number = 0;
   @State private serverMemTotalMb: number = 0;
-  @State private serverMemPct: number = 0;
   @State private totalDownBytes: number = 0;     // 累计下行（含未上报增量）
   @State private totalOnlineSec: number = 0;     // 累计在线（含未上报增量）
 
@@ -476,7 +475,6 @@ export struct ConnectTab {
     this.serverCpuPct = m.server_cpu_pct;
     this.serverMemUsedMb = m.server_mem_used_mb;
     this.serverMemTotalMb = m.server_mem_total_mb;
-    this.serverMemPct = m.server_mem_pct;
     const history: ServerMetricPoint[] = m.server_metrics_history || [];
     const cpu: number[] = [];
     const start: number = history.length > 60 ? history.length - 60 : 0;
@@ -786,7 +784,7 @@ export struct ConnectTab {
     return pad(h) + ':' + pad(m) + ':' + pad(s);
   }
 
-  /** 本次在线时长：优先用本地隧道开启时长；未启动本地隧道时用服务端 session_online_seconds。 */
+  /** 本次时长：优先用本地隧道开启时长；未启动本地隧道时用服务端 session_online_seconds。 */
   private sessionDurationText(): string {
     const sec: number = this.durationSec > 0 ? this.durationSec : this.metrics.session_online_seconds;
     return this.hmsText(sec);
@@ -903,19 +901,19 @@ export struct ConnectTab {
 
             Row() {
               Column({ space: 3 }) {
-                Text('绑定').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text('绑定状态').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.paired ? '已绑定' : '未绑定')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(this.paired ? Color2.label : Color2.labelSecondary)
+                  .fontColor(this.paired ? Color2.ok : Color2.danger)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
               Column({ space: 3 }) {
-                Text('本地').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text('隧道状态').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.phase === TunnelPhase.RUNNING ? '运行中' : '未启动')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.labelSecondary)
+                  .fontColor(this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.danger)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -924,7 +922,7 @@ export struct ConnectTab {
                 Text('服务端').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.serverOnline ? '在线' : '离线')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(this.serverOnline ? Color2.ok : Color2.labelSecondary)
+                  .fontColor(this.serverOnline ? Color2.ok : Color2.danger)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -970,7 +968,7 @@ export struct ConnectTab {
                 Text('在线人数').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(String(this.metrics.online_devices))
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(this.metrics.online_devices > 0 ? Color2.ok : Color2.labelSecondary)
+                  .fontColor(this.metrics.online_devices > 0 ? Color2.ok : Color2.danger)
                   .fontFeature('"tnum" on')
               }
               .layoutWeight(1)
@@ -980,24 +978,17 @@ export struct ConnectTab {
                 Text('活动任务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.metrics.parallel + '/' + this.metrics.parallel_max)
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
+                  .fontColor(this.metrics.parallel > 0 ? Color2.ok : Color2.danger)
                   .fontFeature('"tnum" on')
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
               Column({ space: 3 }) {
-                Text('业务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Row({ space: Space.x2 }) {
-                  Circle()
-                    .width(8)
-                    .height(8)
-                    .fill(this.businessOn() ? Color2.ok : Color2.labelTertiary)
-                  Text(this.businessOn() ? '开启' : '关闭')
-                    .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                    .fontColor(this.businessOn() ? Color2.ok : Color2.labelTertiary)
-                }
-                .alignItems(VerticalAlign.Center)
+                Text('业务状态').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.businessOn() ? '运行中' : '已停止')
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
+                  .fontColor(this.businessOn() ? Color2.ok : Color2.danger)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -1010,12 +1001,12 @@ export struct ConnectTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 实时监测面板：服务端 CPU/内存曲线 + 本次/累计在线时长 + 4 项 KPI
+          // 实时监测面板：服务端 CPU 曲线 + 本次/累计时长 + 下行/累计流量 + 6 项 KPI
           Column({ space: Space.x3 }) {
             Row() {
               Text('实时监测').fontSize(Type.caption).fontColor(Color2.labelSecondary)
               Blank()
-              Text('本次在线 ' + this.sessionDurationText())
+              Text('本次时长 ' + this.sessionDurationText())
                 .fontSize(Type.micro)
                 .fontColor(Color2.labelTertiary)
                 .fontFeature('"tnum" on')
@@ -1079,10 +1070,10 @@ export struct ConnectTab {
 
             Divider().color(Color2.separator)
 
-            // 累计在线时长 + 累计下行流量
+            // 累计时长 + 下行流量
             Row({ space: Space.x3 }) {
               Column({ space: 3 }) {
-                Text('累计在线时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text('累计时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.totalDurationText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
@@ -1092,7 +1083,7 @@ export struct ConnectTab {
               .alignItems(HorizontalAlign.Start)
 
               Column({ space: 3 }) {
-                Text('本次下行（服务端→客户端）').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text('下行流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.bytesText(this.downTotal))
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
@@ -1106,7 +1097,7 @@ export struct ConnectTab {
             // 底部 4 项 KPI
             Row({ space: Space.x3 }) {
               Column({ space: 3 }) {
-                Text('累计下行流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text('累计流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.bytesText(this.totalDownBytes))
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
@@ -1127,7 +1118,7 @@ export struct ConnectTab {
 
               Column({ space: 3 }) {
                 Text('内存占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.serverMemUsedMb.toFixed(1) + ' MB / ' + this.serverMemPct.toFixed(1) + '%')
+                Text(this.serverMemUsedMb.toFixed(1) + ' MB')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')

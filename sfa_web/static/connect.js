@@ -42,11 +42,11 @@
     var el = document.getElementById(id);
     if (!el) return;
     el.textContent = text;
-    el.className = 'v' + (ok ? ' ok' : '');
+    el.className = 'v ' + (ok ? 'ok' : 'bad');
   }
 
   function paint(data) {
-    // 返回体由 /api/v1/link/status 提供：{ ok, state, online, device, server_time }
+    // 返回体由 /api/v1/link/status 提供：{ ok, state, online, bound, device, server_time }
     if (!data || typeof data.online !== 'boolean') return;
     var online = data.online;
     // 未绑定（含仅有占位设备的账号）：明确显示「未绑定 / 等待扫码绑定」
@@ -59,7 +59,7 @@
     setText('stateTitle', online ? '隧道在线' : (bound ? '等待手机上线' : '等待扫码绑定'));
     var dot = document.getElementById('stateDot');
     if (dot) dot.className = 'hero-dot ' + (online ? 'on' : 'wait');
-    setText('stateBind', bound ? '已绑定' : '未绑定');
+    setState('stateBind', bound ? '已绑定' : '未绑定', bound);
     setState('stateLocal', online ? '运行中' : '未启动', online);
     setState('stateServer', online ? '在线' : '离线', online);
 

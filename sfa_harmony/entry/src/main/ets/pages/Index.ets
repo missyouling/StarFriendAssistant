@@ -1,11 +1,13 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Color2, Type, Radius, Space, ThemeStore } from '../common/Theme';
+import { Redactor } from '../common/Redactor';
 import { SettingsStore } from '../service/Storage';
 import { NetworkWatcher } from '../service/NetworkWatcher';
 import { Credential } from '../service/Credential';
 import { TunnelBridge } from '../service/TunnelBridge';
-import { KeepAlive } from '../service/KeepAlive';
+import { KeepAlive, KeepAliveState } from '../service/KeepAlive';
+import { RuntimeState } from '../service/RuntimeState';
 import { TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
@@ -34,6 +36,7 @@ struct Index {
   @State private hostIp: string = '';
   @State private port: string = '42555';
   @State private keepAlive: boolean = true;
+  @State private keepAliveMode: string = 'audio';
   @State private autoReconnect: boolean = true;
   @State private reloadKey: number = 0;
   /** 主题键：themeKey 变化触发整棵子树重建，使所有 Color2 取值重新计算。 */
@@ -64,6 +67,9 @@ struct Index {
     this.hostIp = SettingsStore.getString('host_ip', '');
     this.port = SettingsStore.getString('hdc_port', '42555');
     this.keepAlive = SettingsStore.getBool('keep_alive', true);
+    this.keepAliveMode = SettingsStore.getString('keep_alive_mode', 'audio') === 'location'
+      ? 'location' : 'audio';
+    KeepAlive.setMode(this.keepAliveMode);
     this.autoReconnect = SettingsStore.getBool('auto_reconnect', true);
     const savedTheme: string = SettingsStore.getString('theme', 'orbital');
     ThemeStore.set(savedTheme);
@@ -145,6 +151,7 @@ struct Index {
     await SettingsStore.put('host_ip', this.hostIp);
     await SettingsStore.put('hdc_port', this.port);
     await SettingsStore.put('keep_alive', this.keepAlive);
+    await SettingsStore.put('keep_alive_mode', this.keepAliveMode);
     await SettingsStore.put('auto_reconnect', this.autoReconnect);
   }
 
@@ -152,15 +159,21 @@ struct Index {
     const hostChanged: boolean = this.hostIp !== SettingsStore.getString('host_ip', '');
     const portChanged: boolean = this.port !== SettingsStore.getString('hdc_port', '42555');
     const keepAliveChanged: boolean = this.keepAlive !== SettingsStore.getBool('keep_alive', true);
+    const keepAliveModeChanged: boolean = this.keepAliveMode
+      !== SettingsStore.getString('keep_alive_mode', 'audio');
     await this.persist();
     this.showSettings = false;
     const ctx = getContext(this) as common.UIAbilityContext;
-    if (keepAliveChanged) {
+    if (keepAliveChanged || keepAliveModeChanged) {
+      const runtime: RuntimeState = RuntimeState.get();
       if (this.keepAlive) {
         try {
-          await KeepAlive.start(ctx);
+          const status = await KeepAlive.start(ctx, this.keepAliveMode);
+          runtime.keepAlive = status.state;
+          runtime.keepAliveDetail = status.state === KeepAliveState.ACTIVE ? '' : status.detail;
         } catch (error) {
-          // 保活失败由连接页展示
+          runtime.keepAlive = KeepAliveState.FAILED;
+          runtime.keepAliveDetail = Redactor.clean((error as Error).message);
         }
       } else {
         try {
@@ -168,6 +181,8 @@ struct Index {
         } catch (error) {
           // 忽略
         }
+        runtime.keepAlive = KeepAliveState.OFF;
+        runtime.keepAliveDetail = '';
       }
     }
     if ((hostChanged || portChanged) && TunnelBridge.status().phase === TunnelPhase.RUNNING) {
@@ -230,6 +245,7 @@ struct Index {
           hostIp: this.hostIp,
           port: this.port,
           keepAlive: this.keepAlive,
+          keepAliveMode: this.keepAliveMode,
           autoReconnect: this.autoReconnect,
           onBack: () => { this.handleSettingsBack(); },
           onThemeChange: (name: string) => { this.applyTheme(name); },

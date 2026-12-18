@@ -12,12 +12,13 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------- 音频混音防抢焦点
-def test_keepalive_mix_with_others_apis():
+# ---------------------------------------------------------------- 音频 + 定位双模式保活
+def test_keepalive_audio_and_location_modes():
     src = _text(ETS / "service" / "KeepAlive.ets")
-    assert "CONCURRENCY_MIX_WITH_OTHERS" in src
-    assert "activateAudioSession" in src
-    assert "deactivateAudioSession" in src
+    # Gate 8D：彻底移除混音并发路径（会让 RMS 误判非活跃焦点流并冻结进程）
+    assert "CONCURRENCY_MIX_WITH_OTHERS" not in src
+    assert "activateAudioSession" not in src
+    assert "deactivateAudioSession" not in src
     # Gate 8A P0：绝不能再调用 setSilentModeAndMixWithOthers(true)（注释里的说明不算）
     # 会被 RMS 判成静音流，锁屏几分钟后冻结进程导致隧道断联
     code_lines = [line for line in src.splitlines()
@@ -28,8 +29,13 @@ def test_keepalive_mix_with_others_apis():
     assert "SAMPLE_RATE_8000" in src
     assert "SAMPLE_RATE: number = 8000" in src
     assert "setInterval" in src
-    # 混音失败必须安全降级（try/catch），不能阻断保活
     assert "catch (error)" in src
+    # Gate 8D：定位长任务保活
+    assert "BackgroundMode.LOCATION" in src
+    assert "geoLocationManager.on('locationChange'" in src
+    assert "geoLocationManager.off('locationChange')" in src
+    assert "LOCATION_IN_BACKGROUND" in src
+    assert "APPROXIMATELY_LOCATION" in src
 
 
 # ---------------------------------------------------------------- 4 Tab 导航
@@ -68,12 +74,21 @@ def test_connect_topbar_order_scan_settings_power():
     assert i_scan < i_settings < i_power, "右上角顺序必须为 扫码 → 设置 → 电源"
 
 
-def test_connect_three_metric_labels_and_business_dot():
+def test_connect_three_metric_labels_and_business_status():
     src = _text(ETS / "view" / "ConnectTab.ets")
     assert "Text('在线人数')" in src
     assert "Text('活动任务')" in src
-    assert "Text('业务')" in src
-    assert "this.businessOn() ? Color2.ok : Color2.labelTertiary" in src
+    assert "Text('业务状态')" in src
+    assert "Text('绑定状态')" in src and "Text('隧道状态')" in src
+    # Gate 8D：业务状态纯文字、无圆点指示灯；正常绿 / 异常红
+    assert "Text('业务')" not in src
+    assert "Text(this.businessOn() ? '运行中' : '已停止')" in src
+    assert "this.businessOn() ? Color2.ok : Color2.danger" in src
+    assert "this.metrics.parallel > 0 ? Color2.ok : Color2.danger" in src
+    assert "this.metrics.online_devices > 0 ? Color2.ok : Color2.danger" in src
+    assert "this.paired ? Color2.ok : Color2.danger" in src
+    assert "this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.danger" in src
+    assert "this.serverOnline ? Color2.ok : Color2.danger" in src
     # 旧文案已移除
     assert "Text('在线')" not in src
     assert "Text('并行')" not in src
@@ -89,11 +104,13 @@ def test_connect_monitor_after_metrics_and_task_status_below_monitor():
 
 def test_connect_monitor_has_server_curves_and_kpis():
     src = _text(ETS / "view" / "ConnectTab.ets")
-    for label in ("CPU 占用", "内存占用", "本次下行", "累计下行流量", "累计在线时长", "本次在线"):
+    for label in ("CPU 占用", "内存占用", "下行流量", "累计流量", "累计时长", "本次时长"):
         assert label in src, f"监测面板缺少 {label}"
+    for gone in ("本次下行", "累计下行流量", "累计在线时长", "本次在线时长"):
+        assert gone not in src, f"监测面板仍含旧文案 {gone}"
     assert "server_metrics_history" in src
     assert "server_cpu_pct" in src
-    assert "server_mem_pct" in src
+    assert "server_mem_used_mb" in src
     assert "total_down_bytes" in src
     assert "total_online_seconds" in src
     assert "linkPing(" in src

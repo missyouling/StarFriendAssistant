@@ -18,9 +18,9 @@
         "startWindowIcon": "$media:app_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
-        // 长时任务类型必须在此声明，否则 startBackgroundRunning 直接被拒，
-        // 表现就是"一进后台/息屏隧道就断"（frpc 进程被系统回收）。
-        "backgroundModes": ["audioPlayback"],
+        // 长时任务类型必须在此声明，否则 startBackgroundRunning 直接被拒。
+        // Gate 8D：audioPlayback（稳定音频保活）+ location（定位长任务保活，不打断视频播放）。
+        "backgroundModes": ["audioPlayback", "location"],
         "skills": [
           {
             "entities": ["entity.system.home"],
@@ -32,7 +32,22 @@
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },
       { "name": "ohos.permission.GET_NETWORK_INFO" },
-      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" }
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
+      {
+        "name": "ohos.permission.APPROXIMATELY_LOCATION",
+        "reason": "$string:reason_approximately_location",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+      },
+      {
+        "name": "ohos.permission.LOCATION",
+        "reason": "$string:reason_location",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+      },
+      {
+        "name": "ohos.permission.LOCATION_IN_BACKGROUND",
+        "reason": "$string:reason_location_background",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "always" }
+      }
     ]
   }
 }

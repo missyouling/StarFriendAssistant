@@ -147,24 +147,25 @@ def test_recognition_is_secondary_entry_from_farm(client, helpers):
 def test_status_page_matches_app_connect_hierarchy(client, helpers):
     _register(client, helpers, "g8b-status@example.com", bind=True)
     body = client.get("/app/status").text
-    # 顶部状态主卡：绑定 / 本地 / 服务端
+    # 顶部状态主卡：绑定状态 / 隧道状态 / 服务端
     for marker in ('id="statusHero"', 'id="stateTitle"', 'id="stateBind"',
                    'id="stateLocal"', 'id="stateServer"'):
         assert marker in body, f"状态主卡缺少 {marker}"
-    for label in ("绑定", "本地", "服务端"):
+    for label in ("绑定状态", "隧道状态", "服务端"):
         assert label in body
-    # 任务指标三栏卡
+    # 任务指标三栏卡（Gate 8D：业务状态纯文字无指示灯）
     for marker in ('id="taskStatusPanel"', 'id="monOnline"', 'id="monParallel"',
-                   'id="monBusinessDot"', 'id="monBusiness"'):
+                   'id="monBusiness"'):
         assert marker in body, f"任务指标卡缺少 {marker}"
-    for label in ("在线人数", "活动任务", "业务"):
+    assert 'id="monBusinessDot"' not in body
+    for label in ("在线人数", "活动任务", "业务状态"):
         assert label in body
     # 统一监测面板：仅 CPU 曲线 + 心跳延迟条 + 6 项 KPI
     for marker in ('id="monitorPanel"', 'id="monCanvas"', 'id="hbPanel"', 'id="hbBars"',
                    'id="hbRtt"', 'id="hbUptime"', 'id="monSessionValue"', 'id="monTotal"',
                    'id="monSessionDown"', 'id="monDown"', 'id="monCpu"', 'id="monMem"'):
         assert marker in body, f"监测面板缺少 {marker}"
-    for label in ("本次在线时长", "累计在线时长", "本次下行流量", "累计下行流量",
+    for label in ("本次时长", "累计时长", "下行流量", "累计流量",
                   "CPU 占用", "内存占用"):
         assert label in body, f"KPI 缺少 {label}"
     # 仅 CPU 曲线：内存不得再有图例/曲线文案

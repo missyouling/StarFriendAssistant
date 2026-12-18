@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,9 +117,10 @@ def test_connect_tab_stops_polling_and_bumps_epoch_before_claim():
     assert "text.indexOf('STALE_AUTH') >= 0" in connect
 
 
-def test_farm_tab_ignores_stale_auth_and_version_is_0_2_5():
+def test_farm_tab_ignores_stale_auth_and_version_is_at_least_0_2_5():
     farm = _text(ETS / "view" / "FarmTab.ets")
     assert "text.indexOf('STALE_AUTH') >= 0" in farm
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000006' in app
-    assert '"versionName": "0.2.5"' in app
+    code = int(re.search(r'"versionCode":\s*(\d+)', app).group(1))
+    assert code >= 1000006
+    assert '"versionName"' in app

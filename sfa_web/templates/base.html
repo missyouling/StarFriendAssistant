@@ -33,10 +33,8 @@
   </aside>
 
   <main class="main">
-    {# 极简顶栏：左侧页面标题，右上角仅保留「主题切换 + 退出」两个按钮 #}
+    {# 极简顶栏：不再放大标题，右上角仅保留「主题切换 + 退出」两个按钮 #}
     <header class="topbar">
-      <h1>{% block heading %}{% endblock %}</h1>
-      <span class="spacer"></span>
       <button class="btn ghost sm theme-toggle" type="button" id="themeToggle"
               data-theme-toggle aria-label="切换界面主题" title="切换到鸿蒙晴昼">
         <svg class="theme-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
