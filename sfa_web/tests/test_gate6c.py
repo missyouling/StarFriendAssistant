@@ -23,8 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _login(client, helpers, email="g6c@example.com"):
+    """注册并完成设备认领：Gate 8B 起 /app/connect 仅已绑定用户才落到服务状态页。"""
     response, _ = helpers.register(client, email)
     assert response.status_code in (302, 303), response.text
+    claim = client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket(email)})
+    assert claim.status_code == 200, claim.text
 
 
 def _static(name: str) -> str:
@@ -64,15 +67,20 @@ def test_connect_page_monitor_js_is_external_and_csp_safe(client, helpers):
     assert "Math.random" not in js
 
 
-def test_topbar_has_online_activity_business(client, helpers):
+def test_status_page_has_task_metrics_and_topbar_is_clean(client, helpers):
+    """Gate 8B：在线人数/活动任务/业务指示灯回归「服务状态」页内，顶栏不再挂状态胶囊。"""
     _login(client, helpers)
     body = client.get("/app/connect").text
-    for marker in ('id="topOnline"', 'id="topParallel"', 'id="topBusiness"'):
-        assert marker in body, f"顶栏缺少 {marker}"
-    js = _static("topbar.js")
+    for marker in ('id="monOnline"', 'id="monParallel"', 'id="monBusinessDot"',
+                   'id="monBusiness"', 'id="statusHero"'):
+        assert marker in body, f"服务状态页缺少 {marker}"
+    js = _static("monitor.js")
     for token in ("online_devices", "parallel_max", "business_active", "farm_enabled",
-                  "业务开启", "业务关闭"):
-        assert token in js, f"topbar.js 缺少 {token}"
+                  "taskStrip", "taskAction"):
+        assert token in js, f"monitor.js 缺少 {token}"
+    # 顶栏不得再出现旧状态胶囊
+    for gone in ('id="topOnline"', 'id="topParallel"', 'id="topBusiness"', 'id="topTunnel"'):
+        assert gone not in body
 
 
 def test_farm_js_consumes_crop_minutes():

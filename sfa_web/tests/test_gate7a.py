@@ -412,6 +412,8 @@ def test_upgrade_snapshot_idle_done_when_current(env):
 # ---------------------------------------------------------------- 5) Web / App 静态校验
 def test_web_connect_page_has_release_card_and_external_script(client, helpers):
     helpers.register(client, "r10@example.com")
+    # 绑定设备后 /app/connect 兼容跳转到服务状态默认主页（内含升级卡片）
+    client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket("r10@example.com")})
     body = client.get("/app/connect").text
     for marker in ('id="clientReleasePanel"', 'id="btnPushUpgrade"', 'id="relLatest"',
                    'id="relDevice"', 'id="relStatus"', "/static/release.js?v="):

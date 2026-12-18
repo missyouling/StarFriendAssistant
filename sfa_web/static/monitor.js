@@ -55,6 +55,17 @@
       var p = d.phase || (d.task && d.task.phase) || '';
       phase.textContent = '阶段：' + (p || '--');
     }
+    var action = d.current_action || '空闲';
+    var strip = $('taskStrip');
+    if (strip) {
+      if (action && action !== '空闲') {
+        strip.hidden = false;
+        var actionEl = $('taskAction');
+        if (actionEl) { actionEl.textContent = action; }
+      } else {
+        strip.hidden = true;
+      }
+    }
   }
 
   function paintMonitor(d) {
@@ -73,8 +84,15 @@
     if (session) {
       session.textContent = '本次在线 ' + fmtHms(d.session_online_seconds);
     }
+    var sessionValue = $('monSessionValue');
+    if (sessionValue) { sessionValue.textContent = fmtHms(d.session_online_seconds); }
     var total = $('monTotal');
     if (total) { total.textContent = fmtHms(d.total_online_seconds); }
+    var sessionDown = $('monSessionDown');
+    if (sessionDown) {
+      var sbytes = Number(d.session_down_bytes);
+      sessionDown.textContent = isFinite(sbytes) && sbytes > 0 ? fmtBytes(sbytes) : '—';
+    }
     var down = $('monDown');
     if (down) { down.textContent = fmtBytes(d.total_down_bytes); }
 
@@ -249,11 +267,9 @@
   });
   window.addEventListener('resize', function () { draw(); });
 
-  // 主题切换后曲线颜色需重新取语义色
-  document.querySelectorAll('[data-theme-set]').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      setTimeout(function () { draw(); }, 60);
-    });
+  // 主题切换后曲线颜色需重新取语义色（topbar.js 单按钮切换后派发事件）
+  document.addEventListener('sfa-theme-change', function () {
+    setTimeout(function () { draw(); }, 60);
   });
 
   if (!document.hidden) {

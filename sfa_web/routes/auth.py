@@ -19,14 +19,14 @@ def _field(form, key: str) -> str:
 
 
 def _landing(user: dict | None) -> str:
-    return "/app/connect" if user else "/"
+    return "/app" if user else "/"
 
 
 @router.get("/")
 async def index(request: Request):
     user = deps.current_user(request)
     if user:
-        return RedirectResponse("/app/connect", status_code=303)
+        return RedirectResponse("/app", status_code=303)
     return ui.render(request, "login.html")
 
 
@@ -69,7 +69,7 @@ async def login(request: Request):
     db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
     db.audit("user.login", actor_type="user", actor_id=user["id"], target=email, ip=ip)
 
-    target = "/app/connect" if user["disclaimer_version"] == config.get().disclaimer_version else "/disclaimer"
+    target = "/app" if user["disclaimer_version"] == config.get().disclaimer_version else "/disclaimer"
     response = RedirectResponse(target, status_code=303)
     deps.set_session(response, user)
     return response
@@ -109,7 +109,7 @@ async def register(request: Request):
         return fail(str(exc))
 
     user = db.q1("SELECT * FROM users WHERE id = ?", (user_id,))
-    response = RedirectResponse("/app/connect", status_code=303)
+    response = RedirectResponse("/app", status_code=303)
     deps.set_session(response, user)
     return response
 
@@ -183,4 +183,4 @@ async def disclaimer_ack(request: Request):
           (config.get().disclaimer_version, db.now(), user["id"]))
     db.audit("disclaimer.ack", actor_type="user", actor_id=user["id"],
              detail=config.get().disclaimer_version, ip=security.client_ip(request))
-    return RedirectResponse("/app/connect", status_code=303)
+    return RedirectResponse("/app", status_code=303)

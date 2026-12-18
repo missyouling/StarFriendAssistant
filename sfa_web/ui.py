@@ -23,7 +23,7 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
         "public_url": cfg.public_url,
     }
     # 全局注入隧道在线状态：所有页面顶栏与各页看板读同一个值，
-    # 彻底消除「/app/connect 说在线、/app/farm 说离线」的分裂。
+    # 彻底消除「/app/status 说在线、/app/farm 说离线」的分裂。
     payload.setdefault("tunnel_online", _tunnel_online(request))
     # 静态资源版本号：按文件内容 hash，改了就换 URL，
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。

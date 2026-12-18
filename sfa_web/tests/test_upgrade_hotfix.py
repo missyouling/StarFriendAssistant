@@ -337,7 +337,7 @@ def test_release_js_no_blocking_dialogs_and_has_progress():
 
 
 def test_connect_template_copy_fixed():
-    html = (ROOT / "sfa_web" / "templates" / "connect.html").read_text(encoding="utf-8")
+    html = (ROOT / "sfa_web" / "templates" / "status.html").read_text(encoding="utf-8")
     assert "星友助手会被重启" in html
     assert "鸿蒙星空会被重启" not in html
 

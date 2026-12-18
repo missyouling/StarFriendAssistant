@@ -34,7 +34,7 @@
     <button class="primary" type="submit">我已阅读并同意</button>
   </form>
   {% else %}
-  <p class="hint"><a href="{{ '/app/connect' if user else '/' }}">返回</a></p>
+  <p class="hint"><a href="{{ '/app' if user else '/' }}">返回</a></p>
   {% endif %}
 </div>
 {% endblock %}

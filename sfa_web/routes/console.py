@@ -1,7 +1,12 @@
-"""登录后的页面：连接、应用功能配置、下载。
+"""登录后的页面：连接向导、服务状态、自动种植、好友采集/添加、运行日志与下载。
 
 页面只负责渲染与表单落库，执行在 `adapter/runner.py`；任务状态与日志一律走
-`/api/v1/*`，保证 Web 与安卓端看到的是同一份数据。
+`/api/v1/*`，保证 Web 与 App 看到的是同一份数据。
+
+Gate 8B 导航与分流：
+  - `/app` 是登录后的统一入口：未完成绑定 → `/app/onboarding`（连接向导）；
+    已完成绑定 → `/app/status`（服务状态默认主页）。
+  - `/app/connect` 保留兼容，一律指向 `/app/status`。
 """
 from __future__ import annotations
 
@@ -43,33 +48,58 @@ def _guard(request: Request):
     return user, None
 
 
-@router.get("/connect")
-async def connect(request: Request):
+def _home_target(user_id: int) -> str:
+    """登录后的默认落地页：未绑定先去连接向导，已绑定进服务状态。"""
+    return "/app/status" if tunnel.is_bound(user_id) else "/app/onboarding"
+
+
+@router.get("")
+@router.get("/")
+async def home(request: Request):
     user, redirect = _guard(request)
     if redirect:
         return redirect
+    return RedirectResponse(_home_target(user["id"]), status_code=303)
+
+
+@router.get("/connect")
+async def connect_legacy(request: Request):
+    """旧「连接与隧道」入口：登录后一律指向新的服务状态默认主页。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return RedirectResponse("/app/status", status_code=303)
+
+
+@router.get("/status")
+async def status_page(request: Request):
+    """服务状态默认主页：与鸿蒙 App 连接页同层级、同配色、同视觉语言。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    if not tunnel.is_bound(user["id"]):
+        return RedirectResponse("/app/onboarding", status_code=303)
 
     device = tunnel.device_for(user["id"]) or tunnel.allocate_port(user["id"])
     ticket = tunnel.issue_ticket(user["id"])
+    link = tunnel.link_status(user["id"])
     return ui.render(
         request,
-        "connect.html",
+        "status.html",
         user=user,
         device=device,
         ticket=ticket,
-        status=tunnel.link_status(user["id"]),
-        last_seen_text=_fmt_ts(
-            ((tunnel.link_status(user["id"]) or {}).get("device") or {}).get("last_seen_at")
-        ),
+        status=link,
+        last_seen_text=_fmt_ts((link.get("device") or {}).get("last_seen_at")),
         qr_svg=qr.svg(ticket["payload"]),
         tunnel_mode=config.frp_auth_mode(),
-        active="connect",
+        active="status",
     )
 
 
 @router.get("/onboarding")
 async def onboarding_page(request: Request):
-    """双通道新手向导：通道 A 星友助手（UDID 自动签发）+ 通道 B 备用 frp助手。"""
+    """连接向导：通道 A 星友助手（UDID 自动签发）+ 通道 B 备用 frp助手。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect
@@ -96,31 +126,46 @@ async def reconnect(request: Request):
     user = deps.require_user(request)
     tunnel.revoke_device(user["id"])
     tunnel.allocate_port(user["id"])
-    return RedirectResponse("/app/connect", status_code=303)
+    return RedirectResponse("/app/status", status_code=303)
 
 
-@router.get("/status")
-async def status(request: Request):
-    user = deps.require_user(request)
-    payload = tunnel.link_status(user["id"])
-    payload["server_time"] = db.now()
-    return payload
+# ---------------------------------------------------------------- 好友采集 / 添加好友（P2 占位）
 
-
-# ---------------------------------------------------------------- 识别与定位管理
-
-@router.get("/recognition")
-async def recognition_page(request: Request):
-    """识别与定位管理：11 项共享模板、新设备体检、6 项页面基准与重识别。"""
+@router.get("/collect")
+async def collect_page(request: Request):
+    """好友采集：与 App「采集」Tab 对齐的 P2 占位页。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return ui.render(request, "recognition.html", user=user, active="recognition")
+    return ui.render(request, "collect.html", user=user, active="collect")
+
+
+@router.get("/friends")
+async def friends_page(request: Request):
+    """添加好友：仅 Web 端适用的 P2 占位页。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(request, "friends.html", user=user, active="friends")
+
+
+# ---------------------------------------------------------------- 识别与定位管理（自动种植二级入口）
+
+@router.get("/recognition")
+async def recognition_page(request: Request):
+    """识别与定位管理：11 项共享模板、新设备体检、6 项页面基准与重识别。
+
+    不再占一级侧边栏菜单，由「自动种植」页内的二级入口进入；导航高亮父级「自动种植」。
+    """
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(request, "recognition.html", user=user, active="farm")
 
 
 @router.get("/logs")
 async def logs_page(request: Request):
-    """运行日志：实时日志流（东八区时间）+ 诊断图预览。"""
+    """运行日志：唯一的实时日志流（东八区时间）与诊断图查看页。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect

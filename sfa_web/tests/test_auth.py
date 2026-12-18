@@ -7,7 +7,7 @@ from sfa_web import db, features
 def test_register_creates_user_device_and_session(client, helpers):
     response, invite = helpers.register(client, "a@example.com")
     assert response.status_code == 303, response.text
-    assert response.headers["location"] == "/app/connect"
+    assert response.headers["location"] == "/app"
 
     user = db.q1("SELECT * FROM users WHERE email = 'a@example.com'")
     assert user is not None
@@ -68,18 +68,20 @@ def test_login_with_code_after_logout(client, helpers):
     response = client.post("/login", data={"email": "f@example.com", "code": code},
                            follow_redirects=False)
     assert response.status_code == 303
-    assert response.headers["location"] == "/app/connect"
+    assert response.headers["location"] == "/app"
 
 
 def test_logout_invalidates_session(client, helpers):
     helpers.register(client, "g@example.com")
-    assert client.get("/app/connect", follow_redirects=False).status_code == 200
+    assert client.get("/app/onboarding", follow_redirects=False).status_code == 200
     client.post("/logout", follow_redirects=False)
-    assert client.get("/app/connect", follow_redirects=False).status_code == 303
+    assert client.get("/app/onboarding", follow_redirects=False).status_code == 303
 
 
 def test_console_page_hides_secret_material(client, helpers):
     helpers.register(client, "h@example.com")
+    # 绑定设备后 /app/connect 兼容跳转到服务状态默认主页（内含二维码）
+    client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket("h@example.com")})
     body = client.get("/app/connect").text
     assert "<svg" in body  # 二维码是服务端渲染的 SVG
     assert "sfa://bind/" not in body  # 票据不出现在可见文本里

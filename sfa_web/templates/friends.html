@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}添加好友 · {{ app_name }}{% endblock %}
+{% block heading %}添加好友{% endblock %}
+
+{% block content %}
+<section class="panel placeholder-panel">
+  <div class="panel-body">
+    <span class="badge waiting">P2 规划中 · 仅 Web 端适用</span>
+    <h2>添加好友即将开放</h2>
+    <p class="placeholder-lead">
+      在网页端集中维护好友列表（好友编号批量录入、备注与启用开关），供「好友采集」在服务端直接读取。
+      该能力仅在 Web 控制台提供，鸿蒙 App 端不设对应入口。
+    </p>
+    <div class="row">
+      <a class="btn ghost sm" href="/app/status">返回服务状态</a>
+      <a class="btn ghost sm" href="/app/farm">前往自动种植</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

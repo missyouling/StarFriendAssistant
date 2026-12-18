@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}服务状态 · {{ app_name }}{% endblock %}
+{% block heading %}服务状态{% endblock %}
+
+{% block content %}
+{# 默认主页：与鸿蒙 App 连接页（ConnectTab）完全一致的信息层级与视觉语言。
+   左列：状态主卡 → 任务指标三栏 → 统一实时监测 → 实时任务状态条
+   右列：客户端版本与远程升级 → 扫码绑定 / 重置凭证 #}
+<div class="status-layout">
+  <div class="status-main">
+
+    {# 1. 顶部状态主卡：隧道在线/离线 + 绑定 / 本地 / 服务端三栏 #}
+    <section class="panel status-hero" id="statusHero">
+      <div class="panel-body">
+        <div class="hero-line">
+          <span class="hero-dot {{ 'on' if status.online else 'wait' }}" id="stateDot" aria-hidden="true"></span>
+          <h2 class="hero-title" id="stateTitle">{{ '隧道在线' if status.online else '等待手机上线' }}</h2>
+          <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
+            <span class="dot"></span><span id="stateBadgeText">{{ '在线' if status.online else '等待手机上线' }}</span>
+          </span>
+        </div>
+        <div class="status-cols">
+          <div class="status-col">
+            <span class="k">绑定</span>
+            <span class="v" id="stateBind">已绑定</span>
+          </div>
+          <div class="status-col">
+            <span class="k">本地</span>
+            <span class="v {{ 'ok' if status.online else '' }}" id="stateLocal">{{ '运行中' if status.online else '未启动' }}</span>
+          </div>
+          <div class="status-col">
+            <span class="k">服务端</span>
+            <span class="v {{ 'ok' if status.online else '' }}" id="stateServer">{{ '在线' if status.online else '离线' }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    {# 2. 任务指标三栏卡：在线人数 / 活动任务 / 业务（含绿灰状态指示灯） #}
+    <section class="panel" id="taskStatusPanel">
+      <div class="panel-body">
+        <div class="stat-row">
+          <div class="stat">
+            <span class="stat-label">在线人数</span>
+            <span class="stat-value mono" id="monOnline">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">活动任务</span>
+            <span class="stat-value mono" id="monParallel">0 / 8</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">业务</span>
+            <span class="stat-value"><span class="status-dot" id="monBusinessDot"></span><span id="monBusiness">关闭</span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    {# 3. 统一实时监测面板：仅服务端 CPU 曲线 + 心跳延迟竖条 + 6 项 KPI 数字卡（内存仅数字） #}
+    <section class="panel" id="monitorPanel">
+      <div class="panel-head">
+        <h2>实时监测</h2>
+        <span class="spacer"></span>
+        <span class="hint mono" id="monPhase">阶段：--</span>
+        <span class="hint mono" id="monSession">本次在线 00:00:00</span>
+      </div>
+      <div class="panel-body">
+        <div class="legend">
+          <span class="legend-item"><i class="swatch accent"></i>服务端 CPU <b class="mono" id="monCpuLegend">--%</b></span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="monCanvas" height="132" aria-label="服务端 CPU 实时曲线"></canvas>
+        </div>
+        <div class="hb-panel" id="hbPanel">
+          <div class="hb-head">
+            <span class="hb-title">服务端 ↔ 手机延迟心跳</span>
+            <span class="hb-metric mono" id="hbRtt">RTT -- ms</span>
+            <span class="hb-metric muted mono" id="hbUptime">在线率 --%</span>
+          </div>
+          <div class="hb-bars" id="hbBars" role="img" aria-label="最近心跳延迟竖条"></div>
+          <div class="hb-foot">
+            <span>较早</span>
+            <span id="hbWindow">最近 40 次心跳</span>
+            <span>最新</span>
+          </div>
+        </div>
+        <div class="kpi-grid kpi-six">
+          <div class="kpi">
+            <span class="kpi-label">本次在线时长</span>
+            <span class="kpi-value mono" id="monSessionValue">00:00:00</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">累计在线时长</span>
+            <span class="kpi-value mono" id="monTotal">00:00:00</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">本次下行流量</span>
+            <span class="kpi-value mono" id="monSessionDown" title="本次下行流量由手机端隧道统计上报">—</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">累计下行流量</span>
+            <span class="kpi-value mono" id="monDown">0 B</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">CPU 占用</span>
+            <span class="kpi-value mono" id="monCpu">0.0 %</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">内存占用</span>
+            <span class="kpi-value mono" id="monMem">0.0 MB / 0.0%</span>
+          </div>
+        </div>
+        <p class="monitor-note">CPU 曲线来自服务端 /api/v1/metrics 实时采样（约 2.5 秒一点，保留最近 60 点）；延迟竖条为每次心跳的真实往返耗时，仅本页在前台时刷新。</p>
+      </div>
+    </section>
+
+    {# 4. 实时任务状态条：位于监测面板下方，与 App 一致（空闲时自动隐藏） #}
+    <div class="task-strip" id="taskStrip" hidden>
+      <span class="task-pulse" aria-hidden="true"></span>
+      <span class="task-text" id="taskAction">空闲</span>
+    </div>
+  </div>
+
+  <div class="status-side">
+    {# 5. 客户端版本与远程升级 #}
+    <section class="panel" id="clientReleasePanel">
+      <div class="panel-head">
+        <h2>客户端版本与远程升级</h2>
+        <span class="spacer"></span>
+        <span class="badge" id="relBadge">--</span>
+      </div>
+      <div class="panel-body">
+        <div class="meta"><span>服务端最新包</span><span id="relLatest">读取中…</span></div>
+        <div class="meta"><span>手机当前版本</span><span id="relDevice">旧版客户端</span></div>
+        <div class="meta"><span>升级进度</span><span id="relStatus">空闲</span></div>
+        <div class="meta"><span>最近更新</span><span id="relTime">尚无</span></div>
+        <div class="notice" id="relNotice">
+          推送安装期间手机端星友助手会被重启，隧道会短暂断开约 10～30 秒后自动重连。请勿在种植执行中升级。
+        </div>
+        <div class="row">
+          <button class="btn primary-solid" type="button" id="btnPushUpgrade">推送最新客户端到手机</button>
+          <span class="hint" id="relHint"></span>
+        </div>
+      </div>
+    </section>
+
+    {# 6. 扫码绑定 / 重置凭证 #}
+    <section class="panel qr-panel">
+      <div class="panel-head">
+        <h2>扫码绑定</h2>
+        <span class="spacer"></span>
+        <a class="btn ghost sm" href="/app/onboarding">连接向导</a>
+      </div>
+      <div class="panel-body qr-body">
+        <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
+          <div class="qr-plate">{{ qr_svg | safe }}</div>
+          <p class="qr-count">有效期 <span class="mono" id="countdown">--:--</span></p>
+          <a class="qr-refresh" id="qrRefresh" href="/app/status" hidden>二维码已过期，点此刷新</a>
+        </div>
+        <p class="qr-note">用「鸿蒙星友助手」扫描上方二维码即可完成绑定与隧道配置。二维码只含一次性票据，不含任何密钥或服务端参数，扫一次即失效。</p>
+      </div>
+      <div class="panel-body panel-body-flush">
+        <div class="meta"><span>设备名称</span><span>{{ device.name }}</span></div>
+        <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
+        <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
+        <div class="meta"><span>穿透端口</span><span class="mono">{{ device.remote_port }}</span></div>
+        <form method="post" action="/app/reconnect" class="reconnect-form">
+          <button class="btn danger" type="submit">重置隧道凭证（旧凭据立即失效）</button>
+        </form>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>
+<script src="/static/monitor.js?v={{ asset_ver }}"></script>
+<script src="/static/release.js?v={{ asset_ver }}"></script>{% endblock %}

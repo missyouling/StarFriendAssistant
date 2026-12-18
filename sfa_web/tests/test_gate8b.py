@@ -1,0 +1,235 @@
+"""Gate 8B：Web 控制台全局重构（6 菜单 + 极简顶栏 + 与 App 统一的服务状态主页）。
+
+覆盖：
+  1. 左侧导航严格 6 项，识别与定位管理收为自动种植二级入口；
+  2. 顶栏右上角仅保留主题切换（单按钮）+ 退出，无状态胶囊；
+  3. 首页分流：未绑定 → /app/onboarding；已绑定 → /app/status；/app/connect 兼容指向；
+  4. 自动种植页无「最近日志」、开始按钮默认禁用并受隧门控；
+  5. 服务状态主页与 App ConnectTab 同层级：状态主卡（绑定/本地/服务端）、任务三栏、
+     仅 CPU 曲线 + 心跳延迟条 + 6 项 KPI（内存仅数字）、实时任务状态条、升级与扫码区；
+  6. 好友采集 / 添加好友占位页与零内联脚本；
+  7. 手册同步（README / 01 / 02 / 05）。
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _inline_scripts(body: str) -> list[str]:
+    return re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", body)
+
+
+def _register(client, helpers, email: str, *, bind: bool = False):
+    response, _ = helpers.register(client, email)
+    assert response.status_code in (302, 303), response.text
+    if bind:
+        claim = client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket(email)})
+        assert claim.status_code == 200, claim.text
+
+
+# ================================================================ 1) 6 菜单与极简顶栏
+def test_sidebar_has_exactly_six_menu_items():
+    base = _text(ROOT / "sfa_web" / "templates" / "base.html")
+    rail = base[base.index('<aside class="rail"'):base.index("</aside>")]
+    nav = rail[rail.index('<nav class="rail-nav">'):rail.index("</nav>")]
+    anchors = re.findall(r'<a href="(/app[^"]*)"[^>]*>(.*?)</a>', nav, re.S)
+    assert [href for href, _ in anchors] == [
+        "/app/onboarding", "/app/status", "/app/farm",
+        "/app/collect", "/app/friends", "/app/logs",
+    ], f"侧边栏必须严格为 6 项：{anchors}"
+    cleaned = [re.sub(r'<span class="tag">.*?</span>', "", html) for _, html in anchors]
+    labels = [re.sub(r"<[^>]+>", "", html).strip() for html in cleaned]
+    assert labels == ["连接向导", "服务状态", "自动种植", "好友采集", "添加好友", "运行日志"]
+    assert "识别与定位管理" not in nav
+    assert "/app/recognition" not in nav
+
+
+def test_topbar_only_theme_toggle_and_logout(client, helpers):
+    _register(client, helpers, "g8b-top@example.com", bind=True)
+    body = client.get("/app/status").text
+    topbar = body[body.index('<header class="topbar">'):body.index("</header>")]
+    assert len(re.findall(r"<button", topbar)) == 2
+    assert 'data-theme-toggle' in topbar
+    assert 'action="/logout"' in topbar
+    for gone in ("id=\"topTunnel\"", "id=\"topOnline\"", "id=\"topParallel\"",
+                 "id=\"topBusiness\"", "id=\"topAction\"", "btnSamples",
+                 "查看已保存样本与框选", "隧道在线", "隧道离线"):
+        assert gone not in topbar, f"顶栏仍含旧元素 {gone}"
+    js = _text(ROOT / "sfa_web" / "static" / "topbar.js")
+    assert "data-theme-toggle" in js and "星穹温室" in js and "鸿蒙晴昼" in js
+    assert "/api/v1/metrics" not in js
+    # 单按钮一键切换：旧的双按钮 data-theme-set 已彻底移除
+    assert "data-theme-set" not in body
+
+
+# ================================================================ 2) 首页分流
+def test_home_routes_unbound_to_onboarding(client, helpers):
+    assert client.get("/app", follow_redirects=False).status_code == 303
+    _register(client, helpers, "g8b-unbound@example.com")
+    resp = client.get("/app", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/app/onboarding"
+    # 未绑定直接访问 /app/status 也会被带回连接向导
+    status = client.get("/app/status", follow_redirects=False)
+    assert status.status_code == 303
+    assert status.headers["location"] == "/app/onboarding"
+
+
+def test_home_routes_bound_to_status_and_connect_compat(client, helpers):
+    _register(client, helpers, "g8b-bound@example.com", bind=True)
+    resp = client.get("/app", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/app/status"
+    legacy = client.get("/app/connect", follow_redirects=False)
+    assert legacy.status_code == 303
+    assert legacy.headers["location"] == "/app/status"
+    page = client.get("/app/status")
+    assert page.status_code == 200
+    assert "服务状态" in page.text
+
+
+def test_login_lands_on_home_router(client, helpers):
+    _register(client, helpers, "g8b-login@example.com")
+    client.post("/logout", follow_redirects=False)
+    code = helpers.code(client, "g8b-login@example.com", "login")
+    resp = client.post("/login", data={"email": "g8b-login@example.com", "code": code},
+                       follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/app"
+
+
+# ================================================================ 3) 自动种植页
+def test_farm_page_has_no_recent_logs_and_gated_toggle(client, helpers):
+    _register(client, helpers, "g8b-farm@example.com", bind=True)
+    body = client.get("/app/farm").text
+    assert "最近日志" not in body
+    assert 'id="logs"' not in body
+    assert "btn-log-toggle" not in body and "btn-log-clear" not in body
+    # 开始按钮默认 disabled，只有隧道在线才由 JS 解锁
+    assert 'id="btn-toggle" disabled' in body
+    assert 'id="gateHint"' in body
+    assert "识别与定位管理 / 查看已保存样本与框选" in body
+    assert 'href="/app/recognition"' in body
+
+    js = _text(ROOT / "sfa_web" / "static" / "farm.js")
+    for token in ("tunnel_online", "applyGate", "gateHint", "btn-toggle",
+                  "请先在「服务状态」页确认隧道在线",
+                  "已同步手机端最新设置", "已同步网页端最新设置", "EventSource"):
+        assert token in js, f"farm.js 缺少 {token}"
+    for gone in ("$('logs')", "pollLogs", "btn-log-toggle", "btn-log-clear", "renderLogs"):
+        assert gone not in js, f"farm.js 仍含日志模块 {gone}"
+
+
+def test_recognition_is_secondary_entry_from_farm(client, helpers):
+    _register(client, helpers, "g8b-rec@example.com", bind=True)
+    farm = client.get("/app/farm").text
+    assert 'href="/app/recognition"' in farm
+    page = client.get("/app/recognition")
+    assert page.status_code == 200
+    assert 'href="/app/farm"' in page.text
+    assert "返回自动种植" in page.text
+    # 识别页仍完整保留原能力节点
+    for marker in ('id="icons-table"', 'id="btn-preflight"', 'id="pages-list"'):
+        assert marker in page.text
+
+
+# ================================================================ 4) 服务状态主页（与 App 对齐）
+def test_status_page_matches_app_connect_hierarchy(client, helpers):
+    _register(client, helpers, "g8b-status@example.com", bind=True)
+    body = client.get("/app/status").text
+    # 顶部状态主卡：绑定 / 本地 / 服务端
+    for marker in ('id="statusHero"', 'id="stateTitle"', 'id="stateBind"',
+                   'id="stateLocal"', 'id="stateServer"'):
+        assert marker in body, f"状态主卡缺少 {marker}"
+    for label in ("绑定", "本地", "服务端"):
+        assert label in body
+    # 任务指标三栏卡
+    for marker in ('id="taskStatusPanel"', 'id="monOnline"', 'id="monParallel"',
+                   'id="monBusinessDot"', 'id="monBusiness"'):
+        assert marker in body, f"任务指标卡缺少 {marker}"
+    for label in ("在线人数", "活动任务", "业务"):
+        assert label in body
+    # 统一监测面板：仅 CPU 曲线 + 心跳延迟条 + 6 项 KPI
+    for marker in ('id="monitorPanel"', 'id="monCanvas"', 'id="hbPanel"', 'id="hbBars"',
+                   'id="hbRtt"', 'id="hbUptime"', 'id="monSessionValue"', 'id="monTotal"',
+                   'id="monSessionDown"', 'id="monDown"', 'id="monCpu"', 'id="monMem"'):
+        assert marker in body, f"监测面板缺少 {marker}"
+    for label in ("本次在线时长", "累计在线时长", "本次下行流量", "累计下行流量",
+                  "CPU 占用", "内存占用"):
+        assert label in body, f"KPI 缺少 {label}"
+    # 仅 CPU 曲线：内存不得再有图例/曲线文案
+    assert "服务端 CPU 实时曲线" in body
+    assert "内存实时曲线" not in body
+    assert 'id="monMemLegend"' not in body
+    assert 'swatch gold' not in body
+    # 实时任务状态条在监测面板之后
+    assert 'id="taskStrip"' in body
+    assert body.index('id="monitorPanel"') < body.index('id="taskStrip"')
+    # 远程升级 + 扫码绑定 / 重置凭证区，白色二维码底板保留
+    for marker in ('id="clientReleasePanel"', 'id="btnPushUpgrade"', 'id="qrBox"',
+                   'class="qr-plate"', 'action="/app/reconnect"'):
+        assert marker in body, f"服务状态页缺少 {marker}"
+    assert _inline_scripts(body) == []
+    # /app/connect 兼容指向同一页面（票据每次签发不同，比较结构标记而非整页文本）
+    legacy = client.get("/app/connect").text
+    for marker in ('id="statusHero"', 'id="monitorPanel"', 'id="clientReleasePanel"',
+                   'id="qrBox"', 'id="taskStrip"'):
+        assert marker in legacy, f"/app/connect 未指向服务状态页：缺少 {marker}"
+    assert "连接与隧道" not in legacy
+
+
+def test_status_page_monitor_js_draws_cpu_only_and_paints_task_strip():
+    js = _text(ROOT / "sfa_web" / "static" / "monitor.js")
+    assert "drawSeries(history, function (p) { return Number(p.cpu_pct)" in js
+    assert "memMax" not in js
+    assert "paintHeartbeats" in js
+    assert "taskStrip" in js and "taskAction" in js
+    assert "monSessionValue" in js and "monSessionDown" in js
+    assert "sfa-theme-change" in js
+    assert "data-theme-set" not in js
+
+
+def test_status_page_zero_inline_scripts_for_all_pages(client, helpers):
+    _register(client, helpers, "g8b-csp@example.com", bind=True)
+    for path in ("/app/status", "/app/connect", "/app/farm", "/app/logs",
+                 "/app/recognition", "/app/onboarding", "/app/collect", "/app/friends"):
+        body = client.get(path).text
+        assert _inline_scripts(body) == [], f"{path} 存在内联脚本"
+
+
+# ================================================================ 5) 好友采集 / 添加好友占位
+def test_collect_and_friends_placeholder_pages(client, helpers):
+    _register(client, helpers, "g8b-p2@example.com", bind=True)
+    collect = client.get("/app/collect")
+    assert collect.status_code == 200
+    assert "好友采集" in collect.text
+    assert "P2" in collect.text
+    assert "采集" in collect.text
+    friends = client.get("/app/friends")
+    assert friends.status_code == 200
+    assert "添加好友" in friends.text
+    assert "仅 Web 端适用" in friends.text
+
+
+# ================================================================ 6) 手册同步
+def test_manual_synced_for_gate8b():
+    manual = ROOT / "docs" / "manual"
+    readme = _text(manual / "README.md")
+    for token in ("连接向导", "服务状态", "好友采集", "添加好友", "运行日志"):
+        assert token in readme, f"手册 README 缺少 {token}"
+    assert "/app/status" in readme
+    doc01 = _text(manual / "01-连接与保活.md")
+    assert "服务状态" in doc01 and "极简顶栏" in doc01
+    doc02 = _text(manual / "02-自动种植.md")
+    assert "最近日志" not in doc02.split("## 四")[0] or "运行日志" in doc02
+    assert "隧道在线" in doc02
+    doc05 = _text(manual / "05-运行日志与排障.md")
+    assert "唯一" in doc05
+    assert "与自动种植页的最近日志区" not in doc05

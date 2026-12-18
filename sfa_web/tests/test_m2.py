@@ -100,7 +100,9 @@ def test_config_page_redirects_to_recognition(client, helpers):
 def test_download_page_exposes_no_secrets(client, helpers):
     _login(client, helpers, "dl@example.com")
     body = client.get("/app/download").text
-    assert body.count("<svg") == 2
+    # 两个二维码（App 下载 + 绑定票据）；顶栏主题按钮的内联图标不计
+    assert body.count('class="qr-plate"') == 2
+    assert body.count("<svg") >= 2
     for leaked in ("auth.token", "serverAddr", "remote_port", "frp"):
         assert leaked not in body
 

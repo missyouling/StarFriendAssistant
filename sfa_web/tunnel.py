@@ -76,6 +76,24 @@ def device_for(user_id: int) -> dict | None:
     return db.q1("SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0", (user_id,))
 
 
+def is_bound(user_id: int) -> bool:
+    """设备是否已被手机扫码认领（Gate 8B 首页分流依据）。
+
+    allocate_port 在注册时就会预建一条空设备（last_seen_at=0 / rebind_count=0 /
+    tunnel_token_hash 为空），此时只能算「占位」；只有 claim() 写入过令牌或心跳，
+    或重新生成配置后设备仍保留认领痕迹，才算真正完成绑定。
+    """
+    device = device_for(user_id)
+    if not device:
+        return False
+    return bool(
+        int(device["last_seen_at"] or 0)
+        or int(device["rebind_count"] or 0)
+        or (device["tunnel_token_hash"] or "")
+        or (device["tunnel_token_plain"] or "")
+    )
+
+
 def device_by_token(plain: str) -> dict | None:
     if not plain:
         return None

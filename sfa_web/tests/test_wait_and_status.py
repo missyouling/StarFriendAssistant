@@ -158,15 +158,24 @@ def test_base_has_no_inline_script_blocked_by_csp():
     assert inline == [], f"存在被 CSP 拦截的内联脚本: {inline}"
 
 
-def test_topbar_metrics_polling_is_external_script():
-    """顶栏指标轮询必须放在外部静态脚本，随 ?v= 版本号加载。"""
+def test_topbar_is_minimal_theme_toggle_only():
+    """Gate 8B：顶栏只保留主题切换 + 退出，状态胶囊全部回归「服务状态」页内。"""
     base = _template("base.html")
     assert "/static/topbar.js?v=" in base
+    # 顶栏不再出现任何状态胶囊与样本按钮
+    topbar = base[base.index('<header class="topbar">'):base.index("</header>")]
+    for gone in ("topTunnel", "topOnline", "topParallel", "topBusiness", "topAction",
+                 "btnSamples", "隧道在线", "隧道离线", "查看已保存样本与框选"):
+        assert gone not in topbar, f"顶栏仍含 {gone}"
+    assert 'data-theme-toggle' in topbar
+    assert "退出" in topbar
+    # 顶栏只有 2 个按钮：主题切换 + 退出
+    assert len(re.findall(r"<button", topbar)) == 2
     js = _static("topbar.js")
-    for token in ("/api/v1/metrics", "topParallel", "topAction", "topTunnel",
-                  "隧道在线", "隧道离线"):
+    for token in ("data-theme-toggle", "sfa-theme", "orbital", "daylight",
+                  "星穹温室", "鸿蒙晴昼", "sfa-theme-change"):
         assert token in js, f"topbar.js 缺少 {token}"
-    assert "setInterval" in js and "5000" in js
+    assert "/api/v1/metrics" not in js
 
 
 def test_theme_boot_script_is_external_and_before_css():
@@ -185,10 +194,14 @@ def test_connect_js_accepts_status_without_ok_field():
     assert "stateBadge" in js
 
 
-def test_app_status_payload_shape(client, helpers):
-    """/app/status 必须返回 online 布尔与 device，前端据此实时更新徽章。"""
+def test_link_status_payload_shape(client, helpers):
+    """/api/v1/link/status 必须返回 online 布尔与 device，前端据此实时更新徽章。
+
+    Gate 8B 起 /app/status 是服务状态 HTML 默认主页，JSON 状态统一走 /api/v1/link/status。
+    """
     helpers.register(client, "status@example.com")
-    body = client.get("/app/status").json()
+    body = client.get("/api/v1/link/status").json()
+    assert body.get("ok") is True
     assert isinstance(body.get("online"), bool)
     assert "state" in body
     assert body.get("device") is not None
@@ -197,7 +210,12 @@ def test_app_status_payload_shape(client, helpers):
 
 def test_connect_page_badge_has_id_and_polling(client, helpers):
     helpers.register(client, "badge@example.com")
+    client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket("badge@example.com")})
     body = client.get("/app/connect").text
     assert 'id="stateBadge"' in body
     assert 'id="lastSeen"' in body
     assert "/static/connect.js?v=" in body
+    # connect.js 改为轮询统一的 /api/v1/link/status（/app/status 已是 HTML 页面）
+    js = _static("connect.js")
+    assert "/api/v1/link/status" in js
+    assert "/app/status'" not in js

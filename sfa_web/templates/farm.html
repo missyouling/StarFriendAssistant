@@ -3,7 +3,7 @@
 {% block heading %}自动种植{% endblock %}
 
 {% block content %}
-{# 顶部操作条：状态徽章 + 主操作按钮 #}
+{# 顶部操作条：状态徽章 + 主操作按钮（开始按钮仅在隧道在线时可点，离线禁用并提示） #}
 <section class="panel action-bar">
   <div class="panel-head">
     <h2>自动种植</h2>
@@ -12,10 +12,11 @@
     <span class="badge" id="task-badge">未运行</span>
     <button class="btn ghost" id="btn-redetect">重新检测地块</button>
     <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
-    <button class="btn start" id="btn-toggle">开始种植</button>
+    <button class="btn start" id="btn-toggle" disabled>开始种植</button>
   </div>
   <div class="panel-body">
-    <div class="live" id="live">运行动态：请先连接手机并检查连接</div>
+    <div class="live" id="live">运行动态：正在读取服务端状态…</div>
+    <p class="hint" id="gateHint">正在确认隧道状态…</p>
   </div>
 </section>
 
@@ -109,17 +110,14 @@
   </div>
 </section>
 
-{# 实时日志（完整日志与诊断图见「运行日志」页） #}
-<section class="panel">
-  <div class="panel-head">
-    <h2>最近日志</h2>
-    <span class="spacer"></span>
-    <a class="btn ghost sm" href="/app/logs">查看完整日志</a>
-    <button class="btn ghost sm" id="btn-log-toggle">暂停滚动</button>
-    <button class="btn ghost sm" id="btn-log-clear">清屏</button>
-  </div>
+{# 二级入口：识别与定位管理不再占一级菜单，收为自动种植页内的简洁入口 #}
+<section class="panel secondary-entry">
   <div class="panel-body">
-    <pre class="logs" id="logs"></pre>
+    <div class="entry-text">
+      <b>识别与定位管理</b>
+      <span class="hint">共享识别模板、新设备体检、页面基准重识别、四角校准与已保存样本框选</span>
+    </div>
+    <a class="btn ghost sm" id="btn-recognition" href="/app/recognition">识别与定位管理 / 查看已保存样本与框选</a>
   </div>
 </section>
 {% endblock %}

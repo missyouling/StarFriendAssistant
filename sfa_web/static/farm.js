@@ -1,4 +1,9 @@
-/* 自动种植控制台：对接 main 分支真实配置与动作。 */
+/* 自动种植控制台：对接 main 分支真实配置与动作。
+ * Gate 8B：
+ *   - 页面不再承载「最近日志」（日志统一在「运行日志」页查看）；
+ *   - 开始按钮默认关闭态，只有隧道在线时才允许手动开启（离线禁用并轻提示）；
+ *   - 12 项参数与 App 端经 SSE + LWW 双向实时同步。
+ */
 (function () {
   'use strict';
 
@@ -22,8 +27,9 @@
   var cropMinutes = {};
   var customLabel = '自定义作物';
   var sse = null;
-  var logLines = [];
-  var logPaused = false;
+  var running = false;
+  var tunnelOnline = false;
+  var tunnelKnown = false;
 
   function $(id) { return document.getElementById(id); }
 
@@ -39,34 +45,11 @@
     });
   }
 
-  function toast(text) {
+  function toast(text, kind) {
     var el = $('live');
-    if (el) { el.textContent = text; }
-  }
-
-  function appendLog(text, kind, time) {
-    var stamp = time || new Date().toLocaleTimeString('zh-CN',
-      { hour12: false, timeZone: 'Asia/Shanghai' });
-    logLines.push({ t: stamp, text: text, kind: kind || '' });
-    if (logLines.length > 500) { logLines = logLines.slice(-500); }
-    if (!logPaused) { renderLogs(); }
-  }
-
-  function renderLogs() {
-    var host = $('logs');
-    if (!host) { return; }
-    host.innerHTML = logLines.map(function (l) {
-      var cls = l.kind || (/error|失败|异常/i.test(l.text) ? 'err' : (/warn|警告/i.test(l.text) ? 'warn' : ''));
-      return '<span class="time">' + l.t + '</span> <span class="' + cls + '">'
-        + esc(l.text) + '</span>';
-    }).join('\n');
-    host.scrollTop = host.scrollHeight;
-  }
-
-  function esc(t) {
-    return String(t).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
+    if (!el) { return; }
+    el.textContent = text;
+    el.className = 'live' + (kind ? ' ' + kind : '');
   }
 
   /* ---------------------------------------------------------------- 作物下拉 */
@@ -162,7 +145,34 @@
     return isNaN(v) ? fallback : v;
   }
 
-  function setRunning(running) {
+  /* ---------------------------------------------------------------- 开关与隧道门控 */
+  function applyGate() {
+    var btn = $('btn-toggle');
+    if (btn) {
+      // 运行中始终可停止；未运行时必须隧道在线才允许开启
+      var canClick = running || tunnelOnline;
+      btn.disabled = !canClick;
+      btn.title = canClick ? '' : '隧道离线，请先在「服务状态」页确认在线';
+    }
+    var hint = $('gateHint');
+    if (!hint) { return; }
+    if (!tunnelKnown) {
+      hint.textContent = '正在确认隧道状态…';
+      hint.className = 'hint';
+    } else if (running) {
+      hint.textContent = '自动种植运行中：点击按钮即停止任务。';
+      hint.className = 'hint ok';
+    } else if (tunnelOnline) {
+      hint.textContent = '隧道在线：可以手动开启自动种植。';
+      hint.className = 'hint ok';
+    } else {
+      hint.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植。';
+      hint.className = 'hint warn';
+    }
+  }
+
+  function setRunning(value) {
+    running = !!value;
     var btn = $('btn-toggle');
     if (btn) {
       btn.textContent = running ? '停止种植' : '开始种植';
@@ -174,6 +184,16 @@
       badge.textContent = running ? '运行中' : '未运行';
       badge.className = 'badge ' + (running ? 'online' : 'waiting');
     }
+    applyGate();
+  }
+
+  function pollTunnel() {
+    api('/api/v1/metrics').then(function (r) {
+      if (!r.body || !r.body.ok) { return; }
+      tunnelOnline = !!r.body.tunnel_online;
+      tunnelKnown = true;
+      applyGate();
+    }).catch(function () { /* 网络抖动时保持上一次状态 */ });
   }
 
   /* ---------------------------------------------------------------- 保存 */
@@ -187,14 +207,14 @@
       }).then(function (r) {
         if (r.status === 409) {
           // 兼容旧后端：旧版返回 409 时自动刷新为服务端最新值
-          toast('已被其它端更新，已同步最新设置');
+          toast('已被其它端更新，已同步最新设置', 'warn');
           loadConfig();
           return;
         }
-        if (!r.body || !r.body.ok) { toast('保存失败'); return; }
+        if (!r.body || !r.body.ok) { toast('保存失败', 'err'); return; }
         revision = r.body.config.revision;
-        toast('配置已保存');
-      });
+        toast('配置已保存', 'ok');
+      }).catch(function () { toast('网络异常，配置未保存', 'err'); });
     };
     if (immediate) { run(); } else { saveTimer = setTimeout(run, 400); }
   }
@@ -222,59 +242,64 @@
 
   /* ---------------------------------------------------------------- 动作 */
   function toggleRun() {
-    var running = $('btn-toggle').dataset.running === '1';
-    var action = running ? 'stop' : 'start';
+    if (!running && !tunnelOnline) {
+      toast('请先在「服务状态」页确认隧道在线，在线后才能开始种植', 'err');
+      applyGate();
+      return;
+    }
+    var wasRunning = running;
+    var action = wasRunning ? 'stop' : 'start';
     api('/api/v1/task/' + action, { method: 'POST', body: {} }).then(function (r) {
       if (r.body && r.body.ok) {
-        setRunning(!running);
-        appendLog((running ? '已请求停止种植' : '已请求开始种植'), 'warn');
+        setRunning(!wasRunning);
+        toast(wasRunning ? '已请求停止种植' : '已请求开始种植', 'ok');
       } else {
-        appendLog((r.body && r.body.error) || '操作失败', 'err');
+        toast((r.body && (r.body.msg || r.body.error)) || '操作失败', 'err');
       }
-    });
+    }).catch(function () { toast('网络异常，操作未提交', 'err'); });
   }
 
   function redetect() {
     // 先走 main 原生自动检测；失败则自动进入四角手动校准
-    appendLog('正在重新检测地块…');
+    toast('正在重新检测地块…');
     api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
       if (r.body && r.body.ok) {
-        appendLog('自动检测完成：' + JSON.stringify(r.body.report));
+        toast('自动检测完成', 'ok');
         var g = (r.body.report || {}).garden || {};
         if (g.found) { return; }
       } else {
-        appendLog('自动检测未成功：' + ((r.body && r.body.error) || '未知'), 'warn');
+        toast('自动检测未成功：' + ((r.body && (r.body.msg || r.body.error)) || '未知'), 'warn');
       }
-      appendLog('自动检测未确认地块，转入手动标记四角', 'warn');
+      toast('自动检测未确认地块，转入手动标记四角', 'warn');
       if (window.SfaCalibrate) { window.SfaCalibrate.corners(); }
-    });
+    }).catch(function () { toast('网络异常，检测未启动', 'err'); });
   }
 
   function resumeCurrent() {
     // 上游 v0.2.55 已用 farm_pending.json 自动续跑，无需再写 resume_current_garden 键。
     // 这里只保存当前表单，下一次启动会按 pending 记录自动确认当前花园状态。
     save(true);
-    appendLog('已保存当前配置；存在待确认批次时，下次启动会自动按当前花园状态继续');
+    toast('已保存当前配置；存在待确认批次时，下次启动会自动按当前花园状态继续', 'ok');
   }
 
   function countOrders() {
-    appendLog('正在清点花园订单…');
+    toast('正在清点花园订单…');
     api('/api/v1/orders/count', { method: 'POST', body: {} }).then(function (r) {
       if (r.body && r.body.ok) {
         $('order-state').textContent = r.body.queued ? '已排队，等待当前操作结束' : '清点中…';
-        appendLog(r.body.msg || '已触发清点，结果将在日志中回报', 'warn');
+        toast(r.body.msg || '已触发清点，结果会在「运行日志」中回报', 'warn');
       } else {
-        appendLog((r.body && (r.body.msg || r.body.error)) || '清点请求失败', 'err');
+        toast((r.body && (r.body.msg || r.body.error)) || '清点请求失败', 'err');
       }
-    });
+    }).catch(function () { toast('网络异常，清点请求未提交', 'err'); });
   }
 
   function captureSeed() {
     if (!window.SfaCalibrate) {
-      appendLog('校准模块未加载，请刷新页面', 'err');
+      toast('校准模块未加载，请刷新页面', 'err');
       return;
     }
-    appendLog('正在截取手机作物栏…');
+    toast('正在截取手机作物栏…');
     window.SfaCalibrate.seed();
   }
 
@@ -304,21 +329,10 @@
           if (!activeElementIsInput()) {
             fillForm(d.value || {});
           }
-          var from = d.source === 'app' ? '手机端' : '网页端';
-          toast(d.source === 'app' ? '已同步手机端最新设置' : '已同步网页端最新设置');
-          appendLog('配置已由' + from + '更新（rev ' + revision + '）', 'warn');
+          toast(d.source === 'app' ? '已同步手机端最新设置' : '已同步网页端最新设置', 'ok');
         }
       } catch (e) { /* 心跳帧 */ }
     };
-  }
-
-  /* ---------------------------------------------------------------- 日志轮询 */
-  function pollLogs(cursor) {
-    api('/api/v1/logs?cursor=' + cursor).then(function (r) {
-      if (!r.body || !r.body.ok) { return; }
-      (r.body.lines || []).forEach(function (l) { appendLog(l.text || '', '', l.time); });
-      if (r.body.cursor) { pollLogs(r.body.cursor); }
-    });
   }
 
   /* ---------------------------------------------------------------- 初始化 */
@@ -342,19 +356,18 @@
       if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }
     });
 
-    $('btn-log-toggle').addEventListener('click', function () {
-      logPaused = !logPaused;
-      this.textContent = logPaused ? '恢复滚动' : '暂停滚动';
-      if (!logPaused) { renderLogs(); }
-    });
-    $('btn-log-clear').addEventListener('click', function () {
-      logLines = []; renderLogs();
+    applyGate();
+    pollTunnel();
+    setInterval(function () {
+      if (!document.hidden) { pollTunnel(); }
+    }, 4000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { pollTunnel(); }
     });
 
     loadSchema().then(function () {
       loadConfig().then(function () {
         openStream();
-        pollLogs(0);
         if (window.SfaCalibrate) { window.SfaCalibrate.refreshSeedStatus(); }
       });
     });

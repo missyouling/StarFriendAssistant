@@ -1,53 +1,46 @@
-/* 顶栏通用逻辑：样本入口 + 实时指标轮询（统一读 /api/v1/metrics 单一真相源）。 */
+/* 极简顶栏：单按钮双主题切换（星穹温室 ↔ 鸿蒙晴昼），与 App 双主题一致。
+ * 外置脚本，遵守 CSP script-src 'self'；首屏防闪烁由 theme-boot.js 负责。
+ * 顶栏不再承载任何状态胶囊（在线/活动/业务全部回归「服务状态」页内）。
+ */
 (function () {
   'use strict';
 
-  function $(id) { return document.getElementById(id); }
+  var KEY = 'sfa-theme';
+  var NAMES = { orbital: '星穹温室', daylight: '鸿蒙晴昼' };
+  var root = document.documentElement;
+  var btn = document.querySelector('[data-theme-toggle]');
+  var label = document.getElementById('themeToggleLabel');
 
-  // 「查看已保存样本与框选」在所有页面都可用
-  var btn = $('btnSamples');
-  if (btn && window.SfaCalibrate) {
-    btn.addEventListener('click', function () { window.SfaCalibrate.previews(); });
+  function current() {
+    return root.getAttribute('data-theme') === 'daylight' ? 'daylight' : 'orbital';
   }
 
-  var parallel = $('topParallel');
-  var action = $('topAction');
-  var tunnel = $('topTunnel');
-  var online = $('topOnline');
-  var business = $('topBusiness');
-  if (!parallel || !action) { return; }
-
-  function paint(d) {
-    if (online) {
-      online.textContent = '在线 ' + (d.online_devices || 0);
-    }
-    parallel.textContent = '活动 ' + (d.parallel || 0) + ' / ' + (d.parallel_max || 0);
-    action.textContent = d.current_action || '空闲';
-    if (business) {
-      var on = !!(d.business_active || d.farm_enabled);
-      business.className = 'badge ' + (on ? 'online' : '');
-      business.innerHTML = '<span class="dot"></span>' + (on ? '业务开启' : '业务关闭');
-    }
-    if (tunnel) {
-      tunnel.className = 'badge ' + (d.tunnel_online ? 'online' : 'waiting');
-      tunnel.innerHTML = '<span class="dot"></span>' + (d.tunnel_online ? '隧道在线' : '隧道离线');
-    }
+  function other(theme) {
+    return theme === 'daylight' ? 'orbital' : 'daylight';
   }
 
-  function poll() {
-    fetch('/api/v1/metrics', {
-      headers: { 'Accept': 'application/json' },
-      credentials: 'same-origin'
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && d.ok) { paint(d); } })
-      .catch(function () {});
+  function paint(theme) {
+    var next = other(theme);
+    if (btn) {
+      btn.setAttribute('title', '切换到' + NAMES[next]);
+      btn.setAttribute('aria-label',
+        '当前主题 ' + NAMES[theme] + '，点击切换到' + NAMES[next]);
+      btn.setAttribute('aria-pressed', String(theme === 'daylight'));
+    }
+    if (label) { label.textContent = NAMES[theme]; }
   }
 
-  poll();
-  setInterval(poll, 5000);
-  // 页面回到前台时立刻刷新一次，避免长时间切走后再等 5 秒
-  document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) { poll(); }
-  });
+  function apply(theme) {
+    root.setAttribute('data-theme', theme);
+    try { localStorage.setItem(KEY, theme); } catch (e) { /* 隐私模式忽略 */ }
+    paint(theme);
+    try {
+      document.dispatchEvent(new CustomEvent('sfa-theme-change', { detail: { theme: theme } }));
+    } catch (e) { /* 旧浏览器忽略 */ }
+  }
+
+  paint(current());
+  if (btn) {
+    btn.addEventListener('click', function () { apply(other(current())); });
+  }
 })();

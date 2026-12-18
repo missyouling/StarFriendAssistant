@@ -97,6 +97,26 @@ a:hover { text-decoration: underline; }
 }
 .rail a.muted { color: var(--label-tertiary); cursor: default; }
 .rail a.muted:hover { background: transparent; }
+.rail-nav { display: flex; flex-direction: column; gap: 2px; }
+.rail a .tag {
+  margin-left: auto;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  color: var(--label-tertiary);
+  font-weight: 400;
+  letter-spacing: .02em;
+}
+.rail a.on .tag { color: var(--accent); border-color: transparent; background: var(--surface-solid); }
+.rail-divider {
+  display: block;
+  height: 1px;
+  margin: var(--s2) var(--s2);
+  background: var(--divider);
+}
 
 /* 主内容 */
 .main { min-width: 0; display: flex; flex-direction: column; gap: var(--s4); }
@@ -105,7 +125,7 @@ a:hover { text-decoration: underline; }
 .topbar {
   display: flex;
   align-items: center;
-  gap: var(--s3);
+  gap: var(--s2);
   padding: var(--s2) 0;
 }
 .topbar h1 {
@@ -115,29 +135,23 @@ a:hover { text-decoration: underline; }
   letter-spacing: -.01em;
 }
 .topbar .spacer { flex: 1; }
-
-.theme-switch {
+.topbar-form { margin: 0; display: inline-flex; }
+.theme-toggle {
   display: inline-flex;
-  padding: 3px;
+  align-items: center;
+  gap: 6px;
   border-radius: var(--r-pill);
-  background: var(--surface-sunken);
-  border: 1px solid var(--hairline);
-}
-.theme-switch button {
-  border: 0;
-  background: transparent;
-  color: var(--label-secondary);
-  font-size: 12px;
-  font-family: inherit;
   padding: 5px 12px;
-  border-radius: var(--r-pill);
-  cursor: pointer;
-  transition: background-color .14s ease, color .14s ease;
 }
-.theme-switch button[aria-pressed="true"] {
-  background: var(--surface-solid);
-  color: var(--label);
-  box-shadow: var(--shadow);
+.theme-glyph { flex: none; display: block; }
+[data-theme="orbital"] .theme-glyph .glyph-sun { display: none; }
+[data-theme="daylight"] .theme-glyph .glyph-moon { display: none; }
+
+.site-foot {
+  text-align: center;
+  padding: 0 0 24px;
+  font-size: 12px;
+  color: var(--label-tertiary);
 }
 
 /* ---------------------------------------------------------------- 看板 */
@@ -737,14 +751,6 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .small { font-size: 11.5px; }
 
-/* 连接页：左码右状态 */
-.connect-layout {
-  display: grid;
-  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
-  gap: var(--s4);
-  align-items: start;
-}
-.connect-side { display: flex; flex-direction: column; gap: var(--s4); }
 .qr-panel .qr-body {
   display: flex;
   flex-direction: column;
@@ -826,7 +832,6 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .logs-tall { max-height: 56vh; min-height: 220px; }
 
 @media (max-width: 860px) {
-  .connect-layout { grid-template-columns: 1fr; }
   .two-col { grid-template-columns: 1fr; }
 }
 
@@ -1022,4 +1027,143 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   font-size: 10.5px;
   color: var(--label-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+
+/* ==========================================================================
+   Gate 8B · 服务状态默认主页（与 App ConnectTab 同层级 / 同配色 / 同语言）
+   设计立场：安静仪表盘 —— 只让「CPU 曲线 + 心跳延迟条」作为唯一的视觉记忆点，
+   其余信息全部收进 surface + hairline 的同一种卡片语法里，不加装饰性渐变。
+   ========================================================================== */
+.status-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr);
+  gap: var(--s4);
+  align-items: start;
+}
+.status-main,
+.status-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+@media (max-width: 1080px) {
+  .status-layout { grid-template-columns: 1fr; }
+}
+
+.status-hero .panel-body { display: flex; flex-direction: column; gap: var(--s3); }
+.hero-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+.hero-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--label-tertiary);
+  transition: background-color .18s ease, box-shadow .18s ease;
+}
+.hero-dot.on { background: var(--ok); box-shadow: 0 0 0 4px var(--ok-soft); }
+.hero-dot.wait { background: var(--gold); box-shadow: 0 0 0 4px var(--gold-soft); }
+.hero-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--label);
+}
+.status-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--divider);
+}
+.status-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.status-col .k { font-size: 11.5px; color: var(--label-tertiary); }
+.status-col .v { font-size: 13px; font-weight: 500; color: var(--label-secondary); }
+.status-col .v.ok { color: var(--ok); }
+
+.status-main .stat-row .stat-value { font-size: 20px; }
+.status-main .stat-value:empty { min-height: 1em; }
+
+.kpi-grid.kpi-six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 640px) {
+  .kpi-grid.kpi-six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.task-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 10px 14px;
+  border-radius: var(--r-field);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--hairline);
+  font-size: 12.5px;
+  min-width: 0;
+}
+.task-strip[hidden] { display: none; }
+.task-text { min-width: 0; overflow-wrap: anywhere; }
+.task-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: currentColor;
+  animation: sfa-pulse 1.4s ease-in-out infinite;
+}
+@keyframes sfa-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .35; transform: scale(.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-pulse { animation: none; }
+  .hero-dot { transition: none; }
+}
+
+/* 二维码过期后的手动刷新入口（不再整页自动 reload，避免打断监测） */
+.qr-refresh {
+  font-size: 12px;
+  color: var(--accent);
+}
+.qr-refresh[hidden] { display: none; }
+
+.panel-body-flush {
+  padding-top: 0;
+  border-top: 1px solid var(--divider);
+  margin-top: 0;
+}
+.reconnect-form { margin-top: var(--s3); }
+.reconnect-form .btn { width: 100%; }
+
+/* 自动种植页：隧道门控提示与识别管理二级入口 */
+#gateHint { margin: var(--s2) 0 0; }
+.entry-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.entry-text b { font-size: 13px; font-weight: 600; color: var(--label); }
+.secondary-entry .panel-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+.subnav { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+
+/* 好友采集 / 添加好友（P2 占位页） */
+.placeholder-panel .panel-body { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
+.placeholder-panel h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.placeholder-lead {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--label-secondary);
 }

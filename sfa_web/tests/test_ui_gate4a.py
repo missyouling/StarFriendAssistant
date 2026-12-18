@@ -12,25 +12,45 @@ def _login(client, helpers, email="ui4a@example.com"):
     assert response.status_code in (302, 303), response.text
 
 
-# ---------------------------------------------------------------- 导航与弃用项
-def test_navigation_has_retained_entries_only(client, helpers):
-    _login(client, helpers)
-    body = client.get("/app/farm").text
-    for label in ("连接与隧道", "自动种植", "识别与定位管理", "运行日志"):
-        assert label in body, f"导航缺少 {label}"
-    for href in ("/app/connect", "/app/farm", "/app/recognition", "/app/logs"):
-        assert f'href="{href}"' in body, f"导航缺少入口 {href}"
-    # 红框弃用项不得再出现在导航
-    for gone in ("设备与设置", "通知与推送", "花园订单与提醒", "返回旧版", "支持作者"):
-        assert gone not in body, f"导航仍含弃用入口 {gone}"
-    assert "/app/config" not in body
+def _login_bound(client, helpers, email="ui4a-bound@example.com"):
+    """注册并完成设备认领：已绑定用户访问 /app/connect 才会落到服务状态页。"""
+    _login(client, helpers, email)
+    claim = client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket(email)})
+    assert claim.status_code == 200, claim.text
 
 
-def test_p2_placeholders_are_disabled(client, helpers):
+# ---------------------------------------------------------------- 导航与弃用项（Gate 8B：严格 6 项）
+def test_navigation_has_six_entries_only(client, helpers):
     _login(client, helpers)
     body = client.get("/app/farm").text
-    assert "好友采集" in body and "好友添加" in body
-    assert 'class="muted"' in body
+    rail = body[body.index('<aside class="rail"'):body.index("</aside>")]
+    hrefs = re.findall(r'href="(/app[^"]*)"', rail)
+    assert hrefs == [
+        "/app",
+        "/app/onboarding",
+        "/app/status",
+        "/app/farm",
+        "/app/collect",
+        "/app/friends",
+        "/app/logs",
+    ], f"侧边栏菜单应严格为品牌 + 6 项：{hrefs}"
+    for label in ("连接向导", "服务状态", "自动种植", "好友采集", "添加好友", "运行日志"):
+        assert label in rail, f"导航缺少 {label}"
+    # 识别与定位管理不再占一级菜单；弃用项也不得回归
+    for gone in ("识别与定位管理", "设备与设置", "通知与推送", "花园订单与提醒", "返回旧版", "支持作者"):
+        assert gone not in rail, f"侧边栏仍含 {gone}"
+    assert "/app/config" not in rail
+
+
+def test_p2_placeholder_pages_and_menu_tags(client, helpers):
+    _login(client, helpers)
+    body = client.get("/app/farm").text
+    assert 'href="/app/collect"' in body and 'href="/app/friends"' in body
+    assert body.count('<span class="tag">P2</span>') == 2
+    collect = client.get("/app/collect").text
+    friends = client.get("/app/friends").text
+    assert "好友采集" in collect and "P2" in collect
+    assert "添加好友" in friends and "仅 Web 端适用" in friends
 
 
 # ---------------------------------------------------------------- 双主题与防闪烁
@@ -38,8 +58,10 @@ def test_base_has_dual_theme_and_anti_flash(client, helpers):
     _login(client, helpers)
     body = client.get("/app/connect").text
     assert 'data-theme="orbital"' in body
-    assert 'data-theme-set="orbital"' in body
-    assert 'data-theme-set="daylight"' in body
+    # 单按钮一键切换（星穹温室 ↔ 鸿蒙晴昼），不再是一排切换胶囊
+    assert 'data-theme-toggle' in body
+    assert "星穹温室" in body and "鸿蒙晴昼" in body
+    assert 'data-theme-set=' not in body
     # 首屏防闪烁脚本（外部文件，CSP 不允许内联）必须在样式表之前
     script_pos = body.index("theme-boot.js")
     css_pos = body.index("/static/theme.css")
@@ -48,7 +70,8 @@ def test_base_has_dual_theme_and_anti_flash(client, helpers):
 
 def test_asset_version_query_on_all_static_assets(client, helpers):
     _login(client, helpers)
-    for path in ("/app/connect", "/app/farm", "/app/recognition", "/app/logs", "/app/download"):
+    for path in ("/app/connect", "/app/onboarding", "/app/farm", "/app/recognition",
+                 "/app/logs", "/app/download"):
         body = client.get(path).text
         refs = re.findall(r'(?:href|src)="(/static/[^"]+)"', body)
         assert refs, f"{path} 未引用任何静态资源"
@@ -64,7 +87,7 @@ def test_asset_version_is_content_hash(monkeypatch):
 
 # ---------------------------------------------------------------- 连接页
 def test_connect_page_qr_plate_white_background(client, helpers):
-    _login(client, helpers)
+    _login_bound(client, helpers)
     body = client.get("/app/connect").text
     assert 'class="qr-plate"' in body
     assert "<svg" in body
@@ -79,7 +102,7 @@ def test_connect_page_qr_plate_white_background(client, helpers):
 
 
 def test_connect_page_uses_harmony_client_copy(client, helpers):
-    _login(client, helpers)
+    _login_bound(client, helpers)
     body = client.get("/app/connect").text
     assert "鸿蒙星友助手" in body
     assert "安卓" not in body
@@ -106,8 +129,12 @@ def test_farm_page_carries_all_retained_controls(client, helpers):
                     'id="f-order-interval"', 'id="o-order-auto"', 'id="btn-count-orders"',
                     'id="o-device-batch"', 'id="o-auto-open"', 'id="o-auto-recover"',
                     'id="o-close-star"', 'id="o-slow-mode"', 'id="btn-redetect"',
-                    'id="btn-resume"', 'id="btn-toggle"', 'id="live"'):
+                    'id="btn-resume"', 'id="btn-toggle"', 'id="live"', 'id="gateHint"'):
         assert control in body, f"种植页缺少控件 {control}"
+    # Gate 8B：底部「最近日志」已彻底移除；识别与定位管理收为页内二级入口
+    assert "最近日志" not in body and 'id="logs"' not in body
+    assert 'href="/app/recognition"' in body
+    assert "识别与定位管理 / 查看已保存样本与框选" in body
 
 
 def test_farm_page_has_no_deprecated_switches(client, helpers):
@@ -174,6 +201,7 @@ def test_diagnostics_requires_auth(client):
 
 
 # ---------------------------------------------------------------- 页面可达性与鉴权
-@pytest.mark.parametrize("path", ["/app/recognition", "/app/logs", "/app/connect", "/app/farm"])
+@pytest.mark.parametrize("path", ["/app/recognition", "/app/logs", "/app/connect", "/app/farm",
+                                  "/app/status", "/app/onboarding", "/app/collect", "/app/friends"])
 def test_new_pages_require_session(client, path):
     assert client.get(path, follow_redirects=False).status_code == 303

@@ -149,7 +149,7 @@ def test_heartbeat_level_thresholds():
 
 
 def test_web_monitor_has_uptime_bars_and_no_mem_curve():
-    html = _text(ROOT / "sfa_web" / "templates" / "connect.html")
+    html = _text(ROOT / "sfa_web" / "templates" / "status.html")
     for marker in ('id="hbBars"', 'id="hbRtt"', 'id="hbUptime"', 'id="hbPanel"'):
         assert marker in html, f"连接页缺少心跳条节点 {marker}"
     assert 'id="monMemLegend"' not in html, "内存图例应已移除"
@@ -214,9 +214,10 @@ def test_onboarding_page_requires_login_and_renders_channels(client, helpers):
 
 def test_connect_page_links_to_onboarding_and_nav_has_entry(client, helpers):
     helpers.register(client, "ob2@example.com")
+    client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket("ob2@example.com")})
     connect = client.get("/app/connect").text
     assert 'href="/app/onboarding"' in connect
-    assert "新手向导" in connect
+    assert "连接向导" in connect
     base_nav = _text(ROOT / "sfa_web" / "templates" / "base.html")
     assert 'href="/app/onboarding"' in base_nav
 
