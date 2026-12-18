@@ -4,7 +4,6 @@ from __future__ import annotations
 import re
 
 import pytest
-
 from sfa_web import ui
 
 

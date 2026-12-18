@@ -21,7 +21,7 @@ from sfa_web.adapter.runner import TaskManager, TaskSession
 
 # ---------------------------------------------------------------- Bug 1：未播种长等待也熄屏
 class RecordingDevice:
-    instances: list["RecordingDevice"] = []
+    instances: list[RecordingDevice] = []
 
     def __init__(self, *args, **kwargs):
         self.kwargs = kwargs

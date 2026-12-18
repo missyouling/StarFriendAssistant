@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import pytest
-
 from sfa_web.adapter import grid_guard
 
 
@@ -67,6 +66,7 @@ def test_guard_probe_prefers_live_layout_over_stale_confirmed_board():
     用当前布局算出的 (520,1122) 才能命中。
     """
     import types
+
     from sfa_web.adapter import grid_guard
 
     live = types.SimpleNamespace(x=520.0, y=1038.0, dx=90.0, dy=42.0,

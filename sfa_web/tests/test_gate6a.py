@@ -21,7 +21,7 @@ from sfa_web.adapter.runner import TaskManager, TaskSession
 
 
 class RecordingDevice:
-    instances: list["RecordingDevice"] = []
+    instances: list[RecordingDevice] = []
 
     def __init__(self, *args, **kwargs):
         self.kwargs = kwargs

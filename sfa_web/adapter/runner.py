@@ -181,8 +181,8 @@ class TaskManager:
             return {"found": False}
         if isinstance(match, dict):
             return {"found": True, **{k: v for k, v in match.items()
-                                      if isinstance(v, (int, float, str, bool))}}
-        if isinstance(match, (list, tuple)):
+                                      if isinstance(v, int | float | str | bool)}}
+        if isinstance(match, list | tuple):
             return {"found": True, "value": [str(x)[:60] for x in match[:8]]}
         return {"found": True, "value": str(match)[:120]}
 
@@ -419,7 +419,7 @@ class TaskManager:
                                 visible, unclear = vision.detect_grid(
                                     image, allow_uncertain=True)
                             except Exception:  # noqa: BLE001
-                                raise exc
+                                raise
                             current = sorted(set(visible) | set(unclear))
                             old_set = {tuple(p) for p in (old or [])}
                             cur_set = set(current)
@@ -538,7 +538,7 @@ class TaskManager:
                 runner.set_phase_hook(phase_hook)
 
             # 按需亮熄屏：执行期常亮，等待期真实熄屏省电，到点前自动唤醒
-            from .power import PowerManager, WAKE_LEAD_SECONDS
+            from .power import WAKE_LEAD_SECONDS, PowerManager
             power = PowerManager(device, session.log, awake=awake)
             star_bundle = getattr(farm, "STAR_BUNDLE",
                                   "com.atomicservice.6917586830203553346")

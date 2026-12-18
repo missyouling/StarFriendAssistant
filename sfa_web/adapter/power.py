@@ -12,7 +12,8 @@ Web/App 无人值守必须做到：
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 # 熄屏后到亮屏的最短间隔，避免频繁开关
 MIN_SLEEP_SECONDS = 20
@@ -70,10 +71,7 @@ class PowerManager:
         try:
             out = self.device.command("shell", "uitest", "dumpLayout", timeout=20)
             lowered = out.lower()
-            for marker in ("lockscreen", "keyguard", "screenlock"):
-                if marker in lowered:
-                    return True
-            return False
+            return any(marker in lowered for marker in ("lockscreen", "keyguard", "screenlock"))
         except Exception:  # noqa: BLE001
             return False
 

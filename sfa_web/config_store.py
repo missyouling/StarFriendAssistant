@@ -91,10 +91,10 @@ def put(device_id: int, module: str, value: dict[str, Any], *,
             (device_id, module),
         ).fetchone()
         current_revision = int(row["revision"]) if row else 0
-        if expected_revision is not None and expected_revision != current_revision:
-            if not win_on_conflict:
-                current = _row_to_record(row).value if row else {}
-                raise ConfigConflict(current_revision, current)
+        if (expected_revision is not None and expected_revision != current_revision
+                and not win_on_conflict):
+            current = _row_to_record(row).value if row else {}
+            raise ConfigConflict(current_revision, current)
             # App 端胜出：不拒绝，继续往下写（revision 在 current 基础上 +1）
 
         new_revision = current_revision + 1

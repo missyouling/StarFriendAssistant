@@ -13,7 +13,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from sfa_web.adapter.device import Device
 
 

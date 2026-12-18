@@ -40,7 +40,7 @@ def read_confirmed_board(positions: Any) -> list[float] | None:
         return None
     values = getattr(positions, "values", None) or {}
     raw = values.get("confirmed_board")
-    if not (isinstance(raw, (list, tuple)) and len(raw) == 4):
+    if not (isinstance(raw, list | tuple) and len(raw) == 4):
         return None
     try:
         x, y, dx, dy = (float(v) for v in raw)

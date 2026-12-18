@@ -11,7 +11,6 @@ from __future__ import annotations
 import time as real_time
 
 import pytest
-
 from sfa_web.adapter import core
 
 

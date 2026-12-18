@@ -1,1 +1,4 @@
+# 根配置：继承 sfa_web/pyproject.toml 的严格规则，但排除直接移植的上游 farm_core
+# （上游代码只读/黑盒，不为其做风格重排）。
+extend = "sfa_web/pyproject.toml"
 extend-exclude = ["sfa_web/farm_core"]

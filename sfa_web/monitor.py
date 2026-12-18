@@ -22,7 +22,7 @@ _started = False
 
 def _read_cpu() -> tuple[int, int] | None:
     try:
-        with open("/proc/stat", "r", encoding="utf-8") as handle:
+        with open("/proc/stat", encoding="utf-8") as handle:
             parts = handle.readline().split()
         values = [int(v) for v in parts[1:9]]
         idle = values[3] + (values[4] if len(values) > 4 else 0)
@@ -35,9 +35,9 @@ def _read_cpu() -> tuple[int, int] | None:
 def _read_mem() -> tuple[float, float]:
     # 容器 cgroup v2 优先（只统计本容器用量）
     try:
-        with open("/sys/fs/cgroup/memory.current", "r", encoding="utf-8") as handle:
+        with open("/sys/fs/cgroup/memory.current", encoding="utf-8") as handle:
             current = int(handle.read().strip())
-        with open("/sys/fs/cgroup/memory.max", "r", encoding="utf-8") as handle:
+        with open("/sys/fs/cgroup/memory.max", encoding="utf-8") as handle:
             raw_max = handle.read().strip()
         if raw_max.isdigit():
             limit = int(raw_max)
@@ -47,7 +47,7 @@ def _read_mem() -> tuple[float, float]:
         pass
     try:
         info: dict[str, str] = {}
-        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
             for line in handle:
                 key, _, rest = line.partition(":")
                 parts = rest.strip().split()

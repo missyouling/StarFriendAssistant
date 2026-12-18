@@ -17,7 +17,6 @@ import threading
 import time
 
 import pytest
-
 from sfa_web.farm_core import screen_awake
 
 

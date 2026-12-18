@@ -16,7 +16,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from sfa_web import farm_config, features, store
 from sfa_web.adapter import runner as runner_module
 from sfa_web.adapter.runner import TaskManager, TaskSession

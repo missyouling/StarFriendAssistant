@@ -6,7 +6,8 @@ main 分支的 FarmRunner 在 self.phase 上写阶段码（select_seed / harvest
 """
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from . import core
 

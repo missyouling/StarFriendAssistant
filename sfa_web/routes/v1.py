@@ -13,8 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import (codes, config, config_store, db, farm_config, features, mailer,
-                security, store, tunnel)
+from .. import codes, config, config_store, db, farm_config, features, mailer, security, store, tunnel
 from . import deps
 
 router = APIRouter(prefix="/api/v1")

@@ -6,9 +6,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-
 from sfa_web.adapter.device import Device
-
 
 # 必须是竖屏：set_screen_size 会拒绝 width >= height 的横屏/正方形图
 SCREEN = (64, 128)

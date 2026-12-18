@@ -2,6 +2,8 @@
 target-version = "py311"
 line-length = 110
 src = ["sfa_web"]
+# 直接移植的上游 farm_core 只读/黑盒，不做风格重排；其余目录严格检查。
+extend-exclude = ["farm_core"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "C4", "SIM"]

@@ -96,11 +96,11 @@ def _read_daily_grid(data_dir: Any) -> list[tuple[int, int]] | None:
 
 
 def _normalize(plots: Any) -> list[tuple[int, int]] | None:
-    if not (isinstance(plots, (list, tuple)) and plots):
+    if not (isinstance(plots, list | tuple) and plots):
         return None
     out: list[tuple[int, int]] = []
     for item in plots:
-        if not (isinstance(item, (list, tuple)) and len(item) == 2):
+        if not (isinstance(item, list | tuple) and len(item) == 2):
             return None
         try:
             out.append((int(item[0]), int(item[1])))

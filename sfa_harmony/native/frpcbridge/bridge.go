@@ -423,7 +423,7 @@ func Diagnose(host string, port int) string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	target := fmt.Sprintf("%s:%d", host, port)
+	target := net.JoinHostPort(host, strconv.Itoa(port))
 	started := time.Now()
 	conn, err := net.DialTimeout("tcp", target, 2*time.Second)
 	elapsed := time.Since(started).Milliseconds()
