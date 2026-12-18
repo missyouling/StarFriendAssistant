@@ -1,8 +1,10 @@
 /* 自动种植控制台：对接 main 分支真实配置与动作。
- * Gate 8B：
+ * Gate 8B / 8C：
  *   - 页面不再承载「最近日志」（日志统一在「运行日志」页查看）；
  *   - 开始按钮默认关闭态，只有隧道在线时才允许手动开启（离线禁用并轻提示）；
- *   - 12 项参数与 App 端经 SSE + LWW 双向实时同步。
+ *   - 12 项参数与 App 端经 SSE + LWW 双向实时同步；
+ *   - 顶部控制卡只保留单行动态条：轮询 /api/v1/metrics 绑定 current_action 与
+ *     task.status / task.running，彻底修复一直卡在「正在读取服务端状态…」的问题。
  */
 (function () {
   'use strict';
@@ -30,6 +32,12 @@
   var running = false;
   var tunnelOnline = false;
   var tunnelKnown = false;
+  var lastMetrics = null;
+  var toastUntil = 0;
+  var TASK_STATUS = {
+    idle: '未运行', starting: '启动中', running: '运行中',
+    stopping: '停止中', stopped: '已停止', failed: '已失败'
+  };
 
   function $(id) { return document.getElementById(id); }
 
@@ -49,7 +57,9 @@
     var el = $('live');
     if (!el) { return; }
     el.textContent = text;
-    el.className = 'live' + (kind ? ' ' + kind : '');
+    el.className = 'live action-live' + (kind ? ' ' + kind : '');
+    // 短暂展示操作反馈，4 秒后由实时轮询接管动态条
+    toastUntil = Date.now() + 4000;
   }
 
   /* ---------------------------------------------------------------- 作物下拉 */
@@ -145,33 +155,17 @@
     return isNaN(v) ? fallback : v;
   }
 
-  /* ---------------------------------------------------------------- 开关与隧道门控 */
+  /* ---------------------------------------------------------------- 开关、门控与实时动态条 */
   function applyGate() {
     var btn = $('btn-toggle');
-    if (btn) {
-      // 运行中始终可停止；未运行时必须隧道在线才允许开启
-      var canClick = running || tunnelOnline;
-      btn.disabled = !canClick;
-      btn.title = canClick ? '' : '隧道离线，请先在「服务状态」页确认在线';
-    }
-    var hint = $('gateHint');
-    if (!hint) { return; }
-    if (!tunnelKnown) {
-      hint.textContent = '正在确认隧道状态…';
-      hint.className = 'hint';
-    } else if (running) {
-      hint.textContent = '自动种植运行中：点击按钮即停止任务。';
-      hint.className = 'hint ok';
-    } else if (tunnelOnline) {
-      hint.textContent = '隧道在线：可以手动开启自动种植。';
-      hint.className = 'hint ok';
-    } else {
-      hint.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植。';
-      hint.className = 'hint warn';
-    }
+    if (!btn) { return; }
+    // 运行中始终可停止；未运行时必须隧道在线才允许开启
+    var canClick = running || tunnelOnline;
+    btn.disabled = !canClick;
+    btn.title = canClick ? '' : '隧道离线，请先在「服务状态」页确认在线';
   }
 
-  function setRunning(value) {
+  function setRunning(value, fromPoll) {
     running = !!value;
     var btn = $('btn-toggle');
     if (btn) {
@@ -185,15 +179,47 @@
       badge.className = 'badge ' + (running ? 'online' : 'waiting');
     }
     applyGate();
+    if (!fromPoll) { paintLive(lastMetrics); }
   }
 
-  function pollTunnel() {
+  /** 单行动态条：实时展示隧门控 / current_action / task.status（toast 期间让位）。 */
+  function paintLive(metrics) {
+    var el = $('live');
+    if (!el || Date.now() < toastUntil) { return; }
+    if (!tunnelKnown) {
+      el.textContent = '正在读取服务端状态…';
+      el.className = 'live action-live';
+      return;
+    }
+    if (!tunnelOnline) {
+      el.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植';
+      el.className = 'live action-live err';
+      return;
+    }
+    var d = metrics || lastMetrics || {};
+    var task = d.task || {};
+    var action = d.current_action || '空闲';
+    var statusText = TASK_STATUS[task.status] || task.status || (running ? 'running' : 'idle');
+    var text = (action && action !== '空闲')
+      ? action
+      : ('当前无执行操作 · 任务' + (running ? '运行中' : statusText));
+    el.textContent = text;
+    el.className = 'live action-live' + (running ? '' : '');
+  }
+
+  function pollStatus() {
     api('/api/v1/metrics').then(function (r) {
       if (!r.body || !r.body.ok) { return; }
-      tunnelOnline = !!r.body.tunnel_online;
+      var d = r.body;
+      lastMetrics = d;
+      tunnelOnline = !!d.tunnel_online;
       tunnelKnown = true;
+      if (d.task && typeof d.task.running === 'boolean') {
+        setRunning(d.task.running, true);
+      }
       applyGate();
-    }).catch(function () { /* 网络抖动时保持上一次状态 */ });
+      paintLive(d);
+    }).catch(function () { /* 网络抖动保持上一次状态 */ });
   }
 
   /* ---------------------------------------------------------------- 保存 */
@@ -251,8 +277,9 @@
     var action = wasRunning ? 'stop' : 'start';
     api('/api/v1/task/' + action, { method: 'POST', body: {} }).then(function (r) {
       if (r.body && r.body.ok) {
-        setRunning(!wasRunning);
+        setRunning(!wasRunning, true);
         toast(wasRunning ? '已请求停止种植' : '已请求开始种植', 'ok');
+        pollStatus();
       } else {
         toast((r.body && (r.body.msg || r.body.error)) || '操作失败', 'err');
       }
@@ -357,12 +384,13 @@
     });
 
     applyGate();
-    pollTunnel();
+    paintLive(null);
+    pollStatus();
     setInterval(function () {
-      if (!document.hidden) { pollTunnel(); }
-    }, 4000);
+      if (!document.hidden) { pollStatus(); }
+    }, 3000);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) { pollTunnel(); }
+      if (!document.hidden) { pollStatus(); }
     });
 
     loadSchema().then(function () {

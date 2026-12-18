@@ -6,6 +6,11 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
+:root {
+  /* Gate 8C：顶栏基准高度（左侧栏偏移与右侧主内容基准线共用同一常量） */
+  --topbar-h: 44px;
+}
+
 html, body {
   margin: 0;
   min-height: 100%;
@@ -40,6 +45,8 @@ a:hover { text-decoration: underline; }
 .rail {
   position: sticky;
   top: var(--s6);
+  /* Gate 8C：与右侧首张主卡片严丝合缝对齐（顶栏 44 + 主列 gap 16） */
+  margin-top: calc(var(--topbar-h) + var(--s4));
   align-self: start;
   display: flex;
   flex-direction: column;
@@ -126,7 +133,8 @@ a:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   gap: var(--s2);
-  padding: var(--s2) 0;
+  height: var(--topbar-h);
+  padding: 0;
 }
 .topbar h1 {
   font-size: 19px;
@@ -451,6 +459,7 @@ input:focus, select:focus {
   .shell { grid-template-columns: 1fr; padding: var(--s4); gap: var(--s4); }
   .rail {
     position: static;
+    margin-top: 0;
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
@@ -784,8 +793,48 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   gap: var(--s4);
   align-items: start;
 }
-.action-bar .panel-body { padding-top: 0; }
-.action-bar .live { margin-bottom: 0; }
+/* Gate 8C · 自动种植顶部控制卡：左侧标题/徽章 + 单行动态条，右侧操作按钮组 */
+.action-bar-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  flex-wrap: wrap;
+}
+.action-main {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.action-title-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.action-title-row h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--label);
+}
+.action-live {
+  margin: 0;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.action-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+@media (max-width: 720px) {
+  .action-controls { width: 100%; }
+  .action-controls .btn { flex: 1 1 auto; }
+}
 
 /* 识别与定位管理：数据表 */
 .data-table {
@@ -1000,26 +1049,29 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  height: 34px;
+  height: 40px;
   padding: 4px 6px;
   border-radius: var(--r-field);
   background: var(--surface-sunken);
   border: 1px solid var(--divider);
   overflow: hidden;
 }
-.hb-bar {
+.hb-bars .hb-bar {
+  display: block;
   flex: 1 1 0;
   min-width: 2px;
   max-width: 10px;
-  border-radius: 1.5px;
+  height: 100%;            /* Gate 8C 修复：空 span 必须显式给高度，否则高度塌陷为 0 不可见 */
+  border-radius: 2px;
   background: var(--label-tertiary);
-  opacity: .55;
-  transition: opacity .12s linear;
+  opacity: .75;
+  transition: opacity .12s linear, filter .12s linear;
 }
-.hb-bar.ok { background: var(--ok); opacity: .9; }
-.hb-bar.warn { background: var(--gold); opacity: .92; }
-.hb-bar.down { background: var(--danger); opacity: .92; }
-.hb-bar.empty { background: var(--divider); opacity: 1; }
+.hb-bars .hb-bar.ok { background: var(--ok); opacity: .92; }
+.hb-bars .hb-bar.warn { height: 66%; background: var(--gold); opacity: .95; }
+.hb-bars .hb-bar.down { height: 36%; background: var(--danger); opacity: .95; }
+.hb-bars .hb-bar.empty { height: 100%; background: var(--divider); opacity: 1; }
+.hb-bars .hb-bar:hover { opacity: 1; filter: brightness(1.08); }
 .hb-foot {
   display: flex;
   justify-content: space-between;

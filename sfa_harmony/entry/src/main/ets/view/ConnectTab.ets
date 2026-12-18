@@ -942,13 +942,13 @@ export struct ConnectTab {
             .onClick(() => { if (!this.upgrading) { this.confirmUpgrade(); } })
           }
 
-          // 任务状态三栏卡片（与上方隧道状态面板同风格：surface + hairline + 同字号）
+          // 任务状态三栏卡片（Gate 8C：数值字号与上方「绑定/本地/服务端」三栏完全一致：Type.caption）
           Column({ space: Space.x3 }) {
             Row() {
               Column({ space: 3 }) {
                 Text('在线人数').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(String(this.metrics.online_devices))
-                  .fontSize(Type.title).fontWeight(FontWeight.Medium)
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(this.metrics.online_devices > 0 ? Color2.ok : Color2.labelSecondary)
                   .fontFeature('"tnum" on')
               }
@@ -958,7 +958,7 @@ export struct ConnectTab {
               Column({ space: 3 }) {
                 Text('活动任务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.metrics.parallel + '/' + this.metrics.parallel_max)
-                  .fontSize(Type.title).fontWeight(FontWeight.Medium)
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')
               }
@@ -973,7 +973,7 @@ export struct ConnectTab {
                     .height(8)
                     .fill(this.businessOn() ? Color2.ok : Color2.labelTertiary)
                   Text(this.businessOn() ? '开启' : '关闭')
-                    .fontSize(Type.title).fontWeight(FontWeight.Medium)
+                    .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                     .fontColor(this.businessOn() ? Color2.ok : Color2.labelTertiary)
                 }
                 .alignItems(VerticalAlign.Center)
@@ -1135,6 +1135,7 @@ export struct ConnectTab {
             .padding(Space.x3)
             .borderRadius(Radius.field)
             .backgroundColor(Color2.accentSoft)
+            .border({ width: 1, color: Color2.hairline })
           }
 
           if (this.busy) {
@@ -1194,6 +1195,7 @@ export struct ConnectTab {
     .height('100%')
     .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
+    .backgroundColor(Color2.canvas)   // Gate 8C：根容器显式跟随浅色/深色语义画布
     .id('connect-tab-' + this.refreshTick)
   }
 

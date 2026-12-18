@@ -114,12 +114,15 @@ def test_farm_page_has_no_recent_logs_and_gated_toggle(client, helpers):
     assert "btn-log-toggle" not in body and "btn-log-clear" not in body
     # 开始按钮默认 disabled，只有隧道在线才由 JS 解锁
     assert 'id="btn-toggle" disabled' in body
-    assert 'id="gateHint"' in body
+    # Gate 8C：冗余的第三行绿字提示已删除，动态条改为单行实时绑定
+    assert 'id="gateHint"' not in body
+    assert "自动种植运行中：点击按钮即停止任务" not in body
     assert "识别与定位管理 / 查看已保存样本与框选" in body
     assert 'href="/app/recognition"' in body
 
     js = _text(ROOT / "sfa_web" / "static" / "farm.js")
-    for token in ("tunnel_online", "applyGate", "gateHint", "btn-toggle",
+    for token in ("tunnel_online", "applyGate", "btn-toggle", "pollStatus", "paintLive",
+                  "current_action", "task.status", "task.running",
                   "请先在「服务状态」页确认隧道在线",
                   "已同步手机端最新设置", "已同步网页端最新设置", "EventSource"):
         assert token in js, f"farm.js 缺少 {token}"

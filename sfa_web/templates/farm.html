@@ -3,20 +3,21 @@
 {% block heading %}自动种植{% endblock %}
 
 {% block content %}
-{# 顶部操作条：状态徽章 + 主操作按钮（开始按钮仅在隧道在线时可点，离线禁用并提示） #}
-<section class="panel action-bar">
-  <div class="panel-head">
-    <h2>自动种植</h2>
-    <span class="hint">设置收获与播种循环，查看订单和运行动态。</span>
-    <span class="spacer"></span>
-    <span class="badge" id="task-badge">未运行</span>
-    <button class="btn ghost" id="btn-redetect">重新检测地块</button>
-    <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
-    <button class="btn start" id="btn-toggle" disabled>开始种植</button>
-  </div>
-  <div class="panel-body">
-    <div class="live" id="live">运行动态：正在读取服务端状态…</div>
-    <p class="hint" id="gateHint">正在确认隧道状态…</p>
+{# Gate 8C 顶部控制卡：标题 + 状态徽章 + 单行实时动态条，右侧操作按钮组 #}
+<section class="panel action-bar" id="farmActionBar">
+  <div class="panel-body action-bar-body">
+    <div class="action-main">
+      <div class="action-title-row">
+        <h2>自动种植</h2>
+        <span class="badge" id="task-badge">未运行</span>
+      </div>
+      <div class="live action-live" id="live">正在读取服务端状态…</div>
+    </div>
+    <div class="action-controls">
+      <button class="btn ghost" id="btn-redetect">重新检测地块</button>
+      <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
+      <button class="btn start" id="btn-toggle" disabled>开始种植</button>
+    </div>
   </div>
 </section>
 

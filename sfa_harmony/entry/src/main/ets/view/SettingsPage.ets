@@ -173,6 +173,7 @@ export struct SettingsPage {
     .height('100%')
     .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
+    .backgroundColor(Color2.canvas)
   }
 
   @Builder

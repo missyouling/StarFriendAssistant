@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { Color2, Type, Radius, Space, ThemeStore } from '../common/Theme';
 import { SettingsStore } from '../service/Storage';
 import { NetworkWatcher } from '../service/NetworkWatcher';
@@ -67,6 +68,7 @@ struct Index {
     const savedTheme: string = SettingsStore.getString('theme', 'orbital');
     ThemeStore.set(savedTheme);
     this.themeKey = ThemeStore.currentName();
+    await this.syncWindowChrome();
     // Gate 8A：已绑定状态下，每次打开 App 默认自动开启隧道
     await this.autoStartTunnel();
   }
@@ -174,19 +176,50 @@ struct Index {
     this.reloadKey += 1;
   }
 
-  /** 设置页切换主题：写全局态 + 持久化 + 改 themeKey 触发全局重建。 */
+  /** Gate 8C：同步系统窗口底色（状态栏/导航栏/重建瞬间），消除浅色主题的深色底残留。 */
+  private async syncWindowChrome(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const win = await window.getLastWindow(ctx);
+      await win.setWindowBackgroundColor(Color2.canvas);
+    } catch (error) {
+      // 旧系统或非窗口环境忽略，页面内根容器已显式铺底色
+    }
+  }
+
+  /** 设置页切换主题：写全局态 + 持久化 + 同步窗口底色 + 改 themeKey 触发全局重建。 */
   private async applyTheme(name: string): Promise<void> {
     ThemeStore.set(name);
     this.themeKey = ThemeStore.currentName();
     await SettingsStore.put('theme', this.themeKey);
+    await this.syncWindowChrome();
     this.reloadKey += 1;
   }
 
   build() {
     Stack() {
+      // Gate 8C：themeKey 条件分支让整棵子树在切主题时真正销毁重建。
+      // 仅靠 .id() 变化只会更新 id 属性，ArkUI 局部更新不会重算子树里的
+      // Color2 getter，导致根渐变、顶部图标底色与任务条残留深色。
+      if (this.themeKey === 'daylight') {
+        this.ShellContent()
+      } else {
+        this.ShellContent()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Color2.canvas)
+    .id('index-' + this.themeKey + '-' + this.reloadKey)
+  }
+
+  @Builder
+  ShellContent() {
+    Stack() {
       Column()
         .width('100%')
         .height('100%')
+        .backgroundColor(Color2.canvas)
         .linearGradient({
           angle: 180,
           colors: [[Color2.canvas, 0.0], [Color2.canvasDeep, 1.0]],
@@ -243,11 +276,11 @@ struct Index {
         }
         .width('100%')
         .height('100%')
+        .backgroundColor(Color2.canvas)
       }
     }
     .width('100%')
     .height('100%')
-    .id('index-' + this.themeKey + '-' + this.reloadKey)
   }
 
   @Builder

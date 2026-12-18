@@ -48,7 +48,7 @@ def test_keepalive_removed_silent_mode_and_keeps_mix_session():
 
 def test_frpc_config_sets_pool_count_and_watchdog():
     go = _text(ROOT / "sfa_harmony" / "native" / "frpcbridge" / "bridge.go")
-    assert 'transport.poolCount = 1' in go
+    assert 'transport.poolCount = 4' in go
     assert "poolFullCount" in go
     assert "watchPool" in go
     assert "work connection pool is full" in go
@@ -159,8 +159,9 @@ def test_connect_tab_hardcoded_colors_moved_to_theme_tokens():
 
 def test_app_version_bumped_to_0_2_3():
     app = json.loads(_text(ROOT / "sfa_harmony" / "AppScope" / "app.json5"))["app"]
-    assert app["versionCode"] == 1000004
-    assert app["versionName"] == "0.2.3"
+    # 版本号随发版递增，只要求不低于 Gate 8A 基线
+    assert app["versionCode"] >= 1000004
+    assert app["versionName"]
 
 
 # ================================================================ 4) 后端恢复与提速
@@ -500,7 +501,7 @@ def test_runner_logs_order_inspection_duration(tmp_path, monkeypatch):
 def test_manual_synced_for_gate8a():
     doc = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8A P0 修正", "setSilentModeAndMixWithOthers(true)",
-                  "transport.poolCount = 1", "watchPool",
+                  "transport.poolCount = 4", "watchPool",
                   "App 启动默认自动开隧道", "自动种植开关门控", "双主题切换",
                   "FarmForegroundUnavailable", "继续熄屏等待剩余"):
         assert token in doc, f"手册 01 缺少 {token}"

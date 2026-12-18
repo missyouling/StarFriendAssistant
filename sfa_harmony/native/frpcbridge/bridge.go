@@ -189,13 +189,11 @@ func renderConfig(cfg StartConfig) string {
 	b.WriteString(fmt.Sprintf("transport.heartbeatTimeout = %d\n", heartbeat*3))
 	// 登录失败不要退出进程，否则切网后无法自动重连。
 	b.WriteString("loginFailExit = false\n")
-	// Gate 8A：显式声明连接池大小为 1。
-	// 服务端 workConnCh 容量 = min(poolCount, maxPoolCount) + 10，poolCount 取默认 1 时容量 11；
-	// 客户端被系统冻结（如静音流被 RMS 回收）期间，服务端每次取连接超时都会再发一条
-	// ReqWorkConn 排队，客户端恢复瞬间一次性回应全部请求就会超过容量，报
-	// 「StartWorkConn contains error: work connection pool is full, discarding」。
-	// 这里固定 1 并配合 watchPool 在出现该错误时回收重建隧道会话。
-	b.WriteString("transport.poolCount = 1\n")
+	// Gate 8C：连接池调为 4，适配 5G 隧道下的 HDC 并发握手与文件传输
+	// （Gate 8A 曾固定 1：当时是为了让服务端 workConnCh 容量 = min(poolCount, maxPoolCount)+10
+	// 足够小、配合冻结后的恢复；但 poolCount=1 时 5G 下并发握手/传图容易排队超时）。
+	// 保留 watchPool 看门狗：仍出现「work connection pool is full」时回收重建隧道会话。
+	b.WriteString("transport.poolCount = 4\n")
 	// frpc 自身日志落到 cacheDir，供 Status 回读失败原因（手机端 dial 失败只能从这里看到）。
 	if cfg.CacheDir != "" {
 		b.WriteString(fmt.Sprintf("log.to = %q\n", filepath.Join(cfg.CacheDir, "frpc", "frpc.log")))

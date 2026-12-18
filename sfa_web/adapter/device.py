@@ -32,6 +32,31 @@ PHONE_SIZE = (852, 1920)
 TCP_ADDRESS = re.compile(r"[A-Za-z0-9._-]+:\d{1,5}")
 ERROR_WORDS = re.compile(r"\b(fail(?:ed)?|error)\b", re.I)
 
+# Gate 8C：鸿蒙 hdc 在 tconn/唤醒瞬间会短暂返回「E000004: The communication channel
+# is being established」——通道尚在建立，不算真实故障，退避重试即可恢复。
+CHANNEL_PENDING_CODE = "E000004"
+CHANNEL_READY_TIMEOUT = 12.0
+CHANNEL_PROBE_BACKOFF = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+E000004_BACKOFF = (1.5, 2.5, 3.5, 4.5)   # 初始 1 次 + 4 次重试 = 最多 5 次尝试
+
+
+def _channel_pending(text: str) -> bool:
+    low = (text or "").lower()
+    return ("e000004" in low
+            or "communication channel is being established" in low)
+
+
+def _sleep_backoff(device, seconds: float) -> None:
+    """退避等待：优先用设备 stop 事件（可被停止立刻打断），否则普通 sleep。"""
+    if seconds <= 0:
+        return
+    stop = getattr(device, "stop", None)
+    if stop is not None and hasattr(stop, "wait"):
+        if stop.wait(seconds):
+            raise InterruptedError("任务已停止")
+    else:
+        time.sleep(seconds)
+
 
 class DeviceNotReady(RuntimeError):
     """设备不可用（未连接、未授权、画面尺寸变化等）。"""
@@ -153,8 +178,10 @@ class Device:
         ).strip()
         if re.search(r"\bConnect server failed\b", output, re.I):
             raise HdcServerUnavailable(output)
-        failed = bool(proc.returncode) or bool(
-            check_output and ERROR_WORDS.search(re.sub("No Error", "", output, flags=re.I)))
+        failed = (bool(proc.returncode)
+                  or bool(check_output and ERROR_WORDS.search(
+                      re.sub("No Error", "", output, flags=re.I)))
+                  or _channel_pending(output))
         if failed and _retry and self._maybe_reconnect(output):
             # 重连成功，原命令重试一次
             return self.command(*args, timeout=timeout, check_output=check_output,
@@ -173,6 +200,38 @@ class Device:
         self._children.clear()
 
     # ------------------------------------------------------------------ 连接
+    def _wait_channel_ready(self, timeout: float = CHANNEL_READY_TIMEOUT) -> None:
+        """tconn 后轻量通道就绪探针：shell echo ok 轮询，E000004 时退避直到就绪。"""
+        started = time.monotonic()
+        attempt = 0
+        last = ""
+        while True:
+            remaining = timeout - (time.monotonic() - started)
+            try:
+                out = self.command("shell", "echo", "ok", timeout=8, _retry=False)
+                if "ok" in (out or "").lower() and not _channel_pending(out):
+                    if attempt:
+                        self._note(
+                            f"通信通道已就绪（等待 {time.monotonic() - started:.1f} 秒）")
+                    return
+                last = out or "空输出"
+            except (RuntimeError, TimeoutError, OSError) as exc:
+                last = str(exc)
+                if not _channel_pending(last) and not isinstance(exc, TimeoutError):
+                    raise
+            if remaining <= 0:
+                break
+            delay = CHANNEL_PROBE_BACKOFF[min(attempt, len(CHANNEL_PROBE_BACKOFF) - 1)]
+            delay = min(delay, max(0.05, remaining))
+            self._note(
+                f"通信通道建立中（E000004），{delay:.1f} 秒后重试探针（第 {attempt + 1} 次）")
+            _sleep_backoff(self, delay)
+            if self._interrupted():
+                raise InterruptedError("任务已停止")
+            attempt += 1
+        raise DeviceNotReady(
+            f"设备通信通道未就绪（{(last or CHANNEL_PENDING_CODE)[:120]}），请稍后重试")
+
     def connect(self, *, verify_screenshot: bool = True) -> str:
         self.target = None
         self.screen_size = None
@@ -183,6 +242,9 @@ class Device:
         if self.address:
             self._note(f"连接目标 {self.address}")
             self.command("tconn", self.address, timeout=10)
+            # Gate 8C：tconn 成功不等于通道就绪；用 shell echo ok 轻量探针轮询，
+            # 遇到 E000004 退避等待（至多 12 秒），避免开任务 5 秒就炸。
+            self._wait_channel_ready(CHANNEL_READY_TIMEOUT)
 
         output = self.command("list", "targets")
         targets = [line.strip() for line in output.splitlines()
@@ -462,11 +524,19 @@ class Device:
         destination = storage.frame_path(frame_key)
         # 整体重试：截图 + 传回 + 解码。5G 隧道上 file recv 偶发只传半截，
         # 解不开的图必须整轮重来，不能只重试其中一步。
-        for attempt in range(3):
+        # Gate 8C：E000004（通信通道建立中）按 1.5/2.5/3.5/4.5 秒退避，最多 5 次尝试；
+        # 其它错误保持原有 3 轮上限。
+        general_failures = 0
+        channel_failures = 0
+        while True:
             try:
-                self.command("shell", "snapshot_display", "-f", remote, **limit)
+                out = self.command("shell", "snapshot_display", "-f", remote, **limit)
+                if _channel_pending(out):
+                    raise RuntimeError(out)
                 captured = time.perf_counter()
-                self.command("file", "recv", remote, str(destination), **limit)
+                recv_out = self.command("file", "recv", remote, str(destination), **limit)
+                if _channel_pending(recv_out):
+                    raise RuntimeError(recv_out)
                 transferred = time.perf_counter()
                 with Image.open(destination) as image:
                     image.load()          # 强制完整解码，半截文件在此抛错
@@ -474,11 +544,24 @@ class Device:
                     shot = image.convert("RGB")
                 break
             except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
-                if attempt >= 2 or self._interrupted():
+                if self._interrupted():
                     raise
-                self._note(f"截图失败，重试 {attempt + 2}/3：{exc}")
                 destination.unlink(missing_ok=True)
-                time.sleep(1.5)
+                if _channel_pending(str(exc)):
+                    if channel_failures >= len(E000004_BACKOFF):
+                        raise
+                    delay = E000004_BACKOFF[channel_failures]
+                    channel_failures += 1
+                    self._note(
+                        f"通信通道建立中（E000004），{delay:.1f} 秒后重试截图"
+                        f"（第 {channel_failures + 1}/{len(E000004_BACKOFF) + 1} 次）")
+                    _sleep_backoff(self, delay)
+                    continue
+                if general_failures >= 2:
+                    raise
+                general_failures += 1
+                self._note(f"截图失败，重试 {general_failures + 1}/3：{exc}")
+                _sleep_backoff(self, 1.5)
         if shot is None:
             raise RuntimeError("截图连续失败")
         self.last_screenshot_timing = (

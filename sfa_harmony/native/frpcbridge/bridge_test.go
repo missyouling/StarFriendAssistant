@@ -31,6 +31,13 @@ func baseConfig() StartConfig {
 	}
 }
 
+func TestRenderConfigSetsPoolCountFour(t *testing.T) {
+	body := renderConfig(baseConfig())
+	if !strings.Contains(body, "transport.poolCount = 4") {
+		t.Fatalf("5G 隧道连接池应为 4，实际配置:\n%s", body)
+	}
+}
+
 func TestRenderConfigFields(t *testing.T) {
 	body := renderConfig(baseConfig())
 	for _, want := range []string{

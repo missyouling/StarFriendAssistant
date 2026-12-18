@@ -152,6 +152,16 @@
   /* ---------------------------------------------------------------- Uptime Kuma 风格延迟条 */
   var HB_SLOTS = 40;
 
+  function fmtHbTime(ts) {
+    var n = Number(ts) || 0;
+    if (n <= 0) { return ''; }
+    try {
+      return new Date(n * 1000).toLocaleTimeString('zh-CN', {
+        hour12: false, timeZone: 'Asia/Shanghai'
+      });
+    } catch (e) { return ''; }
+  }
+
   function hbLevel(item) {
     if (!item || item.ok === false) { return 'down'; }
     var rtt = Number(item.rtt_ms) || 0;
@@ -174,7 +184,8 @@
       var item = list[i];
       var lv = item.level || hbLevel(item);
       var rtt = Number(item.rtt_ms) || 0;
-      var tip = (item.ok === false ? '断连/超时' : '正常') + ' · ' + (rtt > 0 ? rtt + ' ms' : '未测延迟');
+      var tip = (item.ok === false ? '断连/超时' : '正常') + ' · '
+        + (rtt > 0 ? rtt + ' ms' : '未测延迟') + ' · ' + (fmtHbTime(item.at) || '--:--:--');
       html += '<span class="hb-bar ' + lv + '" title="' + tip + '"></span>';
     }
     bars.innerHTML = html;
