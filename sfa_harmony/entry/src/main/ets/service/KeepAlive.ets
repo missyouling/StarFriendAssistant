@@ -38,12 +38,19 @@ export class KeepAliveStatus {
  *  2. 必须先创建并激活 AVSession 并置 PLAYBACK_STATE_PLAY，再申请长时任务，
  *     最后才启动 AudioRenderer —— 顺序颠倒会被系统判定为"无真实播放"而冻结；
  *  3. 必须监听 audioInterrupt，被打断后自动恢复，否则来电/语音后保活失效；
- *  4. 绝不持有 runningLock：待机功耗会失控。
+ *  4. 绝不持有 runningLock：待机功耗会失控；
+ *  5. **混音防抢焦点（Gate 6B）**：静音流不能把手机正在播放的视频/音乐踢停 ——
+ *      - AudioSessionManager.activateAudioSession({ concurrencyMode: CONCURRENCY_MIX_WITH_OTHERS })；
+ *      - renderer.setSilentModeAndMixWithOthers(true)（API 12+，失败安全降级）；
+ *      - 被打断时只做自身恢复，绝不向系统抢占媒体焦点。
  */
 export class KeepAlive {
   private static status: KeepAliveStatus = new KeepAliveStatus();
   private static renderer: audio.AudioRenderer | null = null;
   private static session: avSession.AVSession | null = null;
+  private static sessionManager: audio.AudioSessionManager | null = null;
+  /** 是否已成功启用混音并发（用于状态文案与停止时反激活）。 */
+  private static mixing: boolean = false;
   private static context: common.UIAbilityContext | null = null;
   private static writeTimer: number = -1;
   private static buffer: ArrayBuffer = new ArrayBuffer(0);
@@ -82,7 +89,7 @@ export class KeepAlive {
       return KeepAlive.status;
     }
 
-    // 步骤 3：最后启动渲染
+    // 步骤 3：最后启动渲染（先开启混音并发，再启动静音流，避免抢走视频焦点）
     try {
       await KeepAlive.startRenderer();
     } catch (error) {
@@ -90,8 +97,31 @@ export class KeepAlive {
       return KeepAlive.status;
     }
 
-    KeepAlive.set(KeepAliveState.ACTIVE, '已激活（8kHz 静音）');
+    KeepAlive.set(KeepAliveState.ACTIVE,
+      KeepAlive.mixing ? '已激活（8kHz 静音 · 混音不打断视频）' : '已激活（8kHz 静音）');
     return KeepAlive.status;
+  }
+
+  /**
+   * 开启混音并发会话：允许本 App 的静音流与其他媒体（视频/音乐）同时播放，
+   * 而不是抢占音频焦点把正在播放的视频踢停。不支持的设备安全降级。
+   */
+  private static async activateMixSession(): Promise<void> {
+    try {
+      const manager: audio.AudioSessionManager = audio.getAudioManager().getSessionManager();
+      const strategy: audio.AudioSessionStrategy = {
+        concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS,
+      };
+      await manager.activateAudioSession(strategy);
+      KeepAlive.sessionManager = manager;
+      KeepAlive.mixing = true;
+      hilog.info(DOMAIN, TAG, 'audio session mix-with-others activated');
+    } catch (error) {
+      // 旧设备/旧系统不支持时降级为默认会话；setSilentModeAndMixWithOthers 仍会尝试
+      KeepAlive.mixing = false;
+      hilog.warn(DOMAIN, TAG, 'mix session unavailable: %{public}s',
+        Redactor.clean((error as Error).message));
+    }
   }
 
   private static async ensureSession(context: common.UIAbilityContext): Promise<void> {
@@ -147,13 +177,31 @@ export class KeepAlive {
       rendererInfo: rendererInfo,
     });
     await renderer.setVolume(VOLUME);
+
+    // 关键（Gate 6B）：静音流不参与音频焦点竞争。
+    // 开启后系统会静音该流且不打断其他正在播放的音频（视频/音乐）。
+    try {
+      renderer.setSilentModeAndMixWithOthers(true);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'setSilentModeAndMixWithOthers unsupported: %{public}s',
+        Redactor.clean((error as Error).message));
+    }
+    await KeepAlive.activateMixSession();
+
     await renderer.start();
 
-    // 打断恢复：来电/语音结束后必须重新 start 并刷新 AVSession，
-    // 否则长时任务会因"无真实播放"被系统撤销。
+    // 打断恢复：仅在系统确实要求暂停/恢复时处理自身流；绝不反过来抢占媒体焦点。
     renderer.on('audioInterrupt', (event: audio.InterruptEvent) => {
-      hilog.info(DOMAIN, TAG, 'interrupt type=%{public}d', event.forceType);
-      KeepAlive.recoverAfterInterrupt();
+      hilog.info(DOMAIN, TAG, 'interrupt type=%{public}d hint=%{public}d',
+        event.forceType, event.hintType);
+      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_NONE) {
+        return;
+      }
+      if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME
+          || event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE
+          || event.forceType === audio.InterruptForceType.INTERRUPT_FORCE) {
+        KeepAlive.recoverAfterInterrupt();
+      }
     });
 
     KeepAlive.renderer = renderer;
@@ -195,6 +243,12 @@ export class KeepAlive {
     try {
       const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
       if (renderer !== null) {
+        try {
+          renderer.setSilentModeAndMixWithOthers(true);
+        } catch (error) {
+          // 旧系统忽略
+        }
+        await KeepAlive.activateMixSession();
         await renderer.start();
       }
       if (KeepAlive.session !== null) {
@@ -208,7 +262,7 @@ export class KeepAlive {
       if (KeepAlive.context !== null) {
         await KeepAlive.requestContinuousTask(KeepAlive.context);
       }
-      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复');
+      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复（混音模式）');
     } catch (error) {
       KeepAlive.set(KeepAliveState.FAILED, '打断恢复失败：' + Redactor.clean((error as Error).message));
     }
@@ -227,6 +281,15 @@ export class KeepAlive {
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'renderer stop failed');
+    }
+    try {
+      if (KeepAlive.sessionManager !== null) {
+        await KeepAlive.sessionManager.deactivateAudioSession();
+        KeepAlive.sessionManager = null;
+      }
+      KeepAlive.mixing = false;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'deactivateAudioSession failed');
     }
     try {
       if (KeepAlive.session !== null) {
