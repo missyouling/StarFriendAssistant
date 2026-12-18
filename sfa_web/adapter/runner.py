@@ -34,6 +34,8 @@ ORDER_POLL_SECONDS = 5.0
 # 异常后自动恢复的等待时间（秒）
 RECOVERY_DELAY_SECONDS = 60.0
 RECOVERY_MAX_ATTEMPTS = 3
+# 动态配置读取的 TTL（秒）：live_setting / 关星空开关 每次重读配置中心，避免高频查库
+SETTINGS_TTL_SECONDS = 2.0
 # 日志展示用东八区：容器默认 UTC，直接 strftime 会慢 8 小时
 SHANGHAI_OFFSET_SECONDS = 8 * 3600
 
@@ -279,6 +281,26 @@ class TaskManager:
 
             from .farm_bridge import make_runner_class
             RunnerClass = make_runner_class()
+            # 动态设置源：live_setting() 与「等待时关闭星空」都走这里，
+            # 每次从配置中心重读（2 秒 TTL 缓存），改配置后下一轮/下一次等待即生效，
+            # 不再被启动时的 options 快照钉死。
+            settings_cache: dict[str, Any] = {"at": time.monotonic(), "value": options}
+
+            def dynamic_settings() -> dict[str, Any]:
+                now = time.monotonic()
+                if now - settings_cache["at"] < SETTINGS_TTL_SECONDS:
+                    return settings_cache["value"]
+                settings_cache["at"] = now
+                try:
+                    fresh = self._farm_options(session.user_id)
+                except Exception:  # noqa: BLE001 - 读取失败沿用上次快照
+                    return settings_cache["value"]
+                if isinstance(fresh, dict) and "_config_error" not in fresh:
+                    merged = dict(options)
+                    merged.update(fresh)
+                    settings_cache["value"] = merged
+                return settings_cache["value"]
+
             runner = RunnerClass(
                 device,
                 Path(self.assets),
@@ -294,7 +316,7 @@ class TaskManager:
                 # 好友采集（P2）不在本轮保留范围，固定关闭
                 friend_harvest=False,
                 friend_interval_ms=100,
-                settings_provider=lambda _o=options: _o,
+                settings_provider=dynamic_settings,
                 slow_mode=bool(options.get("slow_mode", False)),
                 # v0.2.55 的 FarmRunner 已移除 resume_current_garden 参数；
                 # 「按当前花园状态继续」改由上游的 pending 记录机制自动完成。
@@ -521,10 +543,9 @@ class TaskManager:
             star_bundle = getattr(farm, "STAR_BUNDLE",
                                   "com.atomicservice.6917586830203553346")
             def close_star_enabled() -> bool:
-                """严格遵守「等待时关闭星空」开关：每次进入等待前从当前配置读取。"""
+                """严格遵守「等待时关闭星空」开关：每次进入等待前实时读配置中心。"""
                 try:
-                    provider = getattr(runner, "settings_provider", None)
-                    source = provider() if callable(provider) else options
+                    source = dynamic_settings()
                 except Exception:  # noqa: BLE001
                     source = options
                 return bool((source or {}).get("close_star_after_planting",
@@ -599,7 +620,8 @@ class TaskManager:
                     device.command("shell", "aa", "force-stop", star_bundle, timeout=15)
                 except Exception as exc:  # noqa: BLE001
                     session.log(f"重启星空：关闭未确认（{type(exc).__name__}: {exc}），继续尝试拉起。")
-                time.sleep(1.0)
+                if session.stop.wait(1.0):
+                    return
                 try:
                     starter = getattr(device, "start_star_service", None)
                     if callable(starter):

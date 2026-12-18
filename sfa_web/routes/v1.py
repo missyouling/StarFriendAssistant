@@ -320,8 +320,10 @@ async def metrics(request: Request):
     phase = (task or {}).get("phase", "")
     running = bool((task or {}).get("running", False))
     # 只有真正在控制手机的执行阶段才计为「活动任务」；等待/空闲不计。
-    active_phases = {"starting", "running", "inspect", "waking"}
-    active = 1 if (running and phase in active_phases) else 0
+    # 注意：FarmRunner 执行期间的 phase 是中文阶段标签（如「检查本批状态」「收获」），
+    # 不是英文代码，所以这里按「非等待/非空闲」判定，而不是枚举英文阶段名。
+    idle_phases = {"waiting", "idle", ""}
+    active = 1 if (running and phase not in idle_phases) else 0
     farm_enabled = bool((farm.value if farm else {}).get("running", False))
     monitor.ensure_started()
     sysinfo = monitor.snapshot()

@@ -72,6 +72,7 @@ DECISION_SOURCES = {
     'device_seed': '本机作物图标', 'built_in_seed': '预选作物图标',
     'timer_recheck': '排除作物栏缓存后复核倒计时',
     'model_confirmation': '模型候选经新帧复核',
+    'maturity_bubble': '成熟气泡回执',
 }
 
 def decision_line(item):
@@ -4077,6 +4078,29 @@ class FarmRunner:
             raise FarmNeedsReview('恢复后地块与本轮记录不一致，需重新确认。')
         return self.probe_points(image)
 
+    def maturity_bubble_button(self, image):
+        """定位成熟气泡右侧的铲子（收获）按钮坐标（虚拟坐标系）。
+
+        「可收获」标签模板框实测：Mate 80 诊断图（farm_popup.png）上标签框
+        (468,987,546,1018)，铲子圆钮中心约 (580,998)，即相对标签右边缘 +34px、
+        垂直中心 -4px。匹配分不足 0.85 时返回 None，宁可重试也不乱点。
+        """
+        locate = getattr(self.vision, 'overlay_icon', None)
+        if not callable(locate):
+            return None
+        try:
+            frame = self.vision.bgr(image)
+            score, box = locate(frame, 'harvest_label')
+        except Exception:  # noqa: BLE001 - 识别异常按未确认处理
+            return None
+        if box is None or float(score) < .85:
+            return None
+        x = int(box[2] + 34)
+        y = int((box[1] + box[3]) // 2 - 4)
+        if not (0 <= x < VIRTUAL[0] and 0 <= y < VIRTUAL[1]):
+            return None
+        return (x, y)
+
     def read_plot_response(self, *, max_frames=3):
         self.confirmed_countdown_frame = None
         self.confirmed_harvest_frame = None
@@ -4172,7 +4196,10 @@ class FarmRunner:
                 return 'mature', image, basket
             # 成熟态「作物名 / 成熟期 / 可收获」气泡：没有收获篮图标、没有倒计时图标，
             # 但 OCR 气泡文本含「可收获」且不含数字倒计时——这是明确的成熟响应，不能判未确认。
+            # 收获按钮坐标必须来自模板实测：用 harvest_label 匹配框推导气泡右侧铲子圆钮，
+            # 绝不使用任何编造/越界坐标（历史 (426,2100) 超出 VIRTUAL 高度 1920 会直接崩溃）。
             if not bar and basket is None and clock < .80 and remaining is None:
+                bubble_text = ''
                 try:
                     bubble_text = self.popup_text(image) or ''
                 except FarmStopped:
@@ -4180,11 +4207,14 @@ class FarmRunner:
                 except Exception:  # noqa: BLE001 - OCR 失败按原逻辑继续
                     bubble_text = ''
                 if '可收获' in bubble_text and not any(ch.isdigit() for ch in bubble_text):
-                    self.confirmed_harvest_frame = image
-                    self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
-                                         source='maturity_bubble')
-                    self.log('点击结果：已识别“可收获”成熟气泡（无收获篮图标），判定已成熟。')
-                    return 'mature', image, (426, 2100)
+                    scoop = self.maturity_bubble_button(image)
+                    if scoop is not None:
+                        self.confirmed_harvest_frame = image
+                        self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
+                                             source='maturity_bubble', point=scoop)
+                        self.log(f'点击结果：已识别“可收获”成熟气泡，收获按钮坐标 {scoop}，判定已成熟。')
+                        return 'mature', image, scoop
+                    self.log('点击结果：已识别“可收获”成熟气泡，但未定位到铲子按钮，继续重试。')
             if attempt == 2 and not bar and basket is None and clock < .80 and self.phase != 'verify_sow':
                 refreshed = self.calibrate_seedbar(image, fallback=True)
                 if refreshed is not None:
