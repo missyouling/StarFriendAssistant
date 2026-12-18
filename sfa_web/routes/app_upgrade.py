@@ -1,15 +1,18 @@
-"""客户端版本库与远程升级接口（Gate 7A）。
+"""客户端版本库与远程升级接口（Gate 7A / 7D）。
 
   GET  /api/v1/app/release/latest  Web 登录态与 App 设备令牌均可访问
   POST /api/v1/app/release/upload  仅管理员 Web 会话：流式写入 + sha256 + 体积校验
+  POST /api/v1/app/release/pull    仅管理员：HTTPS 直链秒拉（GitHub Release）+ 校验登记
   POST /api/v1/app/upgrade/push    触发两段式 HDC 异步推送（Web 登录态与 App 设备令牌均可）
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from .. import app_release, db, security, upgrade
 from . import deps
@@ -71,8 +74,6 @@ async def _save_stream(filename: str, chunks, **kwargs) -> dict[str, Any]:
     体积上限在写盘过程中实时检查，超限立刻中止并清理临时文件。
     """
     import hashlib
-    import json
-    import time
 
     if not filename.lower().endswith(".hap"):
         raise ValueError("只接受 .hap 安装包")
@@ -92,29 +93,52 @@ async def _save_stream(filename: str, chunks, **kwargs) -> dict[str, Any]:
                 handle.write(chunk)
         if size == 0:
             raise ValueError("安装包为空")
-        temp.replace(target)
     except BaseException:
         try:
             temp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
-    app_info = app_release._read_app_json5()
-    code = int(kwargs.get("version_code") or 0) or int(app_info.get("versionCode") or 0)
-    name = (str(kwargs.get("version_name") or "")
-            or str(app_info.get("versionName") or "")).strip()
-    meta = {
-        "version_code": code,
-        "version_name": name,
-        "bundle_name": (str(kwargs.get("bundle") or "") or app_release.bundle_name()).strip(),
-        "sha256": digest.hexdigest(),
-        "size_bytes": size,
-        "release_notes": str(kwargs.get("release_notes") or "")[:500],
-        "updated_at": int(time.time()),
-    }
-    app_release.meta_path().write_text(json.dumps(meta, ensure_ascii=False, indent=2),
-                                       encoding="utf-8")
-    return {"available": True, **meta}
+    # 交给版本库统一收口：旧 latest 滚动为 prev、写 release.json、清理多余旧包（Gate 7D）
+    return app_release.commit_release_file(
+        temp, digest=digest.hexdigest(), size=size,
+        version_code=int(kwargs.get("version_code") or 0) or None,
+        version_name=str(kwargs.get("version_name") or ""),
+        release_notes=str(kwargs.get("release_notes") or ""),
+        bundle=str(kwargs.get("bundle") or ""),
+    )
+
+
+class ReleasePullIn(BaseModel):
+    """HTTPS 直链秒拉请求（Gate 7D）：GitHub Releases 资产 URL + 可选预期 sha256。"""
+    url: str = Field(default="", max_length=2048)
+    sha256: str = Field(default="", max_length=64)
+    version_code: int = Field(default=0, ge=0, le=10**9)
+    version_name: str = Field(default="", max_length=32)
+    release_notes: str = Field(default="", max_length=500)
+
+
+@router.post("/app/release/pull")
+async def release_pull(request: Request, body: ReleasePullIn):
+    """管理员直链秒拉：VPS 机房流式下载 → 校验 .hap/大小/sha256 → 原子登记 latest+prev。"""
+    admin = deps.require_admin(request)
+    try:
+        meta = await asyncio.to_thread(
+            app_release.pull_release,
+            url=body.url, sha256=body.sha256,
+            version_code=body.version_code or None,
+            version_name=body.version_name,
+            release_notes=body.release_notes,
+        )
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    except Exception as exc:  # noqa: BLE001 - 网络/证书/超时都转成可读错误
+        return fail(f"直链拉取失败：{type(exc).__name__}: {exc}", 502)
+    db.audit("release.pull", actor_type="user", actor_id=admin["id"],
+             detail=f"v{meta.get('version_name', '')}({meta.get('version_code', 0)}) "
+                    f"{meta.get('size_bytes', 0)}B",
+             ip=security.client_ip(request))
+    return ok(release=meta)
 
 
 @router.post("/app/upgrade/push")

@@ -45,9 +45,20 @@ class AuditLog:
             handler.close()
             self.logger.removeHandler(handler)
 
+def prune_diagnostics(folder):
+    """Gate 7D：诊断图滚动清理（每用户最多 15 张 / 超过 7 天删除）。"""
+    try:
+        from .. import storage
+        return storage.prune_diagnostics(Path(folder) / 'farm_diagnostics')
+    except Exception:
+        return 0
+
+
 def save_diagnostic(image, folder, label='pause'):
     folder = Path(folder) / 'farm_diagnostics'; folder.mkdir(parents=True, exist_ok=True)
     name = datetime.now().strftime('%Y%m%d_%H%M%S_%f') + '_' + label + '_' + uuid.uuid4().hex[:6] + '.jpg'
     path = folder / name
-    image.convert('RGB').save(path, 'JPEG', quality=90)
+    # Gate 7D：统一转存 JPEG 质量 75（原 90 体积约减半）
+    image.convert('RGB').save(path, 'JPEG', quality=75)
+    prune_diagnostics(Path(folder).parent)
     return path

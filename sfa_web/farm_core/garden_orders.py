@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from . import friend_icons as icons_api
-from .diagnostics import diagnostic_chinese_font, draw_match_label, save_diagnostic
+from .diagnostics import diagnostic_chinese_font, draw_match_label, prune_diagnostics, save_diagnostic
 from .farm import FarmRunner, FarmStopped, MAX_DEVICE_BATCH
 from .page_positions import REFERENCE_SIZE, around, locate_template, normalized
 
@@ -689,6 +689,7 @@ class GardenOrders:
             path = save_diagnostic(image, self.runner.data, 'garden_orders')
             width, height = image.size
             self.runner.log(f'花园订单诊断截图：{path}（{width}×{height}）；原因：{reason}')
+            prune_diagnostics(self.runner.data)
             frame = failure['frame'] if failure else self.last_frame
             if frame is None:
                 frame = self.vision.frame(image)
@@ -697,7 +698,7 @@ class GardenOrders:
                           reference_size=REFERENCE_SIZE, matches=details)
             if failure:
                 before_path = path.with_name(path.stem + '_before.jpg')
-                failure['before'].convert('RGB').save(before_path, 'JPEG', quality=90)
+                failure['before'].convert('RGB').save(before_path, 'JPEG', quality=75)
                 report['scroll'] = {**failure['scroll'], 'before_image': before_path.name, 'after_image': path.name}
                 self.runner.log(f'花园订单滑动前截图：{before_path}')
             path.with_suffix('.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

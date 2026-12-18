@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import db
+from .. import db, storage
+from .. import scheduler as scheduler_mod
 from . import core
 from .device import DeviceNotReady
 
@@ -103,11 +104,14 @@ class TaskSession:
 
 
 class TaskManager:
-    def __init__(self, *, max_tasks: int = 8, hdc_bin: str = "", ocr_bin: str = "",
+    def __init__(self, *, max_tasks: int = 0, hdc_bin: str = "", ocr_bin: str = "",
                  data_root: Path, assets: str = DEFAULT_ASSETS,
                  hdc_port_base: int = DEFAULT_HDC_PORT_BASE,
-                 on_event: Callable[[int, str], None] | None = None):
-        self.max_tasks = max(1, int(max_tasks))
+                 on_event: Callable[[int, str], None] | None = None,
+                 scheduler: Any = None):
+        # Gate 7D：0 = 自动（并发上限由动态水位调度器按 CPU/内存实时决定）
+        self.max_tasks = max(0, int(max_tasks or 0))
+        self._scheduler = scheduler
         self.hdc_bin = hdc_bin
         self.ocr_bin = ocr_bin
         self.data_root = Path(data_root)
@@ -119,6 +123,11 @@ class TaskManager:
         # 升级全过程，而不是只在有种植任务时才落日志。
         self._aux: dict[int, TaskSession] = {}
         self._lock = threading.RLock()
+
+    @property
+    def sched(self) -> Any:
+        """动态水位并发调度器（测试可注入自定义实例）。"""
+        return self._scheduler if self._scheduler is not None else scheduler_mod.get_scheduler()
 
     # ------------------------------------------------------------------ 查询
     def get(self, user_id: int) -> TaskSession | None:
@@ -204,9 +213,22 @@ class TaskManager:
         return {"found": True, "value": str(match)[:120]}
 
     def capacity(self) -> dict[str, int]:
+        """动态并发容量：max 反映当前水位下的目标并发上限（Gate 7D）。"""
+        sched = self.sched
+        try:
+            target = int(sched.target_parallel())
+        except Exception:  # noqa: BLE001
+            target = 4
+        if self.max_tasks > 0:
+            target = min(target, self.max_tasks)
+        target = max(1, target)
         with self._lock:
             running = sum(1 for s in self._sessions.values() if s.snapshot()["running"])
-        return {"max": self.max_tasks, "running": running, "left": max(0, self.max_tasks - running)}
+        try:
+            active = int(sched.occupancy())
+        except Exception:  # noqa: BLE001
+            active = 0
+        return {"max": target, "running": running, "left": max(0, target - active)}
 
     # ------------------------------------------------------------------ 控制
     def start(self, user_id: int, options: dict[str, Any]) -> TaskSession:
@@ -215,8 +237,11 @@ class TaskManager:
             if current is not None and current.snapshot()["running"]:
                 return current
             running = sum(1 for s in self._sessions.values() if s.snapshot()["running"])
-            if running >= self.max_tasks:
-                raise ServerBusy(f"同时最多 {self.max_tasks} 个任务在跑（当前 {running} 个），请稍后再试")
+            # Gate 7D：总任务数硬上限（默认 512 仅作安全阀）；真正控制手机并发的
+            # 动态槽位在任务线程里通过 scheduler.acquire 排队获取，不在此处拒绝。
+            hard_cap = self.max_tasks if self.max_tasks > 0 else 512
+            if running >= hard_cap:
+                raise ServerBusy(f"同时最多 {hard_cap} 个任务在跑（当前 {running} 个），请稍后再试")
 
             data_dir = self.data_root / str(user_id)
             data_dir.mkdir(parents=True, exist_ok=True)
@@ -262,6 +287,11 @@ class TaskManager:
     # ------------------------------------------------------------------ 工作线程
     def _run(self, session: TaskSession, options: dict[str, Any]) -> None:
         started = time.time()
+        # Gate 7D 轻量清理：任务启动时低频清扫过期诊断图 / 残留临时目录 / 长期离线帧
+        try:
+            storage.cleanup_all(self.data_root)
+        except Exception:  # noqa: BLE001 - 清理失败不影响任务
+            pass
         # 关键：以配置中心为唯一真相源。
         # options 里只透传运行期指令（address / seed_template），其余键全部由
         # _farm_options() 从配置中心读出来；旧 store.run_options 不再携带任何业务参数，
@@ -559,6 +589,46 @@ class TaskManager:
             power = PowerManager(device, session.log, awake=awake)
             star_bundle = getattr(farm, "STAR_BUNDLE",
                                   "com.atomicservice.6917586830203553346")
+
+            # ---------------------------------------------------------- 动态水位槽位（Gate 7D）
+            sched = self.sched
+            slot_key = session.user_id
+            slot_held = False
+            queue_log_state: dict[str, Any] = {"pos": 0, "at": 0.0}
+
+            def acquire_slot(*, sleeping: bool = False) -> bool:
+                """先拿槽位再唤醒/执行；排队期间手机保持熄屏，状态显示排位。"""
+                nonlocal slot_held
+                if slot_held:
+                    return True
+
+                def on_queue(pos: int) -> None:
+                    ahead = max(0, int(pos) - 1)
+                    text = f"排队中（前方 {ahead} 位）"
+                    session.phase = text
+                    session.message = text
+                    now = time.monotonic()
+                    if queue_log_state["pos"] != pos or now - queue_log_state["at"] > 30:
+                        queue_log_state["pos"] = pos
+                        queue_log_state["at"] = now
+                        suffix = "，手机保持熄屏省电" if sleeping else ""
+                        session.log(f"并发水位已满，{text}{suffix}")
+
+                ok = sched.acquire(slot_key, stop_event=session.stop, on_queue=on_queue)
+                if ok:
+                    slot_held = True
+                    queue_log_state["pos"] = 0
+                return bool(ok)
+
+            def release_slot() -> None:
+                nonlocal slot_held
+                if slot_held:
+                    slot_held = False
+                    try:
+                        sched.release(slot_key)
+                    except Exception:  # noqa: BLE001
+                        pass
+
             def close_star_enabled() -> bool:
                 """严格遵守「等待时关闭星空」开关：每次进入等待前实时读配置中心。"""
                 try:
@@ -655,6 +725,9 @@ class TaskManager:
                     session.log(f"重启星空：拉起失败（{type(exc).__name__}: {exc}）。")
 
             while not session.stop.is_set():
+                # 先拿槽位（水位满时排队并展示「排队中（前方 N 位）」），再进入本轮
+                if not acquire_slot():
+                    break
                 session.phase = "inspect"
                 session.message = "检查本批状态"
                 try:
@@ -726,12 +799,24 @@ class TaskManager:
                     delay = order_left
                 if delay >= 30:
                     star_closed = close_star_enabled()
-                    power.enter_wait(delay, close_star=star_closed, star_bundle=star_bundle)
+                    # Gate 7D：唤醒微错峰（0~SFA_WAKE_JITTER_SECONDS 秒随机偏移，默认 45）
+                    jitter = scheduler_mod.wake_jitter_delay()
+                    planned_wait = float(delay) + jitter
+                    power.enter_wait(planned_wait, close_star=star_closed, star_bundle=star_bundle)
+                    # 熄屏期间不占活跃槽位：让其他水位允许的任务进场控制手机
+                    release_slot()
                     session.phase = "waiting"
-                    session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
+                    session.message = (f"已熄屏，约 {int(planned_wait)} 秒后自动唤醒收获"
+                                       if jitter > 0.5 else
+                                       f"已熄屏，{int(delay)} 秒后自动唤醒收获")
                     # 到点前 WAKE_LEAD_SECONDS 秒唤醒；等待期间按节拍响应
                     # 「手动清点订单」请求，并在订单到期时短暂亮屏处理。
-                    wake_at = time.monotonic() + max(2, delay - WAKE_LEAD_SECONDS)
+                    wake_lead = max(2.0, float(delay) - WAKE_LEAD_SECONDS)
+                    wake_at = time.monotonic() + wake_lead + jitter
+                    if jitter > 0.5:
+                        session.log(
+                            f"唤醒错峰：在 {wake_lead:.0f} 秒基础上随机延后 {jitter:.0f} 秒"
+                            f"（窗口 0~{scheduler_mod.wake_jitter_seconds():.0f} 秒）。")
                     while not session.stop.is_set():
                         manual_order = session.order_count_requested.is_set()
                         orders_due = False
@@ -747,23 +832,31 @@ class TaskManager:
                                 session.log("收到手动清点订单请求，临时唤醒处理。")
                             else:
                                 session.log("花园订单倒计时到期，临时唤醒检查并提交。")
+                            # Gate 7D：先拿槽位，再唤醒手机；排队期间保持熄屏省电
+                            if not acquire_slot(sleeping=True):
+                                break
                             power.leave_wait(star_bundle=star_bundle)
                             # 只有等待前真的关了星空才需要重新进园确认；没关星空时
                             # 直接让订单 step 用一帧新截图识别，省掉 prepare 的整轮定位（Gate 8A）。
                             service_orders(prepare=star_closed)
                             if session.stop.is_set():
                                 break
+                            # 订单处理结束：释放槽位，进入下一段熄屏等待
+                            release_slot()
                             # 订单巡检可能耗时数十秒：若作物成熟时间仍在未来，直接回到等待剩余时间，
                             # 绝不因旧 wake_at 已过就立刻重扫 16 格（修复 14:27:34 重复扫盘）。
                             observed_now = getattr(runner, "observed_maturity_at", None)
                             maturity_left = (observed_now - time.time()) if observed_now else 0.0
                             if observed_now is not None and maturity_left > 2:
-                                wake_at = time.monotonic() + max(
-                                    2.0, maturity_left - WAKE_LEAD_SECONDS)
+                                wake_at = (time.monotonic()
+                                           + max(2.0, maturity_left - WAKE_LEAD_SECONDS)
+                                           + scheduler_mod.wake_jitter_delay())
                                 session.log(f"订单处理结束，作物尚未成熟，继续熄屏等待剩余 "
                                             f"{int(maturity_left)} 秒。")
                             else:
                                 session.log("订单处理结束，恢复熄屏等待。")
+                            session.phase = "waiting"
+                            session.message = "已熄屏，等待下次自动唤醒"
                             power.enter_wait(max(0.0, wake_at - time.monotonic()) + WAKE_LEAD_SECONDS,
                                              close_star=star_closed, star_bundle=star_bundle)
                             continue
@@ -774,6 +867,9 @@ class TaskManager:
                         if session.stop.wait(step):
                             break
                     if session.stop.is_set():
+                        break
+                    # Gate 7D：到点先申请槽位（已满则保持熄屏排队），拿到后再唤醒手机
+                    if not acquire_slot(sleeping=True):
                         break
                     power.leave_wait(star_bundle=star_bundle)
                     session.phase = "waking"
@@ -806,6 +902,14 @@ class TaskManager:
             for line in traceback.format_exc().splitlines()[-6:]:
                 session.log(line)
         finally:
+            try:
+                self.sched.release(session.user_id)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                storage.cleanup_user_data(session.data_dir)
+            except Exception:  # noqa: BLE001
+                pass
             # P0：唤醒线程必须在所有退出路径（停止/异常/正常结束）回收，
             # 且要在关闭设备之前停止，避免线程在 close 窗口期再发一次 wakeup。
             if awake is not None:

@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 from . import friend_icons as icons_api
-from .diagnostics import diagnostic_chinese_font, draw_match_label, save_diagnostic
+from .diagnostics import diagnostic_chinese_font, draw_match_label, prune_diagnostics, save_diagnostic
 from .farm_board import (BoardLayout, CalibratedBoard, board_centers_are_safe, board_is_visible,
                         fit_open_board, plot_center_is_safe, seam_evidence, soil_pixels, soil_support,
                         confirmed_layout, front_edges_match, layout_matches_outline, verify_open_layout,
@@ -2358,7 +2358,7 @@ class FarmRunner:
                 marked = self.vision.diagnostic_image(self.last_image, details, self.last_click, self.phase,
                                                       decisions=decisions)
                 marked_path = path.with_name(path.stem + '_marked.jpg')
-                marked.save(marked_path, 'JPEG', quality=95)
+                marked.save(marked_path, 'JPEG', quality=75)
                 report = dict(schema_version=2, reason=str(reason), phase=self.phase, pending_batch=self.pending_phase,
                               virtual_size=list(VIRTUAL), original_size=list(self.last_image.size),
                               last_click=self.last_click, decisions=decisions, matches=details,
@@ -2366,7 +2366,7 @@ class FarmRunner:
                 before_slide = getattr(self, 'seedbar_before_slide', None)
                 if before_slide is not None:
                     before_path = path.with_name(path.stem + '_before_slide.jpg')
-                    before_slide.convert('RGB').save(before_path, 'JPEG', quality=90)
+                    before_slide.convert('RGB').save(before_path, 'JPEG', quality=75)
                     report['seedbar_before_slide'] = before_path.name
                     self.log(f'作物栏滑动前截图：{before_path}')
                 path.with_suffix('.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -2377,6 +2377,7 @@ class FarmRunner:
                         f"{MATCH_LABELS.get(d['name'], d['name'])} {d['score']:.3f}/{d['threshold']:.2f}"
                         for d in details)
                 self.log(f'诊断标注图：{marked_path}；{summary}。')
+                prune_diagnostics(self.data)
             except Exception as exc:
                 self.log(f'保存诊断截图失败：{exc}')
 

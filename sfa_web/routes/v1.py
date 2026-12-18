@@ -414,6 +414,14 @@ async def metrics(request: Request):
     device = _active_device(user["id"])
     manager = _tasks(request)
     capacity = manager.capacity()
+    # Gate 7D：当前用户任务在动态并发队列中的排位（0=未排队）
+    queue_position = 0
+    sched = getattr(manager, "sched", None)
+    if sched is not None:
+        try:
+            queue_position = int(sched.queue_position(user["id"]))
+        except Exception:  # noqa: BLE001
+            queue_position = 0
     task = manager.status(user["id"])
     farm = config_store.get(device["id"], "farm", farm_config.DEFAULTS) if device else None
     link = tunnel.link_status(user["id"])
@@ -423,7 +431,9 @@ async def metrics(request: Request):
     # 注意：FarmRunner 执行期间的 phase 是中文阶段标签（如「检查本批状态」「收获」），
     # 不是英文代码，所以这里按「非等待/非空闲」判定，而不是枚举英文阶段名。
     idle_phases = {"waiting", "idle", ""}
-    active = 1 if (running and phase not in idle_phases) else 0
+    # 排队中（等待并发槽位，手机仍在熄屏）不算「活动任务」，不虚报并发
+    queued_waiting = "排队中" in str(phase or "")
+    active = 1 if (running and phase not in idle_phases and not queued_waiting) else 0
     farm_enabled = bool((farm.value if farm else {}).get("running", False))
     monitor.ensure_started()
     sysinfo = monitor.snapshot()
@@ -439,6 +449,7 @@ async def metrics(request: Request):
         last_seen_at=last_seen,
         parallel=active,
         parallel_max=capacity.get("max", 0),
+        queue_position=queue_position,
         current_action=(task or {}).get("message", "") or "空闲",
         farm_enabled=farm_enabled,
         business_active=bool(farm_enabled or running),

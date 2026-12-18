@@ -70,7 +70,14 @@ class Settings:
     code_ttl: int = 600
     code_cooldown: int = 60
     ticket_ttl: int = 300
-    max_tasks: int = 8
+    # 并发任务硬上限：0 = 自动（由 Gate 7D 动态水位调度器决定，默认 4~20）
+    max_tasks: int = 0
+    # ---- 动态水位并发调度与唤醒微错峰（Gate 7D）----
+    # min_parallel 下限；max_parallel=0 时按 CPU 核数自动计算 min(max(4, cpu*2), 20)
+    min_parallel: int = 4
+    max_parallel: int = 0
+    # 唤醒时刻随机错峰窗口（秒）：0 可关闭（测试用）
+    wake_jitter_seconds: float = 45.0
     app_name: str = "星友助手"
     hdc_bin: str = ""
     ocr_bin: str = ""
@@ -133,7 +140,10 @@ def _build() -> Settings:
         code_ttl=_int("SFA_CODE_TTL", 600),
         code_cooldown=_int("SFA_CODE_COOLDOWN", 60),
         ticket_ttl=_int("SFA_TICKET_TTL", 300),
-        max_tasks=_int("SFA_MAX_TASKS", 8),
+        max_tasks=_int("SFA_MAX_TASKS", 0),
+        min_parallel=_int("SFA_MIN_PARALLEL", 4),
+        max_parallel=_int("SFA_MAX_PARALLEL", 0),
+        wake_jitter_seconds=float(_str("SFA_WAKE_JITTER_SECONDS", "45") or 45),
         app_name=_str("SFA_APP_NAME", "星友助手"),
         hdc_bin=_str("SFA_HDC", ""),
         ocr_bin=_str("SFA_OCR", ""),

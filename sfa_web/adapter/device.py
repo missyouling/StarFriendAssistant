@@ -450,32 +450,35 @@ class Device:
         self.last_screenshot_timing = None
         started = time.perf_counter()
         remote = "/data/local/tmp/sfa_capture.jpeg"
-        local = self.data / f"{label}.jpg"
         limit = {"timeout": timeout_for(3)} if timeout_for else {}
         captured = time.perf_counter()
         transferred = captured
         shot = None
-        with tempfile.TemporaryDirectory(dir=self.data) as temporary:
-            destination = Path(temporary) / local.name
-            # 整体重试：截图 + 传回 + 解码。5G 隧道上 file recv 偶发只传半截，
-            # 解不开的图必须整轮重来，不能只重试其中一步。
-            for attempt in range(3):
-                try:
-                    self.command("shell", "snapshot_display", "-f", remote, **limit)
-                    captured = time.perf_counter()
-                    self.command("file", "recv", remote, str(destination), **limit)
-                    transferred = time.perf_counter()
-                    with Image.open(destination) as image:
-                        image.load()          # 强制完整解码，半截文件在此抛错
-                        self.set_screen_size(image.size)
-                        shot = image.convert("RGB")
-                    break
-                except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
-                    if attempt >= 2 or self._interrupted():
-                        raise
-                    self._note(f"截图失败，重试 {attempt + 2}/3：{exc}")
-                    destination.unlink(missing_ok=True)
-                    time.sleep(1.5)
+        # Gate 7D：实时临时帧优先写内存盘 /dev/shm（每设备固定 1 个文件，原地覆盖），
+        # 容器无 /dev/shm 时自动回退系统临时目录；不再在持久化数据目录留临时目录。
+        from .. import storage
+
+        frame_key = getattr(self, "address", "") or getattr(self.data, "name", "device")
+        destination = storage.frame_path(frame_key)
+        # 整体重试：截图 + 传回 + 解码。5G 隧道上 file recv 偶发只传半截，
+        # 解不开的图必须整轮重来，不能只重试其中一步。
+        for attempt in range(3):
+            try:
+                self.command("shell", "snapshot_display", "-f", remote, **limit)
+                captured = time.perf_counter()
+                self.command("file", "recv", remote, str(destination), **limit)
+                transferred = time.perf_counter()
+                with Image.open(destination) as image:
+                    image.load()          # 强制完整解码，半截文件在此抛错
+                    self.set_screen_size(image.size)
+                    shot = image.convert("RGB")
+                break
+            except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
+                if attempt >= 2 or self._interrupted():
+                    raise
+                self._note(f"截图失败，重试 {attempt + 2}/3：{exc}")
+                destination.unlink(missing_ok=True)
+                time.sleep(1.5)
         if shot is None:
             raise RuntimeError("截图连续失败")
         self.last_screenshot_timing = (

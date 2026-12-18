@@ -12,14 +12,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from . import config, db
 
 HAP_NAME = "sfa-harmony-latest.hap"
+# Gate 7D：版本库只保留最新 1 个包 + 至多 1 个上一版备份，其余旧包自动清理
+PREV_HAP_NAME = "sfa-harmony-prev.hap"
+KEEP_HAP_NAMES = {HAP_NAME, PREV_HAP_NAME}
 META_NAME = "release.json"
 MAX_HAP_BYTES = 200 * 1024 * 1024
 UPGRADE_KEY = "app_upgrade"
@@ -96,6 +102,95 @@ def latest_release() -> dict[str, Any]:
     return out
 
 
+def prev_path() -> Path:
+    return releases_dir() / PREV_HAP_NAME
+
+
+def cleanup_release_extras() -> list[str]:
+    """只保留 latest + prev 两个 .hap，删除版本库里多余的旧包与残留临时文件。"""
+    folder = releases_dir()
+    removed: list[str] = []
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        name = entry.name
+        stale_hap = entry.suffix.lower() == ".hap" and name not in KEEP_HAP_NAMES
+        if stale_hap or name.endswith(".tmp"):
+            try:
+                entry.unlink()
+                removed.append(name)
+            except OSError:
+                pass
+    return removed
+
+
+def rotate_prev() -> None:
+    """把当前 latest 滚动为 prev 备份（至多保留 1 个上一版）。"""
+    target = hap_path()
+    if not target.is_file():
+        return
+    try:
+        os.replace(target, prev_path())
+    except OSError:
+        # 跨设备或只读场景降级为复制，失败不阻断本次登记
+        try:
+            import shutil
+
+            shutil.copy2(target, prev_path())
+        except OSError:
+            pass
+
+
+def _write_meta(
+    *,
+    digest: str,
+    size: int,
+    version_code: int | None = None,
+    version_name: str = "",
+    release_notes: str = "",
+    bundle: str = "",
+) -> dict[str, Any]:
+    app_info = _read_app_json5()
+    code = int(version_code) if version_code else int(app_info.get("versionCode") or 0)
+    name = (version_name or str(app_info.get("versionName") or "")).strip()
+    meta = {
+        "version_code": code,
+        "version_name": name,
+        "bundle_name": (bundle or bundle_name()).strip(),
+        "sha256": digest,
+        "size_bytes": size,
+        "release_notes": (release_notes or "")[:500],
+        "updated_at": int(time.time()),
+    }
+    meta_path().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"available": True, **meta}
+
+
+def commit_release_file(
+    temp: Path,
+    *,
+    digest: str,
+    size: int,
+    version_code: int | None = None,
+    version_name: str = "",
+    release_notes: str = "",
+    bundle: str = "",
+) -> dict[str, Any]:
+    """把已写完并校验过的临时包原子登记：旧 latest → prev，新包 → latest，清理多余旧包。"""
+    rotate_prev()
+    temp.replace(hap_path())
+    meta = _write_meta(
+        digest=digest, size=size, version_code=version_code,
+        version_name=version_name, release_notes=release_notes, bundle=bundle,
+    )
+    cleanup_release_extras()
+    return meta
+
+
 def save_release(*, filename: str, data: bytes, version_code: int | None = None,
                  version_name: str = "", release_notes: str = "",
                  bundle: str = "") -> dict[str, Any]:
@@ -106,25 +201,21 @@ def save_release(*, filename: str, data: bytes, version_code: int | None = None,
         raise ValueError("安装包为空")
     if len(data) > MAX_HAP_BYTES:
         raise ValueError("安装包超过体积上限")
-    app_info = _read_app_json5()
-    code = int(version_code) if version_code else int(app_info.get("versionCode") or 0)
-    name = (version_name or str(app_info.get("versionName") or "")).strip()
     target = hap_path()
     temp = target.with_suffix(".tmp")
-    temp.write_bytes(data)
-    temp.replace(target)
-    digest = hashlib.sha256(data).hexdigest()
-    meta = {
-        "version_code": code,
-        "version_name": name,
-        "bundle_name": (bundle or bundle_name()).strip(),
-        "sha256": digest,
-        "size_bytes": len(data),
-        "release_notes": (release_notes or "")[:500],
-        "updated_at": int(time.time()),
-    }
-    meta_path().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"available": True, **meta}
+    try:
+        temp.write_bytes(data)
+        return commit_release_file(
+            temp, digest=hashlib.sha256(data).hexdigest(), size=len(data),
+            version_code=version_code, version_name=version_name,
+            release_notes=release_notes, bundle=bundle,
+        )
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def save_release_stream(*, filename: str, chunks: Any, version_code: int | None = None,
@@ -149,27 +240,77 @@ def save_release_stream(*, filename: str, chunks: Any, version_code: int | None 
                 handle.write(chunk)
         if size == 0:
             raise ValueError("安装包为空")
-        temp.replace(target)
+        return commit_release_file(
+            temp, digest=digest.hexdigest(), size=size,
+            version_code=version_code, version_name=version_name,
+            release_notes=release_notes, bundle=bundle,
+        )
     except BaseException:
         try:
             temp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
-    app_info = _read_app_json5()
-    code = int(version_code) if version_code else int(app_info.get("versionCode") or 0)
-    name = (version_name or str(app_info.get("versionName") or "")).strip()
-    meta = {
-        "version_code": code,
-        "version_name": name,
-        "bundle_name": (bundle or bundle_name()).strip(),
-        "sha256": digest.hexdigest(),
-        "size_bytes": size,
-        "release_notes": (release_notes or "")[:500],
-        "updated_at": int(time.time()),
-    }
-    meta_path().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"available": True, **meta}
+
+
+def _default_open(url: str, timeout: float):
+    """默认 HTTPS 流式打开器（标准库 urllib；不依赖 requests）。"""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "sfa-web-release-pull/1.0",
+                      "Accept": "application/octet-stream"})
+    return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310 - 已强制 https
+
+
+def pull_release(*, url: str, sha256: str = "", version_code: int | None = None,
+                 version_name: str = "", release_notes: str = "", timeout: float = 120.0,
+                 opener: Any = None) -> dict[str, Any]:
+    """直链秒拉安装包（Gate 7D）：HTTPS 流式下载 → 后缀/大小/sha256 校验 → 原子登记。
+
+    替代家宽慢传：VPS 机房直连 GitHub Releases 等 HTTPS 直链通常 1~2 秒完成。
+    校验失败不替换现有 latest，也不破坏 prev。
+    """
+    raw = (url or "").strip()
+    if not raw.lower().startswith("https://"):
+        raise ValueError("只接受 HTTPS 下载直链")
+    parsed = urllib.parse.urlparse(raw)
+    filename = Path(urllib.parse.unquote(parsed.path)).name
+    if not filename.lower().endswith(".hap"):
+        raise ValueError("只接受 .hap 安装包")
+    expected = (sha256 or "").strip().lower()
+    if expected and not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("预期 SHA256 格式不正确（需 64 位十六进制）")
+
+    target = hap_path()
+    temp = target.with_suffix(".tmp")
+    digest = hashlib.sha256()
+    size = 0
+    open_fn = opener or _default_open
+    try:
+        with open_fn(raw, timeout) as response, open(temp, "wb") as handle:
+            while True:
+                chunk = response.read(64 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_HAP_BYTES:
+                    raise ValueError("安装包超过体积上限")
+                digest.update(chunk)
+                handle.write(chunk)
+        if size == 0:
+            raise ValueError("安装包为空")
+        actual = digest.hexdigest()
+        if expected and actual != expected:
+            raise ValueError("SHA256 校验不一致")
+        return commit_release_file(
+            temp, digest=actual, size=size, version_code=version_code,
+            version_name=version_name, release_notes=release_notes,
+        )
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def verify_release_file() -> tuple[bool, str]:
