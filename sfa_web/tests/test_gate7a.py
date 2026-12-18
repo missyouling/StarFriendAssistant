@@ -424,8 +424,8 @@ def test_web_connect_page_has_release_card_and_external_script(client, helpers):
 
 def test_harmony_version_bumped_and_upgrade_ui_wired():
     app = json.loads((ROOT / "sfa_harmony" / "AppScope" / "app.json5").read_text(encoding="utf-8"))["app"]
-    assert app["versionCode"] == 1000001
-    assert app["versionName"] == "0.2.0"
+    assert app["versionCode"] == 1000002
+    assert app["versionName"] == "0.2.1"
     ets = ROOT / "sfa_harmony" / "entry" / "src" / "main" / "ets"
     api = (ets / "service" / "ApiClient.ets").read_text(encoding="utf-8")
     assert "app_version_code" in api and "pushUpgrade(" in api

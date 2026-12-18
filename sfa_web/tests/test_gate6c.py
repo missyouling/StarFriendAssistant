@@ -82,8 +82,8 @@ def test_farm_js_consumes_crop_minutes():
     # 切换作物自动回填，初始回显为 0 也补齐
     assert "onCropChange" in js
     assert "minutes <= 0 && v.crop" in js
-    # 409 冲突提示保留
-    assert "已被 App 端更新，已同步最新设置" in js
+    # 双向同步提示文案（Gate 7B：Web 与 App 平等，冲突不再 409）
+    assert "已同步手机端最新设置" in js and "已同步网页端最新设置" in js
 
 
 # ---------------------------------------------------------------- Review：成熟气泡坐标

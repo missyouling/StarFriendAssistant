@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import adapter, config, db
+from . import adapter, config, db, events
 from .adapter.core import farm_assets
 from .adapter.runner import TaskManager
 from .routes import app_upgrade, auth, calibrate, console, links, plugin_frps, recognition, v1
@@ -80,6 +80,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(calibrate.router)
     app.include_router(recognition.router)
     app.include_router(plugin_frps.router)
+    app.include_router(plugin_frps.internal_router)
     app.include_router(links.router)
 
     # 任务编排器挂在 app.state 上：测试可以整体替换，不必碰全局变量。
@@ -93,6 +94,9 @@ def create_app(**overrides: Any) -> FastAPI:
         # 优先用镜像内打包的 sfa_web/farm_assets（已扁平化）。
         assets=str(farm_assets()),
         hdc_port_base=cfg.hdc_port_base,
+        # Gate 7B：任务启停/结束按账号广播到事件总线（Web SSE / App 长轮询）
+        on_event=lambda uid, evt: events.publish(
+            uid, {"type": "task", "action": evt, "source": "runner"}),
     )
 
     @app.middleware("http")

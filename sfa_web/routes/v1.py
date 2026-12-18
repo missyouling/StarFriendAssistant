@@ -18,6 +18,7 @@ from .. import (
     config,
     config_store,
     db,
+    events,
     farm_config,
     features,
     mailer,
@@ -48,11 +49,13 @@ def fail(message: str, status: int = 400) -> JSONResponse:
 
 
 class ModuleConfigPut(BaseModel):
-    """模块配置写入体。expected_revision 为 None 时强制覆盖（仅内部用）。"""
+    """模块配置写入体（Gate 7B：字段级合并 + LWW，不再因旧 revision 409）。"""
     value: dict[str, Any] = Field(default_factory=dict)
     expected_revision: int | None = None
     # 客户端来源：app / web。留空时按鉴权方式自动识别（Bearer 设备令牌 = App）。
     source: str = ""
+    # 会话级随机客户端 ID：广播事件回带，发送端据此静默忽略自己的回声。
+    client_id: str = ""
 
 
 def _active_device(user_id: int) -> dict[str, Any] | None:
@@ -104,6 +107,29 @@ async def bind_claim(request: Request, body: ClaimIn):
     except tunnel.TunnelError as exc:
         return fail(str(exc), 400)
     return ok(**payload)
+
+
+class LinkResetIn(BaseModel):
+    """重置隧道凭证请求体（Gate 7B）：可带 client_id 便于广播。"""
+    client_id: str = ""
+
+
+@router.post("/link/reset-token")
+async def link_reset_token(request: Request, body: LinkResetIn | None = None):
+    """一键作废旧隧道凭证并签发新的高熵 tunnel_token（每账号 24h 最多 5 次）。"""
+    user = deps.actor_user(request)
+    try:
+        token = tunnel.reset_tunnel_token(user["id"])
+    except tunnel.TunnelError as exc:
+        text = str(exc)
+        return fail(text, 429 if "次数过多" in text else 409)
+    device = tunnel.device_for(user["id"])
+    payload = body or LinkResetIn()
+    db.audit("link.reset_token", actor_type="user", actor_id=user["id"],
+             detail="reset", ip=security.client_ip(request))
+    events.publish(user["id"], {"type": "tunnel", "action": "reset_token",
+                                "source": "web", "origin_client_id": payload.client_id})
+    return ok(tunnel_token=token, device_id=device["id"] if device else 0)
 
 
 @router.get("/link/status")
@@ -243,27 +269,24 @@ async def put_module_config(request: Request, module: str, body: ModuleConfigPut
     else:
         is_app = deps.current_device(request) is not None
     source = ("app" if is_app else (declared or "web"))[:16]
-    default = farm_config.DEFAULTS if module == "farm" else None
-    before = config_store.get(device["id"], module, default)
-    conflict = (body.expected_revision is not None
-                and body.expected_revision != before.revision)
-    try:
-        record = config_store.put(
-            device["id"], module, body.value,
-            expected_revision=body.expected_revision, source=source,
-            win_on_conflict=is_app,
-        )
-    except config_store.ConfigConflict as exc:
-        return JSONResponse(
-            {"ok": False, "error": str(exc),
-             "current_revision": exc.current_revision, "current": exc.current},
-            status_code=409,
-        )
-    # overrode=True 表示 App 端在 revision 冲突时按「以 App 为准」强制覆盖成功
-    overrode = bool(is_app and conflict)
+    # Gate 7B：Web 与 App 平等 —— 字段级局部合并 + 最后写入生效，不再 409。
+    record = config_store.put(
+        device["id"], module, body.value,
+        expected_revision=body.expected_revision, source=source,
+        origin_client_id=body.client_id,
+        win_on_conflict=True,
+    )
+    events.publish(user["id"], {
+        "type": "config",
+        "module": module,
+        "revision": record.revision,
+        "value": record.value,
+        "source": source,
+        "origin_client_id": body.client_id,
+    })
     db.audit("config.module.save", actor_type="user", actor_id=user["id"],
              detail=f"{module}@r{record.revision}@{source}", ip=security.client_ip(request))
-    return ok(config=record.as_dict(), overrode=overrode)
+    return ok(config=record.as_dict(), overrode=False)
 
 
 @router.get("/config/{module}/events")
@@ -309,6 +332,62 @@ async def config_stream(request: Request, module: str, after: int = 0):
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- 统一事件总线（Gate 7B）
+
+@router.get("/events/stream")
+async def events_stream(request: Request, after: int = 0):
+    """Web 端 SSE：任何配置/任务/隧道变更按账号毫秒级推送。"""
+    user = deps.require_user(request)
+    queue = await events.subscribe(user["id"])
+
+    async def gen():
+        idle = 0
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=1.0)
+                except TimeoutError:
+                    idle += 1
+                    if idle % 15 == 0:
+                        yield ": keepalive\n\n"
+                    continue
+                idle = 0
+                if int(item.get("seq") or 0) <= int(after or 0):
+                    continue
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        finally:
+            events.unsubscribe(user["id"], queue)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.get("/events/poll")
+async def events_poll(request: Request, since_rev: int = 0, timeout: float = 25.0):
+    """鸿蒙 App 前台长轮询：有变更立即返回，否则挂起至多 timeout 秒。"""
+    device = deps.require_device(request)
+    user_id = int(device["user_id"])
+    timeout = max(1.0, min(30.0, float(timeout or 25.0)))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        record = config_store.get(device["id"], "farm", farm_config.DEFAULTS)
+        if record.revision > int(since_rev or 0):
+            return ok(changed=True, revision=record.revision,
+                      value=record.value, updated_by=record.updated_by,
+                      updated_at=record.updated_at)
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return ok(changed=False, revision=record.revision)
+        if await request.is_disconnected():
+            return ok(changed=False, revision=record.revision)
+        await events.wait_for_event(user_id, min(remaining, 1.0))
+        if loop.time() >= deadline:
+            return ok(changed=False, revision=record.revision)
 
 
 # ---------------------------------------------------------------- 实时指标
@@ -391,6 +470,7 @@ async def task_start(request: Request):
     except Exception as exc:  # ServerBusy / TaskRejected 统一转 4xx
         return fail(str(exc), 429 if type(exc).__name__ == "ServerBusy" else 400)
     db.audit("task.start", actor_type="user", actor_id=user["id"], ip=security.client_ip(request))
+    events.publish(user["id"], {"type": "task", "action": "start", "source": "web"})
     return ok(task=session.snapshot(), capacity=manager.capacity())
 
 
@@ -401,6 +481,7 @@ async def task_stop(request: Request):
     result = manager.stop(user["id"])
     db.audit("task.stop", actor_type="user", actor_id=user["id"],
              detail=json.dumps(result, ensure_ascii=False), ip=security.client_ip(request))
+    events.publish(user["id"], {"type": "task", "action": "stop", "source": "web"})
     return ok(task=manager.status(user["id"]), **result)
 
 

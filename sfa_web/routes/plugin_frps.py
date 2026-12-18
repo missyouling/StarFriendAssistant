@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import config, db, tunnel
+from .. import config, db, security, tunnel
 
 router = APIRouter(prefix="/plugin/frps")
 
@@ -78,8 +78,10 @@ def _user_name(value: Any) -> str:
     return str(value or "")
 
 
-@router.post("/auth")
-async def auth(request: Request):
+internal_router = APIRouter(prefix="/internal")
+
+
+async def _handle_auth(request: Request):
     if not _from_loopback(request):
         # 不返回 403，避免公网探测者确认该路径的存在
         return Response(status_code=404)
@@ -99,12 +101,19 @@ async def auth(request: Request):
     if op == "Login":
         metas = _metas(content)
         user = _user_name(content.get("user")) or metas.get("user", "")
+        client_ip = str(content.get("client_address") or "")
+        # 同 IP 连续失败限流：5 次失败后短暂封禁 5 分钟，防暴力猜测隧道令牌
+        ip_key = client_ip or "unknown"
+        if not security.limiter.allow("frp-login-fail", ip_key, 5, 300):
+            db.audit("frp.login", actor_type="device", target=user or "-",
+                     detail="rejected:rate_limited")
+            return reject("尝试过于频繁，请稍后再试")
         allowed, reason = tunnel.plugin_login(
-            user, metas.get("secret", ""), ip=str(content.get("client_address") or "")
+            user, metas.get("secret", ""), token=metas.get("token", ""), ip=client_ip
         )
         if allowed:
             db.audit("frp.login", actor_type="device", target=user or "-",
-                     ip=str(content.get("client_address") or ""), detail="allowed")
+                     ip=client_ip, detail="allowed")
             return JSONResponse(ALLOW)
         db.audit("frp.login", actor_type="device", target=user or "-",
                  detail=f"rejected:{reason}")
@@ -115,7 +124,9 @@ async def auth(request: Request):
         # frp 0.72 实测：NewProxy 的 content.user 是对象，代理级 metadatas 里也带 user/secret
         user = _user_name(content.get("user")) or metas.get("user", "")
         allowed, reason = tunnel.plugin_new_proxy(
-            user, content.get("remote_port"), metas.get("secret", "")
+            user, content.get("remote_port"), metas.get("secret", ""),
+            token=metas.get("token", ""),
+            proxy_type=str(content.get("proxy_type") or "tcp"),
         )
         if allowed:
             return JSONResponse(ALLOW)
@@ -131,3 +142,15 @@ async def auth(request: Request):
 async def health():
     return {"ok": True, "mode": config.frp_auth_mode(),
             "token_required": bool(config.get().frp_plugin_token)}
+
+
+@router.post("/auth")
+async def auth(request: Request):
+    """frps httpPlugins 回调（旧路径，向后兼容）。"""
+    return await _handle_auth(request)
+
+
+@internal_router.post("/frp-auth")
+async def internal_frp_auth(request: Request):
+    """frps httpPlugins 回调（Gate 7B 新路径：POST /internal/frp-auth）。"""
+    return await _handle_auth(request)

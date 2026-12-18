@@ -38,7 +38,6 @@ def test_app_conflict_overrides_and_bumps_revision(client, helpers):
     assert app.status_code == 200, app.text
     body = app.json()
     assert body["ok"] is True
-    assert body["overrode"] is True
     assert body["config"]["revision"] == rev1 + 1
     assert body["config"]["value"]["crop"] == "珊瑚星云球"
     assert body["config"]["updated_by"] == "app"
@@ -59,27 +58,26 @@ def test_app_conflict_detected_by_bearer_without_source(client, helpers):
                       json={"value": {"crop": "B"}, "expected_revision": 0})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["overrode"] is True
     assert body["config"]["value"]["crop"] == "B"
     assert body["config"]["updated_by"] == "app"
 
 
-def test_web_conflict_still_returns_409_with_current(client, helpers):
+def test_web_stale_revision_merges_and_wins_lww(client, helpers):
+    """Gate 7B：Web 与 App 平等 —— Web 端旧 revision 也不再 409，字段级合并 + LWW。"""
     token = _bind(client, helpers, "aw3@example.com")
     h = _bearer(token)
     client.put("/api/v1/config/farm", headers=h,
-               json={"value": {"crop": "X"}, "expected_revision": 0, "source": "web"})
+               json={"value": {"crop": "X", "minutes": 15}, "expected_revision": 0, "source": "web"})
     client.put("/api/v1/config/farm", headers=h,
                json={"value": {"crop": "Y"}, "expected_revision": 1, "source": "web"})
     stale = client.put("/api/v1/config/farm", headers=h,
                        json={"value": {"crop": "Z"}, "expected_revision": 1, "source": "web"})
-    assert stale.status_code == 409
+    assert stale.status_code == 200
     body = stale.json()
-    assert body["ok"] is False
-    assert body["current_revision"] == 2
-    assert body["current"]["crop"] == "Y"
-    # 409 不写入
-    assert client.get("/api/v1/config/farm", headers=h).json()["config"]["value"]["crop"] == "Y"
+    assert body["ok"] is True
+    assert body["config"]["revision"] == 3
+    assert body["config"]["value"]["crop"] == "Z"
+    assert body["config"]["value"]["minutes"] == 15
 
 
 def test_app_override_emits_event_for_web_sse(client, helpers):
@@ -97,7 +95,7 @@ def test_app_override_emits_event_for_web_sse(client, helpers):
     assert events[-1]["source"] == "app"
 
 
-def test_config_store_win_on_conflict_flag(env):
+def test_config_store_lww_and_strict_flag(env):
     from sfa_web import config_store, db
     with db.tx() as conn:
         cur = conn.execute(
@@ -109,15 +107,18 @@ def test_config_store_win_on_conflict_flag(env):
 
     config_store.put(device_id, "farm", {"a": 1}, expected_revision=0)
     config_store.put(device_id, "farm", {"a": 2}, expected_revision=1)
-    # 默认仍抛冲突
+    # 默认 LWW：旧 revision 不抛错，字段合并
+    rec_lww = config_store.put(device_id, "farm", {"b": 9}, expected_revision=1)
+    assert rec_lww.revision == 3
+    assert rec_lww.value == {"a": 2, "b": 9}
+    # 严格模式（win_on_conflict=False）仍抛冲突
     try:
-        config_store.put(device_id, "farm", {"a": 3}, expected_revision=1)
-        raise AssertionError("默认必须抛 ConfigConflict")
+        config_store.put(device_id, "farm", {"a": 3}, expected_revision=1,
+                         win_on_conflict=False)
+        raise AssertionError("严格模式必须抛 ConfigConflict")
     except config_store.ConfigConflict:
         pass
-    # win_on_conflict=True 时胜出覆盖并递增 revision
     rec = config_store.put(device_id, "farm", {"a": 4}, expected_revision=1,
                            source="app", win_on_conflict=True)
-    assert rec.revision == 3
-    assert rec.value == {"a": 4}
-    assert config_store.get(device_id, "farm").value == {"a": 4}
+    assert rec.revision == 4
+    assert rec.value == {"a": 4, "b": 9}

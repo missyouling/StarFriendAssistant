@@ -1,0 +1,32 @@
+# frps 配置模板（Gate 7B）：每设备独立隧道令牌 + HTTP 鉴权插件 + 仅本机绑定端口
+#
+# 平滑过渡说明：
+#   1. 现网 frps 若仍使用 auth.token 全局密钥，可继续保留 `auth.token` 与 `httpPlugins` 叠加
+#      （frp 0.72 两者是叠加关系，不是替代）；客户端会同时携带全局 token 与每设备 token。
+#   2. 全部客户端升级到 v0.2.1（上报 metadatas.token）后，可移除 auth.token 只留 httpPlugins。
+#   3. 切到本模板前请先在测试环境验证 /internal/frp-auth 可达（本机回环 + X-SFA-Plugin-Token）。
+
+bindPort = 7000
+# 仅监听本机回环：公网入口只经 Cloudflare Tunnel / 反代，避免 frps 控制端口裸奔
+proxyBindAddr = "127.0.0.1"
+
+# 全局 token 仅作兼容层；Gate 7C 起可移除
+auth.method = "token"
+auth.token = "<legacy-global-token>"
+
+# HTTP 鉴权插件：Login 校验每设备 tunnel_token，NewProxy 强制 tcp + 端口归属
+[[httpPlugins]]
+name = "sfa-auth"
+addr = "127.0.0.1:8100"
+path = "/internal/frp-auth"
+ops = ["Login", "NewProxy"]
+# 共享密钥：请求头 X-SFA-Plugin-Token 或 query ?k=，需与 sfa-web 的 SFA_FRP_PLUGIN_TOKEN 一致
+# frps httpPlugins 不直接支持自定义头，生产建议把 path 设为 /internal/frp-auth?k=<token>
+# 或由本机反代注入 X-SFA-Plugin-Token 头。
+
+# 控制面与业务面 TLS（与客户端 transport.tls.enable 对应）
+transport.tls.force = true
+
+log.to = "/var/log/frps.log"
+log.level = "info"
+log.maxDays = 7

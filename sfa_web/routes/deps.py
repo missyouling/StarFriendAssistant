@@ -42,9 +42,27 @@ def current_device(request: Request) -> dict[str, Any] | None:
     return tunnel.device_by_token(token) if token else None
 
 
+def kicked_out(request: Request) -> bool:
+    """设备令牌是否因「被其他设备顶号」而失效（Gate 7B）。"""
+    token = security.bearer_token(request)
+    if not token:
+        return False
+    row = db.q1(
+        "SELECT reason FROM kicked_tokens WHERE token_hash = ?",
+        (security.digest(token),),
+    )
+    return bool(row and str(row.get("reason") or "") == "KICKED_OUT")
+
+
 def require_device(request: Request) -> dict[str, Any]:
     device = current_device(request)
     if not device:
+        if kicked_out(request):
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "KICKED_OUT",
+                        "msg": "您的账号已在其他设备重新绑定，当前连接已退出"},
+            )
         raise HTTPException(status_code=401, detail="设备令牌无效或已吊销")
     return device
 
@@ -63,6 +81,12 @@ def actor_user(request: Request) -> dict[str, Any]:
         owner = db.q1("SELECT * FROM users WHERE id = ?", (device["user_id"],))
         if owner and owner["status"] == "active":
             return owner
+    if kicked_out(request):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "KICKED_OUT",
+                    "msg": "您的账号已在其他设备重新绑定，当前连接已退出"},
+        )
     raise HTTPException(status_code=401, detail="未登录或设备令牌无效")
 
 

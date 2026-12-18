@@ -44,21 +44,22 @@ def test_put_config_creates_revision(client, helpers):
     assert body["config"]["updated_by"] == "web"
 
 
-def test_put_stale_revision_returns_409_with_current(client, helpers):
-    # Gate 5：冲突规则改为「以 App 为准」——仅 Web 端（source=web）冲突仍返回 409；
-    # App 端（source=app 或 Bearer 设备令牌）冲突会胜出覆盖，见 test_config_conflict_app_wins.py。
+def test_put_stale_revision_merges_fields_no_409(client, helpers):
+    """Gate 7B：Web 与 App 平等 —— 旧 revision 不再 409，字段级合并 + LWW。"""
     token = _bind(client, helpers, "cfg3@example.com")
     client.put("/api/v1/config/farm", headers=_auth(token),
-               json={"value": {"enabled": True}, "expected_revision": 0, "source": "web"})
+               json={"value": {"enabled": True, "crop": "黄色向日葵"},
+                     "expected_revision": 0, "source": "web"})
     client.put("/api/v1/config/farm", headers=_auth(token),
                json={"value": {"enabled": False}, "expected_revision": 1, "source": "web"})
     stale = client.put("/api/v1/config/farm", headers=_auth(token),
                        json={"value": {"enabled": True}, "expected_revision": 1, "source": "web"})
-    assert stale.status_code == 409
+    assert stale.status_code == 200
     body = stale.json()
-    assert body["ok"] is False
-    assert body["current_revision"] == 2
-    assert body["current"]["enabled"] is False
+    assert body["ok"] is True
+    assert body["config"]["revision"] == 3
+    assert body["config"]["value"]["enabled"] is True
+    assert body["config"]["value"]["crop"] == "黄色向日葵"
 
 
 def test_events_endpoint_for_app_polling(client, helpers):

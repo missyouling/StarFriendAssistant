@@ -44,15 +44,24 @@ def test_put_increments_revision(device_id):
     assert config_store.get(device_id, "farm").value == {"a": 2}
 
 
-def test_stale_revision_raises_conflict(device_id):
+def test_stale_revision_merges_last_write_wins(device_id):
+    """Gate 7B：Web 与 App 平等，旧 revision 不再 409，字段级合并 + 最后写入生效。"""
+    config_store.put(device_id, "farm", {"a": 1}, expected_revision=0)
+    config_store.put(device_id, "farm", {"a": 2, "b": 1}, expected_revision=1)
+    # 拿着旧 revision 提交：不抛错，只合并本次字段，a 以最后写入为准，b 保留
+    rec = config_store.put(device_id, "farm", {"a": 3}, expected_revision=1)
+    assert rec.revision == 3
+    assert rec.value == {"a": 3, "b": 1}
+    assert config_store.get(device_id, "farm").value == {"a": 3, "b": 1}
+
+
+def test_strict_conflict_still_available_when_requested(device_id):
     config_store.put(device_id, "farm", {"a": 1}, expected_revision=0)
     config_store.put(device_id, "farm", {"a": 2}, expected_revision=1)
     with pytest.raises(config_store.ConfigConflict) as exc:
-        config_store.put(device_id, "farm", {"a": 3}, expected_revision=1)
+        config_store.put(device_id, "farm", {"a": 3}, expected_revision=1,
+                         win_on_conflict=False)
     assert exc.value.current_revision == 2
-    assert exc.value.current == {"a": 2}
-    # 冲突不得写入
-    assert config_store.get(device_id, "farm").value == {"a": 2}
 
 
 def test_force_write_ignores_revision(device_id):

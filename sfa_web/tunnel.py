@@ -148,11 +148,43 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         if not device:
             raise TunnelError("该账号没有可用设备，请联系管理员")
 
+        # 单账号单设备顶号：新扫码立即吊销该账号其他活动设备（旧 token / 旧隧道令牌作废）
+        kicked = conn.execute(
+            "SELECT id FROM devices WHERE user_id = ? AND revoked_at = 0 AND id != ?",
+            (row["user_id"], device["id"]),
+        ).fetchall()
+        for old in kicked:
+            conn.execute(
+                "UPDATE devices SET revoked_at = ?, revoked_reason = 'KICKED_OUT',"
+                " token_hash = ?, secret_hash = ?, tunnel_token_hash = '' WHERE id = ?",
+                (moment, security.digest(security.new_secret(8)),
+                 security.digest(security.new_secret(8)), old["id"]),
+            )
+        # 记录旧设备令牌哈希：旧 App 收到 401 时据此识别 KICKED_OUT 并弹窗退出
+        if device["token_hash"]:
+            conn.execute(
+                "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
+                " ON CONFLICT(token_hash) DO UPDATE SET reason = excluded.reason,"
+                " created_at = excluded.created_at",
+                (device["token_hash"], "KICKED_OUT", moment),
+            )
+        # 每日重绑频控：同一设备 24 小时内最多 5 次扫码换票（防多人共享互踢）
+        window_start = int(device["rebind_window_at"] or 0)
+        count = int(device["rebind_count"] or 0)
+        if moment - window_start >= 86400:
+            window_start = moment
+            count = 0
+        if count >= 5:
+            raise TunnelError("该账号 24 小时内重新绑定次数过多，请稍后再试")
         device_token = security.new_secret(32, security.DEVICE_PREFIX)
         secret = security.new_secret(24)
+        tunnel_token = security.new_secret(32, TUNNEL_PREFIX)
         conn.execute(
-            "UPDATE devices SET token_hash = ?, secret_hash = ?, last_seen_at = ? WHERE id = ?",
-            (security.digest(device_token), security.digest(secret), moment, device["id"]),
+            "UPDATE devices SET token_hash = ?, secret_hash = ?, tunnel_token_hash = ?,"
+            " last_seen_at = ?, revoked_reason = '', rebind_count = ?, rebind_window_at = ?"
+            " WHERE id = ?",
+            (security.digest(device_token), security.digest(secret),
+             security.digest(tunnel_token), moment, count + 1, window_start, device["id"]),
         )
         device_id = device["id"]
         user_id = row["user_id"]
@@ -164,14 +196,22 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         "device_name": device["name"],
         "device_token": device_token,
         "api_base": config.get().public_url,
-        "tunnel": frp_params(device, secret),
+        "tunnel": frp_params(device, secret, tunnel_token),
     }
 
 
-def frp_params(device: dict, secret: str) -> dict:
+TUNNEL_PREFIX = "sfat_"
+
+
+def frp_params(device: dict, secret: str, tunnel_token: str = "") -> dict:
     cfg = config.get()
     mode = config.frp_auth_mode()
     proxy_meta = {"user": device["frp_user"], "secret": secret} if mode == "plugin" else {}
+    login_meta = {}
+    if mode == "plugin":
+        login_meta = {"secret": secret}
+        if tunnel_token:
+            login_meta["token"] = tunnel_token
     return {
         "mode": mode,
         "server": cfg.frp_server,
@@ -191,6 +231,10 @@ def frp_params(device: dict, secret: str) -> dict:
         # 实测 frp 0.72 的 NewProxy 回调不一定带 content.user，
         # 因此客户端必须把 user/secret 同时写到代理级 metadatas 里。
         "proxy_metadatas": proxy_meta,
+        # Gate 7B：每设备独立隧道令牌（明文仅在本次 claim 下发，库里只存 SHA-256）。
+        "tunnel_token": tunnel_token or None,
+        # frpc 顶层 metadatas（Login 回调读 content.metas）：secret + token。
+        "metadatas": login_meta,
     }
 
 
@@ -228,22 +272,54 @@ def link_status(user_id: int) -> dict:
     }
 
 
+def reset_tunnel_token(user_id: int) -> str:
+    """重置该账号的隧道凭证：旧 tunnel_token 立即作废，返回新明文（库里只存哈希）。"""
+    device = device_for(user_id)
+    if not device:
+        raise TunnelError("尚未绑定设备")
+    moment = db.now()
+    window_start = int(device["rebind_window_at"] or 0)
+    count = int(device["rebind_count"] or 0)
+    if moment - window_start >= 86400:
+        window_start = moment
+        count = 0
+    if count >= 5:
+        raise TunnelError("该账号 24 小时内重置次数过多，请稍后再试")
+    token = security.new_secret(32, TUNNEL_PREFIX)
+    db.ex(
+        "UPDATE devices SET tunnel_token_hash = ?, rebind_count = ?, rebind_window_at = ?"
+        " WHERE id = ?",
+        (security.digest(token), count + 1, window_start, device["id"]),
+    )
+    db.audit("device.reset_token", actor_type="user", actor_id=user_id,
+             target=str(device["id"]))
+    return token
+
+
 def revoke_device(user_id: int) -> bool:
     device = device_for(user_id)
     if not device:
         return False
     db.ex(
-        "UPDATE devices SET revoked_at = ?, token_hash = ?, secret_hash = ? WHERE id = ?",
+        "UPDATE devices SET revoked_at = ?, token_hash = ?, secret_hash = ?, tunnel_token_hash = ''"
+        " WHERE id = ?",
         (db.now(), security.digest(security.new_secret(8)), security.digest(security.new_secret(8)),
          device["id"]),
     )
+    if device["token_hash"]:
+        db.ex(
+            "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
+            " ON CONFLICT(token_hash) DO UPDATE SET reason = excluded.reason,"
+            " created_at = excluded.created_at",
+            (device["token_hash"], "REVOKED", db.now()),
+        )
     db.audit("device.revoke", actor_type="user", actor_id=user_id, target=str(device["id"]))
     return True
 
 
 # ---------------------------------------------------------------- frps 插件
 
-def _plugin_device(user: str, secret: str) -> dict | None:
+def _plugin_device(user: str, secret: str, token: str = "") -> dict | None:
     """先按 frp 用户找，找不到再按设备密钥反查。
 
     frp 0.72 的实测行为：`Login` 的 content 带 `user`，而 `NewProxy` 的 content
@@ -257,25 +333,41 @@ def _plugin_device(user: str, secret: str) -> dict | None:
     if secret:
         return db.q1("SELECT * FROM devices WHERE secret_hash = ? AND revoked_at = 0",
                      (security.digest(secret),))
+    if token:
+        return db.q1("SELECT * FROM devices WHERE tunnel_token_hash = ? AND revoked_at = 0",
+                     (security.digest(token),))
     return None
 
 
-def plugin_login(user: str, secret: str, *, ip: str = "") -> tuple[bool, str]:
-    device = _plugin_device(user, secret)
+def _plugin_token_ok(device: dict, secret: str, token: str) -> bool:
+    """校验凭据：优先每设备独立 tunnel_token（Gate 7B），向下兼容旧 secret。"""
+    stored_token = str(device.get("tunnel_token_hash") or "")
+    if token and stored_token:
+        return security.matches(stored_token, token)
+    if secret:
+        return security.matches(device["secret_hash"], secret)
+    return False
+
+
+def plugin_login(user: str, secret: str, *, token: str = "", ip: str = "") -> tuple[bool, str]:
+    device = _plugin_device(user, secret, token)
     if not device:
         return False, "未知用户"
-    if not security.matches(device["secret_hash"], secret):
+    if not _plugin_token_ok(device, secret, token):
         return False, "凭据无效"
     touch(device["id"])
     return True, ""
 
 
-def plugin_new_proxy(user: str, remote_port: int, secret: str = "") -> tuple[bool, str]:
-    device = _plugin_device(user, secret)
+def plugin_new_proxy(user: str, remote_port: int, secret: str = "",
+                     token: str = "", proxy_type: str = "tcp") -> tuple[bool, str]:
+    device = _plugin_device(user, secret, token)
     if not device:
         return False, "未知用户"
-    if secret and not security.matches(device["secret_hash"], secret):
+    if (secret or token) and not _plugin_token_ok(device, secret, token):
         return False, "凭据无效"
+    if proxy_type and str(proxy_type).lower() != "tcp":
+        return False, "只允许 TCP 代理"
     try:
         port = int(remote_port)
     except (TypeError, ValueError):

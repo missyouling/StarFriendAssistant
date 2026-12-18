@@ -2,7 +2,8 @@
 
 设计要点：
 1. 每个 (device_id, module) 只有一行，value_json 存整份模块配置；
-2. revision 乐观锁：写入必须带 expected_revision，不匹配抛 Conflict；
+2. Gate 7B：Web 与 App 平等，字段级局部合并 + 最后写入生效（LWW）；
+   expected_revision 落后不再 409，只合并本次提交的字段；
 3. 每次写入追加 config_events，供 SSE 断线补齐与审计；
 4. 只依赖 sqlite3，不引入 ORM —— 与现有 db.py 风格一致。
 """
@@ -75,15 +76,18 @@ def get(device_id: int, module: str, default: dict[str, Any] | None = None) -> C
 
 def put(device_id: int, module: str, value: dict[str, Any], *,
         expected_revision: int | None = None, source: str = "system",
-        win_on_conflict: bool = False) -> ConfigRecord:
-    """写配置。
+        origin_client_id: str = "",
+        force_replace: bool = False,
+        win_on_conflict: bool = True) -> ConfigRecord:
+    """写配置（Gate 7B：字段级局部合并 + 最后写入生效）。
 
-    expected_revision 为 None 表示强制覆盖（仅内部初始化用）；
-    否则必须与当前 revision 相等，不等抛 ConfigConflict。
-    win_on_conflict=True 时（仅 App 端使用）忽略旧 revision，以本次写入胜出覆盖：
-    直接在当前 revision 上递增，并照常追加 config_events，供 Web 端 SSE 立即同步。
+    - 默认（win_on_conflict=True，Web 与 App 平等）：把本次提交的字段合并进现有配置，
+      不同字段全部保留，同一字段以本次请求为准，revision 单调递增，绝不因
+      expected_revision 落后而 409；
+    - force_replace=True：整体替换（仅内部初始化用）；
+    - win_on_conflict=False：保留旧语义（expected_revision 不匹配抛 ConfigConflict），
+      仅兼容旧测试/内部场景。
     """
-    payload = json.dumps(value, ensure_ascii=False, sort_keys=True)
     stamp = db.now()
     with db.tx() as conn:
         row = conn.execute(
@@ -95,8 +99,9 @@ def put(device_id: int, module: str, value: dict[str, Any], *,
                 and not win_on_conflict):
             current = _row_to_record(row).value if row else {}
             raise ConfigConflict(current_revision, current)
-            # App 端胜出：不拒绝，继续往下写（revision 在 current 基础上 +1）
-
+        current_value = _row_to_record(row).value if row else {}
+        merged = dict(value) if force_replace else {**current_value, **value}
+        payload = json.dumps(merged, ensure_ascii=False, sort_keys=True)
         new_revision = current_revision + 1
         if row is None:
             conn.execute(
@@ -114,12 +119,13 @@ def put(device_id: int, module: str, value: dict[str, Any], *,
             )
         conn.execute(
             "INSERT INTO config_events"
-            " (device_id, module, revision, value_json, source, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (device_id, module, new_revision, payload, source, stamp),
+            " (device_id, module, revision, value_json, source, origin_client_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (device_id, module, new_revision, payload, source,
+             str(origin_client_id or "")[:64], stamp),
         )
     return ConfigRecord(
-        module=module, value=dict(value), revision=new_revision,
+        module=module, value=dict(merged), revision=new_revision,
         updated_by=source, updated_at=stamp,
     )
 
@@ -138,12 +144,15 @@ def events_since(device_id: int, after_id: int = 0, limit: int = 100) -> list[di
             value = json.loads(row["value_json"])
         except (TypeError, ValueError):
             value = {}
+        keys = set(row.keys())
+        origin = str(row["origin_client_id"] or "") if "origin_client_id" in keys else ""
         out.append({
             "id": int(row["id"]),
             "module": row["module"],
             "revision": int(row["revision"]),
             "value": value if isinstance(value, dict) else {},
             "source": row["source"],
+            "origin_client_id": origin,
             "created_at": int(row["created_at"]),
         })
     return out

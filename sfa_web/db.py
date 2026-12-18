@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS devices (
     total_down_bytes     INTEGER NOT NULL DEFAULT 0,
     app_version_code     INTEGER NOT NULL DEFAULT 0,
     app_version_name     TEXT    NOT NULL DEFAULT '',
+    tunnel_token_hash    TEXT    NOT NULL DEFAULT '',
+    revoked_reason       TEXT    NOT NULL DEFAULT '',
+    rebind_count         INTEGER NOT NULL DEFAULT 0,
+    rebind_window_at     INTEGER NOT NULL DEFAULT 0,
     revoked_at   INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL
 );
@@ -132,17 +136,24 @@ CREATE INDEX IF NOT EXISTS device_config_lookup
 
 -- 配置变更流水：SSE 断线重连后按 id 补齐，也用于审计。
 CREATE TABLE IF NOT EXISTS config_events (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    device_id  INTEGER NOT NULL,
-    module     TEXT    NOT NULL,
-    revision   INTEGER NOT NULL,
-    value_json TEXT    NOT NULL DEFAULT '{}',
-    source     TEXT    NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id        INTEGER NOT NULL,
+    module           TEXT    NOT NULL,
+    revision         INTEGER NOT NULL,
+    value_json       TEXT    NOT NULL DEFAULT '{}',
+    source           TEXT    NOT NULL DEFAULT '',
+    origin_client_id TEXT    NOT NULL DEFAULT '',
+    created_at       INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS config_events_lookup
     ON config_events(device_id, id);
+
+CREATE TABLE IF NOT EXISTS kicked_tokens (
+    token_hash TEXT PRIMARY KEY,
+    reason     TEXT    NOT NULL DEFAULT 'KICKED_OUT',
+    created_at INTEGER NOT NULL
+);
 """
 
 
@@ -214,7 +225,7 @@ def init() -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """幂等列迁移：旧库补累计在线/下行流量（v2）与客户端版本列（v3）。"""
+    """幂等列迁移：累计在线/下行（v2）、客户端版本（v3）、隧道令牌与顶号追踪（v4）。"""
     cols = {row[1] for row in conn.execute("PRAGMA table_info(devices)").fetchall()}
     if "total_online_seconds" not in cols:
         conn.execute(
@@ -231,6 +242,27 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "app_version_name" not in cols:
         conn.execute(
             "ALTER TABLE devices ADD COLUMN app_version_name TEXT NOT NULL DEFAULT ''"
+        )
+    if "tunnel_token_hash" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN tunnel_token_hash TEXT NOT NULL DEFAULT ''"
+        )
+    if "revoked_reason" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN revoked_reason TEXT NOT NULL DEFAULT ''"
+        )
+    if "rebind_count" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN rebind_count INTEGER NOT NULL DEFAULT 0"
+        )
+    if "rebind_window_at" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN rebind_window_at INTEGER NOT NULL DEFAULT 0"
+        )
+    ev_cols = {row[1] for row in conn.execute("PRAGMA table_info(config_events)").fetchall()}
+    if "origin_client_id" not in ev_cols:
+        conn.execute(
+            "ALTER TABLE config_events ADD COLUMN origin_client_id TEXT NOT NULL DEFAULT ''"
         )
 
 

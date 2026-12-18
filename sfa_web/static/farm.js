@@ -4,6 +4,20 @@
 
   var MODULE = 'farm';
   var revision = 0;
+  var clientId = (function () {
+    try {
+      if (window.crypto && window.crypto.getRandomValues) {
+        var buf = new Uint8Array(8);
+        window.crypto.getRandomValues(buf);
+        var hex = '';
+        for (var i = 0; i < buf.length; i++) {
+          hex += ('0' + buf[i].toString(16)).slice(-2);
+        }
+        return 'web-' + hex;
+      }
+    } catch (e) { /* 隐私模式降级 */ }
+    return 'web-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36);
+  })();
   var crops = [];
   var cropMinutes = {};
   var customLabel = '自定义作物';
@@ -169,11 +183,11 @@
     var run = function () {
       api('/api/v1/config/' + MODULE, {
         method: 'PUT',
-        body: { value: readForm(), expected_revision: revision, source: 'web' }
+        body: { value: readForm(), expected_revision: revision, source: 'web', client_id: clientId }
       }).then(function (r) {
         if (r.status === 409) {
-          // 冲突时以 App 为准：Web 端不覆盖，自动拉取最新配置（App 已更新的值）
-          toast('已被 App 端更新，已同步最新设置');
+          // 兼容旧后端：旧版返回 409 时自动刷新为服务端最新值
+          toast('已被其它端更新，已同步最新设置');
           loadConfig();
           return;
         }
@@ -264,17 +278,35 @@
     window.SfaCalibrate.seed();
   }
 
-  /* ---------------------------------------------------------------- SSE */
+  /* ---------------------------------------------------------------- SSE（Gate 7B 统一事件总线） */
+  function activeElementIsInput() {
+    var el = document.activeElement;
+    if (!el) { return false; }
+    var tag = (el.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+  }
+
   function openStream() {
     if (sse) { sse.close(); }
-    sse = new EventSource('/api/v1/config/' + MODULE + '/stream');
+    sse = new EventSource('/api/v1/events/stream');
     sse.onmessage = function (ev) {
       try {
         var d = JSON.parse(ev.data);
+        if (!d || d.type !== 'config' || d.module !== MODULE) { return; }
+        // 防回声：自己发出的变更不重复回填
+        if (d.origin_client_id && d.origin_client_id === clientId) {
+          if (d.revision && d.revision > revision) { revision = d.revision; }
+          return;
+        }
         if (d.revision && d.revision > revision) {
           revision = d.revision;
-          fillForm(d.value || {});
-          appendLog('配置已由其它端更新（rev ' + revision + '）', 'warn');
+          // 正在聚焦输入框时跳过回填，避免打断输入；仅提示
+          if (!activeElementIsInput()) {
+            fillForm(d.value || {});
+          }
+          var from = d.source === 'app' ? '手机端' : '网页端';
+          toast(d.source === 'app' ? '已同步手机端最新设置' : '已同步网页端最新设置');
+          appendLog('配置已由' + from + '更新（rev ' + revision + '）', 'warn');
         }
       } catch (e) { /* 心跳帧 */ }
     };
