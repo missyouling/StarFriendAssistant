@@ -47,10 +47,14 @@ jobs:
           CC: aarch64-linux-gnu-gcc
         run: |
           sudo apt-get update -qq || true
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu || true
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu libnode-dev || true
           command -v aarch64-linux-gnu-gcc
+          # node_api.h 来自 libnode-dev（架构无关头文件），交叉编译需显式 -I
+          NODE_INC="$(dirname "$(find /usr/include -name node_api.h | head -1)")"
+          echo "NAPI_HEADER_DIR=$NODE_INC"
+          test -n "$NODE_INC"
           go mod tidy
-          go build -buildmode=c-archive -o /tmp/libfrpcbridge.a .
+          CGO_CFLAGS="-I$NODE_INC" go build -buildmode=c-archive -o /tmp/libfrpcbridge.a .
           ls -lh /tmp/libfrpcbridge.a
 
       - name: 校验纯 C 桥接可编译
