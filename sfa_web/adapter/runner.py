@@ -115,6 +115,9 @@ class TaskManager:
         self.hdc_port_base = hdc_port_base
         self.on_event = on_event
         self._sessions: dict[int, TaskSession] = {}
+        # 无任务会话时的系统日志通道（远程升级等）：保证 /app/logs 始终能看到
+        # 升级全过程，而不是只在有种植任务时才落日志。
+        self._aux: dict[int, TaskSession] = {}
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ 查询
@@ -131,9 +134,23 @@ class TaskManager:
 
     def logs(self, user_id: int, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
         session = self.get(user_id)
-        if session is None:
-            return {"lines": [], "cursor": 0}
-        return session.tail(cursor, limit)
+        if session is not None:
+            return session.tail(cursor, limit)
+        with self._lock:
+            aux = self._aux.get(user_id)
+        if aux is not None:
+            return aux.tail(cursor, limit)
+        return {"lines": [], "cursor": 0}
+
+    def aux_logger(self, user_id: int) -> TaskSession:
+        """无任务会话时也能落日志的通道（远程升级等系统动作共用）。"""
+        with self._lock:
+            aux = self._aux.get(user_id)
+            if aux is None:
+                aux = TaskSession(user_id=user_id, data_dir=self.data_root / str(user_id),
+                                  status="idle", message="")
+                self._aux[user_id] = aux
+            return aux
 
     def detect_garden(self, user_id: int) -> dict[str, Any]:
         """真机截图 + 真实 FarmVision 识别，返回可核对的结构。

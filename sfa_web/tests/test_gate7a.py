@@ -246,31 +246,44 @@ def test_push_rejects_when_release_sha_mismatch(env, monkeypatch):
     assert "SHA256" in str(exc.value)
 
 
+def _hdc_runner(meta, calls, *, file_rc=0, file_out="FileTransfer finish", file_err=""):
+    """构造 fake runner：tconn / list targets 正常，file send 与 sha256sum 按需返回。"""
+
+    def runner(args, timeout=120.0):
+        calls.append(list(args))
+        if "tconn" in args[0]:
+            return _FakeCompleted(0, "[Info]Target is connected, repeat operation")
+        if "list" in args[0]:
+            return _FakeCompleted(0, "127.0.0.1:10995")
+        if "file" in " ".join(args):
+            return _FakeCompleted(file_rc, file_out, file_err)
+        if "sha256sum" in " ".join(args):
+            return _FakeCompleted(0, f"{meta['sha256']}  /data/local/tmp/sfa_update.hap")
+        return _FakeCompleted(0, "ok")
+
+    return runner
+
+
 def test_push_two_stage_success_and_done_on_reconnect(env, monkeypatch):
     user_id = _setup_user_with_device("up-ok@example.com")
     data = b"NEW-HAP-BYTES"
     meta = _make_release(env, data=data, version_code=1000001, version_name="0.2.0")
     _patch_online(monkeypatch, True)
     calls: list[list[str]] = []
-
-    def runner(args, timeout=120.0):
-        calls.append(list(args))
-        if "file" in args:
-            return _FakeCompleted(0, "FileTransfer finish")
-        if "sha256sum" in args:
-            return _FakeCompleted(0, f"{meta['sha256']}  /data/local/tmp/sfa_update.hap")
-        return _FakeCompleted(0, "ok")
+    runner = _hdc_runner(meta, calls)
 
     state = upgrade.push_upgrade(user_id=user_id, task={"running": False}, runner=runner)
     assert state["status"] == "installing"
-    assert len(calls) == 3
+    # 步骤 0：先 tconn + list targets 确保 hdc 会话表有该目标（热修）
+    assert calls[0] == ["tconn", "127.0.0.1:10995"]
+    assert calls[1][:2] == ["list", "targets"]
     # 第一步：file send 到固定临时路径
-    assert calls[0][:4] == ["-t", "127.0.0.1:10995", "file", "send"]
-    assert calls[0][-1] == "/data/local/tmp/sfa_update.hap"
-    # 第二步：手机端 sha256sum 校验
-    assert calls[1][2:] == ["shell", "sha256sum", "/data/local/tmp/sfa_update.hap"]
+    assert calls[2][:4] == ["-t", "127.0.0.1:10995", "file", "send"]
+    assert calls[2][-1] == "/data/local/tmp/sfa_update.hap"
+    # 第二步：手机端 sha256sum 校验（单串命令，避免参数被 shell 拆分）
+    assert calls[3][2:] == ["shell", "sha256sum /data/local/tmp/sfa_update.hap"]
     # 第三步：nohup 脱钩安装 + 拉起，bundle 来自真实配置
-    cmd = calls[2][3]
+    cmd = calls[4][3]
     assert cmd.startswith("nohup sh -c '")
     assert "aa start -a EntryAbility -b com.mozuiapp.sfa" in cmd
     # 新版本重连上报 → 自动 done
@@ -285,14 +298,8 @@ def test_push_aborts_and_cleans_when_remote_sha_mismatch(env, monkeypatch):
     _make_release(env, data=b"AAA", version_code=1000001)
     _patch_online(monkeypatch, True)
     calls: list[list[str]] = []
-
-    def runner(args, timeout=120.0):
-        calls.append(list(args))
-        if "file" in args:
-            return _FakeCompleted(0, "ok")
-        if "sha256sum" in args:
-            return _FakeCompleted(0, f"{'f' * 64}  /data/local/tmp/sfa_update.hap")
-        return _FakeCompleted(0, "removed")
+    bad = {"sha256": "f" * 64}
+    runner = _hdc_runner(bad, calls, file_out="ok")
 
     state = upgrade.push_upgrade(user_id=user_id, task={"running": False}, runner=runner)
     assert state["status"] == "failed"
@@ -307,15 +314,15 @@ def test_push_aborts_when_file_send_fails(env, monkeypatch):
     _make_release(env, data=b"BBB", version_code=1000001)
     _patch_online(monkeypatch, True)
     calls: list[list[str]] = []
-
-    def runner(args, timeout=120.0):
-        calls.append(list(args))
-        return _FakeCompleted(1, "", "transfer failed")
+    runner = _hdc_runner({"sha256": "0" * 64}, calls, file_rc=1, file_out="", file_err="transfer failed")
 
     state = upgrade.push_upgrade(user_id=user_id, task={"running": False}, runner=runner)
     assert state["status"] == "failed"
     assert "传输失败" in state["message"]
-    assert len(calls) == 1
+    # 已做过 tconn/list，file send 失败后直接中止，不再校验或安装
+    assert any("file" in " ".join(c) for c in calls)
+    assert not any("sha256sum" in " ".join(c) for c in calls)
+    assert not any("nohup" in " ".join(c) for c in calls)
 
 
 def test_push_api_returns_409_when_task_running(client, helpers, monkeypatch, env):
@@ -372,14 +379,7 @@ def test_start_upgrade_async_runs_in_background(env, monkeypatch):
     meta = _make_release(env, data=b"BG-HAP", version_code=1000001)
     _patch_online(monkeypatch, True)
     calls: list[list[str]] = []
-
-    def runner(args, timeout=120.0):
-        calls.append(list(args))
-        if "file" in args:
-            return _FakeCompleted(0, "ok")
-        if "sha256sum" in args:
-            return _FakeCompleted(0, f"{meta['sha256']}  /data/local/tmp/sfa_update.hap")
-        return _FakeCompleted(0, "ok")
+    runner = _hdc_runner(meta, calls, file_out="ok")
 
     state = upgrade.start_upgrade_async(user_id=user_id, task={"running": False}, runner=runner)
     assert state["status"] in {"pushing", "verifying", "installing", "idle"}
@@ -387,7 +387,8 @@ def test_start_upgrade_async_runs_in_background(env, monkeypatch):
     while time.time() < deadline and app_release.get_upgrade_state()["status"] != "installing":
         time.sleep(0.05)
     assert app_release.get_upgrade_state()["status"] == "installing"
-    assert len(calls) == 3
+    assert any("file" in " ".join(c) for c in calls)
+    assert any("nohup" in " ".join(c) for c in calls)
     # 后台线程结束后锁已释放
     deadline = time.time() + 2
     while time.time() < deadline and upgrade._lock.locked():

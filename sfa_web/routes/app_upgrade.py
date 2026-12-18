@@ -128,12 +128,12 @@ async def upgrade_push(request: Request):
     tasks = request.app.state.tasks
     task = tasks.status(user["id"])
     session = tasks.get(user["id"])
+    aux = session if session is not None else tasks.aux_logger(user["id"])
 
     def logger(text: str) -> None:
-        if session is not None:
-            session.log(text)
-        else:
-            db.audit("upgrade.log", actor_type="user", actor_id=user["id"], detail=text[:200])
+        # 有任务会话写任务日志；无任务时写系统日志通道，保证 /app/logs 实时可见全过程。
+        aux.log(text)
+        db.audit("upgrade.log", actor_type="user", actor_id=user["id"], detail=text[:200])
 
     try:
         state = upgrade.start_upgrade_async(

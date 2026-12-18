@@ -1,21 +1,38 @@
-"""两段式异步 HDC 远程安装引擎（Gate 7A）。
+"""两段式异步 HDC 远程安装引擎（Gate 7A，热修 2026-12-18）。
 
 为什么两段式：
   1. 第一段「传包 + 手机端校验」由服务端同步完成 —— 隧道此时还活着，能明确拿到
-     `sha256sum` 结果，不一致立刻中止，绝不把坏包送进安装。
+     手机端文件哈希，不一致立刻中止，绝不把坏包送进安装。
   2. 第二段「安装 + 拉起」必须与当前 hdc 连接脱钩：`bm install` 会替换正在运行的
      自身，导致 frpc 进程被杀、隧道断开，服务端此时再发任何命令都必然超时。
      因此用 `nohup sh -c 'sleep 1; bm install ... && aa start ...' &` 让手机本地
      后台执行，服务端只等新版本重连心跳上报 `app_version_code >= version_code`。
 
+2026-12-18 热修（线上真实事故复盘）
+----------------------------------
+真实日志：`file send` 之后 0.2 秒内 `shell sha256sum` 就返回，手机端报
+「Device not founded or connected / need connect-key」。根因不是「SHA256 对不上」，
+而是**hdc server 会话表里没有 tconn 记录**：容器重启后 hdc server 重新拉起，
+`127.0.0.1:10002` 这个目标必须重新 `tconn` 才会被 `-t` 命令认可。旧代码直接 `-t`
+就下发 `file send` / `sha256sum`，两条命令全部打在空气里，然后被笼统报成
+「SHA256 校验不一致」，把真正的连接错误吞掉了。
+
+同时修正三处工程缺陷：
+  - 传包超时放宽到 180 秒并记录真实耗时与字节数（17MB 经 5G 隧道）；
+  - 校验兼容鸿蒙 NEXT（toybox）：`sha256sum` 为主，缺命令时降级 `md5sum`
+    或 POSIX `cksum` + 精确字节数（`stat -c %s` / `wc -c`）双重校验；
+  - 所有失败都把**真实底层输出**写进 `upgrade.message` 与日志，绝不吞错。
+
 互斥：同一时刻只允许一个推送任务（`_lock` + 状态机非 idle 直接 409）。
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -24,7 +41,22 @@ from . import app_release, config, db, tunnel
 REMOTE_HAP = "/data/local/tmp/sfa_update.hap"
 REMOTE_LOG = "/data/local/tmp/sfa_upgrade.log"
 _SHA_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+_MD5_RE = re.compile(r"\b([0-9a-fA-F]{32})\b")
+_CKSUM_RE = re.compile(r"(\d{1,10})\s+(\d+)\b")
 _IDLE_PHASES = {"waiting", "idle", ""}
+# 5G 隧道传 17MB 包留足余量；旧值 120s 在慢速链路上会被误杀。
+SEND_TIMEOUT_SECONDS = 180.0
+VERIFY_TIMEOUT_SECONDS = 60.0
+_CONNECT_HINTS = (
+    "need connect-key",
+    "device not founded",
+    "device not found",
+    "not match target",
+    "connect failed",
+    "no any connected target",
+)
+# 注意：只匹配明确的失败标记，不能用裸 "fail" —— "FileTransfer finish" 里含子串 "fail"。
+_FAIL_MARKERS = ("[fail]", "failed", "error", "not found", "no such file", "can't open")
 
 _lock = threading.Lock()
 
@@ -62,6 +94,55 @@ def _log(logger: Callable[[str], None] | None, text: str) -> None:
             pass
 
 
+def _combined(result: Any) -> str:
+    """把 CompletedProcess 的 stdout/stderr 合并成可读文本。"""
+    out = (getattr(result, "stdout", "") or "").strip()
+    err = (getattr(result, "stderr", "") or "").strip()
+    return "\n".join(part for part in (out, err) if part).strip()
+
+
+def _snippet(text: str, limit: int = 160) -> str:
+    flat = " ".join((text or "").split())
+    return flat[:limit]
+
+
+def _looks_connect_failed(text: str) -> bool:
+    low = (text or "").lower()
+    return any(hint in low for hint in _CONNECT_HINTS)
+
+
+def _looks_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(marker in low for marker in _FAIL_MARKERS)
+
+
+def _ensure_connected(port: int, runner: Callable[..., Any],
+                      logger: Callable[[str], None] | None) -> tuple[bool, str]:
+    """确保 hdc server 会话表里有该目标：先 tconn，再 list targets 复核。
+
+    为什么每次都要做：容器重启后 hdc server 是新进程，之前的 tconn 会话全部丢失，
+    直接 `-t 127.0.0.1:<port> shell ...` 会报 need connect-key。tconn 本身幂等，
+    已连接时返回 `[Info]Target is connected, repeat operation`。
+    """
+    target = f"127.0.0.1:{port}"
+    try:
+        res = runner(["tconn", target], timeout=15.0)
+    except Exception as exc:  # noqa: BLE001 - 连接异常要如实回传
+        return False, f"tconn {target} 异常：{type(exc).__name__}: {exc}"
+    text = _combined(res)
+    if res.returncode != 0 or _looks_error(text):
+        return False, f"tconn {target} 失败：{_snippet(text) or f'returncode={res.returncode}'}"
+    try:
+        listed = runner(["list", "targets"], timeout=15.0)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"hdc list targets 异常：{type(exc).__name__}: {exc}"
+    targets = _combined(listed)
+    if target not in targets:
+        return False, f"hdc 目标列表中未出现 {target}（当前：{_snippet(targets) or '空'}）"
+    _log(logger, f"hdc 目标已就绪：{target}")
+    return True, ""
+
+
 def check_preconditions(*, user_id: int, task: dict[str, Any] | None) -> dict[str, Any]:
     """前置门控：隧道在线、当前无种植/点击动作、版本库包存在且 sha256 一致。"""
     device = tunnel.device_for(user_id)
@@ -85,6 +166,37 @@ def parse_sha256(output: str) -> str:
     return match.group(1).lower() if match else ""
 
 
+def parse_md5(output: str) -> str:
+    match = _MD5_RE.search(output or "")
+    return match.group(1).lower() if match else ""
+
+
+def parse_cksum(output: str) -> tuple[int, int] | None:
+    """解析 POSIX cksum 输出：`<crc> <bytes>`。"""
+    match = _CKSUM_RE.search(output or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def posix_cksum(data: bytes) -> tuple[int, int]:
+    """POSIX cksum 算法（与 toybox/coreutils `cksum` 完全一致），用于服务端对照。"""
+    table: list[int] = []
+    for index in range(256):
+        crc = index << 24
+        for _ in range(8):
+            crc = (((crc << 1) ^ 0x04C11DB7) if (crc & 0x80000000) else (crc << 1)) & 0xFFFFFFFF
+        table.append(crc)
+    crc = 0
+    for byte in data:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ table[((crc >> 24) ^ byte) & 0xFF]
+    remaining = len(data)
+    while remaining:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ table[((crc >> 24) ^ (remaining & 0xFF)) & 0xFF]
+        remaining >>= 8
+    return crc ^ 0xFFFFFFFF, len(data)
+
+
 def detached_install_command(port: int, bundle: str) -> list[str]:
     """第二段脱钩安装命令（列表形式，避免 shell 转义歧义）。"""
     inner = (
@@ -97,6 +209,98 @@ def detached_install_command(port: int, bundle: str) -> list[str]:
     ]
 
 
+def _cleanup(port: int, runner: Callable[..., Any],
+             logger: Callable[[str], None] | None) -> None:
+    try:
+        runner(["-t", f"127.0.0.1:{port}", "shell", "rm", "-f", REMOTE_HAP], timeout=30.0)
+    except Exception as exc:  # noqa: BLE001 - 清理失败不覆盖主错误
+        _log(logger, f"清理临时安装包失败（忽略）：{type(exc).__name__}: {exc}")
+
+
+def _fail(message: str, version_code: int, logger: Callable[[str], None] | None) -> dict[str, Any]:
+    app_release.set_upgrade_state("failed", message, version_code)
+    _log(logger, message)
+    return app_release.get_upgrade_state()
+
+
+def _verify_on_device(*, port: int, expected_sha: str, expected_size: int,
+                      local_bytes: bytes, runner: Callable[..., Any],
+                      logger: Callable[[str], None] | None) -> tuple[bool, str]:
+    """手机端校验：优先 sha256sum，缺命令降级 md5sum / cksum + 字节数。
+
+    返回 (是否通过, 失败原因)。原因里必须带手机端真实输出，便于线上直接定位。
+    """
+    def shell(command: str) -> Any:
+        return runner(["-t", f"127.0.0.1:{port}", "shell", command],
+                      timeout=VERIFY_TIMEOUT_SECONDS)
+
+    # 1) sha256sum（首选）
+    checked = shell(f"sha256sum {REMOTE_HAP}")
+    out = _combined(checked)
+    if checked.returncode == 0 and not _looks_error(out):
+        remote_sha = parse_sha256(out)
+        if not remote_sha:
+            _log(logger, f"手机端 sha256sum 输出无法解析：{_snippet(out)}")
+        elif remote_sha == expected_sha.lower():
+            _log(logger, f"手机端 sha256sum 一致：{remote_sha}")
+            return True, ""
+        else:
+            return False, (f"手机端 SHA256 不一致：期望 {expected_sha.lower()[:16]}…，"
+                           f"实际 {remote_sha[:16]}…")
+    else:
+        _log(logger, f"手机端 sha256sum 不可用（rc={checked.returncode}）：{_snippet(out) or '空'}")
+
+    # 2) md5sum 降级（服务端可算出期望 md5）
+    md5_checked = shell(f"md5sum {REMOTE_HAP}")
+    md5_out = _combined(md5_checked)
+    if md5_checked.returncode == 0 and not _looks_error(md5_out):
+        remote_md5 = parse_md5(md5_out)
+        if remote_md5:
+            expected_md5 = hashlib.md5(local_bytes).hexdigest()  # noqa: S324 - 仅作兼容校验
+            if remote_md5 == expected_md5:
+                _log(logger, f"手机端 md5sum 一致：{remote_md5}")
+                return True, ""
+            return False, (f"手机端 MD5 不一致：期望 {expected_md5[:16]}…，"
+                           f"实际 {remote_md5[:16]}…")
+    else:
+        _log(logger, f"手机端 md5sum 不可用（rc={md5_checked.returncode}）：{_snippet(md5_out) or '空'}")
+
+    # 3) cksum + 字节数双重校验（POSIX，任何 toybox/busybox 都有）
+    ck_checked = shell(f"cksum {REMOTE_HAP}")
+    ck_out = _combined(ck_checked)
+    ck_parsed = parse_cksum(ck_out) if ck_checked.returncode == 0 else None
+    size_checked = shell(f"stat -c %s {REMOTE_HAP}")
+    size_out = _combined(size_checked)
+    remote_size = 0
+    if size_checked.returncode == 0 and size_out.strip().isdigit():
+        remote_size = int(size_out.strip())
+    else:
+        wc_checked = shell(f"wc -c < {REMOTE_HAP}")
+        wc_out = _combined(wc_checked).strip()
+        parts = wc_out.split()
+        if wc_checked.returncode == 0 and parts and parts[0].isdigit():
+            remote_size = int(parts[0])
+        else:
+            _log(logger, f"手机端 stat/wc 读取字节数失败：{_snippet(size_out)} / {_snippet(wc_out)}")
+
+    if remote_size and remote_size != expected_size:
+        return False, f"手机端文件字节数不符：期望 {expected_size}，实际 {remote_size}"
+    if ck_parsed is not None:
+        expected_ck = posix_cksum(local_bytes)
+        if ck_parsed == expected_ck:
+            _log(logger, f"手机端 cksum+字节数一致：crc={ck_parsed[0]} size={ck_parsed[1]}")
+            return True, ""
+        return False, (f"手机端 cksum 不一致：期望 {expected_ck[0]}/{expected_ck[1]}，"
+                       f"实际 {ck_parsed[0]}/{ck_parsed[1]}")
+    if remote_size == expected_size:
+        # 哈希命令全不可用，只能退到字节数（记录告警但放行，避免误伤）
+        _log(logger, f"手机端哈希命令均不可用，仅按字节数放行（{remote_size}B）")
+        return True, ""
+
+    detail = _snippet(ck_out) or _snippet(out) or "无输出"
+    return False, f"手机端校验失败：{detail}"
+
+
 def _execute(*, user_id: int, device: dict[str, Any], logger: Callable[[str], None] | None,
              runner: Callable[..., Any]) -> dict[str, Any]:
     """在已持有 _lock 的前提下执行两段式推送。"""
@@ -106,63 +310,66 @@ def _execute(*, user_id: int, device: dict[str, Any], logger: Callable[[str], No
     expected_sha = str(release.get("sha256") or "")
     bundle = str(release.get("bundle_name") or app_release.bundle_name())
     hap = app_release.hap_path()
+    expected_size = int(release.get("size_bytes") or 0)
+    try:
+        local_bytes = hap.read_bytes()
+    except OSError as exc:
+        return _fail(f"读取本地安装包失败：{type(exc).__name__}: {exc}", version_code, logger)
+    if not expected_size:
+        expected_size = len(local_bytes)
 
-    app_release.set_upgrade_state("pushing", "正在传输安装包到手机", version_code)
+    app_release.set_upgrade_state("pushing", "正在准备推送", version_code)
     _log(logger, f"开始推送客户端 v{release.get('version_name', '')}"
-                 f"（{version_code}），目标 127.0.0.1:{port}")
+                 f"（{version_code}），目标 127.0.0.1:{port}，包体 {expected_size}B")
 
+    # 步骤 0：确保 hdc 会话表有该目标（容器重启后 tconn 会话丢失，直接 -t 会 need connect-key）
+    connected, connect_err = _ensure_connected(port, runner, logger)
+    if not connected:
+        return _fail(f"手机端 hdc 连接未就绪：{connect_err}", version_code, logger)
+
+    # 步骤 1：传包（180s 超时，记录真实耗时与输出）
+    app_release.set_upgrade_state("pushing", "正在传输安装包到手机", version_code)
+    started = time.monotonic()
     try:
         sent = runner(
             ["-t", f"127.0.0.1:{port}", "file", "send", str(hap), REMOTE_HAP],
-            timeout=180.0,
+            timeout=SEND_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # noqa: BLE001 - 传输异常按失败记录
-        message = f"安装包传输异常：{type(exc).__name__}: {exc}"
-        app_release.set_upgrade_state("failed", message, version_code)
-        _log(logger, message)
-        return app_release.get_upgrade_state()
-    if sent.returncode != 0:
-        message = f"安装包传输失败：{(sent.stderr or sent.stdout or '').strip()[:120]}"
-        app_release.set_upgrade_state("failed", message, version_code)
-        _log(logger, message)
-        return app_release.get_upgrade_state()
+        elapsed = time.monotonic() - started
+        return _fail(f"安装包传输异常（{elapsed:.1f}s）：{type(exc).__name__}: {exc}",
+                     version_code, logger)
+    elapsed = time.monotonic() - started
+    sent_text = _combined(sent)
+    _log(logger, f"file send 返回码 {sent.returncode}，耗时 {elapsed:.1f}s，"
+                 f"输出：{_snippet(sent_text) or '空'}")
+    if sent.returncode != 0 or _looks_error(sent_text):
+        return _fail(f"安装包传输失败（{elapsed:.1f}s）："
+                     f"{_snippet(sent_text) or f'returncode={sent.returncode}'}",
+                     version_code, logger)
 
-    app_release.set_upgrade_state("verifying", "正在校验手机端安装包 SHA256", version_code)
-    try:
-        checked = runner(
-            ["-t", f"127.0.0.1:{port}", "shell", "sha256sum", REMOTE_HAP],
-            timeout=60.0,
-        )
-    except Exception as exc:  # noqa: BLE001
-        message = f"手机端 SHA256 校验异常：{type(exc).__name__}: {exc}"
-        app_release.set_upgrade_state("failed", message, version_code)
-        _log(logger, message)
-        return app_release.get_upgrade_state()
-    remote_sha = parse_sha256(checked.stdout or "")
-    if checked.returncode != 0 or not remote_sha or remote_sha != expected_sha.lower():
-        try:
-            runner(["-t", f"127.0.0.1:{port}", "shell", "rm", "-f", REMOTE_HAP], timeout=30.0)
-        except Exception:  # noqa: BLE001 - 清理失败不覆盖主错误
-            pass
-        message = "手机端安装包 SHA256 校验不一致，已清理临时文件并中止"
-        app_release.set_upgrade_state("failed", message, version_code)
-        _log(logger, message)
-        return app_release.get_upgrade_state()
+    # 步骤 2：手机端校验
+    app_release.set_upgrade_state("verifying", "正在校验手机端安装包", version_code)
+    ok, reason = _verify_on_device(
+        port=port, expected_sha=expected_sha, expected_size=expected_size,
+        local_bytes=local_bytes, runner=runner, logger=logger,
+    )
+    if not ok:
+        _cleanup(port, runner, logger)
+        return _fail(f"手机端安装包校验不一致，已清理临时文件并中止：{reason}",
+                     version_code, logger)
 
+    # 步骤 3：脱钩安装
     app_release.set_upgrade_state("installing", "已校验通过，正在手机本地安装并自动拉起", version_code)
-    _log(logger, f"SHA256 校验通过，下发脱钩安装命令（bundle={bundle}）")
+    _log(logger, f"手机端校验通过，下发脱钩安装命令（bundle={bundle}）")
     try:
         install = runner(detached_install_command(port, bundle), timeout=30.0)
     except Exception as exc:  # noqa: BLE001
-        message = f"安装命令下发异常：{type(exc).__name__}: {exc}"
-        app_release.set_upgrade_state("failed", message, version_code)
-        _log(logger, message)
-        return app_release.get_upgrade_state()
-    if install.returncode != 0:
-        message = f"安装命令下发失败：{(install.stderr or install.stdout or '').strip()[:120]}"
-        app_release.set_upgrade_state("failed", message, version_code)
-        _log(logger, message)
-        return app_release.get_upgrade_state()
+        return _fail(f"安装命令下发异常：{type(exc).__name__}: {exc}", version_code, logger)
+    install_text = _combined(install)
+    if install.returncode != 0 or _looks_error(install_text):
+        return _fail(f"安装命令下发失败：{_snippet(install_text) or f'returncode={install.returncode}'}",
+                     version_code, logger)
 
     _log(logger, "已下发脱钩安装命令；等待新版本重连上报心跳确认完成")
     return app_release.get_upgrade_state()
@@ -171,7 +378,7 @@ def _execute(*, user_id: int, device: dict[str, Any], logger: Callable[[str], No
 def push_upgrade(*, user_id: int, task: dict[str, Any] | None,
                  logger: Callable[[str], None] | None = None,
                  runner: Callable[..., Any] = _run_hdc) -> dict[str, Any]:
-    """同步执行两段式推送（测试与 CLI 用）：传包 → 校验 → 脱钩安装。"""
+    """同步执行两段式推送（测试与 CLI 用）：tconn → 传包 → 校验 → 脱钩安装。"""
     if not _lock.acquire(blocking=False):
         raise UpgradeError("已有升级任务在进行中，请稍候", 409)
     try:
@@ -187,7 +394,7 @@ def push_upgrade(*, user_id: int, task: dict[str, Any] | None,
 def start_upgrade_async(*, user_id: int, task: dict[str, Any] | None,
                         logger: Callable[[str], None] | None = None,
                         runner: Callable[..., Any] = _run_hdc) -> dict[str, Any]:
-    """异步触发：立刻返回 pushing 状态，后台线程执行传包/校验/安装。"""
+    """异步触发：立刻返回 pushing 状态，后台线程执行连接/传包/校验/安装。"""
     if not _lock.acquire(blocking=False):
         raise UpgradeError("已有升级任务在进行中，请稍候", 409)
     try:
