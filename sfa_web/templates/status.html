@@ -152,6 +152,9 @@
         <a class="btn ghost sm" href="/app/onboarding">连接向导</a>
       </div>
       <div class="panel-body qr-body">
+        {% if device_error %}
+        <div class="notice" id="deviceError">设备分配暂不可用：{{ device_error }}</div>
+        {% endif %}
         <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
           <div class="qr-plate">{{ qr_svg | safe }}</div>
           <p class="qr-count">有效期 <span class="mono" id="countdown">--:--</span></p>
@@ -160,10 +163,10 @@
         <p class="qr-note">用「鸿蒙星友助手」扫描上方二维码即可完成绑定与隧道配置。二维码只含一次性票据，不含任何密钥或服务端参数，扫一次即失效。</p>
       </div>
       <div class="panel-body panel-body-flush">
-        <div class="meta"><span>设备名称</span><span>{{ device.name }}</span></div>
+        <div class="meta"><span>设备名称</span><span>{{ device_name }}</span></div>
         <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
         <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
-        <div class="meta"><span>穿透端口</span><span class="mono">{{ device.remote_port }}</span></div>
+        <div class="meta"><span>穿透端口</span><span class="mono">{{ device_port if device_port else '—' }}</span></div>
         <form method="post" action="/app/reconnect" class="reconnect-form">
           <button class="btn danger" type="submit">重置隧道凭证（旧凭据立即失效）</button>
         </form>

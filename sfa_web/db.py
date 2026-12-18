@@ -17,7 +17,15 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+
+DEVICES_COLUMNS = (
+    "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
+    "remote_port", "local_ip", "hdc_port", "last_seen_at", "total_online_seconds",
+    "total_down_bytes", "app_version_code", "app_version_name", "tunnel_token_hash",
+    "tunnel_token_plain", "revoked_reason", "rebind_count", "rebind_window_at",
+    "revoked_at", "created_at",
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -79,8 +87,8 @@ CREATE TABLE IF NOT EXISTS devices (
     platform     TEXT    NOT NULL DEFAULT 'android',
     token_hash   TEXT    NOT NULL UNIQUE,
     secret_hash  TEXT    NOT NULL,
-    frp_user     TEXT    NOT NULL UNIQUE,
-    remote_port  INTEGER NOT NULL UNIQUE,
+    frp_user     TEXT    NOT NULL,
+    remote_port  INTEGER NOT NULL,
     local_ip     TEXT    NOT NULL DEFAULT '127.0.0.1',
     hdc_port     INTEGER,
     last_seen_at INTEGER NOT NULL DEFAULT 0,
@@ -99,6 +107,11 @@ CREATE TABLE IF NOT EXISTS devices (
 
 CREATE UNIQUE INDEX IF NOT EXISTS devices_one_active_per_user
     ON devices(user_id) WHERE revoked_at = 0;
+-- v6：frp_user / remote_port 只需在活动设备间唯一，已吊销行允许释放给新设备复用。
+CREATE UNIQUE INDEX IF NOT EXISTS devices_active_frp_user
+    ON devices(frp_user) WHERE revoked_at = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS devices_active_remote_port
+    ON devices(remote_port) WHERE revoked_at = 0;
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -251,6 +264,79 @@ def init() -> None:
         conn.close()
 
 
+def _has_global_unique(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]) -> bool:
+    """判断表上是否存在针对 columns 的全表 UNIQUE 约束（排除部分唯一索引）。"""
+    for index in conn.execute(f"PRAGMA index_list({table})").fetchall():
+        if not int(index[2]):
+            continue
+        # PRAGMA index_list 第 5 列为 partial：迁移后的活动行部分唯一索引不算全表约束
+        if len(index) > 4 and int(index[4] or 0):
+            continue
+        name = str(index[1])
+        info = conn.execute(f"PRAGMA index_info('{name}')").fetchall()
+        if tuple(str(row[2]) for row in info) == columns:
+            return True
+    return False
+
+
+def _rebuild_devices_active_uniques(conn: sqlite3.Connection) -> None:
+    """v6 迁移：原子重建 devices，去掉 frp_user / remote_port 的全表 UNIQUE。
+
+    已吊销设备行继续保留用于审计与顶号追踪，但不再永久占用 frp_user 与端口；
+    活动设备之间仍由部分唯一索引保证各自唯一且每用户最多一条活动设备。
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE devices RENAME TO devices_v5_old")
+        conn.execute(
+            """
+            CREATE TABLE devices (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id      INTEGER NOT NULL,
+                name         TEXT    NOT NULL DEFAULT '我的手机',
+                platform     TEXT    NOT NULL DEFAULT 'android',
+                token_hash   TEXT    NOT NULL UNIQUE,
+                secret_hash  TEXT    NOT NULL,
+                frp_user     TEXT    NOT NULL,
+                remote_port  INTEGER NOT NULL,
+                local_ip     TEXT    NOT NULL DEFAULT '127.0.0.1',
+                hdc_port     INTEGER,
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                total_online_seconds INTEGER NOT NULL DEFAULT 0,
+                total_down_bytes     INTEGER NOT NULL DEFAULT 0,
+                app_version_code     INTEGER NOT NULL DEFAULT 0,
+                app_version_name     TEXT    NOT NULL DEFAULT '',
+                tunnel_token_hash    TEXT    NOT NULL DEFAULT '',
+                tunnel_token_plain   TEXT    NOT NULL DEFAULT '',
+                revoked_reason       TEXT    NOT NULL DEFAULT '',
+                rebind_count         INTEGER NOT NULL DEFAULT 0,
+                rebind_window_at     INTEGER NOT NULL DEFAULT 0,
+                revoked_at   INTEGER NOT NULL DEFAULT 0,
+                created_at   INTEGER NOT NULL
+            )
+            """
+        )
+        cols = ", ".join(DEVICES_COLUMNS)
+        conn.execute(f"INSERT INTO devices({cols}) SELECT {cols} FROM devices_v5_old")
+        conn.execute("DROP TABLE devices_v5_old")
+        conn.execute(
+            "CREATE UNIQUE INDEX devices_one_active_per_user "
+            "ON devices(user_id) WHERE revoked_at = 0"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX devices_active_frp_user "
+            "ON devices(frp_user) WHERE revoked_at = 0"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX devices_active_remote_port "
+            "ON devices(remote_port) WHERE revoked_at = 0"
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """幂等列迁移：累计在线/下行（v2）、客户端版本（v3）、隧道令牌与顶号追踪（v4）。"""
     cols = {row[1] for row in conn.execute("PRAGMA table_info(devices)").fetchall()}
@@ -292,6 +378,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE devices ADD COLUMN tunnel_token_plain TEXT NOT NULL DEFAULT ''"
         )
+    # v6：旧表把 frp_user / remote_port 定义为全表 UNIQUE，导致吊销后的行永久占住
+    # 账号的 frp_user 与端口：/app/status 重新分配、/app/reconnect 重置都会 500。
+    # SQLite 无法直接删除内联 UNIQUE，这里原子重建 devices 表并改为活动行部分唯一索引。
+    if _has_global_unique(conn, "devices", ("frp_user",)) or _has_global_unique(
+        conn, "devices", ("remote_port",)
+    ):
+        _rebuild_devices_active_uniques(conn)
     ev_cols = {row[1] for row in conn.execute("PRAGMA table_info(config_events)").fetchall()}
     if "origin_client_id" not in ev_cols:
         conn.execute(

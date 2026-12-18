@@ -52,6 +52,12 @@ def allocate_port(user_id: int, *, name: str = "我的手机") -> dict:
     secret = security.new_secret(24)
     try:
         with db.tx() as conn:
+            # 事务内二次确认：并发首刷/重连时已有活动设备直接复用，避免撞唯一索引
+            existing = conn.execute(
+                "SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0", (user_id,)
+            ).fetchone()
+            if existing:
+                return dict(existing)
             used = {
                 row[0]
                 for row in conn.execute("SELECT remote_port FROM devices WHERE revoked_at = 0")
@@ -322,7 +328,7 @@ def revoke_device(user_id: int) -> bool:
     if not device:
         return False
     db.ex(
-        "UPDATE devices SET revoked_at = ?, token_hash = ?, secret_hash = ?,"
+        "UPDATE devices SET revoked_at = ?, revoked_reason = 'REVOKED', token_hash = ?, secret_hash = ?,"
         " tunnel_token_hash = '', tunnel_token_plain = '' WHERE id = ?",
         (db.now(), security.digest(security.new_secret(8)), security.digest(security.new_secret(8)),
          device["id"]),

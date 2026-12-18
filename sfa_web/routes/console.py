@@ -10,6 +10,7 @@ Gate 8B 导航与分流：
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Request
@@ -19,6 +20,7 @@ from .. import config, db, features, qr, store, tunnel, ui
 from . import deps
 from .links import apk_info
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/app")
 
 
@@ -82,20 +84,46 @@ async def status_page(request: Request):
     if redirect:
         return redirect
 
-    bound = tunnel.is_bound(user["id"])
-    device = tunnel.device_for(user["id"]) or tunnel.allocate_port(user["id"])
+    # 全量防御：未绑定 / 设备为 None / 设备已吊销（含 KICKED_OUT）/ 字段为空时，
+    # 状态页也绝不能 500，必须稳定 200 并渲染扫码绑定二维码。
+    bound = False
+    device: dict | None = None
+    device_error = ""
+    try:
+        bound = bool(tunnel.is_bound(user["id"]))
+        device = tunnel.device_for(user["id"])
+        if not device:
+            device = tunnel.allocate_port(user["id"])
+    except tunnel.TunnelError as exc:
+        device_error = str(exc) or "设备分配失败，请稍后重试"
+        device = None
+    except Exception:  # noqa: BLE001 - 状态页是登录默认主页，任何分配异常都降级提示
+        logger.exception("status page device allocation failed user=%s", user["id"])
+        device_error = "设备分配失败，请稍后重试"
+        device = None
+
     ticket = tunnel.issue_ticket(user["id"])
     link = tunnel.link_status(user["id"])
+    status = link if isinstance(link, dict) else {}
+    status["online"] = bool(status.get("online"))
+    link_device = status.get("device") if isinstance(status.get("device"), dict) else {}
+    device_row = device if isinstance(device, dict) else {}
+    device_name = str(device_row.get("name") or "").strip() or "我的手机"
+    device_port = device_row.get("remote_port")
+    ticket_payload = str(ticket.get("payload") or "")
     return ui.render(
         request,
         "status.html",
         user=user,
-        device=device,
+        device=device_row,
+        device_name=device_name,
+        device_port=device_port,
+        device_error=device_error,
         bound=bound,
         ticket=ticket,
-        status=link,
-        last_seen_text=_fmt_ts((link.get("device") or {}).get("last_seen_at")),
-        qr_svg=qr.svg(ticket["payload"]),
+        status=status,
+        last_seen_text=_fmt_ts(link_device.get("last_seen_at")),
+        qr_svg=qr.svg(ticket_payload) if ticket_payload else "",
         tunnel_mode=config.frp_auth_mode(),
         active="status",
     )
