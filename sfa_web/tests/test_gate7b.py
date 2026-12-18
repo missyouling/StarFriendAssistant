@@ -366,3 +366,7 @@ def test_frps_config_template_documents_http_plugins():
     text = template.read_text(encoding="utf-8")
     for token in ("httpPlugins", "/internal/frp-auth", "proxyBindAddr", "transport.tls"):
         assert token in text, f"frps 配置模板缺少 {token}"
+    # 纯插件鉴权：不得残留旧全局静态 token（两端 auth.token 必须同时为空）
+    assert '\nauth.token' not in text and '\nauth.method' not in text
+    assert '\naddr = "http://127.0.0.1:8100"' in text
+    assert '\npath = "/internal/frp-auth"' in text

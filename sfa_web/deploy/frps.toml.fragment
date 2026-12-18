@@ -1,9 +1,10 @@
-# frps 侧配置片段（已在 frp v0.72.1 上实测通过，2026-12-15）
+# frps 侧配置片段（纯 HTTP 插件鉴权，已在 frp v0.72.0 实测通过）
 #
 # 用法：把下面内容叠加到你现有的 frps.toml，不要整份替换。
-# 校验命令：./frps verify -c /etc/frps.toml   → 输出 "syntax is ok" 才算对。
+# 校验命令：frps verify -c /etc/frp/frps.toml → 输出 "syntax is ok" 才算对。
 
 bindPort = 7000
+proxyBindAddr = "127.0.0.1"
 
 # 1) 端口池必须与 sfa-web 的 SFA_FRP_PORT_START / SFA_FRP_PORT_END 完全一致。
 allowPorts = [
@@ -11,34 +12,34 @@ allowPorts = [
 ]
 
 # 2) 登录与建代理的判定权交给 sfa-web。
+#    addr + path = http://127.0.0.1:8100/internal/frp-auth?op=Login&version=0.1.0
 [[httpPlugins]]
 name = "sfa-auth"
-addr = "http://127.0.0.1:8100/plugin/frps"
-path = "/auth"
+addr = "http://127.0.0.1:8100"
+path = "/internal/frp-auth"
 ops = ["Login", "NewProxy"]
 
-# 实测踩坑记录（frp v0.72.1）：
+# 实测踩坑记录（frp v0.72）：
 #   1. 这里不能写 headers，任何自定义头字段都会让 frps 启动失败并报
-#      `json: unknown field "headers"`。所以插件鉴权只能靠「只监听 127.0.0.1」，
-#      对外由应用层把非回环来源的 /plugin/* 直接 404（见 routes/plugin_frps.py）。
-#   2. log.* / auth.* 这类顶级配置必须写在 [[httpPlugins]] 之前。写在数组表之后
-#      会被 TOML 归到该表里，frps 会报 `unknown field "log"` —— 这是我自己踩过的坑，
-#      不是 frp 不支持。
-#   3. frps 调用插件时的请求形如 POST /plugin/frps?op=Login&version=0.1.0，
+#      `json: unknown field "headers"`。所以插件鉴权靠「只监听 127.0.0.1」，
+#      应用层 `_from_loopback()` 再拒绝带代理头的公网请求。
+#   2. log.* 等顶级配置必须写在 [[httpPlugins]] 之前。写在数组表之后
+#      会被 TOML 归到该表里，frps 会报 `unknown field "log"`。
+#   3. frps 调用插件时的请求形如 POST /internal/frp-auth?op=Login&version=0.1.0，
 #      op 同时出现在 query 与 body 中，sfa-web 两种取法都兼容。
-#   4. auth.token 与 httpPlugins 是**叠加**关系，不是替代：只要 frps 留着
-#      auth.token，客户端就必须同时带全局 token，否则报
+#   4. 必须彻底移除 auth.method / auth.token：frps 与 frpc 两边 auth.token 都为空，
+#      任何一端残留旧静态 token 都会报
 #      `token in login doesn't match token from configuration`。
-#      sfa-web 的 claim 响应因此同时下发 token（SFA_FRP_TOKEN）与设备密钥。
-#   5. frps 开 transport.tls.force 时，客户端必须开 transport.tls.enable，
-#      claim 响应里的 tunnel.tls 就是给客户端判断用的。
+#      sfa-web 的 SFA_FRP_TOKEN 保持为空，claim 下发的 tunnel.token 为 null。
+#   5. frps 开 transport.tls.force 时，客户端必须开 transport.tls.enable。
 #
-# 客户端（魔改 frpc）应生成的等价配置：
+# 通道 B（frp助手）生成的等价配置：
 #
 #   serverAddr = "<SFA_FRP_SERVER>"
 #   serverPort = <SFA_FRP_SERVER_PORT>
 #   user = "u<user_id>"
-#   metadatas.secret = "<设备密钥>"
+#   transport.tls.enable = true
+#   metadatas.token = "<每设备独立 sfat_ 令牌>"
 #
 #   [[proxies]]
 #   name = "sfa-phone"
@@ -47,10 +48,6 @@ ops = ["Login", "NewProxy"]
 #   localPort = <手机侧 hdc 端口>
 #   remotePort = <sfa-web 分配的端口>
 #   metadatas.user = "u<user_id>"
-#   metadatas.secret = "<设备密钥>"
+#   metadatas.token = "<每设备独立 sfat_ 令牌>"
 #
-# 为什么代理级还要写一遍 user/secret：实测 NewProxy 回调里 content.user 是对象
-# （形如 {user, metas, run_id}），且代理名会被自动加上 "<user>." 前缀；
-# 代理级 metadatas 让服务端在建立代理时能再校验一次密钥。
-#
-# plugin 模式不要再配 auth.token；legacy 模式才用全局 auth.token。
+# 不写任何 auth.token / auth.method。
