@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -38,6 +39,39 @@ CHANNEL_PENDING_CODE = "E000004"
 CHANNEL_READY_TIMEOUT = 12.0
 CHANNEL_PROBE_BACKOFF = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 E000004_BACKOFF = (1.5, 2.5, 3.5, 4.5)   # 初始 1 次 + 4 次重试 = 最多 5 次尝试
+
+# hdc 3.1.0b 在手机刚升级/重绑、或守护进程冷启动握手较慢时，`hdc tconn` 会瞬时返回
+# `[Fail]Connect failed` 甚至客户端异常退出（空输出）；有限次退避重试 + `hdc start`
+# 重拉守护进程可恢复，绝不让一次瞬时失败把自动种植直接判死。
+TCONN_RETRY_BACKOFF = (0.5, 1.0, 2.0)    # 初始 1 次 + 3 次重试 = 最多 4 次尝试
+
+
+def _returncode_text(returncode: int | None) -> str:
+    if returncode is None:
+        return "rc=None"
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal{-returncode}"
+        return f"rc={returncode}({name})"
+    return f"rc={returncode}"
+
+
+def _command_failure_detail(
+    args: tuple,
+    returncode: int | None,
+    stdout_text: str,
+    stderr_text: str,
+) -> str:
+    """构造带真实退出码、stdout、stderr 的错误详情，绝不吞掉 stderr。"""
+    argument_text = " ".join(str(arg) for arg in args)
+    stdout_part = stdout_text[:1200] if stdout_text else "<空>"
+    stderr_part = stderr_text[:1200] if stderr_text else "<空>"
+    return (
+        f"hdc 命令失败（{_returncode_text(returncode)}，cmd={argument_text}，"
+        f"stdout={stdout_part}，stderr={stderr_part}）"
+    )
 
 
 def _channel_pending(text: str) -> bool:
@@ -146,7 +180,7 @@ class Device:
             return False
         try:
             self._note(f"检测到连接失效，自动重连 {self.address}")
-            self.command("tconn", self.address, timeout=10, _retry=False)
+            self._run_tconn_once()
             return True
         except Exception:
             return False
@@ -172,12 +206,13 @@ class Device:
                 raise TimeoutError(f"hdc 命令超时 {timeout}s：{' '.join(args)}") from None
         finally:
             self._children.discard(proc)
-        output = "\n".join(
-            part for part in (stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"))
-            if part
-        ).strip()
+        stdout_text = stdout.decode("utf-8", "replace").strip()
+        stderr_text = stderr.decode("utf-8", "replace").strip()
+        # 始终合并 stdout + stderr，失败信息里两者都保留，绝不再吞掉 stderr
+        output = "\n".join(part for part in (stdout_text, stderr_text) if part).strip()
+        detail = _command_failure_detail(args, proc.returncode, stdout_text, stderr_text)
         if re.search(r"\bConnect server failed\b", output, re.I):
-            raise HdcServerUnavailable(output)
+            raise HdcServerUnavailable(detail)
         failed = (bool(proc.returncode)
                   or bool(check_output and ERROR_WORDS.search(
                       re.sub("No Error", "", output, flags=re.I)))
@@ -187,7 +222,7 @@ class Device:
             return self.command(*args, timeout=timeout, check_output=check_output,
                                 executable=executable, _retry=False)
         if failed:
-            raise RuntimeError(output or "hdc 命令失败")
+            raise RuntimeError(detail)
         return output
 
     def close(self) -> None:
@@ -200,6 +235,48 @@ class Device:
         self._children.clear()
 
     # ------------------------------------------------------------------ 连接
+    def _ensure_hdc_server(self, reason: str) -> None:
+        """tconn 失败时用 `hdc start` 重拉本机 hdc 守护进程（同 env/HOME）。"""
+        try:
+            out = self.command("start", timeout=8, check_output=False, _retry=False)
+            detail = f"（{out.strip()[:160]}）" if out.strip() else ""
+            self._note(f"hdc tconn 异常，已执行 hdc start 恢复守护进程{detail}")
+        except (RuntimeError, TimeoutError, OSError) as exc:
+            self._note(f"hdc start 恢复失败：{str(exc)[:240]}")
+
+    def _run_tconn_once(self) -> str:
+        return self.command("tconn", self.address, timeout=10, _retry=False)
+
+    def _connect_tunnel(self) -> None:
+        """tconn 有限次退避重试：覆盖瞬时 `[Fail]Connect failed` 与守护进程异常退出。"""
+        retries = len(TCONN_RETRY_BACKOFF)
+        last_exc: Exception | None = None
+        for attempt in range(retries + 1):
+            try:
+                out = self._run_tconn_once()
+                hint = (out or "").strip()
+                if hint:
+                    self._note(f"tconn 成功：{hint[:160]}")
+                return
+            except InterruptedError:
+                raise
+            except (RuntimeError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                self._note(
+                    f"tconn 失败（第 {attempt + 1}/{retries + 1} 次）：{str(exc)[:300]}")
+                if attempt >= retries:
+                    break
+                if self._interrupted():
+                    raise InterruptedError("任务已停止") from exc
+                self._ensure_hdc_server(str(exc))
+                delay = TCONN_RETRY_BACKOFF[attempt]
+                self._note(f"等待 {delay:.1f} 秒后重试 tconn")
+                _sleep_backoff(self, delay)
+                if self._interrupted():
+                    raise InterruptedError("任务已停止") from last_exc
+        raise RuntimeError(
+            f"tconn 连接隧道失败（已尝试 {retries + 1} 次）：{last_exc}") from last_exc
+
     def _wait_channel_ready(self, timeout: float = CHANNEL_READY_TIMEOUT) -> None:
         """tconn 后轻量通道就绪探针：shell echo ok 轮询，E000004 时退避直到就绪。"""
         started = time.monotonic()
@@ -241,7 +318,7 @@ class Device:
 
         if self.address:
             self._note(f"连接目标 {self.address}")
-            self.command("tconn", self.address, timeout=10)
+            self._connect_tunnel()
             # Gate 8C：tconn 成功不等于通道就绪；用 shell echo ok 轻量探针轮询，
             # 遇到 E000004 退避等待（至多 12 秒），避免开任务 5 秒就炸。
             self._wait_channel_ready(CHANNEL_READY_TIMEOUT)
