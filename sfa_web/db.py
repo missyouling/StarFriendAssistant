@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -194,6 +194,37 @@ CREATE TABLE IF NOT EXISTS sign_requests (
 );
 
 CREATE INDEX IF NOT EXISTS sign_requests_user ON sign_requests(user_id, id);
+
+-- Gate 9A v7：用户设置（与 App 设置页字段对齐，Web/App 双向同步）
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id    INTEGER PRIMARY KEY,
+    value_json TEXT    NOT NULL DEFAULT '{}',
+    revision   INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT    NOT NULL DEFAULT 'system',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+-- Gate 9A v7：系统设置（管理员：云端视觉 API / SMTP / 注册策略）
+CREATE TABLE IF NOT EXISTS system_settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+-- Gate 9A v7：邀请码管理（新管理端；旧 invites 表数据在迁移时复制过来）
+-- expires_at = 0 表示永久有效。
+CREATE TABLE IF NOT EXISTS invite_codes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    code       TEXT    NOT NULL UNIQUE,
+    max_uses   INTEGER NOT NULL DEFAULT 1,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    note       TEXT    NOT NULL DEFAULT '',
+    created_by INTEGER NOT NULL DEFAULT 0,
+    revoked_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
 """
 
 
@@ -389,6 +420,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "origin_client_id" not in ev_cols:
         conn.execute(
             "ALTER TABLE config_events ADD COLUMN origin_client_id TEXT NOT NULL DEFAULT ''"
+        )
+    # v7：旧 invites 表数据无损迁入 invite_codes（含已用次数/吊销/过期），
+    # 之后 Web 管理端、注册核销统一走 invite_codes；重复执行由 UNIQUE(code) + INSERT OR IGNORE 保证幂等。
+    try:
+        legacy_invites = conn.execute(
+            "SELECT id, code, max_uses, used_count, expires_at, note, created_by,"
+            " revoked_at, created_at FROM invites"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        legacy_invites = []
+    for row in legacy_invites:
+        conn.execute(
+            "INSERT OR IGNORE INTO invite_codes"
+            " (id, code, max_uses, used_count, expires_at, note, created_by, revoked_at, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (row[0], row[1], row[2], row[3], row[4], row[5] or "", row[6] or 0,
+             row[7] or 0, row[8]),
         )
 
 

@@ -24,7 +24,7 @@
     <button class="primary" type="submit">登录</button>
   </form>
 
-  <p class="hint">还没有账号？<a href="/register">使用邀请码注册</a></p>
+  <p class="hint">{% if registration_enabled is defined and not registration_enabled %}新用户注册已关闭，仅已有账号可登录。{% else %}还没有账号？<a href="/register">使用邀请码注册</a>{% endif %}</p>
 </div>
 {% endblock %}
 {% block script %}<script src="/static/auth.js?v={{ asset_ver }}"></script>{% endblock %}

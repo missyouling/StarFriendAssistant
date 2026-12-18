@@ -192,8 +192,10 @@ def test_web_topbar_removed_heading_and_rail_baseline():
     base = _text(ROOT / "sfa_web" / "templates" / "base.html")
     topbar = base[base.index('<header class="topbar">'):base.index("</header>")]
     assert "<h1" not in topbar and "block heading" not in base
-    assert len(re.findall(r"<button", topbar)) == 2
+    # Gate 9A：顶栏 3 个纯图标按钮（主题 / 设置 / 退出）
+    assert len(re.findall(r'class="icon-btn', topbar)) == 3
     assert 'data-theme-toggle' in topbar and 'action="/logout"' in topbar
+    assert 'href="/app/settings"' in topbar
     for template in (ROOT / "sfa_web" / "templates").glob("*.html"):
         assert "block heading" not in _text(template), f"{template.name} 仍保留页面大标题块"
     css = _text(ROOT / "sfa_web" / "static" / "app.css")

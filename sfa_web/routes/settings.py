@@ -1,0 +1,192 @@
+"""Gate 9A 设置接口：用户设置（全员）与系统设置/邀请码（仅管理员）。
+
+  GET   /api/v1/settings/user       读用户设置（默认值 + revision）
+  PATCH /api/v1/settings/user       部分字段合并 + LWW；EventBus 广播 user_settings_updated
+  GET   /api/v1/admin/settings      管理员：系统设置安全视图（密钥只返回掩码）
+  PATCH /api/v1/admin/settings      管理员：保存 VLM / SMTP / 注册策略（空密钥不覆盖）
+  POST  /api/v1/admin/settings/vlm/test   最小请求测试云端视觉模型连通性
+  POST  /api/v1/admin/settings/smtp/test  发送测试邮件
+  GET   /api/v1/admin/invites       邀请码列表（状态徽标）
+  POST  /api/v1/admin/invites       批量生成邀请码（1~20）
+  DELETE /api/v1/admin/invites/{code} 撤销邀请码
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import admin, cloud_vlm, db, events, mailer, security, system_settings, user_settings
+from . import deps
+
+router = APIRouter(prefix="/api/v1")
+
+
+def ok(**payload: Any) -> JSONResponse:
+    return JSONResponse({"ok": True, **payload})
+
+
+def fail(message: str, status: int = 400, **payload: Any) -> JSONResponse:
+    return JSONResponse({"ok": False, "msg": message, **payload}, status_code=status)
+
+
+# ---------------------------------------------------------------- 用户设置
+
+class UserSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    client_id: str = Field(default="", max_length=64)
+    source: str = Field(default="", max_length=16)
+
+
+@router.get("/settings/user")
+async def get_user_settings(request: Request):
+    """当前账号的用户设置（Web Cookie / App 设备令牌均可读）。"""
+    user = deps.actor_user(request)
+    record = user_settings.get(user["id"])
+    return ok(settings=record["settings"], value=record["settings"],
+              revision=record["revision"], updated_at=record["updated_at"],
+              updated_by=record["updated_by"])
+
+
+@router.patch("/settings/user")
+async def patch_user_settings(request: Request, body: UserSettingsPatch):
+    deps.browser_guard(request)
+    user = deps.actor_user(request)
+    values = body.model_dump(exclude_unset=True)
+    client_id = str(values.pop("client_id", "") or "")
+    declared = str(values.pop("source", "") or "").strip().lower()
+    source = (declared or ("app" if security.bearer_token(request) else "web"))[:16]
+    try:
+        record = user_settings.patch(user["id"], values, source=source)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    payload = {
+        "type": "user_settings_updated",
+        "settings": record["settings"],
+        "value": record["settings"],
+        "revision": record["revision"],
+        "updated_by": record["updated_by"],
+        "source": source,
+        "updated_at": record["updated_at"],
+        "origin_client_id": client_id[:64],
+    }
+    events.publish(user["id"], payload)
+    db.audit("user_settings.save", actor_type="user", actor_id=user["id"],
+             detail=",".join(sorted(k for k in values if k != "client_id")),
+             ip=security.client_ip(request))
+    return ok(settings=record["settings"], value=record["settings"],
+              revision=record["revision"], updated_at=record["updated_at"],
+              updated_by=record["updated_by"])
+
+
+# ---------------------------------------------------------------- 系统设置（管理员）
+
+class AdminSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+@router.get("/admin/settings")
+async def get_admin_settings(request: Request):
+    deps.require_admin(request)
+    return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS)
+
+
+@router.patch("/admin/settings")
+async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    values = body.model_dump(exclude_unset=True)
+    try:
+        system_settings.update(values, actor_id=int(admin_user["id"]), source="admin")
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    changed = [key for key in values if key in system_settings.DEFAULTS]
+    db.audit("system_settings.save", actor_type="user", actor_id=admin_user["id"],
+             detail=",".join(sorted(changed)), ip=security.client_ip(request))
+    return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS)
+
+
+@router.post("/admin/settings/vlm/test")
+async def test_vlm(request: Request):
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    endpoint = system_settings.cloud_model_endpoint()
+    if endpoint is None:
+        return fail("云端视觉模型未启用或配置不完整（Base URL / API Key / Model）", 400)
+    result = await asyncio.to_thread(cloud_vlm.test_connection, endpoint)
+    db.audit("system_settings.vlm_test", actor_type="user", actor_id=admin_user["id"],
+             detail=f"ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
+             ip=security.client_ip(request))
+    return JSONResponse({"ok": bool(result.get("ok")),
+                         "connected": bool(result.get("connected")),
+                         "latency_ms": int(result.get("latency_ms") or 0),
+                         "model": result.get("model", ""),
+                         "msg": result.get("msg", "连接成功" if result.get("ok") else "连接失败")})
+
+
+class SmtpTestIn(BaseModel):
+    to: str = Field(default="", max_length=254)
+    email: str = Field(default="", max_length=254)
+
+
+@router.post("/admin/settings/smtp/test")
+async def test_smtp(request: Request, body: SmtpTestIn):
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    recipient = security.normalize_email(body.to or body.email)
+    if not security.valid_email(recipient):
+        return fail("请输入有效的收件邮箱", 400)
+    try:
+        await asyncio.to_thread(mailer.send_test, recipient)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    except Exception as exc:  # noqa: BLE001 - smtplib 认证/网络错误都转成可读消息
+        return fail(f"测试邮件发送失败：{type(exc).__name__}: {exc}", 400)
+    db.audit("system_settings.smtp_test", actor_type="user", actor_id=admin_user["id"],
+             target=security.mask_email(recipient), ip=security.client_ip(request))
+    return ok(sent=True, to=recipient, msg=f"测试邮件已发送至 {recipient}")
+
+
+# ---------------------------------------------------------------- 邀请码管理（管理员）
+
+class InviteCreateIn(BaseModel):
+    count: int = Field(default=1, ge=1, le=20)
+    max_uses: int = Field(default=1, ge=1, le=1000)
+    days: int = Field(default=7, ge=0, le=3650)  # 0 = 永久有效
+    note: str = Field(default="", max_length=120)
+
+
+@router.get("/admin/invites")
+async def list_invites(request: Request):
+    deps.require_admin(request)
+    items = admin.list_invites(limit=200)
+    return ok(items=items, total=len(items))
+
+
+@router.post("/admin/invites")
+async def create_invites(request: Request, body: InviteCreateIn):
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    items = admin.create_invites(
+        count=body.count, max_uses=body.max_uses, days=body.days,
+        note=body.note, created_by=int(admin_user["id"]),
+    )
+    db.audit("invite.create", actor_type="user", actor_id=admin_user["id"],
+             detail=f"count={len(items)} uses={body.max_uses} days={body.days}",
+             ip=security.client_ip(request))
+    return ok(items=items, created=len(items))
+
+
+@router.delete("/admin/invites/{code}")
+async def revoke_invite(request: Request, code: str):
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not admin.revoke_invite(code):
+        return fail("邀请码不存在", 404)
+    db.audit("invite.revoke", actor_type="user", actor_id=admin_user["id"],
+             target=code[:64], ip=security.client_ip(request))
+    return ok(revoked=True, code=code)

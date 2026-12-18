@@ -19,7 +19,8 @@ def test_register_creates_user_device_and_session(client, helpers):
     assert device["local_ip"] == "127.0.0.1"
     assert device["hdc_port"] is None
 
-    used = db.q1("SELECT * FROM invites WHERE code = ?", (invite,))
+    # Gate 9A：邀请码统一走 invite_codes（旧 invites 表数据在 v7 迁移时无损迁入）
+    used = db.q1("SELECT * FROM invite_codes WHERE code = ?", (invite,))
     assert used["used_count"] == 1
 
 

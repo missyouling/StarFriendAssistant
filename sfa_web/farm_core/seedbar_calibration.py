@@ -4,9 +4,12 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from http.client import HTTPConnection, HTTPException
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import cv2
 import numpy as np
@@ -36,47 +39,195 @@ def propose_garden_board(image, **endpoint):
                  round(edge * image.width / view.width) for i, edge in enumerate(box))
 
 
-def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None):
-    png = io.BytesIO()
-    image.convert('RGB').save(png, format='PNG')
-    payload = png.getvalue()
-    data_url = 'data:image/png;base64,' + base64.b64encode(payload).decode('ascii')
-    body = {
-        'messages': [{'role': 'user', 'content': [
+def _parse_model_box(content):
+    """容错解析视觉模型输出：标准 JSON / 代码块 / 夹带文字中的 {box:[...]}。"""
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                parts.append(str(part.get('text') or ''))
+            else:
+                parts.append(str(part))
+        content = ''.join(parts)
+    if not isinstance(content, str):
+        raise ValueError('模型消息内容为空')
+    text = content.strip()
+    candidates = [text]
+    fenced = re.search(r'```(?:json)?\s*([\s\S]*?)```', text, re.I)
+    if fenced:
+        candidates.insert(0, fenced.group(1).strip())
+    candidates.extend(match.group(0) for match in re.finditer(r'\{[\s\S]*?\}', text))
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict) and 'box' in data:
+            return _normalize_box(data['box'])
+        if isinstance(data, list):
+            return _normalize_box(data)
+    match = re.search(r'"box"\s*:\s*(\[[^\]]*\])', text)
+    if match:
+        try:
+            return _normalize_box(json.loads(match.group(1)))
+        except (TypeError, ValueError):
+            pass
+    match = re.search(r'\[\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\]', text)
+    if match:
+        try:
+            return _normalize_box(json.loads(match.group(0)))
+        except (TypeError, ValueError):
+            pass
+    raise ValueError('模型响应中没有可解析的 box JSON')
+
+
+def _normalize_box(box):
+    if isinstance(box, list):
+        out = []
+        for edge in box:
+            if isinstance(edge, bool):
+                out.append(edge)
+            elif isinstance(edge, int):
+                out.append(edge)
+            elif isinstance(edge, float) and edge.is_integer():
+                out.append(int(edge))
+            else:
+                out.append(edge)
+        return out
+    return box
+
+
+def _cloud_completion(base_url, api_key, model, data_url, prompt, subject, timeout):
+    """标准 OpenAI 兼容 POST <base_url>/chat/completions，附 json_schema 降级。"""
+    url = str(base_url).rstrip('/') + '/chat/completions'
+    headers = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': 'Bearer ' + str(api_key or ''),
+    }
+    standard_prompt = (
+        prompt + 'Return (left, top, right, bottom) coordinates from 0 to 1000 relative to the image. '
+        'If absent, obscured or uncertain, return an empty box. '
+        'Return only a JSON object with the integer array field box.'
+    )
+    fallback_prompt = (
+        prompt + 'Locate the requested region and output ONLY a JSON object like '
+        '{"box":[left,top,right,bottom]} using integers from 0 to 1000 relative to the image. '
+        'If absent, obscured or uncertain, output {"box":[]}. Do not output any explanation or markdown.'
+    )
+
+    def messages(text):
+        return [{'role': 'user', 'content': [
             {'type': 'image_url', 'image_url': {'url': data_url}},
-            {'type': 'text', 'text': (
-                prompt + 'Return (left, top, right, bottom) coordinates from 0 to 1000 relative to the image. '
-                'If absent, obscured or uncertain, return an empty box. '
-                'Return only a JSON object with the integer array field box.'
-            )},
-        ]}],
-        'temperature': 0,
-        'reasoning_effort': 'none',
-        'max_tokens': 96,
+            {'type': 'text', 'text': text},
+        ]}]
+
+    base_body = {'model': str(model or ''), 'temperature': 0, 'max_tokens': 96, 'stream': False}
+    schema_body = {
+        **base_body,
+        'messages': messages(standard_prompt),
         'response_format': {'type': 'json_schema', 'json_schema': {'name': subject, 'schema': {
             'type': 'object', 'properties': {'box': {'type': 'array', 'items': {'type': 'integer'}}},
             'required': ['box'], 'additionalProperties': False,
         }}},
     }
-    connection = HTTPConnection('127.0.0.1', port, timeout=30)
+    fallback_body = {**base_body, 'messages': messages(fallback_prompt)}
+
+    def post(body):
+        payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        request = Request(url, data=payload, method='POST', headers=headers)
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - 用户配置的模型地址
+            raw = response.read(512 * 1024)
+            status = int(getattr(response, 'status', 200) or 200)
+        if status != 200:
+            raise ValueError(f'云端模型 HTTP {status}')
+        data = json.loads(raw.decode('utf-8', 'replace'))
+        if not isinstance(data, dict):
+            raise ValueError('云端模型响应格式异常')
+        return data
+
+    def content_of(data):
+        choices = data.get('choices') if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices:
+            message = data.get('error') if isinstance(data, dict) else None
+            raise ValueError(f'云端模型响应缺少 choices：{str(message)[:120]}')
+        message = choices[0].get('message') if isinstance(choices[0], dict) else None
+        if not isinstance(message, dict):
+            raise ValueError('云端模型响应缺少 message')
+        return message.get('content')
+
     try:
-        headers = {'Content-Type': 'application/json'}
-        if key is not None:
-            headers['Authorization'] = 'Bearer ' + key
-        if trace is not None:
-            trace.start(subject, payload, image.size)
-        connection.request('POST', '/v1/chat/completions', json.dumps(body), headers)
-        response = connection.getresponse()
-        if response.status != 200:
-            raise ValueError(f'本机模型 HTTP {response.status}')
-        data = json.loads(response.read(65536))
-        box = json.loads(data['choices'][0]['message']['content'])['box']
-    except (HTTPException, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+        content = content_of(post(schema_body))
+        # 部分兼容站忽略 response_format 返回自由文本：无法提取 box 时同样降级重试
+        _parse_model_box(content)
+        return content
+    except HTTPError as exc:
+        # 兼容站不支持 response_format / json_schema：降级严格 JSON 提示重试一次
+        if exc.code in (401, 403):
+            raise
+    except ValueError:
+        # 200 但内容不是标准 chat 结构或无法解析出 box：降级重试
+        pass
+    return content_of(post(fallback_body))
+
+
+def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
+                base_url=None, api_key=None, model=None, timeout=None):
+    """返回视觉模型候选框像素坐标；云端（base_url）或本机 llama.cpp 均兼容。
+
+    云端：标准 OpenAI 兼容 POST <base_url>/chat/completions，附 json_schema 降级与
+    容错 JSON 提取；超时/网络/解析错误统一抛 ValueError（上层安全降级，不采纳任何补救）。
+    """
+    png = io.BytesIO()
+    image.convert('RGB').save(png, format='PNG')
+    payload = png.getvalue()
+    data_url = 'data:image/png;base64,' + base64.b64encode(payload).decode('ascii')
+    cloud = bool(base_url)
+    if trace is not None:
+        trace.start(subject, payload, image.size)
+    try:
+        if cloud:
+            wait = max(1.0, min(180.0, float(timeout or 30)))
+            content = _cloud_completion(base_url, api_key, model, data_url, prompt, subject, wait)
+            box = _parse_model_box(content)
+        else:
+            body = {
+                'messages': [{'role': 'user', 'content': [
+                    {'type': 'image_url', 'image_url': {'url': data_url}},
+                    {'type': 'text', 'text': (
+                        prompt + 'Return (left, top, right, bottom) coordinates from 0 to 1000 relative to the image. '
+                        'If absent, obscured or uncertain, return an empty box. '
+                        'Return only a JSON object with the integer array field box.'
+                    )},
+                ]}],
+                'temperature': 0,
+                'reasoning_effort': 'none',
+                'max_tokens': 96,
+                'response_format': {'type': 'json_schema', 'json_schema': {'name': subject, 'schema': {
+                    'type': 'object', 'properties': {'box': {'type': 'array', 'items': {'type': 'integer'}}},
+                    'required': ['box'], 'additionalProperties': False,
+                }}},
+            }
+            connection = HTTPConnection('127.0.0.1', port, timeout=30)
+            try:
+                headers = {'Content-Type': 'application/json'}
+                if key is not None:
+                    headers['Authorization'] = 'Bearer ' + key
+                connection.request('POST', '/v1/chat/completions', json.dumps(body), headers)
+                response = connection.getresponse()
+                if response.status != 200:
+                    raise ValueError(f'本机模型 HTTP {response.status}')
+                data = json.loads(response.read(65536))
+                box = _parse_model_box(data['choices'][0]['message']['content'])
+            finally:
+                connection.close()
+    except (HTTPError, URLError, HTTPException, OSError, KeyError, IndexError,
+            TypeError, ValueError, TimeoutError) as exc:
         if trace is not None:
             trace.response(payload, 'error')
+        if cloud:
+            raise ValueError('无法读取云端视觉模型响应，请检查系统设置中的 Base URL / API Key / Model。') from exc
         raise ValueError('无法读取本机模型响应。请检查运行选项中的本地模型状态。') from exc
-    finally:
-        connection.close()
     if (not isinstance(box, list) or len(box) != 4 or
             any(type(edge) is not int or not 0 <= edge <= 1000 for edge in box)):
         if trace is not None:

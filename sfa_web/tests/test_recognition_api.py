@@ -57,11 +57,12 @@ def test_preflight_reports_device_unavailable(client, helpers):
 
 
 def test_pages_list_includes_redetect_baselines(client, helpers):
-    """v0.2.52 的页面基准图（6 张）必须能被列出。"""
+    """Gate 9A：仅列出当前有效页面基准（已剔除废弃的 douyin-comments）。"""
     _login(client, helpers)
     body = client.get("/api/v1/recognition/pages").json()
     assert body["ok"] is True
     keys = {item["key"] for item in body["items"]}
     assert "own-garden" in keys
     assert "star-search" in keys
-    assert len(keys) >= 6
+    assert "douyin-comments" not in keys
+    assert len(keys) == 5

@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import codes, config, db, security, tunnel, ui
+from .. import codes, config, db, security, system_settings, tunnel, ui
 from . import deps
 
 router = APIRouter()
@@ -27,7 +27,8 @@ async def index(request: Request):
     user = deps.current_user(request)
     if user:
         return RedirectResponse("/app", status_code=303)
-    return ui.render(request, "login.html")
+    return ui.render(request, "login.html",
+                     registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
 
 @router.get("/login")
@@ -45,7 +46,8 @@ async def login(request: Request):
 
     if not security.limiter.allow("login-ip", ip or "-", 30, 3600):
         return ui.render(request, "login.html", email=email,
-                         error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429)
+                         error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429,
+                         registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
     try:
         if not security.valid_email(email):
@@ -53,15 +55,18 @@ async def login(request: Request):
         codes.verify(email, "login", code)
     except (ValueError, codes.CodeError) as exc:
         return ui.render(request, "login.html", email=email, error=str(exc),
-                         codes_enabled=True, status_code=400)
+                         codes_enabled=True, status_code=400,
+                         registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
     user = db.q1("SELECT * FROM users WHERE email = ?", (email,))
     if not user:
         return ui.render(request, "login.html", email=email, error="该邮箱尚未注册，请先完成注册",
-                         codes_enabled=True, status_code=400)
+                         codes_enabled=True, status_code=400,
+                         registration_enabled=system_settings.registration_policy()["registration_enabled"])
     if user["status"] != "active":
         return ui.render(request, "login.html", email=email, error="账号已被停用，请联系管理员",
-                         codes_enabled=True, status_code=403)
+                         codes_enabled=True, status_code=403,
+                         registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
     if user["role"] != "admin" and email in config.get().admin_emails:
         db.ex("UPDATE users SET role = 'admin' WHERE id = ?", (user["id"],))
@@ -77,12 +82,16 @@ async def login(request: Request):
 
 @router.get("/register")
 async def register_page(request: Request):
-    return ui.render(request, "register.html", codes_enabled=True)
+    policy = system_settings.registration_policy()
+    return ui.render(request, "register.html", codes_enabled=True,
+                     registration_enabled=policy["registration_enabled"],
+                     invite_required=policy["invite_required"])
 
 
 @router.post("/register")
 async def register(request: Request):
     deps.browser_guard(request)
+    policy = system_settings.registration_policy()
     form = await request.form()
     email = security.normalize_email(_field(form, "email"))
     code = _field(form, "code")
@@ -92,8 +101,12 @@ async def register(request: Request):
 
     def fail(message: str, status_code: int = 400):
         return ui.render(request, "register.html", email=email, invite=invite,
-                         error=message, codes_enabled=True, status_code=status_code)
+                         error=message, codes_enabled=True, status_code=status_code,
+                         registration_enabled=policy["registration_enabled"],
+                         invite_required=policy["invite_required"])
 
+    if not policy["registration_enabled"]:
+        return fail("当前已关闭新用户注册，请联系管理员", 403)
     if not security.limiter.allow("register-ip", ip or "-", 20, 3600):
         return fail("尝试过于频繁，请稍后再试", 429)
     if not security.valid_email(email):
@@ -102,9 +115,10 @@ async def register(request: Request):
         return fail("请先阅读并同意免责声明")
 
     try:
-        _precheck_invite(invite)
+        if policy["invite_required"]:
+            _precheck_invite(invite)
         codes.verify(email, "register", code)
-        user_id = _create_user(email, invite, ip)
+        user_id = _create_user(email, invite, ip, invite_required=policy["invite_required"])
     except (ValueError, codes.CodeError, tunnel.TunnelError) as exc:
         return fail(str(exc))
 
@@ -115,7 +129,9 @@ async def register(request: Request):
 
 
 def _precheck_invite(invite: str) -> None:
-    row = db.q1("SELECT * FROM invites WHERE code = ?", (invite,)) if invite else None
+    if not invite:
+        raise ValueError("请输入邀请码")
+    row = db.q1("SELECT * FROM invite_codes WHERE code = ?", (invite,))
     if not row:
         raise ValueError("邀请码无效")
     if row["revoked_at"]:
@@ -126,33 +142,43 @@ def _precheck_invite(invite: str) -> None:
         raise ValueError("邀请码已用完")
 
 
-def _create_user(email: str, invite: str, ip: str) -> int:
+def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = True) -> int:
     cfg = config.get()
     if tunnel.free_port_count() <= 0:
         raise tunnel.TunnelError("穿透端口池已用完，请联系管理员扩容")
     with db.tx() as conn:
-        row = conn.execute("SELECT * FROM invites WHERE code = ?", (invite,)).fetchone()
-        if not row or row["revoked_at"] or row["used_count"] >= row["max_uses"]:
-            raise ValueError("邀请码无效或已用完")
-        if row["expires_at"] and row["expires_at"] < db.now():
-            raise ValueError("邀请码已过期")
+        invite_id = 0
+        if invite_required:
+            row = conn.execute("SELECT * FROM invite_codes WHERE code = ?", (invite,)).fetchone()
+            if not row:
+                raise ValueError("邀请码无效")
+            if row["revoked_at"]:
+                raise ValueError("邀请码已被吊销")
+            if row["expires_at"] and row["expires_at"] < db.now():
+                raise ValueError("邀请码已过期")
+            if row["used_count"] >= row["max_uses"]:
+                raise ValueError("邀请码已用完")
+            invite_id = int(row["id"])
         if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise ValueError("该邮箱已注册，请直接登录")
-        conn.execute("UPDATE invites SET used_count = used_count + 1 WHERE id = ?", (row["id"],))
+        if invite_required:
+            conn.execute("UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?",
+                         (invite_id,))
         role = "admin" if email in cfg.admin_emails else "user"
         user_id = conn.execute(
             "INSERT INTO users(email, role, disclaimer_version, disclaimer_at, created_at) "
             "VALUES (?,?,?,?,?)",
             (email, role, cfg.disclaimer_version, db.now(), db.now()),
         ).lastrowid
-        conn.execute(
-            "INSERT INTO invite_uses(invite_id, user_id, created_at) VALUES (?,?,?)",
-            (row["id"], user_id, db.now()),
-        )
+        if invite_id:
+            conn.execute(
+                "INSERT INTO invite_uses(invite_id, user_id, created_at) VALUES (?,?,?)",
+                (invite_id, user_id, db.now()),
+            )
 
     tunnel.allocate_port(user_id)
     db.audit("user.register", actor_type="user", actor_id=user_id, target=email, ip=ip,
-             detail=f"invite={invite}")
+             detail=f"invite={invite}" if invite_required else "invite-free")
     return user_id
 
 

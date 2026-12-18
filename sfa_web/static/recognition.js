@@ -89,7 +89,8 @@
   /* ---------------------------------------------------------------- 页面基准 */
   var PAGE_LABELS = {
     'own-garden': '自己的花园', 'star-home': '星空主页', 'star-search': '星空寻友',
-    'friend-garden': '好友花园', 'garden-orders': '花园订单', 'seedbar': '作物栏'
+    'friend-garden': '好友花园', 'garden-orders': '花园订单', 'seedbar': '作物栏',
+    'friend-list': '好友列表', 'douyin-comments': '抖音评论区（已废弃）'
   };
 
   function loadPages() {

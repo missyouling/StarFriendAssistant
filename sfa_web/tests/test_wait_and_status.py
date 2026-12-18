@@ -168,9 +168,11 @@ def test_topbar_is_minimal_theme_toggle_only():
                  "btnSamples", "隧道在线", "隧道离线", "查看已保存样本与框选"):
         assert gone not in topbar, f"顶栏仍含 {gone}"
     assert 'data-theme-toggle' in topbar
-    assert "退出" in topbar
-    # 顶栏只有 2 个按钮：主题切换 + 退出
+    assert "退出登录" in topbar
+    # Gate 9A：顶栏 3 个纯图标按钮（主题切换 / 设置 / 退出），不再有文字标签
     assert len(re.findall(r"<button", topbar)) == 2
+    assert len(re.findall(r'class="icon-btn', topbar)) == 3
+    assert 'href="/app/settings"' in topbar
     js = _static("topbar.js")
     for token in ("data-theme-toggle", "sfa-theme", "orbital", "daylight",
                   "星穹温室", "鸿蒙晴昼", "sfa-theme-change"):

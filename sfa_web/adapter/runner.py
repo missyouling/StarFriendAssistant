@@ -170,6 +170,15 @@ class TaskSession:
             return {"lines": lines, "cursor": self._seq}
 
 
+def _cloud_vlm_ready() -> bool:
+    """Gate 9A：系统设置中云端视觉模型是否已启用且配置完整（异常一律视为未启用）。"""
+    try:
+        from .. import system_settings
+        return system_settings.cloud_model_endpoint() is not None
+    except Exception:  # noqa: BLE001 - 读取系统设置失败不影响任务
+        return False
+
+
 class TaskManager:
     def __init__(self, *, max_tasks: int = 0, hdc_bin: str = "", ocr_bin: str = "",
                  data_root: Path, assets: str = DEFAULT_ASSETS,
@@ -428,6 +437,9 @@ class TaskManager:
                     settings_cache["value"] = merged
                 return settings_cache["value"]
 
+            # Gate 9A：管理员启用云端视觉 API 后，自动开启作物栏模型补定位（每轮至多一次，
+            # 仍完整保留结构复核 + 新帧复核 +「未采纳不得增加补救」护栏）。
+            vlm_ready = _cloud_vlm_ready()
             runner = RunnerClass(
                 device,
                 Path(self.assets),
@@ -447,6 +459,8 @@ class TaskManager:
                 slow_mode=bool(options.get("slow_mode", False)),
                 # Gate 8F：4.3 KB 线性网格分类器默认开启（满作物遮挡补识别）
                 grid_model_beta=bool(options.get("grid_model_beta", True)),
+                # Gate 9A：云端 VLM 启用且已配置有效 Key 时自动开启作物栏补定位
+                local_seedbar_model=bool(options.get("local_seedbar_model", False)) or vlm_ready,
                 # v0.2.55 的 FarmRunner 已移除 resume_current_garden 参数；
                 # 「按当前花园状态继续」改由上游的 pending 记录机制自动完成。
                 seedbar_scroll_speed=int(options.get("seedbar_scroll_speed", 600)),

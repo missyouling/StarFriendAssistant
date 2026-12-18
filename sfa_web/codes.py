@@ -26,6 +26,11 @@ def issue(email: str, purpose: str, *, ip: str = "") -> None:
     email = security.normalize_email(email)
     if purpose not in PURPOSES:
         raise CodeError("未知的验证码用途")
+    if purpose == "register":
+        from . import system_settings
+
+        if not system_settings.registration_policy()["registration_enabled"]:
+            raise CodeError("当前已关闭新用户注册")
     if not security.valid_email(email):
         raise CodeError("邮箱格式不正确")
     if not mailer.ready():

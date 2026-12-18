@@ -25,6 +25,7 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 全局注入隧道在线状态：所有页面顶栏与各页看板读同一个值，
     # 彻底消除「/app/status 说在线、/app/farm 说离线」的分裂。
     payload.setdefault("tunnel_online", _tunnel_online(request))
+    payload.setdefault("user_theme", _user_theme(request))
     # 静态资源版本号：按文件内容 hash，改了就换 URL，
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
@@ -54,10 +55,24 @@ def _asset_version() -> str:
     return _ASSET_CACHE["ver"]
 
 
+def _user_theme(request: Request) -> str:
+    """登录后首屏主题以服务端用户设置为准（跨设备同步）；游客默认 orbital。"""
+    try:
+        from . import user_settings
+        from .routes import deps
+        user = deps.current_user(request)
+        if not user:
+            return "orbital"
+        return user_settings.theme_for(int(user["id"]))
+    except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
+        return "orbital"
+
+
 def _tunnel_online(request: Request) -> bool:
     """唯一真相源：tunnel.link_status() 内部的 online(remote_port) 探测。"""
     try:
-        from . import deps, tunnel
+        from . import tunnel
+        from .routes import deps
         user = deps.current_user(request)
         if not user:
             return False

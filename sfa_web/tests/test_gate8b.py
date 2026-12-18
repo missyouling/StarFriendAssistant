@@ -55,8 +55,11 @@ def test_topbar_only_theme_toggle_and_logout(client, helpers):
     _register(client, helpers, "g8b-top@example.com", bind=True)
     body = client.get("/app/status").text
     topbar = body[body.index('<header class="topbar">'):body.index("</header>")]
+    # Gate 9A：顶栏升级为 3 个纯图标按钮（主题切换 / 设置 / 退出），无文字
     assert len(re.findall(r"<button", topbar)) == 2
+    assert len(re.findall(r'class="icon-btn', topbar)) == 3
     assert 'data-theme-toggle' in topbar
+    assert 'href="/app/settings"' in topbar
     assert 'action="/logout"' in topbar
     for gone in ("id=\"topTunnel\"", "id=\"topOnline\"", "id=\"topParallel\"",
                  "id=\"topBusiness\"", "id=\"topAction\"", "btnSamples",

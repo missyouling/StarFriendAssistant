@@ -1,0 +1,149 @@
+"""用户设置（Gate 9A v7）：与 App 设置页字段 100% 对齐，双向实时同步。
+
+字段：adb_host / adb_port / keep_alive_audio / keep_alive_location / auto_reconnect / theme。
+存储：`user_settings(user_id, value_json, revision, updated_by, updated_at)`；
+写入采用字段级合并 + LWW（revision 单调递增，不因旧 expected_revision 拒绝），
+事件广播由调用方通过 EventBus 发出 `user_settings_updated`（带 client_id 防回环）。
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from . import db
+
+DEFAULTS: dict[str, Any] = {
+    "adb_host": "",              # 留空表示默认 127.0.0.1
+    "adb_port": 42555,
+    "keep_alive_audio": True,
+    "keep_alive_location": False,
+    "auto_reconnect": True,
+    "theme": "orbital",          # orbital（星穹温室）/ daylight（鸿蒙晴昼）
+}
+BOOL_KEYS = {"keep_alive_audio", "keep_alive_location", "auto_reconnect"}
+THEMES = {"orbital", "daylight"}
+
+
+def _row(user_id: int) -> dict[str, Any] | None:
+    return db.q1("SELECT * FROM user_settings WHERE user_id = ?", (int(user_id),))
+
+
+def _to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _validate(raw: dict[str, Any]) -> dict[str, Any]:
+    """只保留已知字段并做类型/范围归一；非法值抛 ValueError（API 转 400）。"""
+    cleaned: dict[str, Any] = {}
+    if "adb_host" in raw and raw["adb_host"] is not None:
+        host = str(raw["adb_host"]).strip()
+        if len(host) > 255:
+            raise ValueError("调试地址过长")
+        if any(ch.isspace() for ch in host):
+            raise ValueError("调试地址不能包含空白字符")
+        cleaned["adb_host"] = host
+    if "adb_port" in raw and raw["adb_port"] is not None:
+        value = raw["adb_port"]
+        if isinstance(value, str) and value.strip() == "":
+            value = DEFAULTS["adb_port"]
+        try:
+            port = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("无线调试端口必须是整数") from exc
+        if not 1024 <= port <= 65535:
+            raise ValueError("无线调试端口必须在 1024~65535 之间")
+        cleaned["adb_port"] = port
+    for key in BOOL_KEYS:
+        if key in raw and raw[key] is not None:
+            cleaned[key] = _to_bool(raw[key])
+    if "theme" in raw and raw["theme"] is not None:
+        theme = str(raw["theme"]).strip()
+        if theme not in THEMES:
+            raise ValueError("外观主题只能是 orbital 或 daylight")
+        cleaned["theme"] = theme
+    return cleaned
+
+
+def get(user_id: int) -> dict[str, Any]:
+    """读用户设置：默认值 + 已存值，附带 revision/updated_at/updated_by。"""
+    row = _row(user_id)
+    value = dict(DEFAULTS)
+    revision = 0
+    updated_at = 0
+    updated_by = ""
+    if row is not None:
+        try:
+            stored = json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            stored = {}
+        if isinstance(stored, dict):
+            value.update(_validate(stored))
+        revision = int(row["revision"] or 0)
+        updated_at = int(row["updated_at"] or 0)
+        updated_by = str(row["updated_by"] or "")
+    return {
+        "settings": value,
+        "revision": revision,
+        "updated_at": updated_at,
+        "updated_by": updated_by,
+    }
+
+
+def patch(user_id: int, values: dict[str, Any], *, source: str = "web") -> dict[str, Any]:
+    """部分字段合并 + LWW：revision 自增，未知/未提交字段保持原值。"""
+    if not isinstance(values, dict):
+        raise ValueError("设置必须是对象")
+    cleaned = _validate(values)
+    stamp = db.now()
+    with db.tx() as conn:
+        row = conn.execute(
+            "SELECT * FROM user_settings WHERE user_id = ?", (int(user_id),)
+        ).fetchone()
+        current_revision = int(row["revision"]) if row else 0
+        current: dict[str, Any] = dict(DEFAULTS)
+        if row:
+            try:
+                stored = json.loads(row["value_json"])
+            except (TypeError, ValueError):
+                stored = {}
+            if isinstance(stored, dict):
+                try:
+                    current.update(_validate(stored))
+                except ValueError:
+                    pass
+        current.update(cleaned)
+        new_revision = current_revision + 1
+        payload = json.dumps(current, ensure_ascii=False, sort_keys=True)
+        if row:
+            conn.execute(
+                "UPDATE user_settings SET value_json = ?, revision = ?, updated_by = ?,"
+                " updated_at = ? WHERE user_id = ?",
+                (payload, new_revision, str(source)[:32], stamp, int(user_id)),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO user_settings(user_id, value_json, revision, updated_by, updated_at)"
+                " VALUES (?,?,?,?,?)",
+                (int(user_id), payload, new_revision, str(source)[:32], stamp),
+            )
+    return {
+        "settings": dict(current),
+        "revision": new_revision,
+        "updated_at": stamp,
+        "updated_by": str(source)[:32],
+    }
+
+
+def theme_for(user_id: int | None) -> str:
+    """模板首屏主题：已登录按用户设置（缺省 orbital）。"""
+    if not user_id:
+        return "orbital"
+    try:
+        theme = str(get(int(user_id))["settings"].get("theme") or "orbital")
+    except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
+        return "orbital"
+    return theme if theme in THEMES else "orbital"

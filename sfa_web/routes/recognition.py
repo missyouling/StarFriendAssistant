@@ -52,6 +52,29 @@ def _icons_module():
     return core.load("friend_icons")
 
 
+# 已废弃的页面基准（抖音评论区不再属于云控流程）：接口与重新识别一律跳过。
+DEPRECATED_PAGE_KEYS = frozenset({"douyin-comments"})
+
+
+def _make_preflight_probe():
+    """最小替身：暴露 device_preflight 所需的 FarmRunner 只读方法（含 navigation）。
+
+    不能只绑 garden_page：garden_page 内部会调用 self.navigation / self.record_decision，
+    旧实现漏绑 navigation 导致 `AttributeError: '_Probe' object has no attribute 'navigation'`。
+    这里直接继承 FarmRunner（跳过会建 hdc/线程的 __init__），只挂只读视觉依赖。
+    """
+    farm = core.load("farm")
+
+    class _Probe(farm.FarmRunner):
+        def __init__(self):
+            self.vision = farm.FarmVision(core.farm_assets())
+            self.phase = "inspect"
+            self._decision_trace = {}
+            self.last_image = None
+
+    return _Probe()
+
+
 # ---------------------------------------------------------------- 11 项模板清单
 
 @router.get("/icons")
@@ -97,19 +120,11 @@ async def device_preflight(request: Request):
     if device_row is None:
         return fail("尚未绑定设备", 404)
     preflight = core.load("device_preflight")
-    farm = core.load("farm")
     logs: list[str] = []
     dev = None
     try:
         dev = _open_device(user["id"], device_row)
-        assets = core.farm_assets()
-        vision = farm.FarmVision(assets)
-        # 只读体检不需要真实 runner：用一个最小替身承载 vision / garden_page
-        class _Probe:
-            def __init__(self):
-                self.vision = vision
-                self.garden_page = farm.FarmRunner.garden_page.__get__(self)
-        result = preflight.check_device_preflight(dev, _Probe(), logs.append)
+        result = preflight.check_device_preflight(dev, _make_preflight_probe(), logs.append)
     except preflight.PreflightFailure as exc:
         return JSONResponse(
             {"ok": False, "msg": str(exc), "target": getattr(exc, "target", "unknown"),
@@ -141,6 +156,8 @@ async def pages_list(request: Request):
     items = []
     if folder.is_dir():
         for path in sorted(folder.glob("*.jpg")):
+            if path.stem in DEPRECATED_PAGE_KEYS:
+                continue
             items.append({"key": path.stem, "file": path.name})
     return ok(items=items)
 
@@ -172,6 +189,8 @@ async def pages_redetect(request: Request):
         frame = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
         scores: list[dict[str, Any]] = []
         for path in sorted(folder.glob("*.jpg")):
+            if path.stem in DEPRECATED_PAGE_KEYS:
+                continue
             with Image.open(path) as raw:
                 template = cv2.cvtColor(np.asarray(raw.convert("RGB")), cv2.COLOR_RGB2BGR)
             if template.shape[0] > frame.shape[0] or template.shape[1] > frame.shape[1]:

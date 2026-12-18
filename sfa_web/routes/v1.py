@@ -25,8 +25,10 @@ from .. import (
     mailer,
     security,
     store,
+    system_settings,
     tunnel,
     upgrade,
+    user_settings,
 )
 from . import deps
 
@@ -174,6 +176,7 @@ async def link_ping(request: Request, body: LinkPingIn | None = None):
 async def meta():
     """App 启动时核对服务端能力，避免把已停用的桌面端能力误发给用户。"""
     cfg = config.get()
+    policy = system_settings.registration_policy()
     return ok(
         app_name=cfg.app_name,
         disclaimer_version=cfg.disclaimer_version,
@@ -181,6 +184,8 @@ async def meta():
         notify_channels=list(features.NOTIFY_CHANNELS),
         mail_ready=mailer.ready(),
         session_max_age=cfg.session_max_age,
+        registration_enabled=policy["registration_enabled"],
+        invite_required=policy["invite_required"],
     )
 
 
@@ -372,22 +377,45 @@ async def events_stream(request: Request, after: int = 0):
 
 
 @router.get("/events/poll")
-async def events_poll(request: Request, since_rev: int = 0, timeout: float = 25.0):
-    """鸿蒙 App 前台长轮询：有变更立即返回，否则挂起至多 timeout 秒。"""
+async def events_poll(request: Request, since_rev: int = 0, timeout: float = 25.0,
+                      settings_rev: int = -1):
+    """鸿蒙 App 前台长轮询：有变更立即返回，否则挂起至多 timeout 秒。
+
+    Gate 9A：可选 settings_rev 查询参数用于接收用户设置变更（LWW revision）；
+    旧客户端不传该参数时响应结构与既有行为完全一致。
+    """
     device = deps.require_device(request)
     user_id = int(device["user_id"])
     timeout = max(1.0, min(30.0, float(timeout or 25.0)))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
+    watch_settings = settings_rev >= 0
+
+    def settings_payload(record: dict[str, Any]) -> dict[str, Any]:
+        return {"settings": record["settings"], "settings_revision": record["revision"],
+                "settings_updated_by": record["updated_by"],
+                "settings_updated_at": record["updated_at"]}
+
     while True:
         record = config_store.get(device["id"], "farm", farm_config.DEFAULTS)
         if record.revision > int(since_rev or 0):
             return ok(changed=True, revision=record.revision,
                       value=record.value, updated_by=record.updated_by,
                       updated_at=record.updated_at)
+        if watch_settings:
+            current_settings = user_settings.get(user_id)
+            if current_settings["revision"] > int(settings_rev):
+                return ok(changed=True, revision=record.revision,
+                          value=record.value, updated_by=record.updated_by,
+                          updated_at=record.updated_at, **settings_payload(current_settings),
+                          settings_changed=True)
         remaining = deadline - loop.time()
         if remaining <= 0:
-            return ok(changed=False, revision=record.revision)
+            payload = {"changed": False, "revision": record.revision}
+            if watch_settings:
+                payload.update(settings_changed=False,
+                               **settings_payload(user_settings.get(user_id)))
+            return ok(**payload)
         if await request.is_disconnected():
             return ok(changed=False, revision=record.revision)
         await events.wait_for_event(user_id, min(remaining, 1.0))

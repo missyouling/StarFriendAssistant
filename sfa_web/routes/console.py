@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import config, db, features, qr, store, tunnel, ui
+from .. import config, db, features, qr, store, tunnel, ui, user_settings
 from . import deps
 from .links import apk_info
 
@@ -185,7 +185,7 @@ async def friends_page(request: Request):
 
 @router.get("/recognition")
 async def recognition_page(request: Request):
-    """识别与定位管理：11 项共享模板、新设备体检、6 项页面基准与重识别。
+    """识别与定位管理：11 项共享模板、新设备体检、有效页面基准（已剔除废弃的 douyin-comments）与重识别。
 
     不再占一级侧边栏菜单，由「自动种植」页内的二级入口进入；导航高亮父级「自动种植」。
     """
@@ -193,6 +193,21 @@ async def recognition_page(request: Request):
     if redirect:
         return redirect
     return ui.render(request, "recognition.html", user=user, active="farm")
+
+
+@router.get("/settings")
+async def settings_page(request: Request):
+    """设置页：所有用户可见「用户设置」，管理员额外可见「系统设置」分段。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    record = user_settings.get(user["id"])
+    return ui.render(
+        request, "settings.html", user=user, active="settings",
+        is_admin=user["role"] == "admin",
+        initial_settings=record["settings"],
+        initial_revision=record["revision"],
+    )
 
 
 @router.get("/logs")

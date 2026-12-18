@@ -1,0 +1,262 @@
+"""系统设置（Gate 9A v7）：管理员配置的云端视觉 API / SMTP / 注册策略。
+
+存储：`system_settings(key, value)` 一行一个键；缺省值走 `DEFAULTS`，SMTP 未保存时
+兼容回落环境变量（保持既有部署行为）。密钥只写不读：对外只返回掩码与 has_* 标记。
+"""
+from __future__ import annotations
+
+import os
+import time
+from typing import Any
+
+from . import config, db
+
+# 内置 3 个视觉模型预设（前端一键填充，允许手改 Base URL / Model）
+VLM_PRESETS: list[dict[str, str]] = [
+    {
+        "key": "zhipu", "label": "智谱（Zhipu）",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "model": "glm-4v-flash",
+        "note": "智谱开放平台，默认使用免费视觉模型 glm-4v-flash",
+    },
+    {
+        "key": "deepseek", "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "note": "视觉补定位需填写支持图像输入的模型或兼容中转",
+    },
+    {
+        "key": "openai", "label": "OpenAI 兼容（自定义）",
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "note": "自由填写 Base URL、API Key、Model（标准 /chat/completions 接口）",
+    },
+]
+
+DEFAULTS: dict[str, Any] = {
+    # ③ 注册与安全策略
+    "registration_enabled": True,
+    "invite_required": True,
+    # ① 大模型 / 视觉 API
+    "vlm_enabled": False,
+    "vlm_timeout": 30,
+    "vlm_provider": "zhipu",
+    "vlm_base_url": "",
+    "vlm_model": "",
+    "vlm_api_key": "",
+    # ② SMTP 邮件
+    "smtp_enabled": False,
+    "smtp_host": "",
+    "smtp_port": 465,
+    "smtp_use_tls": True,
+    "smtp_username": "",
+    "smtp_password": "",
+    "smtp_from": "",
+}
+
+BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls"}
+INT_RANGES: dict[str, tuple[int, int]] = {"vlm_timeout": (5, 120), "smtp_port": (1, 65535)}
+STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
+            "smtp_host", "smtp_username", "smtp_password", "smtp_from"}
+SECRET_KEYS = ("vlm_api_key", "smtp_password")
+# 环境变量兜底（历史部署/容器 .env 兼容）
+ENV_FALLBACK = {
+    "vlm_base_url": "SFA_VLM_BASE_URL",
+    "vlm_api_key": "SFA_VLM_API_KEY",
+    "vlm_model": "SFA_VLM_MODEL",
+}
+
+
+def _to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _decode(key: str, raw: str) -> Any:
+    if key in BOOL_KEYS:
+        return _to_bool(raw)
+    if key in INT_RANGES:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return DEFAULTS.get(key)
+    return raw
+
+
+def _load_raw() -> dict[str, str]:
+    try:
+        rows = db.q("SELECT key, value FROM system_settings")
+    except Exception:  # noqa: BLE001 - 初始化前/表缺失时按默认值处理
+        return {}
+    return {str(row["key"]): str(row["value"]) for row in rows if row["key"] in DEFAULTS}
+
+
+def effective() -> dict[str, Any]:
+    """默认值 + 数据库已保存值。"""
+    out = dict(DEFAULTS)
+    for key, raw in _load_raw().items():
+        out[key] = _decode(key, raw)
+    return out
+
+
+def get(key: str, default: Any = None) -> Any:
+    values = effective()
+    return values.get(key, default)
+
+
+def mask_secret(value: str) -> str:
+    """密钥掩码：sk-****1234（仅保留前 3 后 4，绝不回显明文）。"""
+    text = str(value or "")
+    if not text:
+        return ""
+    if len(text) <= 8:
+        return "****"
+    return text[:3] + "****" + text[-4:]
+
+
+def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
+    """对外安全视图：移除明文密钥，附带 has_* / *_masked / vlm_ready。"""
+    eff = effective() if values is None else values
+    safe: dict[str, Any] = {k: v for k, v in eff.items() if k not in SECRET_KEYS}
+    safe["vlm_has_api_key"] = bool(eff.get("vlm_api_key"))
+    safe["vlm_api_key_masked"] = mask_secret(str(eff.get("vlm_api_key") or ""))
+    safe["smtp_has_password"] = bool(eff.get("smtp_password"))
+    safe["smtp_password_masked"] = mask_secret(str(eff.get("smtp_password") or ""))
+    safe["vlm_ready"] = cloud_model_endpoint() is not None
+    return safe
+
+
+def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") -> dict[str, Any]:
+    """校验并保存系统设置（只覆写请求中出现的键；空密钥不覆盖旧值）。"""
+    if not isinstance(values, dict):
+        raise ValueError("设置必须是对象")
+    cleaned: dict[str, str] = {}
+    for key, raw in values.items():
+        if key not in DEFAULTS:
+            continue
+        if key in SECRET_KEYS:
+            text = "" if raw is None else str(raw).strip()
+            if not text:
+                continue  # 留空提交不覆盖原密钥
+            if len(text) > 512:
+                raise ValueError(f"{key} 过长")
+            cleaned[key] = text
+            continue
+        if key in BOOL_KEYS:
+            cleaned[key] = "true" if _to_bool(raw) else "false"
+            continue
+        if key in INT_RANGES:
+            try:
+                number = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} 必须是整数") from exc
+            low, high = INT_RANGES[key]
+            if not low <= number <= high:
+                raise ValueError(f"{key} 必须在 {low}~{high} 之间")
+            cleaned[key] = str(number)
+            continue
+        if key in STR_KEYS:
+            text = "" if raw is None else str(raw).strip()
+            if len(text) > 512:
+                raise ValueError(f"{key} 过长")
+            if key == "vlm_base_url":
+                if text and not text.startswith(("http://", "https://")):
+                    raise ValueError("Base URL 必须以 http:// 或 https:// 开头")
+                text = text.rstrip("/")
+            if key == "vlm_provider" and text and len(text) > 32:
+                raise ValueError("vlm_provider 过长")
+            if key == "smtp_host" and text and any(ch.isspace() for ch in text):
+                raise ValueError("SMTP 服务器地址不能包含空格")
+            cleaned[key] = text
+    stamp = db.now()
+    with db.tx() as conn:
+        for key, value in cleaned.items():
+            conn.execute(
+                "INSERT INTO system_settings(key, value, updated_by, updated_at)"
+                " VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
+                " value = excluded.value, updated_by = excluded.updated_by,"
+                " updated_at = excluded.updated_at",
+                (key, value, str(source)[:32], stamp),
+            )
+    return effective()
+
+
+def registration_policy() -> dict[str, bool]:
+    eff = effective()
+    return {
+        "registration_enabled": bool(eff.get("registration_enabled")),
+        "invite_required": bool(eff.get("invite_required")),
+    }
+
+
+def cloud_model_endpoint() -> dict[str, Any] | None:
+    """云端视觉模型端点：DB system_settings 优先，未配置项回退环境变量。
+
+    仅当 vlm_enabled=True 且 Base URL / API Key / Model 均有效时返回配置，
+    否则返回 None（runner 不自动开启本地补定位，propose_box 不会被触发）。
+    """
+    eff = effective()
+    if not eff.get("vlm_enabled"):
+        return None
+    raw = _load_raw()
+
+    def resolve(key: str, env_name: str) -> str:
+        if raw.get(key, "").strip():
+            return str(eff.get(key) or "").strip()
+        return os.environ.get(env_name, "").strip()
+
+    base = resolve("vlm_base_url", ENV_FALLBACK["vlm_base_url"]).rstrip("/")
+    api_key = resolve("vlm_api_key", ENV_FALLBACK["vlm_api_key"])
+    model = resolve("vlm_model", ENV_FALLBACK["vlm_model"])
+    if not base or not api_key or not model or not base.startswith(("http://", "https://")):
+        return None
+    try:
+        timeout = int(eff.get("vlm_timeout") or 30)
+    except (TypeError, ValueError):
+        timeout = 30
+    return {
+        "provider": str(eff.get("vlm_provider") or ""),
+        "base_url": base,
+        "api_key": api_key,
+        "model": model,
+        "timeout": max(5, min(120, timeout)),
+    }
+
+
+def smtp_settings() -> dict[str, Any]:
+    """生效 SMTP 配置：数据库有 smtp_* 记录时用 DB，否则兼容回落环境变量。"""
+    cfg = config.get()
+    raw = _load_raw()
+    eff = effective()
+    has_db_smtp = any(key.startswith("smtp_") for key in raw)
+    if has_db_smtp:
+        enabled = bool(eff.get("smtp_enabled"))
+        host = str(eff.get("smtp_host") or "").strip()
+        port = int(eff.get("smtp_port") or 465)
+        use_tls = bool(eff.get("smtp_use_tls"))
+        username = str(eff.get("smtp_username") or "").strip() or cfg.smtp_user
+        password = str(eff.get("smtp_password") or "") or cfg.smtp_pass
+        from_addr = str(eff.get("smtp_from") or "").strip() or cfg.smtp_from
+        return {
+            "enabled": enabled, "host": host, "port": port, "use_tls": use_tls,
+            "tls_mode": "ssl" if use_tls else "none",
+            "username": username, "password": password, "from_addr": from_addr,
+            "mode": cfg.mail_mode,
+        }
+    # 环境变量兜底：保持原有 SFA_MAIL_MODE/SFA_SMTP_* 行为（含 starttls / none）
+    env_tls = cfg.smtp_tls if cfg.smtp_tls in {"ssl", "starttls", "none"} else "ssl"
+    return {
+        "enabled": cfg.mail_mode == "console" or bool(cfg.smtp_host and cfg.smtp_from),
+        "host": cfg.smtp_host, "port": cfg.smtp_port,
+        "use_tls": env_tls == "ssl",
+        "tls_mode": env_tls,
+        "username": cfg.smtp_user, "password": cfg.smtp_pass,
+        "from_addr": cfg.smtp_from, "mode": cfg.mail_mode,
+    }
+
+
+def touch() -> int:
+    return int(time.time())

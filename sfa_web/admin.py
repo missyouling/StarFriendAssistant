@@ -19,15 +19,73 @@ from . import config, db
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 去掉 I/O/0/1，避免手抄歧义
 
 
+def invite_status(row: dict, now: int | None = None) -> tuple[str, str]:
+    """邀请码状态：active 可用 / used 已用完 / expired 已过期 / revoked 已撤销。"""
+    moment = db.now() if now is None else int(now)
+    if int(row.get("revoked_at") or 0) > 0:
+        return "revoked", "已撤销"
+    expires_at = int(row.get("expires_at") or 0)
+    if expires_at > 0 and expires_at < moment:
+        return "expired", "已过期"
+    if int(row.get("used_count") or 0) >= int(row.get("max_uses") or 1):
+        return "used", "已用完"
+    return "active", "可用"
+
+
+def invite_dict(row: dict, now: int | None = None) -> dict:
+    status, label = invite_status(row, now)
+    out = dict(row)
+    out["status"] = status
+    out["status_label"] = label
+    out["permanent"] = int(row.get("expires_at") or 0) == 0
+    return out
+
+
+def create_invites(*, count: int = 1, max_uses: int = 1, days: int = 7,
+                   note: str = "", created_by: int | None = None) -> list[dict]:
+    """生成 invite_codes 记录；days=0 表示永久有效。"""
+    count = max(1, min(20, int(count)))
+    max_uses = max(1, min(1000, int(max_uses)))
+    days = max(0, min(3650, int(days)))
+    stamp = db.now()
+    expires_at = stamp + days * 86400 if days > 0 else 0
+    created: list[dict] = []
+    with db.tx() as conn:
+        for _ in range(count):
+            raw = "".join(secrets.choice(ALPHABET) for _ in range(12))
+            code = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
+            invite_id = conn.execute(
+                "INSERT INTO invite_codes(code, max_uses, expires_at, created_by, note, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (code, max_uses, expires_at, int(created_by or 0), note[:120], stamp),
+            ).lastrowid
+            created.append({
+                "id": int(invite_id), "code": code, "max_uses": max_uses, "used_count": 0,
+                "expires_at": expires_at, "created_by": int(created_by or 0),
+                "note": note[:120], "revoked_at": 0, "created_at": stamp,
+            })
+    now = db.now()
+    return [invite_dict(item, now) for item in created]
+
+
+def list_invites(limit: int = 100) -> list[dict]:
+    rows = db.q("SELECT * FROM invite_codes ORDER BY id DESC LIMIT ?", (max(1, min(500, limit)),))
+    now = db.now()
+    return [invite_dict(dict(row), now) for row in rows]
+
+
+def revoke_invite(code: str) -> bool:
+    row = db.q1("SELECT id, revoked_at FROM invite_codes WHERE code = ?", (code,))
+    if not row:
+        return False
+    if not row["revoked_at"]:
+        db.ex("UPDATE invite_codes SET revoked_at = ? WHERE id = ?", (db.now(), row["id"]))
+    return True
+
+
 def new_invite(*, max_uses: int = 1, days: int = 7, note: str = "", created_by: int | None = None) -> str:
-    raw = "".join(secrets.choice(ALPHABET) for _ in range(12))
-    code = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
-    db.ex(
-        "INSERT INTO invites(code, max_uses, expires_at, created_by, note, created_at) "
-        "VALUES (?,?,?,?,?,?)",
-        (code, max(1, max_uses), db.now() + days * 86400, created_by, note[:120], db.now()),
-    )
-    return code
+    return create_invites(count=1, max_uses=max_uses, days=days, note=note,
+                          created_by=created_by)[0]["code"]
 
 
 def _cmd_invite(args: argparse.Namespace) -> int:
@@ -37,30 +95,21 @@ def _cmd_invite(args: argparse.Namespace) -> int:
 
 
 def _cmd_invites(args: argparse.Namespace) -> int:
-    rows = db.q("SELECT * FROM invites ORDER BY id DESC LIMIT ?", (args.limit,))
+    rows = list_invites(args.limit)
     if not rows:
         print("（没有邀请码）")
         return 0
     for row in rows:
-        if row["revoked_at"]:
-            state = "已吊销"
-        elif db.now() > row["expires_at"]:
-            state = "已过期"
-        elif row["used_count"] >= row["max_uses"]:
-            state = "已用完"
-        else:
-            state = "可用"
+        expiry = "永久" if row["permanent"] else str(row["expires_at"])
         print(f"{row['code']}  {row['used_count']}/{row['max_uses']}  "
-              f"{state}  到期戳 {row['expires_at']}  {row['note']}")
+              f"{row['status_label']}  到期 {expiry}  {row['note']}")
     return 0
 
 
 def _cmd_revoke(args: argparse.Namespace) -> int:
-    row = db.q1("SELECT id FROM invites WHERE code = ?", (args.code,))
-    if not row:
+    if not revoke_invite(args.code):
         print("邀请码不存在", file=sys.stderr)
         return 1
-    db.ex("UPDATE invites SET revoked_at = ? WHERE id = ?", (db.now(), row["id"]))
     print(f"已吊销 {args.code}")
     return 0
 

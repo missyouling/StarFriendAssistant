@@ -2120,6 +2120,14 @@ class FarmRunner:
                 enabled = False  # Diagnostic preferences cannot interrupt a calibration.
         return ModelTrace(getattr(self, 'data', None), enabled is True, self.log)
 
+    def _cloud_model_endpoint(self):
+        """系统设置中的云端视觉模型端点（Gate 9A）；未启用/未配置时返回 None。"""
+        try:
+            from .. import system_settings
+            return system_settings.cloud_model_endpoint()
+        except Exception:
+            return None
+
     def calibrate_decorated_board(self, image, use_model, confirm, choose_outline=None, choose_corners=None,
                                  *, fallback=False):
         with self._local_model_trace() as trace:
@@ -2143,11 +2151,18 @@ class FarmRunner:
         if use_model and not legacy:
             try:
                 trace.observer = monitor.model_observer(image, 'garden_board', fallback)
-                self.log(f'{context}：旧边缘无法确认，正在用本地模型查找地块范围。')
-                with model_endpoint(self.data, self.stop, self.log) as (port, key):
-                    outline = propose_garden_board(image, port=port, key=key, **trace.options())
+                cloud = self._cloud_model_endpoint()
+                if cloud is not None:
+                    self.log(f'{context}：旧边缘无法确认，正在用云端视觉模型查找地块范围。')
+                    outline = propose_garden_board(
+                        image, base_url=cloud['base_url'], api_key=cloud['api_key'],
+                        model=cloud['model'], timeout=cloud['timeout'], **trace.options())
+                else:
+                    self.log(f'{context}：旧边缘无法确认，正在用本地模型查找地块范围。')
+                    with model_endpoint(self.data, self.stop, self.log) as (port, key):
+                        outline = propose_garden_board(image, port=port, key=key, **trace.options())
             except (OSError, ValueError) as exc:
-                self.log(f'{context}：本地模型未提供候选范围。{exc}')
+                self.log(f'{context}：模型未提供候选范围。{exc}')
         if self.stop.is_set():
             trace.decision('cancelled', '已暂停或取消，未保存地块范围')
             raise FarmStopped('地块校准已取消或超时。')
@@ -3288,8 +3303,14 @@ class FarmRunner:
         hint = '请在自己的花园点击空地打开作物栏，关闭遮挡后重试。'
         try:
             preview = image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)
-            with model_endpoint(self.data, self.stop, self.log) as (port, key):
-                candidate = suggest_tray(preview, port=port, key=key, **trace.options())
+            cloud = self._cloud_model_endpoint()
+            if cloud is not None:
+                candidate = suggest_tray(
+                    preview, base_url=cloud['base_url'], api_key=cloud['api_key'],
+                    model=cloud['model'], timeout=cloud['timeout'], **trace.options())
+            else:
+                with model_endpoint(self.data, self.stop, self.log) as (port, key):
+                    candidate = suggest_tray(preview, port=port, key=key, **trace.options())
             frame = self.vision.bgr(image)
             tray = None
             if candidate is not None:
