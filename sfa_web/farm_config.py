@@ -57,11 +57,20 @@ def normalize(value: dict[str, Any] | None) -> dict[str, Any]:
                 "slow_mode", "order_auto_submit", "running"):
         out[key] = bool(src.get(key, DEFAULTS[key]))
 
-    # 选了作物但没填成熟时间 → 按 PRESETS 自动回填（与桌面端联动一致）
-    if out["crop"] in crops_mod.PRESETS and out["minutes"] <= 0:
-        out["minutes"] = crops_mod.PRESETS[out["crop"]][0]
+    # 选了作物但没填成熟时间 → 按 PRESETS 自动回填（与桌面端联动一致）；
+    # 自定义作物没有预设周期时兜底 60 分钟，避免 0 分钟导致调度异常。
+    if out["minutes"] <= 0:
+        if out["crop"] in crops_mod.PRESETS:
+            out["minutes"] = crops_mod.PRESETS[out["crop"]][0]
+        elif out["crop"] == CUSTOM_CROP or out["custom_name"]:
+            out["minutes"] = 60
 
     return out
+
+
+def crop_minutes_map() -> dict[str, int]:
+    """13 种内置作物 → 默认成熟分钟数（供 App 选作物自动联动）。"""
+    return {name: int(preset[0]) for name, preset in crops_mod.PRESETS.items()}
 
 
 def _clamp_int(raw: Any, low: int, high: int, fallback: int) -> int:

@@ -4170,6 +4170,21 @@ class FarmRunner:
                                      source='overlay_response', point=basket)
                 self.log(f'点击结果：已识别收获篮，坐标 {basket}。')
                 return 'mature', image, basket
+            # 成熟态「作物名 / 成熟期 / 可收获」气泡：没有收获篮图标、没有倒计时图标，
+            # 但 OCR 气泡文本含「可收获」且不含数字倒计时——这是明确的成熟响应，不能判未确认。
+            if not bar and basket is None and clock < .80 and remaining is None:
+                try:
+                    bubble_text = self.popup_text(image) or ''
+                except FarmStopped:
+                    raise
+                except Exception:  # noqa: BLE001 - OCR 失败按原逻辑继续
+                    bubble_text = ''
+                if '可收获' in bubble_text and not any(ch.isdigit() for ch in bubble_text):
+                    self.confirmed_harvest_frame = image
+                    self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
+                                         source='maturity_bubble')
+                    self.log('点击结果：已识别“可收获”成熟气泡（无收获篮图标），判定已成熟。')
+                    return 'mature', image, (426, 2100)
             if attempt == 2 and not bar and basket is None and clock < .80 and self.phase != 'verify_sow':
                 refreshed = self.calibrate_seedbar(image, fallback=True)
                 if refreshed is not None:

@@ -520,7 +520,16 @@ class TaskManager:
             power = PowerManager(device, session.log, awake=awake)
             star_bundle = getattr(farm, "STAR_BUNDLE",
                                   "com.atomicservice.6917586830203553346")
-            close_star = bool(options.get("close_star_after_planting", False))
+            def close_star_enabled() -> bool:
+                """严格遵守「等待时关闭星空」开关：每次进入等待前从当前配置读取。"""
+                try:
+                    provider = getattr(runner, "settings_provider", None)
+                    source = provider() if callable(provider) else options
+                except Exception:  # noqa: BLE001
+                    source = options
+                return bool((source or {}).get("close_star_after_planting",
+                                               options.get("close_star_after_planting", False)))
+
             auto_recover = bool(options.get("auto_recover", True))
             order_auto_submit = bool(options.get("order_auto_submit", True))
             order_scroll = int(options.get("order_scroll_speed", 500))
@@ -543,7 +552,7 @@ class TaskManager:
                 session.order_state = status
                 session.log(status)
 
-            def service_orders() -> None:
+            def service_orders(*, prepare: bool = False) -> None:
                 nonlocal orders, orders_error_logged
                 manual = session.order_count_requested.is_set()
                 if manual:
@@ -560,10 +569,14 @@ class TaskManager:
                 if not manual and time.monotonic() < due:
                     return
                 try:
-                    if manual and hasattr(runner, "prepare_order_garden"):
-                        runner.prepare_order_garden()
+                    image = None
+                    started = None
+                    if (manual or prepare) and hasattr(runner, "prepare_order_garden"):
+                        # 手动清点或等待期临时唤醒后：先重新进园确认，再用该帧做订单识别
+                        image = runner.prepare_order_garden()
+                        started = getattr(runner, "last_capture_started", None)
                     orders.step(
-                        manual=manual,
+                        image, started, manual=manual,
                         can_submit=lambda: order_auto_submit and not session.stop.is_set())
                 except Exception as exc:  # noqa: BLE001 - 订单失败按节拍重试
                     session.log(f"花园订单：{type(exc).__name__}: {exc}")
@@ -573,10 +586,30 @@ class TaskManager:
                         pass
 
             # 这些异常属于业务终态，自动恢复没有意义，直接按原逻辑结束。
+            # 例外：PlotResponseUnconfirmed 在 auto_recover=True 时允许有限次安全恢复
+            # （关闭/重启鸿蒙星空 → 冷却等待 → 重新进园重试），连续失败超上限才停机。
             non_recoverable = ("FarmStopped", "FarmDeviceLocked", "FarmNeedsReview",
                                "GardenCalibrationRequired", "GardenReturnRequired",
                                "ProbeLandingUnconfirmed", "FarmBatchConflict",
-                               "PlotResponseUnconfirmed", "SeedBarUnavailable")
+                               "SeedBarUnavailable")
+
+            def restart_star_after_plot_unconfirmed() -> None:
+                """安全恢复：强制关闭并重新拉起鸿蒙星空，不重放任何旧批次点击。"""
+                try:
+                    device.command("shell", "aa", "force-stop", star_bundle, timeout=15)
+                except Exception as exc:  # noqa: BLE001
+                    session.log(f"重启星空：关闭未确认（{type(exc).__name__}: {exc}），继续尝试拉起。")
+                time.sleep(1.0)
+                try:
+                    starter = getattr(device, "start_star_service", None)
+                    if callable(starter):
+                        starter()
+                    else:
+                        device.command("shell", "aa", "start", "-a", "EntryAbility",
+                                       "-b", star_bundle, timeout=20)
+                    session.log("已重新拉起鸿蒙星空，冷却后将重新检查花园。")
+                except Exception as exc:  # noqa: BLE001
+                    session.log(f"重启星空：拉起失败（{type(exc).__name__}: {exc}）。")
 
             while not session.stop.is_set():
                 session.phase = "inspect"
@@ -587,16 +620,24 @@ class TaskManager:
                 except InterruptedError:
                     raise
                 except Exception as exc:  # noqa: BLE001
+                    mro_names = [base.__name__ for base in type(exc).__mro__]
+                    plot_unconfirmed = "PlotResponseUnconfirmed" in mro_names
+                    hard_stop = any(name in non_recoverable for name in mro_names)
                     # 异常后自动恢复：关闭时按原样失败退出；开启时最多重试 N 次。
                     if (not auto_recover or recovery_attempts >= RECOVERY_MAX_ATTEMPTS
-                            or type(exc).__name__ in non_recoverable
-                            or any(base.__name__ in non_recoverable
-                                   for base in type(exc).__mro__)):
+                            or (hard_stop and not plot_unconfirmed)):
                         raise
                     recovery_attempts += 1
-                    session.log(f"本轮异常：{type(exc).__name__}: {exc}；"
-                                f"{RECOVERY_DELAY_SECONDS:.0f} 秒后自动恢复"
-                                f"（{recovery_attempts}/{RECOVERY_MAX_ATTEMPTS}）")
+                    if plot_unconfirmed:
+                        session.log(
+                            f"本轮异常：{type(exc).__name__}: {exc}；"
+                            f"判定为可恢复的点击回执未确认，执行安全恢复：重启鸿蒙星空并冷却，"
+                            f"不重放旧批次（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
+                        restart_star_after_plot_unconfirmed()
+                    else:
+                        session.log(f"本轮异常：{type(exc).__name__}: {exc}；"
+                                    f"{RECOVERY_DELAY_SECONDS:.0f} 秒后自动恢复"
+                                    f"（{recovery_attempts}/{RECOVERY_MAX_ATTEMPTS}）")
                     if session.stop.wait(RECOVERY_DELAY_SECONDS):
                         break
                     continue
@@ -612,6 +653,12 @@ class TaskManager:
                 left = f"{observed - time.time():.0f} 秒后" if observed else "未设置"
                 session.log(f"本轮播种 {planted} 块，下次检查在 {delay:.0f} 秒后"
                             f"（observed_maturity_at={left}）")
+                # 每轮收种结束后服务一次花园订单：首次会清点并读取订单气泡倒计时，
+                # 之后按 orders.due 到期自动唤醒提交（修复夜间订单从未被巡检的问题）。
+                try:
+                    service_orders()
+                except Exception as exc:  # noqa: BLE001 - 订单失败不拖垮种植
+                    session.log(f"本轮订单检查异常：{type(exc).__name__}: {exc}")
                 # 只要下一次检查等待 >= 30 秒就主动熄屏，无论本轮是否播种：
                 # 刚重启/只读到成熟倒计时的轮次（harvest=0, plant=0）同样不能亮屏干等。
                 # 若订单倒计时更早到期，则取两者较早者作为本次唤醒时间。
@@ -627,22 +674,34 @@ class TaskManager:
                     session.log(f"订单倒计时 {order_left:.0f} 秒早于作物 {delay:.0f} 秒，按订单时间唤醒。")
                     delay = order_left
                 if delay >= 30:
-                    power.enter_wait(delay, close_star=close_star, star_bundle=star_bundle)
+                    power.enter_wait(delay, close_star=close_star_enabled(), star_bundle=star_bundle)
                     session.phase = "waiting"
                     session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
                     # 到点前 WAKE_LEAD_SECONDS 秒唤醒；等待期间按节拍响应
                     # 「手动清点订单」请求，并在订单到期时短暂亮屏处理。
                     wake_at = time.monotonic() + max(2, delay - WAKE_LEAD_SECONDS)
                     while not session.stop.is_set():
-                        if session.order_count_requested.is_set():
-                            session.log("收到手动清点订单请求，临时唤醒处理。")
+                        manual_order = session.order_count_requested.is_set()
+                        orders_due = False
+                        if not manual_order and orders is not None:
+                            try:
+                                due_now = float(getattr(orders, "due", 0.0) or 0.0)
+                                orders_due = 0 < due_now <= time.monotonic()
+                            except Exception:  # noqa: BLE001
+                                orders_due = False
+                        if manual_order or orders_due:
+                            if manual_order:
+                                session.order_count_requested.clear()
+                                session.log("收到手动清点订单请求，临时唤醒处理。")
+                            else:
+                                session.log("花园订单倒计时到期，临时唤醒检查并提交。")
                             power.leave_wait(star_bundle=star_bundle)
-                            service_orders()
+                            service_orders(prepare=True)
                             if session.stop.is_set():
                                 break
                             session.log("订单处理结束，恢复熄屏等待。")
                             power.enter_wait(max(0.0, wake_at - time.monotonic()) + WAKE_LEAD_SECONDS,
-                                             close_star=close_star, star_bundle=star_bundle)
+                                             close_star=close_star_enabled(), star_bundle=star_bundle)
                             continue
                         remaining = wake_at - time.monotonic()
                         if remaining <= 0:
