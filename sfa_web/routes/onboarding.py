@@ -31,7 +31,7 @@ def fail(message: str, status: int = 400) -> JSONResponse:
 
 @router.get("/tools/udid-helper.zip")
 async def udid_helper_zip():
-    """下载「获取手机 UDID」工具包（纯文本脚本，无凭据，可公开）。"""
+    """下载「获取手机 UDID」工具包（公开只读；含批处理脚本，配置了 hdc 时一并打包 hdc/）。"""
     payload = udid_helper.build_zip()
     return Response(
         content=payload,

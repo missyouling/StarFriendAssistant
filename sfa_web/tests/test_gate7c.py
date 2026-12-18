@@ -222,7 +222,8 @@ def test_connect_page_links_to_onboarding_and_nav_has_entry(client, helpers):
     assert 'href="/app/onboarding"' in base_nav
 
 
-def test_udid_helper_zip_contains_bat_and_readme(client):
+def test_udid_helper_zip_contains_bat_and_readme(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tmp_path / "no-hdc"))
     resp = client.get("/api/v1/tools/udid-helper.zip")
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/zip"
@@ -239,6 +240,47 @@ def test_udid_helper_zip_contains_bat_and_readme(client):
     for name in names:
         content = archive.read(name).decode("utf-8-sig")
         assert "sfat_" not in content and "SFA_FRP_TOKEN" not in content
+
+
+def test_udid_helper_zip_bundles_hdc_dir_when_available(client, monkeypatch, tmp_path):
+    """配置了 SFA_HDC_TOOLS_DIR 时，hdc.exe 与依赖 DLL 一并打入 hdc/ 子目录。"""
+    tools = tmp_path / "hdc"
+    tools.mkdir()
+    (tools / "hdc.exe").write_bytes(b"MZ-hdc-binary")
+    (tools / "libusb_shared.dll").write_bytes(b"MZ-libusb-shared")
+    (tools / "NOTICE.txt").write_text("third-party notice", encoding="utf-8")
+    (tools / "ignore.txt").write_text("should not bundle", encoding="utf-8")
+    monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tools))
+
+    resp = client.get("/api/v1/tools/udid-helper.zip")
+    assert resp.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = set(archive.namelist())
+    assert {"获取手机UDID.bat", "使用说明.txt"} <= names
+    assert "hdc/hdc.exe" in names
+    assert "hdc/libusb_shared.dll" in names
+    assert "hdc/NOTICE.txt" in names
+    assert "hdc/ignore.txt" not in names
+    assert archive.read("hdc/hdc.exe") == b"MZ-hdc-binary"
+    assert archive.read("hdc/libusb_shared.dll") == b"MZ-libusb-shared"
+
+    bat = archive.read("获取手机UDID.bat").decode("utf-8-sig")
+    assert "hdc\\hdc.exe" in bat, "批处理必须优先调用同目录 hdc\\hdc.exe"
+    assert "tconn" in bat and "list targets" in bat
+    assert "clip" in bat and "bm get --udid" in bat
+    readme = archive.read("使用说明.txt").decode("utf-8-sig")
+    assert "无需安装 DevEco Studio" in readme
+    assert "IP:端口" in readme
+
+
+def test_udid_helper_skips_hdc_dir_without_exe(monkeypatch, tmp_path):
+    tools = tmp_path / "partial-hdc"
+    tools.mkdir()
+    (tools / "libusb_shared.dll").write_bytes(b"MZ-libusb-only")
+    monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tools))
+    assert udid_helper.bundled_hdc_files() == []
+    archive = zipfile.ZipFile(io.BytesIO(udid_helper.build_zip()))
+    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.README_NAME}
 
 
 def test_udid_validation_rejects_bad_input(client, helpers):
@@ -533,7 +575,8 @@ def test_compose_has_log_rotation_limits():
     assert "json-file" in compose
 
 
-def test_udid_helper_module_builds_zip_without_credentials():
+def test_udid_helper_module_builds_zip_without_credentials(monkeypatch, tmp_path):
+    monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tmp_path / "missing"))
     payload = udid_helper.build_zip()
     archive = zipfile.ZipFile(io.BytesIO(payload))
     assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.README_NAME}
