@@ -17,6 +17,14 @@ import { TunnelBridge } from '../service/TunnelBridge';
  * 已清理弃用项：本地模型、地块视觉补识别、模型诊断、防烧屏、续跑旧开关。
  * 同步纪律（Gate 7B）：Web 与 App 平等，字段级合并 + LWW（不再 409）；
  * 前台长轮询 /api/v1/events/poll 毫秒级接收网页端变更，严格受 AppLifecycle 控制（切后台立即停止）。
+ *
+ * Gate 8A P0 修复（rev 84 但显示 0 / 600 / 关）：
+ *   根因与 Gate 5 的三项指标同源 —— 表单行用 `@Builder NumberRow(label, value, ...)` /
+ *   `ToggleRow(label, checked, ...)` **按值传参**，ArkUI 的按值参数 @Builder 不会随
+ *   @State 刷新（只有父组件重建才重算），而 `this.config = latest.value` 整体替换后
+ *   输入框与开关仍停留在初始默认值（minutes=0 / click_interval_ms=600 / false）。
+ *   修复：全部 12+ 项字段拆成独立 `@State` 原始值，build() 内直接读取，`applyConfig()`
+ *   统一把服务端配置投影到这些原始值；首次加载与长轮询/事件推送都走同一条路径。
  */
 @Component
 export struct FarmTab {
@@ -28,6 +36,23 @@ export struct FarmTab {
   @State private busy: boolean = false;
   @State private cropPickerOpen: boolean = false;
   @State private paired: boolean = false;
+
+  // ---- 独立 @State 原始值：驱动全部输入框与开关（按值传参 @Builder 不刷新，必须直读） ----
+  @State private crop: string = '';
+  @State private customName: string = '';
+  @State private minutes: number = 0;
+  @State private clickIntervalMs: number = 600;
+  @State private seedbarScrollSpeed: number = 600;
+  @State private orderScrollSpeed: number = 500;
+  @State private orderIntervalMs: number = 600;
+  @State private orderAutoSubmit: boolean = true;
+  @State private deviceBatch: boolean = true;
+  @State private autoOpen: boolean = true;
+  @State private autoRecover: boolean = true;
+  @State private closeStarAfterPlanting: boolean = false;
+  @State private slowMode: boolean = false;
+  /** 自动种植运行态（真相源是服务端任务状态，而不是配置里的 running 字段）。 */
+  @State private running: boolean = false;
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
@@ -65,6 +90,57 @@ export struct FarmTab {
   }
 
   /**
+   * 把一份服务端配置整体投影到 @State 原始值 + config 模型。
+   * 首次加载、事件推送、409 重载、保存回包全部走这里，保证 100% 一致回显。
+   */
+  private applyConfig(value: FarmConfig): void {
+    const safe: FarmConfig = value === undefined || value === null ? new FarmConfig() : value;
+    this.config = safe;
+    this.crop = typeof safe.crop === 'string' ? safe.crop : '';
+    this.customName = typeof safe.custom_name === 'string' ? safe.custom_name : '';
+    this.clickIntervalMs = typeof safe.click_interval_ms === 'number' ? safe.click_interval_ms : 600;
+    this.seedbarScrollSpeed = typeof safe.seedbar_scroll_speed === 'number' ? safe.seedbar_scroll_speed : 600;
+    this.orderScrollSpeed = typeof safe.order_scroll_speed === 'number' ? safe.order_scroll_speed : 500;
+    this.orderIntervalMs = typeof safe.order_interval_ms === 'number' ? safe.order_interval_ms : 600;
+    this.orderAutoSubmit = safe.order_auto_submit === true;
+    this.deviceBatch = safe.device_batch === true;
+    this.autoOpen = safe.auto_open === true;
+    this.autoRecover = safe.auto_recover === true;
+    this.closeStarAfterPlanting = safe.close_star_after_planting === true;
+    this.slowMode = safe.slow_mode === true;
+    // 初始回显若 minutes 为 0（或缺失），按当前作物补齐默认成熟时间
+    let mins: number = typeof safe.minutes === 'number' ? safe.minutes : 0;
+    if (mins <= 0 && this.crop.length > 0) {
+      const def: number = this.defaultMinutesFor(this.crop);
+      if (def > 0) {
+        mins = def;
+      }
+    }
+    this.minutes = mins;
+  }
+
+  /** 把 @State 原始值回写到 config 模型（保存前调用）。 */
+  private collectConfig(): FarmConfig {
+    const out: FarmConfig = new FarmConfig();
+    out.crop = this.crop;
+    out.custom_name = this.customName;
+    out.minutes = this.minutes;
+    out.click_interval_ms = this.clickIntervalMs;
+    out.seedbar_scroll_speed = this.seedbarScrollSpeed;
+    out.order_scroll_speed = this.orderScrollSpeed;
+    out.order_interval_ms = this.orderIntervalMs;
+    out.order_auto_submit = this.orderAutoSubmit;
+    out.device_batch = this.deviceBatch;
+    out.auto_open = this.autoOpen;
+    out.auto_recover = this.autoRecover;
+    out.close_star_after_planting = this.closeStarAfterPlanting;
+    out.slow_mode = this.slowMode;
+    out.running = this.config.running;
+    this.config = out;
+    return out;
+  }
+
+  /**
    * 前台长轮询循环（Gate 7B）：挂起等待服务端 /api/v1/events/poll 返回。
    * 切后台（pollingEvents=false）或离开页面立即退出，零后台耗电。
    */
@@ -82,12 +158,10 @@ export struct FarmTab {
         if (resp.changed && resp.revision > this.revision) {
           this.revision = resp.revision;
           // 防回声：自己发出的变更（updated_by === 'app'）不重复提示
+          this.applyConfig(resp.value);
           if (resp.updated_by === 'web') {
-            this.config = resp.value;
             promptAction.showToast({ message: '已同步网页端最新设置',
               duration: 1600, bottom: '18vp' });
-          } else {
-            this.config = resp.value;
           }
         }
       } catch (error) {
@@ -121,7 +195,7 @@ export struct FarmTab {
     }
     Credential.clear();
     this.paired = false;
-    this.config = new FarmConfig();
+    this.applyConfig(new FarmConfig());
     this.revision = 0;
     promptAction.showToast({ message: '您的账号已在其他设备重新绑定，当前连接已退出',
       duration: 3000, bottom: '18vp' });
@@ -169,17 +243,10 @@ export struct FarmTab {
   private async loadConfig(): Promise<void> {
     const full: ModuleConfigResponse = await this.api.moduleConfigFull('farm');
     this.revision = full.config.revision;
-    this.config = full.config.value;
     if (full.crops !== undefined && full.crops.length > 0) {
       this.crops = full.crops;
     }
-    // 初始回显若 minutes 为 0（或缺失），按当前作物补齐默认成熟时间
-    if (this.config.minutes <= 0 && this.config.crop.length > 0) {
-      const def: number = this.defaultMinutesFor(this.config.crop);
-      if (def > 0) {
-        this.config.minutes = def;
-      }
-    }
+    this.applyConfig(full.config.value);
   }
 
   /** 按作物名取默认成熟分钟：优先后端 crops，其次内置兜底表，自定义作物兜底 60。 */
@@ -206,7 +273,7 @@ export struct FarmTab {
       const latest: ModuleConfig = await this.api.moduleConfig('farm');
       if (latest.revision > this.revision) {
         this.revision = latest.revision;
-        this.config = latest.value;
+        this.applyConfig(latest.value);
       }
     } catch (error) {
       // 静默
@@ -217,6 +284,8 @@ export struct FarmTab {
     try {
       const m: Metrics = await this.api.metrics();
       this.metrics = m;
+      // 运行态真相源：服务端任务状态（metrics.task.running）
+      this.running = m.task !== undefined && m.task !== null ? m.task.running === true : false;
       if (m.farm_revision > this.revision) {
         await this.syncNow();
       }
@@ -247,10 +316,11 @@ export struct FarmTab {
   private async save(): Promise<void> {
     this.busy = true;
     try {
+      const payload: FarmConfig = this.collectConfig();
       const saved: ModuleConfig =
-        await this.api.saveModuleConfig('farm', this.config, this.revision);
+        await this.api.saveModuleConfig('farm', payload, this.revision);
       this.revision = saved.revision;
-      this.config = saved.value;
+      this.applyConfig(saved.value);
       promptAction.showToast({ message: '配置已保存', duration: 1400, bottom: '18vp' });
     } catch (error) {
       if (this.handleKickedOut(error)) {
@@ -300,24 +370,37 @@ export struct FarmTab {
       const text: string = Redactor.clean((error as Error).message);
       promptAction.showToast({ message: label + '失败：' + this.friendlyError(text),
         duration: 1800, bottom: '18vp' });
+      await this.refreshMetrics();
     }
     this.busy = false;
   }
 
-  private cropLabel(): string {
-    if (this.config.crop === this.customLabel) {
-      return this.config.custom_name.length > 0 ? this.config.custom_name : this.customLabel;
+  /** 自动种植开关：必须隧道在线才允许开启（离线禁用并轻提示）。 */
+  private onToggleRunning(value: boolean): void {
+    if (value && !this.metrics.tunnel_online) {
+      promptAction.showToast({ message: '请先在「连接」页启动隧道，在线后才能开始种植',
+        duration: 1800, bottom: '18vp' });
+      this.running = false;
+      return;
     }
-    return this.config.crop.length > 0 ? this.config.crop : '请选择作物';
+    this.running = value;
+    this.taskAction(value ? 'start' : 'stop', value ? '开始种植' : '停止种植');
+  }
+
+  private cropLabel(): string {
+    if (this.crop === this.customLabel) {
+      return this.customName.length > 0 ? this.customName : this.customLabel;
+    }
+    return this.crop.length > 0 ? this.crop : '请选择作物';
   }
 
   private pickCrop(name: string): void {
-    this.config.crop = name;
+    this.crop = name;
     this.cropPickerOpen = false;
     // 选作物自动加载默认成熟时间（后端 crops → 内置兜底表 → 自定义 60 分钟）
     const def: number = this.defaultMinutesFor(name);
     if (def > 0) {
-      this.config.minutes = def;
+      this.minutes = def;
     }
     this.save();
   }
@@ -336,16 +419,23 @@ export struct FarmTab {
 
       Scroll() {
         Column({ space: Space.x3 }) {
-          // 顶部：模块标题 + 开关
+          // 顶部：模块标题 + 开关（离线禁用，必须隧道在线才允许开启）
           Row({ space: Space.x2 }) {
-            Text('自动种植')
-              .fontSize(Type.title).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+            Column({ space: 2 }) {
+              Text('自动种植')
+                .fontSize(Type.title).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+              Text(this.metrics.tunnel_online ? '隧道在线，可随时开始' : '隧道未在线，无法开启')
+                .fontSize(Type.micro)
+                .fontColor(this.metrics.tunnel_online ? Color2.labelTertiary : Color2.warn)
+            }
+            .alignItems(HorizontalAlign.Start)
             Blank()
-            Toggle({ type: ToggleType.Switch, isOn: this.config.running })
+            Toggle({ type: ToggleType.Switch, isOn: this.running })
               .selectedColor(Color2.ok)
+              .enabled(this.metrics.tunnel_online && !this.busy)
+              .opacity(this.metrics.tunnel_online ? 1 : 0.4)
               .onChange((value: boolean) => {
-                this.config.running = value;
-                this.taskAction(value ? 'start' : 'stop', value ? '开始种植' : '停止种植');
+                this.onToggleRunning(value);
               })
           }
           .width('100%')
@@ -378,7 +468,7 @@ export struct FarmTab {
               Row({ space: Space.x2 }) {
                 Text(this.cropLabel())
                   .fontSize(Type.caption)
-                  .fontColor(this.config.crop.length > 0 ? Color2.label : Color2.labelTertiary)
+                  .fontColor(this.crop.length > 0 ? Color2.label : Color2.labelTertiary)
                   .layoutWeight(1)
                 Text('▾').fontSize(Type.micro).fontColor(Color2.labelTertiary)
               }
@@ -402,7 +492,7 @@ export struct FarmTab {
                   .width('100%')
                   .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                   .borderRadius(8)
-                  .backgroundColor(this.config.crop === item.name ? Color2.accentSoft : Color.Transparent)
+                  .backgroundColor(this.crop === item.name ? Color2.accentSoft : Color.Transparent)
                   .onClick(() => { this.pickCrop(item.name); })
                 }, (item: CropChoice) => item.name)
 
@@ -412,7 +502,7 @@ export struct FarmTab {
                 .width('100%')
                 .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                 .borderRadius(8)
-                .backgroundColor(this.config.crop === this.customLabel ? Color2.accentSoft : Color.Transparent)
+                .backgroundColor(this.crop === this.customLabel ? Color2.accentSoft : Color.Transparent)
                 .onClick(() => { this.pickCrop(this.customLabel); })
               }
               .width('100%')
@@ -422,21 +512,55 @@ export struct FarmTab {
               .border({ width: 1, color: Color2.hairline })
             }
 
-            if (this.config.crop === this.customLabel) {
-              this.FieldRow('自定义作物名称', this.config.custom_name, (v: string) => {
-                this.config.custom_name = v.slice(0, 30);
-              })
+            if (this.crop === this.customLabel) {
+              Row({ space: Space.x3 }) {
+                Text('自定义作物名称').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
+                TextInput({ text: this.customName })
+                  .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
+                  .backgroundColor(Color2.raised).borderRadius(Radius.field)
+                  .onChange((v: string) => { this.customName = v.slice(0, 30); })
+              }
+              .width('100%')
             }
 
-            this.NumberRow('成熟时间（分钟）', this.config.minutes, (v: number) => {
-              this.config.minutes = v;
-            })
-            this.NumberRow('点击间隔（毫秒）', this.config.click_interval_ms, (v: number) => {
-              this.config.click_interval_ms = Math.max(50, Math.min(3000, v));
-            })
-            this.NumberRow('作物栏滑动速度', this.config.seedbar_scroll_speed, (v: number) => {
-              this.config.seedbar_scroll_speed = Math.max(100, Math.min(2000, v));
-            })
+            Row({ space: Space.x3 }) {
+              Text('成熟时间（分钟）').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
+              TextInput({ text: String(this.minutes) })
+                .type(InputType.Number)
+                .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
+                .backgroundColor(Color2.raised).borderRadius(Radius.field)
+                .onChange((v: string) => {
+                  const n: number = Number.parseInt(v, 10);
+                  if (!Number.isNaN(n)) { this.minutes = n; }
+                })
+            }
+            .width('100%')
+
+            Row({ space: Space.x3 }) {
+              Text('点击间隔（毫秒）').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
+              TextInput({ text: String(this.clickIntervalMs) })
+                .type(InputType.Number)
+                .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
+                .backgroundColor(Color2.raised).borderRadius(Radius.field)
+                .onChange((v: string) => {
+                  const n: number = Number.parseInt(v, 10);
+                  if (!Number.isNaN(n)) { this.clickIntervalMs = Math.max(50, Math.min(3000, n)); }
+                })
+            }
+            .width('100%')
+
+            Row({ space: Space.x3 }) {
+              Text('作物栏滑动速度').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
+              TextInput({ text: String(this.seedbarScrollSpeed) })
+                .type(InputType.Number)
+                .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
+                .backgroundColor(Color2.raised).borderRadius(Radius.field)
+                .onChange((v: string) => {
+                  const n: number = Number.parseInt(v, 10);
+                  if (!Number.isNaN(n)) { this.seedbarScrollSpeed = Math.max(100, Math.min(2000, n)); }
+                })
+            }
+            .width('100%')
 
             Divider().color(Color2.separator)
 
@@ -449,15 +573,40 @@ export struct FarmTab {
             }
             .width('100%')
 
-            this.NumberRow('订单滑动速度', this.config.order_scroll_speed, (v: number) => {
-              this.config.order_scroll_speed = Math.max(100, Math.min(2000, v));
-            })
-            this.NumberRow('订单点击间隔', this.config.order_interval_ms, (v: number) => {
-              this.config.order_interval_ms = Math.max(50, Math.min(3000, v));
-            })
-            this.ToggleRow('自动提交订单', this.config.order_auto_submit, (v: boolean) => {
-              this.config.order_auto_submit = v; this.save();
-            })
+            Row({ space: Space.x3 }) {
+              Text('订单滑动速度').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
+              TextInput({ text: String(this.orderScrollSpeed) })
+                .type(InputType.Number)
+                .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
+                .backgroundColor(Color2.raised).borderRadius(Radius.field)
+                .onChange((v: string) => {
+                  const n: number = Number.parseInt(v, 10);
+                  if (!Number.isNaN(n)) { this.orderScrollSpeed = Math.max(100, Math.min(2000, n)); }
+                })
+            }
+            .width('100%')
+
+            Row({ space: Space.x3 }) {
+              Text('订单点击间隔').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
+              TextInput({ text: String(this.orderIntervalMs) })
+                .type(InputType.Number)
+                .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
+                .backgroundColor(Color2.raised).borderRadius(Radius.field)
+                .onChange((v: string) => {
+                  const n: number = Number.parseInt(v, 10);
+                  if (!Number.isNaN(n)) { this.orderIntervalMs = Math.max(50, Math.min(3000, n)); }
+                })
+            }
+            .width('100%')
+
+            Row() {
+              Text('自动提交订单').fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.orderAutoSubmit })
+                .selectedColor(Color2.accent)
+                .onChange((v: boolean) => { this.orderAutoSubmit = v; this.save(); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
           }
           .width('100%')
           .padding(Space.x4)
@@ -469,21 +618,51 @@ export struct FarmTab {
           Column({ space: Space.x2 }) {
             Text('运行选项')
               .fontSize(Type.caption).fontColor(Color2.labelSecondary).width('100%')
-            this.ToggleRow('设备端批量点击', this.config.device_batch, (v: boolean) => {
-              this.config.device_batch = v; this.save();
-            })
-            this.ToggleRow('自动打开鸿蒙星空', this.config.auto_open, (v: boolean) => {
-              this.config.auto_open = v; this.save();
-            })
-            this.ToggleRow('异常后自动恢复', this.config.auto_recover, (v: boolean) => {
-              this.config.auto_recover = v; this.save();
-            })
-            this.ToggleRow('等待时关闭星空', this.config.close_star_after_planting, (v: boolean) => {
-              this.config.close_star_after_planting = v; this.save();
-            })
-            this.ToggleRow('慢速兼容模式', this.config.slow_mode, (v: boolean) => {
-              this.config.slow_mode = v; this.save();
-            })
+
+            Row() {
+              Text('设备端批量点击').fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.deviceBatch })
+                .selectedColor(Color2.accent)
+                .onChange((v: boolean) => { this.deviceBatch = v; this.save(); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+
+            Row() {
+              Text('自动打开鸿蒙星空').fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.autoOpen })
+                .selectedColor(Color2.accent)
+                .onChange((v: boolean) => { this.autoOpen = v; this.save(); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+
+            Row() {
+              Text('异常后自动恢复').fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.autoRecover })
+                .selectedColor(Color2.accent)
+                .onChange((v: boolean) => { this.autoRecover = v; this.save(); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+
+            Row() {
+              Text('等待时关闭星空').fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.closeStarAfterPlanting })
+                .selectedColor(Color2.accent)
+                .onChange((v: boolean) => { this.closeStarAfterPlanting = v; this.save(); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+
+            Row() {
+              Text('慢速兼容模式').fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.slowMode })
+                .selectedColor(Color2.accent)
+                .onChange((v: boolean) => { this.slowMode = v; this.save(); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
           }
           .width('100%')
           .padding(Space.x4)
@@ -510,48 +689,6 @@ export struct FarmTab {
     .height('100%')
     .padding({ left: Space.x4, right: Space.x4 })
     .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  FieldRow(label: string, value: string, onChange: (v: string) => void) {
-    Row({ space: Space.x3 }) {
-      Text(label).fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
-      TextInput({ text: value })
-        .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
-        .backgroundColor(Color2.raised).borderRadius(Radius.field)
-        .onChange(onChange)
-    }
-    .width('100%')
-  }
-
-  @Builder
-  NumberRow(label: string, value: number, onChange: (v: number) => void) {
-    Row({ space: Space.x3 }) {
-      Text(label).fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)
-      TextInput({ text: String(value) })
-        .type(InputType.Number)
-        .layoutWeight(1).height(38).fontSize(Type.caption).fontColor(Color2.label)
-        .backgroundColor(Color2.raised).borderRadius(Radius.field)
-        .onChange((v: string) => {
-          const n: number = Number.parseInt(v, 10);
-          if (!Number.isNaN(n)) {
-            onChange(n);
-          }
-        })
-    }
-    .width('100%')
-  }
-
-  @Builder
-  ToggleRow(label: string, checked: boolean, onChange: (v: boolean) => void) {
-    Row() {
-      Text(label).fontSize(Type.caption).fontColor(Color2.label).layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: checked })
-        .selectedColor(Color2.accent)
-        .onChange(onChange)
-    }
-    .width('100%')
-    .padding({ top: 4, bottom: 4 })
   }
 
   @Builder

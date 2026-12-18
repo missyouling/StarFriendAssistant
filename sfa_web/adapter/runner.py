@@ -590,7 +590,8 @@ class TaskManager:
                 session.order_state = status
                 session.log(status)
 
-            def service_orders(*, prepare: bool = False) -> None:
+            def service_orders(*, prepare: bool = False, image: Any = None,
+                               started: Any = None) -> None:
                 nonlocal orders, orders_error_logged
                 manual = session.order_count_requested.is_set()
                 if manual:
@@ -606,16 +607,19 @@ class TaskManager:
                 due = getattr(orders, "due", 0.0) or 0.0
                 if not manual and time.monotonic() < due:
                     return
+                order_started = time.monotonic()
                 try:
-                    image = None
-                    started = None
                     if (manual or prepare) and hasattr(runner, "prepare_order_garden"):
                         # 手动清点或等待期临时唤醒后：先重新进园确认，再用该帧做订单识别
                         image = runner.prepare_order_garden()
                         started = getattr(runner, "last_capture_started", None)
+                    # 否则复用调用方传入的上一帧（对照 origin/main finish_farm_cycle：
+                    # 收种刚截过的图直接喂给订单识别，不再额外花一次 5G 截图 ~7.5 秒）。
                     orders.step(
                         image, started, manual=manual,
                         can_submit=lambda: order_auto_submit and not session.stop.is_set())
+                    session.log(f"花园订单巡检耗时 {time.monotonic() - order_started:.1f} 秒"
+                                f"（{'重新进园' if (manual or prepare) else '复用当前帧' if image is not None else '新截图'}）。")
                 except Exception as exc:  # noqa: BLE001 - 订单失败按节拍重试
                     session.log(f"花园订单：{type(exc).__name__}: {exc}")
                     try:
@@ -661,16 +665,22 @@ class TaskManager:
                 except Exception as exc:  # noqa: BLE001
                     mro_names = [base.__name__ for base in type(exc).__mro__]
                     plot_unconfirmed = "PlotResponseUnconfirmed" in mro_names
+                    # Gate 8A：FarmForegroundUnavailable 只是前景抖动（如锁屏/切后台/被系统拉起），
+                    # 与 PlotResponseUnconfirmed 一样属于可安全恢复的瞬时异常：
+                    # 开启 auto_recover 时最多 3 次重启星空 + 冷却 + 重新进园，不再一次抖动就终止任务。
+                    foreground_unavailable = "FarmForegroundUnavailable" in mro_names
+                    recoverable = plot_unconfirmed or foreground_unavailable
                     hard_stop = any(name in non_recoverable for name in mro_names)
                     # 异常后自动恢复：关闭时按原样失败退出；开启时最多重试 N 次。
                     if (not auto_recover or recovery_attempts >= RECOVERY_MAX_ATTEMPTS
-                            or (hard_stop and not plot_unconfirmed)):
+                            or (hard_stop and not recoverable)):
                         raise
                     recovery_attempts += 1
-                    if plot_unconfirmed:
+                    if recoverable:
+                        reason = ("点击回执未确认" if plot_unconfirmed else "无法确认鸿蒙星空独占前台")
                         session.log(
                             f"本轮异常：{type(exc).__name__}: {exc}；"
-                            f"判定为可恢复的点击回执未确认，执行安全恢复：重启鸿蒙星空并冷却，"
+                            f"判定为可恢复的{reason}，执行安全恢复：重启鸿蒙星空并冷却，"
                             f"不重放旧批次（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
                         restart_star_after_plot_unconfirmed()
                     else:
@@ -695,7 +705,9 @@ class TaskManager:
                 # 每轮收种结束后服务一次花园订单：首次会清点并读取订单气泡倒计时，
                 # 之后按 orders.due 到期自动唤醒提交（修复夜间订单从未被巡检的问题）。
                 try:
-                    service_orders()
+                    # 复用本轮收种刚截的最后一帧，避免订单识别再花一次 5G 截图（对照 origin/main）
+                    service_orders(image=getattr(runner, "last_image", None),
+                                   started=getattr(runner, "last_capture_started", None))
                 except Exception as exc:  # noqa: BLE001 - 订单失败不拖垮种植
                     session.log(f"本轮订单检查异常：{type(exc).__name__}: {exc}")
                 # 只要下一次检查等待 >= 30 秒就主动熄屏，无论本轮是否播种：
@@ -713,7 +725,8 @@ class TaskManager:
                     session.log(f"订单倒计时 {order_left:.0f} 秒早于作物 {delay:.0f} 秒，按订单时间唤醒。")
                     delay = order_left
                 if delay >= 30:
-                    power.enter_wait(delay, close_star=close_star_enabled(), star_bundle=star_bundle)
+                    star_closed = close_star_enabled()
+                    power.enter_wait(delay, close_star=star_closed, star_bundle=star_bundle)
                     session.phase = "waiting"
                     session.message = f"已熄屏，{int(delay)} 秒后自动唤醒收获"
                     # 到点前 WAKE_LEAD_SECONDS 秒唤醒；等待期间按节拍响应
@@ -735,12 +748,24 @@ class TaskManager:
                             else:
                                 session.log("花园订单倒计时到期，临时唤醒检查并提交。")
                             power.leave_wait(star_bundle=star_bundle)
-                            service_orders(prepare=True)
+                            # 只有等待前真的关了星空才需要重新进园确认；没关星空时
+                            # 直接让订单 step 用一帧新截图识别，省掉 prepare 的整轮定位（Gate 8A）。
+                            service_orders(prepare=star_closed)
                             if session.stop.is_set():
                                 break
-                            session.log("订单处理结束，恢复熄屏等待。")
+                            # 订单巡检可能耗时数十秒：若作物成熟时间仍在未来，直接回到等待剩余时间，
+                            # 绝不因旧 wake_at 已过就立刻重扫 16 格（修复 14:27:34 重复扫盘）。
+                            observed_now = getattr(runner, "observed_maturity_at", None)
+                            maturity_left = (observed_now - time.time()) if observed_now else 0.0
+                            if observed_now is not None and maturity_left > 2:
+                                wake_at = time.monotonic() + max(
+                                    2.0, maturity_left - WAKE_LEAD_SECONDS)
+                                session.log(f"订单处理结束，作物尚未成熟，继续熄屏等待剩余 "
+                                            f"{int(maturity_left)} 秒。")
+                            else:
+                                session.log("订单处理结束，恢复熄屏等待。")
                             power.enter_wait(max(0.0, wake_at - time.monotonic()) + WAKE_LEAD_SECONDS,
-                                             close_star=close_star_enabled(), star_bundle=star_bundle)
+                                             close_star=star_closed, star_bundle=star_bundle)
                             continue
                         remaining = wake_at - time.monotonic()
                         if remaining <= 0:

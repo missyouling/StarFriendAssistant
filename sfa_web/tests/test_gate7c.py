@@ -92,8 +92,9 @@ def test_connect_tab_and_index_normalize_before_start():
 
 def test_app_version_bumped_to_0_2_2():
     app = json.loads(_text(ROOT / "sfa_harmony" / "AppScope" / "app.json5"))["app"]
-    assert app["versionCode"] == 1000003
-    assert app["versionName"] == "0.2.2"
+    # Gate 8A 起版本号随发版继续递增，这里只要求不低于 Gate 7C 的基线
+    assert app["versionCode"] >= 1000003
+    assert app["versionName"]
 
 
 # ================================================================ 2) 心跳延迟条

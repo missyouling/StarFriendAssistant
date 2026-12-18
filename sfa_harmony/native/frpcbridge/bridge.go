@@ -189,6 +189,13 @@ func renderConfig(cfg StartConfig) string {
 	b.WriteString(fmt.Sprintf("transport.heartbeatTimeout = %d\n", heartbeat*3))
 	// 登录失败不要退出进程，否则切网后无法自动重连。
 	b.WriteString("loginFailExit = false\n")
+	// Gate 8A：显式声明连接池大小为 1。
+	// 服务端 workConnCh 容量 = min(poolCount, maxPoolCount) + 10，poolCount 取默认 1 时容量 11；
+	// 客户端被系统冻结（如静音流被 RMS 回收）期间，服务端每次取连接超时都会再发一条
+	// ReqWorkConn 排队，客户端恢复瞬间一次性回应全部请求就会超过容量，报
+	// 「StartWorkConn contains error: work connection pool is full, discarding」。
+	// 这里固定 1 并配合 watchPool 在出现该错误时回收重建隧道会话。
+	b.WriteString("transport.poolCount = 1\n")
 	// frpc 自身日志落到 cacheDir，供 Status 回读失败原因（手机端 dial 失败只能从这里看到）。
 	if cfg.CacheDir != "" {
 		b.WriteString(fmt.Sprintf("log.to = %q\n", filepath.Join(cfg.CacheDir, "frpc", "frpc.log")))
@@ -286,6 +293,10 @@ func Start(configJSON string) (string, error) {
 	if cfg.LocalPort <= 0 {
 		return "", errors.New("缺少本机调试端口")
 	}
+	// Gate 8A：连接池看门狗需要知道当前实例的配置（回收时复用同一份）。
+	if cfg.ReconnectSecond <= 0 {
+		cfg.ReconnectSecond = 35
+	}
 
 	// 注意：这里不再因本机端口探测失败而中止。
 	// 探测结果只作为诊断信息由 Diagnose 提供给 UI；启动流程始终继续，
@@ -356,6 +367,8 @@ func Start(configJSON string) (string, error) {
 		}
 		inst.mu.Unlock()
 	}()
+	// Gate 8A：连接池回收看门狗（每 10 秒扫一次 frpc.log，阈值 3 次，同一实例只回收一次）
+	go watchPool(inst, cfg, 10*time.Second)
 	// 把探测结果随返回值一起交给 UI：这是界面能显示"本机探测 可达/失败"的唯一来源
 	diag := Diagnose(cfg.LocalIP, cfg.LocalPort)
 	return `{"ok":true,"probe":` + diag + `}`, nil
@@ -522,6 +535,63 @@ func RecentLog(cacheDir string, lines int) string {
 		cleaned = append(cleaned, sanitize(line))
 	}
 	return strings.Join(cleaned, "\n")
+}
+
+// poolFullMarker 是 frpc 日志里连接池被打满的特征串（见 frp client/control.go）。
+const poolFullMarker = "work connection pool is full"
+
+// poolFullCount 统计 frpc.log 中连接池打满的次数（每次调用重读，日志很小）。
+func poolFullCount(cacheDir string) int {
+	if cacheDir == "" {
+		return 0
+	}
+	body, err := os.ReadFile(filepath.Join(cacheDir, "frpc", "frpc.log"))
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(body), poolFullMarker)
+}
+
+// watchPool 在隧道运行期间周期检查 frpc 日志：
+// 一旦连接池打满次数持续增长（说明客户端长时间无法及时回应 ReqWorkConn，
+// 典型原因是进程被系统冻结后恢复），就主动回收重建一次隧道会话，拿到干净连接池。
+// 限制：同一实例最多回收一次、且实例存活不足 60 秒不回收，避免抖动时反复重启。
+func watchPool(inst *instance, cfg StartConfig, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	baseline := poolFullCount(cfg.CacheDir)
+	recycled := false
+	for {
+		select {
+		case <-inst.done:
+			return
+		case <-ticker.C:
+			if recycled || time.Since(inst.start) < 60*time.Second {
+				continue
+			}
+			current := poolFullCount(cfg.CacheDir)
+			if current-baseline >= 3 {
+				recycled = true
+				markEvent("work connection pool full detected, recycling tunnel")
+				inst.mu.Lock()
+				inst.err = ""
+				inst.mu.Unlock()
+				// 回收：先停止当前实例，再用同一份配置重建（复用 Start 的幂等 Stop）。
+				inst.cancel()
+				select {
+				case <-inst.done:
+				case <-time.After(8 * time.Second):
+				}
+				body, _ := json.Marshal(cfg)
+				if _, err := Start(string(body)); err != nil {
+					markEvent("recycle failed: " + sanitize(err.Error()))
+				} else {
+					markEvent("recycle done")
+				}
+				return
+			}
+		}
+	}
 }
 
 // Stop 幂等停止，超出 8 秒仍不退出也会返回，避免调用方被拖死。

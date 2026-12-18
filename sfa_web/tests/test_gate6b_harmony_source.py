@@ -18,8 +18,13 @@ def test_keepalive_mix_with_others_apis():
     assert "CONCURRENCY_MIX_WITH_OTHERS" in src
     assert "activateAudioSession" in src
     assert "deactivateAudioSession" in src
-    assert "setSilentModeAndMixWithOthers(true)" in src
-    # 零回归：8kHz 静音流与缓冲写入保留
+    # Gate 8A P0：绝不能再调用 setSilentModeAndMixWithOthers(true)（注释里的说明不算）
+    # 会被 RMS 判成静音流，锁屏几分钟后冻结进程导致隧道断联
+    code_lines = [line for line in src.splitlines()
+                  if not line.strip().startswith(("//", "*", "/*"))]
+    code = "\n".join(code_lines)
+    assert "setSilentModeAndMixWithOthers" not in code
+    # 零回归：8kHz 底噪流与缓冲写入保留
     assert "SAMPLE_RATE_8000" in src
     assert "SAMPLE_RATE: number = 8000" in src
     assert "setInterval" in src

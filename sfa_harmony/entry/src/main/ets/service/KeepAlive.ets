@@ -39,10 +39,13 @@ export class KeepAliveStatus {
  *     最后才启动 AudioRenderer —— 顺序颠倒会被系统判定为"无真实播放"而冻结；
  *  3. 必须监听 audioInterrupt，被打断后自动恢复，否则来电/语音后保活失效；
  *  4. 绝不持有 runningLock：待机功耗会失控；
- *  5. **混音防抢焦点（Gate 6B）**：静音流不能把手机正在播放的视频/音乐踢停 ——
+ *  5. **混音防抢焦点（Gate 6B / Gate 8A 修正）**：静音流不能把手机正在播放的视频/音乐踢停 ——
  *      - AudioSessionManager.activateAudioSession({ concurrencyMode: CONCURRENCY_MIX_WITH_OTHERS })；
- *      - renderer.setSilentModeAndMixWithOthers(true)（API 12+，失败安全降级）；
  *      - 被打断时只做自身恢复，绝不向系统抢占媒体焦点。
+ *  6. **绝不调用 renderer.setSilentModeAndMixWithOthers(true)（Gate 8A P0 修复）**：
+ *      该 API 会让系统把本流判定为「静音流」，鸿蒙 RMS 在锁屏几分钟后直接冻结进程，
+ *      隧道随之断联（Gate 5 时没有这个调用，长驻稳定）。混音并发只靠第 5 条的
+ *      activateAudioSession 实现，并用真实 ±1 底噪 PCM 保证流是「活跃播放」。
  */
 export class KeepAlive {
   private static status: KeepAliveStatus = new KeepAliveStatus();
@@ -117,7 +120,7 @@ export class KeepAlive {
       KeepAlive.mixing = true;
       hilog.info(DOMAIN, TAG, 'audio session mix-with-others activated');
     } catch (error) {
-      // 旧设备/旧系统不支持时降级为默认会话；setSilentModeAndMixWithOthers 仍会尝试
+      // 旧设备/旧系统不支持混音会话时降级为默认会话；底噪 PCM 仍持续写入
       KeepAlive.mixing = false;
       hilog.warn(DOMAIN, TAG, 'mix session unavailable: %{public}s',
         Redactor.clean((error as Error).message));
@@ -178,14 +181,10 @@ export class KeepAlive {
     });
     await renderer.setVolume(VOLUME);
 
-    // 关键（Gate 6B）：静音流不参与音频焦点竞争。
-    // 开启后系统会静音该流且不打断其他正在播放的音频（视频/音乐）。
-    try {
-      renderer.setSilentModeAndMixWithOthers(true);
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'setSilentModeAndMixWithOthers unsupported: %{public}s',
-        Redactor.clean((error as Error).message));
-    }
+    // Gate 8A P0：绝不调用 setSilentModeAndMixWithOthers(true)。
+    // 它会让系统把本流判成静音流，锁屏几分钟后 RMS 冻结进程 → 隧道断联。
+    // 混音并发由 activateMixSession()（CONCURRENCY_MIX_WITH_OTHERS）保证；
+    // 流本身是真实 ±1 底噪 PCM（非全零），系统判定为活跃播放，不会被回收。
     await KeepAlive.activateMixSession();
 
     await renderer.start();
@@ -243,11 +242,6 @@ export class KeepAlive {
     try {
       const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
       if (renderer !== null) {
-        try {
-          renderer.setSilentModeAndMixWithOthers(true);
-        } catch (error) {
-          // 旧系统忽略
-        }
         await KeepAlive.activateMixSession();
         await renderer.start();
       }

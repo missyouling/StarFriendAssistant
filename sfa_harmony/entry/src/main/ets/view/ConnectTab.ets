@@ -290,7 +290,7 @@ export struct ConnectTab {
       return;
     }
     ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = '#14FFFFFF';
+    ctx.strokeStyle = Color2.gridLine;
     ctx.lineWidth = 1;
     for (let i = 1; i <= 2; i++) {
       const y: number = h * i / 3;
@@ -845,7 +845,7 @@ export struct ConnectTab {
           }
           .width(36)
           .height(36)
-          .backgroundColor(this.tunnelRunning() ? '#1AF2555A' : Color2.accentSoft)
+          .backgroundColor(this.tunnelRunning() ? Color2.dangerSoft : Color2.accentSoft)
           .enabled(!this.busy)
           .onClick(() => { this.onPowerTap(); })
         }
@@ -873,7 +873,7 @@ export struct ConnectTab {
                   .fontColor(Color2.ok)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .borderRadius(Radius.badge)
-                  .backgroundColor('#263DD68C')
+                  .backgroundColor(Color2.okSoft)
               }
             }
             .width('100%')
@@ -1167,7 +1167,7 @@ export struct ConnectTab {
             .width('100%')
             .padding(Space.x3)
             .borderRadius(Radius.field)
-            .backgroundColor('#1AF2555A')
+            .backgroundColor(Color2.dangerSoft)
           } else if (this.detail.length > 0) {
             Text(this.detail)
               .fontSize(Type.caption)

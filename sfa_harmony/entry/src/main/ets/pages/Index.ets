@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { Color2, Type, Radius, Space } from '../common/Theme';
+import { Color2, Type, Radius, Space, ThemeStore } from '../common/Theme';
 import { SettingsStore } from '../service/Storage';
 import { NetworkWatcher } from '../service/NetworkWatcher';
 import { Credential } from '../service/Credential';
@@ -19,6 +19,11 @@ import { AppIcon } from '../view/Icons';
  * 依据 appllama 技能：
  *  - Tab 切换每天 100+ 次 → 用平台默认，不加自定义过渡动画
  *  - 底栏用 hairlines 分割，选中态为 accentSoft 胶囊
+ *
+ * Gate 8A：
+ *  - 已绑定状态下每次打开 App 默认自动开启隧道（无需用户再点电源）；
+ *  - 双主题切换（星穹温室 / 鸿蒙晴昼），本地持久化并全局生效；
+ *  - 设置页打开时接管系统返回键，返回一定回到连接页。
  */
 @Entry
 @Component
@@ -30,6 +35,8 @@ struct Index {
   @State private keepAlive: boolean = true;
   @State private autoReconnect: boolean = true;
   @State private reloadKey: number = 0;
+  /** 主题键：themeKey 变化触发整棵子树重建，使所有 Color2 取值重新计算。 */
+  @State private themeKey: string = 'orbital';
 
   aboutToAppear(): void {
     this.loadSettings();
@@ -42,29 +49,55 @@ struct Index {
     NetworkWatcher.stop();
   }
 
+  /** 系统返回键：设置页优先返回连接页；其他情况交给系统默认处理。 */
+  onBackPress(): boolean {
+    if (this.showSettings) {
+      this.handleSettingsBack();
+      return true;
+    }
+    return false;
+  }
+
   private async loadSettings(): Promise<void> {
     await SettingsStore.init(getContext(this));
     this.hostIp = SettingsStore.getString('host_ip', '');
     this.port = SettingsStore.getString('hdc_port', '42555');
     this.keepAlive = SettingsStore.getBool('keep_alive', true);
     this.autoReconnect = SettingsStore.getBool('auto_reconnect', true);
+    const savedTheme: string = SettingsStore.getString('theme', 'orbital');
+    ThemeStore.set(savedTheme);
+    this.themeKey = ThemeStore.currentName();
+    // Gate 8A：已绑定状态下，每次打开 App 默认自动开启隧道
+    await this.autoStartTunnel();
   }
 
-  private async onNetworkChanged(): Promise<void> {
-    if (!this.autoReconnect) {
+  /** 已绑定且隧道未运行时自动拉起隧道（失败不打断界面，由连接页展示原因）。 */
+  private async autoStartTunnel(): Promise<void> {
+    let paired: boolean = false;
+    try {
+      paired = await Credential.paired();
+    } catch (error) {
+      paired = false;
+    }
+    if (!paired) {
       return;
     }
-    if (TunnelBridge.status().phase !== TunnelPhase.RUNNING) {
+    if (TunnelBridge.status().phase === TunnelPhase.RUNNING) {
       return;
     }
-    const tunnel = await Credential.tunnel();
+    await this.startTunnelFromSettings();
+  }
+
+  /** 用本地凭据启动隧道（自动启动 / 设置页改地址后重启共用）。 */
+  private async startTunnelFromSettings(): Promise<void> {
+    const tunnel: TunnelParams | null = await Credential.tunnel();
     if (tunnel === null) {
       return;
     }
-    TunnelBridge.stop();
-    // Gate 7C：断网重连同样先归一化旧版凭据，补齐 tunnel_token/metadatas，
-    // 否则重启隧道会因缺字段直接失败。
     const safe: TunnelParams = TunnelParams.normalize(tunnel);
+    if (safe.server.length === 0 || safe.remote_port === 0) {
+      return;
+    }
     const params: TunnelParams = new TunnelParams();
     params.server = safe.server;
     params.server_port = safe.server_port;
@@ -81,8 +114,29 @@ struct Index {
     params.tunnel_token = safe.tunnel_token;
     params.metadatas = safe.metadatas;
     const ctx = getContext(this) as common.UIAbilityContext;
-    TunnelBridge.start(params, localPort, ctx.cacheDir);
+    try {
+      TunnelBridge.start(params, localPort, ctx.cacheDir);
+    } catch (error) {
+      // 隧道启动失败由连接页展示具体原因，不在此处弹窗
+    }
     this.reloadKey += 1;
+  }
+
+  private async onNetworkChanged(): Promise<void> {
+    if (!this.autoReconnect) {
+      return;
+    }
+    if (TunnelBridge.status().phase !== TunnelPhase.RUNNING) {
+      return;
+    }
+    const tunnel = await Credential.tunnel();
+    if (tunnel === null) {
+      return;
+    }
+    TunnelBridge.stop();
+    // Gate 7C：断网重连同样先归一化旧版凭据，补齐 tunnel_token/metadatas，
+    // 否则重启隧道会因缺字段直接失败。
+    await this.startTunnelFromSettings();
   }
 
   private async persist(): Promise<void> {
@@ -95,16 +149,36 @@ struct Index {
   private async handleSettingsBack(): Promise<void> {
     const hostChanged: boolean = this.hostIp !== SettingsStore.getString('host_ip', '');
     const portChanged: boolean = this.port !== SettingsStore.getString('hdc_port', '42555');
+    const keepAliveChanged: boolean = this.keepAlive !== SettingsStore.getBool('keep_alive', true);
     await this.persist();
     this.showSettings = false;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    if (keepAliveChanged) {
+      if (this.keepAlive) {
+        try {
+          await KeepAlive.start(ctx);
+        } catch (error) {
+          // 保活失败由连接页展示
+        }
+      } else {
+        try {
+          await KeepAlive.stop(ctx);
+        } catch (error) {
+          // 忽略
+        }
+      }
+    }
     if ((hostChanged || portChanged) && TunnelBridge.status().phase === TunnelPhase.RUNNING) {
       await this.onNetworkChanged();
     }
+    this.reloadKey += 1;
   }
 
-  private async handleUnbind(): Promise<void> {
-    await KeepAlive.stop(getContext(this) as common.UIAbilityContext);
-    this.showSettings = false;
+  /** 设置页切换主题：写全局态 + 持久化 + 改 themeKey 触发全局重建。 */
+  private async applyTheme(name: string): Promise<void> {
+    ThemeStore.set(name);
+    this.themeKey = ThemeStore.currentName();
+    await SettingsStore.put('theme', this.themeKey);
     this.reloadKey += 1;
   }
 
@@ -125,7 +199,7 @@ struct Index {
           keepAlive: this.keepAlive,
           autoReconnect: this.autoReconnect,
           onBack: () => { this.handleSettingsBack(); },
-          onUnbind: () => { this.handleUnbind(); },
+          onThemeChange: (name: string) => { this.applyTheme(name); },
         })
       } else {
         Column() {
@@ -163,7 +237,7 @@ struct Index {
           .width('100%')
           .height(56)
           .padding({ left: Space.x2, right: Space.x2 })
-          .backgroundColor('#F20A1020')
+          .backgroundColor(Color2.bar)
           .border({ width: { top: 1 }, color: Color2.hairline })
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         }
@@ -173,6 +247,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .id('index-' + this.themeKey + '-' + this.reloadKey)
   }
 
   @Builder

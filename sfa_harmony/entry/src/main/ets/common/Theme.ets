@@ -5,51 +5,136 @@
  *  1. 只有一个强调色 accent；其余由中性色承载。
  *  2. 只有一个灰阶家族（冷灰），不混暖灰。
  *  3. 圆角与间距写成规则，不得随手混用。
+ *
+ * Gate 8A：新增双主题（与 Web 端一致）
+ *  - orbital  星穹温室（暗色，默认）
+ *  - daylight 鸿蒙晴昼（浅色）
+ * 两套配色落在同一组语义 token 上，Color2 / Sky 改为 getter 按当前主题取值；
+ * 页面只需在顶层（Index）切换并重建，即可全局生效。
  */
+
+export type ThemeName = 'orbital' | 'daylight';
+
+/** 全局主题状态（单例，由 Index 负责持久化与驱动刷新）。 */
+export class ThemeStore {
+  private static current: ThemeName = 'orbital';
+
+  /** 当前主题名。注意不能叫 name()：会与 Function.name 内置属性冲突导致 ArkTS 编译失败。 */
+  static currentName(): ThemeName {
+    return ThemeStore.current;
+  }
+
+  static set(name: string): void {
+    ThemeStore.current = name === 'daylight' ? 'daylight' : 'orbital';
+  }
+
+  static isLight(): boolean {
+    return ThemeStore.current === 'daylight';
+  }
+}
+
+/** 语义调色板：两套主题的同名 token。 */
+class Palette {
+  canvas: string = '';
+  canvasDeep: string = '';
+  surface: string = '';
+  raised: string = '';
+  hairline: string = '';
+  separator: string = '';
+  label: string = '';
+  labelSecondary: string = '';
+  labelTertiary: string = '';
+  accent: string = '';
+  accentPressed: string = '';
+  accentSoft: string = '';
+  ok: string = '';
+  warn: string = '';
+  danger: string = '';
+  scrim: string = '';
+  bar: string = '';
+  dangerSoft: string = '';
+  okSoft: string = '';
+  gridLine: string = '';
+}
+
+const ORBITAL: Palette = {
+  canvas: '#070B18', canvasDeep: '#0A1020', surface: '#101828', raised: '#18233A',
+  hairline: '#1AFFFFFF', separator: '#14FFFFFF',
+  label: '#F2F5FC', labelSecondary: '#8E9BB5', labelTertiary: '#5C6880',
+  accent: '#5B8DEF', accentPressed: '#4A78D6', accentSoft: '#265B8DEF',
+  ok: '#3DD68C', warn: '#F5A524', danger: '#F2555A',
+  scrim: '#CC05080F', bar: '#F20A1020',
+  dangerSoft: '#1AF2555A', okSoft: '#263DD68C', gridLine: '#14FFFFFF',
+};
+
+const DAYLIGHT: Palette = {
+  canvas: '#F2F5FA', canvasDeep: '#FFFFFF', surface: '#FFFFFF', raised: '#EEF2F9',
+  hairline: '#1A0F1E3C', separator: '#120F1E3C',
+  label: '#0F172A', labelSecondary: '#4A5670', labelTertiary: '#7A8699',
+  accent: '#2563EB', accentPressed: '#1D4ED8', accentSoft: '#262563EB',
+  ok: '#16A34A', warn: '#D97706', danger: '#DC2626',
+  scrim: '#990F172A', bar: '#F5FFFFFF',
+  dangerSoft: '#1ADC2626', okSoft: '#1616A34A', gridLine: '#140F1E3C',
+};
+
 export class Color2 {
+  private static palette(): Palette {
+    return ThemeStore.isLight() ? DAYLIGHT : ORBITAL;
+  }
+
   /** 底层画布：全屏渐变的两端都取自这一族，避免发灰。 */
-  static readonly canvas: string = '#070B18';
-  static readonly canvasDeep: string = '#0A1020';
+  static get canvas(): string { return Color2.palette().canvas; }
+  static get canvasDeep(): string { return Color2.palette().canvasDeep; }
   /** 一级卡片表面。 */
-  static readonly surface: string = '#101828';
+  static get surface(): string { return Color2.palette().surface; }
   /** 抬升表面：输入框、次级按钮。 */
-  static readonly raised: string = '#18233A';
+  static get raised(): string { return Color2.palette().raised; }
   /** 1px 内高光描边。 */
-  static readonly hairline: string = '#1AFFFFFF';
+  static get hairline(): string { return Color2.palette().hairline; }
   /** 分割线。 */
-  static readonly separator: string = '#14FFFFFF';
+  static get separator(): string { return Color2.palette().separator; }
 
   /** 主文字。 */
-  static readonly label: string = '#F2F5FC';
+  static get label(): string { return Color2.palette().label; }
   /** 次文字。 */
-  static readonly labelSecondary: string = '#8E9BB5';
+  static get labelSecondary(): string { return Color2.palette().labelSecondary; }
   /** 三级文字：仅用于极弱提示。 */
-  static readonly labelTertiary: string = '#5C6880';
+  static get labelTertiary(): string { return Color2.palette().labelTertiary; }
 
   /** 唯一强调色。 */
-  static readonly accent: string = '#5B8DEF';
+  static get accent(): string { return Color2.palette().accent; }
   /** 强调色按下态。 */
-  static readonly accentPressed: string = '#4A78D6';
+  static get accentPressed(): string { return Color2.palette().accentPressed; }
   /** 强调色淡背景（选中胶囊）。 */
-  static readonly accentSoft: string = '#265B8DEF';
+  static get accentSoft(): string { return Color2.palette().accentSoft; }
 
   /** 状态语义。 */
-  static readonly ok: string = '#3DD68C';
-  static readonly warn: string = '#F5A524';
-  static readonly danger: string = '#F2555A';
+  static get ok(): string { return Color2.palette().ok; }
+  static get warn(): string { return Color2.palette().warn; }
+  static get danger(): string { return Color2.palette().danger; }
+  /** 弹层遮罩。 */
+  static get scrim(): string { return Color2.palette().scrim; }
+  /** 底栏 / 悬浮条背景。 */
+  static get bar(): string { return Color2.palette().bar; }
+  /** 危险语义淡背景（红色错误条）。 */
+  static get dangerSoft(): string { return Color2.palette().dangerSoft; }
+  /** 成功语义淡背景（保活徽章）。 */
+  static get okSoft(): string { return Color2.palette().okSoft; }
+  /** 图表网格线。 */
+  static get gridLine(): string { return Color2.palette().gridLine; }
 
   /** 兼容旧引用：全部映射到新 Token，避免遗漏。 */
-  static readonly void: string = '#070B18';
-  static readonly deep: string = '#0A1020';
-  static readonly surfaceAlt: string = '#18233A';
-  static readonly outline: string = '#1AFFFFFF';
-  static readonly star: string = '#5B8DEF';
-  static readonly nebula: string = '#8E9BB5';
-  static readonly comet: string = '#5B8DEF';
-  static readonly aurora: string = '#3DD68C';
-  static readonly alert: string = '#F2555A';
-  static readonly text: string = '#F2F5FC';
-  static readonly textDim: string = '#8E9BB5';
+  static get void(): string { return Color2.palette().canvas; }
+  static get deep(): string { return Color2.palette().canvasDeep; }
+  static get surfaceAlt(): string { return Color2.palette().raised; }
+  static get outline(): string { return Color2.palette().hairline; }
+  static get star(): string { return Color2.palette().accent; }
+  static get nebula(): string { return Color2.palette().labelSecondary; }
+  static get comet(): string { return Color2.palette().accent; }
+  static get aurora(): string { return Color2.palette().ok; }
+  static get alert(): string { return Color2.palette().danger; }
+  static get text(): string { return Color2.palette().label; }
+  static get textDim(): string { return Color2.palette().labelSecondary; }
 }
 
 /** 字号层级：一屏只允许一个 display 尺寸。 */
@@ -86,18 +171,18 @@ export class Motion {
 }
 
 export class Sky {
-  static readonly void: string = Color2.canvas;
-  static readonly deep: string = Color2.canvasDeep;
-  static readonly surface: string = Color2.surface;
-  static readonly surfaceAlt: string = Color2.raised;
-  static readonly outline: string = Color2.hairline;
-  static readonly star: string = Color2.accent;
-  static readonly nebula: string = Color2.labelSecondary;
-  static readonly comet: string = Color2.accent;
-  static readonly aurora: string = Color2.ok;
-  static readonly alert: string = Color2.danger;
-  static readonly text: string = Color2.label;
-  static readonly textDim: string = Color2.labelSecondary;
+  static get void(): string { return Color2.canvas; }
+  static get deep(): string { return Color2.canvasDeep; }
+  static get surface(): string { return Color2.surface; }
+  static get surfaceAlt(): string { return Color2.raised; }
+  static get outline(): string { return Color2.hairline; }
+  static get star(): string { return Color2.accent; }
+  static get nebula(): string { return Color2.labelSecondary; }
+  static get comet(): string { return Color2.accent; }
+  static get aurora(): string { return Color2.ok; }
+  static get alert(): string { return Color2.danger; }
+  static get text(): string { return Color2.label; }
+  static get textDim(): string { return Color2.labelSecondary; }
 }
 
 export class Dimens {
