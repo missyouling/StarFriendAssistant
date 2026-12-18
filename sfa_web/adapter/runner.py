@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 import traceback
@@ -41,6 +42,70 @@ DEFAULT_STAR_BUNDLE = "com.atomicservice.6917586830203553346"
 SETTINGS_TTL_SECONDS = 2.0
 # 日志展示用东八区：容器默认 UTC，直接 strftime 会慢 8 小时
 SHANGHAI_OFFSET_SECONDS = 8 * 3600
+
+# Gate 8F：待确认批次记录（上游 farm_pending.json）与「任务已结束」伴随标记。
+# 任务线程退出时若仍有 pending，写伴随标记；下一次用户主动启动新任务时据此清理，
+# 避免已停止历史任务的残留记录永久锁死新任务（FarmBatchConflict）。
+PENDING_FILE_NAME = "farm_pending.json"
+PENDING_ENDED_MARKER = "farm_pending_ended.json"
+
+
+def _pending_window_seconds(minutes: Any) -> float:
+    """pending 安全窗口：至少 10 分钟，且不超过 2 个作物周期。"""
+    try:
+        cycle = float(minutes) * 60.0
+    except (TypeError, ValueError):
+        cycle = 0.0
+    return max(600.0, cycle * 2.0)
+
+
+def cleanup_stale_pending(data_dir: str | Path, crop_name: str, minutes: Any,
+                          log: Callable[[str], None]) -> bool:
+    """新任务启动阶段清理过期/跨会话/作物不一致的残留 pending。
+
+    保留同设备同作物、安全窗口内且无「已结束」标记的 pending，
+    继续交给上游 resume_pending 做保守核对（不重放旧批次）。
+    """
+    root = Path(data_dir)
+    pending_path = root / PENDING_FILE_NAME
+    marker_path = root / PENDING_ENDED_MARKER
+    if not pending_path.exists():
+        if marker_path.exists():
+            try:
+                marker_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+    reason = ""
+    try:
+        pending = json.loads(pending_path.read_text(encoding="utf-8"))
+        if not isinstance(pending, dict):
+            reason = "记录格式异常"
+        elif marker_path.exists():
+            reason = "来自已停止的历史任务"
+        else:
+            recorded_crop = str(pending.get("crop") or "")
+            if crop_name and recorded_crop and recorded_crop != crop_name:
+                reason = f"作物名称不一致（记录 {recorded_crop}，本次 {crop_name}）"
+            else:
+                try:
+                    started = float(pending.get("started_at"))
+                except (TypeError, ValueError):
+                    started = 0.0
+                window = _pending_window_seconds(minutes)
+                if started <= 0 or time.time() - started > window:
+                    reason = f"记录已超过安全窗口（{int(window)} 秒）"
+    except (OSError, ValueError, TypeError) as exc:
+        reason = f"记录无法解析（{type(exc).__name__}）"
+    if not reason:
+        return False
+    for path in (pending_path, marker_path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    log(f"已清理上次中断遗留的待确认批次记录（{reason}），按当前画面重新开始。")
+    return True
 
 
 def _shanghai_hms(stamp: int) -> str:
@@ -303,6 +368,16 @@ class TaskManager:
         config_options = self._farm_options(session.user_id)
         options = {**config_options, **runtime_only}
         session.log(f"任务启动，参数：{options}")
+        # Gate 8F：清理上次中断/已结束历史任务遗留的过期 pending，避免 FarmBatchConflict 永久锁死。
+        try:
+            cleanup_stale_pending(
+                session.data_dir,
+                str(options.get("crop_name", "") or ""),
+                options.get("minutes", 0),
+                session.log,
+            )
+        except Exception as exc:  # noqa: BLE001 - 清理失败不阻断启动
+            session.log(f"清理过期待确认批次记录失败（忽略）：{type(exc).__name__}: {exc}")
         awake = None
         awake_key = None
         star_bundle: str = ""
@@ -370,6 +445,8 @@ class TaskManager:
                 friend_interval_ms=100,
                 settings_provider=dynamic_settings,
                 slow_mode=bool(options.get("slow_mode", False)),
+                # Gate 8F：4.3 KB 线性网格分类器默认开启（满作物遮挡补识别）
+                grid_model_beta=bool(options.get("grid_model_beta", True)),
                 # v0.2.55 的 FarmRunner 已移除 resume_current_garden 参数；
                 # 「按当前花园状态继续」改由上游的 pending 记录机制自动完成。
                 seedbar_scroll_speed=int(options.get("seedbar_scroll_speed", 600)),
@@ -1008,6 +1085,19 @@ class TaskManager:
                 if not session.message or session.message == "正在停止":
                     session.message = "已停止"
             session.ended_at = time.time()
+            # Gate 8F：任务线程退出且磁盘仍留有 pending → 写「已结束」伴随标记，
+            # 下次用户主动启动新任务时清理，不再把历史批次当成当前待确认批次。
+            try:
+                pending_path = session.data_dir / PENDING_FILE_NAME
+                if pending_path.exists():
+                    marker = session.data_dir / PENDING_ENDED_MARKER
+                    marker.write_text(
+                        json.dumps({"ended_at": session.ended_at, "status": session.status},
+                                   ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+            except Exception:  # noqa: BLE001 - 标记失败不影响任务收尾
+                pass
             session.log(f"任务结束，耗时 {session.ended_at - started:.0f} 秒")
 
     def _tunnel_address(self, user_id: int) -> str:

@@ -4,6 +4,7 @@
   1. 11 项图标模板按「设备指纹 + 截图尺寸」读写（friend_icons.IconLibrary）
   2. 新设备体检（device_preflight.check_device_preflight，只读，不点按手机）
   3. 重新识别页面位置（复用 v0.2.52 的 page_redetect 基准图 + 当前帧比对）
+  4. 一键清除作物栏自动定位缓存（Gate 8F，page_positions.clear_runtime_tray）
 
 Gate 2 只落后端能力；Web 端完整页面留到 Gate 4 统一精修。
 """
@@ -182,3 +183,34 @@ async def pages_redetect(request: Request):
     except Exception as exc:  # noqa: BLE001
         return fail(f"页面识别失败：{type(exc).__name__}: {exc}", 502)
     return ok(pages=scores, best=scores[0]["key"] if scores else None)
+
+
+# ---------------------------------------------------------------- 清除作物栏自动定位缓存
+
+@router.post("/seedbar/clear")
+async def seedbar_cache_clear(request: Request):
+    """一键清除作物栏自动定位缓存（runtime_tray），不触碰手动校准与已确认布局。"""
+    user = deps.actor_user(request)
+    device_row = _device_row(user["id"])
+    if device_row is None:
+        return fail("尚未绑定设备", 404)
+    dev = None
+    try:
+        dev = _open_device(user["id"], device_row)
+        positions = dev.page_positions("farm_seedbar")
+        removed = bool(positions.clear_runtime_tray())
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    except Exception as exc:  # noqa: BLE001
+        status = 502 if type(exc).__name__ in (
+            "DeviceNotReady", "DeviceLocked", "FarmDeviceLocked") else 500
+        return fail(f"清除作物栏缓存失败：{type(exc).__name__}: {exc}", status)
+    finally:
+        if dev is not None:
+            try:
+                dev.close()
+            except Exception:  # noqa: BLE001
+                pass
+    if removed:
+        return ok(removed=True, msg="已清除作物栏自动定位缓存，下次识别将重新定位作物栏")
+    return ok(removed=False, msg="没有可清除的作物栏自动定位缓存")

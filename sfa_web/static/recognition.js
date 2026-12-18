@@ -148,6 +148,20 @@
     $('btn-seed-capture').addEventListener('click', function () {
       if (window.SfaCalibrate) { window.SfaCalibrate.seed(); }
     });
+    $('btn-seedbar-clear').addEventListener('click', function () {
+      var note = $('cal-note');
+      note.textContent = '正在清除作物栏自动定位缓存…';
+      api('/api/v1/recognition/seedbar/clear', { method: 'POST', body: {} }).then(function (r) {
+        var d = r.body || {};
+        if (!d.ok) {
+          note.textContent = '清除失败：' + (d.msg || '未知错误');
+          return;
+        }
+        note.textContent = d.msg || (d.removed ? '已清除作物栏自动定位缓存' : '没有可清除的作物栏自动定位缓存');
+      }).catch(function () {
+        note.textContent = '网络异常，清除作物栏缓存请求未完成';
+      });
+    });
     $('btn-samples').addEventListener('click', function () {
       if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }
     });

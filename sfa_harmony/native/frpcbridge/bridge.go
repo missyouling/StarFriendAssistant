@@ -168,7 +168,10 @@ func renderConfig(cfg StartConfig) string {
 	if cfg.User != "" {
 		b.WriteString(fmt.Sprintf("user = %q\n", cfg.User))
 	}
-	if cfg.Token != "" {
+	// Gate 8F：纯插件模式（存在 metadatas.token / metadatas.secret）时忽略残留的全局 auth.token，
+	// 否则新 frps（无静态 token）会报 "token in login doesn't match token from configuration"。
+	pluginAuth := cfg.Metadatas["token"] != "" || cfg.Metadatas["secret"] != ""
+	if cfg.Token != "" && !pluginAuth {
 		b.WriteString("auth.method = \"token\"\n")
 		b.WriteString(fmt.Sprintf("auth.token = %q\n", cfg.Token))
 	}

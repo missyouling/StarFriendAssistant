@@ -364,8 +364,7 @@ def test_harmony_keepalive_dual_independent_switches_and_multimode():
     for token in ("geoLocationManager.isLocationEnabled()",
                   "abilityAccessCtrl.createAtManager()",
                   "requestPermissionsFromUser(",
-                  "APPROXIMATELY_LOCATION", "ohos.permission.LOCATION",
-                  "LOCATION_IN_BACKGROUND",
+                  "APPROXIMATELY_LOCATION", "LOCATION_IN_BACKGROUND",
                   "geoLocationManager.on('locationChange'",
                   "PowerConsumptionScenario.LOW_POWER_CONSUMPTION",
                   "geoLocationManager.off('locationChange')",
@@ -431,8 +430,8 @@ def test_harmony_index_migrates_legacy_and_applies_immediately():
 
 def test_version_0_2_7_and_manuals_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000008' in app
-    assert '"versionName": "0.2.7"' in app
+    assert '"versionCode": 1000009' in app
+    assert '"versionName": "0.2.8"' in app
     doc1 = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8E", "keep_alive_audio", "keep_alive_location",
                   "音频 + 定位", "状态栏定位图标", "不上报", "错误码", "回弹",

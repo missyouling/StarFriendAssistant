@@ -20,7 +20,7 @@ const BUFFER_SECONDS: number = 2;
 const DITHER_AMPLITUDE: number = 1;
 const VOLUME: number = 0.001;
 /** 定位保活：极低频上报（秒），仅维持 LOCATION 长时任务活跃，不上报坐标。 */
-const LOCATION_INTERVAL_SECONDS: number = 10;
+const LOCATION_INTERVAL_SECONDS: number = 30;
 /** 与 module.json5 backgroundModes / 多模式长时任务 bgModes 字符串一致。 */
 const BG_MODE_AUDIO: string = 'audioPlayback';
 const BG_MODE_LOCATION: string = 'location';
@@ -55,9 +55,12 @@ export class KeepAliveStatus {
  *    ['audioPlayback','location']）；
  *  - 音频路径延续 Gate 5 稳定写法：AVSession + 8kHz ±1 底噪 PCM + AudioRenderer，
  *    绝不调用混音并发会话 API 或静音模式开关；
- *  - 定位路径：检查系统定位开关 → 立即弹窗申请模糊定位 + 精确位置 → 申请后台定位 →
- *    geoLocationManager.on('locationChange', 低频低功耗) 真实挂起定位回调（状态栏出现
- *    定位图标）；回调仅心跳计数，不读取任何位置字段、不打印、不落盘、不上报；
+ *  - 定位路径（Gate 8F）：检查系统定位开关 → 立即弹窗仅申请并校验模糊定位
+ *    APPROXIMATELY_LOCATION（鸿蒙 NEXT 默认关闭精确位置且无「始终允许」按钮，不再强求
+ *    精确位置 ohos.permission.LOCATION）→ geoLocationManager.on('locationChange',
+ *    低频低功耗) 真实挂起定位回调（状态栏出现定位图标）；回调仅心跳计数，不读取任何
+ *    位置字段、不打印、不落盘、不上报；后台定位受限时通过 requestPermissionOnSetting
+ *    温和引导系统设置，绝不以缺少精确位置阻断；
  *  - 零静默吞错：任何失败都通过 promptAction.showToast 展示真实原因（含系统错误码），
  *    并把失败模式持久化回弹为关闭；状态与真实运行态一致。
  */
@@ -278,6 +281,9 @@ export class KeepAlive {
       if (firstCode === 0) {
         firstCode = KeepAlive.errorCode(error as Object);
       }
+      if (wantLocation && locationOk) {
+        await KeepAlive.guideBackgroundLocationSetting(context);
+      }
       await KeepAlive.cleanupResources(context);
       const detail: string = errors.join('；');
       const failed: string = await KeepAlive.rollbackAndToast(
@@ -307,6 +313,7 @@ export class KeepAlive {
           } catch (taskError) {
             locationOk = false;
             errors.push(KeepAlive.formatError('定位长时任务更新', taskError as Object));
+            await KeepAlive.guideBackgroundLocationSetting(context);
             await KeepAlive.stopBackgroundSafe(context);
           }
         } else {
@@ -540,30 +547,25 @@ export class KeepAlive {
   // ---------------------------------------------------------------- 定位长任务保活
   private static async requestLocationPermissions(context: common.UIAbilityContext): Promise<void> {
     const manager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
-    const foreground: Permissions[] = [
-      'ohos.permission.APPROXIMATELY_LOCATION',
-      'ohos.permission.LOCATION',
-    ];
-    const foregroundResult = await manager.requestPermissionsFromUser(context, foreground);
-    let foregroundAllGranted: boolean = foregroundResult.authResults.length > 0;
-    for (let i = 0; i < foregroundResult.authResults.length; i++) {
-      if (foregroundResult.authResults[i] !== 0) {
-        foregroundAllGranted = false;
-      }
+    // Gate 8F：只申请并校验模糊定位 APPROXIMATELY_LOCATION。
+    // 鸿蒙 NEXT 弹窗默认关闭「精确位置」且无「始终允许」按钮；定位长任务只需模糊定位即可工作，
+    // 不再强求精确位置 ohos.permission.LOCATION（用户选「仅使用期间允许」或「始终允许」均视为通过）。
+    const approximate: Permissions[] = ['ohos.permission.APPROXIMATELY_LOCATION'];
+    const result = await manager.requestPermissionsFromUser(context, approximate);
+    const granted: boolean = result.authResults.length > 0 && result.authResults[0] === 0;
+    if (!granted) {
+      throw new Error('需要授予「模糊定位」权限（选择「仅使用期间允许」或「始终允许」即可）');
     }
-    if (!foregroundAllGranted) {
-      throw new Error('需要同时授予「模糊定位」与「精确位置」权限，当前未全部授权');
-    }
-    const background: Permissions[] = ['ohos.permission.LOCATION_IN_BACKGROUND'];
-    const backgroundResult = await manager.requestPermissionsFromUser(context, background);
-    let backgroundGranted: boolean = false;
-    for (let i = 0; i < backgroundResult.authResults.length; i++) {
-      if (backgroundResult.authResults[i] === 0) {
-        backgroundGranted = true;
-      }
-    }
-    if (!backgroundGranted) {
-      throw new Error('需要授予「始终允许使用定位」后台定位权限');
+  }
+
+  /** 后台定位受限时的温和引导：仅尝试拉起系统设置页，不作为阻断条件。 */
+  private static async guideBackgroundLocationSetting(context: common.UIAbilityContext): Promise<void> {
+    try {
+      const manager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+      await manager.requestPermissionOnSetting(context, ['ohos.permission.LOCATION_IN_BACKGROUND']);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'requestPermissionOnSetting failed: %{public}s',
+        KeepAlive.formatError('后台定位设置引导', error as Object));
     }
   }
 
@@ -589,7 +591,13 @@ export class KeepAlive {
         hilog.info(DOMAIN, TAG, '定位回调已激活（仅心跳计数，不读取坐标）');
       }
     };
-    geoLocationManager.on('locationChange', request, listener);
+    try {
+      geoLocationManager.on('locationChange', request, listener);
+    } catch (error) {
+      // 后台定位限制：温和拉起系统设置页引导，随后仍按真实错误 toast 并回弹开关
+      await KeepAlive.guideBackgroundLocationSetting(context);
+      throw error as Error;
+    }
     KeepAlive.locationListening = true;
   }
 

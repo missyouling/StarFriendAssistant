@@ -24,6 +24,9 @@ DEFAULTS: dict[str, Any] = {
     "auto_recover": True,
     "close_star_after_planting": False,
     "slow_mode": False,
+    # Gate 8F：重新开放 4.3 KB 超轻量线性分类器（180 维权重 + 毫秒级、零内存压力），
+    # 在满作物遮挡导致原生检测不确定时补识别地块，减少 15/16 抖动。
+    "grid_model_beta": True,
     "running": False,                  # 运行态，不参与表单
 }
 
@@ -54,7 +57,7 @@ def normalize(value: dict[str, Any] | None) -> dict[str, Any]:
     out["custom_name"] = name.strip()[:30] if isinstance(name, str) else ""
 
     for key in ("device_batch", "auto_open", "auto_recover", "close_star_after_planting",
-                "slow_mode", "order_auto_submit", "running"):
+                "slow_mode", "order_auto_submit", "grid_model_beta", "running"):
         out[key] = bool(src.get(key, DEFAULTS[key]))
 
     # 选了作物但没填成熟时间 → 按 PRESETS 自动回填（与桌面端联动一致）；
@@ -101,4 +104,5 @@ def runner_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
         "auto_recover": cfg.get("auto_recover", True),
         "close_star_after_planting": cfg.get("close_star_after_planting", False),
         "slow_mode": cfg.get("slow_mode", False),
+        "grid_model_beta": cfg.get("grid_model_beta", True),
     }

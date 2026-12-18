@@ -26,9 +26,12 @@ def test_defaults_include_retained_keys_only():
     for key in ("crop", "minutes", "click_interval_ms", "seedbar_scroll_speed",
                 "order_scroll_speed", "order_interval_ms", "order_auto_submit",
                 "custom_name", "device_batch", "auto_open", "auto_recover",
-                "close_star_after_planting", "slow_mode", "running"):
+                "close_star_after_planting", "slow_mode", "running",
+                "grid_model_beta"):
         assert key in farm_config.DEFAULTS, f"缺少保留键 {key}"
-    for key in ("grid_model_beta", "local_model_diagnostics", "overlay_when_star_closed",
+    # Gate 8F：4.3 KB 线性网格分类器重新开放，默认开启
+    assert farm_config.DEFAULTS["grid_model_beta"] is True
+    for key in ("local_model_diagnostics", "overlay_when_star_closed",
                 "keep_screen_on", "resume_current_garden", "friend_harvest",
                 "friend_harvest_high"):
         assert key not in farm_config.DEFAULTS, f"弃用键仍存在于默认值: {key}"
@@ -69,6 +72,7 @@ def test_runner_kwargs_contains_every_retained_option():
         "order_interval_ms": 250, "order_auto_submit": False,
         "device_batch": False, "auto_open": False, "auto_recover": False,
         "close_star_after_planting": True, "slow_mode": True,
+        "grid_model_beta": True,
     }
     for key, value in expected.items():
         assert kwargs.get(key) == value, f"{key} 未穿透: {kwargs.get(key)!r}"
@@ -76,12 +80,15 @@ def test_runner_kwargs_contains_every_retained_option():
 
 def test_deprecated_keys_are_dropped_by_normalize():
     cfg = farm_config.normalize({
-        "grid_model_beta": True, "local_model_diagnostics": True,
+        "grid_model_beta": False, "local_model_diagnostics": True,
         "overlay_when_star_closed": True, "keep_screen_on": True,
         "resume_current_garden": True, "friend_harvest": True,
         "friend_harvest_high": True, "click_interval_ms": 600,
     })
-    for key in ("grid_model_beta", "local_model_diagnostics", "overlay_when_star_closed",
+    # Gate 8F：grid_model_beta 不再是弃用键，可显式关闭；默认开启
+    assert cfg["grid_model_beta"] is False
+    assert farm_config.normalize({})["grid_model_beta"] is True
+    for key in ("local_model_diagnostics", "overlay_when_star_closed",
                 "keep_screen_on", "resume_current_garden", "friend_harvest",
                 "friend_harvest_high"):
         assert key not in cfg
@@ -166,6 +173,7 @@ def test_farm_options_reads_config_center_not_legacy(env, tmp_path):
     assert options["auto_recover"] is False
     assert options["close_star_after_planting"] is True
     assert options["slow_mode"] is True
+    assert options["grid_model_beta"] is True
 
 
 def test_run_passes_config_center_values_to_farm_runner(env, tmp_path, monkeypatch):
@@ -246,6 +254,7 @@ def test_run_passes_config_center_values_to_farm_runner(env, tmp_path, monkeypat
     manager._run(session, {})
     kwargs = captured["kwargs"]
     assert kwargs["click_interval"] == pytest.approx(0.3)
+    assert kwargs["grid_model_beta"] is True
     assert kwargs["auto_open"] is False
     assert kwargs["device_batch"] is False
     assert kwargs["slow_mode"] is True

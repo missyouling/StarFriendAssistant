@@ -39,14 +39,16 @@ func TestRenderConfigSetsPoolCountFour(t *testing.T) {
 }
 
 func TestRenderConfigFields(t *testing.T) {
-	body := renderConfig(baseConfig())
+	// legacy 模式：没有 plugin metadatas，才允许写全局 auth.token
+	cfg := baseConfig()
+	cfg.Metadatas = nil
+	body := renderConfig(cfg)
 	for _, want := range []string{
 		`serverAddr = "sky.mozuiapp.com"`,
 		"serverPort = 10001",
 		`user = "u1"`,
 		`auth.token = "global-token-xyz"`,
 		"transport.tls.enable = true",
-		`metadatas.secret = "device-secret-abc"`,
 		`remotePort = 10002`,
 		`localPort = 15555`,
 		`metadatas.user = "u1"`,
@@ -57,6 +59,23 @@ func TestRenderConfigFields(t *testing.T) {
 	}
 	if strings.Contains(body, "auth.method") == false {
 		t.Fatal("带 token 时必须同时写 auth.method")
+	}
+}
+
+func TestRenderConfigPluginModeIgnoresStaleGlobalToken(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Metadatas = map[string]string{"secret": "device-secret-abc", "token": "sfat_device_token"}
+	body := renderConfig(cfg)
+	if strings.Contains(body, "auth.token") || strings.Contains(body, "auth.method") {
+		t.Fatalf("纯插件模式不得写入全局 auth.token\n%s", body)
+	}
+	for _, want := range []string{
+		`metadatas.secret = "device-secret-abc"`,
+		`metadatas.token = "sfat_device_token"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("插件模式配置缺少 %q\n%s", want, body)
+		}
 	}
 }
 
@@ -220,23 +239,25 @@ func TestRenderConfigCarriesTunnelTokenAndTLS(t *testing.T) {
 		`metadatas.secret = "s3cr3t"`,
 		`metadatas.token = "sfat_abc"`,
 		"transport.tls.enable = true",
-		`auth.token = "legacy-global"`,
 		`user = "u1"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("renderConfig 缺少 %q://n%s", want, body)
 		}
 	}
-	// 兼容旧版：不传 token 时仍渲染 secret 与 legacy auth.token
+	// Gate 8F：纯插件模式存在 metadatas.token/secret 时忽略残留的全局 auth.token
+	if strings.Contains(body, "auth.token") {
+		t.Fatalf("纯插件模式不得写入旧全局 auth.token://n%s", body)
+	}
+	// legacy 兼容：没有 plugin metadatas 时才写全局 auth.token
 	legacy := renderConfig(StartConfig{
 		ServerAddr: "frp.example.test", ServerPort: 7000, User: "u1",
-		Token: "legacy-global", Metadatas: map[string]string{"secret": "s3cr3t"},
-		RemotePort: 10002, LocalPort: 12345,
+		Token: "legacy-global", RemotePort: 10002, LocalPort: 12345,
 	})
 	if !strings.Contains(legacy, `auth.token = "legacy-global"`) {
 		t.Fatalf("旧版 auth.token 兼容被破坏:\n%s", legacy)
 	}
-	if strings.Contains(legacy, "metadatas.token") {
-		t.Fatalf("未传 token 不应渲染 metadatas.token://n%s", legacy)
+	if strings.Contains(legacy, "metadatas.") {
+		t.Fatalf("legacy 模式不应渲染 metadatas://n%s", legacy)
 	}
 }

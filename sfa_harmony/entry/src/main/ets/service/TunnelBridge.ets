@@ -25,7 +25,6 @@ export class TunnelBridge {
     config.server_port = safe.server_port;
     config.user = safe.user;
     config.secret = safe.secret;
-    config.token = safe.token;
     config.tls = safe.tls;
     config.remote_port = safe.remote_port;
     config.local_ip = safe.local_ip.length > 0 ? safe.local_ip : '127.0.0.1';
@@ -40,6 +39,10 @@ export class TunnelBridge {
     } else if (safe.tunnel_token.length > 0) {
       loginMetas.token = safe.tunnel_token;
     }
+    // Gate 8F：纯插件模式（存在 metadatas.token / secret）下忽略本地旧缓存里残留的
+    // 非空全局 auth.token —— 新 frps 无静态 token，带 auth.token 会直接报 token mismatch 被拒。
+    const pluginMode: boolean = loginMetas.token.length > 0 || loginMetas.secret.length > 0;
+    config.token = pluginMode ? '' : safe.token;
     config.metadatas = loginMetas;
     config.proxy_metadatas = safe.proxy_metadatas;
 

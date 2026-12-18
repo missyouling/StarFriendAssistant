@@ -4327,7 +4327,11 @@ class FarmRunner:
         image = self.detect_daily_grid(image)
         if (self._pending_batch_recenter_grid is not None
                 and list(map(tuple, self.vision.grid)) != self._pending_batch_recenter_grid):
-            raise FarmBatchConflict('复位后的网格编号与待确认批次不一致，未进行任何收种。')
+            # Gate 8F：复位后遮挡解除可能识别出更多地块（如 15 → 16），旧 pending 坐标已不适用；
+            # 不抛 FarmBatchConflict 死锁，清理过期待确认记录，交回主循环按当前实测继续、不重放旧批次。
+            self.log(f'复位后的网格编号与待确认批次不一致（记录 {len(self._pending_batch_recenter_grid)} 块，'
+                     f'当前 {len(self.vision.grid)} 块）；已清理过期待确认记录，不重放旧批次，按当前画面继续。')
+            self.clear_pending()
         count = len(self.vision.grid)
         if not 1 <= count <= MAX_DEVICE_BATCH:
             raise FarmNeedsReview('已解锁地块数量无效。')
@@ -4429,6 +4433,13 @@ class FarmRunner:
         same_crop = pending['crop'] == self.crop_name
         if self.verify_pending_after_reconnect and (not same_grid or not same_crop):
             raise FarmBatchConflict('无线重连后，上次待确认批次与当前地块或作物设置不一致。')
+        if not same_crop:
+            # Gate 8F：作物配置已变化，旧批次不再适用；实地抽查后清理过期记录并交回主循环。
+            state, response, basket = self.inspect_batch_samples(image)
+            self.log(f'待确认记录作物（{pending["crop"]}）与当前配置（{self.crop_name}）不一致，'
+                     '不重放旧批次；已清理过期记录，按当前画面继续。')
+            self.clear_pending()
+            return state, response, basket
 
         first = None
         if phase == '播种' and same_grid and same_crop:
@@ -4454,6 +4465,15 @@ class FarmRunner:
                     self.log('同设备同地块的游戏倒计时已到期，本次抽查确认成熟，接续收获。')
                     return state, response, basket
         state, response, basket = self.inspect_batch_samples(image, first_probe=first)
+        if not same_grid:
+            # Gate 8F：仅因遮挡恢复导致当前识别地块数与旧记录不同（如 15 → 16）时，旧批次坐标不再适用；
+            # 实地抽查已确认当前可操作状态（空地 / 生长中 / 已成熟），安全清理过期记录并按当前实测继续。
+            state_label = {'empty': '空地', 'growing': '生长中', 'mature': '已成熟'}.get(state, state)
+            recorded = len(pending.get('grid') or [])
+            self.log(f'待确认批次地块数已变化（记录 {recorded} 块，当前 {len(self.vision.grid)} 块），'
+                     f'实地抽查确认当前为{state_label}；不重放旧批次，已清理过期记录并按当前画面继续。')
+            self.clear_pending()
+            return state, response, basket
         if phase == '收获' and state == 'mature':
             raise FarmBatchConflict('当前状态仍可能重复收获，本轮不会重复点击。')
         if phase == '播种' and state == 'empty':

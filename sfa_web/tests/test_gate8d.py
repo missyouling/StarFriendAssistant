@@ -57,8 +57,7 @@ def test_harmony_dual_keepalive_audio_stable_and_location_mode():
                   "LOCATION_INTERVAL_SECONDS",
                   "abilityAccessCtrl.createAtManager()",
                   "requestPermissionsFromUser(",
-                  "APPROXIMATELY_LOCATION", "ohos.permission.LOCATION",
-                  "LOCATION_IN_BACKGROUND",
+                  "APPROXIMATELY_LOCATION", "LOCATION_IN_BACKGROUND",
                   "geoLocationManager.isLocationEnabled()",
                   "geoLocationManager.on('locationChange'",
                   "PowerConsumptionScenario.LOW_POWER_CONSUMPTION",
@@ -239,8 +238,8 @@ def test_web_menu_pages_have_no_big_heading(client, helpers):
 # ================================================================ 5) 版本 / 手册
 def test_version_0_2_6():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000008' in app
-    assert '"versionName": "0.2.7"' in app
+    assert '"versionCode": 1000009' in app
+    assert '"versionName": "0.2.8"' in app
 
 
 def test_manual_01_synced_for_gate8d():
