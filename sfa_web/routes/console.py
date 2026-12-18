@@ -73,13 +73,16 @@ async def connect_legacy(request: Request):
 
 @router.get("/status")
 async def status_page(request: Request):
-    """服务状态默认主页：与鸿蒙 App 连接页同层级、同配色、同视觉语言。"""
+    """服务状态默认主页：与鸿蒙 App 连接页同层级、同配色、同视觉语言。
+
+    未绑定用户也必须可直达（200 + 扫码绑定二维码）：仅 `/app` 根入口做首次分流，
+    这里绝不 303 回 `/app/onboarding`，否则会与向导页 A3 形成跳转死循环。
+    """
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    if not tunnel.is_bound(user["id"]):
-        return RedirectResponse("/app/onboarding", status_code=303)
 
+    bound = tunnel.is_bound(user["id"])
     device = tunnel.device_for(user["id"]) or tunnel.allocate_port(user["id"])
     ticket = tunnel.issue_ticket(user["id"])
     link = tunnel.link_status(user["id"])
@@ -88,6 +91,7 @@ async def status_page(request: Request):
         "status.html",
         user=user,
         device=device,
+        bound=bound,
         ticket=ticket,
         status=link,
         last_seen_text=_fmt_ts((link.get("device") or {}).get("last_seen_at")),

@@ -276,11 +276,12 @@ def online(remote_port: int) -> bool:
 def link_status(user_id: int) -> dict:
     device = device_for(user_id)
     if not device:
-        return {"state": "unbound", "online": False, "device": None}
+        return {"state": "unbound", "online": False, "bound": False, "device": None}
     up = online(device["remote_port"])
     return {
         "state": "online" if up else "waiting",
         "online": up,
+        "bound": is_bound(user_id),
         "device": {
             "id": device["id"],
             "name": device["name"],

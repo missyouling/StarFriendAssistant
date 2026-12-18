@@ -49,15 +49,17 @@
     // 返回体由 /api/v1/link/status 提供：{ ok, state, online, device, server_time }
     if (!data || typeof data.online !== 'boolean') return;
     var online = data.online;
+    // 未绑定（含仅有占位设备的账号）：明确显示「未绑定 / 等待扫码绑定」
+    var bound = data.bound === true || (data.bound === undefined && data.state !== 'unbound');
 
     if (badge) {
       badge.className = 'badge ' + (online ? 'online' : 'waiting');
     }
-    setText('stateBadgeText', online ? '在线' : '等待手机上线');
-    setText('stateTitle', online ? '隧道在线' : '等待手机上线');
+    setText('stateBadgeText', online ? '在线' : (bound ? '等待手机上线' : '等待扫码绑定'));
+    setText('stateTitle', online ? '隧道在线' : (bound ? '等待手机上线' : '等待扫码绑定'));
     var dot = document.getElementById('stateDot');
     if (dot) dot.className = 'hero-dot ' + (online ? 'on' : 'wait');
-    setText('stateBind', data.state === 'unbound' ? '未绑定' : '已绑定');
+    setText('stateBind', bound ? '已绑定' : '未绑定');
     setState('stateLocal', online ? '运行中' : '未启动', online);
     setState('stateServer', online ? '在线' : '离线', online);
 

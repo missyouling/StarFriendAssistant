@@ -16,6 +16,32 @@ const ALIAS_TUNNEL: string = 'sfa.tunnel';
  * AssetStore 由系统托管密钥，App 被卸载即清除，符合最小暴露原则。
  */
 export class Credential {
+  /**
+   * 鉴权世代（Gate 8C 热修 0.2.5）：每次保存新凭证、清空凭证或发起重新扫码前
+   * 单调 +1。ApiClient 在请求发起时记录世代，401 KICKED_OUT 返回时若世代已变，
+   * 说明是扫码前的过期在途请求，静默丢弃，绝不清空刚保存的新凭据。
+   */
+  private static authEpoch: number = 0;
+  /** 进程内最新凭据镜像，供 ApiClient 二次校验在途请求的 token 是否仍为当前凭证。 */
+  private static tokenCache: string = '';
+
+  static currentAuthEpoch(): number {
+    return Credential.authEpoch;
+  }
+
+  static bumpAuthEpoch(): number {
+    Credential.authEpoch += 1;
+    return Credential.authEpoch;
+  }
+
+  static rememberToken(token: string): void {
+    Credential.tokenCache = token;
+  }
+
+  static latestToken(): string {
+    return Credential.tokenCache;
+  }
+
   private static toUint8(text: string): Uint8Array {
     return new util.TextEncoder().encodeInto(text);
   }
@@ -25,6 +51,9 @@ export class Credential {
   }
 
   static async save(token: string, tunnel: TunnelParams): Promise<void> {
+    // 先推进世代并刷新内存镜像，再落盘：窗口期内旧在途请求的 401 不会误伤新凭据
+    Credential.bumpAuthEpoch();
+    Credential.rememberToken(token);
     await Credential.put(ALIAS_TOKEN, token);
     await Credential.put(ALIAS_TUNNEL, JSON.stringify(tunnel));
   }
@@ -96,6 +125,9 @@ export class Credential {
   }
 
   static async clear(): Promise<void> {
+    // 清空前先推进世代：其他在途请求立即变为过期，不会在清理后再次误判/弹窗
+    Credential.bumpAuthEpoch();
+    Credential.rememberToken('');
     await Credential.remove(ALIAS_TOKEN);
     await Credential.remove(ALIAS_TUNNEL);
   }

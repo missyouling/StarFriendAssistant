@@ -14,15 +14,15 @@
       <div class="panel-body">
         <div class="hero-line">
           <span class="hero-dot {{ 'on' if status.online else 'wait' }}" id="stateDot" aria-hidden="true"></span>
-          <h2 class="hero-title" id="stateTitle">{{ '隧道在线' if status.online else '等待手机上线' }}</h2>
+          <h2 class="hero-title" id="stateTitle">{{ '隧道在线' if status.online else ('等待手机上线' if bound else '等待扫码绑定') }}</h2>
           <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
-            <span class="dot"></span><span id="stateBadgeText">{{ '在线' if status.online else '等待手机上线' }}</span>
+            <span class="dot"></span><span id="stateBadgeText">{{ '在线' if status.online else ('等待手机上线' if bound else '等待扫码绑定') }}</span>
           </span>
         </div>
         <div class="status-cols">
           <div class="status-col">
             <span class="k">绑定</span>
-            <span class="v" id="stateBind">已绑定</span>
+            <span class="v" id="stateBind">{{ '已绑定' if bound else '未绑定' }}</span>
           </div>
           <div class="status-col">
             <span class="k">本地</span>

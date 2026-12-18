@@ -180,6 +180,10 @@ export struct FarmTab {
   /** 被其他设备顶号：停止本地隧道、清凭据、弹窗提示。返回 true 表示已处理。 */
   private handleKickedOut(error: Object): boolean {
     const text: string = (error as Error).message;
+    // Gate 8C 热修（0.2.5）：重绑/清空前的过期在途响应静默丢弃，不算顶号
+    if (text.indexOf('STALE_AUTH') >= 0) {
+      return false;
+    }
     if (text.indexOf('KICKED_OUT') < 0) {
       return false;
     }
@@ -328,6 +332,10 @@ export struct FarmTab {
         return;
       }
       const text: string = Redactor.clean((error as Error).message);
+      if (text.indexOf('STALE_AUTH') >= 0) {
+        this.busy = false;
+        return;
+      }
       if (text.includes('409')) {
         await this.loadConfig();
         promptAction.showToast({ message: '已同步最新设置', duration: 1800, bottom: '18vp' });

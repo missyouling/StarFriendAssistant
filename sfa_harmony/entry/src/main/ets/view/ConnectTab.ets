@@ -431,6 +431,11 @@ export struct ConnectTab {
   /** 被其他设备顶号：停止本地隧道、清除绑定凭证，并弹窗告知（只提示一次）。 */
   private handleKickedOut(error: Object): void {
     const text: string = (error as Error).message;
+    // Gate 8C 热修（0.2.5）：重绑前发出的过期在途请求（世代/token 已变）静默丢弃，
+    // 绝不清空刚保存的新凭证、绝不弹窗自踢。
+    if (text.indexOf('STALE_AUTH') >= 0) {
+      return;
+    }
     if (text.indexOf('KICKED_OUT') < 0) {
       return;
     }
@@ -438,6 +443,7 @@ export struct ConnectTab {
       return;
     }
     this.kickedNotified = true;
+    this.stopPolling();
     try {
       TunnelBridge.stop();
     } catch (e) {
@@ -656,6 +662,13 @@ export struct ConnectTab {
   }
 
   private async bindFromTicket(ticket: string): Promise<void> {
+    // Gate 8C 热修（0.2.5）：发起 claim 前先停止旧轮询并推进鉴权世代，
+    // 扫码前已发出的 metrics/poll/ping 稍后返回 401 KICKED_OUT 时会被 ApiClient
+    // 判定为过期在途请求（STALE_AUTH）静默忽略，不会自踢刚保存的新凭据。
+    this.stopPolling();
+    this.fastRetries = 0;
+    this.api.beginRebind();
+    this.kickedNotified = false;
     this.detail = '正在兑换配对凭据…';
     try {
       const result = await this.api.claim(ticket);
@@ -682,6 +695,14 @@ export struct ConnectTab {
       this.refreshTick += 1;
     } catch (error) {
       this.detail = '绑定失败：' + Redactor.clean((error as Error).message);
+      if (this.paired) {
+        // claim 失败时旧凭据仍有效：从加密存储恢复内存 token 后恢复轮询
+        const token: string | null = await Credential.token();
+        if (token !== null) {
+          this.api.setToken(token);
+        }
+        this.startPolling();
+      }
     }
   }
 

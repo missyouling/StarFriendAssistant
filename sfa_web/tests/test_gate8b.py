@@ -76,10 +76,10 @@ def test_home_routes_unbound_to_onboarding(client, helpers):
     resp = client.get("/app", follow_redirects=False)
     assert resp.status_code == 303
     assert resp.headers["location"] == "/app/onboarding"
-    # 未绑定直接访问 /app/status 也会被带回连接向导
+    # 热修 0.2.5：未绑定用户主动点击「服务状态」必须 200 展示扫码绑定二维码，绝不 303 回向导
     status = client.get("/app/status", follow_redirects=False)
-    assert status.status_code == 303
-    assert status.headers["location"] == "/app/onboarding"
+    assert status.status_code == 200
+    assert 'class="qr-plate"' in status.text
 
 
 def test_home_routes_bound_to_status_and_connect_compat(client, helpers):

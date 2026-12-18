@@ -1,6 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
+import { Credential } from './Credential';
 import {
   ClaimResult, EventPollResponse, FarmConfig, FarmSchema, LinkStatus, LogsResponse, Metrics,
   ModuleConfig, ModuleConfigResponse, PingBody, ResetTokenResponse, TaskResponse, TunnelParams,
@@ -29,6 +30,23 @@ export class ApiClient {
 
   setToken(token: string): void {
     this.token = token;
+    Credential.rememberToken(token);
+  }
+
+  /** 当前鉴权世代（单一真相源在 Credential）。 */
+  authEpoch(): number {
+    return Credential.currentAuthEpoch();
+  }
+
+  /**
+   * 发起重新扫码 claim 前调用：推进鉴权世代并清空进程内旧 token 镜像，
+   * 使此前发出的在途请求以及 claim 窗口内续发的请求都不再携带/命中旧凭据。
+   * 配合 request() 的世代校验，旧响应返回 401 KICKED_OUT 时会被识别为 STALE_AUTH 静默丢弃。
+   */
+  beginRebind(): number {
+    this.token = '';
+    Credential.rememberToken('');
+    return Credential.bumpAuthEpoch();
   }
 
   setBase(base: string | undefined): void {
@@ -43,12 +61,16 @@ export class ApiClient {
     body?: string,
     acceptSse: boolean = false,
   ): Promise<string> {
+    // Gate 8C 热修（0.2.5）：在请求真正发出前固定本次请求所属的鉴权世代与 token。
+    // 响应回来时若当前世代/token 已变化，说明这是重绑前的过期在途请求。
+    const reqEpoch: number = Credential.currentAuthEpoch();
+    const reqToken: string = this.token;
     const client: http.HttpRequest = http.createHttp();
     try {
       // ArkTS 不允许 Record 字面量作类型；http 模块接受 Object，用显式类承载
       const headers: RequestHeaders = new RequestHeaders();
-      if (this.token.length > 0) {
-        headers.Authorization = 'Bearer ' + this.token;
+      if (reqToken.length > 0) {
+        headers.Authorization = 'Bearer ' + reqToken;
       }
       if (acceptSse) {
         headers.Accept = 'text/event-stream';
@@ -66,8 +88,15 @@ export class ApiClient {
       const response: http.HttpResponse = await client.request(this.base + path, options);
       const text: string = typeof response.result === 'string' ? response.result : '';
       if (response.responseCode < 200 || response.responseCode >= 300) {
-        // Gate 7B：被其他设备顶号时服务端返回 401 + KICKED_OUT，抛出可识别错误码
+        // Gate 7B：被其他设备顶号时服务端返回 401 + KICKED_OUT，抛出可识别错误码。
+        // Gate 8C 热修（0.2.5）：必须先校验世代与 token，避免旧在途请求把刚重绑的新凭证自踢清空。
         if (response.responseCode === 401 && text.indexOf('KICKED_OUT') >= 0) {
+          const epochStale: boolean = reqEpoch !== Credential.currentAuthEpoch();
+          const tokenStale: boolean = reqToken.length === 0
+            || reqToken !== Credential.latestToken();
+          if (epochStale || tokenStale) {
+            throw new Error('STALE_AUTH');
+          }
           throw new Error('KICKED_OUT');
         }
         throw new Error('HTTP ' + response.responseCode + ' ' + Redactor.clean(text).slice(0, 120));
