@@ -3,7 +3,7 @@ name: sfa-web ci
 # 只处理 sfa-web 分支，避免与上游 main 的发布流程相互触发。
 on:
   push:
-    branches: ["sfa-web"]
+    branches: ["sfa-web", "sfa-harmony"]
   workflow_dispatch:
 
 concurrency:
