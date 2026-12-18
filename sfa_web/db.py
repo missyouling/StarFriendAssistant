@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS devices (
     last_seen_at INTEGER NOT NULL DEFAULT 0,
     total_online_seconds INTEGER NOT NULL DEFAULT 0,
     total_down_bytes     INTEGER NOT NULL DEFAULT 0,
+    app_version_code     INTEGER NOT NULL DEFAULT 0,
+    app_version_name     TEXT    NOT NULL DEFAULT '',
     revoked_at   INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL
 );
@@ -212,7 +214,7 @@ def init() -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """幂等列迁移：旧库补上累计在线时长与累计下行流量两列（v2）。"""
+    """幂等列迁移：旧库补累计在线/下行流量（v2）与客户端版本列（v3）。"""
     cols = {row[1] for row in conn.execute("PRAGMA table_info(devices)").fetchall()}
     if "total_online_seconds" not in cols:
         conn.execute(
@@ -221,6 +223,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "total_down_bytes" not in cols:
         conn.execute(
             "ALTER TABLE devices ADD COLUMN total_down_bytes INTEGER NOT NULL DEFAULT 0"
+        )
+    if "app_version_code" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN app_version_code INTEGER NOT NULL DEFAULT 0"
+        )
+    if "app_version_name" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN app_version_name TEXT NOT NULL DEFAULT ''"
         )
 
 

@@ -95,6 +95,27 @@
       </div>
     </section>
 
+    <section class="panel" id="clientReleasePanel">
+      <div class="panel-head">
+        <h2>客户端版本与远程升级</h2>
+        <span class="spacer"></span>
+        <span class="badge" id="relBadge">--</span>
+      </div>
+      <div class="panel-body">
+        <div class="meta"><span>服务端最新包</span><span id="relLatest">读取中…</span></div>
+        <div class="meta"><span>手机当前版本</span><span id="relDevice">旧版客户端</span></div>
+        <div class="meta"><span>升级进度</span><span id="relStatus">空闲</span></div>
+        <div class="meta"><span>最近更新</span><span id="relTime">尚无</span></div>
+        <div class="notice" id="relNotice">
+          推送安装期间手机端鸿蒙星空会被重启，隧道会短暂断开约 10～30 秒后自动重连。请勿在种植执行中升级。
+        </div>
+        <div class="row">
+          <button class="btn primary-solid" type="button" id="btnPushUpgrade">推送最新客户端到手机</button>
+          <span class="hint" id="relHint"></span>
+        </div>
+      </div>
+    </section>
+
     <section class="panel">
       <div class="panel-head"><h2>绑定步骤</h2></div>
       <div class="panel-body">
@@ -116,4 +137,5 @@
 </div>
 {% endblock %}
 {% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>
-<script src="/static/monitor.js?v={{ asset_ver }}"></script>{% endblock %}
+<script src="/static/monitor.js?v={{ asset_ver }}"></script>
+<script src="/static/release.js?v={{ asset_ver }}"></script>{% endblock %}
