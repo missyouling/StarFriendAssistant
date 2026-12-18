@@ -39,5 +39,6 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
+        # Gate 7C 防爆盘：单容器日志上限 20MB × 3 份，超出自动轮转
+        max-size: "20m"
         max-file: "3"

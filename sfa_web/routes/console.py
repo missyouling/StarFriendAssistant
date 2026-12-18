@@ -67,6 +67,20 @@ async def connect(request: Request):
     )
 
 
+@router.get("/onboarding")
+async def onboarding_page(request: Request):
+    """双通道新手向导：通道 A 星友助手（UDID 自动签发）+ 通道 B 备用 frp助手。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    helper_url = config.get().frp_helper_url
+    return ui.render(
+        request, "onboarding.html", user=user, active="onboarding",
+        frp_helper_url=helper_url,
+        frp_qr_svg=qr.svg(helper_url) if helper_url else "",
+    )
+
+
 @router.get("/farm")
 async def farm_page(request: Request):
     """自动种植控制台。数据全部由 /api/v1/* 异步拉取，页面只负责骨架。"""

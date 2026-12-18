@@ -21,6 +21,7 @@ from .. import (
     events,
     farm_config,
     features,
+    heartbeat,
     mailer,
     security,
     store,
@@ -146,11 +147,13 @@ async def link_status(request: Request):
 
 
 class LinkPingIn(BaseModel):
-    """设备心跳可选上报：增量统计与客户端版本（旧客户端不传即兼容）。"""
+    """设备心跳可选上报：增量统计、客户端版本与往返延迟（旧客户端不传即兼容）。"""
     online_seconds: int = Field(default=0, ge=0, le=86400)
     down_bytes: int = Field(default=0, ge=0, le=(1 << 40))
     app_version_code: int = Field(default=0, ge=0, le=10**9)
     app_version_name: str = Field(default="", max_length=32)
+    # Gate 7C：客户端测得的上一次心跳真实往返耗时（毫秒），用于 Uptime Kuma 风格延迟条
+    rtt_ms: int = Field(default=0, ge=0, le=60000)
 
 
 @router.post("/link/ping")
@@ -162,6 +165,8 @@ async def link_ping(request: Request, body: LinkPingIn | None = None):
     if payload.app_version_code or payload.app_version_name:
         upgrade.record_device_version(device["id"], payload.app_version_code,
                                       payload.app_version_name)
+    # Gate 7C：每次心跳落一条延迟采样（Uptime Kuma 风格竖条数据源）
+    heartbeat.record(device["id"], ok=True, rtt_ms=payload.rtt_ms)
     return ok(server_time=db.now(), mail_ready=mailer.ready())
 
 
@@ -425,6 +430,7 @@ async def metrics(request: Request):
     last_seen = (link.get("device") or {}).get("last_seen_at", 0) or 0
     session_online = max(0, db.now() - last_seen) if (last_seen and link.get("online")) else 0
     upgrade_info = upgrade.upgrade_snapshot(user["id"], device, task)
+    hb_info = heartbeat.snapshot(int((device or {}).get("id") or 0))
     return ok(
         tunnel_online=bool(link.get("online")),
         online_devices=1 if link.get("online") else 0,
@@ -444,6 +450,7 @@ async def metrics(request: Request):
         total_down_bytes=int((device or {}).get("total_down_bytes", 0) or 0),
         **sysinfo,
         **upgrade_info,
+        **hb_info,
     )
 
 

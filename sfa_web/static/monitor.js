@@ -64,11 +64,10 @@
     var cpuEl = $('monCpu');
     if (cpuEl) { cpuEl.textContent = cpu.toFixed(1) + ' %'; }
     var memEl = $('monMem');
-    if (memEl) { memEl.textContent = memUsed.toFixed(1) + ' MB'; }
+    if (memEl) { memEl.textContent = memUsed.toFixed(1) + ' MB / ' + memPct.toFixed(1) + '%'; }
     var cpuLegend = $('monCpuLegend');
     if (cpuLegend) { cpuLegend.textContent = fmtRatePct(cpu); }
-    var memLegend = $('monMemLegend');
-    if (memLegend) { memLegend.textContent = fmtRatePct(memPct); }
+    paintHeartbeats(d);
 
     var session = $('monSession');
     if (session) {
@@ -132,6 +131,52 @@
     ctx.stroke();
   }
 
+  /* ---------------------------------------------------------------- Uptime Kuma 风格延迟条 */
+  var HB_SLOTS = 40;
+
+  function hbLevel(item) {
+    if (!item || item.ok === false) { return 'down'; }
+    var rtt = Number(item.rtt_ms) || 0;
+    if (rtt <= 0) { return 'ok'; }
+    if (rtt <= 350) { return 'ok'; }
+    if (rtt <= 1200) { return 'warn'; }
+    return 'down';
+  }
+
+  function paintHeartbeats(d) {
+    var bars = $('hbBars');
+    if (!bars) { return; }
+    var list = Array.isArray(d.heartbeat_history) ? d.heartbeat_history.slice(-HB_SLOTS) : [];
+    var html = '';
+    var pad = Math.max(0, HB_SLOTS - list.length);
+    for (var p = 0; p < pad; p++) {
+      html += '<span class="hb-bar empty" title="暂无采样"></span>';
+    }
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      var lv = item.level || hbLevel(item);
+      var rtt = Number(item.rtt_ms) || 0;
+      var tip = (item.ok === false ? '断连/超时' : '正常') + ' · ' + (rtt > 0 ? rtt + ' ms' : '未测延迟');
+      html += '<span class="hb-bar ' + lv + '" title="' + tip + '"></span>';
+    }
+    bars.innerHTML = html;
+
+    var rttEl = $('hbRtt');
+    if (rttEl) {
+      var last = Number(d.last_rtt_ms) || 0;
+      rttEl.textContent = last > 0 ? ('RTT ' + last + ' ms') : 'RTT -- ms';
+    }
+    var uptimeEl = $('hbUptime');
+    if (uptimeEl) {
+      var pct = Number(d.heartbeat_uptime_pct);
+      uptimeEl.textContent = '在线率 ' + (isFinite(pct) ? pct.toFixed(1) : '--') + '%';
+    }
+    var winEl = $('hbWindow');
+    if (winEl) {
+      winEl.textContent = '最近 ' + (list.length || 0) + ' / ' + HB_SLOTS + ' 次心跳';
+    }
+  }
+
   function draw() {
     if (!ctx) { return; }
     resize();
@@ -153,25 +198,18 @@
     }
 
     if (history.length < 2) { return; }
+    // 只画服务端 CPU 一条曲线；内存只在下方 KPI 以数字展示（Gate 7C）
     var cpuMax = 100;
-    var memMax = 100;
     for (var i = 0; i < history.length; i++) {
       var c = Number(history[i].cpu_pct) || 0;
-      var m = Number(history[i].mem_pct) || 0;
       if (c > cpuMax) { cpuMax = c; }
-      if (m > memMax) { memMax = m; }
     }
     cpuMax = Math.min(100, cpuMax * 1.1);
-    memMax = Math.min(100, memMax * 1.1);
     if (cpuMax <= 0) { cpuMax = 100; }
-    if (memMax <= 0) { memMax = 100; }
 
     var accent = cssVar('--accent', '#5B8DEF');
-    var gold = cssVar('--gold', '#F5B942');
     drawSeries(history, function (p) { return Number(p.cpu_pct) || 0; },
       cpuMax, accent, w, h, ratio);
-    drawSeries(history, function (p) { return Number(p.mem_pct) || 0; },
-      memMax, gold, w, h, ratio);
   }
 
   function poll() {

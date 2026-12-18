@@ -67,11 +67,23 @@
       </div>
       <div class="panel-body">
         <div class="legend">
-          <span class="legend-item"><i class="swatch accent"></i>CPU <b class="mono" id="monCpuLegend">--%</b></span>
-          <span class="legend-item"><i class="swatch gold"></i>内存 <b class="mono" id="monMemLegend">--%</b></span>
+          <span class="legend-item"><i class="swatch accent"></i>服务端 CPU <b class="mono" id="monCpuLegend">--%</b></span>
         </div>
         <div class="canvas-wrap">
-          <canvas id="monCanvas" height="132" aria-label="服务端 CPU 与内存实时曲线"></canvas>
+          <canvas id="monCanvas" height="132" aria-label="服务端 CPU 实时曲线"></canvas>
+        </div>
+        <div class="hb-panel" id="hbPanel">
+          <div class="hb-head">
+            <span class="hb-title">服务端 ↔ 手机延迟心跳</span>
+            <span class="hb-metric mono" id="hbRtt">RTT -- ms</span>
+            <span class="hb-metric muted mono" id="hbUptime">在线率 --%</span>
+          </div>
+          <div class="hb-bars" id="hbBars" role="img" aria-label="最近心跳延迟竖条"></div>
+          <div class="hb-foot">
+            <span>较早</span>
+            <span id="hbWindow">最近 40 次心跳</span>
+            <span>最新</span>
+          </div>
         </div>
         <div class="kpi-grid">
           <div class="kpi">
@@ -88,10 +100,10 @@
           </div>
           <div class="kpi">
             <span class="kpi-label">内存占用</span>
-            <span class="kpi-value mono" id="monMem">0.0 MB</span>
+            <span class="kpi-value mono" id="monMem">0.0 MB / 0.0%</span>
           </div>
         </div>
-        <p class="monitor-note">数据来自服务端 /api/v1/metrics 实时采样（约 2.5 秒一点，保留最近 60 点），仅本页在前台时刷新。</p>
+        <p class="monitor-note">数据来自服务端 /api/v1/metrics 实时采样（约 2.5 秒一点，保留最近 60 点）；延迟竖条为每次心跳的真实往返耗时，仅本页在前台时刷新。</p>
       </div>
     </section>
 
@@ -117,7 +129,11 @@
     </section>
 
     <section class="panel">
-      <div class="panel-head"><h2>绑定步骤</h2></div>
+      <div class="panel-head">
+        <h2>绑定步骤</h2>
+        <span class="spacer"></span>
+        <a class="btn ghost sm" href="/app/onboarding">新手向导（含备用接入）</a>
+      </div>
       <div class="panel-body">
         <ol class="steps">
           <li>在手机安装「鸿蒙星友助手」，并允许自启动、后台活动与保持网络连接。</li>

@@ -1,10 +1,22 @@
 /** 与 sfa_web /api/v1/* 对齐的数据结构。ArkTS 要求全部显式声明，禁用 Record 索引签名。 */
+import { asArray, asBool, asNumber, asString } from '../common/Safe';
 
 /** frpc 的 metadatas：user/secret/token 三个键，显式建模。 */
 export class Metas {
   user: string = '';
   secret: string = '';
   token: string = '';
+
+  static normalize(raw: Metas | undefined | null): Metas {
+    const out: Metas = new Metas();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.user = asString(raw.user);
+    out.secret = asString(raw.secret);
+    out.token = asString(raw.token);
+    return out;
+  }
 }
 
 export class TunnelParams {
@@ -22,12 +34,47 @@ export class TunnelParams {
   tunnel_token: string = '';
   /** frpc 顶层 metadatas（Login 回调读 content.metas）：secret + token。 */
   metadatas: Metas = new Metas();
+
+  /**
+   * 防御性归一化（Gate 7C）：无论 JSON 来自旧版 AssetStore 还是服务端，
+   * 缺字段/类型错/嵌套 null 一律补齐为安全默认值，绝不留下 undefined。
+   */
+  static normalize(raw: TunnelParams | undefined | null): TunnelParams {
+    const out: TunnelParams = new TunnelParams();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.server = asString(raw.server);
+    out.server_port = asNumber(raw.server_port, 0);
+    out.user = asString(raw.user);
+    out.secret = asString(raw.secret);
+    out.token = asString(raw.token);
+    out.tls = asBool(raw.tls);
+    out.remote_port = asNumber(raw.remote_port, 0);
+    out.local_ip = asString(raw.local_ip);
+    out.hdc_port = asNumber(raw.hdc_port, 0);
+    out.proxy_metadatas = Metas.normalize(raw.proxy_metadatas);
+    out.tunnel_token = asString(raw.tunnel_token);
+    out.metadatas = Metas.normalize(raw.metadatas);
+    return out;
+  }
 }
 
 export class ClaimResult {
   api_base: string = '';
   device_token: string = '';
   tunnel: TunnelParams = new TunnelParams();
+
+  static normalize(raw: ClaimResult | undefined | null): ClaimResult {
+    const out: ClaimResult = new ClaimResult();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.api_base = asString(raw.api_base);
+    out.device_token = asString(raw.device_token);
+    out.tunnel = TunnelParams.normalize(raw.tunnel);
+    return out;
+  }
 }
 
 export class DeviceInfo {
@@ -50,6 +97,20 @@ export class TaskSnapshot {
   phase: string = '';
   running: boolean = false;
   started_at: number = 0;
+
+  static normalize(raw: TaskSnapshot | undefined | null): TaskSnapshot {
+    const out: TaskSnapshot = new TaskSnapshot();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.status = asString(raw.status) || 'idle';
+    out.message = asString(raw.message);
+    out.error = asString(raw.error);
+    out.phase = asString(raw.phase);
+    out.running = asBool(raw.running);
+    out.started_at = asNumber(raw.started_at, 0);
+    return out;
+  }
 }
 
 export class Capacity {
@@ -189,6 +250,84 @@ export class Metrics {
   has_update: boolean = false;
   latest_release: LatestRelease = new LatestRelease();
   upgrade: UpgradeState = new UpgradeState();
+  /** 心跳延迟采样（Gate 7C）：最近 40 条 {at, ok, rtt_ms, level} 与汇总。 */
+  heartbeat_history: HeartbeatPoint[] = [];
+  last_rtt_ms: number = 0;
+  heartbeat_uptime_pct: number = 100;
+
+  /** 服务端响应归一化：缺字段一律补默认值，绝不让 UI 读到 undefined。 */
+  static normalize(raw: Metrics | undefined | null): Metrics {
+    const out: Metrics = new Metrics();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.tunnel_online = asBool(raw.tunnel_online);
+    out.online_devices = asNumber(raw.online_devices, 0);
+    out.parallel = asNumber(raw.parallel, 0);
+    out.parallel_max = asNumber(raw.parallel_max, 0);
+    out.current_action = asString(raw.current_action) || '空闲';
+    out.farm_enabled = asBool(raw.farm_enabled);
+    out.business_active = asBool(raw.business_active);
+    out.farm_revision = asNumber(raw.farm_revision, 0);
+    out.phase = asString(raw.phase);
+    out.tunnel_state = asString(raw.tunnel_state);
+    out.remote_port = asNumber(raw.remote_port, 0);
+    out.last_seen_at = asNumber(raw.last_seen_at, 0);
+    out.session_online_seconds = asNumber(raw.session_online_seconds, 0);
+    out.total_online_seconds = asNumber(raw.total_online_seconds, 0);
+    out.total_down_bytes = asNumber(raw.total_down_bytes, 0);
+    out.server_cpu_pct = asNumber(raw.server_cpu_pct, 0);
+    out.server_mem_used_mb = asNumber(raw.server_mem_used_mb, 0);
+    out.server_mem_total_mb = asNumber(raw.server_mem_total_mb, 0);
+    out.server_mem_pct = asNumber(raw.server_mem_pct, 0);
+    const points: ServerMetricPoint[] = asArray(raw.server_metrics_history);
+    const safePoints: ServerMetricPoint[] = [];
+    for (const item of points) {
+      if (item === undefined || item === null) {
+        continue;
+      }
+      const point: ServerMetricPoint = new ServerMetricPoint();
+      point.at = asNumber(item.at, 0);
+      point.cpu_pct = asNumber(item.cpu_pct, 0);
+      point.mem_used_mb = asNumber(item.mem_used_mb, 0);
+      point.mem_total_mb = asNumber(item.mem_total_mb, 0);
+      point.mem_pct = asNumber(item.mem_pct, 0);
+      safePoints.push(point);
+    }
+    out.server_metrics_history = safePoints;
+    out.task = TaskSnapshot.normalize(raw.task);
+    out.app_version_code = asNumber(raw.app_version_code, 0);
+    out.app_version_name = asString(raw.app_version_name);
+    out.has_update = asBool(raw.has_update);
+    out.latest_release = LatestRelease.normalize(raw.latest_release);
+    out.upgrade = UpgradeState.normalize(raw.upgrade);
+    const beats: HeartbeatPoint[] = asArray(raw.heartbeat_history);
+    const safeBeats: HeartbeatPoint[] = [];
+    for (const item of beats) {
+      if (item === undefined || item === null) {
+        continue;
+      }
+      const beat: HeartbeatPoint = new HeartbeatPoint();
+      beat.at = asNumber(item.at, 0);
+      beat.ok = asBool(item.ok);
+      beat.rtt_ms = asNumber(item.rtt_ms, 0);
+      beat.level = asString(item.level) || (beat.ok ? 'ok' : 'down');
+      safeBeats.push(beat);
+    }
+    out.heartbeat_history = safeBeats;
+    out.last_rtt_ms = asNumber(raw.last_rtt_ms, 0);
+    out.heartbeat_uptime_pct = asNumber(raw.heartbeat_uptime_pct, 100);
+    return out;
+  }
+}
+
+/** 单次心跳延迟采样（Gate 7C，Uptime Kuma 风格竖条的数据点）。 */
+export class HeartbeatPoint {
+  at: number = 0;
+  ok: boolean = true;
+  rtt_ms: number = 0;
+  /** ok / warn / down，由服务端按阈值给出；缺省时按 ok+rtt 推断。 */
+  level: string = 'ok';
 }
 
 /** 服务端版本库里的最新安装包元数据。 */
@@ -201,6 +340,22 @@ export class LatestRelease {
   size_bytes: number = 0;
   release_notes: string = '';
   updated_at: number = 0;
+
+  static normalize(raw: LatestRelease | undefined | null): LatestRelease {
+    const out: LatestRelease = new LatestRelease();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.available = asBool(raw.available);
+    out.version_code = asNumber(raw.version_code, 0);
+    out.version_name = asString(raw.version_name);
+    out.bundle_name = asString(raw.bundle_name);
+    out.sha256 = asString(raw.sha256);
+    out.size_bytes = asNumber(raw.size_bytes, 0);
+    out.release_notes = asString(raw.release_notes);
+    out.updated_at = asNumber(raw.updated_at, 0);
+    return out;
+  }
 }
 
 /** 远程升级进度状态。 */
@@ -208,6 +363,17 @@ export class UpgradeState {
   status: string = 'idle';
   message: string = '';
   updated_at: number = 0;
+
+  static normalize(raw: UpgradeState | undefined | null): UpgradeState {
+    const out: UpgradeState = new UpgradeState();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.status = asString(raw.status) || 'idle';
+    out.message = asString(raw.message);
+    out.updated_at = asNumber(raw.updated_at, 0);
+    return out;
+  }
 }
 
 /** linkPing 请求体（ArkTS 禁无类型对象字面量，显式建模）。 */
@@ -216,6 +382,8 @@ export class PingBody {
   down_bytes: number = 0;
   app_version_code: number = 0;
   app_version_name: string = '';
+  /** Gate 7C：上一次心跳真实往返耗时（毫秒），供服务端记录延迟条。 */
+  rtt_ms: number = 0;
 }
 
 export class UpgradePushResponse {

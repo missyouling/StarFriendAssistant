@@ -80,6 +80,18 @@ class Settings:
     allowed_origins: tuple[str, ...] = ()
     dev_fixed_code_emails: tuple[str, ...] = ()
     dev_fixed_code: str = ""
+    # ---- 新手向导 / 备用接入 / AGC 自动签发（Gate 7C）----
+    # frp 助手应用市场下载地址（可配置二维码内容）；留空时页面只展示文字指引
+    frp_helper_url: str = ""
+    # AGC Connect API（Provisioning）自动签发：全部来自环境变量，缺任一项即降级为人工队列
+    agc_client_id: str = ""
+    agc_client_secret: str = ""
+    agc_app_id: str = ""
+    agc_profile_id: str = ""
+    agc_resign_cmd: str = ""
+    # 可选覆盖 AGC 接口地址（代理/测试环境用），留空走华为官方地址
+    agc_api_base: str = ""
+    agc_token_url: str = ""
 
 
 _S: Settings | None = None
@@ -126,6 +138,14 @@ def _build() -> Settings:
         hdc_bin=_str("SFA_HDC", ""),
         ocr_bin=_str("SFA_OCR", ""),
         hdc_port_base=_int("SFA_HDC_PORT_BASE", 20000),
+        frp_helper_url=_str("SFA_FRP_HELPER_URL", ""),
+        agc_client_id=_str("AGC_CLIENT_ID", ""),
+        agc_client_secret=_str("AGC_CLIENT_SECRET", ""),
+        agc_app_id=_str("AGC_APP_ID", ""),
+        agc_profile_id=_str("AGC_PROFILE_ID", ""),
+        agc_resign_cmd=_str("AGC_RESIGN_CMD", ""),
+        agc_api_base=_str("AGC_API_BASE", ""),
+        agc_token_url=_str("AGC_TOKEN_URL", ""),
     )
 
 

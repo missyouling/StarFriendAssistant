@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS devices (
     app_version_code     INTEGER NOT NULL DEFAULT 0,
     app_version_name     TEXT    NOT NULL DEFAULT '',
     tunnel_token_hash    TEXT    NOT NULL DEFAULT '',
+    tunnel_token_plain   TEXT    NOT NULL DEFAULT '',
     revoked_reason       TEXT    NOT NULL DEFAULT '',
     rebind_count         INTEGER NOT NULL DEFAULT 0,
     rebind_window_at     INTEGER NOT NULL DEFAULT 0,
@@ -154,6 +155,32 @@ CREATE TABLE IF NOT EXISTS kicked_tokens (
     reason     TEXT    NOT NULL DEFAULT 'KICKED_OUT',
     created_at INTEGER NOT NULL
 );
+
+-- 心跳延迟采样（Gate 7C）：每次 /link/ping 记一条，每设备只保留最近 40 条，
+-- 供连接页绘制 Uptime Kuma 风格延迟竖条与在线率。
+CREATE TABLE IF NOT EXISTS heartbeats (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id  INTEGER NOT NULL,
+    ok         INTEGER NOT NULL DEFAULT 1,
+    rtt_ms     INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS heartbeats_device ON heartbeats(device_id, id);
+
+-- 新手向导 UDID 登记与 AGC 自动签发请求（Gate 7C）：udid 唯一，重复提交幂等。
+CREATE TABLE IF NOT EXISTS sign_requests (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    device_id  INTEGER NOT NULL DEFAULT 0,
+    udid       TEXT    NOT NULL UNIQUE,
+    status     TEXT    NOT NULL DEFAULT 'queued',
+    message    TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS sign_requests_user ON sign_requests(user_id, id);
 """
 
 
@@ -258,6 +285,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "rebind_window_at" not in cols:
         conn.execute(
             "ALTER TABLE devices ADD COLUMN rebind_window_at INTEGER NOT NULL DEFAULT 0"
+        )
+    # v5：frp-toml 需要能重新给出当前 tunnel_token 明文（旧列只存哈希）。
+    # 只存本机生成的高熵随机值，不落任何全局主密码；重置时立即轮换。
+    if "tunnel_token_plain" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN tunnel_token_plain TEXT NOT NULL DEFAULT ''"
         )
     ev_cols = {row[1] for row in conn.execute("PRAGMA table_info(config_events)").fetchall()}
     if "origin_client_id" not in ev_cols:

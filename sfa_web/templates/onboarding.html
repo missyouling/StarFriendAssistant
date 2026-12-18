@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}新手向导 · {{ app_name }}{% endblock %}
+{% block heading %}新手向导{% endblock %}
+
+{% block content %}
+<div class="onboarding-layout">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>第 1 步 · 通用准备</h2>
+      <span class="spacer"></span>
+      <span class="badge">两台手机都先做这一步</span>
+    </div>
+    <div class="panel-body">
+      <ol class="steps">
+        <li>在手机「设置 → 关于手机」连续点击版本号 7 次，打开「开发者模式」。</li>
+        <li>进入「开发者选项」，打开「无线调试」；如用数据线，同时打开「USB 调试」。</li>
+        <li>手机弹出「是否允许 USB 调试 / 无线调试」授权框时，勾选「始终信任」并点「允许」。</li>
+        <li>保持手机与电脑处于同一 Wi-Fi，并关闭「锁屏后断开无线调试」类省电选项。</li>
+      </ol>
+      <div class="notice">
+        授权弹窗一旦点「取消」或「拒绝」，后续所有连接都会失败；请回到开发者选项点「撤销 USB 调试授权」后重新插线重来。
+      </div>
+    </div>
+  </section>
+
+  <div class="onboarding-channels">
+    <section class="panel channel-card" id="channelA">
+      <div class="panel-head">
+        <h2>通道 A · 专属星友助手 App</h2>
+        <span class="spacer"></span>
+        <span class="badge online">推荐</span>
+      </div>
+      <div class="panel-body">
+        <p class="channel-lead">专属 App 自动完成扫码绑定、隧道保活与配置同步，只需要先登记一次手机 UDID。</p>
+
+        <h3 class="sub">A1 · 获取手机 UDID（两种方式任选）</h3>
+        <div class="two-col tight">
+          <div class="mini-card">
+            <div class="mini-title">方式一：批处理脚本（Windows 最快）</div>
+            <p class="mini-text">下载工具包，解压后双击「获取手机UDID.bat」，脚本会读取 64 位 UDID 并自动复制到剪贴板。</p>
+            <a class="btn primary-solid" href="/api/v1/tools/udid-helper.zip" id="btnUdidZip" download>下载 UDID 工具包</a>
+          </div>
+          <div class="mini-card">
+            <div class="mini-title">方式二：卓易通查看原生 UDID</div>
+            <p class="mini-text">打开卓易通 → 我的 → 设备信息 → 复制「设备标识」，得到 64 位原生 UDID。无需电脑。</p>
+          </div>
+        </div>
+
+        <h3 class="sub">A2 · 录入 64 位 UDID</h3>
+        <div class="row">
+          <input class="input mono" id="udidInput" type="text" maxlength="64" autocomplete="off"
+                 spellcheck="false" placeholder="粘贴 64 位 UDID（仅字母与数字）" aria-label="64 位 UDID">
+          <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交并自动签发</button>
+        </div>
+        <div class="hint" id="udidHint">提交后服务端会把设备加入调试 Profile 并重签安装包；重复提交同一 UDID 不会重复占额度。</div>
+        <div class="udid-status" id="udidStatus" hidden>
+          <span class="badge" id="udidBadge">--</span>
+          <span id="udidMessage"></span>
+        </div>
+
+        <h3 class="sub">A3 · 下载安装并扫码绑定</h3>
+        <ol class="steps">
+          <li>安装最新「鸿蒙星友助手」；若已安装旧版，直接覆盖安装即可（原地升级不丢数据）。</li>
+          <li>打开 App 的「连接」页，扫描「连接与隧道」页的二维码，自动换取凭据并启动隧道。</li>
+          <li>回到「连接与隧道」页确认顶栏出现「隧道在线」。</li>
+        </ol>
+        <div class="row">
+          <a class="btn ghost" href="/app/connect">前往连接与隧道</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel channel-card" id="channelB">
+      <div class="panel-head">
+        <h2>通道 B · 备用接入（应用市场 frp助手）</h2>
+        <span class="spacer"></span>
+        <span class="badge waiting">备用</span>
+      </div>
+      <div class="panel-body">
+        <p class="channel-lead">不想装专属 App 时，用应用市场的「frp助手」粘贴一份专属配置即可打通隧道。</p>
+
+        <h3 class="sub">B1 · 安装 frp助手</h3>
+        <div class="two-col tight">
+          <div class="mini-card">
+            <div class="mini-title">应用市场下载</div>
+            <p class="mini-text">在华为应用市场搜索「frp助手」并安装，打开后保持在前台。</p>
+            {% if frp_helper_url %}
+            <a class="btn ghost" href="{{ frp_helper_url }}" target="_blank" rel="noopener">打开下载页</a>
+            {% else %}
+            <span class="hint">服务端未配置下载链接，请直接在应用市场搜索。</span>
+            {% endif %}
+          </div>
+          {% if frp_qr_svg %}
+          <div class="mini-card qr-mini">
+            <div class="qr-plate small">{{ frp_qr_svg | safe }}</div>
+            <p class="mini-text">手机扫码直达下载页</p>
+          </div>
+          {% endif %}
+        </div>
+
+        <h3 class="sub">B2 · 填写手机无线调试端口</h3>
+        <div class="row">
+          <input class="input mono" id="frpLocalPort" type="number" min="1024" max="65535"
+                 inputmode="numeric" placeholder="1024 ~ 65535，例如 42555" aria-label="无线调试端口">
+          <button class="btn primary-solid" type="button" id="btnFrpToml">生成专属 TOML</button>
+        </div>
+        <div class="hint" id="frpHint">端口在手机「开发者选项 → 无线调试」页面顶部显示，每次重开无线调试可能会变。</div>
+
+        <div id="frpResult" hidden>
+          <div class="row">
+            <button class="btn primary-solid" type="button" id="btnFrpCopy">一键复制 TOML</button>
+            <button class="btn ghost" type="button" id="btnFrpReset">一键重置隧道凭证</button>
+            <span class="hint" id="frpCopyHint"></span>
+          </div>
+          <pre class="toml-box mono" id="frpToml" aria-label="专属 TOML 配置"></pre>
+        </div>
+
+        <h3 class="sub">B3 · 在 frp助手粘贴并开启保活</h3>
+        <ol class="steps">
+          <li>把上面生成的 TOML 整体粘贴到 frp助手 的配置编辑框，保存并启动。</li>
+          <li>在系统设置里允许 frp助手「自启动」「后台活动」「忽略电池优化」，并保持通知常驻。</li>
+          <li>在「连接与隧道」页看到隧道在线后，再回到「自动种植」页开始任务。</li>
+        </ol>
+        <div class="notice">
+          重置隧道凭证会让旧配置立即失效；重置后需要重新生成 TOML 并粘贴到 frp助手。
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+
+{% block script %}<script src="/static/onboarding.js?v={{ asset_ver }}"></script>{% endblock %}

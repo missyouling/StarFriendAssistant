@@ -425,8 +425,9 @@ def test_web_connect_page_has_release_card_and_external_script(client, helpers):
 
 def test_harmony_version_bumped_and_upgrade_ui_wired():
     app = json.loads((ROOT / "sfa_harmony" / "AppScope" / "app.json5").read_text(encoding="utf-8"))["app"]
-    assert app["versionCode"] == 1000002
-    assert app["versionName"] == "0.2.1"
+    # Gate 7C 起版本号随发版递增，这里只断言「不低于 1000002」并保持单调
+    assert app["versionCode"] >= 1000002
+    assert app["versionName"]
     ets = ROOT / "sfa_harmony" / "entry" / "src" / "main" / "ets"
     api = (ets / "service" / "ApiClient.ets").read_text(encoding="utf-8")
     assert "app_version_code" in api and "pushUpgrade(" in api

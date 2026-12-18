@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from . import adapter, config, db, events
 from .adapter.core import farm_assets
 from .adapter.runner import TaskManager
-from .routes import app_upgrade, auth, calibrate, console, links, plugin_frps, recognition, v1
+from .routes import app_upgrade, auth, calibrate, console, links, onboarding, plugin_frps, recognition, v1
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -77,6 +77,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(console.router)
     app.include_router(v1.router)
     app.include_router(app_upgrade.router)
+    app.include_router(onboarding.router)
     app.include_router(calibrate.router)
     app.include_router(recognition.router)
     app.include_router(plugin_frps.router)

@@ -3,7 +3,7 @@ import { promptAction } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { Metrics, ServerMetricPoint, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
+import { HeartbeatPoint, Metrics, ServerMetricPoint, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
@@ -91,7 +91,12 @@ export struct ConnectTab {
   private reportedDown: number = 0;
   private reportedOnlineSec: number = 0;
   private cpuHist: number[] = [];
-  private memHist: number[] = [];
+  /** 心跳延迟条（Gate 7C）：最近 40 次 {ok, rtt_ms, level}，与 Web 端同源。 */
+  @State private heartbeatBars: HeartbeatPoint[] = [];
+  @State private lastRttMs: number = 0;
+  @State private heartbeatUptimePct: number = 100;
+  /** 上一次 linkPing 实测往返耗时（毫秒），随下一次心跳上报。 */
+  private lastPingRtt: number = 0;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private chartCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings);
   private canvasReady: boolean = false;
@@ -201,11 +206,18 @@ export struct ConnectTab {
     const deltaDown: number = Math.max(0, this.downTotal - this.reportedDown);
     const deltaSec: number = Math.max(0, this.durationSec - this.reportedOnlineSec);
     const firstVersion: boolean = this.versionReported === false && this.appVersionCode > 0;
+    // 即使没有增量也要周期性上报心跳（带 RTT），否则 Uptime Kuma 延迟条没有采样点
     if (deltaDown <= 0 && deltaSec <= 0 && !firstVersion) {
       return;
     }
+    // 测量一次真实往返延迟：本机 → 服务端 link/status
+    const rtt: number = await this.api.pingRtt();
+    if (rtt >= 0) {
+      this.lastPingRtt = rtt;
+    }
     try {
-      await this.api.linkPing(deltaSec, deltaDown, this.appVersionCode, this.appVersionName);
+      await this.api.linkPing(deltaSec, deltaDown, this.appVersionCode,
+        this.appVersionName, rtt >= 0 ? rtt : 0);
       this.reportedDown += deltaDown;
       this.reportedOnlineSec += deltaSec;
       if (firstVersion) {
@@ -266,7 +278,7 @@ export struct ConnectTab {
     this.upgrading = false;
   }
 
-  /** 绘制服务端 CPU 与内存两条平滑曲线（各自按自身满量程归一化：CPU 0~100%，内存 0~max）。 */
+  /** 绘制服务端 CPU 平滑曲线（Gate 7C：内存不再画曲线，只在下方 KPI 以数字展示）。 */
   private drawChart(): void {
     if (!this.canvasReady) {
       return;
@@ -292,19 +304,16 @@ export struct ConnectTab {
       return;
     }
     let cpuMax: number = 100;
-    let memMax: number = 100;
     for (let i = 0; i < n; i++) {
       if (this.cpuHist[i] > cpuMax) {
         cpuMax = this.cpuHist[i];
       }
-      if (this.memHist[i] > memMax) {
-        memMax = this.memHist[i];
-      }
     }
-    cpuMax = cpuMax * 1.1;
-    memMax = memMax * 1.1;
+    cpuMax = Math.min(100, cpuMax * 1.1);
+    if (cpuMax <= 0) {
+      cpuMax = 100;
+    }
     this.drawSeries(ctx, this.cpuHist, w, h, cpuMax, Color2.accent);
-    this.drawSeries(ctx, this.memHist, w, h, memMax, Color2.warn);
   }
 
   private drawSeries(ctx: CanvasRenderingContext2D, data: number[], w: number, h: number,
@@ -464,16 +473,23 @@ export struct ConnectTab {
     this.serverMemPct = m.server_mem_pct;
     const history: ServerMetricPoint[] = m.server_metrics_history || [];
     const cpu: number[] = [];
-    const mem: number[] = [];
     const start: number = history.length > 60 ? history.length - 60 : 0;
     for (let i = start; i < history.length; i++) {
       cpu.push(history[i].cpu_pct);
-      mem.push(history[i].mem_pct);
     }
     if (cpu.length > 0) {
       this.cpuHist = cpu;
-      this.memHist = mem;
     }
+    // 心跳延迟条（Gate 7C）：服务端 heartbeat_history 与 Web 端完全同源
+    const beats: HeartbeatPoint[] = m.heartbeat_history || [];
+    const safeBeats: HeartbeatPoint[] = [];
+    const beatStart: number = beats.length > 40 ? beats.length - 40 : 0;
+    for (let i = beatStart; i < beats.length; i++) {
+      safeBeats.push(beats[i]);
+    }
+    this.heartbeatBars = safeBeats;
+    this.lastRttMs = m.last_rtt_ms > 0 ? m.last_rtt_ms : this.lastPingRtt;
+    this.heartbeatUptimePct = m.heartbeat_uptime_pct;
     this.recomputeTotals();
     this.drawChart();
   }
@@ -510,7 +526,10 @@ export struct ConnectTab {
       this.busy = false;
       return;
     }
-    if (tunnel === null || tunnel.server.length === 0 || tunnel.remote_port === 0) {
+    // Gate 7C：旧版 AssetStore 里的 JSON 可能缺少新字段，先归一化再判空，
+    // 避免旧凭据缺字段时在 .length 上抛 undefined。
+    const safeTunnel: TunnelParams = TunnelParams.normalize(tunnel);
+    if (safeTunnel.server.length === 0 || safeTunnel.remote_port === 0) {
       this.stepError = '本机没有有效的隧道参数，请重新扫码绑定';
       this.busy = false;
       return;
@@ -519,18 +538,18 @@ export struct ConnectTab {
     this.phase = TunnelPhase.STARTING;
     const params: TunnelParams = new TunnelParams();
     const host: string = this.hostIp.trim();
-    params.server = tunnel.server;
-    params.server_port = tunnel.server_port;
-    params.user = tunnel.user;
-    params.secret = tunnel.secret;
-    params.token = tunnel.token;
-    params.tls = tunnel.tls;
-    params.remote_port = tunnel.remote_port;
+    params.server = safeTunnel.server;
+    params.server_port = safeTunnel.server_port;
+    params.user = safeTunnel.user;
+    params.secret = safeTunnel.secret;
+    params.token = safeTunnel.token;
+    params.tls = safeTunnel.tls;
+    params.remote_port = safeTunnel.remote_port;
     params.local_ip = host.length > 0 ? host : '127.0.0.1';
     params.hdc_port = this.localPort();
-    params.proxy_metadatas = tunnel.proxy_metadatas;
-    params.tunnel_token = tunnel.tunnel_token;
-    params.metadatas = tunnel.metadatas;
+    params.proxy_metadatas = safeTunnel.proxy_metadatas;
+    params.tunnel_token = safeTunnel.tunnel_token;
+    params.metadatas = safeTunnel.metadatas;
 
     let snapshot: TunnelSnapshot = new TunnelSnapshot();
     try {
@@ -760,6 +779,41 @@ export struct ConnectTab {
     return this.phase === TunnelPhase.RUNNING || this.phase === TunnelPhase.STARTING;
   }
 
+  /** 心跳竖条颜色：绿=正常低延迟，黄=高延迟/抖动，红=超时/断连。 */
+  private barColor(item: HeartbeatPoint): string {
+    if (!item.ok || item.level === 'down') {
+      return Color2.danger;
+    }
+    if (item.level === 'warn') {
+      return Color2.warn;
+    }
+    if (item.rtt_ms > 1200) {
+      return Color2.danger;
+    }
+    if (item.rtt_ms > 350) {
+      return Color2.warn;
+    }
+    return Color2.ok;
+  }
+
+  /** 竖条高度：延迟越高条越矮（Uptime Kuma 风格），最低 6，最高 22。 */
+  private barHeight(item: HeartbeatPoint): number {
+    if (!item.ok || item.level === 'down') {
+      return 8;
+    }
+    const rtt: number = item.rtt_ms;
+    if (rtt <= 0) {
+      return 20;
+    }
+    if (rtt <= 350) {
+      return 22;
+    }
+    if (rtt <= 1200) {
+      return 16;
+    }
+    return 10;
+  }
+
   build() {
     Column() {
       // 顶栏：不放大标题，右侧扫码 → 设置 → 电源（开机/关机）
@@ -947,19 +1001,11 @@ export struct ConnectTab {
             }
             .width('100%')
 
-            // 图例 + 当前值
+            // 图例 + 当前值（Gate 7C：只保留服务端 CPU，内存仅下方 KPI 数字展示）
             Row({ space: Space.x3 }) {
               Row({ space: Space.x2 }) {
                 Rect().width(10).height(3).fill(Color2.accent).radius(2)
-                Text('CPU ' + this.serverCpuPct.toFixed(1) + '%')
-                  .fontSize(Type.micro).fontColor(Color2.labelSecondary)
-                  .fontFeature('"tnum" on')
-              }
-              .alignItems(VerticalAlign.Center)
-
-              Row({ space: Space.x2 }) {
-                Rect().width(10).height(3).fill(Color2.warn).radius(2)
-                Text('内存 ' + this.serverMemPct.toFixed(1) + '%')
+                Text('服务端 CPU ' + this.serverCpuPct.toFixed(1) + '%')
                   .fontSize(Type.micro).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
               }
@@ -974,6 +1020,41 @@ export struct ConnectTab {
                 this.canvasReady = true;
                 this.drawChart();
               })
+
+            // Uptime Kuma 风格延迟心跳条（Gate 7C）
+            Row() {
+              Text('延迟心跳').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+              Blank()
+              Text(this.lastRttMs > 0 ? ('RTT ' + this.lastRttMs + ' ms') : 'RTT -- ms')
+                .fontSize(Type.micro).fontColor(Color2.labelSecondary)
+                .fontFeature('"tnum" on')
+              Text('  在线率 ' + this.heartbeatUptimePct.toFixed(1) + '%')
+                .fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                .fontFeature('"tnum" on')
+            }
+            .width('100%')
+
+            Row({ space: 2 }) {
+              if (this.heartbeatBars.length === 0) {
+                Text('暂无心跳采样，连接后自动生成')
+                  .fontSize(Type.micro).fontColor(Color2.labelTertiary)
+              } else {
+                ForEach(this.heartbeatBars, (item: HeartbeatPoint, index: number) => {
+                  Column()
+                    .layoutWeight(1)
+                    .height(this.barHeight(item))
+                    .borderRadius(1.5)
+                    .backgroundColor(this.barColor(item))
+                    .opacity(0.92)
+                }, (item: HeartbeatPoint, index: number) => index.toString() + '_' + item.at.toString())
+              }
+            }
+            .width('100%')
+            .height(30)
+            .alignItems(VerticalAlign.Bottom)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+            .borderRadius(Radius.field)
+            .backgroundColor(Color2.raised)
 
             Divider().color(Color2.separator)
 
@@ -1025,7 +1106,7 @@ export struct ConnectTab {
 
               Column({ space: 3 }) {
                 Text('内存占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.serverMemUsedMb.toFixed(1) + ' MB')
+                Text(this.serverMemUsedMb.toFixed(1) + ' MB / ' + this.serverMemPct.toFixed(1) + '%')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')

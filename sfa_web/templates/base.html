@@ -21,6 +21,7 @@
     </a>
 
     <div class="rail-group">任务</div>
+    <a href="/app/onboarding" {% if active == 'onboarding' %}class="on"{% endif %}>新手向导</a>
     <a href="/app/connect" {% if active == 'connect' %}class="on"{% endif %}>连接与隧道</a>
     <a href="/app/farm" {% if active == 'farm' %}class="on"{% endif %}>自动种植</a>
     <a class="muted" title="P2 启用">好友采集</a>

@@ -62,19 +62,24 @@ struct Index {
       return;
     }
     TunnelBridge.stop();
+    // Gate 7C：断网重连同样先归一化旧版凭据，补齐 tunnel_token/metadatas，
+    // 否则重启隧道会因缺字段直接失败。
+    const safe: TunnelParams = TunnelParams.normalize(tunnel);
     const params: TunnelParams = new TunnelParams();
-    params.server = tunnel.server;
-    params.server_port = tunnel.server_port;
-    params.user = tunnel.user;
-    params.secret = tunnel.secret;
-    params.token = tunnel.token;
-    params.tls = tunnel.tls;
-    params.remote_port = tunnel.remote_port;
+    params.server = safe.server;
+    params.server_port = safe.server_port;
+    params.user = safe.user;
+    params.secret = safe.secret;
+    params.token = safe.token;
+    params.tls = safe.tls;
+    params.remote_port = safe.remote_port;
     params.local_ip = this.hostIp.trim().length > 0 ? this.hostIp.trim() : '127.0.0.1';
     const value: number = Number.parseInt(this.port, 10);
     const localPort: number = Number.isNaN(value) ? 42555 : value;
     params.hdc_port = localPort;
-    params.proxy_metadatas = tunnel.proxy_metadatas;
+    params.proxy_metadatas = safe.proxy_metadatas;
+    params.tunnel_token = safe.tunnel_token;
+    params.metadatas = safe.metadatas;
     const ctx = getContext(this) as common.UIAbilityContext;
     TunnelBridge.start(params, localPort, ctx.cacheDir);
     this.reloadKey += 1;

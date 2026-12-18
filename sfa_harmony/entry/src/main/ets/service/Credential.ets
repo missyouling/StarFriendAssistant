@@ -81,7 +81,9 @@ export class Credential {
       return null;
     }
     try {
-      return JSON.parse(raw) as TunnelParams;
+      // 关键（Gate 7C）：旧版 AssetStore 里的 JSON 缺少 tunnel_token/metadatas，
+      // 必须经 normalize 补齐默认值，否则 TunnelBridge.start 访问 .length 直接崩溃。
+      return TunnelParams.normalize(JSON.parse(raw) as TunnelParams);
     } catch (error) {
       return null;
     }

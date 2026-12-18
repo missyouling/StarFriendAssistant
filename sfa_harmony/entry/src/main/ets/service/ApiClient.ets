@@ -82,12 +82,14 @@ export class ApiClient {
   async claim(ticket: string): Promise<ClaimResult> {
     const body: string = JSON.stringify({ ticket: ticket });
     const text: string = await this.request('/api/v1/bind/claim', http.RequestMethod.POST, body);
-    const parsed: ClaimResult = JSON.parse(text) as ClaimResult;
-    if (parsed.tunnel === undefined || parsed.tunnel === null) {
+    const raw: ClaimResult = JSON.parse(text) as ClaimResult;
+    if (raw.tunnel === undefined || raw.tunnel === null) {
       throw new Error('服务端未返回隧道参数');
     }
+    // 归一化：保证 tunnel_token / metadatas 等新字段在旧服务端下也有安全默认值
+    const parsed: ClaimResult = ClaimResult.normalize(raw);
     this.setBase(parsed.api_base);
-    if (parsed.device_token !== undefined && parsed.device_token.length > 0) {
+    if (parsed.device_token.length > 0) {
       this.setToken(parsed.device_token);
     }
     return parsed;
@@ -139,8 +141,7 @@ export class ApiClient {
   /** 顶部看板：隧道 / 在线 / 并行 / 当前操作 / 总开关 / 地块。 */
   async metrics(): Promise<Metrics> {
     const text: string = await this.request('/api/v1/metrics', http.RequestMethod.GET);
-    const parsed: Metrics = JSON.parse(text) as Metrics;
-    return parsed;
+    return Metrics.normalize(JSON.parse(text) as Metrics);
   }
 
   /** 作物清单：来自 /api/v1/farm/schema（真实 13 种 + 自定义）。 */
@@ -165,7 +166,7 @@ export class ApiClient {
 
   /** 设备心跳：上报增量统计与本机版本（服务端据此判断是否有新版本可升级）。 */
   async linkPing(onlineSeconds: number, downBytes: number,
-    versionCode: number = 0, versionName: string = ''): Promise<void> {
+    versionCode: number = 0, versionName: string = '', rttMs: number = 0): Promise<void> {
     const sec: number = Math.max(0, Math.min(86400, Math.round(onlineSeconds)));
     const bytes: number = Math.max(0, Math.round(downBytes));
     const payload: PingBody = new PingBody();
@@ -173,8 +174,21 @@ export class ApiClient {
     payload.down_bytes = bytes;
     payload.app_version_code = Math.max(0, Math.round(versionCode));
     payload.app_version_name = versionName;
+    // Gate 7C：上报真实往返耗时，供服务端绘制 Uptime Kuma 风格延迟条
+    payload.rtt_ms = Math.max(0, Math.min(60000, Math.round(rttMs)));
     const body: string = JSON.stringify(payload);
     await this.request('/api/v1/link/ping', http.RequestMethod.POST, body);
+  }
+
+  /** 测量一次真实往返延迟（毫秒）：调用 link/status 并计时；失败返回 -1。 */
+  async pingRtt(): Promise<number> {
+    const started: number = Date.now();
+    try {
+      await this.request('/api/v1/link/status', http.RequestMethod.GET);
+    } catch (error) {
+      return -1;
+    }
+    return Math.max(0, Date.now() - started);
   }
 
   /** 触发服务端把最新客户端推送到本机（两段式异步安装）。 */

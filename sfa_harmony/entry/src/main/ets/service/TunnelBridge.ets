@@ -17,29 +17,31 @@ const DOMAIN: number = 0x0001;
  */
 export class TunnelBridge {
   static start(params: TunnelParams, localPort: number, cacheDir: string): TunnelSnapshot {
+    // Gate 7C 修复：params 可能来自旧版 AssetStore（缺 tunnel_token/metadatas），
+    // 先整体归一化，任何字段都不会是 undefined。
+    const safe: TunnelParams = TunnelParams.normalize(params);
     const config: BridgeConfig = new BridgeConfig();
-    config.server_addr = params.server;
-    config.server_port = params.server_port;
-    config.user = params.user;
-    config.secret = params.secret;
-    config.token = params.token;
-    config.tls = params.tls;
-    config.remote_port = params.remote_port;
-    config.local_ip = params.local_ip.length > 0 ? params.local_ip : '127.0.0.1';
+    config.server_addr = safe.server;
+    config.server_port = safe.server_port;
+    config.user = safe.user;
+    config.secret = safe.secret;
+    config.token = safe.token;
+    config.tls = safe.tls;
+    config.remote_port = safe.remote_port;
+    config.local_ip = safe.local_ip.length > 0 ? safe.local_ip : '127.0.0.1';
     config.local_port = localPort;
     config.cache_dir = cacheDir;
     // 顶层 metadatas 必须有 secret（+ Gate 7B 的每设备 tunnel_token）：
     // frpc 的 Login 回调只读 content.metas，只写 proxy_metadatas 会被判为"凭据无效"。
     const loginMetas: Metas = new Metas();
-    loginMetas.secret = params.secret;
-    if (params.metadatas !== undefined && params.metadatas !== null
-      && params.metadatas.token.length > 0) {
-      loginMetas.token = params.metadatas.token;
-    } else if (params.tunnel_token.length > 0) {
-      loginMetas.token = params.tunnel_token;
+    loginMetas.secret = safe.secret;
+    if (safe.metadatas.token.length > 0) {
+      loginMetas.token = safe.metadatas.token;
+    } else if (safe.tunnel_token.length > 0) {
+      loginMetas.token = safe.tunnel_token;
     }
     config.metadatas = loginMetas;
-    config.proxy_metadatas = params.proxy_metadatas;
+    config.proxy_metadatas = safe.proxy_metadatas;
 
     const raw: string = frpcbridge.start(JSON.stringify(config));
     const parsed: StartPayload = JSON.parse(raw) as StartPayload;
@@ -48,7 +50,8 @@ export class TunnelBridge {
     snapshot.probe = probe;
     if (parsed.ok !== true) {
       snapshot.phase = TunnelPhase.FAILED;
-      snapshot.error = Redactor.clean(parsed.error.length > 0 ? parsed.error : '隧道启动失败');
+      const errText: string = typeof parsed.error === 'string' ? parsed.error : '';
+      snapshot.error = Redactor.clean(errText.length > 0 ? errText : '隧道启动失败');
       return snapshot;
     }
     snapshot.phase = TunnelPhase.RUNNING;
@@ -57,12 +60,18 @@ export class TunnelBridge {
   }
 
   private static describeProbe(probe: ProbePayload | undefined): string {
-    if (probe === undefined || probe === null || probe.target.length === 0) {
+    if (probe === undefined || probe === null) {
       return '';
     }
+    const target: string = typeof probe.target === 'string' ? probe.target : '';
+    if (target.length === 0) {
+      return '';
+    }
+    const elapsed: number = typeof probe.elapsed === 'number' ? probe.elapsed : 0;
+    const errText: string = typeof probe.error === 'string' ? probe.error : '';
     return probe.ok
-      ? '本机探测 ' + probe.target + ' 可达（' + probe.elapsed + 'ms）'
-      : '本机探测 ' + probe.target + ' 失败：' + probe.error + '（' + probe.elapsed + 'ms）';
+      ? '本机探测 ' + target + ' 可达（' + elapsed + 'ms）'
+      : '本机探测 ' + target + ' 失败：' + errText + '（' + elapsed + 'ms）';
   }
 
   static stop(): void {
@@ -79,14 +88,16 @@ export class TunnelBridge {
       const raw: string = frpcbridge.status();
       const parsed: StatusPayload = JSON.parse(raw) as StatusPayload;
       const snapshot: TunnelSnapshot = new TunnelSnapshot();
-      snapshot.since = parsed.since;
-      snapshot.error = Redactor.clean(parsed.error);
+      const since: number = typeof parsed.since === 'number' ? parsed.since : 0;
+      const errText: string = typeof parsed.error === 'string' ? parsed.error : '';
+      snapshot.since = since;
+      snapshot.error = Redactor.clean(errText);
       snapshot.upBytes = typeof parsed.up_bytes === 'number' ? parsed.up_bytes : 0;
       snapshot.downBytes = typeof parsed.down_bytes === 'number' ? parsed.down_bytes : 0;
       if (parsed.running) {
         snapshot.phase = TunnelPhase.RUNNING;
       } else {
-        snapshot.phase = parsed.error.length > 0 ? TunnelPhase.FAILED : TunnelPhase.STOPPED;
+        snapshot.phase = errText.length > 0 ? TunnelPhase.FAILED : TunnelPhase.STOPPED;
       }
       return snapshot;
     } catch (error) {
@@ -120,10 +131,13 @@ export class TunnelBridge {
     try {
       const raw: string = frpcbridge.diagnose(host, port);
       const parsed: ProbePayload = JSON.parse(raw) as ProbePayload;
-      const target: string = parsed.target.length > 0 ? parsed.target : (host + ':' + port);
+      const rawTarget: string = typeof parsed.target === 'string' ? parsed.target : '';
+      const target: string = rawTarget.length > 0 ? rawTarget : (host + ':' + port);
+      const elapsed: number = typeof parsed.elapsed === 'number' ? parsed.elapsed : 0;
+      const errText: string = typeof parsed.error === 'string' ? parsed.error : '';
       return parsed.ok
-        ? target + ' 可达 (' + parsed.elapsed + 'ms)'
-        : target + ' 不可达：' + parsed.error + ' (' + parsed.elapsed + 'ms)';
+        ? target + ' 可达 (' + elapsed + 'ms)'
+        : target + ' 不可达：' + errText + ' (' + elapsed + 'ms)';
     } catch (error) {
       return host + ':' + port + ' 探测失败';
     }
