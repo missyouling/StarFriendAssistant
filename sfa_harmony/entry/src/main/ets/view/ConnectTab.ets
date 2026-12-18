@@ -1,4 +1,5 @@
-import { common } from '@kit.AbilityKit';
+import { common, bundleManager } from '@kit.AbilityKit';
+import { promptAction } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
@@ -31,6 +32,11 @@ import { AppIcon } from './Icons';
  *  - 实时监测改为服务端真实 CPU/内存曲线（消费 server_metrics_history）、
  *    本次/累计在线时长、本次/累计下行流量、CPU/内存 KPI；
  *  - 心跳 POST /api/v1/link/ping 按增量 delta 上报 online_seconds / down_bytes，仅前台运行。
+ *
+ * Gate 7A：
+ *  - linkPing 附带上报本机 app_version_code / app_version_name（bundleManager 读取真实安装包版本）；
+ *  - metrics.has_update 为 true 时展示柔和的新版本提醒条，点击弹确认框后调用
+ *    POST /api/v1/app/upgrade/push 由服务端两段式推送安装。
  */
 @Component
 export struct ConnectTab {
@@ -70,6 +76,12 @@ export struct ConnectTab {
   private monTimer: number = -1;
   /** 绑定/启动后的快速建连追踪剩余次数（每 1.2s 查一次 link/status，直到服务端确认在线）。 */
   private fastRetries: number = 0;
+
+  // 本机安装包版本（bundleManager 读取，供心跳上报与升级提示）
+  private appVersionCode: number = 0;
+  private appVersionName: string = '';
+  private versionReported: boolean = false;
+  @State private upgrading: boolean = false;
 
   // 采样中间量（非渲染状态）
   private connectedSince: number = 0;
@@ -180,24 +192,77 @@ export struct ConnectTab {
     this.totalOnlineSec = Math.max(0, this.metrics.total_online_seconds) + pendingSec;
   }
 
-  /** 按增量上报心跳：online_seconds 与 down_bytes 只报上次上报之后的增量。 */
+  /** 按增量上报心跳，并附带本机版本（首次必然上报一次版本，供服务端判断可升级）。 */
   private async reportDelta(): Promise<void> {
     if (!this.paired) {
       return;
     }
     const deltaDown: number = Math.max(0, this.downTotal - this.reportedDown);
     const deltaSec: number = Math.max(0, this.durationSec - this.reportedOnlineSec);
-    if (deltaDown <= 0 && deltaSec <= 0) {
+    const firstVersion: boolean = this.versionReported === false && this.appVersionCode > 0;
+    if (deltaDown <= 0 && deltaSec <= 0 && !firstVersion) {
       return;
     }
     try {
-      await this.api.linkPing(deltaSec, deltaDown);
+      await this.api.linkPing(deltaSec, deltaDown, this.appVersionCode, this.appVersionName);
       this.reportedDown += deltaDown;
       this.reportedOnlineSec += deltaSec;
+      if (firstVersion) {
+        this.versionReported = true;
+      }
       this.recomputeTotals();
     } catch (error) {
       // 上报失败不推进基线，下次轮询会一并补报
     }
+  }
+
+  /** 点击提醒条：弹原生确认框，确认后调用服务端推送升级。 */
+  private confirmUpgrade(): void {
+    const latest = this.metrics.latest_release;
+    const target = latest.version_name.length > 0
+      ? ('v' + latest.version_name + '（' + latest.version_code + '）') : '最新版本';
+    AlertDialog.show({
+      title: '安装新版本',
+      message: '服务端将把 ' + target + ' 推送到本机并安装，期间隧道会短暂断开约 10～30 秒后自动重连。确认升级吗？',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '稍后',
+        fontColor: Color2.labelSecondary,
+        action: () => {},
+      },
+      secondaryButton: {
+        value: '确认升级',
+        fontColor: Color2.accent,
+        action: () => {
+          this.triggerUpgrade();
+        },
+      },
+    });
+  }
+
+  private async triggerUpgrade(): Promise<void> {
+    if (this.upgrading) {
+      return;
+    }
+    this.upgrading = true;
+    try {
+      const resp = await this.api.pushUpgrade();
+      if (resp.ok) {
+        promptAction.showToast({ message: '正在后台推送安装，请稍候…',
+          duration: 1800, bottom: '18vp' });
+      } else {
+        promptAction.showToast({ message: resp.msg.length > 0 ? resp.msg : '推送失败',
+          duration: 1800, bottom: '18vp' });
+      }
+      await this.refreshMetrics();
+      this.refreshTick += 1;
+    } catch (error) {
+      const text: string = Redactor.clean((error as Error).message);
+      promptAction.showToast({ message: '升级请求失败：' + text.slice(0, 60),
+        duration: 1800, bottom: '18vp' });
+    }
+    this.upgrading = false;
   }
 
   /** 绘制服务端 CPU 与内存两条平滑曲线（各自按自身满量程归一化：CPU 0~100%，内存 0~max）。 */
@@ -291,8 +356,21 @@ export struct ConnectTab {
     }
   }
 
+  /** 读取本机真实安装包版本（versionCode / versionName）。 */
+  private readAppVersion(): void {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.appVersionCode = info.versionCode;
+      this.appVersionName = info.versionName;
+    } catch (error) {
+      // 读取失败保持 0，服务端会显示「旧版客户端」
+    }
+  }
+
   private async bootstrap(): Promise<void> {
     try {
+      this.readAppVersion();
       await SettingsStore.init(this.ctx());
       // 先用全局态渲染，避免首帧闪"未绑定"
       this.applyRuntime();
@@ -742,6 +820,32 @@ export struct ConnectTab {
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
+
+          // 新版本提醒条（Gate 7A）：柔和提示，点击弹确认框后再推送安装
+          if (this.metrics.has_update && this.metrics.latest_release.available) {
+            Row({ space: Space.x2 }) {
+              Column({ space: 2 }) {
+                Text('发现新版本 v' + this.metrics.latest_release.version_name)
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
+                  .fontColor(Color2.label)
+                Text(this.upgrading ? '正在提交升级请求…' : '点击查看并确认升级到最新客户端')
+                  .fontSize(Type.micro).fontColor(Color2.labelTertiary)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('升级')
+                .fontSize(Type.micro).fontColor(Color2.accent)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Radius.badge)
+                .backgroundColor(Color2.accentSoft)
+            }
+            .width('100%')
+            .padding(Space.x3)
+            .borderRadius(Radius.card)
+            .backgroundColor(Color2.accentSoft)
+            .border({ width: 1, color: Color2.hairline })
+            .onClick(() => { if (!this.upgrading) { this.confirmUpgrade(); } })
+          }
 
           // 任务状态三栏卡片（与上方隧道状态面板同风格：surface + hairline + 同字号）
           Column({ space: Space.x3 }) {

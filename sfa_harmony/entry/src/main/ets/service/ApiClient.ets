@@ -3,7 +3,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import {
   ClaimResult, FarmConfig, FarmSchema, LinkStatus, LogsResponse, Metrics,
-  ModuleConfig, ModuleConfigResponse, TaskResponse, TunnelParams,
+  ModuleConfig, ModuleConfigResponse, PingBody, TaskResponse, TunnelParams,
+  UpgradePushResponse,
 } from '../model/Models';
 
 const TAG: string = 'SfaApi';
@@ -155,12 +156,25 @@ export class ApiClient {
     return JSON.parse(text) as ModuleConfigResponse;
   }
 
-  /** 设备心跳：上报本次间隔内的在线秒数与下行字节增量（服务端安全累加，旧客户端兼容）。 */
-  async linkPing(onlineSeconds: number, downBytes: number): Promise<void> {
+  /** 设备心跳：上报增量统计与本机版本（服务端据此判断是否有新版本可升级）。 */
+  async linkPing(onlineSeconds: number, downBytes: number,
+    versionCode: number = 0, versionName: string = ''): Promise<void> {
     const sec: number = Math.max(0, Math.min(86400, Math.round(onlineSeconds)));
     const bytes: number = Math.max(0, Math.round(downBytes));
-    const body: string = JSON.stringify({ online_seconds: sec, down_bytes: bytes });
+    const payload: PingBody = new PingBody();
+    payload.online_seconds = sec;
+    payload.down_bytes = bytes;
+    payload.app_version_code = Math.max(0, Math.round(versionCode));
+    payload.app_version_name = versionName;
+    const body: string = JSON.stringify(payload);
     await this.request('/api/v1/link/ping', http.RequestMethod.POST, body);
+  }
+
+  /** 触发服务端把最新客户端推送到本机（两段式异步安装）。 */
+  async pushUpgrade(): Promise<UpgradePushResponse> {
+    const text: string = await this.request('/api/v1/app/upgrade/push',
+      http.RequestMethod.POST, '{}');
+    return JSON.parse(text) as UpgradePushResponse;
   }
 
   /** 写模块配置。409 时抛带 current 的错误，由 UI 提示并刷新。 */

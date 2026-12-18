@@ -177,6 +177,46 @@ export class Metrics {
   server_metrics_history: ServerMetricPoint[] = [];
   /** 任务快照（后端返回），业务运行态 = farm_enabled || task.running。 */
   task: TaskSnapshot = new TaskSnapshot();
+  /** 本机上报的版本（服务端回显）。 */
+  app_version_code: number = 0;
+  app_version_name: string = '';
+  /** 服务端最新安装包与是否可升级（Gate 7A）。 */
+  has_update: boolean = false;
+  latest_release: LatestRelease = new LatestRelease();
+  upgrade: UpgradeState = new UpgradeState();
+}
+
+/** 服务端版本库里的最新安装包元数据。 */
+export class LatestRelease {
+  available: boolean = false;
+  version_code: number = 0;
+  version_name: string = '';
+  bundle_name: string = '';
+  sha256: string = '';
+  size_bytes: number = 0;
+  release_notes: string = '';
+  updated_at: number = 0;
+}
+
+/** 远程升级进度状态。 */
+export class UpgradeState {
+  status: string = 'idle';
+  message: string = '';
+  updated_at: number = 0;
+}
+
+/** linkPing 请求体（ArkTS 禁无类型对象字面量，显式建模）。 */
+export class PingBody {
+  online_seconds: number = 0;
+  down_bytes: number = 0;
+  app_version_code: number = 0;
+  app_version_name: string = '';
+}
+
+export class UpgradePushResponse {
+  ok: boolean = false;
+  msg: string = '';
+  upgrade: UpgradeState = new UpgradeState();
 }
 
 /** 单块地。 */
