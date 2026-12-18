@@ -5,6 +5,7 @@
   var MODULE = 'farm';
   var revision = 0;
   var crops = [];
+  var cropMinutes = {};
   var customLabel = '自定义作物';
   var sse = null;
   var logLines = [];
@@ -73,12 +74,26 @@
     sel.appendChild(co);
   }
 
+  function minutesFor(name) {
+    if (!name) { return 0; }
+    if (cropMinutes && Object.prototype.hasOwnProperty.call(cropMinutes, name)) {
+      return parseInt(cropMinutes[name], 10) || 0;
+    }
+    for (var i = 0; i < crops.length; i++) {
+      if (crops[i].name === name) { return parseInt(crops[i].minutes, 10) || 0; }
+    }
+    if (name === customLabel) { return 60; }
+    return 0;
+  }
+
   function onCropChange() {
     var sel = $('f-crop');
     var opt = sel.options[sel.selectedIndex];
     if (!opt || !opt.value) { return; }
-    if (opt.dataset.minutes) {
-      $('f-minutes').value = opt.dataset.minutes;
+    // 切换循环作物自动加载默认成熟分钟（消费后端 crop_minutes，绝不留 0）
+    var def = minutesFor(opt.value);
+    if (def > 0) {
+      $('f-minutes').value = def;
     }
     var isCustom = opt.value === customLabel;
     $('f-custom').disabled = !isCustom;
@@ -89,7 +104,11 @@
   /* ---------------------------------------------------------------- 表单读写 */
   function fillForm(v) {
     $('f-crop').value = v.crop || '';
-    $('f-minutes').value = v.minutes || '';
+    var minutes = parseInt(v.minutes, 10) || 0;
+    if (minutes <= 0 && v.crop) {
+      minutes = minutesFor(v.crop);
+    }
+    $('f-minutes').value = minutes > 0 ? minutes : '';
     $('f-interval').value = v.click_interval_ms || 600;
     $('f-scroll').value = v.seedbar_scroll_speed || 600;
     $('f-order-scroll').value = v.order_scroll_speed || 500;
@@ -177,6 +196,12 @@
     return api('/api/v1/config/' + MODULE).then(function (r) {
       if (!r.body || !r.body.ok) { return; }
       revision = r.body.config.revision;
+      if (r.body.crop_minutes && typeof r.body.crop_minutes === 'object') {
+        cropMinutes = r.body.crop_minutes;
+      }
+      if (Array.isArray(r.body.crops) && r.body.crops.length > 0 && crops.length === 0) {
+        fillCrops(r.body.crops, customLabel);
+      }
       fillForm(r.body.config.value || {});
     });
   }

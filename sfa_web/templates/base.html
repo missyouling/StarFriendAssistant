@@ -38,7 +38,9 @@
       <span class="badge {{ 'online' if tunnel_online else 'waiting' }}" id="topTunnel">
         <span class="dot"></span>{{ '隧道在线' if tunnel_online else '隧道离线' }}
       </span>
-      <span class="badge" id="topParallel" title="当前运行任务 / 最大并发">0 / 8</span>
+      <span class="badge" id="topOnline" title="在线连接数">在线 0</span>
+      <span class="badge" id="topParallel" title="活动任务：仅下发 HDC 指令控制手机时计数 / 最大并发">活动 0 / 8</span>
+      <span class="badge" id="topBusiness" title="自动种植业务状态"><span class="dot"></span>业务关闭</span>
       <span class="badge" id="topAction" title="当前执行操作">空闲</span>
       <button class="btn ghost sm" type="button" id="btnSamples">查看已保存样本与框选</button>
       <div class="theme-switch" role="group" aria-label="界面主题">

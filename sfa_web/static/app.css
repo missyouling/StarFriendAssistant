@@ -829,3 +829,67 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   .connect-layout { grid-template-columns: 1fr; }
   .two-col { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   Gate 6C · 连接页任务状态卡与服务端实时监测面板
+   ========================================================================== */
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+}
+.stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.stat-label { font-size: 11.5px; color: var(--label-tertiary); }
+.stat-value {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 18px; font-weight: 600; color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.stat-hint { font-size: 11px; color: var(--label-tertiary); }
+.status-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--label-tertiary);
+}
+.status-dot.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+
+.legend { display: flex; align-items: center; gap: var(--s4); margin-bottom: var(--s2); }
+.legend-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--label-secondary);
+}
+.legend-item b { font-weight: 600; color: var(--label); }
+.swatch { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
+.swatch.accent { background: var(--accent); }
+.swatch.gold { background: var(--gold); }
+
+.canvas-wrap {
+  width: 100%;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  padding: var(--s2);
+  overflow: hidden;
+}
+.canvas-wrap canvas { display: block; width: 100%; height: 132px; }
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+  margin-top: var(--s3);
+}
+.kpi {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: var(--s3);
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  min-width: 0;
+}
+.kpi-label { font-size: 11.5px; color: var(--label-tertiary); }
+.kpi-value { font-size: 13px; font-weight: 600; color: var(--label); }
+.monitor-note { margin: var(--s3) 0 0; font-size: 11.5px; color: var(--label-tertiary); line-height: 1.6; }
+
+@media (max-width: 560px) {
+  .stat-row { grid-template-columns: 1fr 1fr; }
+}

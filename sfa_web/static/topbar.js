@@ -13,11 +13,21 @@
   var parallel = $('topParallel');
   var action = $('topAction');
   var tunnel = $('topTunnel');
+  var online = $('topOnline');
+  var business = $('topBusiness');
   if (!parallel || !action) { return; }
 
   function paint(d) {
-    parallel.textContent = (d.parallel || 0) + ' / ' + (d.parallel_max || 0);
+    if (online) {
+      online.textContent = '在线 ' + (d.online_devices || 0);
+    }
+    parallel.textContent = '活动 ' + (d.parallel || 0) + ' / ' + (d.parallel_max || 0);
     action.textContent = d.current_action || '空闲';
+    if (business) {
+      var on = !!(d.business_active || d.farm_enabled);
+      business.className = 'badge ' + (on ? 'online' : '');
+      business.innerHTML = '<span class="dot"></span>' + (on ? '业务开启' : '业务关闭');
+    }
     if (tunnel) {
       tunnel.className = 'badge ' + (d.tunnel_online ? 'online' : 'waiting');
       tunnel.innerHTML = '<span class="dot"></span>' + (d.tunnel_online ? '隧道在线' : '隧道离线');

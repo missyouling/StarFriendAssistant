@@ -34,6 +34,67 @@
       </div>
     </section>
 
+    <section class="panel" id="taskStatusPanel">
+      <div class="panel-head">
+        <h2>任务状态</h2>
+        <span class="spacer"></span>
+        <span class="hint" id="monPhase">阶段：--</span>
+      </div>
+      <div class="panel-body">
+        <div class="stat-row">
+          <div class="stat">
+            <span class="stat-label">在线人数</span>
+            <span class="stat-value mono" id="monOnline">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">活动任务</span>
+            <span class="stat-value mono" id="monParallel">0 / 8</span>
+            <span class="stat-hint">仅控制手机时计数</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">业务</span>
+            <span class="stat-value"><span class="status-dot" id="monBusinessDot"></span><span id="monBusiness">关闭</span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="monitorPanel">
+      <div class="panel-head">
+        <h2>实时监测</h2>
+        <span class="spacer"></span>
+        <span class="hint mono" id="monSession">本次在线 00:00:00</span>
+      </div>
+      <div class="panel-body">
+        <div class="legend">
+          <span class="legend-item"><i class="swatch accent"></i>CPU <b class="mono" id="monCpuLegend">--%</b></span>
+          <span class="legend-item"><i class="swatch gold"></i>内存 <b class="mono" id="monMemLegend">--%</b></span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="monCanvas" height="132" aria-label="服务端 CPU 与内存实时曲线"></canvas>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <span class="kpi-label">累计在线时长</span>
+            <span class="kpi-value mono" id="monTotal">00:00:00</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">累计下行流量</span>
+            <span class="kpi-value mono" id="monDown">0 B</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">CPU 占用</span>
+            <span class="kpi-value mono" id="monCpu">0.0 %</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">内存占用</span>
+            <span class="kpi-value mono" id="monMem">0.0 MB</span>
+          </div>
+        </div>
+        <p class="monitor-note">数据来自服务端 /api/v1/metrics 实时采样（约 2.5 秒一点，保留最近 60 点），仅本页在前台时刷新。</p>
+      </div>
+    </section>
+
     <section class="panel">
       <div class="panel-head"><h2>绑定步骤</h2></div>
       <div class="panel-body">
@@ -54,4 +115,5 @@
   </div>
 </div>
 {% endblock %}
-{% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>{% endblock %}
+{% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>
+<script src="/static/monitor.js?v={{ asset_ver }}"></script>{% endblock %}
