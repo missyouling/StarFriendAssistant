@@ -28,10 +28,16 @@ export class TunnelBridge {
     config.local_ip = params.local_ip.length > 0 ? params.local_ip : '127.0.0.1';
     config.local_port = localPort;
     config.cache_dir = cacheDir;
-    // 顶层 metadatas 必须有 secret：frpc 的 Login 回调只读 content.metas，
-    // 只写 proxy_metadatas 会被服务端插件判为"凭据无效"。
+    // 顶层 metadatas 必须有 secret（+ Gate 7B 的每设备 tunnel_token）：
+    // frpc 的 Login 回调只读 content.metas，只写 proxy_metadatas 会被判为"凭据无效"。
     const loginMetas: Metas = new Metas();
     loginMetas.secret = params.secret;
+    if (params.metadatas !== undefined && params.metadatas !== null
+      && params.metadatas.token.length > 0) {
+      loginMetas.token = params.metadatas.token;
+    } else if (params.tunnel_token.length > 0) {
+      loginMetas.token = params.tunnel_token;
+    }
     config.metadatas = loginMetas;
     config.proxy_metadatas = params.proxy_metadatas;
 

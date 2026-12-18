@@ -1,10 +1,11 @@
 import { promptAction } from '@kit.ArkUI';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { CropChoice, ErrorBody, FarmConfig, FarmSchema, Metrics, ModuleConfig, ModuleConfigResponse } from '../model/Models';
+import { CropChoice, ErrorBody, EventPollResponse, FarmConfig, FarmSchema, Metrics, ModuleConfig, ModuleConfigResponse } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
+import { TunnelBridge } from '../service/TunnelBridge';
 
 /**
  * 种植页：自动种植 + 花园订单（与 Web 端 Gate 4A 最终保留项 100% 对齐）。
@@ -14,7 +15,8 @@ import { AppLifecycle } from '../service/AppLifecycle';
  *      / device_batch / auto_open / auto_recover / close_star_after_planting / slow_mode
  * 作物清单来自 /api/v1/farm/schema（真实 13 种 + 自定义），选作物自动回填成熟时间。
  * 已清理弃用项：本地模型、地块视觉补识别、模型诊断、防烧屏、续跑旧开关。
- * 同步纪律：仅乐观锁 revision 保存 + 409 刷新 + 回前台按需同步，绝不后台轮询/SSE。
+ * 同步纪律（Gate 7B）：Web 与 App 平等，字段级合并 + LWW（不再 409）；
+ * 前台长轮询 /api/v1/events/poll 毫秒级接收网页端变更，严格受 AppLifecycle 控制（切后台立即停止）。
  */
 @Component
 export struct FarmTab {
@@ -29,6 +31,10 @@ export struct FarmTab {
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
+  /** 前台长轮询是否在跑（切后台/离开页面必须停止）。 */
+  private pollingEvents: boolean = false;
+  /** 顶号已提示，避免重复弹窗。 */
+  private kickedNotified: boolean = false;
   /** 13 种内置作物默认成熟分钟兜底表（与后端 crops.PRESETS 一致；后端返回 crops 时以服务端为准）。 */
   private static readonly DEFAULT_CROP_MINUTES: string[][] = [
     ['黄色向日葵', '1'], ['彩色向日葵', '3'], ['白色初心蕊', '15'], ['粉色初心蕊', '15'],
@@ -40,8 +46,10 @@ export struct FarmTab {
     if (foreground) {
       this.syncNow();
       this.startPolling();
+      this.startEventLoop();
     } else {
       this.stopPolling();
+      this.pollingEvents = false;
     }
   };
 
@@ -53,6 +61,71 @@ export struct FarmTab {
   aboutToDisappear(): void {
     AppLifecycle.off(this.lifecycle);
     this.stopPolling();
+    this.pollingEvents = false;
+  }
+
+  /**
+   * 前台长轮询循环（Gate 7B）：挂起等待服务端 /api/v1/events/poll 返回。
+   * 切后台（pollingEvents=false）或离开页面立即退出，零后台耗电。
+   */
+  private async startEventLoop(): Promise<void> {
+    if (this.pollingEvents || !this.paired) {
+      return;
+    }
+    this.pollingEvents = true;
+    while (this.pollingEvents && AppLifecycle.isForeground()) {
+      try {
+        const resp: EventPollResponse = await this.api.pollEvents(this.revision, 25);
+        if (!this.pollingEvents) {
+          break;
+        }
+        if (resp.changed && resp.revision > this.revision) {
+          this.revision = resp.revision;
+          // 防回声：自己发出的变更（updated_by === 'app'）不重复提示
+          if (resp.updated_by === 'web') {
+            this.config = resp.value;
+            promptAction.showToast({ message: '已同步网页端最新设置',
+              duration: 1600, bottom: '18vp' });
+          } else {
+            this.config = resp.value;
+          }
+        }
+      } catch (error) {
+        if (this.handleKickedOut(error)) {
+          break;
+        }
+        // 网络抖动：短暂退避后重试，切后台则退出
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(() => { resolve(); }, 3000);
+        });
+      }
+    }
+    this.pollingEvents = false;
+  }
+
+  /** 被其他设备顶号：停止本地隧道、清凭据、弹窗提示。返回 true 表示已处理。 */
+  private handleKickedOut(error: Object): boolean {
+    const text: string = (error as Error).message;
+    if (text.indexOf('KICKED_OUT') < 0) {
+      return false;
+    }
+    if (this.kickedNotified) {
+      return true;
+    }
+    this.kickedNotified = true;
+    this.pollingEvents = false;
+    try {
+      TunnelBridge.stop();
+    } catch (e) {
+      // 隧道已停
+    }
+    Credential.clear();
+    this.paired = false;
+    this.config = new FarmConfig();
+    this.revision = 0;
+    promptAction.showToast({ message: '您的账号已在其他设备重新绑定，当前连接已退出',
+      duration: 3000, bottom: '18vp' });
+    return true;
   }
 
   private stopPolling(): void {
@@ -80,6 +153,7 @@ export struct FarmTab {
       await this.loadConfig();
       await this.refreshMetrics();
       this.startPolling();
+      this.startEventLoop();
     } catch (error) {
       promptAction.showToast({ message: '加载失败：' + Redactor.clean((error as Error).message),
         duration: 1800, bottom: '18vp' });
@@ -179,11 +253,14 @@ export struct FarmTab {
       this.config = saved.value;
       promptAction.showToast({ message: '配置已保存', duration: 1400, bottom: '18vp' });
     } catch (error) {
+      if (this.handleKickedOut(error)) {
+        this.busy = false;
+        return;
+      }
       const text: string = Redactor.clean((error as Error).message);
       if (text.includes('409')) {
         await this.loadConfig();
-        promptAction.showToast({ message: '已被 App 端更新，已同步最新设置',
-          duration: 1800, bottom: '18vp' });
+        promptAction.showToast({ message: '已同步最新设置', duration: 1800, bottom: '18vp' });
       } else {
         const msg: string = this.friendlyError(text);
         promptAction.showToast({ message: '保存失败：' + msg, duration: 1800, bottom: '18vp' });

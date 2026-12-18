@@ -193,3 +193,43 @@ func TestStatusIncludesByteCounters(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderConfigCarriesTunnelTokenAndTLS(t *testing.T) {
+	cfg := StartConfig{
+		ServerAddr:     "frp.example.test",
+		ServerPort:     7000,
+		User:           "u1",
+		Token:          "legacy-global",
+		TLS:            true,
+		RemotePort:     10002,
+		LocalIP:        "127.0.0.1",
+		LocalPort:      12345,
+		Metadatas:      map[string]string{"secret": "s3cr3t", "token": "sfat_abc"},
+		ProxyMetadatas: map[string]string{"user": "u1", "token": "sfat_abc"},
+		CacheDir:       "/tmp/cache",
+	}
+	body := renderConfig(cfg)
+	for _, want := range []string{
+		`metadatas.secret = "s3cr3t"`,
+		`metadatas.token = "sfat_abc"`,
+		"transport.tls.enable = true",
+		`auth.token = "legacy-global"`,
+		`user = "u1"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("renderConfig 缺少 %q://n%s", want, body)
+		}
+	}
+	// 兼容旧版：不传 token 时仍渲染 secret 与 legacy auth.token
+	legacy := renderConfig(StartConfig{
+		ServerAddr: "frp.example.test", ServerPort: 7000, User: "u1",
+		Token: "legacy-global", Metadatas: map[string]string{"secret": "s3cr3t"},
+		RemotePort: 10002, LocalPort: 12345,
+	})
+	if !strings.Contains(legacy, `auth.token = "legacy-global"`) {
+		t.Fatalf("旧版 auth.token 兼容被破坏:\n%s", legacy)
+	}
+	if strings.Contains(legacy, "metadatas.token") {
+		t.Fatalf("未传 token 不应渲染 metadatas.token://n%s", legacy)
+	}
+}

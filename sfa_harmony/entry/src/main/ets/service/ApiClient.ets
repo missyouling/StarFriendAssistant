@@ -2,8 +2,8 @@ import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import {
-  ClaimResult, FarmConfig, FarmSchema, LinkStatus, LogsResponse, Metrics,
-  ModuleConfig, ModuleConfigResponse, PingBody, TaskResponse, TunnelParams,
+  ClaimResult, EventPollResponse, FarmConfig, FarmSchema, LinkStatus, LogsResponse, Metrics,
+  ModuleConfig, ModuleConfigResponse, PingBody, ResetTokenResponse, TaskResponse, TunnelParams,
   UpgradePushResponse,
 } from '../model/Models';
 
@@ -23,6 +23,9 @@ class RequestHeaders {
 export class ApiClient {
   private base: string = DEFAULT_BASE;
   private token: string = '';
+  /** 会话级随机客户端 ID（Gate 7B）：随保存上报，广播事件回带，用于防回声。 */
+  readonly clientId: string = 'app-' + Date.now().toString(36) + '-'
+    + Math.floor(Math.random() * 1e9).toString(36);
 
   setToken(token: string): void {
     this.token = token;
@@ -63,6 +66,10 @@ export class ApiClient {
       const response: http.HttpResponse = await client.request(this.base + path, options);
       const text: string = typeof response.result === 'string' ? response.result : '';
       if (response.responseCode < 200 || response.responseCode >= 300) {
+        // Gate 7B：被其他设备顶号时服务端返回 401 + KICKED_OUT，抛出可识别错误码
+        if (response.responseCode === 401 && text.indexOf('KICKED_OUT') >= 0) {
+          throw new Error('KICKED_OUT');
+        }
         throw new Error('HTTP ' + response.responseCode + ' ' + Redactor.clean(text).slice(0, 120));
       }
       return text;
@@ -183,10 +190,30 @@ export class ApiClient {
       value: value,
       expected_revision: revision,
       source: 'app',
+      client_id: this.clientId,
     });
     const text: string = await this.request('/api/v1/config/' + module, http.RequestMethod.PUT, body);
     const parsed: ModuleConfigResponse = JSON.parse(text) as ModuleConfigResponse;
     return parsed.config;
+  }
+
+  /**
+   * 前台长轮询事件（Gate 7B）：有变更立即返回，否则服务端挂起至多 timeout 秒。
+   * 必须在 AppLifecycle 前台期间调用，切后台立即停止。
+   */
+  async pollEvents(sinceRev: number, timeoutSec: number = 25): Promise<EventPollResponse> {
+    const text: string = await this.request(
+      '/api/v1/events/poll?since_rev=' + sinceRev + '&timeout=' + timeoutSec,
+      http.RequestMethod.GET);
+    return JSON.parse(text) as EventPollResponse;
+  }
+
+  /** 一键重置隧道凭证（旧 tunnel_token 立即作废）。 */
+  async resetTunnelToken(): Promise<string> {
+    const text: string = await this.request('/api/v1/link/reset-token',
+      http.RequestMethod.POST, '{}');
+    const parsed: ResetTokenResponse = JSON.parse(text) as ResetTokenResponse;
+    return parsed.tunnel_token;
   }
 
   sseUrl(cursor: number): string {

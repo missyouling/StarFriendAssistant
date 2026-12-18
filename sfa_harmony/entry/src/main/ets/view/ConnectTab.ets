@@ -82,6 +82,7 @@ export struct ConnectTab {
   private appVersionName: string = '';
   private versionReported: boolean = false;
   @State private upgrading: boolean = false;
+  private kickedNotified: boolean = false;
 
   // 采样中间量（非渲染状态）
   private connectedSince: number = 0;
@@ -413,8 +414,46 @@ export struct ConnectTab {
       }
       this.applyServerMetrics(m);
     } catch (error) {
-      // 看板失败不影响隧道主流程
+      // Gate 7B：被其他设备顶号 → 停止隧道、清凭据、弹窗提示
+      this.handleKickedOut(error);
     }
+  }
+
+  /** 被其他设备顶号：停止本地隧道、清除绑定凭证，并弹窗告知（只提示一次）。 */
+  private handleKickedOut(error: Object): void {
+    const text: string = (error as Error).message;
+    if (text.indexOf('KICKED_OUT') < 0) {
+      return;
+    }
+    if (this.kickedNotified) {
+      return;
+    }
+    this.kickedNotified = true;
+    try {
+      TunnelBridge.stop();
+    } catch (e) {
+      // 隧道已停
+    }
+    Credential.clear();
+    this.runtime.bound = false;
+    this.runtime.localPhase = TunnelPhase.STOPPED;
+    this.runtime.serverOnline = false;
+    this.applyRuntime();
+    this.paired = false;
+    this.phase = TunnelPhase.STOPPED;
+    this.serverOnline = false;
+    this.detail = '账号已在其他设备重新绑定';
+    AlertDialog.show({
+      title: '已在其他设备重新绑定',
+      message: '您的账号已在其他设备重新绑定，当前连接已退出。',
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      confirm: {
+        value: '知道了',
+        fontColor: Color2.accent,
+        action: () => {},
+      },
+    });
   }
 
   /** 把服务端 CPU/内存实时值与历史序列投影到图表（历史来自 server_metrics_history）。 */
@@ -490,6 +529,8 @@ export struct ConnectTab {
     params.local_ip = host.length > 0 ? host : '127.0.0.1';
     params.hdc_port = this.localPort();
     params.proxy_metadatas = tunnel.proxy_metadatas;
+    params.tunnel_token = tunnel.tunnel_token;
+    params.metadatas = tunnel.metadatas;
 
     let snapshot: TunnelSnapshot = new TunnelSnapshot();
     try {

@@ -1,9 +1,10 @@
 /** 与 sfa_web /api/v1/* 对齐的数据结构。ArkTS 要求全部显式声明，禁用 Record 索引签名。 */
 
-/** frpc 的 metadatas：只用 user/secret 两个键，显式建模。 */
+/** frpc 的 metadatas：user/secret/token 三个键，显式建模。 */
 export class Metas {
   user: string = '';
   secret: string = '';
+  token: string = '';
 }
 
 export class TunnelParams {
@@ -17,6 +18,10 @@ export class TunnelParams {
   local_ip: string = '';
   hdc_port: number = 0;
   proxy_metadatas: Metas = new Metas();
+  /** Gate 7B：每设备独立隧道令牌（明文仅 claim 下发一次）。 */
+  tunnel_token: string = '';
+  /** frpc 顶层 metadatas（Login 回调读 content.metas）：secret + token。 */
+  metadatas: Metas = new Metas();
 }
 
 export class ClaimResult {
@@ -290,4 +295,22 @@ export class UiSettings {
   port: string = '42555';
   keepAlive: boolean = true;
   autoReconnect: boolean = true;
+}
+
+/** 长轮询事件响应（/api/v1/events/poll，Gate 7B）。 */
+export class EventPollResponse {
+  ok: boolean = false;
+  changed: boolean = false;
+  revision: number = 0;
+  updated_by: string = '';
+  updated_at: number = 0;
+  value: FarmConfig = new FarmConfig();
+}
+
+/** /api/v1/link/reset-token 响应。 */
+export class ResetTokenResponse {
+  ok: boolean = false;
+  msg: string = '';
+  tunnel_token: string = '';
+  device_id: number = 0;
 }
