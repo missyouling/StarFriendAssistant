@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -84,6 +84,8 @@ CREATE TABLE IF NOT EXISTS devices (
     local_ip     TEXT    NOT NULL DEFAULT '127.0.0.1',
     hdc_port     INTEGER,
     last_seen_at INTEGER NOT NULL DEFAULT 0,
+    total_online_seconds INTEGER NOT NULL DEFAULT 0,
+    total_down_bytes     INTEGER NOT NULL DEFAULT 0,
     revoked_at   INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL
 );
@@ -202,10 +204,24 @@ def init() -> None:
                 f"数据库版本 {current} 高于代码版本 {SCHEMA_VERSION}，请升级服务端而不是降级数据库。"
             )
         conn.executescript(SCHEMA)
+        _migrate(conn)
         if current < SCHEMA_VERSION:
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     finally:
         conn.close()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """幂等列迁移：旧库补上累计在线时长与累计下行流量两列（v2）。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(devices)").fetchall()}
+    if "total_online_seconds" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN total_online_seconds INTEGER NOT NULL DEFAULT 0"
+        )
+    if "total_down_bytes" not in cols:
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN total_down_bytes INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def setting(key: str, default: str = "") -> str:

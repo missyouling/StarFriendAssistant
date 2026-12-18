@@ -83,8 +83,20 @@ def device_by_token(plain: str) -> dict | None:
     return row
 
 
-def touch(device_id: int) -> None:
-    db.ex("UPDATE devices SET last_seen_at = ? WHERE id = ?", (db.now(), device_id))
+def touch(device_id: int, *, online_seconds: int = 0, down_bytes: int = 0) -> None:
+    """心跳/上报：更新 last_seen_at，并按安全增量累加累计在线时长与累计下行流量。
+
+    增量参数由客户端或调用方给出（非负整数，单次上限防异常写入）；
+    旧客户端不传时等价于只更新心跳，完全向后兼容。
+    """
+    add_seconds = max(0, min(int(online_seconds or 0), 86400))
+    add_bytes = max(0, min(int(down_bytes or 0), 1 << 40))
+    db.ex(
+        "UPDATE devices SET last_seen_at = ?,"
+        " total_online_seconds = total_online_seconds + ?,"
+        " total_down_bytes = total_down_bytes + ? WHERE id = ?",
+        (db.now(), add_seconds, add_bytes, device_id),
+    )
 
 
 # ---------------------------------------------------------------- 票据

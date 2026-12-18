@@ -108,10 +108,18 @@ async def link_status(request: Request):
     return ok(**payload)
 
 
+class LinkPingIn(BaseModel):
+    """设备心跳可选上报：本次间隔内的在线秒数与下行字节增量（旧客户端不传即可）。"""
+    online_seconds: int = Field(default=0, ge=0, le=86400)
+    down_bytes: int = Field(default=0, ge=0, le=(1 << 40))
+
+
 @router.post("/link/ping")
-async def link_ping(request: Request):
+async def link_ping(request: Request, body: LinkPingIn | None = None):
     device = deps.require_device(request)
-    tunnel.touch(device["id"])
+    payload = body or LinkPingIn()
+    tunnel.touch(device["id"], online_seconds=payload.online_seconds,
+                 down_bytes=payload.down_bytes)
     return ok(server_time=db.now(), mail_ready=mailer.ready())
 
 
@@ -189,7 +197,12 @@ async def get_module_config(request: Request, module: str):
         return fail("尚未绑定设备", 404)
     default = farm_config.DEFAULTS if module == "farm" else None
     record = config_store.get(device["id"], module, default)
-    return ok(config=record.as_dict())
+    payload: dict[str, Any] = {"config": record.as_dict()}
+    if module == "farm":
+        # 内置作物与默认成熟分钟数映射：App 端选作物时直接联动（无需再取 schema）
+        payload["crops"] = farm_config.CROP_CHOICES
+        payload["crop_minutes"] = farm_config.crop_minutes_map()
+    return ok(**payload)
 
 
 @router.put("/config/{module}")
@@ -286,30 +299,52 @@ async def config_stream(request: Request, module: str, after: int = 0):
 
 @router.get("/metrics")
 async def metrics(request: Request):
-    """顶部看板数据：隧道 / 在线 / 并行 / 当前操作 / 总开关。"""
+    """顶部看板与连接页监测数据。
+
+    口径（Gate 6A 起）：
+      - parallel（展示为「活动任务」）：只统计当前正在由服务端下发 HDC 指令控制手机
+        元服务的连接数；任务处于熄屏/等待期（phase=waiting）或空闲时返回 0。
+      - farm_enabled：自动种植业务开关（配置中心 running）；business_active：业务是否在跑。
+      - server_cpu_pct / server_mem_* / server_metrics_history：服务端真实系统采样。
+      - session_online_seconds / total_online_seconds / total_down_bytes：累计统计。
+    """
+    from .. import monitor
+
     user = deps.actor_user(request)
     device = _active_device(user["id"])
     manager = _tasks(request)
     capacity = manager.capacity()
     task = manager.status(user["id"])
     farm = config_store.get(device["id"], "farm", farm_config.DEFAULTS) if device else None
-    # 与 /app/connect 共用同一个真相源：tunnel.link_status 内部的 online(remote_port)。
-    # 不能自己再判断一遍 device 是否存在，否则会出现"connect 在线、farm 离线"的分裂。
     link = tunnel.link_status(user["id"])
+    phase = (task or {}).get("phase", "")
+    running = bool((task or {}).get("running", False))
+    # 只有真正在控制手机的执行阶段才计为「活动任务」；等待/空闲不计。
+    active_phases = {"starting", "running", "inspect", "waking"}
+    active = 1 if (running and phase in active_phases) else 0
+    farm_enabled = bool((farm.value if farm else {}).get("running", False))
+    monitor.ensure_started()
+    sysinfo = monitor.snapshot()
+    last_seen = (link.get("device") or {}).get("last_seen_at", 0) or 0
+    session_online = max(0, db.now() - last_seen) if (last_seen and link.get("online")) else 0
     return ok(
         tunnel_online=bool(link.get("online")),
         online_devices=1 if link.get("online") else 0,
         tunnel_state=link.get("state", "unbound"),
         remote_port=(link.get("device") or {}).get("remote_port", 0),
-        last_seen_at=(link.get("device") or {}).get("last_seen_at", 0),
-        parallel=capacity.get("running", 0),
+        last_seen_at=last_seen,
+        parallel=active,
         parallel_max=capacity.get("max", 0),
         current_action=(task or {}).get("message", "") or "空闲",
-        farm_enabled=bool((farm.value if farm else {}).get("running", False)),
+        farm_enabled=farm_enabled,
+        business_active=bool(farm_enabled or running),
         farm_revision=(farm.revision if farm else 0),
         task=task,
-        # 实时阶段：来自真实 runner 的 session.message（main 分支 run_scheduled_cycle 输出）
-        phase=(task or {}).get("phase", ""),
+        phase=phase,
+        session_online_seconds=session_online,
+        total_online_seconds=int((device or {}).get("total_online_seconds", 0) or 0),
+        total_down_bytes=int((device or {}).get("total_down_bytes", 0) or 0),
+        **sysinfo,
     )
 
 
