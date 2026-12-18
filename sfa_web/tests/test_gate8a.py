@@ -119,7 +119,7 @@ def test_settings_page_has_theme_switch():
     src = _text(ETS / "view" / "SettingsPage.ets")
     assert "星穹温室" in src and "鸿蒙晴昼" in src
     assert "onThemeChange" in src
-    assert "ThemeStore.name()" in src
+    assert "ThemeStore.currentName()" in src
 
 
 def test_theme_has_dual_palettes_and_getters():
