@@ -30,8 +30,9 @@ def test_keepalive_audio_and_location_modes():
     assert "SAMPLE_RATE: number = 8000" in src
     assert "setInterval" in src
     assert "catch (error)" in src
-    # Gate 8D：定位长任务保活
-    assert "BackgroundMode.LOCATION" in src
+    # Gate 8E：双独立开关 + 多模式 bgModes 长时任务
+    assert "BG_MODE_LOCATION" in src
+    assert "startBackgroundRunning(context, bgModes, agent)" in src
     assert "geoLocationManager.on('locationChange'" in src
     assert "geoLocationManager.off('locationChange')" in src
     assert "LOCATION_IN_BACKGROUND" in src

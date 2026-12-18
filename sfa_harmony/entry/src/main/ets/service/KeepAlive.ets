@@ -3,8 +3,11 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { geoLocationManager } from '@kit.LocationKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
+import { SettingsStore } from './Storage';
 
 const TAG: string = 'SfaKeepAlive';
 const DOMAIN: number = 0x0001;
@@ -18,8 +21,9 @@ const DITHER_AMPLITUDE: number = 1;
 const VOLUME: number = 0.001;
 /** 定位保活：极低频上报（秒），仅维持 LOCATION 长时任务活跃，不上报坐标。 */
 const LOCATION_INTERVAL_SECONDS: number = 10;
-const MODE_AUDIO: string = 'audio';
-const MODE_LOCATION: string = 'location';
+/** 与 module.json5 backgroundModes / 多模式长时任务 bgModes 字符串一致。 */
+const BG_MODE_AUDIO: string = 'audioPlayback';
+const BG_MODE_LOCATION: string = 'location';
 
 export enum KeepAliveState {
   OFF = 'OFF',
@@ -32,110 +36,305 @@ export enum KeepAliveState {
 export class KeepAliveStatus {
   state: KeepAliveState = KeepAliveState.OFF;
   detail: string = '';
+  /** audio / location / audio+location / '' */
   mode: string = '';
+  audioActive: boolean = false;
+  locationActive: boolean = false;
+  /** 本次失败/已回弹的模式：audio / location / audio+location / '' */
+  failedModes: string = '';
+  /** 首个失败的系统错误码（0 表示非系统错误码）。 */
+  errorCode: number = 0;
 }
 
 /**
- * 后台保活（Gate 8D 双模式）：
- *  - audio（默认）：恢复 Gate 5 验证过的 AVSession + AUDIO_PLAYBACK 长时任务 + 8kHz ±1 底噪流。
- *    Gate 6B/8A 引入的 AudioSessionManager 混音并发（concurrency 混音）会让鸿蒙 RMS
- *    把本流判成非活跃焦点流，退后台/锁屏后冻结进程导致隧道断联；Gate 8D 彻底移除该路径，
- *    音频模式严格回到默认焦点活跃播放（来电/语音打断后自动恢复）。
- *  - location：动态申请定位权限 → 注册极低频省电定位监听（只维持长时任务活跃，
- *    不读取、不记录、不上报任何坐标）→ BackgroundMode.LOCATION 长时任务；
- *    不占用音频焦点、不打断手机视频/音乐。
- *
- * 注意顺序：音频模式必须先建立 AVSession 并置 PLAYBACK_STATE_PLAY，再申请长时任务，
- * 最后启动 AudioRenderer；定位模式先启动定位监听，再申请 LOCATION 长时任务。
+ * 后台保活（Gate 8E 真·双独立长任务）：
+ *  - 音频长任务与定位长任务是两个完全独立开关，可任意组合：
+ *    仅音频 / 仅定位 / 音频 + 定位叠加 / 全关；
+ *  - 多模式长时任务统一走 startBackgroundRunning(context, bgModes: string[], agent)，
+ *    bgModes 由当前真实就绪的模式动态组装（['audioPlayback'] / ['location'] /
+ *    ['audioPlayback','location']）；
+ *  - 音频路径延续 Gate 5 稳定写法：AVSession + 8kHz ±1 底噪 PCM + AudioRenderer，
+ *    绝不调用混音并发会话 API 或静音模式开关；
+ *  - 定位路径：检查系统定位开关 → 立即弹窗申请模糊定位 + 精确位置 → 申请后台定位 →
+ *    geoLocationManager.on('locationChange', 低频低功耗) 真实挂起定位回调（状态栏出现
+ *    定位图标）；回调仅心跳计数，不读取任何位置字段、不打印、不落盘、不上报；
+ *  - 零静默吞错：任何失败都通过 promptAction.showToast 展示真实原因（含系统错误码），
+ *    并把失败模式持久化回弹为关闭；状态与真实运行态一致。
  */
 export class KeepAlive {
   private static status: KeepAliveStatus = new KeepAliveStatus();
-  private static mode: string = MODE_AUDIO;
-  private static activeMode: string = '';
+  private static context: common.UIAbilityContext | null = null;
   private static renderer: audio.AudioRenderer | null = null;
   private static session: avSession.AVSession | null = null;
-  private static context: common.UIAbilityContext | null = null;
   private static writeTimer: number = -1;
   private static buffer: ArrayBuffer = new ArrayBuffer(0);
   private static locationListening: boolean = false;
+  private static locationTicks: number = 0;
+  private static activeAudio: boolean = false;
+  private static activeLocation: boolean = false;
+  private static backgroundTaskActive: boolean = false;
 
   static current(): KeepAliveStatus {
     return KeepAlive.status;
   }
 
-  /** 当前选定的保活模式（audio / location），由设置页持久化后在 Index 初始化。 */
-  static getMode(): string {
-    return KeepAlive.mode;
+  private static modeName(audioOn: boolean, locationOn: boolean): string {
+    if (audioOn && locationOn) {
+      return 'audio+location';
+    }
+    if (audioOn) {
+      return 'audio';
+    }
+    if (locationOn) {
+      return 'location';
+    }
+    return '';
   }
 
-  static setMode(mode: string): void {
-    KeepAlive.mode = mode === MODE_LOCATION ? MODE_LOCATION : MODE_AUDIO;
+  private static modeLabel(audioOn: boolean, locationOn: boolean): string {
+    if (audioOn && locationOn) {
+      return '音频 + 定位保活';
+    }
+    if (audioOn) {
+      return '音频保活';
+    }
+    if (locationOn) {
+      return '定位保活（不打断视频）';
+    }
+    return '后台保活';
   }
 
-  private static set(state: KeepAliveState, detail: string): void {
-    KeepAlive.status = new KeepAliveStatus();
-    KeepAlive.status.state = state;
-    KeepAlive.status.detail = detail;
-    KeepAlive.status.mode = KeepAlive.activeMode.length > 0 ? KeepAlive.activeMode : KeepAlive.mode;
-    hilog.info(DOMAIN, TAG, 'state=%{public}s mode=%{public}s detail=%{public}s',
-      state, KeepAlive.status.mode, detail);
+  private static set(state: KeepAliveState, detail: string, audioOn: boolean,
+                     locationOn: boolean, failedModes: string, code: number): void {
+    const status: KeepAliveStatus = new KeepAliveStatus();
+    status.state = state;
+    status.detail = detail;
+    status.audioActive = audioOn;
+    status.locationActive = locationOn;
+    status.mode = KeepAlive.modeName(audioOn, locationOn);
+    status.failedModes = failedModes;
+    status.errorCode = code;
+    KeepAlive.status = status;
+    KeepAlive.activeAudio = audioOn;
+    KeepAlive.activeLocation = locationOn;
+    hilog.info(DOMAIN, TAG, 'state=%{public}s mode=%{public}s failed=%{public}s code=%{public}d detail=%{public}s',
+      state, status.mode, failedModes, code, detail);
+  }
+
+  private static errorCode(error: Object): number {
+    const business: BusinessError = error as BusinessError;
+    return typeof business.code === 'number' ? business.code : 0;
+  }
+
+  private static formatError(scope: string, error: Object): string {
+    const business: BusinessError = error as BusinessError;
+    const code: number = typeof business.code === 'number' ? business.code : 0;
+    const raw: string = typeof business.message === 'string' && business.message.length > 0
+      ? business.message : String(error);
+    const message: string = Redactor.clean(raw);
+    return code !== 0
+      ? scope + '失败（错误码 ' + code + '）：' + message
+      : scope + '失败：' + message;
+  }
+
+  private static showFailureToast(message: string): void {
+    if (message.length === 0) {
+      return;
+    }
+    try {
+      promptAction.showToast({ message: message, duration: 4000 });
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'toast failed: %{public}s',
+        KeepAlive.formatError('失败提示展示', error as Object));
+    }
+  }
+
+  private static failedModeName(audioFailed: boolean, locationFailed: boolean): string {
+    if (audioFailed && locationFailed) {
+      return 'audio+location';
+    }
+    if (audioFailed) {
+      return 'audio';
+    }
+    if (locationFailed) {
+      return 'location';
+    }
+    return '';
+  }
+
+  /** 回弹对应开关并 toast；每个失败都带真实原因（含错误码）。 */
+  private static async rollbackAndToast(wantAudio: boolean, wantLocation: boolean,
+                                        audioOk: boolean, locationOk: boolean,
+                                        errors: string[]): Promise<string> {
+    const audioFailed: boolean = wantAudio && !audioOk;
+    const locationFailed: boolean = wantLocation && !locationOk;
+    if (audioFailed) {
+      await SettingsStore.put('keep_alive_audio', false);
+    }
+    if (locationFailed) {
+      await SettingsStore.put('keep_alive_location', false);
+    }
+    if (errors.length > 0) {
+      KeepAlive.showFailureToast(errors.join('\n'));
+    }
+    return KeepAlive.failedModeName(audioFailed, locationFailed);
   }
 
   /**
-   * 启动保活。mode 为空时使用 KeepAlive.mode（与设置页持久化的保活方式一致）；
-   * 若当前已有另一种模式在运行，会先完整停止旧模式再按新方式平滑重启。
+   * 应用双独立开关。audio / location 为期望状态；返回真实状态。
+   * 失败模式已自动回弹（SettingsStore 写入 false + toast + status.failedModes）。
    */
-  static async start(context: common.UIAbilityContext, mode: string = ''): Promise<KeepAliveStatus> {
-    const target: string = (mode.length > 0 ? mode : KeepAlive.mode) === MODE_LOCATION
-      ? MODE_LOCATION : MODE_AUDIO;
-    if (KeepAlive.status.state === KeepAliveState.ACTIVE && KeepAlive.activeMode === target) {
+  static async apply(context: common.UIAbilityContext, audioOn: boolean,
+                     locationOn: boolean): Promise<KeepAliveStatus> {
+    KeepAlive.context = context;
+    if (!audioOn && !locationOn) {
+      await KeepAlive.stop(context);
       return KeepAlive.status;
     }
-    if (KeepAlive.activeMode.length > 0 || KeepAlive.renderer !== null || KeepAlive.session !== null
-      || KeepAlive.locationListening) {
-      await KeepAlive.stop(context);
+    if (KeepAlive.status.state === KeepAliveState.ACTIVE
+      && KeepAlive.activeAudio === audioOn && KeepAlive.activeLocation === locationOn) {
+      return KeepAlive.status;
     }
-    KeepAlive.mode = target;
-    KeepAlive.context = context;
-    KeepAlive.activeMode = target;
-    if (target === MODE_LOCATION) {
-      return KeepAlive.startLocation(context);
-    }
-    return KeepAlive.startAudio(context);
+    await KeepAlive.stop(context);
+    return KeepAlive.startCombined(context, audioOn, locationOn);
   }
 
-  // ---------------------------------------------------------------- 音频保活（Gate 5 稳定路径）
-  private static async startAudio(context: common.UIAbilityContext): Promise<KeepAliveStatus> {
-    KeepAlive.set(KeepAliveState.STARTING, '正在激活音频保活');
+  private static async startCombined(context: common.UIAbilityContext,
+                                     wantAudio: boolean,
+                                     wantLocation: boolean): Promise<KeepAliveStatus> {
+    KeepAlive.context = context;
+    KeepAlive.set(KeepAliveState.STARTING, '正在激活后台保活', false, false, '', 0);
+    const errors: string[] = [];
+    let firstCode: number = 0;
+    let audioPrepared: boolean = false;
+    let audioOk: boolean = false;
+    let locationOk: boolean = false;
 
-    // 步骤 1：AVSession 先就位（系统据此判断"确实在播放"）
-    try {
-      await KeepAlive.ensureSession(context);
-    } catch (error) {
-      KeepAlive.set(KeepAliveState.FAILED, 'AVSession 失败：' + Redactor.clean((error as Error).message));
+    // 1) 定位模式：先检查系统定位总开关 + 立即弹窗申请权限 + 挂起真实定位回调
+    if (wantLocation) {
+      try {
+        await KeepAlive.prepareLocation(context);
+        locationOk = true;
+      } catch (error) {
+        locationOk = false;
+        const failure: string = KeepAlive.formatError('定位保活', error as Object);
+        errors.push(failure);
+        if (firstCode === 0) {
+          firstCode = KeepAlive.errorCode(error as Object);
+        }
+      }
+    }
+
+    // 2) 音频模式：先建立 AVSession（播放状态 PLAY，避免系统判空）
+    if (wantAudio) {
+      try {
+        await KeepAlive.ensureSession(context);
+        audioPrepared = true;
+      } catch (error) {
+        audioPrepared = false;
+        const failure: string = KeepAlive.formatError('音频保活', error as Object);
+        errors.push(failure);
+        if (firstCode === 0) {
+          firstCode = KeepAlive.errorCode(error as Object);
+        }
+      }
+    }
+
+    // 3) 动态组装 bgModes：只包含当前真实就绪的模式
+    const bgModes: string[] = [];
+    if (wantAudio && audioPrepared) {
+      bgModes.push(BG_MODE_AUDIO);
+    }
+    if (wantLocation && locationOk) {
+      bgModes.push(BG_MODE_LOCATION);
+    }
+    if (bgModes.length === 0) {
+      await KeepAlive.cleanupResources(context);
+      const detail: string = errors.length > 0 ? errors.join('；') : '后台保活启动失败';
+      const failed: string = await KeepAlive.rollbackAndToast(
+        wantAudio, wantLocation, false, false, errors);
+      KeepAlive.set(KeepAliveState.FAILED, detail, false, false, failed, firstCode);
       return KeepAlive.status;
     }
 
-    // 步骤 2：申请 AUDIO_PLAYBACK 长时任务
+    // 通知/胶囊文案反映当前生效模式
+    const label: string = KeepAlive.modeLabel(wantAudio && audioPrepared, locationOk);
+    if (audioPrepared) {
+      try {
+        await KeepAlive.updateSessionMetadata(label + '运行中');
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'session metadata failed: %{public}s',
+          KeepAlive.formatError('会话文案更新', error as Object));
+      }
+    }
+
+    // 4) 多模式长时任务：一次携带组合 bgModes
     try {
-      await KeepAlive.requestContinuousTask(context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK);
+      await KeepAlive.startBackgroundModes(context, bgModes);
+      KeepAlive.backgroundTaskActive = true;
     } catch (error) {
-      KeepAlive.set(KeepAliveState.FAILED, '长时任务申请失败：' + Redactor.clean((error as Error).message));
+      const failure: string = KeepAlive.formatError('长时任务申请', error as Object);
+      errors.push(failure);
+      if (firstCode === 0) {
+        firstCode = KeepAlive.errorCode(error as Object);
+      }
+      await KeepAlive.cleanupResources(context);
+      const detail: string = errors.join('；');
+      const failed: string = await KeepAlive.rollbackAndToast(
+        wantAudio, wantLocation, false, false, errors);
+      KeepAlive.set(KeepAliveState.FAILED, detail, false, false, failed, firstCode);
       return KeepAlive.status;
     }
 
-    // 步骤 3：最后启动 8kHz ±1 底噪渲染
-    try {
-      await KeepAlive.startRenderer();
-    } catch (error) {
-      KeepAlive.set(KeepAliveState.FAILED, 'AudioRenderer 失败：' + Redactor.clean((error as Error).message));
+    // 5) 音频：最后启动 8kHz ±1 底噪渲染（沿用 Gate 5 稳定顺序）
+    if (wantAudio && audioPrepared) {
+      try {
+        await KeepAlive.startRenderer();
+        audioOk = true;
+      } catch (error) {
+        audioOk = false;
+        const failure: string = KeepAlive.formatError('音频播放流', error as Object);
+        errors.push(failure);
+        if (firstCode === 0) {
+          firstCode = KeepAlive.errorCode(error as Object);
+        }
+        await KeepAlive.stopRendererOnly();
+        await KeepAlive.destroySessionOnly();
+        if (locationOk) {
+          // 音频失败不影响已就绪的定位：把长时任务降级为仅定位
+          try {
+            await KeepAlive.startBackgroundModes(context, [BG_MODE_LOCATION]);
+          } catch (taskError) {
+            locationOk = false;
+            errors.push(KeepAlive.formatError('定位长时任务更新', taskError as Object));
+            await KeepAlive.stopBackgroundSafe(context);
+          }
+        } else {
+          await KeepAlive.stopBackgroundSafe(context);
+        }
+      }
+    }
+
+    const failed: string = await KeepAlive.rollbackAndToast(
+      wantAudio, wantLocation, audioOk, locationOk, errors);
+
+    if (audioOk || locationOk) {
+      const activeLabel: string = KeepAlive.modeLabel(audioOk, locationOk);
+      let detail: string = '已激活（' + activeLabel + '运行中）';
+      if (errors.length > 0) {
+        detail = activeLabel + '运行中；' + errors.join('；');
+      }
+      KeepAlive.set(KeepAliveState.ACTIVE, detail, audioOk, locationOk, failed, firstCode);
       return KeepAlive.status;
     }
 
-    KeepAlive.set(KeepAliveState.ACTIVE, '已激活（8kHz 音频保活）');
+    await KeepAlive.stopBackgroundSafe(context);
+    const detail: string = errors.length > 0 ? errors.join('；') : '后台保活启动失败';
+    KeepAlive.set(KeepAliveState.FAILED, detail, false, false, failed, firstCode);
     return KeepAlive.status;
   }
 
+  // ---------------------------------------------------------------- 音频保活（Gate 5 稳定路径）
   private static async ensureSession(context: common.UIAbilityContext): Promise<void> {
     if (KeepAlive.session !== null) {
       return;
@@ -144,7 +343,7 @@ export class KeepAlive {
     await session.setAVMetadata({
       assetId: 'sfa-tunnel-keepalive',
       title: '星友助手',
-      artist: '隧道保活中',
+      artist: '后台保活',
       album: 'sfa',
     });
     await session.setAVPlaybackState({
@@ -156,10 +355,27 @@ export class KeepAlive {
     KeepAlive.session = session;
   }
 
-  private static async requestContinuousTask(
-    context: common.UIAbilityContext,
-    mode: backgroundTaskManager.BackgroundMode,
-  ): Promise<void> {
+  private static async updateSessionMetadata(label: string): Promise<void> {
+    const session: avSession.AVSession | null = KeepAlive.session;
+    if (session === null) {
+      return;
+    }
+    await session.setAVMetadata({
+      assetId: 'sfa-tunnel-keepalive',
+      title: '星友助手',
+      artist: label,
+      album: 'sfa',
+    });
+    await session.setAVPlaybackState({
+      state: avSession.PlaybackState.PLAYBACK_STATE_PLAY,
+      speed: 1.0,
+      position: { elapsedTime: 0, updateTime: Date.now() },
+    });
+    await session.activate();
+  }
+
+  private static async startBackgroundModes(context: common.UIAbilityContext,
+                                            bgModes: string[]): Promise<void> {
     const agent: WantAgent = await wantAgent.getWantAgent({
       wants: [{
         bundleName: context.abilityInfo.bundleName,
@@ -169,7 +385,7 @@ export class KeepAlive {
       requestCode: 0,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
     });
-    await backgroundTaskManager.startBackgroundRunning(context, mode, agent);
+    await backgroundTaskManager.startBackgroundRunning(context, bgModes, agent);
   }
 
   private static async startRenderer(): Promise<void> {
@@ -190,8 +406,17 @@ export class KeepAlive {
       streamInfo: streamInfo,
       rendererInfo: rendererInfo,
     });
-    await renderer.setVolume(VOLUME);
-    await renderer.start();
+    try {
+      await renderer.setVolume(VOLUME);
+      await renderer.start();
+    } catch (error) {
+      try {
+        await renderer.release();
+      } catch (releaseError) {
+        hilog.warn(DOMAIN, TAG, 'release failed renderer failed');
+      }
+      throw error as Error;
+    }
 
     // 打断恢复：来电/语音结束后必须重新 start 并刷新 AVSession，
     // 否则长时任务会因"无真实播放"被系统撤销。
@@ -203,6 +428,44 @@ export class KeepAlive {
     KeepAlive.renderer = renderer;
     KeepAlive.buildBuffer();
     KeepAlive.scheduleWrite();
+  }
+
+  private static async stopRendererOnly(): Promise<void> {
+    if (KeepAlive.writeTimer >= 0) {
+      clearInterval(KeepAlive.writeTimer);
+      KeepAlive.writeTimer = -1;
+    }
+    const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
+    KeepAlive.renderer = null;
+    if (renderer === null) {
+      return;
+    }
+    try {
+      await renderer.stop();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'renderer stop failed: %{public}s',
+        KeepAlive.formatError('音频停止', error as Object));
+    }
+    try {
+      await renderer.release();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'renderer release failed: %{public}s',
+        KeepAlive.formatError('音频释放', error as Object));
+    }
+  }
+
+  private static async destroySessionOnly(): Promise<void> {
+    const session: avSession.AVSession | null = KeepAlive.session;
+    KeepAlive.session = null;
+    if (session === null) {
+      return;
+    }
+    try {
+      await session.destroy();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'session destroy failed: %{public}s',
+        KeepAlive.formatError('会话释放', error as Object));
+    }
   }
 
   /** 预生成底噪缓冲：极小非零值，人耳无感但不会被判定为静音。 */
@@ -230,13 +493,14 @@ export class KeepAlive {
       try {
         await renderer.write(KeepAlive.buffer);
       } catch (error) {
-        hilog.warn(DOMAIN, TAG, 'write failed: %{public}s', Redactor.clean((error as Error).message));
+        hilog.warn(DOMAIN, TAG, 'write failed: %{public}s',
+          KeepAlive.formatError('音频写入', error as Object));
       }
     }, BUFFER_SECONDS * 1000 - 200);
   }
 
   private static async recoverAfterInterrupt(): Promise<void> {
-    if (KeepAlive.activeMode !== MODE_AUDIO) {
+    if (!KeepAlive.activeAudio) {
       return;
     }
     try {
@@ -252,41 +516,81 @@ export class KeepAlive {
         });
         await KeepAlive.session.activate();
       }
-      if (KeepAlive.context !== null) {
-        await KeepAlive.requestContinuousTask(
-          KeepAlive.context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK);
+      if (KeepAlive.context !== null && KeepAlive.backgroundTaskActive) {
+        const modes: string[] = [];
+        if (KeepAlive.activeAudio) {
+          modes.push(BG_MODE_AUDIO);
+        }
+        if (KeepAlive.activeLocation) {
+          modes.push(BG_MODE_LOCATION);
+        }
+        if (modes.length > 0) {
+          await KeepAlive.startBackgroundModes(KeepAlive.context, modes);
+        }
       }
-      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复');
+      KeepAlive.set(KeepAliveState.ACTIVE, '已从打断中恢复',
+        KeepAlive.activeAudio, KeepAlive.activeLocation, '', 0);
     } catch (error) {
-      KeepAlive.set(KeepAliveState.FAILED, '打断恢复失败：' + Redactor.clean((error as Error).message));
+      KeepAlive.set(KeepAliveState.FAILED,
+        KeepAlive.formatError('打断恢复', error as Object),
+        KeepAlive.activeAudio, KeepAlive.activeLocation, '', KeepAlive.errorCode(error as Object));
     }
   }
 
   // ---------------------------------------------------------------- 定位长任务保活
-  private static async requestLocationPermissions(context: common.UIAbilityContext): Promise<boolean> {
+  private static async requestLocationPermissions(context: common.UIAbilityContext): Promise<void> {
     const manager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
     const foreground: Permissions[] = [
       'ohos.permission.APPROXIMATELY_LOCATION',
       'ohos.permission.LOCATION',
     ];
     const foregroundResult = await manager.requestPermissionsFromUser(context, foreground);
-    let foregroundGranted: boolean = false;
+    let foregroundAllGranted: boolean = foregroundResult.authResults.length > 0;
     for (let i = 0; i < foregroundResult.authResults.length; i++) {
-      if (foregroundResult.authResults[i] === 0) {
-        foregroundGranted = true;
+      if (foregroundResult.authResults[i] !== 0) {
+        foregroundAllGranted = false;
       }
     }
-    if (!foregroundGranted) {
-      return false;
+    if (!foregroundAllGranted) {
+      throw new Error('需要同时授予「模糊定位」与「精确位置」权限，当前未全部授权');
     }
     const background: Permissions[] = ['ohos.permission.LOCATION_IN_BACKGROUND'];
     const backgroundResult = await manager.requestPermissionsFromUser(context, background);
+    let backgroundGranted: boolean = false;
     for (let i = 0; i < backgroundResult.authResults.length; i++) {
       if (backgroundResult.authResults[i] === 0) {
-        return true;
+        backgroundGranted = true;
       }
     }
-    return false;
+    if (!backgroundGranted) {
+      throw new Error('需要授予「始终允许使用定位」后台定位权限');
+    }
+  }
+
+  private static async prepareLocation(context: common.UIAbilityContext): Promise<void> {
+    const enabled: boolean = geoLocationManager.isLocationEnabled();
+    if (!enabled) {
+      throw new Error('系统定位总开关未开启，请先在系统设置中打开定位');
+    }
+    await KeepAlive.requestLocationPermissions(context);
+    if (KeepAlive.locationListening) {
+      return;
+    }
+    KeepAlive.locationTicks = 0;
+    const request: geoLocationManager.ContinuousLocationRequest = {
+      interval: LOCATION_INTERVAL_SECONDS,
+      locationScenario: geoLocationManager.PowerConsumptionScenario.LOW_POWER_CONSUMPTION,
+    };
+    // 仅用于维持 LOCATION 长时任务处于"正在使用定位"状态（触发状态栏定位图标）；
+    // 回调内只做心跳计数，不读取任何位置字段、不打印、不落盘、不上报。
+    const listener = (_location: geoLocationManager.Location): void => {
+      KeepAlive.locationTicks += 1;
+      if (KeepAlive.locationTicks === 1) {
+        hilog.info(DOMAIN, TAG, '定位回调已激活（仅心跳计数，不读取坐标）');
+      }
+    };
+    geoLocationManager.on('locationChange', request, listener);
+    KeepAlive.locationListening = true;
   }
 
   private static stopLocationListener(): void {
@@ -294,85 +598,40 @@ export class KeepAlive {
       return;
     }
     KeepAlive.locationListening = false;
+    KeepAlive.locationTicks = 0;
     try {
       geoLocationManager.off('locationChange');
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'off locationChange failed: %{public}s',
-        Redactor.clean((error as Error).message));
+        KeepAlive.formatError('取消定位监听', error as Object));
     }
   }
 
-  private static async startLocation(context: common.UIAbilityContext): Promise<KeepAliveStatus> {
-    KeepAlive.set(KeepAliveState.STARTING, '正在申请定位权限与定位保活');
-    try {
-      const granted: boolean = await KeepAlive.requestLocationPermissions(context);
-      if (!granted) {
-        KeepAlive.set(KeepAliveState.FAILED, '定位权限未授予，无法启用定位保活');
-        return KeepAlive.status;
-      }
-    } catch (error) {
-      KeepAlive.set(KeepAliveState.FAILED, '定位权限申请失败：' + Redactor.clean((error as Error).message));
-      return KeepAlive.status;
-    }
-
-    try {
-      const request: geoLocationManager.ContinuousLocationRequest = {
-        interval: LOCATION_INTERVAL_SECONDS,
-        locationScenario: geoLocationManager.PowerConsumptionScenario.LOW_POWER_CONSUMPTION,
-      };
-      // 仅用于维持 LOCATION 长时任务处于"正在使用定位"状态；
-      // 回调内不读取、不记录、不上报任何坐标，系统回调值直接丢弃。
-      const listener = (_location: geoLocationManager.Location): void => {
-      };
-      geoLocationManager.on('locationChange', request, listener);
-      KeepAlive.locationListening = true;
-    } catch (error) {
-      KeepAlive.set(KeepAliveState.FAILED, '定位监听启动失败：' + Redactor.clean((error as Error).message));
-      return KeepAlive.status;
-    }
-
-    try {
-      await KeepAlive.requestContinuousTask(context, backgroundTaskManager.BackgroundMode.LOCATION);
-    } catch (error) {
-      KeepAlive.stopLocationListener();
-      KeepAlive.set(KeepAliveState.FAILED, '定位长时任务申请失败：' + Redactor.clean((error as Error).message));
-      return KeepAlive.status;
-    }
-
-    KeepAlive.set(KeepAliveState.ACTIVE, '已激活（定位长时任务 · 不打断视频）');
-    return KeepAlive.status;
-  }
-
-  static async stop(context: common.UIAbilityContext): Promise<void> {
-    if (KeepAlive.writeTimer >= 0) {
-      clearInterval(KeepAlive.writeTimer);
-      KeepAlive.writeTimer = -1;
-    }
-    // 立即注销定位监听：绝不在停止后继续持有定位（也避免系统判定持续使用定位）。
-    KeepAlive.stopLocationListener();
-    try {
-      if (KeepAlive.renderer !== null) {
-        await KeepAlive.renderer.stop();
-        await KeepAlive.renderer.release();
-        KeepAlive.renderer = null;
-      }
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'renderer stop failed');
-    }
-    try {
-      if (KeepAlive.session !== null) {
-        await KeepAlive.session.destroy();
-        KeepAlive.session = null;
-      }
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'session destroy failed');
-    }
+  private static async stopBackgroundSafe(context: common.UIAbilityContext): Promise<void> {
     try {
       await backgroundTaskManager.stopBackgroundRunning(context);
     } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'stopBackgroundRunning failed');
+      hilog.warn(DOMAIN, TAG, 'stopBackgroundRunning failed: %{public}s',
+        KeepAlive.formatError('停止长时任务', error as Object));
     }
-    KeepAlive.activeMode = '';
-    KeepAlive.set(KeepAliveState.OFF, '已关闭');
+    KeepAlive.backgroundTaskActive = false;
+  }
+
+  private static async cleanupResources(context: common.UIAbilityContext): Promise<void> {
+    // 立即注销定位监听：绝不在停止后继续持有定位。
+    KeepAlive.stopLocationListener();
+    await KeepAlive.stopRendererOnly();
+    await KeepAlive.destroySessionOnly();
+    if (KeepAlive.backgroundTaskActive) {
+      await KeepAlive.stopBackgroundSafe(context);
+    }
+    KeepAlive.activeAudio = false;
+    KeepAlive.activeLocation = false;
+  }
+
+  static async stop(context: common.UIAbilityContext): Promise<void> {
+    await KeepAlive.cleanupResources(context);
+    KeepAlive.context = null;
+    KeepAlive.set(KeepAliveState.OFF, '已关闭', false, false, '', 0);
   }
 }

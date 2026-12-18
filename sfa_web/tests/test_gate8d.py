@@ -48,20 +48,24 @@ def test_harmony_dual_keepalive_audio_stable_and_location_mode():
     assert "renderer.setVolume(VOLUME);" in src
     assert "await renderer.start();" in src
     assert "renderer.on('audioInterrupt'" in src
-    assert "backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK" in src
+    assert "BG_MODE_AUDIO: string = 'audioPlayback'" in src
+    assert "bgModes.push(BG_MODE_AUDIO)" in src
     assert "SAMPLE_RATE: number = 8000" in src
     assert "DITHER_AMPLITUDE: number = 1" in src
-    # 定位模式：动态权限 + 低频定位监听 + LOCATION 长时任务，不读取坐标
-    for token in ("MODE_LOCATION", "LOCATION_INTERVAL_SECONDS",
+    # 定位路径：动态权限 + 低频定位监听 + 多模式长时任务，不读取坐标
+    for token in ("BG_MODE_LOCATION: string = 'location'",
+                  "LOCATION_INTERVAL_SECONDS",
                   "abilityAccessCtrl.createAtManager()",
                   "requestPermissionsFromUser(",
                   "APPROXIMATELY_LOCATION", "ohos.permission.LOCATION",
                   "LOCATION_IN_BACKGROUND",
+                  "geoLocationManager.isLocationEnabled()",
                   "geoLocationManager.on('locationChange'",
                   "PowerConsumptionScenario.LOW_POWER_CONSUMPTION",
-                  "backgroundTaskManager.BackgroundMode.LOCATION",
+                  "bgModes.push(BG_MODE_LOCATION)",
+                  "startBackgroundRunning(context, bgModes, agent)",
                   "geoLocationManager.off('locationChange')",
-                  "stopBackgroundRunning(context)"):
+                  "backgroundTaskManager.stopBackgroundRunning(context)"):
         assert token in src, f"KeepAlive.ets 缺少 {token}"
     # 回调内绝不读取任何坐标字段
     assert "latitude" not in src and "longitude" not in src
@@ -86,16 +90,18 @@ def test_harmony_module_declares_dual_background_modes_and_location_permissions(
 
 def test_harmony_settings_and_index_keepalive_mode_switch():
     settings = _text(ETS / "view" / "SettingsPage.ets")
-    assert "@Link keepAliveMode: string;" in settings
-    assert "音频保活" in settings and "定位保活（不打断视频）" in settings
-    assert "this.keepAliveMode = 'audio';" in settings
-    assert "this.keepAliveMode = 'location';" in settings
-    assert "后台保活方式" in settings
+    assert "@Link keepAliveAudio: boolean;" in settings
+    assert "@Link keepAliveLocation: boolean;" in settings
+    assert "音频长任务保活" in settings and "定位长任务保活" in settings
+    assert "onKeepAliveChange" in settings
+    assert "keepAliveAudio = value;" in settings
+    assert "keepAliveLocation = value;" in settings
     index = _text(ETS / "pages" / "Index.ets")
-    for token in ("keepAliveMode", "SettingsStore.getString('keep_alive_mode', 'audio')",
-                  "SettingsStore.put('keep_alive_mode', this.keepAliveMode)",
-                  "KeepAlive.setMode(this.keepAliveMode)",
-                  "keepAliveModeChanged", "KeepAlive.start(ctx, this.keepAliveMode)"):
+    for token in ("keepAliveAudio", "keepAliveLocation",
+                  "SettingsStore.getString('keep_alive_schema', '') !== 'dual'",
+                  "SettingsStore.put('keep_alive_audio', this.keepAliveAudio)",
+                  "SettingsStore.put('keep_alive_location', this.keepAliveLocation)",
+                  "KeepAlive.apply(ctx, audioOn, locationOn)"):
         assert token in index, f"Index.ets 缺少 {token}"
 
 
@@ -233,8 +239,8 @@ def test_web_menu_pages_have_no_big_heading(client, helpers):
 # ================================================================ 5) 版本 / 手册
 def test_version_0_2_6():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000007' in app
-    assert '"versionName": "0.2.6"' in app
+    assert '"versionCode": 1000008' in app
+    assert '"versionName": "0.2.7"' in app
 
 
 def test_manual_01_synced_for_gate8d():

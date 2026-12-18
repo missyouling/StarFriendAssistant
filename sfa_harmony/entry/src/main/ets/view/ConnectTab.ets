@@ -8,7 +8,7 @@ import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
 import { TunnelBridge } from '../service/TunnelBridge';
-import { KeepAlive, KeepAliveState } from '../service/KeepAlive';
+import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { RuntimeState } from '../service/RuntimeState';
 import { AppIcon } from './Icons';
@@ -42,7 +42,8 @@ import { AppIcon } from './Icons';
 export struct ConnectTab {
   @Prop hostIp: string;
   @Prop port: string;
-  @Prop keepAlive: boolean;
+  @Prop keepAliveAudio: boolean;
+  @Prop keepAliveLocation: boolean;
   @Prop autoReconnect: boolean;
   @Prop reloadKey: number;
   // 关键：bound / serverOnline / keepAlive 的真相源在 RuntimeState 单例里。
@@ -112,6 +113,8 @@ export struct ConnectTab {
   };
 
   onOpenSettings: () => void = () => {};
+  /** 保活启动失败自动回弹时同步父组件开关状态。 */
+  onKeepAliveState: (audio: boolean, location: boolean) => void = () => {};
 
   private ctx(): common.UIAbilityContext {
     return getContext(this) as common.UIAbilityContext;
@@ -571,18 +574,27 @@ export struct ConnectTab {
       return;
     }
 
-    if (this.keepAlive) {
+    if (this.keepAliveAudio || this.keepAliveLocation) {
       try {
-        const status = await KeepAlive.start(this.ctx());
+        const status: KeepAliveStatus = await KeepAlive.apply(
+          this.ctx(), this.keepAliveAudio, this.keepAliveLocation);
         this.runtime.keepAlive = status.state;
-        this.runtime.keepAliveDetail = status.state === KeepAliveState.ACTIVE ? '' : status.detail;
+        const failed: boolean = status.failedModes.length > 0;
+        this.runtime.keepAliveDetail = (status.state === KeepAliveState.ACTIVE && !failed)
+          ? '' : status.detail;
         this.keepAliveActive = status.state === KeepAliveState.ACTIVE;
         this.keepAliveError = this.runtime.keepAliveDetail;
+        if (status.audioActive !== this.keepAliveAudio
+          || status.locationActive !== this.keepAliveLocation) {
+          this.onKeepAliveState(status.audioActive, status.locationActive);
+        }
       } catch (error) {
+        const message: string = Redactor.clean((error as Error).message);
         this.runtime.keepAlive = KeepAliveState.FAILED;
-        this.runtime.keepAliveDetail = Redactor.clean((error as Error).message);
+        this.runtime.keepAliveDetail = '后台保活失败：' + message;
         this.keepAliveActive = false;
         this.keepAliveError = this.runtime.keepAliveDetail;
+        promptAction.showToast({ message: '后台保活失败：' + message, duration: 4000 });
       }
     }
 

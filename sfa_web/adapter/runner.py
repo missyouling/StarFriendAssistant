@@ -35,6 +35,8 @@ ORDER_POLL_SECONDS = 5.0
 # 异常后自动恢复的等待时间（秒）
 RECOVERY_DELAY_SECONDS = 60.0
 RECOVERY_MAX_ATTEMPTS = 3
+# 星空元服务默认包名：异常退出清理在早期失败（尚未加载 farm）时兜底使用
+DEFAULT_STAR_BUNDLE = "com.atomicservice.6917586830203553346"
 # 动态配置读取的 TTL（秒）：live_setting / 关星空开关 每次重读配置中心，避免高频查库
 SETTINGS_TTL_SECONDS = 2.0
 # 日志展示用东八区：容器默认 UTC，直接 strftime 会慢 8 小时
@@ -303,6 +305,9 @@ class TaskManager:
         session.log(f"任务启动，参数：{options}")
         awake = None
         awake_key = None
+        star_bundle: str = ""
+        power: Any = None
+        close_star_enabled: Callable[[], bool] | None = None
         try:
             farm = core.load("farm")
             device_module = self._device_module()
@@ -698,12 +703,41 @@ class TaskManager:
                         pass
 
             # 这些异常属于业务终态，自动恢复没有意义，直接按原逻辑结束。
-            # 例外：PlotResponseUnconfirmed 在 auto_recover=True 时允许有限次安全恢复
-            # （关闭/重启鸿蒙星空 → 冷却等待 → 重新进园重试），连续失败超上限才停机。
+            # 例外：PlotResponseUnconfirmed / FarmForegroundUnavailable /
+            # ProbeLandingUnconfirmed 在 auto_recover=True 时允许有限次安全恢复
+            # （通道探针/重连 → 关闭/重启鸿蒙星空 → 冷却等待 → 重新进园重试），
+            # 连续失败超上限才停机并走异常退出兜底熄屏。
             non_recoverable = ("FarmStopped", "FarmDeviceLocked", "FarmNeedsReview",
                                "GardenCalibrationRequired", "GardenReturnRequired",
-                               "ProbeLandingUnconfirmed", "FarmBatchConflict",
-                               "SeedBarUnavailable")
+                               "FarmBatchConflict", "SeedBarUnavailable")
+
+            def ensure_channel_ready_for_recovery() -> None:
+                """自愈前先做通道就绪探针/重连检查，避免瞬态断连直接判死任务。"""
+                dev = session.device
+                if dev is None:
+                    session.log("自愈前通道检查跳过：设备尚未建立")
+                    return
+                try:
+                    probe = getattr(dev, "_wait_channel_ready", None)
+                    if callable(probe):
+                        probe(5.0)
+                    else:
+                        output = dev.command("shell", "echo", "ok", timeout=5)
+                        if "E000004" in str(output or ""):
+                            raise RuntimeError(str(output))
+                    session.log("自愈前通道检查：通信通道就绪")
+                    return
+                except Exception as exc:  # noqa: BLE001 - 探针失败继续尝试重连
+                    session.log(f"自愈前通道检查失败：{type(exc).__name__}: {exc}；尝试重连设备通道")
+                connect = getattr(dev, "connect", None)
+                if not callable(connect):
+                    session.log("自愈前通道重连跳过：设备不支持重连接口")
+                    return
+                try:
+                    connect(verify_screenshot=False)
+                    session.log("自愈前通道重连成功")
+                except Exception as exc:  # noqa: BLE001 - 重连失败仍交给星穹恢复
+                    session.log(f"自愈前通道重连失败：{type(exc).__name__}: {exc}；继续执行星穹恢复")
 
             def restart_star_after_plot_unconfirmed() -> None:
                 """安全恢复：强制关闭并重新拉起鸿蒙星空，不重放任何旧批次点击。"""
@@ -742,7 +776,11 @@ class TaskManager:
                     # 与 PlotResponseUnconfirmed 一样属于可安全恢复的瞬时异常：
                     # 开启 auto_recover 时最多 3 次重启星空 + 冷却 + 重新进园，不再一次抖动就终止任务。
                     foreground_unavailable = "FarmForegroundUnavailable" in mro_names
-                    recoverable = plot_unconfirmed or foreground_unavailable
+                    # Gate 8E：ProbeLandingUnconfirmed 也属于可安全恢复的瞬时异常：
+                    # 抽查落点未确认尚未发送任何点击，开启 auto_recover 时可做有限次
+                    # 「通道探针/重连 → 重启星空 → 冷却 → 重新进园」，不再一次判死。
+                    probe_unconfirmed = "ProbeLandingUnconfirmed" in mro_names
+                    recoverable = plot_unconfirmed or foreground_unavailable or probe_unconfirmed
                     hard_stop = any(name in non_recoverable for name in mro_names)
                     # 异常后自动恢复：关闭时按原样失败退出；开启时最多重试 N 次。
                     if (not auto_recover or recovery_attempts >= RECOVERY_MAX_ATTEMPTS
@@ -750,7 +788,13 @@ class TaskManager:
                         raise
                     recovery_attempts += 1
                     if recoverable:
-                        reason = ("点击回执未确认" if plot_unconfirmed else "无法确认鸿蒙星空独占前台")
+                        if plot_unconfirmed:
+                            reason = "点击回执未确认"
+                        elif probe_unconfirmed:
+                            reason = "抽查落点未确认"
+                        else:
+                            reason = "无法确认鸿蒙星空独占前台"
+                        ensure_channel_ready_for_recovery()
                         session.log(
                             f"本轮异常：{type(exc).__name__}: {exc}；"
                             f"判定为可恢复的{reason}，执行安全恢复：重启鸿蒙星空并冷却，"
@@ -926,6 +970,34 @@ class TaskManager:
                     except Exception:  # noqa: BLE001
                         pass
             device = session.device
+            # Gate 8E：异常提前退出（任何 failed 状态）兜底清理：
+            # 唤醒线程已停 → 若配置允许则 best-effort 关闭元服务 → 尽力 suspend 熄屏。
+            # 清理自身全部有超时与异常保护，绝不掩盖 session.error 中的原始报错。
+            if session.status == "failed" and device is not None:
+                try:
+                    close_star = False
+                    try:
+                        if callable(close_star_enabled):
+                            close_star = bool(close_star_enabled())
+                        else:
+                            close_star = bool(options.get("close_star_after_planting", False))
+                    except Exception:  # noqa: BLE001 - 读取配置失败按关闭处理
+                        close_star = False
+                    bundle = star_bundle
+                    if not bundle:
+                        try:
+                            bundle = str(getattr(core.load("farm"), "STAR_BUNDLE",
+                                                 DEFAULT_STAR_BUNDLE))
+                        except Exception:  # noqa: BLE001
+                            bundle = DEFAULT_STAR_BUNDLE
+                    if power is not None and hasattr(power, "emergency_sleep"):
+                        power.emergency_sleep(close_star=close_star, star_bundle=bundle)
+                    else:
+                        from .power import PowerManager
+                        PowerManager(device, session.log).emergency_sleep(
+                            close_star=close_star, star_bundle=bundle)
+                except Exception as exc:  # noqa: BLE001 - 清理失败只记日志
+                    session.log(f"异常退出清理失败：{type(exc).__name__}: {exc}")
             if device is not None:
                 try:
                     device.close()

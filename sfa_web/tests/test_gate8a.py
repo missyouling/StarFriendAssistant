@@ -44,8 +44,9 @@ def test_keepalive_audio_stable_without_mix_session():
     assert "SAMPLE_RATE: number = 8000" in src
     assert "DITHER_AMPLITUDE: number = 1" in src
     assert "view[i] = (i % 2 === 0) ? DITHER_AMPLITUDE : -DITHER_AMPLITUDE;" in src
-    assert "backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK" in src
-    assert "backgroundTaskManager.BackgroundMode.LOCATION" in src
+    assert "BG_MODE_AUDIO: string = 'audioPlayback'" in src
+    assert "BG_MODE_LOCATION: string = 'location'" in src
+    assert "startBackgroundRunning(context, bgModes, agent)" in src
 
 
 def test_frpc_config_sets_pool_count_and_watchdog():
@@ -113,8 +114,11 @@ def test_settings_page_removed_diag_and_unbind():
                  "解绑设备", "确认解绑", "onUnbind", "doUnbind", "ProbeResult",
                  "PortProbe", "TunnelBridge", "ApiClient", "Credential"):
         assert gone not in src, f"设置页仍含已删除项 {gone}"
-    # 返回按钮整行可点 + 文案「返回」
-    assert "Text('返回')" in src
+    # Gate 8E：纯图标返回按钮（42×42 浅底圆角），无顶栏大标题
+    assert "Text('设置')" not in src
+    assert "Text('返回')" not in src
+    assert "AppIcon({ kind: 'back'" in src
+    assert ".width(42)" in src and ".height(42)" in src
     assert ".onClick(() => { this.onBack(); })" in src
 
 

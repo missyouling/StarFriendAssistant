@@ -2,26 +2,24 @@ import { Color2, Type, Radius, Space, ThemeStore } from '../common/Theme';
 import { AppIcon } from './Icons';
 
 /**
- * 设置页：分组列表（调试地址与端口 / 后台与自动重连 / 外观主题）。
- *
- * Gate 8A 清理：
- *  - 彻底删除「调试探测 / 隧道日志」与「设备解绑」两个分组（含确认弹层），
- *    同时消除文本溢出遮挡；
- *  - 返回按钮改为整行可点（44 高命中区 + 图标 + 「返回」），并在 Index 的
- *    onBackPress 里接管系统返回键，确保左上角返回一定回到连接页；
- *  - 新增「外观主题」分组：星穹温室（暗色默认）/ 鸿蒙晴昼（浅色）双主题切换。
+ * 设置页（Gate 8E 精修）：
+ *  - 去掉顶部大标题「设置」，减少无效留白；
+ *  - 左上角改为 42×42 柔和浅底圆角图标返回按钮（纯 fill ic_back.svg，热区 >= 40×40vp）；
+ *  - 卡片顺序：调试地址与端口 → 后台保活（音频长任务保活 / 定位长任务保活 / 自动重连隧道）→ 外观主题；
+ *  - 两个保活开关完全独立，切换时立即回调上层应用（权限弹窗 / 启动失败回弹 / toast）。
  */
 @Component
 export struct SettingsPage {
   @Link hostIp: string;
   @Link port: string;
-  @Link keepAlive: boolean;
-  @Link keepAliveMode: string;
+  @Link keepAliveAudio: boolean;
+  @Link keepAliveLocation: boolean;
   @Link autoReconnect: boolean;
   @State private theme: string = 'orbital';
 
   onBack: () => void = () => {};
   onThemeChange: (name: string) => void = () => {};
+  onKeepAliveChange: (audio: boolean, location: boolean) => void = () => {};
 
   aboutToAppear(): void {
     this.theme = ThemeStore.currentName();
@@ -37,28 +35,23 @@ export struct SettingsPage {
 
   build() {
     Column() {
-      // 顶栏：返回（整行可点）+ 标题
-      Row({ space: Space.x2 }) {
-        Row({ space: Space.x1 }) {
-          AppIcon({ kind: 'back', iconSize: 19, color: Color2.label })
-          Text('返回')
-            .fontSize(Type.caption)
-            .fontColor(Color2.label)
+      // 顶栏：仅保留轻量图标返回按钮（无大标题）
+      Row() {
+        Row() {
+          AppIcon({ kind: 'back', iconSize: 20, color: Color2.label })
         }
-        .height(44)
-        .padding({ left: Space.x2, right: Space.x2 })
+        .width(42)
+        .height(42)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
         .borderRadius(Radius.field)
         .backgroundColor(Color2.raised)
+        .border({ width: 1, color: Color2.hairline })
+        .accessibilityText('返回上一页')
         .onClick(() => { this.onBack(); })
-
-        Text('设置')
-          .fontSize(Type.title)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color2.label)
-          .layoutWeight(1)
       }
       .width('100%')
-      .padding({ top: Space.x2, bottom: Space.x4 })
+      .padding({ top: Space.x2, bottom: Space.x3 })
 
       Scroll() {
         Column({ space: Space.x6 }) {
@@ -105,50 +98,21 @@ export struct SettingsPage {
           }
           .width('100%')
 
-          // 分组 2：后台与自动重连
+          // 分组 2：后台保活（音频 / 定位独立开关）与自动重连
           Column({ space: Space.x2 }) {
-            this.GroupLabel('后台与自动重连')
+            this.GroupLabel('后台保活与自动重连')
             Column() {
-              this.ToggleRow('后台保活', '息屏保持隧道在线',
-                this.keepAlive, (value: boolean) => {
-                  this.keepAlive = value;
+              this.ToggleRow('音频长任务保活', 'AVSession + 8kHz 底噪流，息屏保持隧道在线',
+                this.keepAliveAudio, (value: boolean) => {
+                  this.keepAliveAudio = value;
+                  this.onKeepAliveChange(value, this.keepAliveLocation);
                 })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              Column({ space: Space.x3 }) {
-                Column({ space: 2 }) {
-                  Text('后台保活方式')
-                    .fontSize(Type.body).fontColor(Color2.label)
-                  Text('音频保活稳定；定位保活不打断视频播放，且不上报坐标')
-                    .fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-                Row({ space: Space.x2 }) {
-                  Text('音频保活')
-                    .fontSize(Type.caption)
-                    .fontColor(this.keepAliveMode === 'audio' ? Color2.accent : Color2.labelSecondary)
-                    .fontWeight(this.keepAliveMode === 'audio' ? FontWeight.Medium : FontWeight.Normal)
-                    .textAlign(TextAlign.Center)
-                    .layoutWeight(1)
-                    .height(40)
-                    .borderRadius(Radius.field)
-                    .backgroundColor(this.keepAliveMode === 'audio' ? Color2.accentSoft : Color2.raised)
-                    .onClick(() => { this.keepAliveMode = 'audio'; })
-                  Text('定位保活（不打断视频）')
-                    .fontSize(Type.caption)
-                    .fontColor(this.keepAliveMode === 'location' ? Color2.accent : Color2.labelSecondary)
-                    .fontWeight(this.keepAliveMode === 'location' ? FontWeight.Medium : FontWeight.Normal)
-                    .textAlign(TextAlign.Center)
-                    .layoutWeight(1)
-                    .height(40)
-                    .borderRadius(Radius.field)
-                    .backgroundColor(this.keepAliveMode === 'location' ? Color2.accentSoft : Color2.raised)
-                    .onClick(() => { this.keepAliveMode = 'location'; })
-                }
-                .width('100%')
-              }
-              .width('100%')
-              .padding({ left: Space.x4, right: Space.x4, top: Space.x3, bottom: Space.x3 })
+              this.ToggleRow('定位长任务保活', '不打断视频；仅维持定位长任务，不读取/不上报坐标',
+                this.keepAliveLocation, (value: boolean) => {
+                  this.keepAliveLocation = value;
+                  this.onKeepAliveChange(this.keepAliveAudio, value);
+                })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
               this.ToggleRow('自动重连隧道', '断网或切换网络后自动恢复',
                 this.autoReconnect, (value: boolean) => {

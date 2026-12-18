@@ -100,6 +100,26 @@ class PowerManager:
                 self.log(f"拉起星空失败：{type(exc).__name__}: {exc}")
         return not self.is_locked()
 
+    def emergency_sleep(self, *, close_star: bool = False, star_bundle: str = "",
+                        timeout: float = 5.0) -> None:
+        """异常提前退出时的 best-effort 清理：关闭元服务（若允许）+ 熄屏。
+
+        每步独立 try/except + 超时：隧道已断时只记录一条简明日志，
+        绝不向上抛异常，也不改写 session.error 里的原始报错。
+        """
+        if close_star and star_bundle:
+            try:
+                self.device.command("shell", "aa", "force-stop", star_bundle, timeout=timeout)
+                self.log("异常退出清理：已关闭鸿蒙星空")
+            except Exception as exc:  # noqa: BLE001 - 清理失败不得掩盖原始异常
+                self.log(f"异常退出清理：关闭鸿蒙星空失败（{type(exc).__name__}: {exc}）")
+        try:
+            self.device.command("shell", "power-shell", "suspend", timeout=timeout)
+            self.asleep = True
+            self.log("异常退出清理：已执行熄屏")
+        except Exception as exc:  # noqa: BLE001 - 清理失败不得掩盖原始异常
+            self.log(f"异常退出清理：熄屏失败（{type(exc).__name__}: {exc}）")
+
     def enter_wait(self, seconds: float, *, close_star: bool = False,
                    star_bundle: str = "") -> None:
         """进入等待期：暂停保活 → 可选关闭星空 → 熄屏。"""
