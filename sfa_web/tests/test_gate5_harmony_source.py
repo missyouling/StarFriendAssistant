@@ -24,7 +24,7 @@ def test_connect_tab_metrics_read_state_directly():
     assert "this.metrics.online_devices" in src
     assert "this.metrics.parallel + '/' + this.metrics.parallel_max" in src
     assert "businessOn()" in src
-    assert "farm_enabled || this.metrics.task.running" in src
+    assert "business_active || this.metrics.farm_enabled" in src
 
 
 def test_connect_tab_power_icon_and_confirm_dialog():
@@ -38,10 +38,15 @@ def test_connect_tab_power_icon_and_confirm_dialog():
 
 
 def test_connect_tab_monitor_panel_real_sources():
+    """Gate 6B 起：监测面板改为服务端 CPU/内存曲线 + 隧道下行字节 + 服务端累计统计。"""
     src = _text(ETS / "view" / "ConnectTab.ets")
-    for marker in ("Canvas(this.chartCtx)", "hidebug.getCpuUsage()", "hidebug.getPss()",
-                   "snap.upBytes", "snap.downBytes", "durationText()", "rateText("):
+    for marker in ("Canvas(this.chartCtx)", "snap.downBytes", "sessionDurationText()",
+                   "totalDurationText()", "server_cpu_pct", "server_mem_used_mb",
+                   "server_metrics_history", "reportDelta()", "linkPing("):
         assert marker in src, f"监测面板缺少 {marker}"
+    # 本机 hidebug 采样与上下行网速展示已移除
+    assert "hidebug" not in src
+    assert "rateText(" not in src
     # 采样只在连接页存在期间运行，切后台/切 Tab 必须停止
     assert "this.stopMonitor()" in src
     assert "aboutToDisappear(): void" in src

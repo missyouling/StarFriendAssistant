@@ -149,6 +149,20 @@ export class ApiClient {
     return parsed.config;
   }
 
+  /** 读模块配置（完整响应：farm 模块额外带 crops 列表与默认成熟时间）。 */
+  async moduleConfigFull(module: string): Promise<ModuleConfigResponse> {
+    const text: string = await this.request('/api/v1/config/' + module, http.RequestMethod.GET);
+    return JSON.parse(text) as ModuleConfigResponse;
+  }
+
+  /** 设备心跳：上报本次间隔内的在线秒数与下行字节增量（服务端安全累加，旧客户端兼容）。 */
+  async linkPing(onlineSeconds: number, downBytes: number): Promise<void> {
+    const sec: number = Math.max(0, Math.min(86400, Math.round(onlineSeconds)));
+    const bytes: number = Math.max(0, Math.round(downBytes));
+    const body: string = JSON.stringify({ online_seconds: sec, down_bytes: bytes });
+    await this.request('/api/v1/link/ping', http.RequestMethod.POST, body);
+  }
+
   /** 写模块配置。409 时抛带 current 的错误，由 UI 提示并刷新。 */
   async saveModuleConfig(module: string, value: FarmConfig, revision: number): Promise<ModuleConfig> {
     const body: string = JSON.stringify({

@@ -50,6 +50,9 @@ export struct AppIcon {
     if (this.kind === 'power') {
       return $r('app.media.ic_power');
     }
+    if (this.kind === 'collect') {
+      return $r('app.media.ic_collect');
+    }
     return $r('app.media.ic_link');
   }
 

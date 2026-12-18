@@ -8,6 +8,7 @@ import { KeepAlive } from '../service/KeepAlive';
 import { TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
+import { CollectTab } from '../view/CollectTab';
 import { LogsTab } from '../view/LogsTab';
 import { SettingsPage } from '../view/SettingsPage';
 import { AppIcon } from '../view/Icons';
@@ -137,6 +138,8 @@ struct Index {
               })
             } else if (this.tab === 1) {
               FarmTab()
+            } else if (this.tab === 2) {
+              CollectTab()
             } else {
               LogsTab()
             }
@@ -148,8 +151,9 @@ struct Index {
           // 底栏：hairline 顶线 + 选中胶囊
           Row() {
             this.TabItem(0, 'link', '连接')
-            this.TabItem(1, 'play', '功能')
-            this.TabItem(2, 'logs', '日志')
+            this.TabItem(1, 'play', '种植')
+            this.TabItem(2, 'collect', '采集')
+            this.TabItem(3, 'logs', '日志')
           }
           .width('100%')
           .height(56)

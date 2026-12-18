@@ -1,13 +1,13 @@
 import { promptAction } from '@kit.ArkUI';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { CropChoice, FarmConfig, FarmSchema, Metrics, ModuleConfig } from '../model/Models';
+import { CropChoice, ErrorBody, FarmConfig, FarmSchema, Metrics, ModuleConfig, ModuleConfigResponse } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
 
 /**
- * 功能页：自动种植 + 花园订单（与 Web 端 Gate 4A 最终保留项 100% 对齐）。
+ * 种植页：自动种植 + 花园订单（与 Web 端 Gate 4A 最终保留项 100% 对齐）。
  *
  * 字段：crop / minutes / click_interval_ms / seedbar_scroll_speed / custom_name
  *      / order_scroll_speed / order_interval_ms / order_auto_submit
@@ -24,12 +24,18 @@ export struct FarmTab {
   @State private revision: number = 0;
   @State private metrics: Metrics = new Metrics();
   @State private busy: boolean = false;
-  @State private note: string = '';
   @State private cropPickerOpen: boolean = false;
   @State private paired: boolean = false;
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
+  /** 13 种内置作物默认成熟分钟兜底表（与后端 crops.PRESETS 一致；后端返回 crops 时以服务端为准）。 */
+  private static readonly DEFAULT_CROP_MINUTES: string[][] = [
+    ['黄色向日葵', '1'], ['彩色向日葵', '3'], ['白色初心蕊', '15'], ['粉色初心蕊', '15'],
+    ['粉色筑梦花', '30'], ['蓝色筑梦花', '30'], ['紫色听海铃', '60'], ['蓝色听海铃', '60'],
+    ['珊瑚星云球', '120'], ['彩色星云球', '120'], ['黄色时光珀', '180'], ['红色时光珀', '180'],
+    ['草莓毛绒绒', '240'],
+  ];
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.syncNow();
@@ -75,7 +81,8 @@ export struct FarmTab {
       await this.refreshMetrics();
       this.startPolling();
     } catch (error) {
-      this.note = '加载失败：' + Redactor.clean((error as Error).message);
+      promptAction.showToast({ message: '加载失败：' + Redactor.clean((error as Error).message),
+        duration: 1800, bottom: '18vp' });
     }
   }
 
@@ -86,9 +93,37 @@ export struct FarmTab {
   }
 
   private async loadConfig(): Promise<void> {
-    const record: ModuleConfig = await this.api.moduleConfig('farm');
-    this.revision = record.revision;
-    this.config = record.value;
+    const full: ModuleConfigResponse = await this.api.moduleConfigFull('farm');
+    this.revision = full.config.revision;
+    this.config = full.config.value;
+    if (full.crops !== undefined && full.crops.length > 0) {
+      this.crops = full.crops;
+    }
+    // 初始回显若 minutes 为 0（或缺失），按当前作物补齐默认成熟时间
+    if (this.config.minutes <= 0 && this.config.crop.length > 0) {
+      const def: number = this.defaultMinutesFor(this.config.crop);
+      if (def > 0) {
+        this.config.minutes = def;
+      }
+    }
+  }
+
+  /** 按作物名取默认成熟分钟：优先后端 crops，其次内置兜底表，自定义作物兜底 60。 */
+  private defaultMinutesFor(name: string): number {
+    for (const item of this.crops) {
+      if (item.name === name) {
+        return item.minutes;
+      }
+    }
+    for (const pair of FarmTab.DEFAULT_CROP_MINUTES) {
+      if (pair[0] === name) {
+        return Number.parseInt(pair[1], 10);
+      }
+    }
+    if (name === this.customLabel) {
+      return 60;
+    }
+    return 0;
   }
 
   /** 按需同步：只比对 revision，不维持 SSE（App 端省电）。 */
@@ -116,21 +151,42 @@ export struct FarmTab {
     }
   }
 
+  /** 把服务端错误文本解析成可读中文：优先取 JSON 的 msg 字段，绝不把整段 JSON 直接展示。 */
+  private friendlyError(raw: string): string {
+    try {
+      const start: number = raw.indexOf('{');
+      if (start >= 0) {
+        const obj: ErrorBody = JSON.parse(raw.substring(start)) as ErrorBody;
+        if (obj.msg !== undefined && obj.msg.length > 0) {
+          return obj.msg;
+        }
+        if (obj.detail !== undefined && obj.detail.length > 0) {
+          return obj.detail;
+        }
+      }
+    } catch (error) {
+      // 非 JSON，退回清理后的原文
+    }
+    return Redactor.clean(raw).slice(0, 120);
+  }
+
   private async save(): Promise<void> {
     this.busy = true;
     try {
       const saved: ModuleConfig =
         await this.api.saveModuleConfig('farm', this.config, this.revision);
       this.revision = saved.revision;
-      this.note = '已保存';
+      this.config = saved.value;
       promptAction.showToast({ message: '配置已保存', duration: 1400, bottom: '18vp' });
     } catch (error) {
       const text: string = Redactor.clean((error as Error).message);
       if (text.includes('409')) {
-        this.note = '已被其它端修改，已刷新';
         await this.loadConfig();
+        promptAction.showToast({ message: '已被 App 端更新，已同步最新设置',
+          duration: 1800, bottom: '18vp' });
       } else {
-        this.note = '保存失败：' + text;
+        const msg: string = this.friendlyError(text);
+        promptAction.showToast({ message: '保存失败：' + msg, duration: 1800, bottom: '18vp' });
       }
     }
     this.busy = false;
@@ -141,13 +197,12 @@ export struct FarmTab {
     this.busy = true;
     try {
       await this.api.countOrders();
-      this.note = '已请求清点花园订单，结果见日志';
       promptAction.showToast({ message: '已请求清点订单', duration: 1400, bottom: '18vp' });
       await this.refreshMetrics();
     } catch (error) {
       const text: string = Redactor.clean((error as Error).message);
-      this.note = '清点失败：' + text;
-      promptAction.showToast({ message: '请先启动种植任务再清点', duration: 1800, bottom: '18vp' });
+      promptAction.showToast({ message: '清点失败：' + this.friendlyError(text),
+        duration: 1800, bottom: '18vp' });
     }
     this.busy = false;
   }
@@ -165,7 +220,9 @@ export struct FarmTab {
       promptAction.showToast({ message: label + '已下发', duration: 1400, bottom: '18vp' });
       await this.refreshMetrics();
     } catch (error) {
-      this.note = label + '失败：' + Redactor.clean((error as Error).message);
+      const text: string = Redactor.clean((error as Error).message);
+      promptAction.showToast({ message: label + '失败：' + this.friendlyError(text),
+        duration: 1800, bottom: '18vp' });
     }
     this.busy = false;
   }
@@ -180,24 +237,19 @@ export struct FarmTab {
   private pickCrop(name: string): void {
     this.config.crop = name;
     this.cropPickerOpen = false;
-    // 选内置作物时自动回填成熟时间（与 Web/桌面端联动一致）
-    for (const item of this.crops) {
-      if (item.name === name) {
-        this.config.minutes = item.minutes;
-        break;
-      }
+    // 选作物自动加载默认成熟时间（后端 crops → 内置兜底表 → 自定义 60 分钟）
+    const def: number = this.defaultMinutesFor(name);
+    if (def > 0) {
+      this.config.minutes = def;
     }
     this.save();
   }
 
   build() {
     Column() {
+      // 无大标题清爽顶栏（与连接/采集页统一），仅右侧显示配置版本
       Row() {
-        Text('功能')
-          .fontSize(Type.display)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color2.label)
-          .layoutWeight(1)
+        Blank()
         Text('rev ' + this.revision)
           .fontSize(Type.micro)
           .fontColor(Color2.labelTertiary)
@@ -355,20 +407,6 @@ export struct FarmTab {
             this.ToggleRow('慢速兼容模式', this.config.slow_mode, (v: boolean) => {
               this.config.slow_mode = v; this.save();
             })
-            Row() {
-              Text('好友采集').fontSize(Type.caption).fontColor(Color2.labelTertiary)
-              Blank()
-              Text('P2 启用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-            }
-            .width('100%')
-            .padding({ top: 4, bottom: 4 })
-            Row() {
-              Text('好友添加').fontSize(Type.caption).fontColor(Color2.labelTertiary)
-              Blank()
-              Text('P2 启用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-            }
-            .width('100%')
-            .padding({ top: 4, bottom: 4 })
           }
           .width('100%')
           .padding(Space.x4)
@@ -376,9 +414,6 @@ export struct FarmTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          if (this.note.length > 0) {
-            Text(this.note).fontSize(Type.caption).fontColor(Color2.labelSecondary).width('100%')
-          }
           if (!this.metrics.tunnel_online) {
             Text('隧道未在线，请先在「连接」页启动隧道。')
               .fontSize(Type.micro).fontColor(Color2.warn).width('100%')

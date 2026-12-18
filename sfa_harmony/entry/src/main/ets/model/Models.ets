@@ -138,6 +138,15 @@ export class BridgeConfig {
   proxy_metadatas: Metas = new Metas();
 }
 
+/** 服务端系统资源采样点（/api/v1/metrics 的 server_metrics_history 元素）。 */
+export class ServerMetricPoint {
+  at: number = 0;
+  cpu_pct: number = 0;
+  mem_used_mb: number = 0;
+  mem_total_mb: number = 0;
+  mem_pct: number = 0;
+}
+
 /** /api/v1/metrics 返回体：连接页与功能页共用。 */
 export class Metrics {
   tunnel_online: boolean = false;
@@ -146,12 +155,26 @@ export class Metrics {
   parallel_max: number = 0;
   current_action: string = '空闲';
   farm_enabled: boolean = false;
+  /** 业务是否在跑（自动种植开启或任务运行中）。 */
+  business_active: boolean = false;
   farm_revision: number = 0;
   /** 实时执行阶段（来自 main 分支 PHASE_LABELS）。 */
   phase: string = '';
   tunnel_state: string = '';
   remote_port: number = 0;
   last_seen_at: number = 0;
+  /** 本次在线秒数（距最近心跳）。 */
+  session_online_seconds: number = 0;
+  /** 设备累计在线秒数（持久化）。 */
+  total_online_seconds: number = 0;
+  /** 设备累计下行字节（持久化）。 */
+  total_down_bytes: number = 0;
+  /** 服务端实时 CPU/内存（Gate 6A）。 */
+  server_cpu_pct: number = 0;
+  server_mem_used_mb: number = 0;
+  server_mem_total_mb: number = 0;
+  server_mem_pct: number = 0;
+  server_metrics_history: ServerMetricPoint[] = [];
   /** 任务快照（后端返回），业务运行态 = farm_enabled || task.running。 */
   task: TaskSnapshot = new TaskSnapshot();
 }
@@ -210,6 +233,16 @@ export class ModuleConfig {
 
 export class ModuleConfigResponse {
   config: ModuleConfig = new ModuleConfig();
+  /** 仅 module=farm 时返回：内置作物列表（含 name / minutes / template），供选作物自动联动。 */
+  crops: CropChoice[] = [];
+}
+
+/** 服务端错误体（JSON）：优先取 msg / detail 作为可读提示。 */
+export class ErrorBody {
+  ok: boolean = false;
+  msg: string = '';
+  detail: string = '';
+  error: string = '';
 }
 
 export class UiSettings {

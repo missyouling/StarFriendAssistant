@@ -1,9 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { hidebug } from '@kit.PerformanceAnalysisKit';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { Metrics, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
+import { Metrics, ServerMetricPoint, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
@@ -22,13 +21,16 @@ import { AppIcon } from './Icons';
  *  - 数字与时间用 tabular-nums，徽章用 Radius.badge
  *
  * Gate 5 关键修复：
- *  1. 三项实时指标（在线 / 并行 / 业务）改为在 build() 内直接读 @State，
- *     不再经按值传参的 @Builder 渲染——ArkUI 对按值传参的 @Builder 不保证随状态刷新，
- *     导致指标永远停在 new Metrics() 的 0/0/关闭。
- *  2. 右上角电源图标：运行中点击弹原生确认框「将会断开隧道与服务端的连接，确认断开吗？」；
- *     未启动时点击一键启动。
- *  3. 实时监测面板：上下行网速、Canvas 平滑曲线、服务端→客户端下行累计流量、
- *     连接时长（HH:MM:SS）、CPU 与内存占用；采样只在「前台 + 连接页」运行。
+ *  1. 三项实时指标改为在 build() 内直接读 @State（按值传参 @Builder 不随状态刷新）。
+ *  2. 右上角电源图标：运行中点击弹原生确认框；未启动时点击一键启动。
+ *
+ * Gate 6B 调整（对齐截图标注）：
+ *  - 右上角按钮顺序：扫码 → 设置 → 电源；
+ *  - 三栏卡片文案：「在线人数 / 活动任务 / 业务（带状态指示灯）」；
+ *  - 「实时任务状态卡片」移到「实时监测」面板下方；
+ *  - 实时监测改为服务端真实 CPU/内存曲线（消费 server_metrics_history）、
+ *    本次/累计在线时长、本次/累计下行流量、CPU/内存 KPI；
+ *  - 心跳 POST /api/v1/link/ping 按增量 delta 上报 online_seconds / down_bytes，仅前台运行。
  */
 @Component
 export struct ConnectTab {
@@ -52,14 +54,15 @@ export struct ConnectTab {
   /** 每次显式刷新 +1：ArkUI 对「多次 await 后批量赋值」不保证立刻重绘，用它强制刷新。 */
   @State private refreshTick: number = 0;
 
-  // 实时监测面板（仅前台 + 连接页时采样）
-  @State private upRate: number = 0;
-  @State private downRate: number = 0;
-  @State private upTotal: number = 0;
-  @State private downTotal: number = 0;
-  @State private durationSec: number = 0;
-  @State private cpuPct: number = 0;
-  @State private memMb: number = 0;
+  // 实时监测面板（数据来自 Go 隧道字节计数 + 服务端 /api/v1/metrics）
+  @State private downTotal: number = 0;          // 本次隧道下行累计（服务端→客户端）
+  @State private durationSec: number = 0;        // 本次隧道开启时长
+  @State private serverCpuPct: number = 0;
+  @State private serverMemUsedMb: number = 0;
+  @State private serverMemTotalMb: number = 0;
+  @State private serverMemPct: number = 0;
+  @State private totalDownBytes: number = 0;     // 累计下行（含未上报增量）
+  @State private totalOnlineSec: number = 0;     // 累计在线（含未上报增量）
 
   private runtime: RuntimeState = RuntimeState.get();
   private api: ApiClient = new ApiClient();
@@ -70,12 +73,12 @@ export struct ConnectTab {
 
   // 采样中间量（非渲染状态）
   private connectedSince: number = 0;
-  private lastUp: number = 0;
-  private lastDown: number = 0;
   private lastSampleAt: number = 0;
-  private sampleTick: number = 0;
-  private upHist: number[] = [];
-  private downHist: number[] = [];
+  // 增量上报基线（防止重复累加）
+  private reportedDown: number = 0;
+  private reportedOnlineSec: number = 0;
+  private cpuHist: number[] = [];
+  private memHist: number[] = [];
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private chartCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings);
   private canvasReady: boolean = false;
@@ -141,80 +144,63 @@ export struct ConnectTab {
     this.lastSampleAt = 0;
   }
 
-  /** 每秒一次：从 Go 隧道中继读真实字节计数，算实时速率与累计流量，每 2 秒采一次 CPU/内存。 */
+  /** 每秒一次：从 Go 隧道中继读真实字节计数与开启时长（纯本地，无网络请求）。 */
   private sample(): void {
     let running: boolean = false;
     let since: number = 0;
-    let up: number = 0;
     let down: number = 0;
     try {
       const snap: TunnelSnapshot = TunnelBridge.status();
       running = snap.phase === TunnelPhase.RUNNING && snap.since > 0;
       since = snap.since;
-      up = snap.upBytes;
       down = snap.downBytes;
     } catch (error) {
       running = false;
     }
     if (running) {
       this.connectedSince = since;
-      this.upTotal = up;
       this.downTotal = down;
     } else {
       this.connectedSince = 0;
-      this.upTotal = 0;
       this.downTotal = 0;
     }
     const now: number = Date.now();
-    const dt: number = this.lastSampleAt > 0 ? (now - this.lastSampleAt) / 1000 : 0;
-    if (dt > 0.2) {
-      const du: number = Math.max(0, up - this.lastUp);
-      const dd: number = Math.max(0, down - this.lastDown);
-      this.upRate = du / dt;
-      this.downRate = dd / dt;
-    }
-    this.lastUp = up;
-    this.lastDown = down;
     this.lastSampleAt = now;
     this.durationSec = this.connectedSince > 0
       ? Math.max(0, Math.floor(now / 1000) - this.connectedSince) : 0;
-
-    this.upHist.push(this.upRate);
-    if (this.upHist.length > 60) {
-      this.upHist.shift();
-    }
-    this.downHist.push(this.downRate);
-    if (this.downHist.length > 60) {
-      this.downHist.shift();
-    }
-    this.sampleTick += 1;
-    if (this.sampleTick % 2 === 0) {
-      this.sampleResources();
-    }
+    this.recomputeTotals();
     this.drawChart();
   }
 
-  /** CPU 占用（%）与内存占用（MB）：真实系统接口 hidebug，异常时保持上次值。 */
-  private sampleResources(): void {
-    try {
-      const usage: number = hidebug.getCpuUsage();
-      if (usage >= 0) {
-        this.cpuPct = Math.round(usage * 1000) / 10;
-      }
-    } catch (error) {
-      // 读取失败保持上次值
+  /** 累计值 = 服务端已持久化的值 + 本次尚未上报的增量（避免重复累加）。 */
+  private recomputeTotals(): void {
+    const pendingDown: number = Math.max(0, this.downTotal - this.reportedDown);
+    const pendingSec: number = Math.max(0, this.durationSec - this.reportedOnlineSec);
+    this.totalDownBytes = Math.max(0, this.metrics.total_down_bytes) + pendingDown;
+    this.totalOnlineSec = Math.max(0, this.metrics.total_online_seconds) + pendingSec;
+  }
+
+  /** 按增量上报心跳：online_seconds 与 down_bytes 只报上次上报之后的增量。 */
+  private async reportDelta(): Promise<void> {
+    if (!this.paired) {
+      return;
+    }
+    const deltaDown: number = Math.max(0, this.downTotal - this.reportedDown);
+    const deltaSec: number = Math.max(0, this.durationSec - this.reportedOnlineSec);
+    if (deltaDown <= 0 && deltaSec <= 0) {
+      return;
     }
     try {
-      const pss: bigint = hidebug.getPss();
-      const kb: number = Number(pss);
-      if (kb > 0) {
-        this.memMb = Math.round(kb / 102.4) / 10;
-      }
+      await this.api.linkPing(deltaSec, deltaDown);
+      this.reportedDown += deltaDown;
+      this.reportedOnlineSec += deltaSec;
+      this.recomputeTotals();
     } catch (error) {
-      // 读取失败保持上次值
+      // 上报失败不推进基线，下次轮询会一并补报
     }
   }
 
+  /** 绘制服务端 CPU 与内存两条平滑曲线（各自按自身满量程归一化：CPU 0~100%，内存 0~max）。 */
   private drawChart(): void {
     if (!this.canvasReady) {
       return;
@@ -235,22 +221,24 @@ export struct ConnectTab {
       ctx.lineTo(w, y);
       ctx.stroke();
     }
-    const n: number = this.downHist.length;
+    const n: number = this.cpuHist.length;
     if (n < 2) {
       return;
     }
-    let max: number = 1024;
+    let cpuMax: number = 100;
+    let memMax: number = 100;
     for (let i = 0; i < n; i++) {
-      if (this.downHist[i] > max) {
-        max = this.downHist[i];
+      if (this.cpuHist[i] > cpuMax) {
+        cpuMax = this.cpuHist[i];
       }
-      if (this.upHist[i] > max) {
-        max = this.upHist[i];
+      if (this.memHist[i] > memMax) {
+        memMax = this.memHist[i];
       }
     }
-    max = max * 1.15;
-    this.drawSeries(ctx, this.upHist, w, h, max, Color2.labelSecondary);
-    this.drawSeries(ctx, this.downHist, w, h, max, Color2.accent);
+    cpuMax = cpuMax * 1.1;
+    memMax = memMax * 1.1;
+    this.drawSeries(ctx, this.cpuHist, w, h, cpuMax, Color2.accent);
+    this.drawSeries(ctx, this.memHist, w, h, memMax, Color2.warn);
   }
 
   private drawSeries(ctx: CanvasRenderingContext2D, data: number[], w: number, h: number,
@@ -261,16 +249,16 @@ export struct ConnectTab {
     }
     const stepX: number = w / 59;
     const startX: number = w - stepX * (n - 1);
-    const plotH: number = h - 6;
+    const plotH: number = h - 8;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     let px: number = startX;
-    let py: number = h - 3 - (data[0] / max) * plotH;
+    let py: number = h - 4 - (data[0] / max) * plotH;
     ctx.moveTo(px, py);
     for (let i = 1; i < n; i++) {
       const x: number = startX + stepX * i;
-      const y: number = h - 3 - (data[i] / max) * plotH;
+      const y: number = h - 4 - (data[i] / max) * plotH;
       const mx: number = (px + x) / 2;
       const my: number = (py + y) / 2;
       ctx.quadraticCurveTo(px, py, mx, my);
@@ -287,6 +275,8 @@ export struct ConnectTab {
       this.phase = this.runtime.localPhase;
       await this.refreshServer();
       await this.refreshMetrics();
+      // 仅前台轮询时按增量上报在线秒数与下行字节（切后台 stopPolling 即停止）
+      await this.reportDelta();
       if (this.fastRetries > 0) {
         if (this.serverOnline) {
           this.fastRetries = 0;
@@ -339,13 +329,36 @@ export struct ConnectTab {
     try {
       const m: Metrics = await this.api.metrics();
       this.metrics = m;
-      // 在线/并行/当前操作全部来自服务端同一真相源
+      // 在线/活动任务/当前操作全部来自服务端同一真相源
       if (m.tunnel_online) {
         this.runtime.serverOnline = true;
       }
+      this.applyServerMetrics(m);
     } catch (error) {
       // 看板失败不影响隧道主流程
     }
+  }
+
+  /** 把服务端 CPU/内存实时值与历史序列投影到图表（历史来自 server_metrics_history）。 */
+  private applyServerMetrics(m: Metrics): void {
+    this.serverCpuPct = m.server_cpu_pct;
+    this.serverMemUsedMb = m.server_mem_used_mb;
+    this.serverMemTotalMb = m.server_mem_total_mb;
+    this.serverMemPct = m.server_mem_pct;
+    const history: ServerMetricPoint[] = m.server_metrics_history || [];
+    const cpu: number[] = [];
+    const mem: number[] = [];
+    const start: number = history.length > 60 ? history.length - 60 : 0;
+    for (let i = start; i < history.length; i++) {
+      cpu.push(history[i].cpu_pct);
+      mem.push(history[i].mem_pct);
+    }
+    if (cpu.length > 0) {
+      this.cpuHist = cpu;
+      this.memHist = mem;
+    }
+    this.recomputeTotals();
+    this.drawChart();
   }
 
   private async refreshServer(): Promise<void> {
@@ -431,6 +444,8 @@ export struct ConnectTab {
       }
     }
 
+    this.reportedDown = 0;
+    this.reportedOnlineSec = 0;
     await this.refreshServer();
     // 隧道进程刚拉起时 frpc 尚未完成握手：服务端 /link/status 仍可能短暂 offline，
     // 这里显式重投影并开启 12 次 × 1.2s 快速追踪，直到服务端确认在线再恢复 10s 节奏。
@@ -461,19 +476,14 @@ export struct ConnectTab {
     this.serverOnline = false;
     this.keepAliveActive = false;
     this.detail = '隧道已停止';
-    // 监测面板清零：连接时长、速率、曲线全部复位
+    // 本次连接计数复位（累计值保留，来自服务端持久化）
     this.connectedSince = 0;
     this.durationSec = 0;
-    this.upRate = 0;
-    this.downRate = 0;
-    this.upTotal = 0;
     this.downTotal = 0;
-    this.lastUp = 0;
-    this.lastDown = 0;
+    this.reportedDown = 0;
+    this.reportedOnlineSec = 0;
     this.lastSampleAt = 0;
-    this.upHist = [];
-    this.downHist = [];
-    this.drawChart();
+    this.recomputeTotals();
     this.startPolling();
     this.busy = false;
   }
@@ -590,19 +600,9 @@ export struct ConnectTab {
     return '隧道未启动';
   }
 
-  /** 业务运行状态：自动种植开关开启 或 任务正在运行。 */
+  /** 业务运行状态：自动种植开关开启 或 任务正在运行（服务端 business_active）。 */
   private businessOn(): boolean {
-    return this.metrics.farm_enabled || this.metrics.task.running;
-  }
-
-  private rateText(bytesPerSec: number): string {
-    if (bytesPerSec < 1024) {
-      return bytesPerSec.toFixed(0) + ' B/s';
-    }
-    if (bytesPerSec < 1024 * 1024) {
-      return (bytesPerSec / 1024).toFixed(1) + ' KB/s';
-    }
-    return (bytesPerSec / 1024 / 1024).toFixed(2) + ' MB/s';
+    return this.metrics.business_active || this.metrics.farm_enabled || this.metrics.task.running;
   }
 
   private bytesText(bytes: number): string {
@@ -618,13 +618,23 @@ export struct ConnectTab {
     return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
   }
 
-  private durationText(): string {
-    const total: number = this.durationSec;
-    const h: number = Math.floor(total / 3600);
-    const m: number = Math.floor((total % 3600) / 60);
-    const s: number = total % 60;
+  private hmsText(total: number): string {
+    const safe: number = Math.max(0, Math.floor(total));
+    const h: number = Math.floor(safe / 3600);
+    const m: number = Math.floor((safe % 3600) / 60);
+    const s: number = safe % 60;
     const pad = (n: number): string => n.toString().padStart(2, '0');
     return pad(h) + ':' + pad(m) + ':' + pad(s);
+  }
+
+  /** 本次在线时长：优先用本地隧道开启时长；未启动本地隧道时用服务端 session_online_seconds。 */
+  private sessionDurationText(): string {
+    const sec: number = this.durationSec > 0 ? this.durationSec : this.metrics.session_online_seconds;
+    return this.hmsText(sec);
+  }
+
+  private totalDurationText(): string {
+    return this.hmsText(this.totalOnlineSec);
   }
 
   private tunnelRunning(): boolean {
@@ -633,7 +643,7 @@ export struct ConnectTab {
 
   build() {
     Column() {
-      // 顶栏：不放大标题，右侧扫码 / 电源（启停隧道）/ 设置
+      // 顶栏：不放大标题，右侧扫码 → 设置 → 电源（开机/关机）
       Row() {
         Blank()
         Row({ space: Space.x2 }) {
@@ -644,6 +654,14 @@ export struct ConnectTab {
           .height(36)
           .backgroundColor(Color2.raised)
           .onClick(() => { this.scan(); })
+
+          Button({ type: ButtonType.Circle }) {
+            AppIcon({ kind: 'settings', iconSize: 19, color: Color2.label })
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(Color2.raised)
+          .onClick(() => { this.onOpenSettings(); })
 
           Button({ type: ButtonType.Circle }) {
             AppIcon({
@@ -657,14 +675,6 @@ export struct ConnectTab {
           .backgroundColor(this.tunnelRunning() ? '#1AF2555A' : Color2.accentSoft)
           .enabled(!this.busy)
           .onClick(() => { this.onPowerTap(); })
-
-          Button({ type: ButtonType.Circle }) {
-            AppIcon({ kind: 'settings', iconSize: 19, color: Color2.label })
-          }
-          .width(36)
-          .height(36)
-          .backgroundColor(Color2.raised)
-          .onClick(() => { this.onOpenSettings(); })
         }
       }
       .width('100%')
@@ -733,90 +743,82 @@ export struct ConnectTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 实时看板：三项真实后端指标（直接读 @State，保证状态变化即刷新）
-          Row({ space: Space.x3 }) {
-            Column({ space: 3 }) {
-              Text('在线').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-              Text(String(this.metrics.online_devices))
-                .fontSize(Type.title).fontWeight(FontWeight.Medium)
-                .fontColor(this.metrics.online_devices > 0 ? Color2.ok : Color2.labelSecondary)
-                .fontFeature('"tnum" on')
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
+          // 任务状态三栏卡片（与上方隧道状态面板同风格：surface + hairline + 同字号）
+          Column({ space: Space.x3 }) {
+            Row() {
+              Column({ space: 3 }) {
+                Text('在线人数').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(String(this.metrics.online_devices))
+                  .fontSize(Type.title).fontWeight(FontWeight.Medium)
+                  .fontColor(this.metrics.online_devices > 0 ? Color2.ok : Color2.labelSecondary)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
 
-            Column({ space: 3 }) {
-              Text('并行').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-              Text(this.metrics.parallel + '/' + this.metrics.parallel_max)
-                .fontSize(Type.title).fontWeight(FontWeight.Medium)
-                .fontColor(Color2.label)
-                .fontFeature('"tnum" on')
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
+              Column({ space: 3 }) {
+                Text('活动任务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.metrics.parallel + '/' + this.metrics.parallel_max)
+                  .fontSize(Type.title).fontWeight(FontWeight.Medium)
+                  .fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
 
-            Column({ space: 3 }) {
-              Text('业务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-              Text(this.businessOn() ? '开启' : '关闭')
-                .fontSize(Type.title).fontWeight(FontWeight.Medium)
-                .fontColor(this.businessOn() ? Color2.warn : Color2.labelTertiary)
+              Column({ space: 3 }) {
+                Text('业务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Row({ space: Space.x2 }) {
+                  Circle()
+                    .width(8)
+                    .height(8)
+                    .fill(this.businessOn() ? Color2.ok : Color2.labelTertiary)
+                  Text(this.businessOn() ? '开启' : '关闭')
+                    .fontSize(Type.title).fontWeight(FontWeight.Medium)
+                    .fontColor(this.businessOn() ? Color2.ok : Color2.labelTertiary)
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
             }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
+            .width('100%')
           }
           .width('100%')
-          .padding(Space.x3)
+          .padding(Space.x4)
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 当前操作（仅在有实际动作时显示，避免常态噪音）
-          if (this.metrics.current_action.length > 0 && this.metrics.current_action !== '空闲') {
-            Row({ space: Space.x2 }) {
-              LoadingProgress().width(13).height(13).color(Color2.accent)
-              Text(this.metrics.current_action)
-                .fontSize(Type.caption)
-                .fontColor(Color2.accent)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .padding(Space.x3)
-            .borderRadius(Radius.field)
-            .backgroundColor(Color2.accentSoft)
-          }
-
-          // 实时网络与系统资源监测面板（真实数据，仅前台+本页采样）
+          // 实时监测面板：服务端 CPU/内存曲线 + 本次/累计在线时长 + 4 项 KPI
           Column({ space: Space.x3 }) {
             Row() {
               Text('实时监测').fontSize(Type.caption).fontColor(Color2.labelSecondary)
               Blank()
-              Text('时长 ' + this.durationText())
+              Text('本次在线 ' + this.sessionDurationText())
                 .fontSize(Type.micro)
                 .fontColor(Color2.labelTertiary)
                 .fontFeature('"tnum" on')
             }
             .width('100%')
 
+            // 图例 + 当前值
             Row({ space: Space.x3 }) {
-              Column({ space: 3 }) {
-                Text('↑ 上行').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.rateText(this.upRate))
-                  .fontSize(Type.body).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.labelSecondary)
+              Row({ space: Space.x2 }) {
+                Rect().width(10).height(3).fill(Color2.accent).radius(2)
+                Text('CPU ' + this.serverCpuPct.toFixed(1) + '%')
+                  .fontSize(Type.micro).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
               }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
+              .alignItems(VerticalAlign.Center)
 
-              Column({ space: 3 }) {
-                Text('↓ 下行').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.rateText(this.downRate))
-                  .fontSize(Type.body).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.accent)
+              Row({ space: Space.x2 }) {
+                Rect().width(10).height(3).fill(Color2.warn).radius(2)
+                Text('内存 ' + this.serverMemPct.toFixed(1) + '%')
+                  .fontSize(Type.micro).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
               }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
 
@@ -830,7 +832,18 @@ export struct ConnectTab {
 
             Divider().color(Color2.separator)
 
+            // 累计在线时长 + 累计下行流量
             Row({ space: Space.x3 }) {
+              Column({ space: 3 }) {
+                Text('累计在线时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.totalDurationText())
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
+                  .fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
               Column({ space: 3 }) {
                 Text('本次下行（服务端→客户端）').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.bytesText(this.downTotal))
@@ -840,23 +853,24 @@ export struct ConnectTab {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
 
+            // 底部 4 项 KPI
+            Row({ space: Space.x3 }) {
               Column({ space: 3 }) {
-                Text('本次上行').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.bytesText(this.upTotal))
+                Text('累计下行流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.bytesText(this.totalDownBytes))
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
-            }
-            .width('100%')
 
-            Row({ space: Space.x3 }) {
               Column({ space: 3 }) {
                 Text('CPU 占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.cpuPct.toFixed(1) + ' %')
+                Text(this.serverCpuPct.toFixed(1) + ' %')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')
@@ -866,7 +880,7 @@ export struct ConnectTab {
 
               Column({ space: 3 }) {
                 Text('内存占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.memMb.toFixed(1) + ' MB')
+                Text(this.serverMemUsedMb.toFixed(1) + ' MB')
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')
@@ -881,6 +895,21 @@ export struct ConnectTab {
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
+
+          // 实时任务状态卡片（移至监测面板下方）
+          if (this.metrics.current_action.length > 0 && this.metrics.current_action !== '空闲') {
+            Row({ space: Space.x2 }) {
+              LoadingProgress().width(13).height(13).color(Color2.accent)
+              Text(this.metrics.current_action)
+                .fontSize(Type.caption)
+                .fontColor(Color2.accent)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding(Space.x3)
+            .borderRadius(Radius.field)
+            .backgroundColor(Color2.accentSoft)
+          }
 
           if (this.busy) {
             Row({ space: Space.x2 }) {
