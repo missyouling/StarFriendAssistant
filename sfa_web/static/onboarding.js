@@ -159,4 +159,77 @@
   if (btnToml) { btnToml.addEventListener('click', fetchToml); }
   if (btnCopy) { btnCopy.addEventListener('click', copyToml); }
   if (btnReset) { btnReset.addEventListener('click', resetToken); }
+
+  /* ---------------------------------------------------------------- A4：新设备体检（Gate 10A 迁入向导） */
+  function runPreflight() {
+    var badge = $('preflight-badge');
+    var logs = $('preflight-logs');
+    var hint = $('preflight-hint');
+    if (!badge || !logs) { return; }
+    badge.textContent = '体检中…';
+    badge.className = 'badge waiting';
+    logs.textContent = '正在执行只读体检，请稍候…';
+    postJson('/api/v1/recognition/preflight', {})
+      .then(function (res) {
+        var d = res.body || {};
+        var lines = (d.logs || []).slice();
+        if (d.ok) {
+          badge.textContent = '通过';
+          badge.className = 'badge ok';
+          lines.push('体检通过：4 步只读检查全部正常，可直接前往自动种植。');
+          if (hint) { hint.textContent = '体检全绿，点击「前往自动种植」开始收种。'; }
+        } else {
+          badge.textContent = '未通过';
+          badge.className = 'badge danger';
+          lines.push((d.msg || '体检失败') + (d.target ? '（环节：' + d.target + '）' : ''));
+          if (hint) { hint.textContent = '按上方提示修复后，可再次点击「开始体检」。'; }
+        }
+        logs.textContent = lines.join('\n') || '无输出';
+      })
+      .catch(function () {
+        badge.textContent = '异常';
+        badge.className = 'badge danger';
+        logs.textContent = '网络异常，体检请求未完成';
+      });
+  }
+
+  var btnPreflight = $('btn-preflight');
+  if (btnPreflight) { btnPreflight.addEventListener('click', runPreflight); }
+
+  /* ---------------------------------------------------------------- A2：AGC 状态与安装包可用性提示 */
+  function refreshReleaseInfo() {
+    fetch('/api/v1/app/release/latest', {
+      headers: { 'Accept': 'application/json' },
+      credentials: 'same-origin'
+    }).then(function (r) { return r.json().catch(function () { return null; }); })
+      .then(function (d) {
+        if (!d || !d.ok) { return; }
+        var rel = d.release || {};
+        var btn = $('btnHapDownload');
+        if (btn) {
+          if (rel.available) {
+            var ver = rel.version_name ? (' v' + rel.version_name) : '';
+            btn.hidden = false;
+            btn.title = '下载最新已签名安装包' + ver + (rel.size_bytes ? ('（' + (rel.size_bytes / 1048576).toFixed(1) + ' MB）') : '');
+          } else {
+            btn.hidden = true;
+          }
+        }
+      }).catch(function () {});
+  }
+
+  function refreshAgcInfo() {
+    fetch('/api/v1/onboarding/status', {
+      headers: { 'Accept': 'application/json' },
+      credentials: 'same-origin'
+    }).then(function (r) { return r.json().catch(function () { return null; }); })
+      .then(function (d) {
+        if (!d || !d.ok) { return; }
+        var note = $('agcDegradeNote');
+        if (note && d.agc_configured === false) { note.hidden = false; }
+      }).catch(function () {});
+  }
+
+  refreshReleaseInfo();
+  refreshAgcInfo();
 })();

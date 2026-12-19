@@ -142,6 +142,8 @@ class TaskSession:
     device: Any = None
     runner: Any = None            # 真实 FarmRunner，detect 接口直接调用它
     order_state: str = ""         # 花园订单最近一次状态文案
+    # Gate 10A：绝对唤醒时间戳（epoch 秒，0=当前无等待），供前端每秒倒计时
+    wake_at: int = 0
     order_count_requested: threading.Event = field(default_factory=threading.Event)
     _logs: deque = field(default_factory=lambda: deque(maxlen=LOG_LINES))
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -162,6 +164,7 @@ class TaskSession:
             "order_state": self.order_state,
             "started_at": int(self.started_at),
             "ended_at": int(self.ended_at),
+            "wake_at": int(self.wake_at or 0),
             "running": self.status in {"starting", "running", "stopping"},
         }
 
@@ -228,7 +231,7 @@ class TaskManager:
         session = self.get(user_id)
         if session is None:
             return {"status": "idle", "message": "", "error": "", "running": False,
-                    "started_at": 0, "ended_at": 0, "user_id": user_id}
+                    "started_at": 0, "ended_at": 0, "wake_at": 0, "user_id": user_id}
         return session.snapshot()
 
     def logs(self, user_id: int, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
@@ -983,6 +986,7 @@ class TaskManager:
                     skip_crop_cycle = True
                 if skip_crop_cycle:
                     session.phase = "orders"
+                    session.wake_at = 0
                     session.message = "订单到期：仅提交/刷新订单，跳过种地巡检"
                     left_text = "未知" if crop_left_now is None else f"{crop_left_now:.0f} 秒"
                     session.log(f"本次仅订单到期（作物剩余 {left_text} > {ORDER_ONLY_SKIP_CROP_SECONDS:.0f} 秒），"
@@ -1003,6 +1007,7 @@ class TaskManager:
                         continue
                 else:
                     session.phase = "inspect"
+                    session.wake_at = 0
                     session.message = "检查本批状态"
                     try:
                         harvested, planted = farm.run_scheduled_cycle(runner)
@@ -1121,12 +1126,32 @@ class TaskManager:
 
                 # ---- Gate 9D：剩余 ≤ 60 秒 → 严禁关星空、严禁熄屏，亮屏原地连做 ----
                 if next_wait <= STAY_AWAKE_SECONDS:
-                    wait_seconds = max(1.0, float(next_wait))
+                    # Gate 10A：delay 是在 service_orders 之前算出来的相对秒数，订单巡检可能耗时数十秒；
+                    # 进入 ≤60 秒免熄屏等待前必须按绝对时间戳重算剩余（扣掉订单巡检耗时），
+                    # 绝不多等旧的相对秒数；若已到点（remaining ≤ 0）立即进入收割。
+                    remaining_abs = next_wait
+                    if next_reason == "crop":
+                        observed_abs = getattr(runner, "observed_maturity_at", None)
+                        if observed_abs is not None:
+                            try:
+                                remaining_abs = max(0.0, float(observed_abs) - time.time())
+                            except (TypeError, ValueError):
+                                remaining_abs = next_wait
+                    else:
+                        recomputed_order = order_remaining()
+                        if recomputed_order is not None:
+                            remaining_abs = max(0.0, float(recomputed_order))
+                    if remaining_abs <= 0.0:
+                        session.log("倒计时已到点（按绝对时间戳重算剩余 ≤ 0 秒），立即进入收割，不再等待。")
+                        session.wake_at = 0
+                        continue
+                    wait_seconds = max(1.0, float(remaining_abs))
                     kind = "订单" if next_reason == "order" else "作物"
                     session.log(f"距离下次{kind}仅剩 {wait_seconds:.0f} 秒（≤{STAY_AWAKE_SECONDS:.0f} 秒），"
                                 "保持亮屏原地等待，不关星空不熄屏。")
                     session.phase = "idle"
                     session.message = f"保持亮屏，约 {int(wait_seconds)} 秒后原地继续"
+                    session.wake_at = int(time.time() + wait_seconds)
                     end_at = time.monotonic() + wait_seconds
                     while not session.stop.is_set():
                         service_orders()
@@ -1137,6 +1162,7 @@ class TaskManager:
                             break
                         if session.stop.wait(min(remaining, max(0.05, ORDER_POLL_SECONDS))):
                             break
+                    session.wake_at = 0
                     continue
 
                 # ---- 等待 > 60 秒：按「等待时关闭星空」开关进入等待（熄屏或亮屏） ----
@@ -1160,6 +1186,7 @@ class TaskManager:
                     # 等待期间不占活跃槽位：让其他水位允许的任务进场控制手机
                     release_slot()
                     session.phase = "waiting"
+                    session.wake_at = int(time.time() + wake_delay)
                     if star_closed:
                         session.message = f"已熄屏，约 {int(wake_delay)} 秒后自动唤醒收获"
                     else:
@@ -1221,6 +1248,7 @@ class TaskManager:
                             session.message = ("已熄屏，等待下次自动唤醒" if star_closed
                                                else "保持亮屏，等待下次自动检查")
                             remaining_wake = max(0.0, wake_at - time.monotonic())
+                            session.wake_at = int(time.time() + remaining_wake)
                             power.enter_wait(remaining_wake + WAKE_LEAD_SECONDS,
                                              close_star=star_closed, star_bundle=star_bundle,
                                              wake_seconds=remaining_wake)
@@ -1240,6 +1268,7 @@ class TaskManager:
                         power.leave_wait(star_bundle=star_bundle)
                     session.phase = "waking"
                     session.message = "已唤醒，准备收获" if star_closed else "开始检查收获"
+                    session.wake_at = 0
                     continue
                 # 短等待（< 30 秒）：保持亮屏，期间同样响应订单请求
                 end_at = time.monotonic() + max(2, delay)
@@ -1268,6 +1297,8 @@ class TaskManager:
             for line in traceback.format_exc().splitlines()[-6:]:
                 session.log(line)
         finally:
+            # Gate 10A：任务结束清空倒计时时间戳，避免前端继续显示旧的唤醒时间
+            session.wake_at = 0
             try:
                 self.sched.release(session.user_id)
             except Exception:  # noqa: BLE001

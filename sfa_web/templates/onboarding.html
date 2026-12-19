@@ -3,26 +3,43 @@
 
 {% block content %}
 <div class="onboarding-layout">
-  <section class="panel">
+  {# Gate 10A：前置准备改为紧凑要点条 —— 3 个关键注意事项，一眼扫完 #}
+  <section class="panel" id="onboardingPrep">
     <div class="panel-head">
-      <h2>第 1 步 · 通用准备</h2>
+      <h2>通用准备</h2>
+      <span class="hint">两台手机都先做这一步</span>
       <span class="spacer"></span>
-      <span class="badge">两台手机都先做这一步</span>
+      <span class="badge">3 项必做</span>
     </div>
     <div class="panel-body">
-      <ol class="steps">
-        <li>在手机「设置 → 关于手机」连续点击版本号 7 次，打开「开发者模式」。</li>
-        <li>进入「开发者选项」，打开「无线调试」；如用数据线，同时打开「USB 调试」。</li>
-        <li>手机弹出「是否允许 USB 调试 / 无线调试」授权框时，勾选「始终信任」并点「允许」。</li>
-        <li>保持手机与电脑处于同一 Wi-Fi，并关闭「锁屏后断开无线调试」类省电选项。</li>
-      </ol>
-      <div class="notice">
-        授权弹窗一旦点「取消」或「拒绝」，后续所有连接都会失败；请回到开发者选项点「撤销 USB 调试授权」后重新插线重来。
+      <div class="prep-grid">
+        <div class="prep-item">
+          <span class="prep-no">1</span>
+          <div class="prep-text">
+            <b>准备 USB 数据线</b>
+            <span>必须使用<strong>支持数据传输的 USB 数据线</strong>（仅充电线无法识别手机）。</span>
+          </div>
+        </div>
+        <div class="prep-item">
+          <span class="prep-no">2</span>
+          <div class="prep-text">
+            <b>开启开发者模式与调试</b>
+            <span>「设置 → 关于手机」连点版本号 7 次打开<strong>开发者模式</strong>；在「开发者选项」打开 <strong>USB 调试</strong> 与 <strong>无线调试</strong>，并关闭「锁屏后断开无线调试」类省电选项。</span>
+          </div>
+        </div>
+        <div class="prep-item">
+          <span class="prep-no">3</span>
+          <div class="prep-text">
+            <b>插线弹窗点「始终信任 / 始终允许」</b>
+            <span>手机弹出调试授权框时勾选 <strong>始终信任 / 始终允许</strong> 并点允许；误点取消需回开发者选项「撤销 USB 调试授权」后重新插线。</span>
+          </div>
+        </div>
       </div>
     </div>
   </section>
 
   <div class="onboarding-channels">
+    {# ---------------------------------------------------------------- 通道 A #}
     <section class="panel channel-card" id="channelA">
       <div class="panel-head">
         <h2>通道 A · 专属星空助手 App</h2>
@@ -32,43 +49,57 @@
       <div class="panel-body">
         <p class="channel-lead">专属 App 自动完成扫码绑定、隧道保活与配置同步，只需要先登记一次手机 UDID。</p>
 
-        <h3 class="sub">A1 · 获取手机 UDID（两种方式任选）</h3>
-        <div class="two-col tight">
-          <div class="mini-card">
-            <div class="mini-title">方式一：批处理脚本（Windows 最快）</div>
-            <p class="mini-text">下载工具包，解压后双击「获取手机UDID.bat」，脚本会读取 64 位 UDID 并自动复制到剪贴板。工具包已内置精简 hdc，无需安装 DevEco Studio。</p>
+        <h3 class="sub">A1 · 获取手机 UDID（64 位）</h3>
+        <div class="step-card">
+          <div class="step-row">
+            <div class="step-main">
+              <b>下载 UDID 工具包（已内置轻量 hdc 与侧载脚本，免装 DevEco Studio）</b>
+              <span>解压后插线双击「获取手机UDID.bat」，自动读取并复制 64 位 UDID；也可用卓易通 → 我的 → 设备信息 → 复制「设备标识」。</span>
+            </div>
             <a class="btn primary-solid" href="/api/v1/tools/udid-helper.zip" id="btnUdidZip" download>下载 UDID 工具包</a>
-          </div>
-          <div class="mini-card">
-            <div class="mini-title">方式二：卓易通查看原生 UDID</div>
-            <p class="mini-text">打开卓易通 → 我的 → 设备信息 → 复制「设备标识」，得到 64 位原生 UDID。无需电脑。</p>
           </div>
         </div>
 
-        <h3 class="sub">A2 · 录入 64 位 UDID</h3>
+        <h3 class="sub">A2 · 录入 UDID 并获取安装包</h3>
         <div class="row">
           <input class="input mono" id="udidInput" type="text" maxlength="64" autocomplete="off"
                  spellcheck="false" placeholder="粘贴 64 位 UDID（仅字母与数字）" aria-label="64 位 UDID">
           <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交并自动签发</button>
         </div>
-        <div class="hint" id="udidHint">提交后服务端会把设备加入调试 Profile 并重签安装包；重复提交同一 UDID 不会重复占额度。</div>
+        <div class="hint" id="udidHint">提交后服务端会把设备加入调试 Profile 并重签安装包；重复提交同一 UDID 不会重复占额度。未配置 AGC 凭证时会自动降级登记，可直接下载下方最新已签名安装包。</div>
         <div class="udid-status" id="udidStatus" hidden>
           <span class="badge" id="udidBadge">--</span>
           <span id="udidMessage"></span>
         </div>
+        <div class="download-row" id="downloadRow">
+          <a class="btn primary-solid" href="/api/v1/app/release/download" id="btnHapDownload" download>
+            <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
+            </svg>
+            下载星空助手安装包（.hap）
+          </a>
+          <a class="btn ghost" href="/api/v1/onboarding/install-bat" id="btnBatDownload" download>
+            <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
+            </svg>
+            下载一键侧载脚本（.bat）
+          </a>
+        </div>
+        <p class="download-tip" id="downloadTip">把下载的 <code>.hap</code> 放到解压后的 <code>udid-helper</code> 目录（与 <code>hdc</code> 子目录同级），保持数据线连接并解锁亮屏，双击 <code>一键安装星空助手.bat</code> 即可完成安装；后续升级全走无线推送，无需再连电脑。</p>
+        <div class="notice" id="agcDegradeNote" hidden>当前服务端未配置 AGC 自动签发凭证：提交 UDID 后会自动登记为待人工处理，你可以直接下载下方最新已签名安装包先完成安装。</div>
 
-        <h3 class="sub">A3 · 下载安装并扫码绑定</h3>
-        <ol class="steps">
-          <li>安装最新「星空助手」；若已安装旧版，直接覆盖安装即可（原地升级不丢数据）。</li>
-          <li>打开 App 的「连接」页，扫描「服务状态」页的二维码，自动换取凭据并启动隧道。</li>
-          <li>回到「服务状态」页确认状态卡显示「隧道在线」。</li>
+        <h3 class="sub">A3 · 扫码绑定与开启保活</h3>
+        <ol class="steps steps-compact">
+          <li>打开手机「星空助手」→ 在「连接」页扫描「服务状态」页二维码。</li>
+          <li>按需开启「音频长任务保活 / 定位长任务保活」，确认隧道在线。</li>
         </ol>
         <div class="row">
-          <a class="btn ghost" href="/app/status">前往服务状态</a>
+          <a class="btn ghost" href="/app/status" id="btnToStatus">前往服务状态扫码</a>
         </div>
       </div>
     </section>
 
+    {# ---------------------------------------------------------------- 通道 B #}
     <section class="panel channel-card" id="channelB">
       <div class="panel-head">
         <h2>通道 B · 备用接入（应用市场 frp助手）</h2>
@@ -126,6 +157,24 @@
       </div>
     </section>
   </div>
+
+  {# ---------------------------------------------------------------- A4 · 新设备体检（底部通栏） #}
+  <section class="panel" id="panelPreflight">
+    <div class="panel-head">
+      <h2>A4 · 新设备体检</h2>
+      <span class="hint">只读检查 4 步：HDC 连接 → 竖屏画面 → 自家花园 → 地块定位；不点击手机，不执行收种</span>
+      <span class="spacer"></span>
+      <span class="badge" id="preflight-badge">未运行</span>
+      <button class="btn primary sm" type="button" id="btn-preflight">开始体检</button>
+    </div>
+    <div class="panel-body">
+      <pre class="logs preflight-logs" id="preflight-logs">尚未执行体检。完成 A3 扫码绑定并确认隧道在线后，点击右上角「开始体检」。</pre>
+      <div class="row preflight-actions">
+        <a class="btn ghost" href="/app/farm" id="btnToFarm">前往自动种植</a>
+        <span class="hint" id="preflight-hint">全绿后即可直接前往自动种植开始收种。</span>
+      </div>
+    </div>
+  </section>
 </div>
 {% endblock %}
 

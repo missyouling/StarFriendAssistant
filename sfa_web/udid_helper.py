@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 BAT_NAME = "获取手机UDID.bat"
+INSTALL_BAT_NAME = "一键安装星空助手.bat"
 README_NAME = "使用说明.txt"
 HDC_DIR_ENV = "SFA_HDC_TOOLS_DIR"
 DEFAULT_HDC_TOOLS_DIR = "/data/tools/hdc"
@@ -88,6 +89,81 @@ BAT_CONTENT = (
     "pause\r\n"
 )
 
+# Gate 10A：一键侧载安装脚本（随 udid-helper.zip 一并打包，也可在向导 A2 单独下载）
+INSTALL_BAT_CONTENT = (
+    "@echo off\r\n"
+    "chcp 65001 >nul\r\n"
+    "setlocal enabledelayedexpansion\r\n"
+    "cd /d \"%~dp0\"\r\n"
+    "echo ============================================\r\n"
+    "echo   星空助手 · 一键侧载安装\r\n"
+    "echo ============================================\r\n"
+    "echo.\r\n"
+    "set \"HDC=%~dp0hdc\\hdc.exe\"\r\n"
+    "if exist \"!HDC!\" (\r\n"
+    "  echo 使用工具包内置 hdc: !HDC!\r\n"
+    ") else (\r\n"
+    "  set \"HDC=\"\r\n"
+    "  for %%P in (hdc.exe hdc) do (\r\n"
+    "    if not defined HDC (\r\n"
+    "      for /f \"delims=\" %%F in ('where %%P 2^>nul') do if not defined HDC set \"HDC=%%F\"\r\n"
+    "    )\r\n"
+    "  )\r\n"
+    ")\r\n"
+    "if not defined HDC (\r\n"
+    "  echo [错误] 未找到 hdc.exe：请确认已完整解压工具包（保留 hdc 子目录），或安装 DevEco Studio 并把 hdc 加入 PATH。\r\n"
+    "  pause\r\n"
+    "  exit /b 1\r\n"
+    ")\r\n"
+    "echo 使用 hdc: !HDC!\r\n"
+    "echo.\r\n"
+    "set \"HAP=\"\r\n"
+    "if not \"%~1\"==\"\" if exist \"%~1\" set \"HAP=%~1\"\r\n"
+    "if not defined HAP (\r\n"
+    "  for %%H in (\"%~dp0*.hap\") do if not defined HAP set \"HAP=%%~fH\"\r\n"
+    ")\r\n"
+    "if not defined HAP (\r\n"
+    "  echo [错误] 当前目录没有找到 .hap 安装包。\r\n"
+    "  echo 请把下载的 xingkong-assistant-v*.hap 放到本 bat 所在目录（或把 .hap 拖到本 bat 上）后重试。\r\n"
+    "  pause\r\n"
+    "  exit /b 1\r\n"
+    ")\r\n"
+    "echo 安装包: !HAP!\r\n"
+    "echo.\r\n"
+    "echo 正在检测 USB 设备连接与授权状态…\r\n"
+    "set \"TARGETS=\"\r\n"
+    "for /f \"tokens=*\" %%T in ('\"!HDC!\" list targets 2^>nul') do (\r\n"
+    "  set \"LINE=%%T\"\r\n"
+    "  echo !LINE!| findstr /i /c:\"Empty\" >nul || if not \"!LINE!\"==\"\" set \"TARGETS=!LINE!\"\r\n"
+    ")\r\n"
+    "if not defined TARGETS (\r\n"
+    "  echo [错误] 未检测到已连接且已授权的手机。\r\n"
+    "  echo   1^) 请确认使用支持数据传输的 USB 数据线直连电脑；\r\n"
+    "  echo   2^) 手机已开启「开发者选项 → USB 调试」；\r\n"
+    "  echo   3^) 插线弹窗点了「始终允许 / 信任此设备」。\r\n"
+    "  echo   若之前误点取消：到开发者选项点「撤销 USB 调试授权」后重新插线。\r\n"
+    "  pause\r\n"
+    "  exit /b 1\r\n"
+    ")\r\n"
+    "echo 已发现设备: !TARGETS!\r\n"
+    "echo.\r\n"
+    "echo 正在安装星空助手（保留数据覆盖安装）…\r\n"
+    "\"!HDC!\" install -r \"!HAP!\"\r\n"
+    "if errorlevel 1 (\r\n"
+    "  echo.\r\n"
+    "  echo [错误] 安装失败。请检查：手机是否已解锁亮屏、是否已授权 USB 调试、安装包是否完整。\r\n"
+    "  pause\r\n"
+    "  exit /b 1\r\n"
+    ")\r\n"
+    "echo.\r\n"
+    "echo 安装完成！正在尝试打开「星空助手」…\r\n"
+    "\"!HDC!\" shell aa start -a EntryAbility -b com.mozuiapp.sfa >nul 2>nul\r\n"
+    "echo 若手机没有自动打开，请手动在桌面点击「星空助手」图标。\r\n"
+    "echo 后续升级无需再连电脑，直接在网页端远程推送即可。\r\n"
+    "echo.\r\n"
+    "pause\r\n"
+)
+
 README_CONTENT = (
     "星空助手 · 获取手机 UDID 使用说明\r\n"
     "====================================\r\n"
@@ -112,6 +188,13 @@ README_CONTENT = (
     "在命令行执行：hdc shell bm get --udid\r\n"
     "输出形如：udid of current device is : 0123456789abcdef...（共 64 位字母数字）\r\n"
     "也可以双击 hdc\\hdc.exe 所在目录，在命令行运行：hdc.exe shell bm get --udid\r\n"
+    "\r\n"
+    "安装星空助手（一键侧载）\r\n"
+    "----------------------------\r\n"
+    "1. 在网页「连接向导」A2 下载安装包 xingkong-assistant-v*.hap 与「一键安装星空助手.bat」；\r\n"
+    "2. 把 .hap 放到本工具包解压目录（与 bat、hdc 子目录同级）；\r\n"
+    "3. 保持数据线连接并解锁亮屏，双击「一键安装星空助手.bat」，等待提示安装完成。\r\n"
+    "4. 安装完成后后续升级无需再连电脑，在网页端远程推送即可。\r\n"
     "\r\n"
     "常见问题\r\n"
     "--------\r\n"
@@ -148,11 +231,17 @@ def bundled_hdc_files() -> list[Path]:
     return files
 
 
+def install_bat_bytes() -> bytes:
+    """一键侧载安装脚本字节（UTF-8 BOM，Windows 双击可直接运行）。"""
+    return INSTALL_BAT_CONTENT.encode("utf-8-sig")
+
+
 def build_zip() -> bytes:
     """生成 ZIP 字节流：脚本无凭据；工具目录存在 hdc.exe 时附带 hdc/ 子目录。"""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(BAT_NAME, BAT_CONTENT.encode("utf-8-sig"))
+        archive.writestr(INSTALL_BAT_NAME, install_bat_bytes())
         archive.writestr(README_NAME, README_CONTENT.encode("utf-8-sig"))
         for path in bundled_hdc_files():
             archive.write(path, arcname=f"{HDC_ARCHIVE_DIR}/{path.name}")

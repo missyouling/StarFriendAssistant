@@ -12,8 +12,10 @@
 
   var ctx = canvas.getContext('2d');
   var timer = null;
+  var tickTimer = null;
   var history = [];
   var latest = null;
+  var lastActionText = '';
 
   function fmtRatePct(v) {
     var n = Number(v);
@@ -79,15 +81,36 @@
       phase.textContent = '阶段：' + (p || '--');
     }
     var action = d.current_action || '空闲';
+    lastActionText = action;
     var strip = $('taskStrip');
     if (strip) {
       if (action && action !== '空闲') {
         strip.hidden = false;
-        var actionEl = $('taskAction');
-        if (actionEl) { actionEl.textContent = action; }
+        paintTaskAction();
       } else {
         strip.hidden = true;
       }
+    }
+  }
+
+  /* Gate 10A：顶部状态条每秒按绝对时间戳 wake_at 递减刷新倒计时 */
+  function paintTaskAction() {
+    var actionEl = $('taskAction');
+    if (!actionEl) { return; }
+    var wakeAt = latest ? Number(latest.wake_at) || 0 : 0;
+    var fmt = window.SfaTaskCountdown && window.SfaTaskCountdown.formatMessage;
+    actionEl.textContent = fmt ? fmt(lastActionText, wakeAt) : lastActionText;
+  }
+
+  function startTick() {
+    if (tickTimer !== null) { return; }
+    tickTimer = setInterval(paintTaskAction, 1000);
+  }
+
+  function stopTick() {
+    if (tickTimer !== null) {
+      clearInterval(tickTimer);
+      tickTimer = null;
     }
   }
 
@@ -112,8 +135,9 @@
     if (total) { total.textContent = fmtHms(d.total_online_seconds); }
     var sessionDown = $('monSessionDown');
     if (sessionDown) {
+      // Gate 10A：后端始终返回 session_down_bytes（0 也显示 0 B），不再空白显示「—」
       var sbytes = Number(d.session_down_bytes);
-      sessionDown.textContent = isFinite(sbytes) && sbytes > 0 ? fmtBytes(sbytes) : '—';
+      sessionDown.textContent = fmtBytes(isFinite(sbytes) && sbytes > 0 ? sbytes : 0);
     }
     var down = $('monDown');
     if (down) { down.textContent = fmtBytes(d.total_down_bytes); }
@@ -282,6 +306,7 @@
     if (timer !== null) { return; }
     poll();
     timer = setInterval(poll, 3000);
+    startTick();
   }
 
   function stop() {
@@ -289,6 +314,7 @@
       clearInterval(timer);
       timer = null;
     }
+    stopTick();
   }
 
   document.addEventListener('visibilitychange', function () {

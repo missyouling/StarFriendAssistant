@@ -49,6 +49,18 @@
     }).catch(function () {});
   }
 
+  /* Gate 10A：顶部状态条每秒按绝对时间戳 wake_at 刷新倒计时 */
+  var lastTaskMessage = '';
+  var lastWakeAt = 0;
+
+  function paintTaskLive() {
+    var el = $('log-live');
+    if (!el) { return; }
+    var text = lastTaskMessage || '当前无执行操作';
+    var fmt = window.SfaTaskCountdown && window.SfaTaskCountdown.formatMessage;
+    el.textContent = fmt ? fmt(text, lastWakeAt) : text;
+  }
+
   function pollTask() {
     api('/api/v1/task').then(function (d) {
       if (!d || !d.ok) { return; }
@@ -58,7 +70,9 @@
       status.textContent = labels[t.status] || t.status || '未运行';
       status.className = 'badge ' + (t.status === 'running' ? 'online' : (t.status === 'failed' ? 'danger' : 'waiting'));
       $('log-phase').textContent = t.phase || 'idle';
-      $('log-live').textContent = t.message || '当前无执行操作';
+      lastTaskMessage = t.message || '';
+      lastWakeAt = Number(t.wake_at) || 0;
+      paintTaskLive();
     }).catch(function () {});
   }
 
@@ -129,5 +143,8 @@
     pollLogs();
     setInterval(pollTask, 3000);
     setInterval(pollLogs, 1500);
+    setInterval(function () {
+      if (!document.hidden) { paintTaskLive(); }
+    }, 1000);
   });
 })();

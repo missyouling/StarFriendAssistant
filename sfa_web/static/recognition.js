@@ -1,4 +1,4 @@
-/* 识别与定位管理：11 项模板、新设备体检、页面基准重识别、四角校准入口。 */
+/* 识别与定位管理：11 项模板、页面基准重识别、四角校准入口（Gate 10A：新设备体检已迁至连接向导 A4）。 */
 (function () {
   'use strict';
 
@@ -59,33 +59,6 @@
     });
   }
 
-  /* ---------------------------------------------------------------- 新设备体检 */
-  function runPreflight() {
-    var badge = $('preflight-badge');
-    var logs = $('preflight-logs');
-    badge.textContent = '体检中…';
-    badge.className = 'badge waiting';
-    logs.textContent = '正在执行只读体检，请稍候…';
-    api('/api/v1/recognition/preflight', { method: 'POST', body: {} }).then(function (r) {
-      var d = r.body || {};
-      var lines = (d.logs || []).slice();
-      if (d.ok) {
-        badge.textContent = '通过';
-        badge.className = 'badge ok';
-        lines.push('体检通过：' + JSON.stringify(d));
-      } else {
-        badge.textContent = '未通过';
-        badge.className = 'badge danger';
-        lines.push((d.msg || '体检失败') + (d.target ? '（环节：' + d.target + '）' : ''));
-      }
-      logs.textContent = lines.join('\n') || '无输出';
-    }).catch(function () {
-      badge.textContent = '异常';
-      badge.className = 'badge danger';
-      logs.textContent = '网络异常，体检请求未完成';
-    });
-  }
-
   /* ---------------------------------------------------------------- 页面基准 */
   var PAGE_LABELS = {
     'own-garden': '自己的花园', 'star-home': '星空主页', 'star-search': '星空寻友',
@@ -141,7 +114,6 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     $('btn-refresh-icons').addEventListener('click', loadIcons);
-    $('btn-preflight').addEventListener('click', runPreflight);
     $('btn-redetect-pages').addEventListener('click', redetectPages);
     $('btn-corners').addEventListener('click', function () {
       if (window.SfaCalibrate) { window.SfaCalibrate.corners(); }

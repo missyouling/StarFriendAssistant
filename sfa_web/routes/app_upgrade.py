@@ -11,7 +11,7 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .. import app_release, db, security, upgrade
@@ -33,6 +33,31 @@ async def release_latest(request: Request):
     """最新安装包元数据：Web 登录态或设备令牌均可读。"""
     deps.actor_user(request)
     return ok(release=app_release.latest_release(), bundle_name=app_release.bundle_name())
+
+
+@router.get("/app/release/download")
+async def release_download(request: Request):
+    """Gate 10A：登录态直接下载版本库最新已签名 HAP（向导 A2 一键侧载用）。
+
+    文件名为 xingkong-assistant-v<version_name>.hap；未登录 401，无包 404。
+    """
+    deps.actor_user(request)
+    meta = app_release.latest_release()
+    hap = app_release.hap_path()
+    if not meta.get("available") or not hap.is_file():
+        return fail("服务端还没有可下载的安装包", 404)
+    version = str(meta.get("version_name") or meta.get("version_code") or "latest")
+    safe = "".join(ch for ch in version if ch.isalnum() or ch in "._-") or "latest"
+    filename = f"xingkong-assistant-v{safe}.hap"
+    db.audit("release.download", actor_type="user", actor_id=deps.actor_user(request)["id"],
+             detail=f"v{version} {meta.get('size_bytes', 0)}B",
+             ip=security.client_ip(request))
+    return FileResponse(
+        path=str(hap),
+        media_type="application/octet-stream",
+        filename=filename,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/app/release/upload")

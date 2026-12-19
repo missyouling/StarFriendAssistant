@@ -282,7 +282,8 @@ def test_udid_helper_skips_hdc_dir_without_exe(monkeypatch, tmp_path):
     monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tools))
     assert udid_helper.bundled_hdc_files() == []
     archive = zipfile.ZipFile(io.BytesIO(udid_helper.build_zip()))
-    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.README_NAME}
+    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.INSTALL_BAT_NAME,
+                                      udid_helper.README_NAME}
 
 
 def test_udid_validation_rejects_bad_input(client, helpers):
@@ -581,7 +582,8 @@ def test_udid_helper_module_builds_zip_without_credentials(monkeypatch, tmp_path
     monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tmp_path / "missing"))
     payload = udid_helper.build_zip()
     archive = zipfile.ZipFile(io.BytesIO(payload))
-    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.README_NAME}
+    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.INSTALL_BAT_NAME,
+                                      udid_helper.README_NAME}
 
 
 # ================================================================ 6) 手册同步

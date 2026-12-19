@@ -36,7 +36,7 @@ def test_nav_and_onboarding_a3_point_directly_to_status_and_no_redirect_loop():
     rail = base[base.index('<aside class="rail"'):base.index("</aside>")]
     assert 'href="/app/status"' in rail, "左侧菜单「服务状态」必须直达 /app/status"
     onboarding = _text(ROOT / "sfa_web" / "templates" / "onboarding.html")
-    assert '<a class="btn ghost" href="/app/status">前往服务状态</a>' in onboarding
+    assert 'href="/app/status"' in onboarding and "前往服务状态" in onboarding
     assert 'href="/app"' not in onboarding, "向导页不得绕经 /app 根分流入口"
     console = _text(ROOT / "sfa_web" / "routes" / "console.py")
     start = console.index("async def status_page")

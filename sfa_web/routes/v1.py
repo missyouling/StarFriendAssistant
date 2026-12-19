@@ -452,17 +452,24 @@ async def metrics(request: Request):
             queue_position = int(sched.queue_position(user["id"]))
         except Exception:  # noqa: BLE001
             queue_position = 0
-    # Gate 9C：活动任务分母同步显示系统设置的并行上限；高水位动态限流时给出当前限流值
-    parallel_limit = int(capacity.get("max", 0) or 0)
+    # Gate 10A：活动任务分母始终取系统设置 max_parallel_tasks（默认 20），
+    # 不再被旧环境变量 SFA_MAX_TASKS 或动态水位 target 截断；动态水位只体现在
+    # parallel_max / parallel_capped 与副文案里（避免线上显示 0 / 8）。
+    parallel_limit = 0
     try:
-        limits = sched.limits() if sched is not None else None
-        if limits:
-            parallel_limit = int(limits[1])
+        parallel_limit = int(system_settings.get("max_parallel_tasks", 0) or 0)
     except Exception:  # noqa: BLE001
-        pass
-    if getattr(manager, "max_tasks", 0):
-        parallel_limit = min(parallel_limit, int(manager.max_tasks))
-    parallel_capped = parallel_limit > 0 and int(capacity.get("max", 0)) < parallel_limit
+        parallel_limit = 0
+    if parallel_limit <= 0:
+        try:
+            limits = sched.limits() if sched is not None else None
+            if limits:
+                parallel_limit = int(limits[1])
+        except Exception:  # noqa: BLE001
+            parallel_limit = 20
+    parallel_limit = max(1, min(50, int(parallel_limit)))
+    parallel_max = int(capacity.get("max", 0) or 0)
+    parallel_capped = parallel_max > 0 and parallel_max < parallel_limit
     task = manager.status(user["id"])
     farm = config_store.get(device["id"], "farm", farm_config.DEFAULTS) if device else None
     link = tunnel.link_status(user["id"])
@@ -489,7 +496,7 @@ async def metrics(request: Request):
         remote_port=(link.get("device") or {}).get("remote_port", 0),
         last_seen_at=last_seen,
         parallel=active,
-        parallel_max=capacity.get("max", 0),
+        parallel_max=parallel_max,
         parallel_limit=parallel_limit,
         parallel_capped=parallel_capped,
         queue_position=queue_position,
@@ -500,6 +507,10 @@ async def metrics(request: Request):
         task=task,
         phase=phase,
         session_online_seconds=session_online,
+        # Gate 10A：本次会话下行流量（累计下行 - 会话起点基线），前端不再显示「—」
+        session_down_bytes=tunnel.session_down_bytes(device),
+        # Gate 10A：顶部状态条实时倒计时的绝对唤醒时间戳（epoch 秒，0=无等待）
+        wake_at=int((task or {}).get("wake_at") or 0),
         total_online_seconds=int((device or {}).get("total_online_seconds", 0) or 0),
         total_down_bytes=int((device or {}).get("total_down_bytes", 0) or 0),
         **sysinfo,

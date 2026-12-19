@@ -107,19 +107,53 @@ def device_by_token(plain: str) -> dict | None:
     return row
 
 
+# 会话边界判定：超过该秒数没有心跳即视为上一会话结束、下一次心跳开启新会话
+SESSION_GAP_SECONDS = 120
+
+
+def _session_down_base_key(device_id: int) -> str:
+    return f"down_base_{int(device_id)}"
+
+
+def session_down_bytes(device: dict | None) -> int:
+    """Gate 10A：本次会话下行流量 = 累计下行 - 会话开始时的基线。
+
+    没有基线记录（例如老库/首次心跳尚未落基线）时按 0 基线处理，
+    等价于展示当前累计值，绝不返回 None 让前端显示「—」。
+    """
+    if not device:
+        return 0
+    total = int(device.get("total_down_bytes") or 0)
+    raw = db.setting(_session_down_base_key(device["id"]), "")
+    try:
+        base = int(raw) if raw else 0
+    except (TypeError, ValueError):
+        base = 0
+    return max(0, total - max(0, base))
+
+
 def touch(device_id: int, *, online_seconds: int = 0, down_bytes: int = 0) -> None:
     """心跳/上报：更新 last_seen_at，并按安全增量累加累计在线时长与累计下行流量。
 
     增量参数由客户端或调用方给出（非负整数，单次上限防异常写入）；
     旧客户端不传时等价于只更新心跳，完全向后兼容。
+    Gate 10A：会话首跳（last_seen=0 或距上次心跳超过 SESSION_GAP_SECONDS）时
+    记录当前累计下行作为基线，供「下行流量」展示本次会话增量。
     """
     add_seconds = max(0, min(int(online_seconds or 0), 86400))
     add_bytes = max(0, min(int(down_bytes or 0), 1 << 40))
+    moment = db.now()
+    row = db.q1("SELECT last_seen_at, total_down_bytes FROM devices WHERE id = ?", (device_id,))
+    if row is not None:
+        last = int(row["last_seen_at"] or 0)
+        if last <= 0 or moment - last > SESSION_GAP_SECONDS:
+            db.set_setting(_session_down_base_key(device_id),
+                           str(int(row["total_down_bytes"] or 0)))
     db.ex(
         "UPDATE devices SET last_seen_at = ?,"
         " total_online_seconds = total_online_seconds + ?,"
         " total_down_bytes = total_down_bytes + ? WHERE id = ?",
-        (db.now(), add_seconds, add_bytes, device_id),
+        (moment, add_seconds, add_bytes, device_id),
     )
 
 

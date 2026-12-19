@@ -43,6 +43,22 @@ async def udid_helper_zip():
     )
 
 
+@router.get("/onboarding/install-bat")
+async def onboarding_install_bat():
+    """Gate 10A：一键侧载安装脚本单独下载（公开只读；脚本内无任何凭据）。"""
+    return Response(
+        content=udid_helper.install_bat_bytes(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": (
+                'attachment; filename="install-xingkong-assistant.bat"; '
+                "filename*=UTF-8''%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85%E6%98%9F%E7%A9%BA%E5%8A%A9%E6%89%8B.bat"
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 class UdidIn(BaseModel):
     # 长度/字符集由 handler 统一校验并返回 400 + 可读提示（不交给 pydantic 出 422）
     udid: str = Field(default="", max_length=256)

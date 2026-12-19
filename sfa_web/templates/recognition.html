@@ -33,37 +33,21 @@
   </div>
 </section>
 
-<div class="two-col">
-  {# 2. 新设备体检 #}
-  <section class="panel">
-    <div class="panel-head">
-      <h2>新设备体检</h2>
-      <span class="spacer"></span>
-      <span class="badge" id="preflight-badge">未运行</span>
-      <button class="btn primary sm" id="btn-preflight">开始体检</button>
-    </div>
-    <div class="panel-body">
-      <p class="hint">只读检查：连接状态、竖屏画面、自家花园、地块定位。不会点击手机，也不会执行收种。</p>
-      <pre class="logs" id="preflight-logs">尚未执行体检。</pre>
-    </div>
-  </section>
-
-  {# 3. 页面基准与重新识别 #}
-  <section class="panel">
-    <div class="panel-head">
-      <h2>页面基准</h2>
-      <span class="spacer"></span>
-      <span class="badge" id="redetect-best">未识别</span>
-      <button class="btn ghost sm" id="btn-redetect-pages">重新识别页面位置</button>
-    </div>
-    <div class="panel-body">
-      <ul class="page-list" id="pages-list">
-        <li class="empty-cell">正在读取页面基准…</li>
-      </ul>
-      <p class="hint" id="redetect-note">「重新识别页面位置」会截取当前手机画面，与当前有效页面基准逐一比对相似度，只读不点击。</p>
-    </div>
-  </section>
-</div>
+{# 2. 页面基准与重新识别（Gate 10A：新设备体检已迁至「连接向导」A4 底部通栏） #}
+<section class="panel">
+  <div class="panel-head">
+    <h2>页面基准</h2>
+    <span class="spacer"></span>
+    <span class="badge" id="redetect-best">未识别</span>
+    <button class="btn ghost sm" id="btn-redetect-pages">重新识别页面位置</button>
+  </div>
+  <div class="panel-body">
+    <ul class="page-list" id="pages-list">
+      <li class="empty-cell">正在读取页面基准…</li>
+    </ul>
+    <p class="hint" id="redetect-note">「重新识别页面位置」会截取当前手机画面，与当前有效页面基准逐一比对相似度，只读不点击。新设备体检已移至「连接向导」A4 底部。</p>
+  </div>
+</section>
 
 {# 4. 四角手动校准与已保存样本 #}
 <section class="panel">

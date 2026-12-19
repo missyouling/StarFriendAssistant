@@ -201,8 +201,38 @@
   /* ================================================================ 系统设置 */
   var presets = [];
 
+  function paintVlmSummary(s) {
+    s = s || {};
+    var el = $('vlmSummary');
+    if (!el) { return; }
+    if (!s.vlm_enabled) {
+      el.textContent = '未启用 · 点击编辑配置';
+      el.className = 'drawer-summary muted';
+      return;
+    }
+    var model = s.vlm_model || '未设置模型';
+    el.textContent = (s.vlm_ready ? '已就绪 · ' : '配置不完整 · ') + model;
+    el.className = 'drawer-summary' + (s.vlm_ready ? '' : ' muted');
+  }
+
+  function paintSmtpSummary(s) {
+    s = s || {};
+    var el = $('smtpSummary');
+    if (!el) { return; }
+    if (!s.smtp_enabled) {
+      el.textContent = '未启用 · 点击编辑配置';
+      el.className = 'drawer-summary muted';
+      return;
+    }
+    var host = s.smtp_host || '未设置服务器';
+    var port = s.smtp_port || 465;
+    el.textContent = '已启用 · ' + host + ':' + port;
+    el.className = 'drawer-summary';
+  }
+
   function paintVlm(s) {
     s = s || {};
+    paintVlmSummary(s);
     if ($('a-vlm-enabled')) { $('a-vlm-enabled').checked = !!s.vlm_enabled; }
     if ($('a-vlm-timeout')) { $('a-vlm-timeout').value = s.vlm_timeout || 30; }
     if ($('a-vlm-provider')) { $('a-vlm-provider').value = s.vlm_provider || 'zhipu'; }
@@ -238,6 +268,7 @@
 
   function paintSmtp(s) {
     s = s || {};
+    paintSmtpSummary(s);
     if ($('a-smtp-enabled')) { $('a-smtp-enabled').checked = !!s.smtp_enabled; }
     if ($('a-smtp-tls')) { $('a-smtp-tls').checked = s.smtp_use_tls !== false; }
     if ($('a-smtp-host')) { $('a-smtp-host').value = s.smtp_host || ''; }
@@ -374,7 +405,49 @@
     });
   }
 
+  function setDrawer(name, open) {
+    var card = document.querySelector('[data-drawer="' + name + '"]');
+    var body = $(name + 'Body');
+    if (!card || !body) { return; }
+    card.classList.toggle('open', !!open);
+    body.hidden = !open;
+    var heads = document.querySelectorAll('[data-drawer-toggle="' + name + '"], [data-drawer-btn="' + name + '"]');
+    Array.prototype.forEach.call(heads, function (el) {
+      el.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    var label = document.querySelector('[data-drawer-label="' + name + '"]');
+    if (label) { label.textContent = open ? '收起' : '编辑'; }
+  }
+
+  function toggleDrawer(name) {
+    var card = document.querySelector('[data-drawer="' + name + '"]');
+    if (!card) { return; }
+    setDrawer(name, !card.classList.contains('open'));
+  }
+
+  function bindDrawers() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-drawer-toggle]'), function (head) {
+      head.addEventListener('click', function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-drawer-btn]')) { return; }
+        toggleDrawer(head.getAttribute('data-drawer-toggle'));
+      });
+      head.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleDrawer(head.getAttribute('data-drawer-toggle'));
+        }
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-drawer-btn]'), function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        toggleDrawer(btn.getAttribute('data-drawer-btn'));
+      });
+    });
+  }
+
   function bindAdmin() {
+    bindDrawers();
     var presetsHost = document.querySelector('.preset-row');
     if (presetsHost) {
       presetsHost.addEventListener('click', function (ev) {

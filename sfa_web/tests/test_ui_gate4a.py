@@ -154,11 +154,13 @@ def test_recognition_page_renders_sections(client, helpers):
     response = client.get("/app/recognition")
     assert response.status_code == 200
     body = response.text
-    for marker in ('id="icons-table"', 'id="btn-refresh-icons"', 'id="btn-preflight"',
+    # Gate 10A：新设备体检卡片已迁至连接向导 A4 底部通栏
+    for marker in ('id="icons-table"', 'id="btn-refresh-icons"',
                    'id="pages-list"', 'id="btn-redetect-pages"', 'id="btn-corners"',
                    'id="btn-seed-capture"', 'id="btn-samples"',
                    "/static/recognition.js?v="):
         assert marker in body, f"识别管理页缺少 {marker}"
+    assert 'id="btn-preflight"' not in body and 'id="preflight-logs"' not in body
 
 
 def test_logs_page_renders_stream_and_diagnostics(client, helpers):

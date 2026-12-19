@@ -113,12 +113,21 @@
   {% if is_admin %}
   {# ---------------------------------------------------------------- 系统设置 #}
   <section class="settings-panel" id="panelAdmin" data-settings-panel="admin" hidden>
-    {# 卡片 ① 视觉模型 API #}
-    <div class="settings-card" id="vlmBlock">
-      <div class="settings-card-head">
+    {# 卡片 ① 视觉模型 API（Gate 10A：默认折叠抽屉，收起态仅一行摘要 + 编辑按钮） #}
+    <div class="settings-card drawer" id="vlmBlock" data-drawer="vlm">
+      <div class="drawer-head" data-drawer-toggle="vlm" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="vlmBody">
         <h3>视觉模型 API</h3>
+        <span class="drawer-summary" id="vlmSummary">未启用</span>
         <span class="badge" id="vlmReadyBadge">未启用</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="vlm" aria-expanded="false">
+          <span data-drawer-label="vlm">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="vlmBody" hidden>
       <p class="settings-card-desc">作物栏 / 地块视觉补定位使用；仅在原生定位失败时按需调用（每轮至多一次），模型结果仍须经过当前帧与新截图复核，未采纳不会增加任何补救点击。</p>
       <div class="preset-row" role="group" aria-label="云端厂商预设">
         <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
@@ -172,14 +181,24 @@
         <span class="spacer"></span>
         <span class="hint" id="systemSaveResult" role="status" aria-live="polite"></span>
       </div>
+      </div>
     </div>
 
-    {# 卡片 ② SMTP 邮件发信 #}
-    <div class="settings-card" id="smtpBlock">
-      <div class="settings-card-head">
+    {# 卡片 ② SMTP 邮件发信（Gate 10A：默认折叠抽屉） #}
+    <div class="settings-card drawer" id="smtpBlock" data-drawer="smtp">
+      <div class="drawer-head" data-drawer-toggle="smtp" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="smtpBody">
         <h3>SMTP 邮件发信</h3>
+        <span class="drawer-summary" id="smtpSummary">未启用</span>
         <span class="badge" id="smtpBadge">未启用</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="smtp" aria-expanded="false">
+          <span data-drawer-label="smtp">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="smtpBody" hidden>
       <p class="settings-card-desc">用于登录 / 注册邮箱验证码与通知；数据库显式配置并启用后以数据库配置为准，未配置时兼容 .env 的 SFA_MAIL_MODE / SFA_SMTP_*。</p>
       <div class="settings-rows">
         <label class="setting-row" for="a-smtp-enabled">
@@ -240,6 +259,7 @@
                maxlength="254" class="mono smtp-test-input">
         <button class="btn ghost" type="button" id="btn-test-smtp">发送测试邮件</button>
         <span class="hint" id="smtpTestResult" role="status" aria-live="polite"></span>
+      </div>
       </div>
     </div>
 

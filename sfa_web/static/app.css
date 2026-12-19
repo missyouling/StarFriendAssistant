@@ -1111,6 +1111,108 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 
 /* ==========================================================================
+   Gate 10A · 连接向导重排：前置准备要点条 / 步骤卡 / 下载行 / A4 体检通栏
+   ========================================================================== */
+.prep-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+  align-items: stretch;
+}
+.prep-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: 12px 14px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  min-width: 0;
+}
+.prep-no {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-variant-numeric: tabular-nums;
+}
+.prep-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.prep-text b { font-size: 13px; font-weight: 600; color: var(--label); }
+.prep-text span { font-size: 12px; line-height: 1.65; color: var(--label-secondary); }
+.prep-text strong { color: var(--label); font-weight: 600; }
+@media (max-width: 1080px) {
+  .prep-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* A1 步骤卡：左侧说明，右侧下载按钮 */
+.step-card {
+  padding: 12px 14px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+}
+.step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  flex-wrap: wrap;
+}
+.step-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 260px; }
+.step-main b { font-size: 13px; font-weight: 600; color: var(--label); line-height: 1.5; }
+.step-main span { font-size: 12px; line-height: 1.65; color: var(--label-secondary); }
+
+/* A2 下载行：安装包 + 侧载脚本两个清晰按钮 */
+.download-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-wrap: wrap;
+  margin-top: var(--s3);
+}
+.download-row .btn { height: 38px; gap: 6px; }
+.btn-glyph { flex: none; display: block; }
+.download-tip {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border-left: 2px solid var(--accent);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--label-secondary);
+}
+.download-tip code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--label);
+  background: var(--surface);
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--divider);
+}
+.steps-compact { margin-bottom: var(--s3); }
+
+/* A4 新设备体检：底部通栏 */
+#panelPreflight .preflight-logs {
+  margin: 0;
+  min-height: 120px;
+  max-height: 260px;
+}
+.preflight-actions {
+  margin-top: var(--s3);
+  align-items: center;
+  gap: var(--s3);
+}
+
+/* ==========================================================================
    Gate 7C · Uptime Kuma 风格心跳延迟条（Web 连接页）
    ========================================================================== */
 .hb-panel { margin-top: var(--s3); }
@@ -1128,9 +1230,9 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  /* Gate 9C：加高心跳竖条面板，视觉饱满、上下留白协调 */
-  height: 54px;
-  padding: 8px 8px 6px;
+  /* Gate 10A：心跳竖条容器与上方 CPU 曲线面板严格等高（132 + 8*2 + 1*2 = 150px） */
+  height: 150px;
+  padding: 10px 8px 8px;
   border-radius: var(--r-field);
   background: var(--surface-sunken);
   border: 1px solid var(--divider);
@@ -1230,7 +1332,14 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .status-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .status-col .k { font-size: 11.5px; color: var(--label-tertiary); }
-.status-col .v { font-size: 13px; font-weight: 500; color: var(--label-secondary); }
+/* Gate 10A：第一张状态卡三栏数值字号与第二张任务指标卡 stat-value（20px）严格一致 */
+.status-col .v {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
 .status-col .v.ok { color: var(--ok); }
 .status-col .v.bad { color: var(--danger); }
 
@@ -1396,10 +1505,79 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .settings-status.danger::before { background: var(--danger); }
 .settings-status.waiting::before { background: var(--gold); }
 
-/* 面板切换 */
+/* 面板切换（Gate 10A：面板内卡片统一 16px 垂直间距，修复邀请码两张卡片紧贴） */
 .settings-panel[hidden] { display: none; }
-.settings-panel { overflow: visible; }
+.settings-panel {
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
 .settings-panel .panel-body { display: flex; flex-direction: column; gap: var(--s4); }
+
+/* Gate 10A · 系统设置抽屉：视觉模型 API / SMTP 默认折叠，仅占一行摘要 + 编辑按钮 */
+.settings-card.drawer { gap: 0; padding: 0; overflow: hidden; }
+.settings-card.drawer .drawer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 56px;
+  padding: 12px var(--s4);
+  cursor: pointer;
+  user-select: none;
+}
+.settings-card.drawer .drawer-head h3 { flex: none; }
+.drawer-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.drawer-summary.muted { color: var(--label-tertiary); }
+.drawer-head .badge { margin-left: 0; flex: none; }
+.drawer-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .16s ease, color .16s ease, background-color .16s ease;
+}
+.drawer-toggle:hover { color: var(--label); border-color: var(--hairline-strong); }
+.drawer-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.drawer-arrow {
+  display: block;
+  width: 14px;
+  height: 14px;
+  transition: transform .2s cubic-bezier(.4, 0, .2, 1);
+}
+.settings-card.drawer.open .drawer-arrow { transform: rotate(180deg); }
+.settings-card.drawer.open .drawer-toggle {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  background: var(--accent-soft);
+}
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s4);
+  border-top: 1px solid var(--divider);
+}
+.drawer-body[hidden] { display: none; }
 
 /* 分区卡片（用户设置三块 + 系统设置三块 + 邀请码两块） */
 .settings-card {

@@ -186,6 +186,17 @@
     if (!fromPoll) { paintLive(lastMetrics); }
   }
 
+  /* Gate 10A：按绝对时间戳 wake_at 每秒刷新顶部状态条倒计时 */
+  var lastLiveText = '';
+  function renderLiveCountdown() {
+    var el = $('live');
+    if (!el || Date.now() < toastUntil) { return; }
+    if (!lastLiveText) { return; }
+    var wakeAt = lastMetrics ? Number(lastMetrics.wake_at) || 0 : 0;
+    var fmt = window.SfaTaskCountdown && window.SfaTaskCountdown.formatMessage;
+    el.textContent = fmt ? fmt(lastLiveText, wakeAt) : lastLiveText;
+  }
+
   /** 单行动态条：实时展示隧门控 / current_action / task.status（toast 期间让位）。 */
   function paintLive(metrics) {
     var el = $('live');
@@ -207,8 +218,10 @@
     var text = (action && action !== '空闲')
       ? action
       : ('当前无执行操作 · 任务' + (running ? '运行中' : statusText));
+    lastLiveText = text;
     el.textContent = text;
     el.className = 'live action-live farm-status-strip' + (running ? '' : '');
+    renderLiveCountdown();
   }
 
   function pollStatus() {
@@ -397,6 +410,9 @@
     setInterval(function () {
       if (!document.hidden) { pollStatus(); }
     }, 3000);
+    setInterval(function () {
+      if (!document.hidden) { renderLiveCountdown(); }
+    }, 1000);
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) { pollStatus(); }
     });

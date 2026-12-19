@@ -141,9 +141,12 @@ def test_recognition_is_secondary_entry_from_farm(client, helpers):
     assert page.status_code == 200
     assert 'href="/app/farm"' in page.text
     assert "返回自动种植" in page.text
-    # 识别页仍完整保留原能力节点
-    for marker in ('id="icons-table"', 'id="btn-preflight"', 'id="pages-list"'):
+    # 识别页保留模板清单 / 页面基准；Gate 10A：新设备体检迁至连接向导 A4
+    for marker in ('id="icons-table"', 'id="pages-list"'):
         assert marker in page.text
+    assert 'id="btn-preflight"' not in page.text
+    onboarding = client.get("/app/onboarding").text
+    assert 'id="panelPreflight"' in onboarding and 'id="btn-preflight"' in onboarding
 
 
 # ================================================================ 4) 服务状态主页（与 App 对齐）
