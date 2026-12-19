@@ -108,7 +108,7 @@
             <span class="bind-name" id="bindDeviceName">{{ device_name }}</span>
             <span class="badge online" id="bindChannelBadge">通道 A</span>
             <span class="spacer"></span>
-            <form method="post" action="/app/unbind" id="unbindForm">
+            <form method="post" action="/app/unbind" id="unbindForm" data-confirm-unbind>
               <button class="btn danger sm" type="submit" id="btnUnbind">解除绑定</button>
             </form>
           </div>

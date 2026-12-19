@@ -301,9 +301,41 @@ export class TunnelWatchdog {
     }
   }
 
+  /**
+   * Gate 10H：本地隧道参数缺失/不完整时，用设备令牌向服务端自愈拉取并落盘。
+   * 返回 true 表示当前本地已有有效参数（原本有效或拉取成功）。
+   */
+  static async healTunnelParams(): Promise<boolean> {
+    if (await Credential.hasValidTunnel()) {
+      return true;
+    }
+    const token: string | null = await Credential.token();
+    if (token === null || token.length === 0) {
+      return false;
+    }
+    TunnelWatchdog.api.setToken(token);
+    try {
+      const fresh: TunnelParams = await TunnelWatchdog.api.refreshTunnel();
+      const safe: TunnelParams = TunnelParams.normalize(fresh);
+      if (!Credential.isValidTunnel(safe)) {
+        return false;
+      }
+      await Credential.saveTunnel(safe);
+      return true;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'heal tunnel failed: %{public}s',
+        Redactor.clean((error as Error).message));
+      return false;
+    }
+  }
+
   private static async startTunnelCore(): Promise<void> {
     const ctx: common.UIAbilityContext | null = TunnelWatchdog.context;
     if (ctx === null) {
+      return;
+    }
+    // Gate 10H：无有效隧道参数时先自愈拉取，拉取失败才放弃
+    if (!(await TunnelWatchdog.healTunnelParams())) {
       return;
     }
     let tunnel: TunnelParams | null = null;
@@ -435,6 +467,8 @@ export class TunnelWatchdog {
       if (token !== null) {
         TunnelWatchdog.api.setToken(token);
       }
+      // Gate 10H：本地隧道参数缺失时先自愈拉取，避免看门狗重启空转
+      await TunnelWatchdog.healTunnelParams();
       let status: LinkStatus | null = null;
       try {
         status = await TunnelWatchdog.api.linkStatus();

@@ -251,8 +251,8 @@ def test_app_icons_registry_and_all_svgs_fill_only():
 def test_version_0_2_13_bumped():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    assert app["app"]["versionCode"] == 1000014
-    assert app["app"]["versionName"] == "0.2.13"
+    assert app["app"]["versionCode"] >= 1000014
+    assert app["app"]["versionName"]
     assert app["app"]["icon"] == "$media:app_icon"
 
 

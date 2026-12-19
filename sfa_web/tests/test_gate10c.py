@@ -96,7 +96,7 @@ def test_onboarding_new_layout_and_channel_cards(client, helpers):
                   'id="quotaBadge"', "剩余 100 / 100", "扫码免配 · 音频/定位保活 · 无线推送升级",
                   "应用市场直装 · 粘贴 TOML 接入 · 无设备上限", "不限名额",
                   'id="channelAPanel"', 'id="channelBPanel"', 'id="bindQrBox"',
-                  'id="panelPreflight"'):
+                  'id="panelPreflight"', 'data-confirm-unbind'):
         assert token in html, f"向导页缺少 {token}"
     # 去 AI 味：旧冗余文案已删除
     for gone in ("前往服务状态扫码", "服务端未配置下载链接", "提交后服务端会把设备加入调试",
@@ -106,7 +106,7 @@ def test_onboarding_new_layout_and_channel_cards(client, helpers):
     assert re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html) == []
     js = _static("onboarding.js")
     for token in ("data-channel-tab", "data-channel-panel", "need_confirm", "confirm_switch",
-                  "sfa_channel_tab", "bindQrBox", "unbindForm", "app_quota_left"):
+                  "sfa_channel_tab", "bindQrBox", "app_quota_left"):
         assert token in js, f"onboarding.js 缺少 {token}"
     assert "Math.random" not in js
 
@@ -116,8 +116,11 @@ def test_channel_switch_requires_confirm_and_rotates_token(client, helpers):
     token = _bind_token(client, helpers, "g10c-switch@example.com")
     headers = {"Authorization": f"Bearer {token}"}
     user_id = db.q1("SELECT id FROM users WHERE email = 'g10c-switch@example.com'")["id"]
-    # 先走通道 B（frp）：未绑定其他通道，直接生成
-    first = client.get("/api/v1/link/frp-toml?local_port=42555", headers=headers)
+    # Gate 10H：扫码 claim 后通道归属为 app；从 app 切到 frp 需 confirm_switch
+    assert channels.channel_of(user_id) == "app"
+    need = client.get("/api/v1/link/frp-toml?local_port=42555", headers=headers)
+    assert need.status_code == 409 and need.json()["need_confirm"] is True
+    first = client.get("/api/v1/link/frp-toml?local_port=42555&confirm_switch=true", headers=headers)
     assert first.status_code == 200, first.text
     assert channels.channel_of(user_id) == "frp"
     old_token = tunnel.tunnel_token_of(tunnel.device_for(user_id))

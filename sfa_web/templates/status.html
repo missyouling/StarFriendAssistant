@@ -140,7 +140,7 @@
         <div class="meta"><span>当前通道</span><span id="deviceChannel">{{ channel_label }}</span></div>
         <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
         <div class="meta"><span>穿透端口</span><span class="mono" id="devicePort">{{ device_port if device_port else '—' }}</span></div>
-        <form method="post" action="/app/reconnect" class="reconnect-form" id="unbindForm">
+        <form method="post" action="/app/reconnect" class="reconnect-form" id="unbindForm" data-confirm-unbind>
           <button class="btn danger" type="submit" id="btnUnbind">解除绑定</button>
         </form>
       </div>

@@ -94,6 +94,8 @@ export struct ConnectTab {
   @State private paired: boolean = false;
   @State private detail: string = '';
   @State private stepError: string = '';
+  /** Gate 10H：本地隧道参数是否有效（无效时恢复扫码图标，打破已绑定无参数死锁）。 */
+  @State private tunnelReady: boolean = true;
   @State private busy: boolean = false;
   @State private keepAliveActive: boolean = false;
   @State private keepAliveError: string = '';
@@ -482,6 +484,12 @@ export struct ConnectTab {
       if (token !== null) {
         this.api.setToken(token);
       }
+      // Gate 10H：已绑定但本地隧道参数缺失/不完整 → 自动向服务端自愈拉取，
+      // 仍失败则恢复扫码图标与「刷新配置 / 重新扫码」入口，绝不死锁。
+      this.tunnelReady = await Credential.hasValidTunnel();
+      if (this.paired && !this.tunnelReady) {
+        this.tunnelReady = await TunnelWatchdog.healTunnelParams();
+      }
       this.runtime.bound = this.paired;
       this.onBoundChange(this.paired);
       // 再从原生层回读真实相位（组件重建后自愈）
@@ -629,12 +637,21 @@ export struct ConnectTab {
     }
     // Gate 7C：旧版 AssetStore 里的 JSON 可能缺少新字段，先归一化再判空，
     // 避免旧凭据缺字段时在 .length 上抛 undefined。
-    const safeTunnel: TunnelParams = TunnelParams.normalize(tunnel);
-    if (safeTunnel.server.length === 0 || safeTunnel.remote_port === 0) {
-      this.stepError = '本机没有有效的隧道参数，请重新扫码绑定';
+    let safeTunnel: TunnelParams = TunnelParams.normalize(tunnel);
+    if (!Credential.isValidTunnel(safeTunnel)) {
+      // Gate 10H：无有效隧道参数时先自愈拉取一次，成功即直接启动
+      if (await TunnelWatchdog.healTunnelParams()) {
+        tunnel = await Credential.tunnel();
+        safeTunnel = TunnelParams.normalize(tunnel);
+      }
+    }
+    if (!Credential.isValidTunnel(safeTunnel)) {
+      this.tunnelReady = false;
+      this.stepError = '本机没有有效的隧道参数，请刷新配置或重新扫码绑定';
       this.busy = false;
       return;
     }
+    this.tunnelReady = true;
 
     this.phase = TunnelPhase.STARTING;
     const params: TunnelParams = new TunnelParams();
@@ -769,6 +786,21 @@ export struct ConnectTab {
     }
   }
 
+  /** Gate 10H：手动点击「刷新配置」→ 向服务端拉取明文隧道参数并重启隧道。 */
+  private async refreshTunnelConfig(): Promise<void> {
+    this.busy = true;
+    this.stepError = '';
+    const healed: boolean = await TunnelWatchdog.healTunnelParams();
+    this.tunnelReady = healed;
+    this.busy = false;
+    if (!healed) {
+      this.stepError = '刷新隧道配置失败，请重新扫码绑定';
+      return;
+    }
+    this.detail = '隧道配置已刷新';
+    await this.startTunnel();
+  }
+
   private async bindFromTicket(ticket: string): Promise<void> {
     // Gate 8C 热修（0.2.5）：发起 claim 前先停止旧轮询并推进鉴权世代，
     // 扫码前已发出的 metrics/poll/ping 稍后返回 401 KICKED_OUT 时会被 ApiClient
@@ -791,6 +823,7 @@ export struct ConnectTab {
       // 先直接写 @State 再 applyRuntime：ArkUI 对「连续 await 后仅改全局对象」不保证立刻重绘，
       // 直接赋值 + refreshTick 自增可确保扫码后「已绑定」立即出现，无需切 Tab。
       this.paired = true;
+      this.tunnelReady = Credential.isValidTunnel(result.tunnel);
       this.phase = TunnelPhase.STOPPED;
       this.serverOnline = false;
       this.applyRuntime();
@@ -974,7 +1007,8 @@ export struct ConnectTab {
       Row() {
         Blank()
         Row({ space: Space.x2 }) {
-          if (!this.paired) {
+          // Gate 10H：仅「已绑定且本地隧道参数有效」才隐藏扫码图标；无参数时自动恢复扫码入口
+          if (!this.paired || !this.tunnelReady) {
             Button({ type: ButtonType.Circle }) {
               AppIcon({ kind: 'scan', iconSize: 19, color: Color2.label })
             }
@@ -1351,10 +1385,22 @@ export struct ConnectTab {
                 .fontSize(Type.caption)
                 .fontColor(Color2.danger)
                 .layoutWeight(1)
-              Text('查看诊断')
-                .fontSize(Type.caption)
-                .fontColor(Color2.accent)
-                .onClick(() => { this.onOpenSettings(); })
+              // Gate 10H：无隧道参数时提供「刷新配置」与「重新扫码」快捷入口
+              if (!this.tunnelReady) {
+                Text('刷新配置')
+                  .fontSize(Type.caption)
+                  .fontColor(Color2.accent)
+                  .onClick(() => { this.refreshTunnelConfig(); })
+                Text('重新扫码')
+                  .fontSize(Type.caption)
+                  .fontColor(Color2.accent)
+                  .onClick(() => { this.scan(); })
+              } else {
+                Text('查看诊断')
+                  .fontSize(Type.caption)
+                  .fontColor(Color2.accent)
+                  .onClick(() => { this.onOpenSettings(); })
+              }
             }
             .width('100%')
             .padding(Space.x3)

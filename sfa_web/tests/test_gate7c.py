@@ -38,6 +38,12 @@ def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _uid(email: str) -> int:
+    from sfa_web import db
+
+    return int(db.q1("SELECT id FROM users WHERE email = ?", (email,))["id"])
+
+
 def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -83,7 +89,7 @@ def test_connect_tab_and_index_normalize_before_start():
     tab = _text(ETS / "view" / "ConnectTab.ets")
     assert "TunnelParams.normalize(tunnel)" in tab
     assert "tunnel.server.length" not in tab
-    assert "safeTunnel.server.length" in tab
+    assert "Credential.isValidTunnel(safeTunnel)" in tab
     index = _text(ETS / "pages" / "Index.ets")
     assert "TunnelParams.normalize(tunnel)" in index
     assert "params.tunnel_token = safe.tunnel_token" in index
@@ -498,6 +504,9 @@ def test_frp_toml_contains_required_fields_and_no_global_secret(client, helpers,
     config.configure()
     data = _bind(client, helpers, "toml2@example.com")
     headers = _bearer(data["device_token"])
+    # Gate 10H：claim 后通道为 app；这里先登记 frp 通道，验证纯 TOML 内容不触发轮换
+    from sfa_web import channels as _channels
+    _channels.set_channel(_uid("toml2@example.com"), "frp")
     resp = client.get("/api/v1/link/frp-toml?local_port=42555", headers=headers)
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -523,6 +532,8 @@ def test_frp_toml_contains_required_fields_and_no_global_secret(client, helpers,
 def test_frp_toml_rotates_after_reset_token(client, helpers):
     data = _bind(client, helpers, "toml3@example.com")
     headers = _bearer(data["device_token"])
+    from sfa_web import channels as _channels
+    _channels.set_channel(_uid("toml3@example.com"), "frp")
     first = client.get("/api/v1/link/frp-toml?local_port=42555", headers=headers).json()
     old_token = data["tunnel"]["tunnel_token"]
     assert old_token in first["toml"]

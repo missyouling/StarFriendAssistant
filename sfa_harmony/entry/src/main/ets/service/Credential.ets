@@ -124,6 +124,26 @@ export class Credential {
     return token !== null && token.length > 0 && tunnel !== null;
   }
 
+  /** Gate 10H：本地隧道参数是否完整可用（server/server_port/user/remote_port 均非空）。 */
+  static isValidTunnel(tunnel: TunnelParams | null): boolean {
+    if (tunnel === null || tunnel === undefined) {
+      return false;
+    }
+    return tunnel.server.length > 0 && tunnel.server_port > 0
+      && tunnel.user.length > 0 && tunnel.remote_port > 0;
+  }
+
+  /** Gate 10H：读取并校验本地隧道参数是否有效。 */
+  static async hasValidTunnel(): Promise<boolean> {
+    const tunnel: TunnelParams | null = await Credential.tunnel();
+    return Credential.isValidTunnel(tunnel);
+  }
+
+  /** Gate 10H：仅更新隧道参数（保留现有 device_token），用于服务端自愈刷新。 */
+  static async saveTunnel(tunnel: TunnelParams): Promise<void> {
+    await Credential.put(ALIAS_TUNNEL, JSON.stringify(tunnel));
+  }
+
   static async clear(): Promise<void> {
     // 清空前先推进世代：其他在途请求立即变为过期，不会在清理后再次误判/弹窗
     Credential.bumpAuthEpoch();

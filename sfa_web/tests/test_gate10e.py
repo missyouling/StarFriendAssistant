@@ -260,7 +260,7 @@ def test_farm_tab_removed_three_buttons_web_keeps_them():
 def test_version_0_2_12_bumped():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    assert app["app"]["versionCode"] >= 1000013
+    assert app["app"]["versionCode"] >= 1000013  # Gate 10H 已升至 1000015
     assert app["app"]["versionName"]
     assert app["app"]["icon"] == "$media:app_icon"
 

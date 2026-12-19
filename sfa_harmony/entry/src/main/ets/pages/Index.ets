@@ -137,6 +137,10 @@ struct Index {
       await TunnelWatchdog.ensureStarted();
       return;
     }
+    // Gate 10H：已绑定但本地隧道参数缺失时，启动前先向服务端自愈拉取一次
+    if (!(await Credential.hasValidTunnel())) {
+      await TunnelWatchdog.healTunnelParams();
+    }
     await TunnelWatchdog.ensureStarted();
     if (TunnelWatchdog.desired() && TunnelBridge.status().phase === TunnelPhase.RUNNING) {
       this.reloadKey += 1;
@@ -145,6 +149,10 @@ struct Index {
 
   /** 用本地凭据启动隧道（设置页改地址后重启共用）。 */
   private async startTunnelFromSettings(): Promise<void> {
+    // Gate 10H：设置变更重启前同样先自愈缺失的隧道参数
+    if (!(await Credential.hasValidTunnel())) {
+      await TunnelWatchdog.healTunnelParams();
+    }
     const tunnel: TunnelParams | null = await Credential.tunnel();
     if (tunnel === null) {
       return;

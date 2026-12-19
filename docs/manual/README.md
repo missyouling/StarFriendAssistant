@@ -101,6 +101,13 @@
     `/app/logs` 工具栏胶囊与复制/清屏图标对齐连接向导。
   - App v0.2.13（1000014）：日志页三个圆形图标按钮移到顶栏右上角（LogCard 纯阅读）；
     设置页返回图标去按钮框（`ic_arrow_left.svg`，40×40 热区）。
+- **Gate 10H · P0 热修：解绑重扫死锁 + 解绑二次确认 + App v0.2.14（2026-12-19）**：
+  - 根因：`POST /api/v1/unbind` 未补建占位设备 → 重新扫码 `claim()` 400「该账号没有可用设备」；
+    修复：unbind 后 `allocate_port()`、claim 幂等补建 + 写 `active_channel='app'` + 明文 `tunnel`
+    （`server_addr` 别名 / `proxy_metadatas.token`）；新增 `GET /api/v1/bind/tunnel` 自愈接口。
+  - Web：`#unbindConfirmModal` + `unbind-confirm.js`，status/onboarding 解绑均二次确认。
+  - App v0.2.14（1000015）：`healTunnelParams()` 自动拉取隧道参数；仅「已绑定且参数有效」隐藏扫码图标，
+    否则恢复并给「刷新配置 / 重新扫码」入口。
 - **界面精修（Gate 9A）**：顶栏与内容区基准线统一，`/app/recognition` 顶部「← 返回自动种植」条留白不再贴边裁切；`/app/farm` 顶部控制卡收紧间距消除空洞，种植参数 / 花园订单两栏密度平衡并保持卡片底部对齐，运行选项复选框网格对齐；页面基准已剔除废弃的 `douyin-comments`。
 
 ---

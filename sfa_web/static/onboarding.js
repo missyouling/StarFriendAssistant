@@ -107,16 +107,6 @@
     }
   }
 
-  /* ---------------------------------------------------------------- 解除绑定（二次确认后展开二维码） */
-  var unbindForm = $('unbindForm');
-  if (unbindForm) {
-    unbindForm.addEventListener('submit', function (ev) {
-      if (!window.confirm('解除绑定后原客户端将立即离线，需要重新扫码绑定。确认解除吗？')) {
-        ev.preventDefault();
-      }
-    });
-  }
-
   /* ---------------------------------------------------------------- 通道 A：UDID */
   var udidInput = $('udidInput');
   var udidHint = $('udidHint');

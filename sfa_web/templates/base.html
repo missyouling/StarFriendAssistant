@@ -96,7 +96,24 @@
 </div>
 {% endif %}
 
+{# Gate 10H：解除绑定二次确认弹窗（Web 全部解绑入口共用；零内联脚本，兼容 CSP） #}
+<div class="modal-mask" id="unbindConfirmModal" hidden role="dialog" aria-modal="true" aria-labelledby="unbindConfirmTitle">
+  <div class="modal-card modal-small">
+    <div class="modal-head">
+      <h2 id="unbindConfirmTitle">解除绑定</h2>
+      <button class="modal-close" type="button" id="btnUnbindCancelX" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="unbind-confirm-text">解除绑定将立即断开当前手机隧道并停止自动种植，是否确认解除？</p>
+      <div class="modal-actions">
+        <button class="btn ghost" type="button" id="btnUnbindCancel">取消</button>
+        <button class="btn danger" type="button" id="btnUnbindConfirm">确认解除</button>
+      </div>
+    </div>
+  </div>
+</div>
 <script src="/static/topbar.js?v={{ asset_ver }}"></script>
+<script src="/static/unbind-confirm.js?v={{ asset_ver }}"></script>
 <script src="/static/task-countdown.js?v={{ asset_ver }}"></script>
 <script src="/static/calibrate.js?v={{ asset_ver }}"></script>
 {% block script %}{% endblock %}

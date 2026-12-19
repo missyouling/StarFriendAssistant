@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -34,6 +35,7 @@ from .. import (
 )
 from . import deps
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
 
 STREAM_SECONDS = 1800
@@ -114,6 +116,28 @@ async def bind_claim(request: Request, body: ClaimIn):
     except tunnel.TunnelError as exc:
         return fail(str(exc), 400)
     return ok(**payload)
+
+
+@router.get("/bind/tunnel")
+async def bind_tunnel(request: Request):
+    """Gate 10H：已绑定 App 无有效隧道参数时的自愈拉取接口。
+
+    以设备令牌（Bearer）鉴权，返回与 claim 相同结构的明文隧道参数；
+    若服务端缺少活动设备则幂等补建，缺少隧道令牌则补发（不消耗 24h 重绑次数）。
+    """
+    device = deps.require_device(request)
+    token = tunnel.ensure_tunnel_token(device)
+    fresh = db.q1("SELECT * FROM devices WHERE id = ?", (device["id"],)) or device
+    # secret 仅兼容旧 frps legacy 模式；plugin 模式下 Login/NewProxy 以 tunnel_token 鉴权
+    secret = tunnel.reset_legacy_secret(fresh) if config.frp_auth_mode() != "plugin" else ""
+    db.audit("device.tunnel_refresh", actor_type="device", actor_id=int(fresh["user_id"]),
+             target=str(fresh["id"]), ip=security.client_ip(request))
+    return ok(
+        device_id=fresh["id"],
+        device_name=fresh["name"],
+        api_base=config.get().public_url,
+        tunnel=tunnel.frp_params(fresh, secret, token),
+    )
 
 
 class LinkResetIn(BaseModel):
@@ -715,6 +739,13 @@ async def unbind(request: Request):
     """解绑当前设备：吊销凭据并释放端口，App 侧同时清空本地加密存储。"""
     user = deps.actor_user(request)
     removed = tunnel.revoke_device(user["id"])
+    # Gate 10H：吊销后立刻补建占位设备（与 Web /app/reconnect、/app/unbind 一致），
+    # 否则重新扫码时 claim() 找不到活动设备会 400「该账号没有可用设备」。
+    try:
+        tunnel.allocate_port(user["id"])
+    except tunnel.TunnelError as exc:
+        # 端口池暂满不阻断解绑本身，重新扫码时 claim 仍会尝试补建
+        logger.warning("allocate after unbind failed user=%s: %s", user["id"], exc)
     # Gate 10B：主动解绑设备 → 期望状态置 0
     try:
         desired_state.clear(user["id"])

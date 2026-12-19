@@ -2476,3 +2476,17 @@ a.btn:hover { text-decoration: none; }
 @media (max-width: 860px) {
   .channel-switch { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Gate 10H：解除绑定确认弹窗 */
+.unbind-confirm-text {
+  margin: 0 0 var(--s4);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--label-secondary);
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}

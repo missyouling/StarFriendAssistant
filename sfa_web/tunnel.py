@@ -196,6 +196,13 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         plain = plain[len("sfa://bind/"):]
     if len(plain) < 16:
         raise TunnelError("票据无效")
+    # Gate 10H：解绑（尤其是 App 侧 /api/v1/unbind）后 devices 表可能没有活动记录，
+    # 这里按票据所属账号幂等补建占位设备，避免重新扫码永远 400「该账号没有可用设备」。
+    ticket_row = db.q1(
+        "SELECT user_id FROM tickets WHERE ticket_hash = ?", (security.digest(plain),)
+    )
+    if ticket_row is not None:
+        allocate_port(int(ticket_row["user_id"]))
     moment = db.now()
     with db.tx() as conn:
         row = conn.execute(
@@ -257,6 +264,12 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         device_id = device["id"]
         user_id = row["user_id"]
 
+    # Gate 10H：扫码换绑成功后通道归属为通道 A（星空助手 App），
+    # 但仅当账号此前没有通道记录（''）或本身即 app 时写入，避免与 Gate 10C 双通道互斥
+    # （已用 frp 通道切换需 confirm_switch）冲突。
+    existing_channel = db.q1("SELECT active_channel FROM users WHERE id = ?", (int(user_id),))
+    if not str((existing_channel or {}).get("active_channel") or ""):
+        db.ex("UPDATE users SET active_channel = 'app' WHERE id = ?", (int(user_id),))
     device = db.q1("SELECT * FROM devices WHERE id = ?", (device_id,))
     db.audit("device.claim", actor_type="user", actor_id=user_id, target=str(device_id), ip=ip)
     return {
@@ -274,15 +287,22 @@ TUNNEL_PREFIX = "sfat_"
 def frp_params(device: dict, secret: str, tunnel_token: str = "") -> dict:
     cfg = config.get()
     mode = config.frp_auth_mode()
+    # Gate 10H：下发给 App 的隧道令牌必须是明文；即使上游误传了 enc:v1: 密文也在此透明解密。
+    if tunnel_token and crypto.is_encrypted(tunnel_token):
+        tunnel_token = crypto.decrypt(tunnel_token)
     proxy_meta = {"user": device["frp_user"], "secret": secret} if mode == "plugin" else {}
     login_meta = {}
     if mode == "plugin":
         login_meta = {"secret": secret}
         if tunnel_token:
             login_meta["token"] = tunnel_token
+            # NewProxy 回调读代理级 metadatas：同时带上每设备令牌，refresh 场景（无 secret 明文）也能放行
+            proxy_meta = dict(proxy_meta, token=tunnel_token)
     return {
         "mode": mode,
         "server": cfg.frp_server,
+        # 兼容别名：部分客户端/文档使用 server_addr
+        "server_addr": cfg.frp_server,
         "server_port": cfg.frp_server_port,
         "user": device["frp_user"],
         "remote_port": device["remote_port"],
@@ -372,6 +392,27 @@ def reset_tunnel_token(user_id: int) -> str:
     )
     db.audit("device.reset_token", actor_type="user", actor_id=user_id,
              target=str(device["id"]))
+    return token
+
+
+def reset_legacy_secret(device: dict) -> str:
+    """legacy 模式刷新：重签设备 secret 并落库，返回明文。"""
+    secret = security.new_secret(24)
+    db.ex("UPDATE devices SET secret_hash = ? WHERE id = ?",
+          (security.digest(secret), device["id"]))
+    return secret
+
+
+def ensure_tunnel_token(device: dict) -> str:
+    """Gate 10H：取设备当前隧道令牌明文；缺失时补发一次（不消耗 24h 重绑次数）。"""
+    token = tunnel_token_of(device)
+    if token:
+        return token
+    token = security.new_secret(32, TUNNEL_PREFIX)
+    db.ex(
+        "UPDATE devices SET tunnel_token_hash = ?, tunnel_token_plain = ? WHERE id = ?",
+        (security.digest(token), crypto.encrypt(token), device["id"]),
+    )
     return token
 
 

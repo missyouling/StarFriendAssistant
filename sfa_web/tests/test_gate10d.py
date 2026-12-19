@@ -77,8 +77,9 @@ def test_link_status_exposes_active_channel(client, helpers):
     body = client.get("/api/v1/link/status", headers=headers).json()
     assert "channel" in body and body["channel"] in ("", "app", "frp")
     # 网页切到通道 B（frp）：tunnel_token 轮换，channel 变为 frp，App 据此熔断
-    toml = client.get("/api/v1/link/frp-toml?local_port=42555", headers=headers)
+    toml = client.get("/api/v1/link/frp-toml?local_port=42555&confirm_switch=true", headers=headers)
     assert toml.status_code == 200, toml.text
+    assert client.get("/api/v1/link/status", headers=headers).json()["channel"] == "frp"
     body2 = client.get("/api/v1/link/status", headers=headers).json()
     assert body2["channel"] == "frp"
     assert body2["online"] is False
@@ -188,7 +189,8 @@ def test_connect_tab_hides_scan_when_bound():
     src = _text(ETS / "view" / "ConnectTab.ets")
     i_scan = src.index("kind: 'scan'")
     before = src[:i_scan]
-    assert "if (!this.paired) {" in before[-400:], "扫码图标必须仅在未绑定时渲染"
+    # Gate 10H：仅「已绑定且本地隧道参数有效」才隐藏扫码；无参数时恢复扫码入口
+    assert "if (!this.paired || !this.tunnelReady) {" in before[-400:]
     # 图标顺序仍为 扫码 → 设置 → 电源
     assert i_scan < src.index("kind: 'settings'") < src.index("kind: 'power'")
     # 绑定态变化回传 Index；手动启停写 desired

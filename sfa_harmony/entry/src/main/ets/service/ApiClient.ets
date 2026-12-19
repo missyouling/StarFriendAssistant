@@ -124,6 +124,14 @@ export class ApiClient {
     return parsed;
   }
 
+  /** Gate 10H：已绑定但本地无有效隧道参数时，向服务端自愈拉取明文隧道参数。 */
+  async refreshTunnel(): Promise<TunnelParams> {
+    const text: string = await this.request('/api/v1/bind/tunnel', http.RequestMethod.GET);
+    const raw: ClaimResult = JSON.parse(text) as ClaimResult;
+    const parsed: ClaimResult = ClaimResult.normalize(raw);
+    return parsed.tunnel;
+  }
+
   async linkStatus(): Promise<LinkStatus> {
     const text: string = await this.request('/api/v1/link/status', http.RequestMethod.GET);
     return JSON.parse(text) as LinkStatus;
