@@ -197,8 +197,8 @@ def test_scheduler_limits_env_and_auto_default(monkeypatch):
     auto = scheduler.WatermarkScheduler(sample_provider=lambda: (0.0, 0.0))
     lo, hi = auto.limits()
     assert lo == 4
-    expected = min(max(4, (os.cpu_count() or 2) * 2), 20)
-    assert hi == expected
+    # Gate 9B：默认上限从自动计算改为固定 20（管理员可在系统设置 1~50 调整）
+    assert hi == 20 == scheduler.DEFAULT_MAX_PARALLEL
     assert 4 <= scheduler.auto_max_parallel() <= 20
 
 
@@ -268,22 +268,23 @@ def test_scheduler_default_singleton_and_reset():
 # ================================================================ 4) 唤醒微错峰
 def test_wake_jitter_window_and_disable(monkeypatch):
     monkeypatch.setenv("SFA_WAKE_JITTER_SECONDS", "45")
+    # Gate 9B：单机空闲（在线设备 <= 2）时窗口收敛为 0~3 秒
     values = [scheduler.wake_jitter_delay() for _ in range(40)]
-    assert all(0.0 <= v <= 45.0 for v in values)
+    assert all(0.0 <= v <= 3.0 for v in values)
     assert len(set(values)) > 1
-    assert scheduler.wake_jitter_seconds() == 45.0
+    assert scheduler.wake_jitter_seconds() == 3.0
 
     monkeypatch.setenv("SFA_WAKE_JITTER_SECONDS", "0")
     assert scheduler.wake_jitter_seconds() == 0.0
     assert scheduler.wake_jitter_delay() == 0.0
 
-    # 确定性 RNG 便于断言上限
+    # 确定性 RNG 便于断言上限（单机窗口 3 秒）
     class _Rng:
         def uniform(self, a, b):
             return b
 
     monkeypatch.setenv("SFA_WAKE_JITTER_SECONDS", "45")
-    assert scheduler.wake_jitter_delay(rng=_Rng()) == 45.0
+    assert scheduler.wake_jitter_delay(rng=_Rng()) == 3.0
 
 
 # ================================================================ 5) runner 集成：先拿槽位再执行

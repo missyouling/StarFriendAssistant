@@ -194,6 +194,14 @@
               <span>注册需要邀请码<i class="q" title="开启时必填并在注册事务内原子校验与核销">?</i></span></label>
           </div>
           <p class="hint">关闭注册后注册页隐藏表单且后端拒绝；开启邀请码时注册必须填写有效邀请码并原子核销次数。</p>
+          <div class="settings-grid settings-parallel-row">
+            <div class="field">
+              <label for="a-max-parallel">最大并发任务数（1~50）</label>
+              <input id="a-max-parallel" type="number" min="1" max="50" step="1"
+                     class="mono" placeholder="20">
+              <span class="tip">默认 20，保存后实时生效；仍受 CPU/内存安全水位保护（高水位自动收缩到下限 4）</span>
+            </div>
+          </div>
           <div class="row settings-actions">
             <button class="btn primary sm" type="button" id="btn-save-system">保存系统设置</button>
             <span class="hint" id="systemSaveResult"></span>

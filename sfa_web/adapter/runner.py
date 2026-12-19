@@ -467,6 +467,28 @@ class TaskManager:
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
 
+            # Gate 9B：运行中途热切换作物 —— 每轮开始/空地播种前读最新配置并挂起切换
+            def _crop_refresh_hook(*, before_sow: bool = False) -> None:
+                fresh = self._farm_options(session.user_id)
+                if not isinstance(fresh, dict) or "_config_error" in fresh:
+                    return
+                crop_name = str(fresh.get("crop_name") or "").strip()
+                if not crop_name:
+                    return
+                farm_cfg = fresh.get("_farm_config") or {}
+                minutes = int(fresh.get("minutes") or 0)
+                if minutes <= 0:
+                    # 未填成熟时间时沿用当前值，避免把倒计时解析的周期清零
+                    minutes = int(getattr(runner, "minutes", 0) or 0)
+                runner.stage_crop_switch(
+                    crop_name=crop_name,
+                    minutes=minutes,
+                    seed_template=str(fresh.get("seed_template") or ""),
+                    custom_name=str(farm_cfg.get("custom_name") or ""),
+                )
+
+            runner._crop_refresh_hook = _crop_refresh_hook
+
             # 接入上游 v0.2.54 的作物栏位置缓存（tray_has_icon_row 要用）。
             # 注意：**不能**注入 outfit_positions_provider —— 上游
             # confirmed_outfit_layout 在 provider 非 None 且没有
@@ -704,7 +726,11 @@ class TaskManager:
                     session.phase = text
                     session.message = text
                     now = time.monotonic()
-                    if queue_log_state["pos"] != pos or now - queue_log_state["at"] > 30:
+                    # Gate 9B：只有真实排队（前方 >= 1 位）才提示「并发水位已满」，
+                    # 排到第 1 位等待放行时不刷误导日志。
+                    ahead_now = max(0, int(pos) - 1)
+                    if ahead_now > 0 and (queue_log_state["pos"] != pos
+                                          or now - queue_log_state["at"] > 30):
                         queue_log_state["pos"] = pos
                         queue_log_state["at"] = now
                         suffix = "，手机保持熄屏省电" if sleeping else ""
@@ -801,6 +827,16 @@ class TaskManager:
             non_recoverable = ("FarmStopped", "FarmDeviceLocked", "FarmNeedsReview",
                                "GardenCalibrationRequired", "GardenReturnRequired",
                                "FarmBatchConflict", "SeedBarUnavailable")
+            # Gate 9B：瞬态连接失效（DeviceNotReady / Device not founded or connected /
+            # need connect-key）在 auto_recover 开启时纳入有限自愈，5G 闪断不再直接判死整晚任务。
+            transient_connection = (
+                "DeviceNotReady", "Device not founded", "need connect-key",
+                "HdcServerUnavailable", "E000004",
+            )
+
+            def _is_transient_connection(exc: BaseException) -> bool:
+                text = f"{type(exc).__name__}: {exc}"
+                return any(token.lower() in text.lower() for token in transient_connection)
 
             def ensure_channel_ready_for_recovery() -> None:
                 """自愈前先做通道就绪探针/重连检查，避免瞬态断连直接判死任务。"""
@@ -871,7 +907,10 @@ class TaskManager:
                     # 抽查落点未确认尚未发送任何点击，开启 auto_recover 时可做有限次
                     # 「通道探针/重连 → 重启星空 → 冷却 → 重新进园」，不再一次判死。
                     probe_unconfirmed = "ProbeLandingUnconfirmed" in mro_names
-                    recoverable = plot_unconfirmed or foreground_unavailable or probe_unconfirmed
+                    # Gate 9B：瞬态连接失效（5G 闪断 / hdc 会话丢失）同样允许有限自愈
+                    connection_lost = _is_transient_connection(exc)
+                    recoverable = (plot_unconfirmed or foreground_unavailable or probe_unconfirmed
+                                   or connection_lost)
                     hard_stop = any(name in non_recoverable for name in mro_names)
                     # 异常后自动恢复：关闭时按原样失败退出；开启时最多重试 N 次。
                     if (not auto_recover or recovery_attempts >= RECOVERY_MAX_ATTEMPTS
@@ -883,14 +922,24 @@ class TaskManager:
                             reason = "点击回执未确认"
                         elif probe_unconfirmed:
                             reason = "抽查落点未确认"
+                        elif connection_lost:
+                            reason = "瞬态连接失效"
                         else:
                             reason = "无法确认鸿蒙星空独占前台"
                         ensure_channel_ready_for_recovery()
-                        session.log(
-                            f"本轮异常：{type(exc).__name__}: {exc}；"
-                            f"判定为可恢复的{reason}，执行安全恢复：重启鸿蒙星空并冷却，"
-                            f"不重放旧批次（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
-                        restart_star_after_plot_unconfirmed()
+                        if connection_lost and not (plot_unconfirmed or probe_unconfirmed
+                                                    or foreground_unavailable):
+                            # 纯连接瞬断：通道探针/重连成功即可直接重试本轮，不重启星空
+                            session.log(
+                                f"本轮异常：{type(exc).__name__}: {exc}；"
+                                f"判定为可恢复的{reason}，已尝试通道重连，"
+                                f"冷却后重试本轮（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
+                        else:
+                            session.log(
+                                f"本轮异常：{type(exc).__name__}: {exc}；"
+                                f"判定为可恢复的{reason}，执行安全恢复：重启鸿蒙星空并冷却，"
+                                f"不重放旧批次（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
+                            restart_star_after_plot_unconfirmed()
                     else:
                         session.log(f"本轮异常：{type(exc).__name__}: {exc}；"
                                     f"{RECOVERY_DELAY_SECONDS:.0f} 秒后自动恢复"
@@ -937,21 +986,27 @@ class TaskManager:
                     # Gate 7D：唤醒微错峰（0~SFA_WAKE_JITTER_SECONDS 秒随机偏移，默认 45）
                     jitter = scheduler_mod.wake_jitter_delay()
                     planned_wait = float(delay) + jitter
-                    power.enter_wait(planned_wait, close_star=star_closed, star_bundle=star_bundle)
+                    # Gate 9B：统一唤醒时间戳 —— wake_delay 即「从现在起真正唤醒手机」的秒数，
+                    # 熄屏日志、错峰日志与状态文案共用它，不再出现 893 与 823+45 自相矛盾。
+                    wake_lead = max(2.0, float(delay) - WAKE_LEAD_SECONDS)
+                    wake_delay = wake_lead + jitter
+                    wake_at = time.monotonic() + wake_delay
+                    wake_clock = time.strftime("%H:%M:%S", time.localtime(time.time() + wake_delay))
+                    power.enter_wait(planned_wait, close_star=star_closed, star_bundle=star_bundle,
+                                     wake_seconds=wake_delay)
                     # 熄屏期间不占活跃槽位：让其他水位允许的任务进场控制手机
                     release_slot()
                     session.phase = "waiting"
-                    session.message = (f"已熄屏，约 {int(planned_wait)} 秒后自动唤醒收获"
-                                       if jitter > 0.5 else
-                                       f"已熄屏，{int(delay)} 秒后自动唤醒收获")
+                    session.message = f"已熄屏，约 {int(wake_delay)} 秒后自动唤醒收获"
                     # 到点前 WAKE_LEAD_SECONDS 秒唤醒；等待期间按节拍响应
                     # 「手动清点订单」请求，并在订单到期时短暂亮屏处理。
-                    wake_lead = max(2.0, float(delay) - WAKE_LEAD_SECONDS)
-                    wake_at = time.monotonic() + wake_lead + jitter
                     if jitter > 0.5:
                         session.log(
-                            f"唤醒错峰：在 {wake_lead:.0f} 秒基础上随机延后 {jitter:.0f} 秒"
-                            f"（窗口 0~{scheduler_mod.wake_jitter_seconds():.0f} 秒）。")
+                            f"唤醒错峰：基础等待 {wake_lead:.0f} 秒 + 随机延后 {jitter:.0f} 秒 = "
+                            f"{wake_delay:.0f} 秒后唤醒（约 {wake_clock}，"
+                            f"窗口 0~{scheduler_mod.wake_jitter_seconds():.0f} 秒）。")
+                    else:
+                        session.log(f"计划约 {wake_delay:.0f} 秒后唤醒（约 {wake_clock}）。")
                     while not session.stop.is_set():
                         manual_order = session.order_count_requested.is_set()
                         orders_due = False
@@ -992,8 +1047,10 @@ class TaskManager:
                                 session.log("订单处理结束，恢复熄屏等待。")
                             session.phase = "waiting"
                             session.message = "已熄屏，等待下次自动唤醒"
-                            power.enter_wait(max(0.0, wake_at - time.monotonic()) + WAKE_LEAD_SECONDS,
-                                             close_star=star_closed, star_bundle=star_bundle)
+                            remaining_wake = max(0.0, wake_at - time.monotonic())
+                            power.enter_wait(remaining_wake + WAKE_LEAD_SECONDS,
+                                             close_star=star_closed, star_bundle=star_bundle,
+                                             wake_seconds=remaining_wake)
                             continue
                         remaining = wake_at - time.monotonic()
                         if remaining <= 0:

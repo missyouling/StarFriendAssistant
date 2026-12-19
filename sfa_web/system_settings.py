@@ -37,6 +37,8 @@ DEFAULTS: dict[str, Any] = {
     # ③ 注册与安全策略
     "registration_enabled": True,
     "invite_required": True,
+    # Gate 9B：并行任务上限（1~50，默认 20；实时生效，SFA_MAX_PARALLEL 环境变量优先）
+    "max_parallel_tasks": 20,
     # ① 大模型 / 视觉 API
     "vlm_enabled": False,
     "vlm_timeout": 30,
@@ -55,7 +57,11 @@ DEFAULTS: dict[str, Any] = {
 }
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls"}
-INT_RANGES: dict[str, tuple[int, int]] = {"vlm_timeout": (5, 120), "smtp_port": (1, 65535)}
+INT_RANGES: dict[str, tuple[int, int]] = {
+    "vlm_timeout": (5, 120),
+    "smtp_port": (1, 65535),
+    "max_parallel_tasks": (1, 50),
+}
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "smtp_host", "smtp_username", "smtp_password", "smtp_from"}
 SECRET_KEYS = ("vlm_api_key", "smtp_password")

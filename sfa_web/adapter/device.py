@@ -131,6 +131,10 @@ class Device:
         self.log = log
         self.env = {**os.environ, **(env or {})}
         self.lock = lock or threading.RLock()
+        # Gate 9B：同一 Device 实例的 tconn 重连串行锁，避免主线程与屏幕唤醒线程
+        # 并发竞争 hdc tconn；thread-local 防止 command()→connect()→command() 递归重连。
+        self._reconnect_lock = threading.RLock()
+        self._reconnect_guard = threading.local()
         self.stop = stop or threading.Event()
         self.target: str | None = None
         self.screen_size: tuple[int, int] | None = None
@@ -148,8 +152,10 @@ class Device:
         return self.stop.is_set()
 
     # 需要自动重连的错误特征：hdc server 重启后不会保留 tconn 状态
+    # Gate 9B：明确把 `[Fail]Device not founded or connected` 与
+    # `ExecuteCommand need connect-key?` 视为瞬态连接失效（hdc 客户端本地拒绝，命令未送达手机）。
     _RECONNECT_HINTS = ("need connect-key", "device not founded", "device not found",
-                        "connect failed", "offline")
+                        "connect failed", "offline", "device not founded or connected")
 
     def _port_listening(self) -> bool:
         """当前隧道端口是否在监听：只有隧道在线才值得重连。"""
@@ -164,26 +170,54 @@ class Device:
             probe.settimeout(1.0)
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
-    def _maybe_reconnect(self, output: str) -> bool:
-        """检测到连接失效且隧道端口在监听时，补一次 tconn。
+    def _reconnect_locked(self) -> bool:
+        """受锁保护的一次透明重连：tconn + 通道探针（connect(verify_screenshot=False)）。
 
-        为什么需要：容器重建 / hdc server 重启后，之前 tconn 的会话全部丢失，
-        后续命令统一报 need connect-key，表现为"隧道明明在线却控制不了手机"。
-        这里只补一次，避免失败时形成重连风暴。
+        同一 Device 实例的并发命令（主线程 / ScreenAwake 线程）通过 RLock 串行；
+        thread-local 标志防止重连内部命令再次触发递归重连。
+        成功后保留调用方已知的 target / screen_size / page_positions 对象，避免运行中断链。
         """
+        guard = getattr(self, "_reconnect_guard", None)
+        if guard is None:
+            self._reconnect_guard = threading.local()
+            guard = self._reconnect_guard
+        if getattr(guard, "active", False):
+            return False
+        if not self.address or not self._port_listening():
+            return False
+        lock = getattr(self, "_reconnect_lock", None)
+        if lock is None:
+            self._reconnect_lock = threading.RLock()
+            lock = self._reconnect_lock
+        saved_target, saved_size = self.target, self.screen_size
+        saved_positions = dict(getattr(self, "_page_positions", {}) or {})
+        guard.active = True
+        try:
+            with lock:
+                self._note(f"检测到连接失效，自动重连 {self.address}")
+                self.connect(verify_screenshot=False)
+                return True
+        except Exception as exc:  # noqa: BLE001 - 重连失败交给上层按原错误处理
+            self._note(f"自动重连失败：{type(exc).__name__}: {str(exc)[:200]}")
+            return False
+        finally:
+            # 无论成败都恢复已知状态，避免 command 重试窗口里 target/size 被清空
+            if saved_target and not self.target:
+                self.target = saved_target
+            if saved_size is not None and self.screen_size is None:
+                self.screen_size = saved_size
+            for key, value in saved_positions.items():
+                self._page_positions.setdefault(key, value)
+            guard.active = False
+
+    def _maybe_reconnect(self, output: str) -> bool:
+        """检测到连接失效且隧道端口在监听时，补一次受锁保护的 tconn + 通道探针。"""
         if not self.address:
             return False
-        low = output.lower()
+        low = (output or "").lower()
         if not any(hint in low for hint in self._RECONNECT_HINTS):
             return False
-        if not self._port_listening():
-            return False
-        try:
-            self._note(f"检测到连接失效，自动重连 {self.address}")
-            self._run_tconn_once()
-            return True
-        except Exception:
-            return False
+        return self._reconnect_locked()
 
     def command(self, *args, timeout: float = 25, check_output: bool = True,
                 executable: str | None = None, _retry: bool = True) -> str:

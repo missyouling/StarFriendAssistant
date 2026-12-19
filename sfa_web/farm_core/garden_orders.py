@@ -98,6 +98,9 @@ class OrderVision:
         self.evidence_frame = None
         self.half_frame = None
         self.evidence = {}
+        # Gate 9B：按 (设备指纹, 分辨率, 模板键) 缓存上次命中的最优 scale，
+        # 下次优先尝试 [cached, 相邻 ±1 档]，未命中再回退全量多尺度扫描。
+        self._scale_cache = {}
         order_names = ('entry', 'timer', 'ready', 'panel', 'close', 'refreshing', 'submit', 'entry_delivery', 'backpack')
         paths = {name: assets / (name + '.png') for name in order_names}
         home_templates = {'go_space': 'farm', 'friends_button': 'friend',
@@ -122,26 +125,95 @@ class OrderVision:
     def frame(image):
         return np.asarray(normalized(image.convert('RGB'), REFERENCE_SIZE))
 
+    def _scale_key(self, name):
+        device = getattr(self.icons, 'device', None)
+        identity = getattr(device, 'verified_fingerprint', None) or getattr(device, 'device', '')
+        size = getattr(device, 'screen_size', None)
+        return (str(identity or ''), tuple(size) if isinstance(size, (tuple, list)) else (),
+                name)
+
+    def _scale_from_box(self, box, name, half_size):
+        template = self.templates[name]
+        width = max(1, box[2] - box[0])
+        if half_size:
+            # half_size 的 evidence['box'] 已乘 2 还原到全分辨率，先折半再算比例
+            width = width / 2
+        return width / max(1, template.shape[1])
+
+    def _ordered_scales(self, scales, cached):
+        """缓存命中时把 [cached, 相邻 ±1 档] 提到最前；否则原样全量扫描。"""
+        if cached is None:
+            return list(scales), None
+        plain = [scale for scale in scales if not isinstance(scale, tuple)]
+        if plain:
+            index = min(range(len(plain)), key=lambda i: abs(plain[i] - cached))
+            priority = [plain[index]]
+            if index > 0:
+                priority.append(plain[index - 1])
+            if index + 1 < len(plain):
+                priority.append(plain[index + 1])
+            rest = [scale for scale in plain if scale not in priority]
+            return priority + rest, (index, len(plain))
+        # 元组 scale（sx, sy）：按 sx 最接近缓存值排序
+        ordered = sorted(scales, key=lambda item: abs(float(item[0]) - cached))
+        return ordered, (0, len(scales))
+
     def match(self, frame, name, region, threshold, scales=(1.,), *, half_size=False, ambiguity_margin=.035):
         if self.evidence_frame is not frame:
             self.evidence_frame = frame
             self.evidence = {}
             self.half_frame = None
         evidence = {}
+        key = self._scale_key(name)
+        cached = self._scale_cache.get(key)
         if half_size:
             # These UI templates were captured at half the order reference resolution.
             if self.half_frame is None:
                 self.half_frame = cv2.resize(frame, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
             smaller = self.half_frame
             search = tuple(edge//2 for edge in region)
-            locate_template(smaller, self.templates[name], search, threshold, scales, evidence=evidence)
-            if evidence['box'] is not None:
-                evidence['box'] = tuple(edge*2 for edge in evidence['box'])
+
+            def run_half(candidates, target):
+                locate_template(smaller, self.templates[name], search, threshold,
+                                candidates, evidence=target)
+                if target['box'] is not None:
+                    target['box'] = tuple(edge*2 for edge in target['box'])
+
+            if cached is not None and len(tuple(scales)) > 1:
+                ordered, _ = self._ordered_scales(tuple(scales), cached)
+                # 先试缓存档 + 相邻档；命中即返回，未命中再全量回退
+                head = ordered[:3]
+                quick = {}
+                run_half(head, quick)
+                if quick.get('accepted'):
+                    evidence = quick
+                    evidence['roi'] = region
+                    evidence['scale_cached'] = True
+                    self.evidence.setdefault(name, []).append(evidence)
+                    self._scale_cache[key] = self._scale_from_box(evidence['box'], name, True)
+                    return evidence['box']
+                run_half(list(scales), evidence)
+            else:
+                run_half(list(scales), evidence)
             evidence['roi'] = region
         else:
+            if cached is not None and len(tuple(scales)) > 1:
+                ordered, _ = self._ordered_scales(tuple(scales), cached)
+                head = ordered[:3]
+                quick = {}
+                locate_template(frame, self.templates[name], region, threshold, head,
+                                evidence=quick, ambiguity_margin=ambiguity_margin)
+                if quick.get('accepted'):
+                    evidence = quick
+                    evidence['scale_cached'] = True
+                    self.evidence.setdefault(name, []).append(evidence)
+                    self._scale_cache[key] = self._scale_from_box(evidence['box'], name, False)
+                    return evidence['box']
             locate_template(frame, self.templates[name], region, threshold, scales, evidence=evidence,
                             ambiguity_margin=ambiguity_margin)
         self.evidence.setdefault(name, []).append(evidence)
+        if evidence.get('accepted') and evidence.get('box') is not None:
+            self._scale_cache[key] = self._scale_from_box(evidence['box'], name, half_size)
         return evidence['box'] if evidence['accepted'] else None
 
     def shared_anchor(self, frame, name, region, default, *, versions=None):

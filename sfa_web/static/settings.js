@@ -230,6 +230,7 @@
     s = s || {};
     if ($('a-reg-enabled')) { $('a-reg-enabled').checked = s.registration_enabled !== false; }
     if ($('a-invite-required')) { $('a-invite-required').checked = s.invite_required !== false; }
+    if ($('a-max-parallel')) { $('a-max-parallel').value = s.max_parallel_tasks || 20; }
   }
 
   function loadAdmin() {
@@ -267,7 +268,8 @@
       smtp_username: $('a-smtp-user') ? $('a-smtp-user').value.trim() : '',
       smtp_from: $('a-smtp-from') ? $('a-smtp-from').value.trim() : '',
       registration_enabled: !!($('a-reg-enabled') && $('a-reg-enabled').checked),
-      invite_required: !!($('a-invite-required') && $('a-invite-required').checked)
+      invite_required: !!($('a-invite-required') && $('a-invite-required').checked),
+      max_parallel_tasks: parseInt($('a-max-parallel') && $('a-max-parallel').value, 10) || 20
     };
     var key = $('a-vlm-key') ? $('a-vlm-key').value.trim() : '';
     if (key) { out.vlm_api_key = key; }

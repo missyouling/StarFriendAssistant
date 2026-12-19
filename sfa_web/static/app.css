@@ -1352,6 +1352,7 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .settings-divider { height: 1px; background: var(--divider); }
 .settings-switches { margin-top: 0; }
 .settings-theme-row { grid-template-columns: minmax(220px, 320px); }
+.settings-parallel-row { grid-template-columns: minmax(220px, 320px); }
 
 .check-line {
   display: inline-flex;

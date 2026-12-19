@@ -27,8 +27,14 @@ CPU_SCALE_DOWN_PCT = 75.0
 MEM_SCALE_DOWN_PCT = 80.0
 
 DEFAULT_MIN_PARALLEL = 4
+# Gate 9B：默认最大并发上限从 4 提升到 20（管理员可在系统设置 1~50 动态调整）
+DEFAULT_MAX_PARALLEL = 20
+MAX_PARALLEL_CEILING = 50
 AUTO_MAX_FLOOR = 4
 AUTO_MAX_CEILING = 20
+# 单机空闲（在线/并发设备 <= 2）时唤醒错峰收敛窗口（秒）
+LOW_LOAD_JITTER_CAP = 3.0
+LOW_LOAD_DEVICE_LIMIT = 2
 MAX_WAIT_POLL_SECONDS = 0.25
 
 
@@ -39,6 +45,31 @@ def auto_max_parallel() -> int:
     except Exception:  # noqa: BLE001
         cpus = 2
     return min(max(AUTO_MAX_FLOOR, int(cpus) * 2), AUTO_MAX_CEILING)
+
+
+def _online_device_count() -> int:
+    """当前在线（最近有心跳）的设备数，用于单机低负载判断；异常时按 0 处理。"""
+    try:
+        from . import db
+
+        cutoff = db.now() - 90
+        rows = db.q("SELECT last_seen_at FROM devices WHERE revoked_at = 0")
+        return sum(1 for row in rows if int(row.get("last_seen_at") or 0) >= cutoff)
+    except Exception:  # noqa: BLE001 - 统计不可用按单机处理
+        return 0
+
+
+def _configured_max_parallel() -> int:
+    """管理员系统设置中的最大并发任务数（1~50，默认 20）。"""
+    try:
+        from . import system_settings
+
+        value = int(system_settings.get("max_parallel_tasks", DEFAULT_MAX_PARALLEL) or 0)
+        if value > 0:
+            return max(1, min(MAX_PARALLEL_CEILING, value))
+    except Exception:  # noqa: BLE001 - 设置不可用按默认 20
+        pass
+    return DEFAULT_MAX_PARALLEL
 
 
 def _env_int(key: str, default: int) -> int:
@@ -95,18 +126,22 @@ class WatermarkScheduler:
             lo = _env_int("SFA_MIN_PARALLEL", cfg_min)
         hi = self._fixed_max
         if hi is None:
-            cfg_max = 0
-            try:
-                from . import config
-
-                cfg_max = int(config.get().max_parallel or 0)
-            except Exception:  # noqa: BLE001
-                pass
-            hi = _env_int("SFA_MAX_PARALLEL", cfg_max)
+            # 优先级：环境变量 SFA_MAX_PARALLEL > 管理员系统设置（默认 20）> 旧配置 > 自动
+            hi = _env_int("SFA_MAX_PARALLEL", 0)
             if hi <= 0:
-                hi = auto_max_parallel()
+                hi = _configured_max_parallel()
+            if hi <= 0:
+                cfg_max = 0
+                try:
+                    from . import config
+
+                    cfg_max = int(config.get().max_parallel or 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                hi = cfg_max if cfg_max > 0 else auto_max_parallel()
         lo = max(1, int(lo))
-        hi = max(lo, int(hi))
+        hi = max(1, min(MAX_PARALLEL_CEILING, int(hi)))
+        hi = max(lo, hi)
         return lo, hi
 
     def target_parallel(
@@ -176,16 +211,18 @@ class WatermarkScheduler:
                         pos = self._waiters.index(key) + 1
                     except ValueError:
                         pos = 1
-                    if on_queue is not None:
-                        try:
-                            on_queue(pos)
-                        except Exception:  # noqa: BLE001 - 回调失败不影响排队
-                            pass
+                    # Gate 9B：能直接拿到槽位时静默放行，不调用 on_queue，
+                    # 避免误报「并发水位已满，排队中（前方 0 位）」。
                     if pos == 1 and len(self._active) < self.target_parallel():
                         self._waiters.remove(key)
                         self._active[key] = time.monotonic()
                         self._cond.notify_all()
                         return True
+                    if on_queue is not None:
+                        try:
+                            on_queue(pos)
+                        except Exception:  # noqa: BLE001 - 回调失败不影响排队
+                            pass
                     wait_for = MAX_WAIT_POLL_SECONDS
                     if deadline is not None:
                         remaining = deadline - time.monotonic()
@@ -253,19 +290,28 @@ def reset() -> None:
 
 # ---------------------------------------------------------------- 唤醒微错峰
 def wake_jitter_seconds() -> float:
-    """唤醒随机错峰窗口（秒）：环境变量优先，其次配置，默认 45。"""
+    """唤醒随机错峰窗口（秒）：环境变量优先，其次配置，默认 45。
+
+    Gate 9B：在线/并发设备 <= 2（单机空闲）时收敛为 0~3 秒，
+    避免单机白等 45 秒；高并发多设备时才启用完整错峰窗口。
+    """
+    window = 45.0
     raw = os.environ.get("SFA_WAKE_JITTER_SECONDS", "").strip()
     if raw:
         try:
-            return max(0.0, min(300.0, float(raw)))
+            window = max(0.0, min(300.0, float(raw)))
         except ValueError:
-            pass
-    try:
-        from . import config
+            window = 45.0
+    else:
+        try:
+            from . import config
 
-        return max(0.0, min(300.0, float(config.get().wake_jitter_seconds)))
-    except Exception:  # noqa: BLE001
-        return 45.0
+            window = max(0.0, min(300.0, float(config.get().wake_jitter_seconds)))
+        except Exception:  # noqa: BLE001
+            window = 45.0
+    if window > 0 and _online_device_count() <= LOW_LOAD_DEVICE_LIMIT:
+        window = min(window, LOW_LOAD_JITTER_CAP)
+    return window
 
 
 def wake_jitter_delay(*, rng: Any = None) -> float:

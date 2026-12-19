@@ -121,8 +121,12 @@ class PowerManager:
             self.log(f"异常退出清理：熄屏失败（{type(exc).__name__}: {exc}）")
 
     def enter_wait(self, seconds: float, *, close_star: bool = False,
-                   star_bundle: str = "") -> None:
-        """进入等待期：暂停保活 → 可选关闭星空 → 熄屏。"""
+                   star_bundle: str = "", wake_seconds: float | None = None) -> None:
+        """进入等待期：暂停保活 → 可选关闭星空 → 熄屏。
+
+        Gate 9B：`wake_seconds` 为「从现在起真正唤醒手机」的秒数（不含唤醒提前量），
+        与 runner 的错峰日志共用同一个最终唤醒时间，避免两行数字自相矛盾。
+        """
         if seconds < MIN_SLEEP_SECONDS:
             self.log(f"等待仅 {seconds:.0f} 秒，保持亮屏不熄")
             return
@@ -134,7 +138,9 @@ class PowerManager:
             except Exception:  # noqa: BLE001
                 pass
         if self.suspend():
-            self.log(f"已熄屏等待，计划 {seconds:.0f} 秒后唤醒")
+            display = seconds if wake_seconds is None else max(0.0, float(wake_seconds))
+            clock = time.strftime("%H:%M:%S", time.localtime(time.time() + display))
+            self.log(f"已熄屏等待，计划 {display:.0f} 秒后唤醒（约 {clock}）")
 
     def leave_wait(self, *, star_bundle: str = "") -> None:
         """等待结束：恢复保活 → 亮屏解锁 → 拉起星空。"""

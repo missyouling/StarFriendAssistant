@@ -1585,10 +1585,18 @@ class FarmRunner:
         self.vision.icons = icons_api.IconLibrary(self.data, device)
         self.crop_name = crop_name
         self.minutes = minutes
+        self.custom_name = ''
+        self.seed_template_path = str(seed_template or '')
         self.seed_template = None
         if Path(seed_template).is_file():
             with Image.open(seed_template) as image:
                 self.seed_template = cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
+        # Gate 9B：运行中途热切换作物（不打断地里生长中的旧作物，空地播种前生效）
+        self._pending_crop_target = None
+        self._pending_crop_logged = None
+        self._confirmed_seed = None
+        self._tray_conflict_streak = 0
+        self._crop_refresh_hook = None
         self.stop = stop
         self.log = log
         if not .05 <= click_interval <= 3:
@@ -2120,6 +2128,90 @@ class FarmRunner:
                 enabled = False  # Diagnostic preferences cannot interrupt a calibration.
         return ModelTrace(getattr(self, 'data', None), enabled is True, self.log)
 
+    def _load_seed_template(self, path):
+        try:
+            if path and Path(path).is_file():
+                with Image.open(path) as image:
+                    return cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
+        except Exception:
+            pass
+        return None
+
+    def stage_crop_switch(self, *, crop_name, minutes=0, seed_template='', custom_name=''):
+        """Gate 9B：记录待生效的作物切换（不打断地里正在生长的旧作物）。
+
+        返回 True 表示目标发生变化并已挂起；相同目标重复调用只记一次日志。
+        """
+        name = str(crop_name or '').strip()
+        if not name:
+            return False
+        target = {
+            'crop_name': name,
+            'minutes': int(minutes or 0),
+            'seed_template': str(seed_template or ''),
+            'custom_name': str(custom_name or ''),
+        }
+        current_crop = str(self.crop_name or '')
+        current_template = str(getattr(self, 'seed_template_path', '') or '')
+        same_target = (target['crop_name'] == current_crop
+                       and target['seed_template'] == current_template)
+        if same_target and (target['minutes'] <= 0 or target['minutes'] == int(self.minutes or 0)):
+            if getattr(self, '_pending_crop_target', None) is not None:
+                self._pending_crop_target = None
+                self._pending_crop_logged = None
+                self.log(f'作物切换已取消，继续使用当前作物：{self.crop_name}。')
+            return False
+        self._pending_crop_target = target
+        wanted = (target['crop_name'], target['minutes'], target['seed_template'])
+        if getattr(self, '_pending_crop_logged', None) != wanted:
+            self._pending_crop_logged = wanted
+            if target['crop_name'] != self.crop_name:
+                self.log(f'检测到作物切换：{self.crop_name} → {target["crop_name"]}，'
+                         '将在下一次空地播种时生效')
+            else:
+                self.log(f'检测到作物参数更新：{self.crop_name}（成熟 {self.minutes} → '
+                         f'{target["minutes"]} 分钟），将在下一次空地播种时生效')
+        return True
+
+    def apply_pending_crop_switch(self):
+        """Gate 9B：空地进入播种阶段前调用，热更新目标作物并清空预选种子/预选缓存标记。"""
+        pending = getattr(self, '_pending_crop_target', None)
+        if not pending:
+            return False
+        old = self.crop_name
+        self.crop_name = pending['crop_name']
+        if int(pending.get('minutes') or 0) > 0:
+            self.minutes = int(pending['minutes'])
+        self.custom_name = pending.get('custom_name', '')
+        self.seed_template_path = pending.get('seed_template', '')
+        self.seed_template = self._load_seed_template(self.seed_template_path)
+        # 强制清空已确认预选种子 / 预选缓存：本轮必须重新在作物栏查找并点击新作物图标
+        self.device_seed = (None, None, None)
+        self.confirmed_seedbar_response = None
+        self.seedbar_before_slide = None
+        self.seedbar_model_attempted = False
+        self._confirmed_seed = None
+        self._pending_crop_target = None
+        self._pending_crop_logged = None
+        self._crop_switched_recently = True
+        self.log(f'作物切换已生效：{old} → {self.crop_name}，已清空预选种子缓存，'
+                 '将重新在作物栏选择新作物后播种。')
+        return True
+
+    def refresh_live_crop(self, *, before_sow=False):
+        """Gate 9B：检查配置中心最新作物；before_sow=True 时立即应用待切换目标。"""
+        hook = getattr(self, '_crop_refresh_hook', None)
+        if callable(hook):
+            try:
+                hook(before_sow=before_sow)
+            except FarmStopped:
+                raise
+            except Exception as exc:
+                self.log(f'读取最新作物配置失败（忽略）：{type(exc).__name__}: {exc}')
+        if before_sow:
+            return self.apply_pending_crop_switch()
+        return False
+
     def _cloud_model_endpoint(self):
         """系统设置中的云端视觉模型端点（Gate 9A）；未启用/未配置时返回 None。"""
         try:
@@ -2594,6 +2686,21 @@ class FarmRunner:
         reason = (review['cache_rejected'] or {}).get('reason', '两个面板同时命中')
         self.log(f'作物栏与倒计时识别冲突：{reason}；忽略作物栏缓存复查，'
                  f'作物栏 {review["uncached_score"]:.3f}，时钟 {clock:.3f}。')
+        # Gate 9B：同一轮内连续 2 次「无多个作物图标」冲突 → 自动清理脏的 runtime_tray 缓存
+        if '没有多个作物图标' in str(reason):
+            self._tray_conflict_streak = int(getattr(self, '_tray_conflict_streak', 0)) + 1
+            if self._tray_conflict_streak >= 2:
+                self._tray_conflict_streak = 0
+                positions = getattr(self.vision, 'seedbar_positions', None)
+                cleared = False
+                try:
+                    if positions is not None and hasattr(positions, 'clear_runtime_tray'):
+                        cleared = bool(positions.clear_runtime_tray())
+                except Exception as exc:
+                    self.log(f'自动清除作物栏缓存失败（忽略）：{type(exc).__name__}: {exc}')
+                if cleared:
+                    self.log('连续 2 次作物栏与倒计时冲突（无多个作物图标），'
+                             '已自动清除作物栏自动定位缓存。')
         try:
             remaining = parse_crop_countdown(self.popup_countdown_text(image), self.crop_name, self.minutes)
         except FarmStopped:
@@ -3438,22 +3545,34 @@ class FarmRunner:
         # proof that this cycle should wait. Never tap through it to open it again.
         if (isinstance(self.vision, FarmVision) and not (self.data / 'farm_pending.json').exists()
                 and self.vision.countdown_popup_score(image) >= .80):
-            for reader in (self.popup_countdown_text, self.popup_text):
-                try:
-                    text = re.sub(r'\s+', '', reader(image) or '')
-                    if not self.crop_name or self.crop_name not in text:
+            # Gate 9B：运行中热切作物或「停止→换作物→重启」时，地里可能仍是旧作物；
+            # 先按原规则匹配目标作物；若未匹配且存在待生效/刚切换的新作物，则接受当前画面
+            # 任意有效倒计时，按画面实际剩余时间等熟后收获，再在新空地上播种新作物。
+            pending_switch = bool(getattr(self, '_pending_crop_target', None)) or bool(
+                getattr(self, '_crop_switched_recently', False))
+            for strict in (True, False) if pending_switch else (True,):
+                for reader in (self.popup_countdown_text, self.popup_text):
+                    try:
+                        text = re.sub(r'\s+', '', reader(image) or '')
+                        if strict and (not self.crop_name or self.crop_name not in text):
+                            continue
+                        if not strict and self.crop_name and self.crop_name in text:
+                            continue
+                        remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
+                    except FarmStopped:
+                        raise
+                    except Exception:
                         continue
-                    remaining = parse_crop_countdown(text, self.crop_name, self.minutes)
-                except FarmStopped:
-                    raise
-                except Exception:
-                    continue
-                if remaining is not None:
-                    self.confirmed_countdown_frame = image
-                    self.observed_maturity_at = time.time() + remaining + 2
-                    self.maturity_placeholder = False
-                    self.log('当前花园已显示目标作物倒计时，本轮不再点击地块。')
-                    return 'growing', image, None
+                    if remaining is not None:
+                        self.confirmed_countdown_frame = image
+                        self.observed_maturity_at = time.time() + remaining + 2
+                        self.maturity_placeholder = False
+                        if strict:
+                            self.log('当前花园已显示目标作物倒计时，本轮不再点击地块。')
+                        else:
+                            self.log('当前花园显示的是上一轮旧作物倒计时，'
+                                     '按画面倒计时等待成熟后再换种新作物。')
+                        return 'growing', image, None
         expected = list(self.vision.grid)
         try:
             points = self.probe_points(image)
@@ -4252,6 +4371,7 @@ class FarmRunner:
     def run_cycle(self):
         self.batch_retry_seconds = None
         self.seedbar_model_attempted = False
+        self._tray_conflict_streak = 0
         # An interrupted cycle may already have changed the batch.
         maturity_path = self.data / 'farm_maturity.json'
         self._fast_timer_expected = False
@@ -4324,6 +4444,8 @@ class FarmRunner:
         self.seedbar_before_slide = None
         self._pending_batch_recenter_grid = None
         self.confirmed_seedbar_response = None
+        # Gate 9B：每轮开始前检查最新作物配置（只挂起切换，不打断生长中的旧作物）
+        self.refresh_live_crop(before_sow=False)
         pending_path = self.data / 'farm_pending.json'
         if not pending_path.exists():
             self.pending_phase = None
@@ -4400,6 +4522,13 @@ class FarmRunner:
             state = 'empty'
             self.clear_pending()
         if state == 'empty':
+            # Gate 9B：空地进入播种前热切换作物（清空预选种子缓存，重新选新作物图标）
+            self.refresh_live_crop(before_sow=True)
+            switched_path = self.device_seed_path()
+            if self.seed_template is None and (switched_path is None or not switched_path.is_file()):
+                raise SeedBarUnavailable(
+                    f'切换后的作物“{self.crop_name}”尚未配置预选种子图标，'
+                    '请使用「从手机作物栏采集图标」后再继续。')
             position, image = self.crop_position(image)
             positions = getattr(self.vision, 'seedbar_positions', None)
             path = self.device_seed_path()
@@ -4410,6 +4539,7 @@ class FarmRunner:
                 raise FarmNeedsReview('暂未确认作物栏或预选种子。')
             position = current
             seed_image = image
+            self._confirmed_seed = (self.crop_name, position)
             self.phase = 'sow'
             self.log(f'已确认预选种子，按同一批次播种 {count} 次：{self.crop_name}。')
             pending = self.mark_pending('播种')
@@ -4433,6 +4563,7 @@ class FarmRunner:
                     self.log(f'保存作物栏位置缓存失败，本轮继续：{exc}')
             self.record_planting(confirmed=True)
             self.clear_pending()
+            self._crop_switched_recently = False
             self.finish_countdown(image)
         self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 {planted} 次；结果按同批次抽查。')
         return harvested, planted
