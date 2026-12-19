@@ -63,6 +63,10 @@ export struct AppIcon {
     if (this.kind === 'copy') {
       return $r('app.media.ic_copy');
     }
+    // Gate 10G：纯净左箭头返回图标（无按钮外壳）
+    if (this.kind === 'arrowLeft') {
+      return $r('app.media.ic_arrow_left');
+    }
     return $r('app.media.ic_link');
   }
 

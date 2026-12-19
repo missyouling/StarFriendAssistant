@@ -177,13 +177,32 @@
       btn.className = 'btn start' + (running ? ' running' : '');
       btn.dataset.running = running ? '1' : '0';
     }
-    var badge = $('task-badge');
-    if (badge) {
-      badge.textContent = running ? '运行中' : '未运行';
-      badge.className = 'badge ' + (running ? 'online' : 'waiting');
-    }
+    paintTaskBadge(fromPoll ? lastMetrics : null);
     applyGate();
     if (!fromPoll) { paintLive(lastMetrics); }
+  }
+
+  /* Gate 10G：运行状态徽标与倒计时状态保持一致 —— 期望运行但隧道离线/等待恢复时显示「等待恢复」，
+     不再出现「未运行」却同时在倒计时唤醒的矛盾。 */
+  function paintTaskBadge(metrics) {
+    var badge = $('task-badge');
+    if (!badge) { return; }
+    var d = metrics || lastMetrics || {};
+    var waiting = !!d.resume_waiting;
+    var waking = !!(d.wake_at && Number(d.wake_at) > 0 && (running || d.desired_running));
+    if (waiting) {
+      badge.textContent = '等待隧道恢复';
+      badge.className = 'badge waiting';
+    } else if (running) {
+      badge.textContent = waking ? '运行中 · 等待唤醒' : '运行中';
+      badge.className = 'badge online';
+    } else if (d.desired_running) {
+      badge.textContent = '等待恢复';
+      badge.className = 'badge waiting';
+    } else {
+      badge.textContent = '未运行';
+      badge.className = 'badge waiting';
+    }
   }
 
   /* Gate 10A：按绝对时间戳 wake_at 每秒刷新顶部状态条倒计时 */
@@ -224,6 +243,7 @@
       lastLiveText = text;
       el.textContent = text;
       el.className = 'live action-live farm-status-strip warn';
+      paintTaskBadge(d);
       return;
     }
     lastLiveText = text;
@@ -242,6 +262,7 @@
       if (d.task && typeof d.task.running === 'boolean') {
         setRunning(d.task.running, true);
       }
+      paintTaskBadge(d);
       applyGate();
       paintLive(d);
     }).catch(function () { /* 网络抖动保持上一次状态 */ });

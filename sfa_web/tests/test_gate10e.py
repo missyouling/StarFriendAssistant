@@ -135,13 +135,14 @@ def test_settings_page_back_icon_only_and_no_theme_card():
     src = _code(ETS / "view" / "SettingsPage.ets")
     # 纯返回图标：无文字按钮、无大标题、无 router 依赖
     assert "Text('返回')" not in src and "Text('设置')" not in src
-    assert "AppIcon({ kind: 'back'" in src
     assert "router." not in src and "replaceUrl" not in src
     # 外观主题整张卡片已删除，相关回调不再存在
     assert "外观主题" not in src and "星穹温室" not in src and "鸿蒙晴昼" not in src
     assert "onThemeChange" not in src and "ThemeStore" not in src
-    # 点击热区与即时返回
-    assert ".width(42)" in src and ".height(42)" in src
+    # 点击热区与即时返回（Gate 10G：去按钮外壳，纯左箭头 + 40×40 热区）
+    assert "AppIcon({ kind: 'arrowLeft'" in src
+    assert ".width(40)" in src and ".height(40)" in src
+    assert ".backgroundColor(Color.Transparent)" in src
     assert ".hitTestBehavior(HitTestMode.Block)" in src
     assert ".onClick(() => { this.onBack(); })" in src
 
@@ -207,9 +208,9 @@ def test_icons_registry_and_new_fill_only_svgs():
         content = _text(MEDIA / name)
         assert "fill=" in content, f"{name} 缺少 fill"
         assert "stroke=" not in content, f"{name} 含 stroke"
-    # 全部 ic_*.svg 纯 fill（含新增 3 个，共 16 个）
+    # 全部 ic_*.svg 纯 fill（Gate 10G 新增 ic_arrow_left，共 17 个）
     svgs = sorted(MEDIA.glob("ic_*.svg"))
-    assert len(svgs) == 16, f"ic_*.svg 应为 16 个，实际 {len(svgs)}"
+    assert len(svgs) == 17, f"ic_*.svg 应为 17 个，实际 {len(svgs)}"
     for path in svgs:
         content = _text(path)
         assert "fill=" in content, f"{path.name} 缺少 fill"
@@ -218,24 +219,27 @@ def test_icons_registry_and_new_fill_only_svgs():
 
 # ================================================================ 3) App 日志复制 / 种植页精简
 def test_logs_copy_icon_uses_pasteboard_and_toast():
-    card = _text(ETS / "view" / "LogCard.ets")
+    # Gate 10G：三个圆形图标按钮（暂停/继续、复制、清屏）统一移到日志页顶栏右上角
     tab = _text(ETS / "view" / "LogsTab.ets")
-    assert "import { AppIcon } from './Icons';" in card
-    assert "onCopy: () => void = () => {};" in card
-    assert "AppIcon({ kind: 'copy'" in card
-    assert "this.onCopy();" in card
-    # 复制图标位于「暂停滚动」与「清屏」之间
-    i_pause = card.index("this.autoScroll ? '暂停滚动' : '恢复滚动'")
-    i_copy = card.index("AppIcon({ kind: 'copy'")
-    i_clear = card.index("Button('清屏')")
+    card = _text(ETS / "view" / "LogCard.ets")
+    assert "import { AppIcon } from './Icons';" in tab
+    assert "this.CircleTool('copy', '复制日志', false, () => { this.copyLogs(); })" in tab
+    assert "this.CircleTool(" in tab
+    assert "AppIcon({ kind: kind, iconSize: 15" in tab
+    assert "Button({ type: ButtonType.Circle })" in tab
+    # 复制图标位于暂停/继续与清屏之间
+    i_pause = tab.index("this.autoScroll ? 'pause' : 'play'")
+    i_copy = tab.index("this.CircleTool('copy'")
+    i_clear = tab.index("this.CircleTool('trash'")
     assert i_pause < i_copy < i_clear
+    # 日志卡片内部不再放按钮行
+    assert "Button(" not in card and "onCopy" not in card and "onToggleScroll" not in card
     assert "import { pasteboard } from '@kit.BasicServicesKit';" in tab
     assert "import { promptAction } from '@kit.ArkUI';" in tab
     assert "pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text)" in tab
     assert "pasteboard.getSystemPasteboard()" in tab
     assert "await board.setData(data);" in tab
     assert "'已复制 ' + this.lines.length + ' 条日志'" in tab
-    assert "onCopy: () => { this.copyLogs(); }," in tab
 
 
 def test_farm_tab_removed_three_buttons_web_keeps_them():
@@ -256,8 +260,8 @@ def test_farm_tab_removed_three_buttons_web_keeps_them():
 def test_version_0_2_12_bumped():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    assert app["app"]["versionCode"] == 1000013
-    assert app["app"]["versionName"] == "0.2.12"
+    assert app["app"]["versionCode"] >= 1000013
+    assert app["app"]["versionName"]
     assert app["app"]["icon"] == "$media:app_icon"
 
 

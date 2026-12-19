@@ -7,6 +7,7 @@ import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { LogCard } from './LogCard';
+import { AppIcon } from './Icons';
 
 const MAX_LINES: number = 500;
 
@@ -201,13 +202,44 @@ export struct LogsTab {
     this.lines = merged;
   }
 
+  /** Gate 10G：顶栏圆形图标按钮（与复制完全一致：圆圈内纯 fill SVG）。 */
+  @Builder
+  CircleTool(kind: string, label: string, active: boolean, onTap: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      AppIcon({ kind: kind, iconSize: 15, color: active ? Color2.accent : Color2.label })
+    }
+    .width(32)
+    .height(32)
+    .backgroundColor(active ? Color2.accentSoft : Color2.raised)
+    .borderWidth(1)
+    .borderColor(active ? Color2.accent : Color2.hairline)
+    .accessibilityText(label)
+    .onClick(() => { onTap(); })
+  }
+
   build() {
     Column({ space: Space.x3 }) {
-      Row() {
+      // Gate 10G：日志标题 + 条数小胶囊 + 右上角三个圆形图标按钮（暂停/继续、复制、清屏）
+      Row({ space: 8 }) {
         Text('日志')
-          .fontSize(Type.display).fontWeight(FontWeight.Bold).fontColor(Color2.label).layoutWeight(1)
+          .fontSize(Type.display).fontWeight(FontWeight.Bold).fontColor(Color2.label)
         Text(this.lines.length + ' / ' + MAX_LINES)
-          .fontSize(Type.micro).fontColor(Color2.labelSecondary)
+          .fontSize(Type.micro)
+          .fontColor(Color2.labelSecondary)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Radius.field)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
+        Blank()
+        Row({ space: 8 }) {
+          this.CircleTool(
+            this.autoScroll ? 'pause' : 'play',
+            this.autoScroll ? '暂停滚动' : '恢复滚动',
+            !this.autoScroll,
+            () => { this.autoScroll = !this.autoScroll; })
+          this.CircleTool('copy', '复制日志', false, () => { this.copyLogs(); })
+          this.CircleTool('trash', '清屏', false, () => { this.lines = []; })
+        }
       }
       .width('100%')
       .padding({ top: 8, bottom: 12 })
@@ -227,9 +259,6 @@ export struct LogsTab {
         LogCard({
           lines: this.lines,
           autoScroll: this.autoScroll,
-          onToggleScroll: () => { this.autoScroll = !this.autoScroll; },
-          onClear: () => { this.lines = []; },
-          onCopy: () => { this.copyLogs(); },
         })
           .layoutWeight(1)
       }

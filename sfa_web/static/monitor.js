@@ -1,4 +1,5 @@
-/* 连接页：任务状态三栏 + 服务端实时监测（/api/v1/metrics 单一真相源）。
+/* 服务状态页：统一概览卡 + 实时监测双图（服务端 CPU / 延迟心跳 RTT 平滑渐变面积折线）。
+ * Gate 10G：彻底废弃粗大竖条栅栏，双图并排 128px 高清 Canvas（DPR 适配）。
  * 外置脚本，遵守 CSP script-src 'self'；仅页面可见时轮询，切后台/隐藏立即停表。
  */
 (function () {
@@ -9,13 +10,16 @@
   var panel = $('monitorPanel');
   var canvas = $('monCanvas');
   if (!panel || !canvas) { return; }
+  var hbCanvas = $('hbCanvas');
 
   var ctx = canvas.getContext('2d');
+  var hbCtx = hbCanvas ? hbCanvas.getContext('2d') : null;
   var timer = null;
   var tickTimer = null;
   var history = [];
   var latest = null;
   var lastActionText = '';
+  var hbHistory = [];
 
   function fmtRatePct(v) {
     var n = Number(v);
@@ -45,10 +49,10 @@
     var onlineCount = Number(d.online_devices) || 0;
     if (online) {
       online.textContent = String(onlineCount);
-      online.className = 'stat-value mono ' + (onlineCount > 0 ? 'ok' : 'bad');
+      online.className = 'v mono ' + (onlineCount > 0 ? 'ok' : 'bad');
     }
     var parallel = $('monParallel');
-    // Gate 10B：主数值固定显示 active_tasks / max_parallel_tasks，颜色随三色负载联动
+    // Gate 10B/10G：主数值固定显示 active_tasks / max_parallel_tasks，颜色随三色负载联动
     var activeTasks = Number(d.active_tasks);
     if (!isFinite(activeTasks)) { activeTasks = Number(d.parallel) || 0; }
     var maxParallel = Number(d.max_parallel_tasks) || Number(d.parallel_max) ||
@@ -57,7 +61,7 @@
     var stateClass = queueState === 'congested' ? 'bad' : (queueState === 'busy' ? 'warn' : 'ok');
     if (parallel) {
       parallel.textContent = activeTasks + ' / ' + maxParallel;
-      parallel.className = 'stat-value mono ' + stateClass;
+      parallel.className = 'v mono ' + stateClass;
       parallel.title = '系统设置的最大并发任务数 ' + maxParallel +
         '（队列状态：' + (d.queue_label || '运行顺畅') + '）';
     }
@@ -79,7 +83,7 @@
     var biz = $('monBusiness');
     if (biz) {
       biz.textContent = on ? '运行中' : '已停止';
-      biz.className = 'stat-value ' + (on ? 'ok' : 'bad');
+      biz.className = 'v ' + (on ? 'ok' : 'bad');
     }
     var phase = $('monPhase');
     if (phase) {
@@ -127,8 +131,6 @@
   function paintMonitor(d) {
     var cpu = Number(d.server_cpu_pct) || 0;
     var memUsed = Number(d.server_mem_used_mb) || 0;
-    var cpuEl = $('monCpu');
-    if (cpuEl) { cpuEl.textContent = cpu.toFixed(1) + ' %'; }
     var memEl = $('monMem');
     if (memEl) { memEl.textContent = memUsed.toFixed(1) + ' MB'; }
     var cpuLegend = $('monCpuLegend');
@@ -168,46 +170,152 @@
     }
   }
 
-  function resize() {
+  function prepCanvas(el, c) {
     var ratio = window.devicePixelRatio || 1;
-    var rect = canvas.getBoundingClientRect();
+    var rect = el.getBoundingClientRect();
     var w = Math.max(1, Math.round(rect.width * ratio));
     var h = Math.max(1, Math.round(rect.height * ratio));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    if (el.width !== w || el.height !== h) {
+      el.width = w;
+      el.height = h;
     }
+    return { w: w, h: h, ratio: ratio, c: c };
   }
 
-  function drawSeries(points, pick, max, color, width, height, ratio) {
-    var n = points.length;
+  function hexToRgb(color) {
+    var hex = String(color || '').trim();
+    if (hex.charAt(0) === '#') { hex = hex.slice(1); }
+    if (hex.length === 3) {
+      hex = hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) +
+        hex.charAt(2) + hex.charAt(2);
+    }
+    if (hex.length < 6) { return null; }
+    var n = parseInt(hex.slice(0, 6), 16);
+    if (isNaN(n)) { return null; }
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+
+  function rgba(color, alpha) {
+    var rgb = hexToRgb(color);
+    if (!rgb) { return color; }
+    return 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + alpha + ')';
+  }
+
+  /* 平滑面积折线：中点贝塞尔平滑，线下方渐变填充到基线。
+   * series 数组元素：{ value:number|null, color?:string }；value 为 null 表示断点留空。 */
+  function drawAreaChart(el, c, series, opts) {
+    if (!el || !c) { return; }
+    var prepared = prepCanvas(el, c);
+    var w = prepared.w;
+    var h = prepared.h;
+    var ratio = prepared.ratio;
+    c.clearRect(0, 0, w, h);
+
+    var grid = cssVar('--divider', 'rgba(255,255,255,0.08)');
+    c.strokeStyle = grid;
+    c.lineWidth = 1 * ratio;
+    for (var g = 1; g <= 3; g++) {
+      var gy = (h * g) / 4;
+      c.beginPath();
+      c.moveTo(0, gy);
+      c.lineTo(w, gy);
+      c.stroke();
+    }
+
+    var n = series.length;
     if (n < 2) { return; }
-    var stepX = width / 59;
-    var startX = width - stepX * (n - 1);
-    var plotH = height - 8 * ratio;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.6 * ratio;
-    ctx.beginPath();
-    var px = startX;
-    var py = height - 4 * ratio - (Math.max(0, Math.min(max, pick(points[0]))) / max) * plotH;
-    ctx.moveTo(px, py);
-    for (var i = 1; i < n; i++) {
-      var x = startX + stepX * i;
-      var v = Math.max(0, Math.min(max, pick(points[i])));
-      var y = height - 4 * ratio - (v / max) * plotH;
-      var mx = (px + x) / 2;
-      var my = (py + y) / 2;
-      ctx.quadraticCurveTo(px, py, mx, my);
-      px = x;
-      py = y;
+    var maxVal = opts.max || 100;
+    for (var i = 0; i < n; i++) {
+      var v0 = series[i].value;
+      if (v0 !== null && v0 > maxVal) { maxVal = v0; }
     }
-    ctx.lineTo(px, py);
-    ctx.stroke();
+    maxVal = maxVal * 1.12;
+    if (maxVal <= 0) { maxVal = 1; }
+    var padTop = 6 * ratio;
+    var padBottom = 4 * ratio;
+    var plotH = h - padTop - padBottom;
+    var stepX = w / (n - 1);
+
+    var pts = [];
+    for (var k = 0; k < n; k++) {
+      var v = series[k].value;
+      var val = v === null ? null : Math.max(0, Math.min(maxVal, v));
+      pts.push({
+        x: k * stepX,
+        y: val === null ? null : padTop + plotH - (val / maxVal) * plotH,
+        color: series[k].color || opts.color,
+      });
+    }
+
+    // 拆分成连续段（离线/断点留空）
+    var segments = [];
+    var current = [];
+    for (var s = 0; s < n; s++) {
+      if (pts[s].y === null) {
+        if (current.length > 0) { segments.push(current); current = []; }
+      } else {
+        current.push(pts[s]);
+      }
+    }
+    if (current.length > 0) { segments.push(current); }
+
+    for (var si = 0; si < segments.length; si++) {
+      var seg = segments[si];
+      if (seg.length === 0) { continue; }
+      var baseColor = opts.color;
+      var grad = c.createLinearGradient(0, padTop, 0, h);
+      grad.addColorStop(0, rgba(baseColor, 0.30));
+      grad.addColorStop(0.6, rgba(baseColor, 0.10));
+      grad.addColorStop(1, rgba(baseColor, 0.0));
+
+      if (seg.length === 1) {
+        c.fillStyle = seg[0].color;
+        c.beginPath();
+        c.arc(seg[0].x, seg[0].y, 2 * ratio, 0, Math.PI * 2);
+        c.fill();
+        continue;
+      }
+
+      // 面积填充路径（平滑曲线 + 基线闭合）
+      c.beginPath();
+      c.moveTo(seg[0].x, seg[0].y);
+      for (var j = 1; j < seg.length; j++) {
+        var p0 = seg[j - 1];
+        var p1 = seg[j];
+        var midX = (p0.x + p1.x) / 2;
+        c.bezierCurveTo(midX, p0.y, midX, p1.y, p1.x, p1.y);
+      }
+      c.lineTo(seg[seg.length - 1].x, h - padBottom);
+      c.lineTo(seg[0].x, h - padBottom);
+      c.closePath();
+      c.fillStyle = grad;
+      c.fill();
+
+      // 分段描边（高延迟点自动过渡橙/红）
+      c.lineWidth = 1.8 * ratio;
+      c.lineJoin = 'round';
+      c.lineCap = 'round';
+      for (var q = 1; q < seg.length; q++) {
+        var a = seg[q - 1];
+        var b = seg[q];
+        var mx = (a.x + b.x) / 2;
+        c.strokeStyle = b.color;
+        c.beginPath();
+        c.moveTo(a.x, a.y);
+        c.bezierCurveTo(mx, a.y, mx, b.y, b.x, b.y);
+        c.stroke();
+      }
+
+      // 末端高亮点
+      var last = seg[seg.length - 1];
+      c.fillStyle = last.color;
+      c.beginPath();
+      c.arc(last.x, last.y, 2.4 * ratio, 0, Math.PI * 2);
+      c.fill();
+    }
   }
 
-  /* ---------------------------------------------------------------- Uptime Kuma 风格延迟条 */
-  var HB_SLOTS = 40;
-
+  /* ---------------------------------------------------------------- 延迟心跳 RTT 曲线 */
   function fmtHbTime(ts) {
     var n = Number(ts) || 0;
     if (n <= 0) { return ''; }
@@ -221,35 +329,21 @@
   function hbLevel(item) {
     if (!item || item.ok === false) { return 'down'; }
     var rtt = Number(item.rtt_ms) || 0;
-    if (rtt <= 0) { return 'ok'; }
     if (rtt <= 350) { return 'ok'; }
     if (rtt <= 1200) { return 'warn'; }
     return 'down';
   }
 
   function paintHeartbeats(d) {
-    var bars = $('hbBars');
-    if (!bars) { return; }
-    var list = Array.isArray(d.heartbeat_history) ? d.heartbeat_history.slice(-HB_SLOTS) : [];
-    var html = '';
-    var pad = Math.max(0, HB_SLOTS - list.length);
-    for (var p = 0; p < pad; p++) {
-      html += '<span class="hb-bar empty" title="暂无采样"></span>';
-    }
-    for (var i = 0; i < list.length; i++) {
-      var item = list[i];
-      var lv = item.level || hbLevel(item);
-      var rtt = Number(item.rtt_ms) || 0;
-      var tip = (item.ok === false ? '断连/超时' : '正常') + ' · '
-        + (rtt > 0 ? rtt + ' ms' : '未测延迟') + ' · ' + (fmtHbTime(item.at) || '--:--:--');
-      html += '<span class="hb-bar ' + lv + '" title="' + tip + '"></span>';
-    }
-    bars.innerHTML = html;
+    var list = Array.isArray(d.heartbeat_history) ? d.heartbeat_history.slice(-40) : [];
+    hbHistory = list;
 
     var rttEl = $('hbRtt');
+    var last = Number(d.last_rtt_ms) || 0;
     if (rttEl) {
-      var last = Number(d.last_rtt_ms) || 0;
       rttEl.textContent = last > 0 ? ('RTT ' + last + ' ms') : 'RTT -- ms';
+      rttEl.className = 'plot-pill mono ' +
+        (last > 1200 ? 'danger' : (last > 350 ? 'warn' : 'ok'));
     }
     var uptimeEl = $('hbUptime');
     if (uptimeEl) {
@@ -258,43 +352,43 @@
     }
     var winEl = $('hbWindow');
     if (winEl) {
-      winEl.textContent = '最近 ' + (list.length || 0) + ' / ' + HB_SLOTS + ' 次心跳';
+      var lastTime = list.length > 0 ? fmtHbTime(list[list.length - 1].at) : '';
+      winEl.textContent = '最近 ' + (list.length || 0) + ' 次心跳' +
+        (lastTime ? ' · 最新 ' + lastTime : '') +
+        '（CPU 约 2.5 秒一点 / 心跳为真实往返耗时）';
     }
+    drawHeartbeat();
+  }
+
+  function drawHeartbeat() {
+    if (!hbCanvas || !hbCtx) { return; }
+    var okColor = cssVar('--ok', '#3DD68C');
+    var warnColor = cssVar('--gold', '#F5B942');
+    var dangerColor = cssVar('--danger', '#F2555A');
+    var series = [];
+    for (var i = 0; i < hbHistory.length; i++) {
+      var item = hbHistory[i];
+      if (!item || item.ok === false) {
+        series.push({ value: null, color: dangerColor });
+        continue;
+      }
+      var rtt = Number(item.rtt_ms) || 0;
+      var lv = item.level || hbLevel(item);
+      var color = lv === 'down' ? dangerColor : (lv === 'warn' ? warnColor : okColor);
+      series.push({ value: rtt, color: color });
+    }
+    drawAreaChart(hbCanvas, hbCtx, series, { max: 400, color: okColor });
   }
 
   function draw() {
     if (!ctx) { return; }
-    resize();
-    var ratio = window.devicePixelRatio || 1;
-    var w = canvas.width;
-    var h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-
-    // 网格线
-    var grid = cssVar('--divider', 'rgba(255,255,255,0.08)');
-    ctx.strokeStyle = grid;
-    ctx.lineWidth = 1 * ratio;
-    for (var g = 1; g <= 2; g++) {
-      var gy = (h * g) / 3;
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(w, gy);
-      ctx.stroke();
-    }
-
-    if (history.length < 2) { return; }
-    // 只画服务端 CPU 一条曲线；内存只在下方 KPI 以数字展示（Gate 7C）
-    var cpuMax = 100;
-    for (var i = 0; i < history.length; i++) {
-      var c = Number(history[i].cpu_pct) || 0;
-      if (c > cpuMax) { cpuMax = c; }
-    }
-    cpuMax = Math.min(100, cpuMax * 1.1);
-    if (cpuMax <= 0) { cpuMax = 100; }
-
     var accent = cssVar('--accent', '#5B8DEF');
-    drawSeries(history, function (p) { return Number(p.cpu_pct) || 0; },
-      cpuMax, accent, w, h, ratio);
+    var series = [];
+    for (var i = 0; i < history.length; i++) {
+      var v = Number(history[i].cpu_pct);
+      series.push({ value: isFinite(v) ? v : 0, color: accent });
+    }
+    drawAreaChart(canvas, ctx, series, { max: 100, color: accent });
   }
 
   function poll() {
@@ -334,11 +428,11 @@
       start();
     }
   });
-  window.addEventListener('resize', function () { draw(); });
+  window.addEventListener('resize', function () { draw(); drawHeartbeat(); });
 
   // 主题切换后曲线颜色需重新取语义色（topbar.js 单按钮切换后派发事件）
   document.addEventListener('sfa-theme-change', function () {
-    setTimeout(function () { draw(); }, 60);
+    setTimeout(function () { draw(); drawHeartbeat(); }, 60);
   });
 
   if (!document.hidden) {

@@ -190,18 +190,18 @@ def test_frpc_pool_count_is_four_and_keeps_watchdog():
 
 
 # ================================================================ 2) Web 心跳条
-def test_web_hb_bar_has_visible_heights_and_hover_time():
+def test_web_hb_chart_has_area_plot_and_time_labels():
+    # Gate 10G：竖条栅栏已废弃，延迟心跳改为平滑渐变面积折线（双图并排 128px）
     css = _text(ROOT / "sfa_web" / "static" / "app.css")
-    block = css[css.index(".hb-bars .hb-bar {"):]
-    block = block[:block.index("}")]
-    assert "height:" in block, "空 span 必须显式高度，否则 flex 子项高度塌陷不可见"
-    assert ".hb-bars .hb-bar.ok" in css and "height: 100%" in css
-    assert ".hb-bars .hb-bar.warn" in css and ".hb-bars .hb-bar.down" in css
-    assert ".hb-bars .hb-bar:hover" in css
+    assert ".monitor-plots {" in css and "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
+    assert ".plot-card {" in css and ".plot-pill" in css
+    assert ".plot-card .canvas-wrap canvas { height: 128px; }" in css
+    assert ".hb-bars" not in css, "粗大竖条栅栏样式必须彻底移除"
     js = _text(ROOT / "sfa_web" / "static" / "monitor.js")
-    for token in ("fmtHbTime", "toLocaleTimeString", "hb-bar", "RTT ", "ms"):
+    for token in ("fmtHbTime", "toLocaleTimeString", "drawAreaChart", "drawHeartbeat",
+                  "createLinearGradient", "RTT ", "ms"):
         assert token in js, f"monitor.js 缺少 {token}"
-    assert "fmtHbTime(item.at)" in js
+    assert "fmtHbTime(list[list.length - 1].at)" in js
 
 
 # ================================================================ 3) 侧栏与主内容对齐

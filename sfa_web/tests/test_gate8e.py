@@ -397,8 +397,8 @@ def test_harmony_settings_page_refined_and_dual_switches():
     for token in ("@Link keepAliveAudio: boolean;", "@Link keepAliveLocation: boolean;",
                   "onKeepAliveChange: (audio: boolean, location: boolean)",
                   "音频长任务保活", "定位长任务保活", "自动重连隧道",
-                  "AppIcon({ kind: 'back', iconSize: 20, color: Color2.label })",
-                  ".width(42)", ".height(42)",
+                  "AppIcon({ kind: 'arrowLeft', iconSize: 22, color: Color2.label })",
+                  ".width(40)", ".height(40)",
                   "this.onKeepAliveChange(value, this.keepAliveLocation);",
                   "this.onKeepAliveChange(this.keepAliveAudio, value);"):
         assert token in settings, f"SettingsPage.ets 缺少 {token}"
@@ -441,8 +441,8 @@ def test_harmony_index_migrates_legacy_and_applies_immediately():
 
 def test_version_0_2_7_and_manuals_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000013' in app
-    assert '"versionName": "0.2.12"' in app
+    assert '"versionCode": 1000014' in app
+    assert '"versionName": "0.2.13"' in app
     doc1 = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8E", "keep_alive_audio", "keep_alive_location",
                   "音频 + 定位", "状态栏定位图标", "不上报", "错误码", "回弹",

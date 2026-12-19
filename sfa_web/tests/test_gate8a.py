@@ -121,11 +121,12 @@ def test_settings_page_removed_diag_and_unbind():
         assert gone not in src, f"设置页仍含已删除项 {gone}"
     assert "解除隧道绑定" in src and "private confirmUnbind(): void" in src
     assert "AlertDialog.show" in src
-    # Gate 8E：纯图标返回按钮（42×42 浅底圆角），无顶栏大标题
+    # Gate 10G：纯左箭头图标返回（无按钮外壳，保留 40×40 点击热区），无顶栏大标题
     assert "Text('设置')" not in src
     assert "Text('返回')" not in src
-    assert "AppIcon({ kind: 'back'" in src
-    assert ".width(42)" in src and ".height(42)" in src
+    assert "AppIcon({ kind: 'arrowLeft', iconSize: 22, color: Color2.label })" in src
+    assert ".width(40)" in src and ".height(40)" in src
+    assert ".backgroundColor(Color.Transparent)" in src
     assert ".onClick(() => { this.onBack(); })" in src
 
 

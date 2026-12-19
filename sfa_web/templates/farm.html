@@ -2,132 +2,201 @@
 {% block title %}自动种植 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 9C：状态提示条移到顶部控制卡片上方（与服务状态页统一），控制卡单行紧凑排布 #}
-<div class="live action-live farm-status-strip" id="live">正在读取服务端状态…</div>
-
-{# Gate 8C 顶部控制卡：标题 + 状态徽章 + 右侧操作按钮组 #}
-<section class="panel action-bar" id="farmActionBar">
-  <div class="panel-body action-bar-body">
-    <div class="action-main">
-      <div class="action-title-row">
-        <h2>自动种植</h2>
-        <span class="badge" id="task-badge">未运行</span>
+{# Gate 10G：以连接向导页为视觉标杆 —— 顶部主控卡合并实时倒计时条；
+   种植参数 / 花园订单左右等高；全部布尔项升级为 Toggle Switch；底部识别管理单行紧凑。 #}
+<div class="farm-page">
+  <section class="panel action-bar" id="farmActionBar">
+    <div class="panel-body action-bar-body">
+      <div class="action-main">
+        <div class="action-title-row">
+          <h2>自动种植</h2>
+          <span class="badge" id="task-badge">未运行</span>
+        </div>
+        <div class="live action-live farm-status-strip" id="live">正在读取服务端状态…</div>
       </div>
-    </div>
-    <div class="action-controls">
-      <button class="btn ghost" id="btn-redetect">重新检测地块</button>
-      <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
-      <button class="btn start" id="btn-toggle" disabled>开始种植</button>
-    </div>
-  </div>
-</section>
-
-<div class="two-col">
-  {# 区块 1：种植参数 #}
-  <section class="panel">
-    <div class="panel-head">
-      <h2>种植参数</h2>
-      <span class="spacer"></span>
-      <span class="badge" id="seed-state">请选择作物</span>
-      <button class="btn ghost sm" id="btn-view-seed">查看</button>
-    </div>
-    <div class="panel-body">
-      <div class="form-grid">
-        <div class="field">
-          <label for="f-crop">循环作物</label>
-          <select id="f-crop">
-            <option value="">请选择作物</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="f-minutes">成熟时间（分钟）</label>
-          <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
-        </div>
-        <div class="field">
-          <label for="f-interval">点击间隔（毫秒）</label>
-          <input type="number" id="f-interval" min="50" max="3000" step="50" value="600" class="mono">
-          <span class="tip">可设 50～3000；低于 200 请先观察手机是否漏点</span>
-        </div>
-        <div class="field">
-          <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
-          <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600" class="mono">
-        </div>
-        <div class="field">
-          <label for="f-custom">自定义作物名称</label>
-          <input type="text" id="f-custom" maxlength="30" placeholder="自定义作物名称">
-        </div>
-        <div class="field">
-          <label>播种图标</label>
-          <button class="btn ghost" id="btn-capture">采集播种图标</button>
-          <span class="tip" id="seed-tip">采集后用于识别作物栏位置</span>
-        </div>
+      <div class="action-controls">
+        <button class="btn ghost" id="btn-redetect">重新检测地块</button>
+        <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
+        <button class="btn start" id="btn-toggle" disabled>开始种植</button>
       </div>
     </div>
   </section>
 
-  {# 区块 2：花园订单 #}
+  <div class="two-col farm-pair">
+    {# 区块 1：种植参数 #}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>种植参数</h2>
+        <span class="spacer"></span>
+        <span class="badge" id="seed-state">请选择作物</span>
+        <button class="btn ghost sm" id="btn-view-seed">查看</button>
+      </div>
+      <div class="panel-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="f-crop">循环作物</label>
+            <select id="f-crop">
+              <option value="">请选择作物</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-minutes">成熟时间（分钟）</label>
+            <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
+          </div>
+          <div class="field">
+            <label for="f-interval">点击间隔（毫秒）</label>
+            <input type="number" id="f-interval" min="50" max="3000" step="50" value="600" class="mono">
+            <span class="tip">可设 50～3000；低于 200 请先观察手机是否漏点</span>
+          </div>
+          <div class="field">
+            <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
+            <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600" class="mono">
+          </div>
+          <div class="field">
+            <label for="f-custom">自定义作物名称</label>
+            <input type="text" id="f-custom" maxlength="30" placeholder="自定义作物名称">
+          </div>
+          <div class="field">
+            <label>播种图标</label>
+            <button class="btn ghost" id="btn-capture">采集播种图标</button>
+            <span class="tip" id="seed-tip">采集后用于识别作物栏位置</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    {# 区块 2：花园订单 #}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>花园订单</h2>
+        <span class="spacer"></span>
+        <span class="badge" id="order-state">订单数量尚未清点</span>
+        <button class="btn ghost sm" id="btn-count-orders">清点订单</button>
+      </div>
+      <div class="panel-body">
+        <div class="form-grid">
+          <div class="field">
+            <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
+            <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500" class="mono">
+          </div>
+          <div class="field">
+            <label for="f-order-interval">订单点击间隔（毫秒）</label>
+            <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600" class="mono">
+            <span class="tip">可设 50～3000；默认 600 毫秒</span>
+          </div>
+        </div>
+        <div class="farm-rows">
+          <label class="setting-row" for="o-order-auto">
+            <span class="setting-row-text">
+              <span class="setting-row-title">自动提交订单<i class="q" title="关闭后只清点与读倒计时，绝不提交订单">?</i></span>
+              <span class="setting-row-desc">关闭后只清点与读倒计时，不提交订单</span>
+            </span>
+            <span class="toggle">
+              <input type="checkbox" id="o-order-auto" checked>
+              <span class="toggle-track"></span>
+            </span>
+          </label>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  {# 区块 3：运行选项（7 项 Toggle Switch） #}
   <section class="panel">
     <div class="panel-head">
-      <h2>花园订单</h2>
+      <h2>运行选项</h2>
       <span class="spacer"></span>
-      <span class="badge" id="order-state">订单数量尚未清点</span>
-      <button class="btn ghost sm" id="btn-count-orders">清点订单</button>
+      <span class="hint">改动即时自动保存并同步手机端</span>
     </div>
     <div class="panel-body">
-      <div class="form-grid">
-        <div class="field">
-          <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
-          <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500" class="mono">
-        </div>
-        <div class="field">
-          <label for="f-order-interval">订单点击间隔（毫秒）</label>
-          <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600" class="mono">
-          <span class="tip">可设 50～3000；默认 600 毫秒</span>
-        </div>
+      <div class="farm-rows farm-rows-grid">
+        <label class="setting-row" for="o-device-batch">
+          <span class="setting-row-text">
+            <span class="setting-row-title">设备端批量点击<i class="q" title="一条命令最多 24 次；暂停在本组结束后生效">?</i></span>
+            <span class="setting-row-desc">一条命令最多 24 次；暂停在本组结束后生效</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-device-batch" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="o-auto-open">
+          <span class="setting-row-text">
+            <span class="setting-row-title">自动打开鸿蒙星空<i class="q" title="需要手机解锁">?</i></span>
+            <span class="setting-row-desc">需要手机解锁</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-auto-open" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="o-auto-recover">
+          <span class="setting-row-text">
+            <span class="setting-row-title">异常后自动恢复<i class="q" title="异常后自动重试一轮">?</i></span>
+            <span class="setting-row-desc">异常后自动重试一轮</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-auto-recover" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="o-close-star">
+          <span class="setting-row-text">
+            <span class="setting-row-title">等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span>
+            <span class="setting-row-desc">等待期间关闭星空并熄屏省电</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-close-star">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="o-slow-mode">
+          <span class="setting-row-text">
+            <span class="setting-row-title">慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span>
+            <span class="setting-row-desc">降低点击频率以兼容低端机</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-slow-mode">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="o-grid-beta">
+          <span class="setting-row-text">
+            <span class="setting-row-title">地块视觉补识别（beta）<i class="q" title="满作物遮挡时用轻量网格分类器补识别地块，减少 15/16 抖动">?</i></span>
+            <span class="setting-row-desc">满作物遮挡时补识别地块，减少 15/16 抖动</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-grid-beta" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="o-cloud-vlm">
+          <span class="setting-row-text">
+            <span class="setting-row-title">云端视觉模型辅助定位<i class="q" title="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用">?</i></span>
+            <span class="setting-row-desc">原生定位失败时按需调用云端视觉 API</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="o-cloud-vlm" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
       </div>
-      <div class="opt-grid" style="margin-top:14px">
-        <label class="opt"><input type="checkbox" id="o-order-auto" checked>
-          <span>自动提交订单<i class="q" title="关闭后只清点与读倒计时，绝不提交订单">?</i></span></label>
+      <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>尚未在「设置 → 系统设置」配置云端视觉 API，该项开启后暂不会生效。</p>
+      <p class="hint farm-lock-hint" id="close-star-lock-hint">开启「等待时关闭星空」后将在等待期关闭星空并熄屏省电（需手机关闭锁屏密码）；若手机设有锁屏密码，请取消勾选以保持常亮等待（注意 OLED 长时间常亮存在烧屏风险）。</p>
+    </div>
+  </section>
+
+  {# 二级入口：识别与定位管理保持单行紧凑卡片 #}
+  <section class="panel secondary-entry">
+    <div class="panel-body">
+      <div class="entry-text">
+        <b>识别与定位管理</b>
+        <span class="hint">共享识别模板、新设备体检、页面基准重识别、四角校准与已保存样本框选</span>
       </div>
+      <a class="btn ghost sm" id="btn-recognition" href="/app/recognition">识别与定位管理 / 查看已保存样本与框选</a>
     </div>
   </section>
 </div>
-
-{# 区块 3：运行选项 #}
-<section class="panel">
-  <div class="panel-head"><h2>运行选项</h2></div>
-  <div class="panel-body">
-    <div class="opt-grid">
-      <label class="opt"><input type="checkbox" id="o-device-batch" checked>
-        <span>设备端批量点击<i class="q" title="一条命令最多 24 次；暂停在本组结束后生效">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-auto-open" checked>
-        <span>自动打开鸿蒙星空<i class="q" title="需要手机解锁">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-auto-recover" checked>
-        <span>异常后自动恢复<i class="q" title="异常后自动重试一轮">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-close-star">
-        <span>等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-slow-mode">
-        <span>慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-grid-beta" checked>
-        <span>地块视觉补识别（beta）<i class="q" title="满作物遮挡时用轻量网格分类器补识别地块，减少 15/16 抖动">?</i></span></label>
-      <label class="opt"><input type="checkbox" id="o-cloud-vlm" checked>
-        <span>云端视觉模型辅助定位<i class="q" title="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用">?</i></span></label>
-    </div>
-    <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>尚未在「设置 → 系统设置」配置云端视觉 API，该项开启后暂不会生效。</p>
-    <p class="hint farm-lock-hint" id="close-star-lock-hint">开启「等待时关闭星空」后将在等待期关闭星空并熄屏省电（需手机关闭锁屏密码）；若手机设有锁屏密码，请取消勾选以保持常亮等待（注意 OLED 长时间常亮存在烧屏风险）。</p>
-  </div>
-</section>
-
-{# 二级入口：识别与定位管理不再占一级菜单，收为自动种植页内的简洁入口 #}
-<section class="panel secondary-entry">
-  <div class="panel-body">
-    <div class="entry-text">
-      <b>识别与定位管理</b>
-      <span class="hint">共享识别模板、新设备体检、页面基准重识别、四角校准与已保存样本框选</span>
-    </div>
-    <a class="btn ghost sm" id="btn-recognition" href="/app/recognition">识别与定位管理 / 查看已保存样本与框选</a>
-  </div>
-</section>
 {% endblock %}
 
 {% block script %}

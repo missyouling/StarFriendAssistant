@@ -1,8 +1,7 @@
-import { Color2, Type, Radius, Space } from '../common/Theme';
+import { Color2, Type, Radius } from '../common/Theme';
 import { LogLine } from '../model/Models';
-import { AppIcon } from './Icons';
 
-/** 单卡片日志容器：等宽字体、条数统计、暂停滚动与清屏。 */
+/** 单卡片日志容器：等宽字体纯阅读区（Gate 10G：按钮行移至页面顶栏，空间全部留给日志）。 */
 @Component
 export struct LogCard {
   @Prop @Watch('onLinesChanged') lines: LogLine[];
@@ -10,58 +9,9 @@ export struct LogCard {
   private scroller: Scroller = new Scroller();
   /** 列表是否已挂载：未挂载时调 scrollEdge 会抛异常（闪退源之一）。 */
   private mounted: boolean = false;
-  onToggleScroll: () => void = () => {};
-  onClear: () => void = () => {};
-  /** Gate 10E：一键复制当前全部日志到系统剪贴板。 */
-  onCopy: () => void = () => {};
 
   build() {
     Column({ space: 8 }) {
-      Row() {
-        Text(this.lines.length + ' 条 · 上限 500')
-          .fontSize(Type.caption)
-          .fontColor(Color2.labelSecondary)
-          .layoutWeight(1)
-        Row({ space: 6 }) {
-          Button(this.autoScroll ? '暂停滚动' : '恢复滚动')
-            .fontSize(Type.caption)
-            .height(30)
-            .backgroundColor(Color.Transparent)
-            .fontColor(Color2.accent)
-            .borderWidth(1)
-            .borderColor(Color2.hairline)
-            .borderRadius(10)
-            .onClick(() => {
-              this.onToggleScroll();
-            })
-          // Gate 10E：一键复制图标按钮（纯 fill SVG，无 stroke），位于暂停滚动 / 清屏旁
-          Button({ type: ButtonType.Circle }) {
-            AppIcon({ kind: 'copy', iconSize: 15, color: Color2.accent })
-          }
-          .width(30)
-          .height(30)
-          .backgroundColor(Color2.raised)
-          .borderWidth(1)
-          .borderColor(Color2.hairline)
-          .accessibilityText('复制日志')
-          .onClick(() => {
-            this.onCopy();
-          })
-          Button('清屏')
-            .fontSize(Type.caption)
-            .height(30)
-            .backgroundColor(Color.Transparent)
-            .fontColor(Color2.accent)
-            .borderWidth(1)
-            .borderColor(Color2.hairline)
-            .borderRadius(10)
-            .onClick(() => {
-              this.onClear();
-            })
-        }
-      }
-      .width('100%')
-
       List({ scroller: this.scroller }) {
         ForEach(this.lines, (item: LogLine) => {
           ListItem() {

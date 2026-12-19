@@ -565,7 +565,7 @@ input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled { opa
 .qr-plate svg, .qr-plate img { display: block; width: 208px; height: 208px; }
 .qr-box .hint { font-size: 12px; color: var(--label-tertiary); text-align: center; margin: 0; }
 
-/* 键值行 */
+/* 键值行：左侧标签不折行，右侧值允许换行（Gate 10G 修复「升级进度」折行） */
 .meta {
   display: flex;
   align-items: center;
@@ -576,13 +576,21 @@ input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled { opa
   font-size: 13px;
 }
 .meta:last-of-type { border-bottom: 0; }
-.meta > span:first-child { color: var(--label-secondary); }
+.meta > span:first-child {
+  color: var(--label-secondary);
+  white-space: nowrap;
+  flex: none;
+}
 .meta > span:last-child {
   color: var(--label);
   font-variant-numeric: tabular-nums;
   font-family: var(--font-mono);
   font-size: 12.5px;
+  text-align: right;
+  min-width: 0;
 }
+#relStatus { white-space: nowrap; }
+.release-row { margin-top: var(--s3); }
 
 /* 状态徽章：兼容旧类名 .online / .waiting */
 .badge.online { background: var(--ok-soft); color: var(--ok); }
@@ -948,7 +956,57 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .page-list li:nth-child(odd) { background: var(--surface-sunken); }
 .page-list .score { text-align: right; color: var(--label); }
 
-/* 运行日志页：更高的日志视窗 */
+/* ==========================================================================
+   Gate 10G · 自动种植页与运行日志页风格统一（对齐连接向导）
+   ========================================================================== */
+.farm-page { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.action-bar .live.action-live {
+  margin: 0;
+  padding: 7px 11px;
+  border-radius: var(--r-field);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.farm-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+}
+.farm-pair > .panel { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.farm-pair > .panel > .panel-body { flex: 1 1 auto; display: flex; flex-direction: column; }
+.farm-rows { margin-top: auto; padding-top: var(--s3); border-top: 1px solid var(--divider); }
+.farm-rows-grid {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--s6);
+}
+.farm-rows-grid .setting-row { min-height: 50px; }
+@media (max-width: 860px) {
+  .farm-pair { grid-template-columns: 1fr; }
+  .farm-rows-grid { grid-template-columns: 1fr; }
+}
+.farm-rows .setting-row-title .q,
+.farm-rows .setting-row-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 运行日志页（Gate 10G）：卡片圆角与工具栏胶囊对齐连接向导 */
+.logs-page { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.logs-head { flex-wrap: wrap; gap: var(--s2) var(--s3); }
+.log-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+.log-tools .btn.sm { height: 30px; padding: 0 12px; border-radius: var(--r-pill); }
+.log-tools .log-copy-btn,
+.log-tools .log-clear-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-sunken);
+}
 .logs-tall { max-height: 56vh; min-height: 220px; }
 
 @media (max-width: 860px) {
@@ -1217,97 +1275,83 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 
 /* ==========================================================================
-   Gate 7C · Uptime Kuma 风格心跳延迟条（Web 连接页）
+   Gate 10G · 实时监测双图（CPU / 延迟心跳 RTT 并排平滑面积折线）
+   设计：以连接向导页为标杆 —— 14px 卡片圆角、极细描边、语义胶囊徽标。
    ========================================================================== */
-.hb-panel { margin-top: var(--s3); }
-.hb-head {
-  display: flex;
-  align-items: baseline;
+.monitor-plots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s3);
-  flex-wrap: wrap;
-  margin-bottom: var(--s2);
+  align-items: stretch;
 }
-.hb-title { font-size: 12px; color: var(--label-secondary); }
-.hb-metric { font-size: 12px; color: var(--label); font-weight: 600; }
-.hb-metric.muted { color: var(--label-tertiary); font-weight: 400; }
-.hb-bars {
+.plot-card {
   display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  /* Gate 10A：心跳竖条容器与上方 CPU 曲线面板严格等高（132 + 8*2 + 1*2 = 150px） */
-  height: 150px;
-  padding: 10px 8px 8px;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s3);
   border-radius: var(--r-field);
   background: var(--surface-sunken);
   border: 1px solid var(--divider);
-  overflow: hidden;
 }
-.hb-bars .hb-bar {
-  display: block;
-  flex: 1 1 0;
-  min-width: 3px;
-  max-width: 11px;
-  height: 100%;            /* Gate 8C 修复：空 span 必须显式给高度，否则高度塌陷为 0 不可见 */
-  border-radius: 2px;
-  background: var(--label-tertiary);
-  opacity: .75;
-  transition: opacity .12s linear, filter .12s linear;
-}
-.hb-bars .hb-bar.ok { background: var(--ok); opacity: .92; }
-.hb-bars .hb-bar.warn { height: 66%; background: var(--gold); opacity: .95; }
-.hb-bars .hb-bar.down { height: 36%; background: var(--danger); opacity: .95; }
-.hb-bars .hb-bar.empty { height: 100%; background: var(--divider); opacity: 1; }
-.hb-bars .hb-bar:hover { opacity: 1; filter: brightness(1.08); }
-.hb-foot {
+.plot-head {
   display: flex;
-  justify-content: space-between;
-  margin-top: 5px;
-  font-size: 10.5px;
-  color: var(--label-tertiary);
-  font-variant-numeric: tabular-nums;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  min-height: 24px;
 }
-
+.plot-head .spacer { flex: 1; }
+.plot-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--label-secondary);
+  white-space: nowrap;
+}
+.plot-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-raised);
+  color: var(--label);
+  border: 1px solid var(--hairline);
+}
+.plot-pill.accent { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.plot-pill.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.plot-pill.warn { color: var(--gold); background: var(--gold-soft); border-color: transparent; }
+.plot-pill.danger { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+.plot-pill.muted { color: var(--label-secondary); background: transparent; }
+.plot-card .canvas-wrap { padding: 0; background: transparent; border: 0; }
+.plot-card .canvas-wrap canvas { height: 128px; }
+@media (max-width: 720px) {
+  .monitor-plots { grid-template-columns: 1fr; }
+}
 
 /* ==========================================================================
-   Gate 8B · 服务状态默认主页（与 App ConnectTab 同层级 / 同配色 / 同语言）
-   设计立场：安静仪表盘 —— 只让「CPU 曲线 + 心跳延迟条」作为唯一的视觉记忆点，
-   其余信息全部收进 surface + hairline 的同一种卡片语法里，不加装饰性渐变。
+   Gate 8B / 10G · 服务状态默认主页
+   Gate 10G 重排：顶部统一概览卡 → 实时监测双图 → 底部并排等高两卡。
    ========================================================================== */
-.status-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr);
-  gap: var(--s4);
-  align-items: stretch;
-}
-.status-main,
-.status-side {
+.status-page {
   display: flex;
   flex-direction: column;
   gap: var(--s4);
   min-width: 0;
-  height: 100%;
 }
-/* 两列最后一张卡片自动吃掉剩余高度，保证同一网格底边严格齐平 */
-.status-main > .panel:last-of-type,
-.status-side > .panel:last-child {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-}
-@media (max-width: 1080px) {
-  .status-layout { grid-template-columns: 1fr; }
-  .status-main, .status-side { height: auto; }
-  .status-main > .panel:last-of-type,
-  .status-side > .panel:last-child { flex: 0 0 auto; }
-}
-
 .status-hero .panel-body { display: flex; flex-direction: column; gap: var(--s3); }
 .hero-line {
   display: flex;
   align-items: center;
-  gap: var(--s3);
+  gap: var(--s2) var(--s3);
   min-width: 0;
+  flex-wrap: wrap;
 }
+.hero-line .spacer { flex: 1 1 auto; }
 .hero-dot {
   width: 10px;
   height: 10px;
@@ -1320,43 +1364,70 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .hero-dot.wait { background: var(--gold); box-shadow: 0 0 0 4px var(--gold-soft); }
 .hero-title {
   margin: 0;
-  flex: 1;
   min-width: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -.01em;
   color: var(--label);
+  white-space: nowrap;
 }
+.task-strip-inline {
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 100%;
+}
+.task-strip-inline .task-pulse { width: 6px; height: 6px; }
+
 .status-cols {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--s3);
   padding-top: var(--s3);
   border-top: 1px solid var(--divider);
 }
 .status-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.status-col .k { font-size: 11.5px; color: var(--label-tertiary); }
-/* Gate 10A：第一张状态卡三栏数值字号与第二张任务指标卡 stat-value（20px）严格一致 */
+.status-col .k { font-size: 11.5px; color: var(--label-tertiary); white-space: nowrap; }
 .status-col .v {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--label-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .status-col .v.ok { color: var(--ok); }
 .status-col .v.bad { color: var(--danger); }
+.status-col .v.warn { color: var(--gold); }
+.status-col .v:empty { min-height: 1em; }
+.status-col .stat-sub { font-size: 10.5px; }
+@media (max-width: 860px) {
+  .status-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .status-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
-.status-main .stat-row .stat-value { font-size: 20px; }
-.status-main .stat-value.ok { color: var(--ok); }
-.status-main .stat-value.bad { color: var(--danger); }
-/* Gate 10B：三色负载 busy（橙） */
-.status-main .stat-value.warn { color: var(--gold); }
-.status-main .stat-value:empty { min-height: 1em; }
+.kpi-grid.kpi-five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 720px) {
+  .kpi-grid.kpi-five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
-.kpi-grid.kpi-six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-@media (max-width: 640px) {
-  .kpi-grid.kpi-six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.status-bottom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s4);
+  align-items: stretch;
+}
+.status-bottom > .panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.status-bottom > .panel > .panel-body { flex: 1 1 auto; }
+@media (max-width: 1080px) {
+  .status-bottom { grid-template-columns: 1fr; }
 }
 
 .task-strip {

@@ -3,8 +3,8 @@ import { AppIcon } from './Icons';
 
 /**
  * 设置页（Gate 8E 精修 + Gate 10D 解绑 + Gate 10E 精简）：
- *  - 去掉顶部大标题「设置」，左上角仅保留纯图标返回按钮（42×42 柔和浅底圆角，
- *    纯 fill ic_back.svg，热区 >= 40×40vp），点击稳定返回连接页；
+ *  - 去掉顶部大标题「设置」，左上角仅保留纯图标返回（Gate 10G：去掉按钮背景与边框，
+ *    直接呈现纯 fill 左箭头 ic_arrow_left.svg，保留 40×40 点击热区），点击稳定返回连接页；
  *  - 卡片顺序：调试地址与端口 → 后台保活与自动重连（主题切换已迁至连接页右上角日月图标）；
  *  - 最底部独立通栏全宽「解除隧道绑定」按钮（不在任何卡片内，柔和危险色风格 + 二次确认弹窗），
  *    确认后由上层调用服务端解绑、停隧道与保活、置 desired_tunnel_on=false、清除本地凭证。
@@ -46,18 +46,16 @@ export struct SettingsPage {
 
   build() {
     Column() {
-      // 顶栏：仅纯返回图标（无文字、无大标题），点击热区 42×42 且不被滚动区遮挡
+      // Gate 10G：顶栏仅纯左箭头图标，去掉圆圈/按钮背景与边框（保留 40×40 点击热区）
       Row() {
         Row() {
-          AppIcon({ kind: 'back', iconSize: 20, color: Color2.label })
+          AppIcon({ kind: 'arrowLeft', iconSize: 22, color: Color2.label })
         }
-        .width(42)
-        .height(42)
+        .width(40)
+        .height(40)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .borderRadius(Radius.field)
-        .backgroundColor(Color2.raised)
-        .border({ width: 1, color: Color2.hairline })
+        .backgroundColor(Color.Transparent)
         .accessibilityText('返回连接页')
         .hitTestBehavior(HitTestMode.Block)
         .onClick(() => { this.onBack(); })

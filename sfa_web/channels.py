@@ -15,7 +15,7 @@ from . import db, tunnel
 APP_CHANNEL = "app"
 FRP_CHANNEL = "frp"
 APP_QUOTA_LIMIT = 100
-CHANNEL_LABELS = {"app": "App", "frp": "frp助手", "": "未选择"}
+CHANNEL_LABELS = {"app": "通道 A · 星空助手", "frp": "通道 B · frp助手", "": "未选择"}
 
 
 def channel_of(user_id: int) -> str:
@@ -32,6 +32,19 @@ def set_channel(user_id: int, channel: str) -> str:
 
 def channel_label(channel: str) -> str:
     return CHANNEL_LABELS.get(channel or "", "未选择")
+
+
+def channel_label_for_device(channel: str, device: dict[str, Any] | None) -> str:
+    """Gate 10G：存量已绑定 App 设备未写 active_channel 时，按心跳版本兜底显示通道 A。"""
+    if channel:
+        return channel_label(channel)
+    try:
+        code = int((device or {}).get("app_version_code") or 0)
+    except (TypeError, ValueError):
+        code = 0
+    if code > 0:
+        return CHANNEL_LABELS["app"]
+    return channel_label("")
 
 
 def app_quota_used() -> int:

@@ -392,7 +392,7 @@ def test_metrics_expose_three_color_fields(client, helpers):
         assert token_ in js, f"monitor.js 缺少 {token_}"
     assert "水位限流" not in js
     css = _static("app.css")
-    assert ".status-main .stat-value.warn" in css
+    assert ".status-col .v.warn" in css
     assert ".stat-sub.bad" in css
 
 

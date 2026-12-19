@@ -145,8 +145,8 @@ def test_harmony_connect_labels_colors_and_memory_units():
 def test_web_status_labels_colors_no_dot_and_memory_only_mb(client, helpers):
     _register_bound(client, helpers, "g8d-web@example.com")
     body = client.get("/app/status").text
-    for label in ("绑定状态", "隧道状态", "服务端", "在线人数", "活动任务", "业务状态",
-                  "本次时长", "累计时长", "下行流量", "累计流量", "CPU 占用", "内存占用"):
+    for label in ("绑定状态", "隧道状态", "在线人数", "活动任务", "业务状态",
+                  "本次时长", "累计时长", "下行流量", "累计流量", "内存占用"):
         assert label in body, f"状态页缺少文案 {label}"
     for gone in ("本次在线时长", "累计在线时长", "本次下行流量", "累计下行流量",
                  "本次下行（服务端→客户端）"):
@@ -157,11 +157,10 @@ def test_web_status_labels_colors_no_dot_and_memory_only_mb(client, helpers):
     # 已绑定用户：绑定状态绿；未启动/离线为红
     assert 'class="v ok" id="stateBind"' in body
     assert 'class="v bad" id="stateLocal"' in body
-    assert 'class="v bad" id="stateServer"' in body
-    # 业务状态默认纯文字「已停止」红色
-    assert 'class="stat-value bad" id="monBusiness">已停止<' in body
-    assert '<span class="stat-value mono bad" id="monOnline">0<' in body
-    assert '<span class="stat-value mono bad" id="monParallel"' in body
+    # 业务状态默认纯文字「已停止」红色（Gate 10G 合并进顶部概览卡，统一 .v 样式）
+    assert 'class="v bad" id="monBusiness">已停止<' in body
+    assert '<span class="v mono bad" id="monOnline">0<' in body
+    assert '<span class="v mono bad" id="monParallel"' in body
     assert "0 / 20<" in body, "Gate 9C：活动任务分母同步显示系统设置并行上限（默认 20）"
 
 
@@ -189,7 +188,8 @@ def test_web_js_unified_status_colors_and_memory_format():
     assert "'v ' + (ok ? 'ok' : 'bad')" in connect
     assert "setState('stateBind', bound ? '已绑定' : '未绑定', bound)" in connect
     assert "setState('stateLocal', online ? '运行中' : '未启动', online)" in connect
-    assert "setState('stateServer', online ? '在线' : '离线', online)" in connect
+    # Gate 10G：服务端状态格已并入顶部概览卡，不再单独渲染 stateServer
+    assert "stateServer" not in connect
 
 
 # ================================================================ 4) Web 去大标题 + 卡片底部对齐
@@ -214,13 +214,13 @@ def test_web_topbar_removed_heading_and_rail_baseline():
 
 def test_web_cards_stretch_equal_bottom_in_grids():
     css = _text(ROOT / "sfa_web" / "static" / "app.css")
-    status = _block(css, ".status-layout {")
+    # Gate 10G：状态页底部两卡并排等高（.status-bottom）
+    status = _block(css, ".status-bottom {")
     assert "align-items: stretch" in status
-    main_side = _block(css, ".status-main,")
-    assert "height: 100%" in main_side
-    last_card = _block(css, ".status-main > .panel:last-of-type,")
-    assert "flex: 1 1 auto" in last_card
-    assert "flex-direction: column" in last_card
+    bottom_child = _block(css, ".status-bottom > .panel {")
+    assert "display: flex" in bottom_child and "flex-direction: column" in bottom_child
+    bottom_body = _block(css, ".status-bottom > .panel > .panel-body {")
+    assert "flex: 1 1 auto" in bottom_body
     two_col = _block(css, ".two-col {")
     assert "align-items: stretch" in two_col
     two_child = _block(css, ".two-col > .panel,")
@@ -246,8 +246,8 @@ def test_web_menu_pages_have_no_big_heading(client, helpers):
 # ================================================================ 5) 版本 / 手册
 def test_version_0_2_6():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000013' in app
-    assert '"versionName": "0.2.12"' in app
+    assert '"versionCode": 1000014' in app
+    assert '"versionName": "0.2.13"' in app
 
 
 def test_manual_01_synced_for_gate8d():

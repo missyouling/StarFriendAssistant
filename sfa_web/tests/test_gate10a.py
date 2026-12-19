@@ -115,23 +115,19 @@ def test_status_page_font_sizes_and_equal_height_hb_panel(client, helpers):
     body = client.get("/app/status").text
     assert 'id="statusHero"' in body and 'id="taskStatusPanel"' in body
     css = _static("app.css")
+    # Gate 10G：概览卡合并为 5 项等宽指标格，统一 .status-col .v 字号
     col_v = css[css.index(".status-col .v {"):]
     col_v = col_v[:col_v.index("}")]
-    assert "font-size: 20px" in col_v, "第一张状态卡数值字号必须与第二张任务指标卡一致（20px）"
-    assert "font-weight: 600" in col_v
-    stat_value = css[css.index(".status-main .stat-row .stat-value {"):]
-    stat_value = stat_value[:stat_value.index("}")]
-    assert "font-size: 20px" in stat_value
-    # 心跳竖条容器与 CPU 曲线面板等高：132px canvas + 8*2 padding + 1*2 border = 150px
-    canvas = css[css.index(".canvas-wrap canvas {"):]
-    canvas = canvas[:canvas.index("}")]
-    assert "height: 132px" in canvas
-    bars = css[css.index(".hb-bars {"):]
-    bars = bars[:bars.index("}")]
-    assert "height: 150px" in bars, "心跳竖条容器必须与 CPU 曲线面板等高（150px）"
-    wrap = css[css.index(".canvas-wrap {"):]
-    wrap = wrap[:wrap.index("}")]
-    assert "padding: var(--s2)" in wrap and "border: 1px solid var(--divider)" in wrap
+    assert "font-size: 18px" in col_v and "font-weight: 600" in col_v
+    cols = css[css.index(".status-cols {"):]
+    cols = cols[:cols.index("}")]
+    assert "repeat(5, minmax(0, 1fr))" in cols
+    # 双图并排等宽 128px 平滑面积折线（废弃竖条栅栏）
+    plots = css[css.index(".monitor-plots {"):]
+    plots = plots[:plots.index("}")]
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in plots
+    assert "height: 128px" in css
+    assert ".hb-bars" not in css
 
 
 def test_metrics_session_down_bytes_never_dash(client, helpers):

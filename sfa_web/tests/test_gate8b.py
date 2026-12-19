@@ -153,35 +153,29 @@ def test_recognition_is_secondary_entry_from_farm(client, helpers):
 def test_status_page_matches_app_connect_hierarchy(client, helpers):
     _register(client, helpers, "g8b-status@example.com", bind=True)
     body = client.get("/app/status").text
-    # 顶部状态主卡：绑定状态 / 隧道状态 / 服务端
+    # Gate 10G：顶部统一概览卡 —— 单行顶栏（隧道在线 + 任务倒计时胶囊）+ 5 项等宽指标格
     for marker in ('id="statusHero"', 'id="stateTitle"', 'id="stateBind"',
-                   'id="stateLocal"', 'id="stateServer"'):
-        assert marker in body, f"状态主卡缺少 {marker}"
-    for label in ("绑定状态", "隧道状态", "服务端"):
+                   'id="stateLocal"', 'id="taskStatusPanel"', 'id="monOnline"',
+                   'id="monParallel"', 'id="monBusiness"'):
+        assert marker in body, f"状态概览卡缺少 {marker}"
+    for label in ("绑定状态", "隧道状态", "在线人数", "活动任务", "业务状态"):
         assert label in body
-    # 任务指标三栏卡（Gate 8D：业务状态纯文字无指示灯）
-    for marker in ('id="taskStatusPanel"', 'id="monOnline"', 'id="monParallel"',
-                   'id="monBusiness"'):
-        assert marker in body, f"任务指标卡缺少 {marker}"
     assert 'id="monBusinessDot"' not in body
-    for label in ("在线人数", "活动任务", "业务状态"):
-        assert label in body
-    # 统一监测面板：仅 CPU 曲线 + 心跳延迟条 + 6 项 KPI
-    for marker in ('id="monitorPanel"', 'id="monCanvas"', 'id="hbPanel"', 'id="hbBars"',
+    # 统一监测面板：CPU + 延迟心跳并排双图 + 5 项紧凑数据卡
+    for marker in ('id="monitorPanel"', 'id="monCanvas"', 'id="hbPanel"', 'id="hbCanvas"',
                    'id="hbRtt"', 'id="hbUptime"', 'id="monSessionValue"', 'id="monTotal"',
-                   'id="monSessionDown"', 'id="monDown"', 'id="monCpu"', 'id="monMem"'):
+                   'id="monSessionDown"', 'id="monDown"', 'id="monCpuLegend"', 'id="monMem"'):
         assert marker in body, f"监测面板缺少 {marker}"
-    for label in ("本次时长", "累计时长", "下行流量", "累计流量",
-                  "CPU 占用", "内存占用"):
-        assert label in body, f"KPI 缺少 {label}"
-    # 仅 CPU 曲线：内存不得再有图例/曲线文案
+    for label in ("本次时长", "累计时长", "下行流量", "累计流量", "内存占用",
+                  "服务端 CPU", "延迟心跳 RTT"):
+        assert label in body, f"监测面板缺少文案 {label}"
     assert "服务端 CPU 实时曲线" in body
     assert "内存实时曲线" not in body
     assert 'id="monMemLegend"' not in body
     assert 'swatch gold' not in body
-    # Gate 9C：实时任务状态提示条移到主内容区最上方（状态主卡之前）
+    # 实时任务状态提示条合并进顶部概览卡单行顶栏（位于监测面板之前）
     assert 'id="taskStrip"' in body
-    assert body.index('id="taskStrip"') < body.index('id="statusHero"')
+    assert body.index('id="statusHero"') < body.index('id="taskStrip"')
     assert body.index('id="taskStrip"') < body.index('id="monitorPanel"')
     # Gate 10C：远程升级 + 紧凑设备信息卡（扫码绑定已迁至连接向导）
     for marker in ('id="clientReleasePanel"', 'id="btnPushUpgrade"', 'id="deviceInfoPanel"',
@@ -199,7 +193,10 @@ def test_status_page_matches_app_connect_hierarchy(client, helpers):
 
 def test_status_page_monitor_js_draws_cpu_only_and_paints_task_strip():
     js = _text(ROOT / "sfa_web" / "static" / "monitor.js")
-    assert "drawSeries(history, function (p) { return Number(p.cpu_pct)" in js
+    # Gate 10G：平滑渐变面积折线（drawAreaChart），CPU 与 RTT 双图
+    assert "function drawAreaChart(" in js
+    assert "drawAreaChart(canvas, ctx, series" in js
+    assert "drawAreaChart(hbCanvas, hbCtx, series" in js
     assert "memMax" not in js
     assert "paintHeartbeats" in js
     assert "taskStrip" in js and "taskAction" in js

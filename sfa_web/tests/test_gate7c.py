@@ -150,18 +150,20 @@ def test_heartbeat_level_thresholds():
 
 def test_web_monitor_has_uptime_bars_and_no_mem_curve():
     html = _text(ROOT / "sfa_web" / "templates" / "status.html")
-    for marker in ('id="hbBars"', 'id="hbRtt"', 'id="hbUptime"', 'id="hbPanel"'):
-        assert marker in html, f"连接页缺少心跳条节点 {marker}"
+    # Gate 10G：竖条栅栏废弃，延迟心跳改为与 CPU 并排的平滑面积折线（hbCanvas）
+    for marker in ('id="hbCanvas"', 'id="hbRtt"', 'id="hbUptime"', 'id="hbPanel"'):
+        assert marker in html, f"连接页缺少心跳图节点 {marker}"
     assert 'id="monMemLegend"' not in html, "内存图例应已移除"
     assert "服务端 CPU 实时曲线" in html
+    assert "延迟心跳 RTT 实时曲线" in html
     assert "CPU 与内存实时曲线" not in html
 
     js = _text(ROOT / "sfa_web" / "static" / "monitor.js")
     for token in ("paintHeartbeats", "heartbeat_history", "last_rtt_ms",
-                  "heartbeat_uptime_pct", "hb-bar", "RTT "):
+                  "heartbeat_uptime_pct", "drawAreaChart", "drawHeartbeat", "RTT "):
         assert token in js, f"monitor.js 缺少 {token}"
-    # 曲线只画 CPU：不再读取 mem_pct 参与 drawSeries
-    assert "drawSeries(history, function (p) { return Number(p.mem_pct)" not in js
+    # 曲线只画 CPU 与 RTT：不再读取 mem_pct 参与面积图
+    assert "mem_pct" not in js
     assert "memMax" not in js
     # 内存只在 KPI 以占用量 MB 展示（Gate 8D：不再显示百分比）
     assert "memUsed.toFixed(1) + ' MB'" in js

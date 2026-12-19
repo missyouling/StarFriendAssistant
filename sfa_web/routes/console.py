@@ -122,7 +122,7 @@ async def status_page(request: Request):
         status=status,
         last_seen_text=_fmt_ts(link_device.get("last_seen_at")),
         tunnel_mode=config.frp_auth_mode(),
-        channel_label=channels.channel_label(channel),
+        channel_label=channels.channel_label_for_device(channel, device_row),
         parallel_limit=_parallel_limit(),
         active="status",
     )

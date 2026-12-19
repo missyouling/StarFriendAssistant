@@ -2,128 +2,109 @@
 {% block title %}服务状态 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# 默认主页：与鸿蒙 App 连接页（ConnectTab）完全一致的信息层级与视觉语言。
-   左列：状态主卡 → 任务指标三栏 → 统一实时监测 → 实时任务状态条
-   右列：客户端版本与远程升级 → 设备信息（Gate 10C：扫码绑定已迁至连接向导） #}
-<div class="status-layout">
-  <div class="status-main">
-
-    {# Gate 9C：实时任务状态提示条移到主内容区最上方（醒目条），空闲时自动隐藏 #}
-    <div class="task-strip" id="taskStrip" hidden>
-      <span class="task-pulse" aria-hidden="true"></span>
-      <span class="task-text" id="taskAction">空闲</span>
-    </div>
-
-    {# 1. 顶部状态主卡：隧道在线/离线 + 绑定 / 本地 / 服务端三栏 #}
-    <section class="panel status-hero" id="statusHero">
-      <div class="panel-body">
-        <div class="hero-line">
-          <span class="hero-dot {{ 'on' if status.online else 'wait' }}" id="stateDot" aria-hidden="true"></span>
-          <h2 class="hero-title" id="stateTitle">{{ '隧道在线' if status.online else ('等待手机上线' if bound else '等待扫码绑定') }}</h2>
-          <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
-            <span class="dot"></span><span id="stateBadgeText">{{ '在线' if status.online else ('等待手机上线' if bound else '等待扫码绑定') }}</span>
-          </span>
-        </div>
-        <div class="status-cols">
-          <div class="status-col">
-            <span class="k">绑定状态</span>
-            <span class="v {{ 'ok' if bound else 'bad' }}" id="stateBind">{{ '已绑定' if bound else '未绑定' }}</span>
-          </div>
-          <div class="status-col">
-            <span class="k">隧道状态</span>
-            <span class="v {{ 'ok' if status.online else 'bad' }}" id="stateLocal">{{ '运行中' if status.online else '未启动' }}</span>
-          </div>
-          <div class="status-col">
-            <span class="k">服务端</span>
-            <span class="v {{ 'ok' if status.online else 'bad' }}" id="stateServer">{{ '在线' if status.online else '离线' }}</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    {# 2. 任务指标三栏卡：在线人数 / 活动任务 / 业务状态（绿=正常，红=异常/停止，纯文字无圆点） #}
-    <section class="panel" id="taskStatusPanel">
-      <div class="panel-body">
-        <div class="stat-row">
-          <div class="stat">
-            <span class="stat-label">在线人数</span>
-            <span class="stat-value mono bad" id="monOnline">0</span>
-          </div>
-          <div class="stat">
-            <span class="stat-label">活动任务</span>
-            <span class="stat-value mono bad" id="monParallel" title="系统设置的最大并发任务数；队列繁忙或排队时颜色联动">0 / {{ parallel_limit or 20 }}</span>
-            <span class="stat-sub" id="monParallelSub" hidden></span>
-          </div>
-          <div class="stat">
-            <span class="stat-label">业务状态</span>
-            <span class="stat-value bad" id="monBusiness">已停止</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    {# 3. 统一实时监测面板：仅服务端 CPU 曲线 + 心跳延迟竖条 + 6 项 KPI 数字卡（内存仅数字） #}
-    <section class="panel" id="monitorPanel">
-      <div class="panel-head">
-        <h2>实时监测</h2>
+{# Gate 10G：以连接向导页为全站视觉标杆重排服务状态页。
+   1. 顶部统一概览卡：单行顶栏（隧道在线 + 实时任务倒计时胶囊）+ 一行等宽指标格；
+   2. 实时监测：CPU 与延迟心跳并排双图（平滑渐变面积折线）+ 一行紧凑数据卡；
+   3. 底部并排等高两卡：客户端版本与远程升级 + 设备信息。 #}
+<div class="status-page">
+  <section class="panel status-hero" id="statusHero">
+    <div class="panel-body">
+      <div class="hero-line">
+        <span class="hero-dot {{ 'on' if status.online else 'wait' }}" id="stateDot" aria-hidden="true"></span>
+        <h2 class="hero-title" id="stateTitle">{{ '隧道在线' if status.online else ('等待手机上线' if bound else '等待扫码绑定') }}</h2>
+        <span class="badge {{ 'online' if status.online else 'waiting' }}" id="stateBadge">
+          <span class="dot"></span><span id="stateBadgeText">{{ '在线' if status.online else ('等待手机上线' if bound else '等待扫码绑定') }}</span>
+        </span>
         <span class="spacer"></span>
-        <span class="hint mono" id="monPhase">阶段：--</span>
-        <span class="hint mono" id="monSession">本次时长 00:00:00</span>
+        <div class="task-strip task-strip-inline" id="taskStrip" hidden>
+          <span class="task-pulse" aria-hidden="true"></span>
+          <span class="task-text" id="taskAction">空闲</span>
+        </div>
       </div>
-      <div class="panel-body">
-        <div class="legend">
-          <span class="legend-item"><i class="swatch accent"></i>服务端 CPU <b class="mono" id="monCpuLegend">--%</b></span>
+      <div class="status-cols" id="taskStatusPanel">
+        <div class="status-col">
+          <span class="k">绑定状态</span>
+          <span class="v {{ 'ok' if bound else 'bad' }}" id="stateBind">{{ '已绑定' if bound else '未绑定' }}</span>
         </div>
-        <div class="canvas-wrap">
-          <canvas id="monCanvas" height="132" aria-label="服务端 CPU 实时曲线"></canvas>
+        <div class="status-col">
+          <span class="k">隧道状态</span>
+          <span class="v {{ 'ok' if status.online else 'bad' }}" id="stateLocal">{{ '运行中' if status.online else '未启动' }}</span>
         </div>
-        <div class="hb-panel" id="hbPanel">
-          <div class="hb-head">
-            <span class="hb-title">服务端 ↔ 手机延迟心跳</span>
-            <span class="hb-metric mono" id="hbRtt">RTT -- ms</span>
-            <span class="hb-metric muted mono" id="hbUptime">在线率 --%</span>
-          </div>
-          <div class="hb-bars" id="hbBars" role="img" aria-label="最近心跳延迟竖条"></div>
-          <div class="hb-foot">
-            <span>较早</span>
-            <span id="hbWindow">最近 40 次心跳</span>
-            <span>最新</span>
-          </div>
+        <div class="status-col">
+          <span class="k">在线人数</span>
+          <span class="v mono bad" id="monOnline">0</span>
         </div>
-        <div class="kpi-grid kpi-six">
-          <div class="kpi">
-            <span class="kpi-label">本次时长</span>
-            <span class="kpi-value mono" id="monSessionValue">00:00:00</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">累计时长</span>
-            <span class="kpi-value mono" id="monTotal">00:00:00</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">下行流量</span>
-            <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">—</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">累计流量</span>
-            <span class="kpi-value mono" id="monDown">0 B</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">CPU 占用</span>
-            <span class="kpi-value mono" id="monCpu">0.0 %</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">内存占用</span>
-            <span class="kpi-value mono" id="monMem">0.0 MB</span>
-          </div>
+        <div class="status-col">
+          <span class="k">活动任务</span>
+          <span class="v mono bad" id="monParallel" title="系统设置的最大并发任务数；队列繁忙或排队时颜色联动">0 / {{ parallel_limit or 20 }}</span>
+          <span class="stat-sub" id="monParallelSub" hidden></span>
         </div>
-        <p class="monitor-note">CPU 曲线来自服务端 /api/v1/metrics 实时采样（约 2.5 秒一点，保留最近 60 点）；延迟竖条为每次心跳的真实往返耗时，仅本页在前台时刷新。</p>
+        <div class="status-col">
+          <span class="k">业务状态</span>
+          <span class="v bad" id="monBusiness">已停止</span>
+        </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-  </div>
+  <section class="panel" id="monitorPanel">
+    <div class="panel-head">
+      <h2>实时监测</h2>
+      <span class="spacer"></span>
+      <span class="hint mono" id="monPhase">阶段：--</span>
+      <span class="hint mono" id="monSession">本次时长 00:00:00</span>
+    </div>
+    <div class="panel-body">
+      <div class="monitor-plots">
+        <div class="plot-card" id="cpuPanel">
+          <div class="plot-head">
+            <span class="plot-title">服务端 CPU</span>
+            <span class="spacer"></span>
+            <span class="plot-pill accent mono" id="monCpuLegend">--%</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="monCanvas" height="128" aria-label="服务端 CPU 实时曲线"></canvas>
+          </div>
+        </div>
+        <div class="plot-card" id="hbPanel">
+          <div class="plot-head">
+            <span class="plot-title">延迟心跳 RTT</span>
+            <span class="spacer"></span>
+            <span class="plot-pill ok mono" id="hbRtt">RTT -- ms</span>
+            <span class="plot-pill muted mono" id="hbUptime">在线率 --%</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="hbCanvas" height="128" aria-label="延迟心跳 RTT 实时曲线"></canvas>
+          </div>
+        </div>
+      </div>
+      <div class="kpi-grid kpi-five">
+        <div class="kpi">
+          <span class="kpi-label">本次时长</span>
+          <span class="kpi-value mono" id="monSessionValue">00:00:00</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">累计时长</span>
+          <span class="kpi-value mono" id="monTotal">00:00:00</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">下行流量</span>
+          <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">累计流量</span>
+          <span class="kpi-value mono" id="monDown">0 B</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">内存占用</span>
+          <span class="kpi-value mono" id="monMem">0.0 MB</span>
+        </div>
+      </div>
+      <p class="monitor-note mono" id="hbWindow">最近 0 次心跳</p>
+    </div>
+  </section>
 
-  <div class="status-side">
-    {# 5. 客户端版本与远程升级 #}
+  <div class="status-bottom">
     <section class="panel" id="clientReleasePanel">
       <div class="panel-head">
         <h2>客户端版本与远程升级</h2>
@@ -138,14 +119,13 @@
         <div class="notice" id="relNotice">
           推送安装期间手机端星空助手会被重启，隧道会短暂断开约 10～30 秒后自动重连。请勿在种植执行中升级。
         </div>
-        <div class="row">
+        <div class="row release-row">
           <button class="btn primary-solid" type="button" id="btnPushUpgrade">推送最新客户端到手机</button>
           <span class="hint" id="relHint"></span>
         </div>
       </div>
     </section>
 
-    {# 6. 设备信息（Gate 10C：扫码绑定迁至连接向导；此处仅保留紧凑设备信息与解除绑定） #}
     <section class="panel" id="deviceInfoPanel">
       <div class="panel-head">
         <h2>设备信息</h2>

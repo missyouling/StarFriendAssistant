@@ -132,17 +132,16 @@ def test_logs_page_copy_button_and_no_diag_card(client, helpers):
 def test_status_page_hb_height_strip_top_and_parallel_limit(client, helpers):
     _register(client, helpers, "g9c-status@example.com", bind=True)
     body = client.get("/app/status").text
-    # 提示条位于主内容区最上方（状态主卡之前）
-    assert body.index('id="taskStrip"') < body.index('id="statusHero"')
-    assert body.index('id="taskStrip"') < body.index('id="taskStatusPanel"')
+    # Gate 10G：任务倒计时胶囊合并进顶部概览卡单行顶栏（位于监测面板之前）
+    assert body.index('id="statusHero"') < body.index('id="taskStrip"')
+    assert body.index('id="taskStrip"') < body.index('id="monitorPanel"')
     # 活动任务分母来自系统设置（默认 20）并带副文案位
     assert 'id="monParallel"' in body and "0 / 20<" in body
     assert 'id="monParallelSub"' in body
     css = _static("app.css")
-    bars = css[css.index(".hb-bars {"):]
-    bars = bars[:bars.index("}")]
-    height = int(re.search(r"height:\s*(\d+)px", bars).group(1))
-    assert height >= 48, f"心跳条容器应加高到 48~56px，实际 {height}"
+    # Gate 10G：竖条栅栏废弃，改为并排双图 128px 平滑面积折线
+    assert ".monitor-plots" in css and "height: 128px" in css
+    assert ".hb-bars" not in css
     monitor = _static("monitor.js")
     # Gate 10B：废除水位限流，副文案改由三色负载 queue_state/queue_label 驱动
     assert "max_parallel_tasks" in monitor and "queue_state" in monitor
@@ -157,8 +156,9 @@ def test_status_page_hb_height_strip_top_and_parallel_limit(client, helpers):
 def test_farm_page_strip_top_and_two_new_options(client, helpers):
     _register(client, helpers, "g9c-farm@example.com", bind=True)
     body = client.get("/app/farm").text
-    # 状态提示条移到顶部控制卡上方
-    assert body.index('id="live"') < body.index('id="farmActionBar"')
+    # Gate 10G：实时倒计时条合并进「自动种植」主控卡内部
+    bar = body[body.index('id="farmActionBar"'):]
+    assert bar.index('id="live"') < bar.index('</section>')
     assert 'id="o-grid-beta"' in body and "地块视觉补识别（beta）" in body
     assert 'id="o-cloud-vlm"' in body and "云端视觉模型辅助定位" in body
     assert 'id="cloud-vlm-hint"' in body

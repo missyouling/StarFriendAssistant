@@ -61,7 +61,6 @@
     if (dot) dot.className = 'hero-dot ' + (online ? 'on' : 'wait');
     setState('stateBind', bound ? '已绑定' : '未绑定', bound);
     setState('stateLocal', online ? '运行中' : '未启动', online);
-    setState('stateServer', online ? '在线' : '离线', online);
 
     if (seen) {
       if (data.device && data.device.last_seen_at) {
