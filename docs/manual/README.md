@@ -87,6 +87,9 @@
     该模板只定义 `block body`（已登录只渲染 `block content`）导致主内容区空白。修复为双块定义。
   - **CSP**：`script-src` 增加 `https://static.cloudflareinsights.com`、`connect-src` 增加
     `https://cloudflareinsights.com`，消除 Cloudflare beacon 拦截报错；仍禁 `unsafe-inline` 脚本。
+- **Gate 10F · 2K 深空认证门面（2026-12-19）**：`/login` 与 `/register` 改为独立全屏深空布局
+  （`auth.css` / `cosmos.js` / `auth.js`），2K WebP 背景 + 36s 呼吸缩放 + 鼠标 3D 视差 + 60fps 无缝粒子/光环流粒/流星；
+  左上角「鸿蒙星空助手」字标，右侧 392px 毛玻璃登录卡，深空毛玻璃免责声明弹窗（×/遮罩/Esc/同意）。
   - **App v0.2.12（1000013）**：设置页纯返回图标 + 移除外观主题 + 底部通栏「解除隧道绑定」；
     连接页右上角日/月图标一键切主题；日志页剪贴板复制图标；种植页移除 3 个按钮（Web 保留）；
     实时监测补「在线时长」统计格。

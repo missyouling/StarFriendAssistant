@@ -33,7 +33,12 @@ async def index(request: Request):
 
 @router.get("/login")
 async def login_page(request: Request):
-    return RedirectResponse("/", status_code=303)
+    """Gate 10F：/login 直接渲染深空登录页（200），不再 303 回 /，地址栏与页面一致。"""
+    user = deps.current_user(request)
+    if user:
+        return RedirectResponse("/app", status_code=303)
+    return ui.render(request, "login.html",
+                     registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
 
 @router.post("/login")
@@ -87,7 +92,10 @@ async def login(request: Request):
 @router.get("/register")
 async def register_page(request: Request):
     policy = system_settings.registration_policy()
+    # Gate 10F：支持 ?invite=XXXX 直接预填邀请码（auth.js 同步兜底）
+    invite = str(request.query_params.get("invite") or "").strip().upper()[:32]
     return ui.render(request, "register.html", codes_enabled=True,
+                     invite=invite,
                      registration_enabled=policy["registration_enabled"],
                      invite_required=policy["invite_required"])
 
