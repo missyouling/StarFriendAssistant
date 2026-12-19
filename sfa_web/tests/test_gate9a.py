@@ -828,9 +828,10 @@ def test_settings_js_and_css_wiring():
     boot = _static("theme-boot.js")
     assert "data-theme-source" in boot
     css = _static("app.css")
-    for cls in (".topbar-actions", ".icon-btn", ".settings-layout", ".settings-head",
-                ".seg", ".seg-btn", ".settings-grid", ".settings-block", ".preset-row",
-                ".invite-create", ".invite-table", ".subnav"):
+    for cls in (".topbar-actions", ".icon-btn", ".settings-layout", ".settings-bar",
+                ".settings-tabs", ".settings-tab", ".settings-status", ".settings-card",
+                ".settings-grid", ".settings-rows", ".setting-row", ".toggle",
+                ".theme-cards", ".preset-row", ".invite-create", ".invite-table", ".subnav"):
         assert cls in css, f"app.css 缺少 {cls}"
     # 卡片底部对齐不回归
     two_col = css[css.index(".two-col {"):]

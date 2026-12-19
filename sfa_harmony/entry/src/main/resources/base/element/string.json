@@ -1,8 +1,8 @@
 {
   "string": [
-    { "name": "module_desc", "value": "星友助手鸿蒙客户端" },
-    { "name": "EntryAbility_desc", "value": "星友助手" },
-    { "name": "EntryAbility_label", "value": "星友助手" },
+    { "name": "module_desc", "value": "星空助手鸿蒙客户端" },
+    { "name": "EntryAbility_desc", "value": "星空助手" },
+    { "name": "EntryAbility_label", "value": "星空助手" },
     { "name": "reason_approximately_location", "value": "后台定位保活需要大致位置以维持长时任务，不上报任何坐标" },
     { "name": "reason_location", "value": "后台定位保活需要定位权限以维持长时任务，不上报任何坐标" },
     { "name": "reason_location_background", "value": "息屏或切到后台时，通过定位长时任务保持隧道不断联" }

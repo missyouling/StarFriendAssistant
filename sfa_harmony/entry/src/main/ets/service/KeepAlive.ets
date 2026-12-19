@@ -388,7 +388,7 @@ export class KeepAlive {
     const session: avSession.AVSession = await avSession.createAVSession(context, 'sfa_keepalive', 'audio');
     await session.setAVMetadata({
       assetId: 'sfa-tunnel-keepalive',
-      title: '星友助手',
+      title: '星空助手',
       artist: '后台保活',
       album: 'sfa',
     });
@@ -408,7 +408,7 @@ export class KeepAlive {
     }
     await session.setAVMetadata({
       assetId: 'sfa-tunnel-keepalive',
-      title: '星友助手',
+      title: '星空助手',
       artist: label,
       album: 'sfa',
     });

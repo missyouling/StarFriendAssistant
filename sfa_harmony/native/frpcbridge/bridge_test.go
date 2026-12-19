@@ -38,6 +38,17 @@ func TestRenderConfigSetsPoolCountFour(t *testing.T) {
 	}
 }
 
+func TestRenderConfigSetsTcpMuxKeepaliveInterval15(t *testing.T) {
+	body := renderConfig(baseConfig())
+	if !strings.Contains(body, "transport.tcpMuxKeepaliveInterval = 15") {
+		t.Fatalf("5G 抗抖动 yamux keepalive 应为 15 秒，实际配置:\n%s", body)
+	}
+	// 间隔必须小于 5G NAT 常见 30~40 秒回收窗口
+	if strings.Contains(body, "transport.tcpMuxKeepaliveInterval = 0") {
+		t.Fatalf("yamux keepalive 不得为 0（会退化为默认值）:\n%s", body)
+	}
+}
+
 func TestRenderConfigFields(t *testing.T) {
 	// legacy 模式：没有 plugin metadatas，才允许写全局 auth.token
 	cfg := baseConfig()

@@ -371,8 +371,8 @@ def test_page_positions_clear_runtime_tray_keeps_confirmed_keys(tmp_path):
 # ================================================================ 7) 版本与手册
 def test_version_0_2_8_and_manuals_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000010' in app
-    assert '"versionName": "0.2.9"' in app
+    assert '"versionCode": 1000011' in app
+    assert '"versionName": "0.2.10"' in app
     doc1 = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8F", "APPROXIMATELY_LOCATION", "仅模糊定位", "无需开启精确位置",
                   "requestPermissionOnSetting", "纯插件模式", "auth.token"):

@@ -190,6 +190,9 @@ func renderConfig(cfg StartConfig) string {
 	}
 	b.WriteString(fmt.Sprintf("transport.heartbeatInterval = %d\n", heartbeat))
 	b.WriteString(fmt.Sprintf("transport.heartbeatTimeout = %d\n", heartbeat*3))
+	// Gate 9E：5G 抗抖动 —— 显式设置 yamux keepalive 间隔 15 秒，
+	// 避免移动网络 30~40 秒 NAT 回收导致隧道精确 40 秒断连。
+	b.WriteString("transport.tcpMuxKeepaliveInterval = 15\n")
 	// 登录失败不要退出进程，否则切网后无法自动重连。
 	b.WriteString("loginFailExit = false\n")
 	// Gate 8C：连接池调为 4，适配 5G 隧道下的 HDC 并发握手与文件传输

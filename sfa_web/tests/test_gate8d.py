@@ -242,8 +242,8 @@ def test_web_menu_pages_have_no_big_heading(client, helpers):
 # ================================================================ 5) 版本 / 手册
 def test_version_0_2_6():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000010' in app
-    assert '"versionName": "0.2.9"' in app
+    assert '"versionCode": 1000011' in app
+    assert '"versionName": "0.2.10"' in app
 
 
 def test_manual_01_synced_for_gate8d():

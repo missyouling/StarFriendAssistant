@@ -69,10 +69,25 @@ def test_brand_renamed_to_xingkong_and_icon_synced(client, helpers):
     # 默认配置值（未设置 SFA_APP_NAME 环境变量）也必须是「星空助手」
     assert 'app_name: str = "星空助手"' in _text(ROOT / "sfa_web" / "config.py")
     assert '_str("SFA_APP_NAME", "星空助手")' in _text(ROOT / "sfa_web" / "config.py")
-    # Web 静态目录里的图标与 App 正式图标逐字节一致
-    web_icon = (ROOT / "sfa_web" / "static" / "app_icon.png").read_bytes()
-    app_icon = (ROOT / "sfa_harmony" / "AppScope" / "resources" / "base" / "media" / "app_icon.png").read_bytes()
-    assert web_icon == app_icon and len(web_icon) > 10000
+    # Gate 9E：Web 端为纯透明背景向日葵（512×512），App 端为半透明白底向日葵（1024×1024）
+    web_path = ROOT / "sfa_web" / "static" / "app_icon.png"
+    app_path = ROOT / "sfa_harmony" / "AppScope" / "resources" / "base" / "media" / "app_icon.png"
+    web_icon = web_path.read_bytes()
+    app_icon = app_path.read_bytes()
+    assert len(web_icon) > 10000 and len(app_icon) > 10000
+    with Image.open(web_path) as web_img, Image.open(app_path) as app_img:
+        assert web_img.size == (512, 512) and web_img.mode == "RGBA"
+        assert app_img.size == (1024, 1024) and app_img.mode == "RGBA"
+        web_px = web_img.convert("RGBA")
+        app_px = app_img.convert("RGBA")
+        # Web 四角完全透明，主体不透明
+        for xy in ((0, 0), (511, 0), (0, 511), (511, 511)):
+            assert web_px.getpixel(xy)[3] == 0
+        assert web_px.getpixel((256, 256))[3] > 200
+        # App 四角为半透明白底 rgba(255,255,255,0.86) → alpha≈219
+        for xy in ((0, 0), (1023, 0), (0, 1023), (1023, 1023)):
+            r, g, b, a = app_px.getpixel(xy)
+            assert (r, g, b) == (255, 255, 255) and 200 <= a <= 235
     # favicon 与侧栏 Logo 指向同一文件
     base = _template("base.html")
     assert '<link rel="icon" type="image/png" href="/static/app_icon.png' in base
@@ -187,11 +202,11 @@ def test_settings_three_tabs_no_deepseek_no_save_button(client, helpers):
                   "data-settings-tab", "data-settings-panel"):
         assert token in js, f"settings.js 缺少 {token}"
     assert "btn-save-system" not in js and "collectSystem" not in js
-    # 输入框统一覆盖 url/email/password，套用 36px 样式高度
+    # Gate 9E：文本输入框严格限定 input:not([type="checkbox"]):not([type="radio"])，高度 38px
     css = _static("app.css")
-    for selector in ('input[type="url"]', 'input[type="email"]', 'input[type="password"]'):
-        assert selector in css, f"app.css 缺少 {selector} 统一输入框样式"
-    assert "height: 36px" in css
+    assert 'input:not([type="checkbox"]):not([type="radio"])' in css
+    assert "height: 38px" in css
+    assert ".toggle" in css and ".setting-row" in css and ".settings-card" in css
     # 邀请码标签首次点击才加载
     assert "invitesLoaded" in js and "loadInvites()" in js
 

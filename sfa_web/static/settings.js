@@ -1,7 +1,7 @@
-/* Gate 9A/9C 设置页：用户设置（全员）、系统设置与邀请码管理（仅管理员，3 个独立标签页）。
+/* Gate 9E 设置中心：用户设置（全员）、系统设置与邀请码管理（仅管理员，3 个独立标签页）。
  * - 外置脚本遵守 CSP script-src 'self'；密钥只写不读（留空失焦不覆盖原值）。
- * - Gate 9C：去掉「保存」按钮 —— 输入框失焦（blur）或开关/下拉变更（change）后
- *   自动静默保存并给出轻量「已自动保存」提示，与手机 App 行为一致。
+ * - 去掉「保存」按钮 —— 输入框失焦（blur）或开关/下拉/主题卡片变更（change）后
+ *   自动静默保存并在顶部状态胶囊给出轻量「已自动保存」提示，与手机 App 行为一致。
  */
 (function () {
   'use strict';
@@ -34,17 +34,22 @@
     el.className = 'hint' + (kind ? ' ' + kind : '');
   }
 
-  var autoSaveTimer = null;
-  function flashSaved(el, text) {
+  var statusTimer = null;
+  function paintStatus(text, kind) {
+    var el = $('settingsStatus');
     if (!el) { return; }
-    el.textContent = text || '已自动保存';
-    el.className = 'hint autosave-hint ok';
-    clearTimeout(autoSaveTimer);
-    autoSaveTimer = setTimeout(function () {
-      if (el.textContent === (text || '已自动保存')) {
-        el.textContent = '';
+    el.textContent = text || '所有修改自动保存';
+    el.className = 'settings-status' + (kind ? ' ' + kind : '');
+  }
+  function flashStatus(text, kind) {
+    paintStatus(text || '已自动保存', kind || 'ok');
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () {
+      var el = $('settingsStatus');
+      if (el && el.classList.contains('ok')) {
+        paintStatus('所有修改自动保存', '');
       }
-    }, 2400);
+    }, 2600);
   }
 
   function fmtTime(seconds) {
@@ -64,6 +69,18 @@
   /* ================================================================ 用户设置 */
   var userRev = 0;
 
+  function paintThemeCards(theme) {
+    var value = theme === 'daylight' ? 'daylight' : 'orbital';
+    if ($('u-theme')) { $('u-theme').value = value; }
+    var cards = document.querySelectorAll('[data-theme-card]');
+    Array.prototype.forEach.call(cards, function (card) {
+      var on = card.getAttribute('data-theme-card') === value;
+      card.classList.toggle('on', on);
+      var input = card.querySelector('input[type="radio"]');
+      if (input) { input.checked = on; }
+    });
+  }
+
   function fillUser(s) {
     s = s || {};
     if ($('u-adb-host')) { $('u-adb-host').value = s.adb_host || ''; }
@@ -71,49 +88,40 @@
     if ($('u-audio')) { $('u-audio').checked = !!s.keep_alive_audio; }
     if ($('u-location')) { $('u-location').checked = !!s.keep_alive_location; }
     if ($('u-reconnect')) { $('u-reconnect').checked = !!s.auto_reconnect; }
-    if ($('u-theme')) { $('u-theme').value = s.theme === 'daylight' ? 'daylight' : 'orbital'; }
-  }
-
-  function paintUserBadge(text, kind) {
-    var el = $('userSettingsBadge');
-    if (!el) { return; }
-    el.textContent = text;
-    el.className = 'badge' + (kind ? ' ' + kind : '');
+    paintThemeCards(s.theme === 'daylight' ? 'daylight' : 'orbital');
   }
 
   function loadUser() {
     api('/api/v1/settings/user').then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        paintUserBadge('读取失败', 'danger');
+        paintStatus('用户设置读取失败', 'danger');
         return;
       }
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
-      paintUserBadge(userRev > 0 ? ('已保存 · 修订 ' + userRev) : '默认值', 'ok');
+      paintStatus(userRev > 0 ? ('已保存 · 修订 ' + userRev) : '所有修改自动保存', userRev > 0 ? 'ok' : '');
     }).catch(function () {
-      paintUserBadge('网络异常', 'danger');
+      paintStatus('网络异常，未读取到设置', 'danger');
     });
   }
 
   function saveUser(patch) {
     var body = { client_id: clientId(), source: 'web' };
     Object.keys(patch).forEach(function (k) { body[k] = patch[k]; });
-    paintUserBadge('保存中…', 'waiting');
+    paintStatus('保存中…', 'waiting');
     api('/api/v1/settings/user', { method: 'PATCH', body: body }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        paintUserBadge('保存失败', 'danger');
-        var el = $('userSettingsBadge');
-        if (el) { el.title = d.msg || '保存失败'; }
+        paintStatus('保存失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
         loadUser();
         return;
       }
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
-      paintUserBadge('已自动保存 · 修订 ' + userRev, 'ok');
+      flashStatus('已自动保存 · 修订 ' + userRev, 'ok');
     }).catch(function () {
-      paintUserBadge('网络异常，未保存', 'danger');
+      paintStatus('网络异常，未保存', 'danger');
     });
   }
 
@@ -125,7 +133,7 @@
         if (id === 'u-adb-port') {
           var port = parseInt(el.value, 10);
           if (!(port >= 1024 && port <= 65535)) {
-            paintUserBadge('端口需在 1024~65535', 'danger');
+            paintStatus('端口需在 1024~65535', 'danger');
             return;
           }
           saveUser({ adb_port: port });
@@ -147,18 +155,22 @@
         saveUser(patch);
       });
     });
-    var theme = $('u-theme');
-    if (theme) {
-      theme.addEventListener('change', function () {
-        var value = theme.value === 'daylight' ? 'daylight' : 'orbital';
+    var cards = document.querySelectorAll('[data-theme-card]');
+    Array.prototype.forEach.call(cards, function (card) {
+      var input = card.querySelector('input[type="radio"]');
+      if (!input) { return; }
+      input.addEventListener('change', function () {
+        if (!input.checked) { return; }
+        var value = card.getAttribute('data-theme-card') === 'daylight' ? 'daylight' : 'orbital';
+        paintThemeCards(value);
         if (window.SfaTheme) { window.SfaTheme.apply(value); }
         saveUser({ theme: value });
       });
-    }
-    // 顶栏主题按钮切换时，设置页下拉框同步
+    });
+    // 顶栏主题按钮切换时，设置页主题卡片同步
     document.addEventListener('sfa-theme-change', function (ev) {
       var value = ev && ev.detail && ev.detail.theme === 'daylight' ? 'daylight' : 'orbital';
-      if ($('u-theme') && $('u-theme').value !== value) { $('u-theme').value = value; }
+      paintThemeCards(value);
     });
   }
 
@@ -264,17 +276,14 @@
     api('/api/v1/admin/settings').then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        var badge = $('adminSettingsBadge');
-        if (badge) { badge.textContent = r.status === 403 ? '需要管理员权限' : '读取失败'; badge.className = 'badge danger'; }
+        paintStatus(r.status === 403 ? '需要管理员权限' : '系统设置读取失败', 'danger');
         return;
       }
       presets = d.presets || [];
       paintAdminAll(d.settings || {});
-      var badge = $('adminSettingsBadge');
-      if (badge) { badge.textContent = '已读取'; badge.className = 'badge ok'; }
+      paintStatus('已读取系统设置', '');
     }).catch(function () {
-      var badge = $('adminSettingsBadge');
-      if (badge) { badge.textContent = '网络异常'; badge.className = 'badge danger'; }
+      paintStatus('网络异常，未读取到系统设置', 'danger');
     });
   }
 
@@ -282,19 +291,31 @@
   function saveSystemField(patch) {
     var result = $('systemSaveResult');
     if (result) { setHint(result, '保存中…'); }
+    paintStatus('保存中…', 'waiting');
     api('/api/v1/admin/settings', { method: 'PATCH', body: patch }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
         setHint(result, '保存失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        paintStatus('保存失败', 'danger');
         return;
       }
       paintAdminAll(d.settings || {});
       flashSaved(result, '已自动保存');
-      var badge = $('adminSettingsBadge');
-      if (badge) { badge.textContent = '已自动保存'; badge.className = 'badge ok'; }
+      flashStatus('已自动保存', 'ok');
     }).catch(function () {
       setHint(result, '网络异常，未保存', 'err');
+      paintStatus('网络异常，未保存', 'danger');
     });
+  }
+
+  function flashSaved(el, text) {
+    if (!el) { return; }
+    el.textContent = text || '已自动保存';
+    el.className = 'hint ok';
+    clearTimeout(el._t);
+    el._t = setTimeout(function () {
+      if (el.textContent === (text || '已自动保存')) { el.textContent = ''; }
+    }, 2400);
   }
 
   function bindAutoField(id, key, kind) {
@@ -422,6 +443,13 @@
     return '';
   }
 
+  function setInviteResult(text, kind) {
+    var el = $('inviteResult');
+    if (!el) { return; }
+    el.textContent = text || '';
+    el.className = 'invite-result' + (kind ? ' ' + kind : '');
+  }
+
   function paintInvites(items) {
     var body = document.querySelector('#invites-table tbody');
     var badge = $('inviteListBadge');
@@ -469,7 +497,6 @@
   }
 
   function createInvites() {
-    var result = $('inviteResult');
     var body = {
       count: parseInt($('inv-count').value, 10) || 1,
       max_uses: parseInt($('inv-uses').value, 10) || 1,
@@ -477,18 +504,18 @@
       note: $('inv-note') ? $('inv-note').value.trim() : ''
     };
     if (body.days < 0) { body.days = 0; }
-    setHint(result, '正在生成…');
+    setInviteResult('正在生成…');
     api('/api/v1/admin/invites', { method: 'POST', body: body }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        setHint(result, '生成失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        setInviteResult('生成失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
         return;
       }
       var codes = (d.items || []).map(function (it) { return it.code; });
-      setHint(result, '已生成 ' + codes.length + ' 个：' + codes.join('  '), 'ok');
+      setInviteResult('已生成 ' + codes.length + ' 个：' + codes.join('  '), 'ok');
       loadInvites();
     }).catch(function () {
-      setHint(result, '网络异常，生成未完成', 'err');
+      setInviteResult('网络异常，生成未完成', 'err');
     });
   }
 
@@ -501,8 +528,7 @@
       var copy = target.getAttribute('data-copy');
       if (copy) {
         copyText(copy, function (ok) {
-          var result = $('inviteResult');
-          setHint(result, ok ? ('已复制 ' + copy) : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+          setInviteResult(ok ? ('已复制 ' + copy) : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
         });
         return;
       }
@@ -511,17 +537,16 @@
         target.disabled = true;
         api('/api/v1/admin/invites/' + encodeURIComponent(revoke), { method: 'DELETE' }).then(function (r) {
           var d = r.body || {};
-          var result = $('inviteResult');
           if (!d.ok) {
             target.disabled = false;
-            setHint(result, '撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+            setInviteResult('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
             return;
           }
-          setHint(result, '已撤销 ' + revoke, 'ok');
+          setInviteResult('已撤销 ' + revoke, 'ok');
           loadInvites();
         }).catch(function () {
           target.disabled = false;
-          setHint($('inviteResult'), '网络异常，撤销未完成', 'err');
+          setInviteResult('网络异常，撤销未完成', 'err');
         });
       }
     });
@@ -536,7 +561,7 @@
       if (Number(data.revision || 0) <= userRev) { return; }
       userRev = Number(data.revision || 0);
       fillUser(data.settings);
-      paintUserBadge('已同步其他端修改 · 修订 ' + userRev, 'ok');
+      paintStatus('已同步其他端修改 · 修订 ' + userRev, 'ok');
     });
   }
 

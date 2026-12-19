@@ -2,7 +2,7 @@
   "modelVersion": "5.0.0",
   "name": "sfa_harmony",
   "version": "0.1.0",
-  "description": "星友助手鸿蒙原生客户端",
+  "description": "星空助手鸿蒙原生客户端",
   "dependencies": {},
   "devDependencies": {
     "@ohos/hypium": "1.0.19"
