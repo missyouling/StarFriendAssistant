@@ -36,6 +36,12 @@ ORDER_POLL_SECONDS = 5.0
 # 异常后自动恢复的等待时间（秒）
 RECOVERY_DELAY_SECONDS = 60.0
 RECOVERY_MAX_ATTEMPTS = 3
+# Gate 9D：连续 3 次快速重启仍失败但隧道在线时的退避续跑秒数（随时响应手动停止）
+RECOVERY_BACKOFF_SECONDS = 180.0
+# Gate 9D：仅订单到期唤醒且作物剩余 > 60 秒时，跳过种地全盘巡检
+ORDER_ONLY_SKIP_CROP_SECONDS = 60.0
+# Gate 9D：剩余 ≤ 60 秒免关星空免熄屏，原地亮屏连做
+STAY_AWAKE_SECONDS = 60.0
 # 星空元服务默认包名：异常退出清理在早期失败（尚未加载 farm）时兜底使用
 DEFAULT_STAR_BUNDLE = "com.atomicservice.6917586830203553346"
 # 动态配置读取的 TTL（秒）：live_setting / 关星空开关 每次重读配置中心，避免高频查库
@@ -828,14 +834,8 @@ class TaskManager:
                     except Exception:  # noqa: BLE001
                         pass
 
-            # 这些异常属于业务终态，自动恢复没有意义，直接按原逻辑结束。
-            # 例外：PlotResponseUnconfirmed / FarmForegroundUnavailable /
-            # ProbeLandingUnconfirmed 在 auto_recover=True 时允许有限次安全恢复
-            # （通道探针/重连 → 关闭/重启鸿蒙星空 → 冷却等待 → 重新进园重试），
-            # 连续失败超上限才停机并走异常退出兜底熄屏。
-            non_recoverable = ("FarmStopped", "FarmDeviceLocked", "FarmNeedsReview",
-                               "GardenCalibrationRequired", "GardenReturnRequired",
-                               "FarmBatchConflict", "SeedBarUnavailable")
+            # Gate 9D 第二层：仅「用户手动停止 / 隧道彻底断联 / 致命配置错误」不可自愈；
+            # 其余页面/识别/批次/操作异常在 auto_recover=True 时统一重启元服务 + 清 pending 兜底。
             # Gate 9B：瞬态连接失效（DeviceNotReady / Device not founded or connected /
             # need connect-key）在 auto_recover 开启时纳入有限自愈，5G 闪断不再直接判死整晚任务。
             transient_connection = (
@@ -894,110 +894,261 @@ class TaskManager:
                 except Exception as exc:  # noqa: BLE001
                     session.log(f"重启星空：拉起失败（{type(exc).__name__}: {exc}）。")
 
+            # ---------------------------------------------------------- Gate 9D 双倒计时 + 不死鸟三层自愈
+            def crop_remaining():
+                """作物成熟倒计时剩余秒数（wall clock → 相对）；未知返回 None。"""
+                observed = getattr(runner, "observed_maturity_at", None)
+                if observed is None:
+                    return None
+                try:
+                    return max(0.0, float(observed) - time.time())
+                except (TypeError, ValueError):
+                    return None
+
+            def order_remaining():
+                """最近一条订单到期剩余秒数；多订单列表优先，兼容仅 due 的旧接口。"""
+                if orders is None:
+                    return None
+                try:
+                    reader = getattr(orders, "next_deadline_in", None)
+                    if callable(reader):
+                        value = reader()
+                        if value is not None:
+                            return max(0.0, float(value))
+                    due = float(getattr(orders, "due", 0.0) or 0.0)
+                    if due > 0:
+                        return max(0.0, due - time.monotonic())
+                except Exception:  # noqa: BLE001
+                    return None
+                return None
+
+            def probe_channel_alive() -> bool:
+                """第三层：通道探针（echo ok）；命令成功返回即视为隧道仍在线。"""
+                dev = session.device
+                if dev is None:
+                    return False
+                try:
+                    probe = getattr(dev, "_wait_channel_ready", None)
+                    if callable(probe):
+                        probe(5.0)
+                        return True
+                    dev.command("shell", "echo", "ok", timeout=5)
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def clear_pending_for_recovery() -> None:
+                """自愈重启前清理卡死的 farm_pending.json，绝不重放旧批次。"""
+                try:
+                    pending_path = session.data_dir / PENDING_FILE_NAME
+                    if pending_path.exists():
+                        pending_path.unlink(missing_ok=True)
+                        session.log("自愈：已清理卡死的待确认批次记录（绝不重放旧批次）。")
+                except OSError as exc:
+                    session.log(f"自愈：清理待确认批次记录失败（忽略）：{exc}")
+                try:
+                    runner.pending_phase = None
+                    runner.verify_pending_after_reconnect = False
+                except Exception:  # noqa: BLE001
+                    pass
+
+            def _recovery_reason(exc: BaseException, mro_names: list[str]) -> str:
+                if "PlotResponseUnconfirmed" in mro_names:
+                    return "点击回执未确认"
+                if "ProbeLandingUnconfirmed" in mro_names:
+                    return "抽查落点未确认"
+                if "PostBatchGardenUnavailable" in mro_names:
+                    return "批量后花园不可用"
+                if "FarmBatchConflict" in mro_names:
+                    return "批次结果冲突"
+                if "FarmForegroundUnavailable" in mro_names:
+                    return "无法确认鸿蒙星空独占前台"
+                if _is_transient_connection(exc):
+                    return "瞬态连接失效"
+                return "页面/识别/操作异常"
+
+            consecutive_recoveries = 0
+            wake_reason = "crop"          # crop | order
+            woke_star_closed = False
+
             while not session.stop.is_set():
                 # 先拿槽位（水位满时排队并展示「排队中（前方 N 位）」），再进入本轮
                 if not acquire_slot():
                     break
-                session.phase = "inspect"
-                session.message = "检查本批状态"
-                try:
-                    harvested, planted = farm.run_scheduled_cycle(runner)
+                skip_crop_cycle = False
+                crop_left_now = crop_remaining()
+                # Gate 9D：仅订单到期唤醒且作物还远（>60 秒）→ 完全跳过种地巡检
+                if wake_reason == "order" and (
+                        crop_left_now is None or crop_left_now > ORDER_ONLY_SKIP_CROP_SECONDS):
+                    skip_crop_cycle = True
+                if skip_crop_cycle:
+                    session.phase = "orders"
+                    session.message = "订单到期：仅提交/刷新订单，跳过种地巡检"
+                    left_text = "未知" if crop_left_now is None else f"{crop_left_now:.0f} 秒"
+                    session.log(f"本次仅订单到期（作物剩余 {left_text} > {ORDER_ONLY_SKIP_CROP_SECONDS:.0f} 秒），"
+                                "跳过地块检测/抽查/倒计时全盘巡检，只执行订单提交与倒计时刷新。")
+                    try:
+                        service_orders(prepare=woke_star_closed)
+                    except Exception as exc:  # noqa: BLE001
+                        session.log(f"本轮订单检查异常：{type(exc).__name__}: {exc}")
+                    harvested, planted = 0, 0
                     recovery_attempts = 0
-                except InterruptedError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    mro_names = [base.__name__ for base in type(exc).__mro__]
-                    plot_unconfirmed = "PlotResponseUnconfirmed" in mro_names
-                    # Gate 8A：FarmForegroundUnavailable 只是前景抖动（如锁屏/切后台/被系统拉起），
-                    # 与 PlotResponseUnconfirmed 一样属于可安全恢复的瞬时异常：
-                    # 开启 auto_recover 时最多 3 次重启星空 + 冷却 + 重新进园，不再一次抖动就终止任务。
-                    foreground_unavailable = "FarmForegroundUnavailable" in mro_names
-                    # Gate 8E：ProbeLandingUnconfirmed 也属于可安全恢复的瞬时异常：
-                    # 抽查落点未确认尚未发送任何点击，开启 auto_recover 时可做有限次
-                    # 「通道探针/重连 → 重启星空 → 冷却 → 重新进园」，不再一次判死。
-                    probe_unconfirmed = "ProbeLandingUnconfirmed" in mro_names
-                    # Gate 9B：瞬态连接失效（5G 闪断 / hdc 会话丢失）同样允许有限自愈
-                    connection_lost = _is_transient_connection(exc)
-                    recoverable = (plot_unconfirmed or foreground_unavailable or probe_unconfirmed
-                                   or connection_lost)
-                    hard_stop = any(name in non_recoverable for name in mro_names)
-                    # 异常后自动恢复：关闭时按原样失败退出；开启时最多重试 N 次。
-                    if (not auto_recover or recovery_attempts >= RECOVERY_MAX_ATTEMPTS
-                            or (hard_stop and not recoverable)):
+                    consecutive_recoveries = 0
+                    # 订单到期但本轮未刷新出新倒计时（识别失败/被遮挡）：10 秒后再查，避免热循环
+                    still_due = order_remaining()
+                    if still_due is not None and still_due <= 0:
+                        session.log("订单到期但本轮未读出新倒计时，10 秒后复查。")
+                        if session.stop.wait(10.0):
+                            break
+                        continue
+                else:
+                    session.phase = "inspect"
+                    session.message = "检查本批状态"
+                    try:
+                        harvested, planted = farm.run_scheduled_cycle(runner)
+                        recovery_attempts = 0
+                        consecutive_recoveries = 0
+                    except InterruptedError:
                         raise
-                    recovery_attempts += 1
-                    if recoverable:
-                        if plot_unconfirmed:
-                            reason = "点击回执未确认"
-                        elif probe_unconfirmed:
-                            reason = "抽查落点未确认"
-                        elif connection_lost:
-                            reason = "瞬态连接失效"
-                        else:
-                            reason = "无法确认鸿蒙星空独占前台"
-                        ensure_channel_ready_for_recovery()
-                        if connection_lost and not (plot_unconfirmed or probe_unconfirmed
-                                                    or foreground_unavailable):
-                            # 纯连接瞬断：通道探针/重连成功即可直接重试本轮，不重启星空
+                    except Exception as exc:  # noqa: BLE001
+                        mro_names = [base.__name__ for base in type(exc).__mro__]
+                        # 用户手动停止（stop 置位 / 显式 FarmStopped 停止信号）永远直接退出；
+                        # 其子类（FarmNeedsReview / PostBatchGardenUnavailable / FarmBatchConflict /
+                        # PlotResponseUnconfirmed / ProbeLandingUnconfirmed 等）属于页面/识别/批次异常，
+                        # 统一进入 auto_recover 兜底。
+                        manual_stop = session.stop.is_set() or type(exc).__name__ == "FarmStopped"
+                        if manual_stop:
+                            raise
+                        # 致命配置错误不参与自愈（缺种子模板 / 设备锁屏 / 需重新校准）
+                        fatal = type(exc).__name__ in (
+                            "FarmDeviceLocked", "SeedBarUnavailable", "GardenCalibrationRequired")
+                        # Gate 9D 第二层：除手动停止 / 致命配置外，所有页面/识别/批次异常统一纳入 auto_recover
+                        if not auto_recover or fatal:
+                            raise
+                        recovery_attempts += 1
+                        consecutive_recoveries += 1
+                        reason = _recovery_reason(exc, mro_names)
+                        connection_lost = _is_transient_connection(exc)
+                        only_connection = connection_lost and not any(
+                            name in mro_names for name in (
+                                "PlotResponseUnconfirmed", "ProbeLandingUnconfirmed",
+                                "FarmForegroundUnavailable", "PostBatchGardenUnavailable"))
+                        if consecutive_recoveries <= RECOVERY_MAX_ATTEMPTS:
+                            ensure_channel_ready_for_recovery()
+                            if only_connection:
+                                # 纯连接瞬断：通道探针/重连成功即可直接重试本轮，不重启星空
+                                session.log(
+                                    f"本轮异常：{type(exc).__name__}: {exc}；"
+                                    f"判定为可恢复的{reason}，已尝试通道重连，"
+                                    f"冷却后重试本轮（第 {consecutive_recoveries}/{RECOVERY_MAX_ATTEMPTS} 次）。")
+                            else:
+                                session.log(
+                                    f"本轮异常：{type(exc).__name__}: {exc}；"
+                                    f"判定为可恢复的{reason}，执行安全恢复：重启鸿蒙星空并冷却，"
+                                    f"不重放旧批次（已先清理待确认批次记录，"
+                                    f"第 {consecutive_recoveries}/{RECOVERY_MAX_ATTEMPTS} 次）。")
+                                clear_pending_for_recovery()
+                                restart_star_after_plot_unconfirmed()
+                            if session.stop.wait(RECOVERY_DELAY_SECONDS):
+                                break
+                            continue
+                        # 第三层：连续 3 次快速重启仍失败 → 通道探针区分「隧道在线」与「彻底断联」
+                        if probe_channel_alive():
                             session.log(
-                                f"本轮异常：{type(exc).__name__}: {exc}；"
-                                f"判定为可恢复的{reason}，已尝试通道重连，"
-                                f"冷却后重试本轮（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
-                        else:
-                            session.log(
-                                f"本轮异常：{type(exc).__name__}: {exc}；"
-                                f"判定为可恢复的{reason}，执行安全恢复：重启鸿蒙星空并冷却，"
-                                f"不重放旧批次（第 {recovery_attempts}/{RECOVERY_MAX_ATTEMPTS} 次）。")
-                            restart_star_after_plot_unconfirmed()
-                    else:
-                        session.log(f"本轮异常：{type(exc).__name__}: {exc}；"
-                                    f"{RECOVERY_DELAY_SECONDS:.0f} 秒后自动恢复"
-                                    f"（{recovery_attempts}/{RECOVERY_MAX_ATTEMPTS}）")
-                    if session.stop.wait(RECOVERY_DELAY_SECONDS):
-                        break
-                    continue
+                                f"连续 {RECOVERY_MAX_ATTEMPTS} 次自愈仍失败，但通道探针正常（隧道在线）；"
+                                f"进入 {RECOVERY_BACKOFF_SECONDS:.0f} 秒退避等待，醒来重置计数继续兜底。")
+                            backoff_star_closed = close_star_enabled()
+                            if backoff_star_closed:
+                                try:
+                                    device.command("shell", "aa", "force-stop", star_bundle, timeout=15)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                try:
+                                    power.suspend()
+                                except Exception:  # noqa: BLE001
+                                    pass
+                            release_slot()
+                            session.phase = "waiting"
+                            session.message = f"自愈退避中，{RECOVERY_BACKOFF_SECONDS:.0f} 秒后继续兜底"
+                            if session.stop.wait(RECOVERY_BACKOFF_SECONDS):
+                                break
+                            recovery_attempts = 0
+                            consecutive_recoveries = 0
+                            if not acquire_slot(sleeping=backoff_star_closed):
+                                break
+                            if backoff_star_closed:
+                                power.leave_wait(star_bundle=star_bundle)
+                            session.log("退避结束，重置连续自愈计数，继续检查。")
+                            session.phase = "waking"
+                            session.message = "退避结束，继续检查"
+                            wake_reason = "crop"
+                            continue
+                        session.log("通道探针失败（隧道已彻底断联），停止自愈并退出任务。")
+                        raise
                 session.log(f"本轮结束：收获 {harvested}，播种 {planted}")
                 delay = farm.runner_next_check_seconds(runner, planted)
                 session.phase = "idle"
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
 
-                # 播种成功且需要等成熟时进入"熄屏等待"。
-                # 门槛 30 秒：1 分钟作物播完实际只剩 ~35 秒倒计时
-                # （实测「剩余 35 秒」），要求 60 秒会让短周期作物永远进不了熄屏分支。
                 observed = getattr(runner, "observed_maturity_at", None)
                 left = f"{observed - time.time():.0f} 秒后" if observed else "未设置"
                 session.log(f"本轮播种 {planted} 块，下次检查在 {delay:.0f} 秒后"
                             f"（observed_maturity_at={left}）")
-                # 每轮收种结束后服务一次花园订单：首次会清点并读取订单气泡倒计时，
-                # 之后按 orders.due 到期自动唤醒提交（修复夜间订单从未被巡检的问题）。
-                try:
-                    # 复用本轮收种刚截的最后一帧，避免订单识别再花一次 5G 截图（对照 origin/main）
-                    service_orders(image=getattr(runner, "last_image", None),
-                                   started=getattr(runner, "last_capture_started", None))
-                except Exception as exc:  # noqa: BLE001 - 订单失败不拖垮种植
-                    session.log(f"本轮订单检查异常：{type(exc).__name__}: {exc}")
-                # 只要下一次检查等待 >= 30 秒就主动熄屏，无论本轮是否播种：
-                # 刚重启/只读到成熟倒计时的轮次（harvest=0, plant=0）同样不能亮屏干等。
-                # 若订单倒计时更早到期，则取两者较早者作为本次唤醒时间。
-                order_left = 0.0
-                if orders is not None:
+                # 每轮收种结束后服务一次花园订单（订单唤醒跳过种地的轮次已在上方服务过）
+                if not skip_crop_cycle:
                     try:
-                        due = float(getattr(orders, "due", 0.0) or 0.0)
-                        if due > 0:
-                            order_left = max(0.0, due - time.monotonic())
-                    except Exception:  # noqa: BLE001
-                        order_left = 0.0
-                if 0 < order_left < delay:
-                    session.log(f"订单倒计时 {order_left:.0f} 秒早于作物 {delay:.0f} 秒，按订单时间唤醒。")
-                    delay = order_left
+                        # 复用本轮收种刚截的最后一帧，避免订单识别再花一次 5G 截图（对照 origin/main）
+                        service_orders(image=getattr(runner, "last_image", None),
+                                       started=getattr(runner, "last_capture_started", None))
+                    except Exception as exc:  # noqa: BLE001 - 订单失败不拖垮种植
+                        session.log(f"本轮订单检查异常：{type(exc).__name__}: {exc}")
+
+                if session.stop.is_set():
+                    break
+                # ---- Gate 9D：作物/订单双倒计时独立跟踪，取最早者作为下次唤醒 ----
+                # 作物唤醒时间 = 调度给出的下次检查间隔（已按成熟时间/占位值/作物周期计算），
+                # 与订单到期时间完全解耦；两者取最早者作为下次唤醒原因。
+                crop_left = float(delay)
+                order_left = order_remaining()
+                candidates: list[tuple[float, str]] = [(crop_left, "crop")]
+                if order_left is not None:
+                    candidates.append((order_left, "order"))
+                if candidates:
+                    next_wait, next_reason = min(candidates, key=lambda item: item[0])
+                else:
+                    next_wait, next_reason = float(delay), "crop"
+                wake_reason = next_reason
+
+                # ---- Gate 9D：剩余 ≤ 60 秒 → 严禁关星空、严禁熄屏，亮屏原地连做 ----
+                if next_wait <= STAY_AWAKE_SECONDS:
+                    wait_seconds = max(1.0, float(next_wait))
+                    kind = "订单" if next_reason == "order" else "作物"
+                    session.log(f"距离下次{kind}仅剩 {wait_seconds:.0f} 秒（≤{STAY_AWAKE_SECONDS:.0f} 秒），"
+                                "保持亮屏原地等待，不关星空不熄屏。")
+                    session.phase = "idle"
+                    session.message = f"保持亮屏，约 {int(wait_seconds)} 秒后原地继续"
+                    end_at = time.monotonic() + wait_seconds
+                    while not session.stop.is_set():
+                        service_orders()
+                        if session.stop.is_set():
+                            break
+                        remaining = end_at - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        if session.stop.wait(min(remaining, max(0.05, ORDER_POLL_SECONDS))):
+                            break
+                    continue
+
+                # ---- 等待 > 60 秒：按「等待时关闭星空」开关进入等待（熄屏或亮屏） ----
                 if delay >= 30:
                     star_closed = close_star_enabled()
+                    woke_star_closed = star_closed
                     # Gate 7D：唤醒微错峰（0~SFA_WAKE_JITTER_SECONDS 秒随机偏移，默认 45）
                     jitter = scheduler_mod.wake_jitter_delay()
-                    planned_wait = float(delay) + jitter
+                    planned_wait = float(next_wait) + jitter
                     # Gate 9B：统一唤醒时间戳 —— wake_delay 即「从现在起真正唤醒/检查」的秒数，
                     # 熄屏日志、错峰日志与状态文案共用它，不再出现 893 与 823+45 自相矛盾。
-                    wake_lead = max(2.0, float(delay) - WAKE_LEAD_SECONDS)
+                    wake_lead = max(2.0, float(next_wait) - WAKE_LEAD_SECONDS)
                     wake_delay = wake_lead + jitter
                     wake_at = time.monotonic() + wake_delay
                     wake_clock = time.strftime("%H:%M:%S", time.localtime(time.time() + wake_delay))
@@ -1025,8 +1176,13 @@ class TaskManager:
                         orders_due = False
                         if not manual_order and orders is not None:
                             try:
-                                due_now = float(getattr(orders, "due", 0.0) or 0.0)
-                                orders_due = 0 < due_now <= time.monotonic()
+                                # Gate 9D：多订单 deadline 列表优先（next_deadline_in 已含 due 语义）
+                                remaining_order = order_remaining()
+                                if remaining_order is not None:
+                                    orders_due = remaining_order <= 0.0
+                                else:
+                                    due_now = float(getattr(orders, "due", 0.0) or 0.0)
+                                    orders_due = 0 < due_now <= time.monotonic()
                             except Exception:  # noqa: BLE001
                                 orders_due = False
                         if manual_order or orders_due:

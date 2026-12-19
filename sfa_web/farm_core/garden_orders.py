@@ -5,6 +5,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -84,7 +85,7 @@ class OrderPanelLayout:
 
 
 class OrderVision:
-    def __init__(self, assets, *, icons=None):
+    def __init__(self, assets, *, icons=None, cache_path=None):
         self.icons = icons
         self.templates = {}
         self.positions = None
@@ -100,7 +101,11 @@ class OrderVision:
         self.evidence = {}
         # Gate 9B：按 (设备指纹, 分辨率, 模板键) 缓存上次命中的最优 scale，
         # 下次优先尝试 [cached, 相邻 ±1 档]，未命中再回退全量多尺度扫描。
+        # Gate 9D：轻量持久化到用户目录，容器重启后不丢冷启动（覆盖 detect_panel /
+        # home_layout / 气泡与绿勾匹配等全部多尺度模板）。
         self._scale_cache = {}
+        self._scale_cache_path = Path(cache_path) if cache_path else None
+        self._load_scale_cache()
         order_names = ('entry', 'timer', 'ready', 'panel', 'close', 'refreshing', 'submit', 'entry_delivery', 'backpack')
         paths = {name: assets / (name + '.png') for name in order_names}
         home_templates = {'go_space': 'farm', 'friends_button': 'friend',
@@ -125,6 +130,73 @@ class OrderVision:
     def frame(image):
         return np.asarray(normalized(image.convert('RGB'), REFERENCE_SIZE))
 
+    def _serialize_scale_key(self, key):
+        identity, size, name = key
+        dims = f'{size[0]}x{size[1]}' if size else ''
+        return f'{identity}|{dims}|{name}'
+
+    def _load_scale_cache(self):
+        path = self._scale_cache_path
+        if path is None:
+            return
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        loaded = {}
+        for text, value in raw.items():
+            parts = str(text).split('|', 2)
+            if len(parts) != 3:
+                continue
+            if isinstance(value, list) and len(value) == 2 and all(
+                    isinstance(item, (int, float)) for item in value):
+                value = (float(value[0]), float(value[1]))
+            elif isinstance(value, (int, float)):
+                value = float(value)
+            else:
+                continue
+            dims = parts[1]
+            size = ()
+            if 'x' in dims:
+                left, _, right = dims.partition('x')
+                if left.isdigit() and right.isdigit():
+                    size = (int(left), int(right))
+            loaded[(parts[0], size, parts[2])] = value
+        if loaded:
+            self._scale_cache.update(loaded)
+
+    def _persist_scale_cache(self):
+        path = getattr(self, '_scale_cache_path', None)
+        if path is None:
+            return
+        try:
+            payload = {self._serialize_scale_key(key): (
+                [round(float(value[0]), 4), round(float(value[1]), 4)]
+                if isinstance(value, tuple) else round(float(value), 4))
+                for key, value in self._scale_cache.items()
+                if isinstance(value, tuple) or isinstance(value, (int, float))}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(path)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def _remember_scale(self, key, value):
+        previous = self._scale_cache.get(key)
+        if previous is not None:
+            if isinstance(value, tuple) and isinstance(previous, tuple):
+                if (abs(previous[0] - value[0]) < 0.004
+                        and abs(previous[1] - value[1]) < 0.004):
+                    return
+            elif not isinstance(value, tuple) and not isinstance(previous, tuple):
+                if abs(float(previous) - float(value)) < 0.004:
+                    return
+        self._scale_cache[key] = value
+        self._persist_scale_cache()
+
     def _scale_key(self, name):
         device = getattr(self.icons, 'device', None)
         identity = getattr(device, 'verified_fingerprint', None) or getattr(device, 'device', '')
@@ -132,13 +204,19 @@ class OrderVision:
         return (str(identity or ''), tuple(size) if isinstance(size, (tuple, list)) else (),
                 name)
 
-    def _scale_from_box(self, box, name, half_size):
+    def _scale_from_box(self, box, name, half_size, *, tuple_scales=False):
         template = self.templates[name]
         width = max(1, box[2] - box[0])
+        height = max(1, box[3] - box[1])
         if half_size:
             # half_size 的 evidence['box'] 已乘 2 还原到全分辨率，先折半再算比例
             width = width / 2
-        return width / max(1, template.shape[1])
+            height = height / 2
+        sx = width / max(1, template.shape[1])
+        if tuple_scales:
+            # Gate 9D：气泡/绿勾使用 (sx, sy) 二维尺度，缓存完整二元组避免纵向错配
+            return (round(sx, 4), round(height / max(1, template.shape[0]), 4))
+        return sx
 
     def _ordered_scales(self, scales, cached):
         """缓存命中时把 [cached, 相邻 ±1 档] 提到最前；否则原样全量扫描。"""
@@ -146,6 +224,8 @@ class OrderVision:
             return list(scales), None
         plain = [scale for scale in scales if not isinstance(scale, tuple)]
         if plain:
+            if isinstance(cached, tuple):
+                cached = float(cached[0])
             index = min(range(len(plain)), key=lambda i: abs(plain[i] - cached))
             priority = [plain[index]]
             if index > 0:
@@ -154,9 +234,15 @@ class OrderVision:
                 priority.append(plain[index + 1])
             rest = [scale for scale in plain if scale not in priority]
             return priority + rest, (index, len(plain))
-        # 元组 scale（sx, sy）：按 sx 最接近缓存值排序
-        ordered = sorted(scales, key=lambda item: abs(float(item[0]) - cached))
-        return ordered, (0, len(scales))
+        # 元组 scale（sx, sy）：优先精确缓存二元组，再按 sx/sy 距离排序
+        tuples = [item for item in scales if isinstance(item, tuple)]
+        if isinstance(cached, tuple):
+            target = (float(cached[0]), float(cached[1]))
+            ordered = sorted(tuples, key=lambda item: (abs(float(item[0]) - target[0])
+                                                       + abs(float(item[1]) - target[1])))
+        else:
+            ordered = sorted(tuples, key=lambda item: abs(float(item[0]) - float(cached)))
+        return ordered, (0, len(tuples))
 
     def match(self, frame, name, region, threshold, scales=(1.,), *, half_size=False, ambiguity_margin=.035):
         if self.evidence_frame is not frame:
@@ -166,6 +252,8 @@ class OrderVision:
         evidence = {}
         key = self._scale_key(name)
         cached = self._scale_cache.get(key)
+        scale_list = tuple(scales)
+        tuple_scales = bool(scale_list) and all(isinstance(item, tuple) for item in scale_list)
         if half_size:
             # These UI templates were captured at half the order reference resolution.
             if self.half_frame is None:
@@ -190,7 +278,7 @@ class OrderVision:
                     evidence['roi'] = region
                     evidence['scale_cached'] = True
                     self.evidence.setdefault(name, []).append(evidence)
-                    self._scale_cache[key] = self._scale_from_box(evidence['box'], name, True)
+                    self._remember_scale(key, self._scale_from_box(evidence['box'], name, True, tuple_scales=tuple_scales))
                     return evidence['box']
                 run_half(list(scales), evidence)
             else:
@@ -207,13 +295,13 @@ class OrderVision:
                     evidence = quick
                     evidence['scale_cached'] = True
                     self.evidence.setdefault(name, []).append(evidence)
-                    self._scale_cache[key] = self._scale_from_box(evidence['box'], name, False)
+                    self._remember_scale(key, self._scale_from_box(evidence['box'], name, False, tuple_scales=tuple_scales))
                     return evidence['box']
             locate_template(frame, self.templates[name], region, threshold, scales, evidence=evidence,
                             ambiguity_margin=ambiguity_margin)
         self.evidence.setdefault(name, []).append(evidence)
         if evidence.get('accepted') and evidence.get('box') is not None:
-            self._scale_cache[key] = self._scale_from_box(evidence['box'], name, half_size)
+            self._remember_scale(key, self._scale_from_box(evidence['box'], name, half_size, tuple_scales=tuple_scales))
         return evidence['box'] if evidence['accepted'] else None
 
     def shared_anchor(self, frame, name, region, default, *, versions=None):
@@ -260,6 +348,11 @@ class OrderVision:
                                  ((sx, sy), (sx * .94, sy * .94), (sx * 1.06, sy * 1.06)))
                 if hit:
                     return hit
+        cached_scale = self._scale_cache.get(self._scale_key(name))
+        if cached_scale is not None:
+            hit = self.match(frame, name, reference_region, threshold, (cached_scale,))
+            if hit:
+                return hit
         hit = self.match(frame, name, reference_region, threshold)
         if hit:
             return hit
@@ -408,15 +501,22 @@ class OrderVision:
             return self.home_anchors
         self.home_frame = frame
         self.home_anchors = None
+        height, width = frame.shape[:2]
+        # Gate 9D：先匹配主页控件（go_space / 好友按钮，带尺度缓存通常 <0.2 秒）。
+        # 两个控件都强命中且相对位置合法 → 确定是自己花园主页，直接跳过昂贵的
+        # 订单面板全屏多尺度搜索（实测每次 ~2.3 秒）与回家模板复核（~1.6 秒）。
+        navigation = self.home_control(frame, 'go_space', (width//6, height//8, width*5//6, height*9//20))
+        if self.evidence['go_space'][-1].get('error'):
+            return None
+        friends = self.home_control(frame, 'friends_button', (width*3//5, height*7//10, width, height))
+        if navigation is not None and friends is not None and friends[0] > navigation[2]:
+            self.home_anchors = navigation, friends
+            return self.home_anchors
+        # 未确认主页：先排除订单面板（面板打开时 go_space 被遮挡不会命中）。
         if (self.panel(frame) or self.last_title is not None or
                 any(item.get('ambiguous') for item in self.evidence.get('panel', ()))):
             return None
-        height, width = frame.shape[:2]
-        navigation = self.home_control(frame, 'go_space', (width//6, height//8, width*5//6, height*9//20))
-        friends = self.home_control(frame, 'friends_button', (width*3//5, height*7//10, width, height))
         if friends is None:
-            return None
-        if self.evidence['go_space'][-1].get('error'):
             return None
         if navigation is None:
             # A transient overlay can cover the upper navigation label. Require
@@ -468,8 +568,36 @@ class OrderVision:
             # The backup anchors confirm the page but have less predictive power
             # for the bubble's position. Expand the search without lowering scores.
             region = (width//2, height//4, width, height//2)
-        ready = self.find_bubble(frame, 'ready', region, .88, sx, sy)
-        timer = self.find_bubble(frame, 'timer', region, .87, sx, sy)
+        # Gate 9D：先用缓存尺度快查两种气泡（每项仅 3 档）。任一命中后，
+        # 另一项只按同一尺度复核冲突（不再做 89 档全量扫描），把热路径从 ~1.6s 压到毫秒级；
+        # 若另一项在快查中出现 ambiguous（可能在其他尺度存在），才回退全量确认冲突。
+        # Gate 9D：气泡快查。先用缓存尺度（或调用方推导的 sx/sy）快查，命中一个后，
+        # 另一个气泡只按同一物理尺度的少量变体复核冲突（两张徽章在屏幕上同尺寸），
+        # 不再做 89 档全量扫描；若快查结果 ambiguous（不确定是否同时存在）才回退全量。
+        # 先查已有缓存尺度的那一项（热路径通常已有 timer/ready 缓存），命中后另一项只做
+        # 9 档同尺寸冲突复核；冷启动才走 89 档全量，并把命中尺度写入持久化缓存。
+        has_ready = self._scale_cache.get(self._scale_key('ready')) is not None
+        has_timer = self._scale_cache.get(self._scale_key('timer')) is not None
+        first, second = ('timer', 'ready') if (has_timer and not has_ready) else ('ready', 'timer')
+        thresholds = {'ready': .88, 'timer': .87}
+        ready = timer = None
+        hit = self._find_bubble_fast(frame, first, region, thresholds[first], sx, sy)
+        if first == 'ready':
+            ready = hit
+        else:
+            timer = hit
+        if hit is not None:
+            other = self._conflict_bubble(frame, second, region, thresholds[second], hit, sx, sy)
+            if second == 'ready':
+                ready = other
+            else:
+                timer = other
+        else:
+            other = self._find_bubble_fast(frame, second, region, thresholds[second], sx, sy)
+            if second == 'ready':
+                ready = other
+            else:
+                timer = other
         if ready and timer:
             for name in ('ready', 'timer'):
                 self.evidence[name][-1].update(accepted=False, conflict=True)
@@ -544,6 +672,51 @@ class OrderVision:
         self.evidence['timer_digits'] = [dict(box=crop, accepted=True)]
         x1, y1, x2, y2 = crop
         return frame[y1:y2, x1:x2]
+
+    @staticmethod
+    def _scale_variants(sx, sy):
+        """同尺寸徽章的少量尺度变体（原尺度 ±4%/±8%），远少于 89 档全量。"""
+        values = set()
+        for fx in (.96, 1.0, 1.04):
+            for fy in (.96, 1.0, 1.04):
+                x = round(float(sx) * fx, 3)
+                y = round(float(sy) * fy, 3)
+                if .70 <= x <= 1.45 and .70 <= y <= 1.45 and .82 <= x / y <= 1.22:
+                    values.add((x, y))
+        return tuple(sorted(values))
+
+    def _find_bubble_fast(self, frame, name, region, threshold, sx, sy):
+        """气泡快查：缓存命中时只试 3 档；未命中且无缓存才全量（冷启动兜底）。"""
+        key = self._scale_key(name)
+        cached = self._scale_cache.get(key)
+        if cached is not None:
+            if isinstance(cached, tuple):
+                scales = (cached,) + tuple(
+                    (round(cached[0] * f, 3), round(cached[1] * f, 3))
+                    for f in (.96, 1.04) if .70 <= cached[0] * f <= 1.45 and .70 <= cached[1] * f <= 1.45)
+            else:
+                scales = tuple((round(float(cached) * f, 3), round(float(cached) * f, 3))
+                               for f in (.96, 1.0, 1.04) if .70 <= float(cached) * f <= 1.45)
+            hit = self.match(frame, name, region, threshold, scales, ambiguity_margin=1.)
+            if hit is not None:
+                return hit
+            if self.evidence.get(name) and self.evidence[name][-1].get('ambiguous'):
+                return self.find_bubble(frame, name, region, threshold, sx, sy)
+            return None
+        return self.find_bubble(frame, name, region, threshold, sx, sy)
+
+    def _conflict_bubble(self, frame, name, region, threshold, marker, sx, sy):
+        """已知另一气泡命中：仅按同尺寸徽章的少量尺度变体复核是否同时出现（冲突）。"""
+        other = self.templates['timer' if name == 'ready' else 'ready']
+        bx = (marker[2] - marker[0]) / max(1, other.shape[1])
+        by = (marker[3] - marker[1]) / max(1, other.shape[0])
+        base_x = bx if .70 <= bx <= 1.45 else sx
+        base_y = by if .70 <= by <= 1.45 else sy
+        scales = self._scale_variants(base_x, base_y)
+        hit = self.match(frame, name, region, threshold, scales, ambiguity_margin=1.)
+        if hit is None and self.evidence.get(name) and self.evidence[name][-1].get('ambiguous'):
+            return self.find_bubble(frame, name, region, threshold, sx, sy)
+        return hit
 
     def find_bubble(self, frame, name, region, threshold, sx, sy):
         widths = (.84, .90, .94, .96, .98, 1., 1.02, 1.04, 1.08, 1.14, 1.22,
@@ -690,13 +863,16 @@ class OrderVision:
 class GardenOrders:
     def __init__(self, runner, assets, publish, *, scroll_speed=ORDER_SCROLL_SPEED):
         self.runner = runner
-        self.vision = OrderVision(assets, icons=icons_api.IconLibrary(runner.data, runner.device))
+        self.vision = OrderVision(assets, icons=icons_api.IconLibrary(runner.data, runner.device),
+                                  cache_path=Path(runner.data) / 'order_scale_cache.json')
         self.publish = publish
         self.scroll_speed = scroll_speed
         key = hashlib.sha256(str(runner.device.device).encode()).hexdigest()[:24]
         self.cache = runner.data / f'garden_orders_{key}.json'
         self.count = None
         self.due = 0.
+        # Gate 9D：多订单各自到期时间戳（monotonic，升序去重，自动剔除过期）
+        self.order_deadlines: list[float] = []
         self.uncertain_submission = False
         self.last_image = None
         self.last_frame = None
@@ -714,6 +890,32 @@ class GardenOrders:
         except (OSError, TypeError, ValueError, KeyError):
             pass
         self.status()
+
+    def deadlines(self) -> list[float]:
+        """当前仍有效的订单到期时间戳列表（monotonic 升序，去重，自动剔除过期）。"""
+        now = time.monotonic()
+        return sorted({float(item) for item in self.order_deadlines if item > now})
+
+    def next_deadline_in(self):
+        """距最近一条刷新中订单到期的秒数；没有有效订单返回 None。"""
+        items = self.deadlines()
+        if not items:
+            return None
+        return items[0] - time.monotonic()
+
+    def _set_deadlines(self, values):
+        now = time.monotonic()
+        cleaned = sorted({float(value) for value in values if value and value > now})
+        self.order_deadlines = cleaned
+        if cleaned:
+            self.due = cleaned[0]
+
+    def _merge_deadline(self, value):
+        now = time.monotonic()
+        items = {float(item) for item in self.order_deadlines if item > now}
+        if value and value > now:
+            items.add(float(value))
+        self.order_deadlines = sorted(items)
 
     def status(self, detail=''):
         count = self.count
@@ -870,6 +1072,31 @@ class GardenOrders:
             raise OrderScrollPanelUnavailable('滚动后无法确认订单列表。')
         raise OrderScrollUnconfirmed('订单列表滚动位置无法确认，请重新清点。')
 
+    # Gate 9D：刷新中订单倒计时数字框相对行中心的偏移（参考坐标系，来自实测面板：
+    # 行中心 y=856 时数字框 y∈[176,221]，即相对中心 -53 ~ -8）
+    ROW_TIMER_BOX = (369, -53, 592, -8)
+
+    def read_row_timer(self, frame, center):
+        """读取一条「订单刷新中」行的倒计时秒数；读不清返回 None（不阻塞清点）。"""
+        layout = self.vision.panel_layout(frame)
+        if layout is None:
+            return None
+        left = PANEL_LIST[0] + self.ROW_TIMER_BOX[0]
+        top = center + self.ROW_TIMER_BOX[1]
+        right = PANEL_LIST[0] + self.ROW_TIMER_BOX[2]
+        bottom = center + self.ROW_TIMER_BOX[3]
+        x1, y1 = layout.point(left, top)
+        x2, y2 = layout.point(right, bottom)
+        height, width = frame.shape[:2]
+        x1, x2 = max(0, min(width, x1)), max(0, min(width, x2))
+        y1, y2 = max(0, min(height, y1)), max(0, min(height, y2))
+        if x2 - x1 < 20 or y2 - y1 < 10:
+            return None
+        try:
+            return self.read_timer(frame[y1:y2, x1:x2])
+        except (FarmStopped, OSError, ValueError, RuntimeError):
+            return None
+
     def scan_rows(self, frame):
         # The game retains the previous scroll position when the panel opens.
         for _ in range(64):
@@ -881,12 +1108,18 @@ class GardenOrders:
 
         positions = {}
         distance = 0
+        deadlines = []
         for _ in range(64):
+            started = time.monotonic()
             for y, kind in self.vision.rows(frame):
                 position = distance + y
                 same_row = next((prior for prior in positions if abs(prior-position) <= 75), None)
                 if same_row is None:
                     positions[position] = kind
+                    if kind == 'refreshing':
+                        remaining = self.read_row_timer(frame, y)
+                        if remaining is not None:
+                            deadlines.append(started + remaining)
                 elif positions[same_row] != kind:
                     raise FarmStopped('清点时订单正在刷新，请稍后重新清点。')
             frame, shift = self.scroll(frame, 1)
@@ -902,6 +1135,7 @@ class GardenOrders:
                 not 235 <= b-a <= 385 for a, b in zip(rows, rows[1:])):
             raise FarmStopped('花园订单行未完整识别，请重新清点。')
         ready = sum(state == 'submit' for state in positions.values())
+        self._scan_deadlines = deadlines
         return OrderCount(ready, len(rows)-ready), frame
 
     def recount(self, frame=None, *, pending=False):
@@ -930,6 +1164,13 @@ class GardenOrders:
             raise
         frame, started = self.close_panel(frame)
         self.save(count, pending=pending)
+        deadlines = list(getattr(self, '_scan_deadlines', []) or [])
+        self._scan_deadlines = []
+        self._set_deadlines(deadlines)
+        if self.order_deadlines:
+            first = self.order_deadlines[0]
+            clock = datetime.fromtimestamp(time.time() + max(0.0, first - time.monotonic())).strftime('%H:%M:%S')
+            self.runner.log(f'订单倒计时：{len(self.order_deadlines)} 条刷新中订单，最近到期约 {clock}。')
         self.status()
         self.runner.log(f'花园订单已清点：共 {count.total} 条，可提交 {count.ready} 条，刷新中 {count.refreshing} 条。')
         return frame, started
@@ -960,6 +1201,8 @@ class GardenOrders:
         now = time.monotonic()
         # An expiring timer can still be part of the transition after a batch.
         self.due = max(now + TIMER_SETTLE_SECONDS, expires)
+        self._merge_deadline(self.due)
+        self.due = self.deadlines()[0] if self.deadlines() else self.due
         wall_now = time.time()
         deadline = datetime.fromtimestamp(wall_now + (self.due - now))
         scheduled = deadline.strftime('%H:%M:%S')
@@ -1050,6 +1293,7 @@ class GardenOrders:
                 raise OrderViewUnavailable('未确认自己的花园。请回到自己的花园并关闭遮挡。')
             raise OrderViewUnavailable('未能确认花园订单气泡。请关闭遮挡，或打开订单面板手动清点。')
         self.due = time.monotonic()
+        self.order_deadlines = [item for item in self.order_deadlines if item > self.due]
         if manual or not can_submit():
             return
         budget = self.count.ready if counted else self.count.total

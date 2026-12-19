@@ -3889,6 +3889,63 @@ class FarmRunner:
         self.wait(.8)
         return self.read_plot_response()
 
+    def recover_garden_with_back(self, image, batch=None, *, attempts=2, delay=1.2):
+        """Gate 9D 第一层：批量后误开覆盖页（如探索日志）时，最多 2 次 Back 回园，零重启。
+
+        仅当鸿蒙星空仍独占前台、当前帧不是无遮挡自家花园（未见收获篮/作物栏/倒计时）时执行；
+        每次 Back 后等待并复查 is_garden_frame，一旦回到花园立即返回新截图。
+        初始画面本身已是花园、或存在已知面板、或非星空前台时返回 None（交给上层逻辑）。
+        """
+        if self.stop.is_set():
+            raise FarmStopped('已暂停。')
+        try:
+            bundles = self.device.foreground_bundles()
+        except Exception:
+            return None
+        if set(bundles) != {STAR_BUNDLE}:
+            return None
+        if not isinstance(self.vision, FarmVision):
+            return None
+        frame = self.vision.bgr(image)
+        try:
+            if self.vision.is_garden_frame(frame):
+                return None
+            if self.vision.overlay_scores(image, normalized_frame=frame)[0] >= .80:
+                return None
+            if self.vision.seedbar_visible(image, normalized_frame=frame):
+                return None
+            if self.vision.countdown_popup_score(image, normalized_frame=frame) >= .80:
+                return None
+        except FarmStopped:
+            raise
+        except Exception:
+            return None
+        label = f'{batch}后' if batch else '复查时'
+        for attempt in range(1, max(1, int(attempts)) + 1):
+            if self.stop.is_set():
+                raise FarmStopped('已暂停。')
+            try:
+                if set(self.device.foreground_bundles()) != {STAR_BUNDLE}:
+                    return None
+            except Exception:
+                return None
+            self.log(f'{label}未见收获篮/作物栏/倒计时，判定为覆盖页；发送第 {attempt}/{attempts} 次系统返回键（Back）回园。')
+            self.garden_input((), 'shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+            self.wait(delay)
+            try:
+                if self.stop.is_set():
+                    raise FarmStopped('已暂停。')
+                image = self.transition_screenshot(focus=PLOT_RESPONSE_AREA)
+                frame = self.vision.bgr(image)
+                if self.vision.is_garden_frame(frame):
+                    self.log(f'{label}已用 Back 返回自己的花园，继续本轮。')
+                    return image
+            except FarmStopped:
+                raise
+            except Exception as exc:
+                self.log(f'{label}Back 后复查异常：{type(exc).__name__}: {exc}')
+        return None
+
     def inspect_batch(self, image, batch, *, receipt_confirmed=False):
         """Verify separated plots before clearing the pending operation."""
         try:
@@ -3902,6 +3959,19 @@ class FarmRunner:
             if getattr(self, 'pending_phase', None) != batch:
                 raise
             raise PostBatchGardenUnavailable(batch, exc) from None
+        except PostBatchGardenUnavailable:
+            # Gate 9D 第一层：批量后误开覆盖页（如探索日志）→ 最多 2 次 Back 回园，零重启继续本轮；
+            # 回园后重新抽查一次确认本批结果（不再递归，避免 Back 死循环）。
+            latest = getattr(self, 'last_image', None) or image
+            recovered = self.recover_garden_with_back(latest, batch)
+            if recovered is None:
+                raise
+            self.log(f'{batch}后已原地返回花园，跳过重启；继续抽查确认本批结果。')
+            try:
+                _, checked, _ = self.inspect_batch_samples(recovered, batch)
+                return checked
+            except PostBatchGardenUnavailable:
+                raise
         return image
 
     def pending_sow_probe(self, image):
@@ -4114,6 +4184,10 @@ class FarmRunner:
             try:
                 state, response, _ = self.read_plot_response()
             except PlotResponseUnconfirmed as exc:
+                recovered = self.recover_garden_with_back(self.last_image, batch)
+                if recovered is not None:
+                    self.log(f'{batch}后单点抽查时发现覆盖页，已 Back 回园，改走完整抽查复核。')
+                    return self.inspect_batch(recovered, batch, receipt_confirmed=True)
                 raise PostBatchGardenUnavailable(batch, exc) from None
             if (batch == '收获' and state == 'empty') or (batch == '播种' and state == 'growing'):
                 self.log(f'{batch}后单点收到游戏回执。')

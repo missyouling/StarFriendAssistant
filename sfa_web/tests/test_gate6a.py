@@ -151,10 +151,17 @@ def test_plot_unconfirmed_recovers_and_resets_counter(tmp_path, monkeypatch):
 
 
 def test_plot_unconfirmed_stops_after_max_attempts(tmp_path, monkeypatch):
-    """连续 3 次恢复仍失败 → 超过上限停机（failed），不会无限重试。"""
+    """连续 3 次恢复仍失败且通道探针失败（隧道断联）→ 停机（failed）。"""
     from sfa_web.farm_core.farm import PlotResponseUnconfirmed
 
     attempts = {"n": 0}
+
+    class DeadChannelDevice(RecordingDevice):
+        def command(self, *args, **kwargs):
+            if args == ("shell", "echo", "ok"):
+                self.calls.append(tuple(args))
+                raise RuntimeError("tunnel down")
+            return super().command(*args, **kwargs)
 
     def cycle(runner):
         attempts["n"] += 1
@@ -162,12 +169,16 @@ def test_plot_unconfirmed_stops_after_max_attempts(tmp_path, monkeypatch):
 
     _install(monkeypatch, cycle=cycle, next_check=lambda runner, planted: 1,
              options={"crop_name": "粉色初心蕊", "minutes": 15, "auto_recover": True})
+    monkeypatch.setattr(TaskManager, "_device_module",
+                        lambda self: SimpleNamespace(Device=DeadChannelDevice))
     session = TaskSession(user_id=22, data_dir=tmp_path)
     TaskManager(data_root=tmp_path)._run(session, {"address": "127.0.0.1:10002"})
 
     assert attempts["n"] == runner_module.RECOVERY_MAX_ATTEMPTS + 1
     assert session.status == "failed"
     assert "PlotResponseUnconfirmed" in session.error
+    logs = "\n".join(line["text"] for line in session.tail(0)["lines"])
+    assert "隧道已彻底断联" in logs
 
 
 def test_plot_unconfirmed_fails_fast_when_auto_recover_off(tmp_path, monkeypatch):

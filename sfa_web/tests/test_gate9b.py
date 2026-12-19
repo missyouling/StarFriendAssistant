@@ -759,7 +759,7 @@ def test_runner_wait_logs_consistent_planned_and_jitter(tmp_path, monkeypatch):
     holder: dict = {}
 
     def cycle(runner):
-        runner.stop.set()
+        # Gate 9D：stop 由 fake_enter_wait 触发，cycle 本身不停止（否则不会进入等待日志）
         return 0, 0
 
     fake_awake = SimpleNamespace(
@@ -819,7 +819,7 @@ class _FakePositions:
         self.values = values
 
 
-def test_order_vision_scale_cache_fast_path_and_full_fallback():
+def test_order_vision_scale_cache_fast_path_and_full_fallback(monkeypatch):
     from sfa_web.farm_core import garden_orders as orders_mod
 
     vision = orders_mod.OrderVision.__new__(orders_mod.OrderVision)
@@ -842,7 +842,7 @@ def test_order_vision_scale_cache_fast_path_and_full_fallback():
                         accepted=True, ambiguous=False)
         return 0.9, (0, 0, 44, 20)
 
-    orders_mod.locate_template = fake_locate
+    monkeypatch.setattr(orders_mod, "locate_template", fake_locate)
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
     scales = (0.8, 0.9, 1.0, 1.1, 1.2, 1.3)
     box = vision.match(frame, "entry", (0, 0, 100, 100), 0.7, scales)
@@ -867,7 +867,7 @@ def test_order_vision_scale_cache_fast_path_and_full_fallback():
                         accepted=True, ambiguous=False)
         return 0.9, (0, 0, 36, 20)
 
-    orders_mod.locate_template = miss_then_full
+    monkeypatch.setattr(orders_mod, "locate_template", miss_then_full)
     box = vision.match(frame, "entry", (0, 0, 100, 100), 0.7, scales)
     assert box == (0, 0, 36, 20)
     assert len(calls) == 2

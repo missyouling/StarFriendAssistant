@@ -172,12 +172,21 @@ def test_probe_unconfirmed_retries_capped_then_abnormal_exit_suspends(tmp_path, 
 
     attempts = {"n": 0}
 
+    class DeadChannelDevice(RecordingDevice):
+        def command(self, *args, **kwargs):
+            if args == ("shell", "echo", "ok"):
+                self.calls.append(tuple(args))
+                raise RuntimeError("tunnel down")
+            return super().command(*args, **kwargs)
+
     def cycle(runner):
         attempts["n"] += 1
         raise ProbeLandingUnconfirmed(("witness-a", "witness-b"))
 
     _install(monkeypatch, cycle=cycle, next_check=lambda runner, planted: 1,
              options={"auto_recover": True})
+    monkeypatch.setattr(TaskManager, "_device_module",
+                        lambda self: SimpleNamespace(Device=DeadChannelDevice))
     session = TaskSession(user_id=42, data_dir=tmp_path)
     TaskManager(data_root=tmp_path)._run(session, {})
 

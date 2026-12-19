@@ -294,16 +294,25 @@ def test_foreground_unavailable_stops_after_max_attempts(tmp_path, monkeypatch):
 
     attempts = {"n": 0}
 
+    class DeadChannelDevice(RecordingDevice):
+        def command(self, *args, **kwargs):
+            if args == ("shell", "echo", "ok"):
+                self.calls.append(tuple(args))
+                raise RuntimeError("tunnel down")
+            return super().command(*args, **kwargs)
+
     def cycle(runner):
         attempts["n"] += 1
         raise FarmForegroundUnavailable("持续无法确认前台")
 
     _install(monkeypatch, cycle=cycle, next_check=lambda runner, planted: 1,
              options={"auto_recover": True})
+    monkeypatch.setattr(TaskManager, "_device_module",
+                        lambda self: SimpleNamespace(Device=DeadChannelDevice))
     session = TaskSession(user_id=32, data_dir=tmp_path)
     TaskManager(data_root=tmp_path)._run(session, {})
 
-    assert attempts["n"] == 4, "最多 3 次恢复后第 4 次失败应停机"
+    assert attempts["n"] == 4, "最多 3 次恢复后第 4 次失败且通道探针失败应停机"
     assert session.status == "failed"
 
 

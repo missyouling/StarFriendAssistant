@@ -175,7 +175,7 @@ def test_stop_during_wait_does_not_wake_phone(tmp_path, monkeypatch):
     session = _session(tmp_path)
 
     def cycle(runner):
-        runner.observed_maturity_at = time.time() + 60
+        runner.observed_maturity_at = time.time() + 90
         threading.Timer(0.15, session.stop.set).start()
         return 0, 16
 
@@ -188,7 +188,8 @@ def test_stop_during_wait_does_not_wake_phone(tmp_path, monkeypatch):
         if name == "farm":
             module = SimpleNamespace(**vars(module))
             module.run_scheduled_cycle = cycle
-            module.runner_next_check_seconds = lambda runner, planted: 60
+            # Gate 9D：60 秒内免熄屏原地连做，本用例验证熄屏等待期停止 → 用 90 秒
+            module.runner_next_check_seconds = lambda runner, planted: 90
         return module
 
     monkeypatch.setattr(rm.core, "load", load_with_cycle)
