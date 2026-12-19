@@ -296,7 +296,7 @@ def test_manuals_synced_for_gate10e():
 
 # ================================================================ 5) 真实服务无头 Chromium 巡检
 def _find_playwright_modules() -> Path | None:
-    """定位 playwright-core（VM 预装；本地无依赖时跳过真实浏览器用例）。"""
+    """定位 playwright-core（VM 预装；CI/本地无依赖或无权限时返回 None 跳过真实浏览器用例）。"""
     import os
 
     candidates = [
@@ -308,8 +308,12 @@ def _find_playwright_modules() -> Path | None:
         if not item:
             continue
         base = Path(item)
-        if (base / "node_modules" / "playwright-core").is_dir():
-            return base
+        try:
+            if (base / "node_modules" / "playwright-core").is_dir():
+                return base
+        except OSError:
+            # CI runner 等非 root 环境无权访问 /root/*：视为不可用
+            continue
     return None
 
 
@@ -318,10 +322,13 @@ def _find_chrome() -> str | None:
     import os
 
     explicit = os.environ.get("SFA_CHROME_PATH", "")
-    if explicit and Path(explicit).is_file():
-        return explicit
-    hits = sorted(glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux64/chrome"))
-    return hits[-1] if hits else None
+    try:
+        if explicit and Path(explicit).is_file():
+            return explicit
+        hits = sorted(glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux64/chrome"))
+        return hits[-1] if hits else None
+    except OSError:
+        return None
 
 
 def test_real_server_headless_chromium_zero_errors(env, client, helpers, tmp_path):
