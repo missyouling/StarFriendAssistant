@@ -64,9 +64,13 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
+    # Gate 10E：允许 Cloudflare 边缘自动注入的 Web Analytics beacon，
+    # 否则线上每页都会产生 CSP violation（console.error + requestfailed）。
     "Content-Security-Policy": (
         "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "script-src 'self' https://static.cloudflareinsights.com; "
+        "connect-src 'self' https://cloudflareinsights.com; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
 }
 

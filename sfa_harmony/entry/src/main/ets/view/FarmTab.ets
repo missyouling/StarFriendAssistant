@@ -421,30 +421,14 @@ export struct FarmTab {
     this.busy = false;
   }
 
-  /** 手动清点花园订单：运行中的任务会在等待期临时唤醒执行，只读不提交。 */
-  private async countOrders(): Promise<void> {
-    this.busy = true;
-    try {
-      await this.api.countOrders();
-      promptAction.showToast({ message: '已请求清点订单', duration: 1400, bottom: '18vp' });
-      await this.refreshMetrics();
-    } catch (error) {
-      const text: string = Redactor.clean((error as Error).message);
-      promptAction.showToast({ message: '清点失败：' + this.friendlyError(text),
-        duration: 1800, bottom: '18vp' });
-    }
-    this.busy = false;
-  }
-
   private async taskAction(action: string, label: string): Promise<void> {
     this.busy = true;
     try {
+      // Gate 10E：移动端仅保留开始/停止（重新检测、续跑、清点订单按钮已移除，Web 端保留）
       if (action === 'start') {
         await this.api.startTask();
-      } else if (action === 'stop') {
-        await this.api.stopTask();
       } else {
-        await this.api.restartTask();
+        await this.api.stopTask();
       }
       promptAction.showToast({ message: label + '已下发', duration: 1400, bottom: '18vp' });
       await this.refreshMetrics();
@@ -545,20 +529,6 @@ export struct FarmTab {
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
-
-          // 核心动作
-          Row({ space: Space.x2 }) {
-            this.ActionButton('重新检测地块', this.metrics.tunnel_online, () => {
-              this.taskAction('restart', '重新检测');
-            })
-            this.ActionButton('按当前花园状态继续', this.metrics.tunnel_online, () => {
-              // 上游 v0.2.55 用 farm_pending.json 自动续跑，只需保存当前配置即可
-              this.save();
-              promptAction.showToast({ message: '已保存；存在待确认批次时下次启动自动续跑',
-                duration: 1800, bottom: '18vp' });
-            })
-          }
-          .width('100%')
 
           // 种植参数
           Column({ space: Space.x3 }) {
@@ -666,14 +636,9 @@ export struct FarmTab {
 
             Divider().color(Color2.separator)
 
-            Row() {
-              Text('花园订单')
-                .fontSize(Type.caption).fontColor(Color2.labelSecondary).layoutWeight(1)
-              this.ActionButton('清点订单', this.metrics.tunnel_online, () => {
-                this.countOrders();
-              })
-            }
-            .width('100%')
+            // Gate 10E：移动端精简——移除「清点订单」按钮，仅 Web 端 /app/farm 保留
+            Text('花园订单')
+              .fontSize(Type.caption).fontColor(Color2.labelSecondary).width('100%')
 
             Row({ space: Space.x3 }) {
               Text('订单滑动速度').fontSize(Type.caption).fontColor(Color2.labelSecondary).width(100)

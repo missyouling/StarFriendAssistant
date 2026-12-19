@@ -1,14 +1,13 @@
-import { Color2, Type, Radius, Space, ThemeStore } from '../common/Theme';
+import { Color2, Type, Radius, Space } from '../common/Theme';
 import { AppIcon } from './Icons';
 
 /**
- * 设置页（Gate 8E 精修 + Gate 10D 解除绑定）：
- *  - 去掉顶部大标题「设置」，减少无效留白；
- *  - 左上角改为 42×42 柔和浅底圆角图标返回按钮（纯 fill ic_back.svg，热区 >= 40×40vp）；
- *  - 卡片顺序：调试地址与端口 → 后台保活（音频长任务保活 / 定位长任务保活 / 自动重连隧道）→ 外观主题；
- *  - Gate 10D：底部「解除绑定」带二次确认弹窗（仅已绑定时显示），确认后由上层调用服务端解绑、
- *    停隧道与保活、置 desired_tunnel_on=false、清除本地凭据并恢复扫码图标；
- *  - 文案精简干练：副标题去口水话，只保留必要提示。
+ * 设置页（Gate 8E 精修 + Gate 10D 解绑 + Gate 10E 精简）：
+ *  - 去掉顶部大标题「设置」，左上角仅保留纯图标返回按钮（42×42 柔和浅底圆角，
+ *    纯 fill ic_back.svg，热区 >= 40×40vp），点击稳定返回连接页；
+ *  - 卡片顺序：调试地址与端口 → 后台保活与自动重连（主题切换已迁至连接页右上角日月图标）；
+ *  - 最底部独立通栏全宽「解除隧道绑定」按钮（不在任何卡片内，柔和危险色风格 + 二次确认弹窗），
+ *    确认后由上层调用服务端解绑、停隧道与保活、置 desired_tunnel_on=false、清除本地凭证。
  */
 @Component
 export struct SettingsPage {
@@ -18,29 +17,15 @@ export struct SettingsPage {
   @Link keepAliveLocation: boolean;
   @Link autoReconnect: boolean;
   @Prop bound: boolean;
-  @State private theme: string = 'orbital';
 
   onBack: () => void = () => {};
-  onThemeChange: (name: string) => void = () => {};
   onKeepAliveChange: (audio: boolean, location: boolean) => void = () => {};
   onUnbind: () => void = () => {};
 
-  aboutToAppear(): void {
-    this.theme = ThemeStore.currentName();
-  }
-
-  private pickTheme(name: string): void {
-    if (this.theme === name) {
-      return;
-    }
-    this.theme = name;
-    this.onThemeChange(name);
-  }
-
-  /** Gate 10D：解除绑定二次确认弹窗（不可撤销，确认后恢复未绑定态）。 */
+  /** Gate 10E：解除隧道绑定二次确认弹窗（不可撤销，确认后恢复未绑定态）。 */
   private confirmUnbind(): void {
     AlertDialog.show({
-      title: '解除绑定',
+      title: '解除隧道绑定',
       message: '解除后本机将立即离线并清除绑定凭证，需要重新扫码才能再次接入。确认解除吗？',
       autoCancel: true,
       alignment: DialogAlignment.Center,
@@ -61,7 +46,7 @@ export struct SettingsPage {
 
   build() {
     Column() {
-      // 顶栏：仅保留轻量图标返回按钮（无大标题）
+      // 顶栏：仅纯返回图标（无文字、无大标题），点击热区 42×42 且不被滚动区遮挡
       Row() {
         Row() {
           AppIcon({ kind: 'back', iconSize: 20, color: Color2.label })
@@ -73,10 +58,13 @@ export struct SettingsPage {
         .borderRadius(Radius.field)
         .backgroundColor(Color2.raised)
         .border({ width: 1, color: Color2.hairline })
-        .accessibilityText('返回上一页')
+        .accessibilityText('返回连接页')
+        .hitTestBehavior(HitTestMode.Block)
         .onClick(() => { this.onBack(); })
       }
       .width('100%')
+      .height(50)
+      .alignItems(VerticalAlign.Center)
       .padding({ top: Space.x2, bottom: Space.x3 })
 
       Scroll() {
@@ -152,72 +140,7 @@ export struct SettingsPage {
           }
           .width('100%')
 
-          // 分组 3：外观主题（与 Web 端双主题一致）
-          Column({ space: Space.x2 }) {
-            this.GroupLabel('外观主题')
-            Row({ space: Space.x2 }) {
-              Text('星穹温室')
-                .fontSize(Type.body)
-                .fontColor(this.theme === 'orbital' ? Color2.accent : Color2.labelSecondary)
-                .fontWeight(this.theme === 'orbital' ? FontWeight.Medium : FontWeight.Normal)
-                .textAlign(TextAlign.Center)
-                .layoutWeight(1)
-                .height(40)
-                .borderRadius(Radius.field)
-                .backgroundColor(this.theme === 'orbital' ? Color2.accentSoft : Color2.raised)
-                .onClick(() => { this.pickTheme('orbital'); })
-
-              Text('鸿蒙晴昼')
-                .fontSize(Type.body)
-                .fontColor(this.theme === 'daylight' ? Color2.accent : Color2.labelSecondary)
-                .fontWeight(this.theme === 'daylight' ? FontWeight.Medium : FontWeight.Normal)
-                .textAlign(TextAlign.Center)
-                .layoutWeight(1)
-                .height(40)
-                .borderRadius(Radius.field)
-                .backgroundColor(this.theme === 'daylight' ? Color2.accentSoft : Color2.raised)
-                .onClick(() => { this.pickTheme('daylight'); })
-            }
-            .width('100%')
-            .padding(Space.x3)
-            .borderRadius(Radius.card)
-            .backgroundColor(Color2.surface)
-            .border({ width: 1, color: Color2.hairline })
-          }
-          .width('100%')
-
-          // 分组 4：Gate 10D 解除绑定（仅已绑定时显示，二次确认）
-          if (this.bound) {
-            Column({ space: Space.x2 }) {
-              this.GroupLabel('设备绑定')
-              Column({ space: Space.x2 }) {
-                Text('解除绑定')
-                  .fontSize(Type.body)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.danger)
-                  .textAlign(TextAlign.Center)
-                  .width('100%')
-                  .height(46)
-                  .borderRadius(Radius.field)
-                  .backgroundColor(Color2.dangerSoft)
-                  .border({ width: 1, color: Color2.hairline })
-                  .onClick(() => { this.confirmUnbind(); })
-                Text('解除后立即离线并清除本机凭证，需重新扫码接入。')
-                  .fontSize(Type.micro)
-                  .fontColor(Color2.labelTertiary)
-                  .width('100%')
-                  .textAlign(TextAlign.Center)
-              }
-              .width('100%')
-              .padding(Space.x4)
-              .borderRadius(Radius.card)
-              .backgroundColor(Color2.surface)
-              .border({ width: 1, color: Color2.hairline })
-            }
-            .width('100%')
-          }
-
-          Blank().height(Space.x6)
+          Blank().height(Space.x2)
         }
         .width('100%')
         .padding({ bottom: Space.x4 })
@@ -226,6 +149,22 @@ export struct SettingsPage {
       .width('100%')
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
+
+      // Gate 10E：最底部独立通栏全宽「解除隧道绑定」按钮（不在任何卡片内，柔和危险色 + 二次确认）
+      if (this.bound) {
+        Text('解除隧道绑定')
+          .fontSize(Type.body)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color2.danger)
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .height(48)
+          .borderRadius(Radius.field)
+          .backgroundColor(Color2.dangerSoft)
+          .border({ width: 1, color: Color2.hairline })
+          .accessibilityText('解除隧道绑定')
+          .onClick(() => { this.confirmUnbind(); })
+      }
     }
     .width('100%')
     .height('100%')

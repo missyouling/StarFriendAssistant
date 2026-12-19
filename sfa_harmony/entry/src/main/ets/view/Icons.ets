@@ -53,6 +53,16 @@ export struct AppIcon {
     if (this.kind === 'collect') {
       return $r('app.media.ic_collect');
     }
+    // Gate 10E：日/月主题切换与日志一键复制（全部纯 fill SVG）
+    if (this.kind === 'sun') {
+      return $r('app.media.ic_sun');
+    }
+    if (this.kind === 'moon') {
+      return $r('app.media.ic_moon');
+    }
+    if (this.kind === 'copy') {
+      return $r('app.media.ic_copy');
+    }
     return $r('app.media.ic_link');
   }
 

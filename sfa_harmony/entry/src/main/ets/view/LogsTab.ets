@@ -1,3 +1,5 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import { promptAction } from '@kit.ArkUI';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
 import { LogLine, LogsResponse } from '../model/Models';
@@ -154,6 +156,34 @@ export struct LogsTab {
     return typeof body.cursor === 'number' && body.cursor >= 0 ? body.cursor : 0;
   }
 
+  /** Gate 10E：一键复制当前日志到系统剪贴板并 Toast 提示条数。 */
+  private async copyLogs(): Promise<void> {
+    if (this.lines.length === 0) {
+      promptAction.showToast({ message: '暂无可复制的日志', duration: 1600, bottom: '18vp' });
+      return;
+    }
+    const parts: string[] = [];
+    for (const item of this.lines) {
+      const stamp: string = item.time.length > 0 ? item.time : String(item.ts);
+      parts.push(stamp + ' ' + item.text);
+    }
+    const text: string = parts.join('\n');
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      const board: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+      await board.setData(data);
+      promptAction.showToast({
+        message: '已复制 ' + this.lines.length + ' 条日志',
+        duration: 1800, bottom: '18vp',
+      });
+    } catch (error) {
+      promptAction.showToast({
+        message: '复制失败：' + Redactor.clean((error as Error).message),
+        duration: 1800, bottom: '18vp',
+      });
+    }
+  }
+
   private append(batch: LogLine[]): void {
     const cleaned: LogLine[] = [];
     for (const item of batch) {
@@ -199,6 +229,7 @@ export struct LogsTab {
           autoScroll: this.autoScroll,
           onToggleScroll: () => { this.autoScroll = !this.autoScroll; },
           onClear: () => { this.lines = []; },
+          onCopy: () => { this.copyLogs(); },
         })
           .layoutWeight(1)
       }

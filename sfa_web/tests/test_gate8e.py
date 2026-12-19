@@ -403,8 +403,9 @@ def test_harmony_settings_page_refined_and_dual_switches():
                   "this.onKeepAliveChange(this.keepAliveAudio, value);"):
         assert token in settings, f"SettingsPage.ets 缺少 {token}"
     assert "keepAliveMode" not in settings, "旧二选一模式控件必须移除"
-    # 分组顺序：调试地址 → 音频/定位保活 → 外观主题
-    assert settings.index("调试地址与端口") < settings.index("音频长任务保活") < settings.index("外观主题")
+    # 分组顺序：调试地址 → 音频/定位保活（Gate 10E 外观主题已迁至连接页右上角）
+    assert settings.index("调试地址与端口") < settings.index("音频长任务保活")
+    assert "外观主题" not in settings
     # 新增/全部 ic_*.svg 纯 fill，无 stroke
     back = _text(MEDIA / "ic_back.svg")
     assert "fill=" in back and "stroke=" not in back
@@ -440,8 +441,8 @@ def test_harmony_index_migrates_legacy_and_applies_immediately():
 
 def test_version_0_2_7_and_manuals_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000012' in app
-    assert '"versionName": "0.2.11"' in app
+    assert '"versionCode": 1000013' in app
+    assert '"versionName": "0.2.12"' in app
     doc1 = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8E", "keep_alive_audio", "keep_alive_location",
                   "音频 + 定位", "状态栏定位图标", "不上报", "错误码", "回弹",

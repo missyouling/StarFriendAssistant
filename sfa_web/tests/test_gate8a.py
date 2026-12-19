@@ -119,7 +119,7 @@ def test_settings_page_removed_diag_and_unbind():
                  "解绑设备", "确认解绑", "doUnbind", "ProbeResult",
                  "PortProbe", "TunnelBridge", "ApiClient", "Credential"):
         assert gone not in src, f"设置页仍含已删除项 {gone}"
-    assert "解除绑定" in src and "private confirmUnbind(): void" in src
+    assert "解除隧道绑定" in src and "private confirmUnbind(): void" in src
     assert "AlertDialog.show" in src
     # Gate 8E：纯图标返回按钮（42×42 浅底圆角），无顶栏大标题
     assert "Text('设置')" not in src
@@ -130,10 +130,13 @@ def test_settings_page_removed_diag_and_unbind():
 
 
 def test_settings_page_has_theme_switch():
+    # Gate 10E：外观主题卡片已迁至连接页右上角日月图标，设置页不再含主题切换
     src = _text(ETS / "view" / "SettingsPage.ets")
-    assert "星穹温室" in src and "鸿蒙晴昼" in src
-    assert "onThemeChange" in src
-    assert "ThemeStore.currentName()" in src
+    assert "外观主题" not in src and "onThemeChange" not in src
+    assert "星穹温室" not in src and "鸿蒙晴昼" not in src
+    connect = _text(ETS / "view" / "ConnectTab.ets")
+    assert "onToggleTheme" in connect
+    assert "this.themeKey === 'daylight' ? 'moon' : 'sun'" in connect
 
 
 def test_theme_has_dual_palettes_and_getters():
@@ -157,7 +160,8 @@ def test_index_auto_starts_tunnel_and_handles_backpress_and_theme():
     assert "TunnelBridge.status().phase === TunnelPhase.RUNNING" in src
     assert "ThemeStore.set(savedTheme)" in src
     assert "private async applyTheme(name: string): Promise<void>" in src
-    assert "onThemeChange: (name: string) => { this.applyTheme(name); }" in src
+    assert "private async toggleTheme(): Promise<void>" in src
+    assert "onToggleTheme: () => { this.toggleTheme(); }," in src
     assert ".backgroundColor(Color2.bar)" in src
     assert "themeKey" in src
 

@@ -84,6 +84,8 @@ export struct ConnectTab {
   @Prop keepAliveLocation: boolean;
   @Prop autoReconnect: boolean;
   @Prop reloadKey: number;
+  /** Gate 10E：当前主题名与日月切换回调（浅色显示月亮、深色显示太阳）。 */
+  @Prop themeKey: string;
   // 关键：bound / serverOnline / keepAlive 的真相源在 RuntimeState 单例里。
   // 切 Tab 重建组件时，aboutToAppear 会从全局态立刻恢复，
   // 不会再出现"卡片说正常、三栏说未启动"的分裂。
@@ -159,6 +161,8 @@ export struct ConnectTab {
   };
 
   onOpenSettings: () => void = () => {};
+  /** Gate 10E：连接页右上角日月图标一键切换双主题。 */
+  onToggleTheme: () => void = () => {};
   /** 保活启动失败自动回弹时同步父组件开关状态。 */
   onKeepAliveState: (audio: boolean, location: boolean) => void = () => {};
   /** Gate 10D：绑定态变化同步给 Index（设置页解绑入口与扫码图标显隐依赖）。 */
@@ -981,6 +985,20 @@ export struct ConnectTab {
             .onClick(() => { this.scan(); })
           }
 
+          // Gate 10E：日/月主题切换图标（位于设置齿轮左侧；深色显示太阳、浅色显示月亮）
+          Button({ type: ButtonType.Circle }) {
+            AppIcon({
+              kind: this.themeKey === 'daylight' ? 'moon' : 'sun',
+              iconSize: 19,
+              color: Color2.label,
+            })
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(Color2.raised)
+          .accessibilityText(this.themeKey === 'daylight' ? '切换到星穹温室' : '切换到鸿蒙晴昼')
+          .onClick(() => { this.onToggleTheme(); })
+
           Button({ type: ButtonType.Circle }) {
             AppIcon({ kind: 'settings', iconSize: 19, color: Color2.label })
           }
@@ -1240,6 +1258,17 @@ export struct ConnectTab {
               Column({ space: 3 }) {
                 Text('累计时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.totalDurationText())
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
+                  .fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Column({ space: 3 }) {
+                // Gate 10E：在线时长（本次时长），与 Web 端 session_uptime / total_uptime 1:1
+                Text('在线时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.sessionDurationText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')

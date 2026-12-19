@@ -274,15 +274,21 @@ struct Index {
     this.unbinding = false;
   }
 
+  /**
+   * Gate 10E：设置页返回连接页。
+   * 先同步关闭设置页（点击即响应，不等待落盘/重启），再持久化并处理地址变更后的隧道重启。
+   */
   private async handleSettingsBack(): Promise<void> {
     const hostChanged: boolean = this.hostIp !== SettingsStore.getString('host_ip', '');
     const portChanged: boolean = this.port !== SettingsStore.getString('hdc_port', '42555');
-    await this.persist();
     this.showSettings = false;
+    this.tab = 0;
+    this.reloadKey += 1;
+    await this.persist();
     if (hostChanged || portChanged) {
       await TunnelWatchdog.restartForSettingsChange();
+      this.reloadKey += 1;
     }
-    this.reloadKey += 1;
   }
 
   /** Gate 8C：同步系统窗口底色（状态栏/导航栏/重建瞬间），消除浅色主题的深色底残留。 */
@@ -296,7 +302,13 @@ struct Index {
     }
   }
 
-  /** 设置页切换主题：写全局态 + 持久化 + 同步窗口底色 + 改 themeKey 触发全局重建。 */
+  /** Gate 10E：连接页右上角日月图标一键切换双主题（与 Web 顶栏交互一致）。 */
+  private async toggleTheme(): Promise<void> {
+    const next: string = ThemeStore.currentName() === 'daylight' ? 'orbital' : 'daylight';
+    await this.applyTheme(next);
+  }
+
+  /** 切换主题：写全局态 + 持久化 + 同步窗口底色 + 改 themeKey 触发全局重建。 */
   private async applyTheme(name: string): Promise<void> {
     ThemeStore.set(name);
     this.themeKey = ThemeStore.currentName();
@@ -343,7 +355,6 @@ struct Index {
           autoReconnect: this.autoReconnect,
           bound: this.bound,
           onBack: () => { this.handleSettingsBack(); },
-          onThemeChange: (name: string) => { this.applyTheme(name); },
           onKeepAliveChange: (audioOn: boolean, locationOn: boolean) => {
             this.applyKeepAlive(audioOn, locationOn);
           },
@@ -362,6 +373,8 @@ struct Index {
                 keepAliveLocation: this.keepAliveLocation,
                 autoReconnect: this.autoReconnect,
                 reloadKey: this.reloadKey,
+                themeKey: this.themeKey,
+                onToggleTheme: () => { this.toggleTheme(); },
                 onOpenSettings: () => { this.showSettings = true; },
                 onKeepAliveState: (audioOn: boolean, locationOn: boolean) => {
                   this.keepAliveAudio = audioOn;

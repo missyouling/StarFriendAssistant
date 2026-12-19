@@ -1,5 +1,21 @@
 {% extends "base.html" %}
 {% block title %}免责声明 · {{ app_name }}{% endblock %}
+{# Gate 10E：已登录用户 base.html 只渲染 block content（含侧栏/顶栏外壳），
+   游客只渲染 block body。旧版只定义了 block body，导致存量用户被守卫 303 到
+   /disclaimer 后主内容区完全空白（Web 白屏根因）。两个块都要定义。 #}
+{% block content %}
+<div class="card legal">
+  <h1>免责声明</h1>
+  {% include "_disclaimer_body.html" %}
+  {% if user and needs_ack %}
+  <form method="post" action="/disclaimer/ack">
+    <button class="primary" type="submit">我已阅读并同意</button>
+  </form>
+  {% else %}
+  <p class="hint"><a href="{{ '/app' if user else '/' }}">返回</a></p>
+  {% endif %}
+</div>
+{% endblock %}
 {% block body %}
 <div class="card legal">
   <h1>免责声明</h1>
