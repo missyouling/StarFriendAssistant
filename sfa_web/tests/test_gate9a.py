@@ -315,8 +315,9 @@ def test_admin_settings_secret_write_only_and_presets(client, helpers):
     presets = {item["key"]: item for item in initial["presets"]}
     assert presets["zhipu"]["base_url"] == "https://open.bigmodel.cn/api/paas/v4"
     assert presets["zhipu"]["model"] == "glm-4v-flash"
-    assert presets["deepseek"]["base_url"] == "https://api.deepseek.com/v1"
-    assert presets["deepseek"]["model"] == "deepseek-chat"
+    # Gate 9C：DeepSeek 预设已移除，仅保留智谱与 OpenAI 兼容
+    assert "deepseek" not in presets
+    assert set(presets) == {"zhipu", "openai"}
     assert presets["openai"]["base_url"] == "https://api.openai.com/v1"
     assert initial["settings"]["vlm_enabled"] is False
     assert initial["settings"]["vlm_has_api_key"] is False
@@ -795,8 +796,8 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     admin_html = client.get("/app/settings").text
     for marker in ('id="panelAdmin"', 'id="panelInvites"', 'id="a-vlm-enabled"',
                    'id="a-vlm-timeout"', 'id="a-vlm-base"', 'id="a-vlm-model"',
-                   'id="a-vlm-key"', 'id="btn-test-vlm"', 'id="btn-save-system"',
-                   'data-vlm-preset="zhipu"', 'data-vlm-preset="deepseek"',
+                   'id="a-vlm-key"', 'id="btn-test-vlm"',
+                   'data-vlm-preset="zhipu"',
                    'data-vlm-preset="openai"', 'id="a-smtp-enabled"', 'id="a-smtp-host"',
                    'id="a-smtp-port"', 'id="a-smtp-tls"', 'id="a-smtp-user"',
                    'id="a-smtp-pass"', 'id="a-smtp-from"', 'id="btn-test-smtp"',
@@ -805,8 +806,11 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
         assert marker in admin_html, f"管理员设置页缺少 {marker}"
     assert "https://open.bigmodel.cn/api/paas/v4" in admin_html
     assert "glm-4v-flash" in admin_html
-    assert "https://api.deepseek.com/v1" in admin_html
-    assert "deepseek-chat" in admin_html
+    assert "https://api.deepseek.com/v1" not in admin_html
+    assert "deepseek-chat" not in admin_html
+    assert 'data-vlm-preset="deepseek"' not in admin_html
+    # Gate 9C：去掉保存按钮，改为失焦/切换自动保存
+    assert 'id="btn-save-system"' not in admin_html
 
 
 def test_settings_js_and_css_wiring():

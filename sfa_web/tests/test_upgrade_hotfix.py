@@ -9,7 +9,7 @@
   3. sha256sum 不可用时降级 md5sum / cksum + 字节数（POSIX cksum 算法对照）；
   4. 校验失败时把手机端真实输出写进 upgrade.message；
   5. 传包超时 180s，并记录耗时与返回码日志；
-  6. Web 端：无 window.confirm/alert、按钮点击即置「推送中…」、文案改为「星友助手」；
+  6. Web 端：无 window.confirm/alert、按钮点击即置「推送中…」、文案改为「星空助手」；
   7. 无任务会话时升级日志仍写入 /api/v1/logs。
 """
 from __future__ import annotations
@@ -330,7 +330,7 @@ def test_release_js_no_blocking_dialogs_and_has_progress():
     js = (ROOT / "sfa_web" / "static" / "release.js").read_text(encoding="utf-8")
     assert "window.confirm" not in js
     assert "window.alert" not in js
-    for token in ("推送中…", "传包中", "校验中", "安装重启中", "已完成", "星友助手",
+    for token in ("推送中…", "传包中", "校验中", "安装重启中", "已完成", "星空助手",
                   "relConfirmMask", "btnPushUpgrade"):
         assert token in js, f"release.js 缺少 {token}"
     assert "鸿蒙星空" not in js
@@ -338,7 +338,7 @@ def test_release_js_no_blocking_dialogs_and_has_progress():
 
 def test_connect_template_copy_fixed():
     html = (ROOT / "sfa_web" / "templates" / "status.html").read_text(encoding="utf-8")
-    assert "星友助手会被重启" in html
+    assert "星空助手会被重启" in html
     assert "鸿蒙星空会被重启" not in html
 
 

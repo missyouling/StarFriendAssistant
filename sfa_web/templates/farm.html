@@ -2,7 +2,10 @@
 {% block title %}自动种植 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 8C 顶部控制卡：标题 + 状态徽章 + 单行实时动态条，右侧操作按钮组 #}
+{# Gate 9C：状态提示条移到顶部控制卡片上方（与服务状态页统一），控制卡单行紧凑排布 #}
+<div class="live action-live farm-status-strip" id="live">正在读取服务端状态…</div>
+
+{# Gate 8C 顶部控制卡：标题 + 状态徽章 + 右侧操作按钮组 #}
 <section class="panel action-bar" id="farmActionBar">
   <div class="panel-body action-bar-body">
     <div class="action-main">
@@ -10,7 +13,6 @@
         <h2>自动种植</h2>
         <span class="badge" id="task-badge">未运行</span>
       </div>
-      <div class="live action-live" id="live">正在读取服务端状态…</div>
     </div>
     <div class="action-controls">
       <button class="btn ghost" id="btn-redetect">重新检测地块</button>
@@ -106,7 +108,12 @@
         <span>等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span></label>
       <label class="opt"><input type="checkbox" id="o-slow-mode">
         <span>慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-grid-beta" checked>
+        <span>地块视觉补识别（beta）<i class="q" title="满作物遮挡时用轻量网格分类器补识别地块，减少 15/16 抖动">?</i></span></label>
+      <label class="opt"><input type="checkbox" id="o-cloud-vlm" checked>
+        <span>云端视觉模型辅助定位<i class="q" title="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用">?</i></span></label>
     </div>
+    <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>尚未在「设置 → 系统设置」配置云端视觉 API，该项开启后暂不会生效。</p>
   </div>
 </section>
 

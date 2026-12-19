@@ -1,5 +1,5 @@
 /* ==========================================================================
-   星友助手控制台 · 布局与组件
+   星空助手控制台 · 布局与组件
    设计依据：frontend-design（避免 SaaS 卡片套件 / 模板化外框）
    结构即信息：左侧模块导航 + 顶部紧凑看板 + 4×6 地块矩阵
    ========================================================================== */
@@ -72,11 +72,15 @@ a:hover { text-decoration: underline; }
   margin-bottom: var(--s2);
 }
 .brand:hover { text-decoration: none; }
-.brand .mark {
-  width: 22px; height: 22px;
-  border-radius: 7px;
-  background: linear-gradient(140deg, var(--gold), var(--accent));
+/* Gate 9C：侧栏 Logo 与鸿蒙 App 共用正式应用图标（app_icon.png），彻底替换旧渐变方块 */
+.brand .brand-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   flex: none;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
 }
 
 .rail-group {
@@ -342,22 +346,45 @@ a:hover { text-decoration: underline; }
 }
 .field .tip { font-size: 11px; color: var(--label-tertiary); }
 
-input[type="text"], input[type="number"], select {
+/* Gate 9C：彻底修复表单组件样式 —— 所有文本类 input（含 url/email/password）统一套用
+   设计系统圆角输入框、统一样式高度与网格对齐，消除浏览器原生黑框 */
+input[type="text"], input[type="number"], input[type="url"], input[type="email"],
+input[type="password"], input[type="search"], input[type="tel"], select {
   font-family: inherit;
   font-size: 13.5px;
+  line-height: 1.35;
+  height: 36px;
   color: var(--label);
   background: var(--surface-sunken);
   border: 1px solid var(--hairline);
   border-radius: var(--r-field);
-  padding: 8px 10px;
+  padding: 0 10px;
   width: 100%;
-  transition: border-color .14s ease, background-color .14s ease;
+  min-width: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  box-shadow: none;
+  transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease;
 }
+input[type="password"] { letter-spacing: .02em; }
+input[type="number"] { font-variant-numeric: tabular-nums; }
+select {
+  padding-right: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--label-tertiary) 50%),
+                    linear-gradient(135deg, var(--label-tertiary) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 15px, calc(100% - 10px) 15px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+input::placeholder { color: var(--label-tertiary); opacity: 1; }
 input:focus, select:focus {
   outline: none;
   border-color: var(--accent);
-  background: var(--surface-raised);
+  background-color: var(--surface-raised);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
+input:disabled, select:disabled { opacity: .55; cursor: not-allowed; }
 
 /* 开关 */
 .switch {
@@ -1102,8 +1129,9 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  height: 40px;
-  padding: 4px 6px;
+  /* Gate 9C：加高心跳竖条面板，视觉饱满、上下留白协调 */
+  height: 54px;
+  padding: 8px 8px 6px;
   border-radius: var(--r-field);
   background: var(--surface-sunken);
   border: 1px solid var(--divider);
@@ -1112,8 +1140,8 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .hb-bars .hb-bar {
   display: block;
   flex: 1 1 0;
-  min-width: 2px;
-  max-width: 10px;
+  min-width: 3px;
+  max-width: 11px;
   height: 100%;            /* Gate 8C 修复：空 span 必须显式给高度，否则高度塌陷为 0 不可见 */
   border-radius: 2px;
   background: var(--label-tertiary);
@@ -1459,3 +1487,59 @@ a.btn:hover { text-decoration: none; }
 }
 .subnav .btn { line-height: 1.35; }
 .subnav .hint { font-size: 12px; color: var(--label-tertiary); }
+
+/* ==========================================================================
+   Gate 9C · 页面精修：日志复制按钮 / 状态提示条 / 种植新选项 / 设置页三标签与自动保存
+   ========================================================================== */
+.log-copy-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-sunken);
+}
+.copy-toast {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.copy-toast[hidden] { display: none; }
+.copy-toast.ok { color: var(--ok); background: var(--ok-soft); }
+.copy-toast.warn { color: var(--gold); background: var(--gold-soft); }
+.copy-toast.err { color: var(--danger); background: var(--danger-soft); }
+
+/* 状态页：活动任务副文案（高水位动态限流提示） */
+.stat-sub {
+  font-size: 11px;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+.stat-sub[hidden] { display: none; }
+
+/* 自动种植：状态提示条移到顶部控制卡上方 */
+.farm-status-strip {
+  margin: 0;
+  padding: 9px 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.farm-vlm-hint { margin: 10px 0 0; font-size: 12px; color: var(--gold); }
+.farm-vlm-hint[hidden] { display: none; }
+
+/* 设置页：三个独立标签页面板切换 */
+.settings-panel[hidden] { display: none; }
+.settings-panel .panel-head .hint { font-size: 12px; }
+.autosave-hint { min-height: 18px; font-size: 12px; transition: opacity .2s ease; }
+.autosave-hint.ok { color: var(--ok); }
+.autosave-hint.err { color: var(--danger); }
+.settings-actions .spacer { flex: 1; }
+.settings-block .field input,
+.settings-block .field select { width: 100%; }
+.settings-block .smtp-test-row { align-items: center; }
+.settings-block .smtp-test-row .input { height: 36px; }

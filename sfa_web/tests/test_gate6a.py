@@ -198,13 +198,17 @@ def test_close_star_false_never_force_stops_star(tmp_path, monkeypatch):
              options={"crop_name": "粉色初心蕊", "minutes": 15,
                       "close_star_after_planting": False})
     session = TaskSession(user_id=24, data_dir=tmp_path)
+    # Gate 9C：未勾选时不再 suspend 熄屏，等待中由计时器停止任务
+    threading.Timer(0.2, session.stop.set).start()
     TaskManager(data_root=tmp_path)._run(session, {"address": "127.0.0.1:10002"})
 
     device = RecordingDevice.instances[-1]
     assert [c for c in device.calls if "force-stop" in c] == [], "开关为 False 不得关闭鸿蒙星空"
-    assert [c for c in device.calls if "suspend" in c], "长等待仍应熄屏"
+    # Gate 9C：未勾选「等待时关闭星空」时严禁 suspend 熄屏，全程保持亮屏等待
+    assert [c for c in device.calls if "suspend" in c] == [], "开关为 False 不得熄屏"
     logs = "\n".join(line["text"] for line in session.tail(0)["lines"])
     assert "已关闭鸿蒙星空" not in logs
+    assert "保持亮屏等待" in logs
 
 
 def test_close_star_true_force_stops_star_before_suspend(tmp_path, monkeypatch):

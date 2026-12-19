@@ -1,4 +1,7 @@
-/* 运行日志页：实时日志流（东八区时间）+ 诊断图预览。 */
+/* 运行日志页：实时日志流（东八区时间）+ 一键复制全部日志。
+ * Gate 9C：诊断截图卡片已从日志页移除（后端存储/清理逻辑保留），
+ * 工具条新增复制按钮，兼容 HTTPS Clipboard API 与降级 execCommand 复制。
+ */
 (function () {
   'use strict';
 
@@ -59,25 +62,56 @@
     }).catch(function () {});
   }
 
-  function loadDiagnostics() {
-    var host = $('diag-thumbs');
-    api('/api/v1/diagnostics').then(function (d) {
-      if (!d || !d.ok) {
-        host.innerHTML = '<span class="empty-cell">读取失败</span>';
-        return;
-      }
-      var items = d.items || [];
-      if (!items.length) {
-        host.innerHTML = '<span class="empty-cell">暂无诊断截图。任务出现异常时会自动保存到这里。</span>';
-        return;
-      }
-      host.innerHTML = items.map(function (it) {
-        return '<a href="' + esc(it.url) + '" target="_blank" rel="noopener" title="' + esc(it.name) + '">' +
-          '<img src="' + esc(it.url) + '" alt="' + esc(it.name) + '" loading="lazy"></a>';
-      }).join('');
-    }).catch(function () {
-      host.innerHTML = '<span class="empty-cell">网络异常</span>';
-    });
+  /* ---------------------------------------------------------------- 一键复制 */
+  function plainText() {
+    return buffer.map(function (line) {
+      return '[' + (line.time || '') + '] ' + (line.text || '');
+    }).join('\n');
+  }
+
+  function toast(text, kind) {
+    var el = $('log-copy-toast');
+    if (!el) { return; }
+    el.textContent = text;
+    el.className = 'copy-toast' + (kind ? ' ' + kind : '');
+    el.hidden = false;
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(function () { el.hidden = true; }, 1800);
+  }
+
+  function legacyCopy(text) {
+    try {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(area);
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyAll() {
+    var text = plainText();
+    if (!text) {
+      toast('暂无日志', 'warn');
+      return;
+    }
+    function done(ok) {
+      toast(ok ? '已复制 ' + buffer.length + ' 行日志' : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () {
+        done(legacyCopy(text));
+      });
+    } else {
+      done(legacyCopy(text));
+    }
   }
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -90,10 +124,9 @@
       buffer = [];
       paint();
     });
-    $('btn-diag-refresh').addEventListener('click', loadDiagnostics);
+    if ($('btn-log-copy')) { $('btn-log-copy').addEventListener('click', copyAll); }
     pollTask();
     pollLogs();
-    loadDiagnostics();
     setInterval(pollTask, 3000);
     setInterval(pollLogs, 1500);
   });

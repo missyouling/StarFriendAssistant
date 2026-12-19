@@ -1,6 +1,6 @@
 # WOL Push Kit 扫码配对协议
 
-这是 Windows 星友助手与手机 WOL 的接口约定。复用现有 HDC 回环转发和 TCP 协议 2。每个 TCP 连接发送一条 ASCII JSON 加 LF，手机返回一条 UTF-8 JSON 加 LF。请求限制 1024 字节。扫码配对不使用悬浮窗的 `prepare` 或 lease。
+这是 Windows 星空助手与手机 WOL 的接口约定。复用现有 HDC 回环转发和 TCP 协议 2。每个 TCP 连接发送一条 ASCII JSON 加 LF，手机返回一条 UTF-8 JSON 加 LF。请求限制 1024 字节。扫码配对不使用悬浮窗的 `prepare` 或 lease。
 
 ## 能力和入口
 

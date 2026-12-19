@@ -7,7 +7,7 @@
  *     表现为「点击后无反应」），改为页内弹窗 + 内联提示，任何失败都有可见反馈；
  *   - 点击后立刻置按钮「推送中…」禁用态，并按后端阶段实时刷新进度文字
  *     （传包中 → 校验中 → 安装重启中 → 已完成）；
- *   - 修正文案笔误：被重启的客户端名称改为「星友助手」。
+ *   - 修正文案笔误：被重启的客户端名称改为「星空助手」。
  */
 (function () {
   'use strict';
@@ -166,7 +166,7 @@
       '<div class="modal" role="dialog" aria-modal="true">' +
         '<div class="modal-head"><h3>确认推送最新客户端到手机？</h3></div>' +
         '<p class="hint" style="margin:0 0 12px;line-height:1.7">' +
-          '安装期间手机端星友助手会被重启，隧道会短暂断开约 10～30 秒后自动重连。' +
+          '安装期间手机端星空助手会被重启，隧道会短暂断开约 10～30 秒后自动重连。' +
           '请勿在种植执行中升级。</p>' +
         '<div class="row" style="justify-content:flex-end">' +
           '<button class="btn ghost sm" type="button" id="relConfirmCancel">取消</button>' +

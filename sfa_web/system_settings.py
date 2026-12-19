@@ -11,19 +11,13 @@ from typing import Any
 
 from . import config, db
 
-# 内置 3 个视觉模型预设（前端一键填充，允许手改 Base URL / Model）
+# 内置 2 个视觉模型预设（Gate 9C：移除 DeepSeek，仅保留智谱与 OpenAI 兼容）
 VLM_PRESETS: list[dict[str, str]] = [
     {
         "key": "zhipu", "label": "智谱（Zhipu）",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "model": "glm-4v-flash",
         "note": "智谱开放平台，默认使用免费视觉模型 glm-4v-flash",
-    },
-    {
-        "key": "deepseek", "label": "DeepSeek",
-        "base_url": "https://api.deepseek.com/v1",
-        "model": "deepseek-chat",
-        "note": "视觉补定位需填写支持图像输入的模型或兼容中转",
     },
     {
         "key": "openai", "label": "OpenAI 兼容（自定义）",
@@ -250,7 +244,7 @@ def smtp_settings() -> dict[str, Any]:
             "enabled": enabled, "host": host, "port": port, "use_tls": use_tls,
             "tls_mode": "ssl" if use_tls else "none",
             "username": username, "password": password, "from_addr": from_addr,
-            "mode": cfg.mail_mode,
+            "mode": cfg.mail_mode, "source": "db",
         }
     # 环境变量兜底：保持原有 SFA_MAIL_MODE/SFA_SMTP_* 行为（含 starttls / none）
     env_tls = cfg.smtp_tls if cfg.smtp_tls in {"ssl", "starttls", "none"} else "ssl"
@@ -260,7 +254,7 @@ def smtp_settings() -> dict[str, Any]:
         "use_tls": env_tls == "ssl",
         "tls_mode": env_tls,
         "username": cfg.smtp_user, "password": cfg.smtp_pass,
-        "from_addr": cfg.smtp_from, "mode": cfg.mail_mode,
+        "from_addr": cfg.smtp_from, "mode": cfg.mail_mode, "source": "env",
     }
 
 

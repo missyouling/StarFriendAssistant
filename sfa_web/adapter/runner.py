@@ -179,6 +179,14 @@ def _cloud_vlm_ready() -> bool:
         return False
 
 
+def _cloud_vlm_assist_enabled(options: dict[str, Any] | None) -> bool:
+    """Gate 9C：运行选项「云端视觉模型辅助定位」是否勾选（默认开启）。"""
+    source = options or {}
+    if "cloud_vlm_assist" in source:
+        return bool(source.get("cloud_vlm_assist"))
+    return True
+
+
 class TaskManager:
     def __init__(self, *, max_tasks: int = 0, hdc_bin: str = "", ocr_bin: str = "",
                  data_root: Path, assets: str = DEFAULT_ASSETS,
@@ -439,7 +447,8 @@ class TaskManager:
 
             # Gate 9A：管理员启用云端视觉 API 后，自动开启作物栏模型补定位（每轮至多一次，
             # 仍完整保留结构复核 + 新帧复核 +「未采纳不得增加补救」护栏）。
-            vlm_ready = _cloud_vlm_ready()
+            # Gate 9C：再受运行选项「云端视觉模型辅助定位」（cloud_vlm_assist）门控。
+            vlm_ready = _cloud_vlm_ready() and _cloud_vlm_assist_enabled(options)
             runner = RunnerClass(
                 device,
                 Path(self.assets),
@@ -986,27 +995,31 @@ class TaskManager:
                     # Gate 7D：唤醒微错峰（0~SFA_WAKE_JITTER_SECONDS 秒随机偏移，默认 45）
                     jitter = scheduler_mod.wake_jitter_delay()
                     planned_wait = float(delay) + jitter
-                    # Gate 9B：统一唤醒时间戳 —— wake_delay 即「从现在起真正唤醒手机」的秒数，
+                    # Gate 9B：统一唤醒时间戳 —— wake_delay 即「从现在起真正唤醒/检查」的秒数，
                     # 熄屏日志、错峰日志与状态文案共用它，不再出现 893 与 823+45 自相矛盾。
                     wake_lead = max(2.0, float(delay) - WAKE_LEAD_SECONDS)
                     wake_delay = wake_lead + jitter
                     wake_at = time.monotonic() + wake_delay
                     wake_clock = time.strftime("%H:%M:%S", time.localtime(time.time() + wake_delay))
+                    # Gate 9C：「等待时关闭星空」严格语义 ——
+                    #   勾选：PowerManager 关闭星空 + suspend 熄屏等待，到点前自动唤醒；
+                    #   未勾选：PowerManager 不关星空、不 suspend，唤醒线程持续工作（一直亮屏）。
                     power.enter_wait(planned_wait, close_star=star_closed, star_bundle=star_bundle,
                                      wake_seconds=wake_delay)
-                    # 熄屏期间不占活跃槽位：让其他水位允许的任务进场控制手机
+                    # 等待期间不占活跃槽位：让其他水位允许的任务进场控制手机
                     release_slot()
                     session.phase = "waiting"
-                    session.message = f"已熄屏，约 {int(wake_delay)} 秒后自动唤醒收获"
-                    # 到点前 WAKE_LEAD_SECONDS 秒唤醒；等待期间按节拍响应
-                    # 「手动清点订单」请求，并在订单到期时短暂亮屏处理。
+                    if star_closed:
+                        session.message = f"已熄屏，约 {int(wake_delay)} 秒后自动唤醒收获"
+                    else:
+                        session.message = f"保持亮屏，约 {int(wake_delay)} 秒后自动检查收获"
+                    # Gate 9C：唯一最终唤醒时间已由 PowerManager.enter_wait 打印，
+                    # 不再重复打印「计划约 X 秒后唤醒」；仅启用错峰时补充一行错峰明细。
                     if jitter > 0.5:
                         session.log(
                             f"唤醒错峰：基础等待 {wake_lead:.0f} 秒 + 随机延后 {jitter:.0f} 秒 = "
                             f"{wake_delay:.0f} 秒后唤醒（约 {wake_clock}，"
                             f"窗口 0~{scheduler_mod.wake_jitter_seconds():.0f} 秒）。")
-                    else:
-                        session.log(f"计划约 {wake_delay:.0f} 秒后唤醒（约 {wake_clock}）。")
                     while not session.stop.is_set():
                         manual_order = session.order_count_requested.is_set()
                         orders_due = False
@@ -1022,16 +1035,17 @@ class TaskManager:
                                 session.log("收到手动清点订单请求，临时唤醒处理。")
                             else:
                                 session.log("花园订单倒计时到期，临时唤醒检查并提交。")
-                            # Gate 7D：先拿槽位，再唤醒手机；排队期间保持熄屏省电
-                            if not acquire_slot(sleeping=True):
+                            # Gate 7D：先拿槽位，再处理订单；排队期间保持熄屏省电
+                            if not acquire_slot(sleeping=star_closed):
                                 break
-                            power.leave_wait(star_bundle=star_bundle)
+                            if star_closed:
+                                power.leave_wait(star_bundle=star_bundle)
                             # 只有等待前真的关了星空才需要重新进园确认；没关星空时
                             # 直接让订单 step 用一帧新截图识别，省掉 prepare 的整轮定位（Gate 8A）。
                             service_orders(prepare=star_closed)
                             if session.stop.is_set():
                                 break
-                            # 订单处理结束：释放槽位，进入下一段熄屏等待
+                            # 订单处理结束：释放槽位，进入下一段等待
                             release_slot()
                             # 订单巡检可能耗时数十秒：若作物成熟时间仍在未来，直接回到等待剩余时间，
                             # 绝不因旧 wake_at 已过就立刻重扫 16 格（修复 14:27:34 重复扫盘）。
@@ -1041,12 +1055,15 @@ class TaskManager:
                                 wake_at = (time.monotonic()
                                            + max(2.0, maturity_left - WAKE_LEAD_SECONDS)
                                            + scheduler_mod.wake_jitter_delay())
-                                session.log(f"订单处理结束，作物尚未成熟，继续熄屏等待剩余 "
+                                session.log(f"订单处理结束，作物尚未成熟，继续"
+                                            f"{'熄屏' if star_closed else '亮屏'}等待剩余 "
                                             f"{int(maturity_left)} 秒。")
                             else:
-                                session.log("订单处理结束，恢复熄屏等待。")
+                                session.log("订单处理结束，恢复"
+                                            f"{'熄屏' if star_closed else '亮屏'}等待。")
                             session.phase = "waiting"
-                            session.message = "已熄屏，等待下次自动唤醒"
+                            session.message = ("已熄屏，等待下次自动唤醒" if star_closed
+                                               else "保持亮屏，等待下次自动检查")
                             remaining_wake = max(0.0, wake_at - time.monotonic())
                             power.enter_wait(remaining_wake + WAKE_LEAD_SECONDS,
                                              close_star=star_closed, star_bundle=star_bundle,
@@ -1061,11 +1078,12 @@ class TaskManager:
                     if session.stop.is_set():
                         break
                     # Gate 7D：到点先申请槽位（已满则保持熄屏排队），拿到后再唤醒手机
-                    if not acquire_slot(sleeping=True):
+                    if not acquire_slot(sleeping=star_closed):
                         break
-                    power.leave_wait(star_bundle=star_bundle)
+                    if star_closed:
+                        power.leave_wait(star_bundle=star_bundle)
                     session.phase = "waking"
-                    session.message = "已唤醒，准备收获"
+                    session.message = "已唤醒，准备收获" if star_closed else "开始检查收获"
                     continue
                 # 短等待（< 30 秒）：保持亮屏，期间同样响应订单请求
                 end_at = time.monotonic() + max(2, delay)
@@ -1138,6 +1156,8 @@ class TaskManager:
                                                  DEFAULT_STAR_BUNDLE))
                         except Exception:  # noqa: BLE001
                             bundle = DEFAULT_STAR_BUNDLE
+                    # Gate 8E 异常退出兜底：仅当勾选「等待时关闭星空」时才关闭元服务；
+                    # 无论是否勾选都 best-effort 熄屏（与等待期的「亮屏保持」不同路径）。
                     if power is not None and hasattr(power, "emergency_sleep"):
                         power.emergency_sleep(close_star=close_star, star_bundle=bundle)
                     else:

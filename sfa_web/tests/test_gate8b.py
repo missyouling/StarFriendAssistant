@@ -176,9 +176,10 @@ def test_status_page_matches_app_connect_hierarchy(client, helpers):
     assert "内存实时曲线" not in body
     assert 'id="monMemLegend"' not in body
     assert 'swatch gold' not in body
-    # 实时任务状态条在监测面板之后
+    # Gate 9C：实时任务状态提示条移到主内容区最上方（状态主卡之前）
     assert 'id="taskStrip"' in body
-    assert body.index('id="monitorPanel"') < body.index('id="taskStrip"')
+    assert body.index('id="taskStrip"') < body.index('id="statusHero"')
+    assert body.index('id="taskStrip"') < body.index('id="monitorPanel"')
     # 远程升级 + 扫码绑定 / 重置凭证区，白色二维码底板保留
     for marker in ('id="clientReleasePanel"', 'id="btnPushUpgrade"', 'id="qrBox"',
                    'class="qr-plate"', 'action="/app/reconnect"'):

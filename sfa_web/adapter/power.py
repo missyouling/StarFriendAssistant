@@ -126,9 +126,16 @@ class PowerManager:
 
         Gate 9B：`wake_seconds` 为「从现在起真正唤醒手机」的秒数（不含唤醒提前量），
         与 runner 的错峰日志共用同一个最终唤醒时间，避免两行数字自相矛盾。
+        Gate 9C：`close_star=False` 时严禁关闭星空、严禁 suspend 熄屏，保持屏幕常亮
+        （唤醒线程继续工作），只打印一条等待日志。
         """
         if seconds < MIN_SLEEP_SECONDS:
             self.log(f"等待仅 {seconds:.0f} 秒，保持亮屏不熄")
+            return
+        if not close_star:
+            display = seconds if wake_seconds is None else max(0.0, float(wake_seconds))
+            clock = time.strftime("%H:%M:%S", time.localtime(time.time() + display))
+            self.log(f"保持亮屏等待，计划 {display:.0f} 秒后检查（约 {clock}），不关闭星空也不熄屏")
             return
         self._pause_awake()
         if close_star and star_bundle:

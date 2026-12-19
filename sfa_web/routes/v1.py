@@ -186,6 +186,8 @@ async def meta():
         session_max_age=cfg.session_max_age,
         registration_enabled=policy["registration_enabled"],
         invite_required=policy["invite_required"],
+        # Gate 9C：运行选项「云端视觉模型辅助定位」据此提示是否已配置云端 API（不含任何密钥）
+        cloud_vlm_ready=system_settings.cloud_model_endpoint() is not None,
     )
 
 
@@ -450,6 +452,17 @@ async def metrics(request: Request):
             queue_position = int(sched.queue_position(user["id"]))
         except Exception:  # noqa: BLE001
             queue_position = 0
+    # Gate 9C：活动任务分母同步显示系统设置的并行上限；高水位动态限流时给出当前限流值
+    parallel_limit = int(capacity.get("max", 0) or 0)
+    try:
+        limits = sched.limits() if sched is not None else None
+        if limits:
+            parallel_limit = int(limits[1])
+    except Exception:  # noqa: BLE001
+        pass
+    if getattr(manager, "max_tasks", 0):
+        parallel_limit = min(parallel_limit, int(manager.max_tasks))
+    parallel_capped = parallel_limit > 0 and int(capacity.get("max", 0)) < parallel_limit
     task = manager.status(user["id"])
     farm = config_store.get(device["id"], "farm", farm_config.DEFAULTS) if device else None
     link = tunnel.link_status(user["id"])
@@ -477,6 +490,8 @@ async def metrics(request: Request):
         last_seen_at=last_seen,
         parallel=active,
         parallel_max=capacity.get("max", 0),
+        parallel_limit=parallel_limit,
+        parallel_capped=parallel_capped,
         queue_position=queue_position,
         current_action=(task or {}).get("message", "") or "空闲",
         farm_enabled=farm_enabled,

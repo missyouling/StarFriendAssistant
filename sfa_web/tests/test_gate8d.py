@@ -158,7 +158,8 @@ def test_web_status_labels_colors_no_dot_and_memory_only_mb(client, helpers):
     # 业务状态默认纯文字「已停止」红色
     assert 'class="stat-value bad" id="monBusiness">已停止<' in body
     assert '<span class="stat-value mono bad" id="monOnline">0<' in body
-    assert '<span class="stat-value mono bad" id="monParallel">0 / 8<' in body
+    assert '<span class="stat-value mono bad" id="monParallel"' in body
+    assert "0 / 20<" in body, "Gate 9C：活动任务分母同步显示系统设置并行上限（默认 20）"
 
 
 def test_web_unbound_status_uses_red_binding_state(client, helpers):

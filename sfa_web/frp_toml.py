@@ -55,7 +55,7 @@ def render_toml(device: dict[str, Any], token: str, local_port: int) -> str:
     cfg = config.get()
     server_addr = cfg.frp_server or "127.0.0.1"
     lines = [
-        "# 星友助手 · 备用接入配置（frp助手）",
+        "# 星空助手 · 备用接入配置（frp助手）",
         "# 把下面内容整体复制到 frp助手 的配置框里保存并启动；请勿转发给任何人。",
         "",
         f"serverAddr = {_toml_str(server_addr)}",

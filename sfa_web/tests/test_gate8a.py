@@ -424,7 +424,8 @@ def test_order_finish_returns_to_waiting_when_maturity_still_future(tmp_path, mo
     assert calls["cycles"] == 1, f"订单结束后不应立即重复扫盘，实际 cycle={calls['cycles']}"
     assert calls["steps"] == 2, f"应有一次轮末 + 一次到期唤醒，实际 {calls['steps']}"
     logs = "\n".join(line["text"] for line in session.tail(0)["lines"])
-    assert "继续熄屏等待剩余" in logs
+    # Gate 9C：默认未勾选关闭星空 → 亮屏等待；勾选时为「继续熄屏等待剩余」
+    assert ("继续熄屏等待剩余" in logs) or ("继续亮屏等待剩余" in logs)
     assert len(waits) >= 2
     assert original_enter_wait is not None
 

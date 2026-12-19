@@ -696,13 +696,19 @@ def test_enter_wait_logs_unified_wake_seconds_and_clock():
             return ""
 
     power = PowerManager(_Dev(), logs.append)
-    power.enter_wait(900.0, wake_seconds=875.0)
+    # Gate 9C：仅勾选「等待时关闭星空」时进入熄屏等待；否则保持亮屏不熄屏
+    power.enter_wait(900.0, close_star=True, wake_seconds=875.0)
     line = next(line for line in logs if "已熄屏等待" in line)
     assert "875 秒后唤醒" in line and "约 " in line
     # 未传 wake_seconds 时退化为原行为
     logs.clear()
-    power.enter_wait(120.0)
+    power.enter_wait(120.0, close_star=True)
     assert any("120 秒后唤醒" in line for line in logs)
+    # 未勾选关闭星空：不关星空、不 suspend，打印亮屏等待
+    logs.clear()
+    power.enter_wait(900.0, close_star=False, wake_seconds=875.0)
+    assert any("保持亮屏等待" in line and "不关闭星空也不熄屏" in line for line in logs)
+    assert not any("已熄屏等待" in line for line in logs)
 
 
 def test_runner_wait_logs_consistent_planned_and_jitter(tmp_path, monkeypatch):
@@ -787,7 +793,8 @@ def test_runner_wait_logs_consistent_planned_and_jitter(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_module.core, "load", load)
     monkeypatch.setattr(runner_module.TaskManager, "_device_module",
                         lambda self: SimpleNamespace(Device=_Device))
-    monkeypatch.setattr(runner_module.TaskManager, "_farm_options", lambda self, _uid: {})
+    monkeypatch.setattr(runner_module.TaskManager, "_farm_options",
+                        lambda self, _uid: {"close_star_after_planting": True})
     monkeypatch.setattr(runner_module.TaskManager, "_tunnel_address",
                         lambda self, _uid: "127.0.0.1:10002")
     session = TaskSession(user_id=81, data_dir=tmp_path)

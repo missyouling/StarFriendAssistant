@@ -6,12 +6,13 @@
   <div class="settings-head">
     <div class="settings-head-text">
       <h2>设置</h2>
-      <p class="hint">用户设置与 App 设置页字段一致并实时同步；管理员可在此配置云端视觉 API、SMTP 邮件、注册策略与邀请码。</p>
+      <p class="hint">所有改动失焦或切换后自动保存并同步 Web 与鸿蒙 App；密钥只写不读，留空不覆盖原值。</p>
     </div>
     {% if is_admin %}
     <div class="seg" role="tablist" aria-label="设置分组">
       <button class="seg-btn on" type="button" role="tab" aria-selected="true" data-settings-tab="user">用户设置</button>
       <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="admin">系统设置</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-settings-tab="invites">邀请码管理</button>
     </div>
     {% endif %}
   </div>
@@ -65,199 +66,193 @@
   </section>
 
   {% if is_admin %}
-  <div id="adminPanels" hidden>
-    {# ---------------------------------------------------------------- 系统设置 #}
-    <section class="panel settings-panel" id="panelAdmin" data-settings-panel="admin">
-      <div class="panel-head">
-        <h2>系统设置</h2>
-        <span class="hint">仅管理员可见；密钥只写不读，留空提交保持原值</span>
-        <span class="spacer"></span>
-        <span class="badge" id="adminSettingsBadge">读取中…</span>
-      </div>
-      <div class="panel-body admin-sections">
-        <div class="settings-block" id="vlmBlock">
-          <div class="block-head">
-            <h3>① 大模型 / 视觉 API</h3>
-            <span class="badge" id="vlmReadyBadge">未启用</span>
-          </div>
-          <p class="hint">作物栏 / 地块视觉补定位使用；仅在原生定位失败时按需调用（每轮至多一次），模型结果仍须经过当前帧与新截图复核，未采纳不会增加任何补救点击。</p>
-          <div class="preset-row" role="group" aria-label="云端厂商预设">
-            <button class="btn ghost sm preset-btn" type="button" data-vlm-preset="zhipu"
-                    data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱（Zhipu）</button>
-            <button class="btn ghost sm preset-btn" type="button" data-vlm-preset="deepseek"
-                    data-base-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
-            <button class="btn ghost sm preset-btn" type="button" data-vlm-preset="openai"
-                    data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容（自定义）</button>
-          </div>
-          <p class="hint preset-note" id="presetNote">DeepSeek 提示：视觉补定位需填写支持图像输入的模型或兼容中转。</p>
-          <div class="settings-grid">
-            <div class="field">
-              <label class="check-line" for="a-vlm-enabled">
-                <input type="checkbox" id="a-vlm-enabled"> 启用云端视觉 API
-              </label>
-              <span class="tip">开启并配置有效 Key 后，启动任务自动开启作物栏模型补定位</span>
-            </div>
-            <div class="field">
-              <label for="a-vlm-timeout">超时（秒）</label>
-              <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
-                     class="mono" placeholder="30">
-              <span class="tip">范围 5~120，默认 30</span>
-            </div>
-          </div>
-          <input type="hidden" id="a-vlm-provider" value="zhipu">
-          <div class="form-grid settings-form-grid">
-            <div class="field">
-              <label for="a-vlm-base">Base URL</label>
-              <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                     spellcheck="false" autocomplete="off">
-            </div>
-            <div class="field">
-              <label for="a-vlm-model">Model</label>
-              <input id="a-vlm-model" type="text" placeholder="glm-4v-flash"
-                     spellcheck="false" autocomplete="off">
-            </div>
-            <div class="field">
-              <label for="a-vlm-key">API Key</label>
-              <input id="a-vlm-key" type="password" placeholder="留空保持不变"
-                     autocomplete="new-password" spellcheck="false">
-              <span class="tip" id="vlmKeyHint">尚未配置 API Key</span>
-            </div>
-          </div>
-          <div class="row settings-actions">
-            <button class="btn ghost sm" type="button" id="btn-test-vlm">测试连通性</button>
-            <span class="hint" id="vlmTestResult"></span>
-          </div>
+  {# ---------------------------------------------------------------- 系统设置 #}
+  <section class="panel settings-panel" id="panelAdmin" data-settings-panel="admin" hidden>
+    <div class="panel-head">
+      <h2>系统设置</h2>
+      <span class="hint">仅管理员可见；密钥只写不读，留空保持原值；修改自动保存</span>
+      <span class="spacer"></span>
+      <span class="badge" id="adminSettingsBadge">读取中…</span>
+    </div>
+    <div class="panel-body admin-sections">
+      <div class="settings-block" id="vlmBlock">
+        <div class="block-head">
+          <h3>① 大模型 / 视觉 API</h3>
+          <span class="badge" id="vlmReadyBadge">未启用</span>
         </div>
-
-        <div class="settings-block" id="smtpBlock">
-          <div class="block-head">
-            <h3>② SMTP 邮件配置</h3>
-            <span class="badge" id="smtpBadge">未启用</span>
-          </div>
-          <p class="hint">用于登录 / 注册邮箱验证码与通知；未在数据库配置时兼容 .env 的 SFA_MAIL_MODE / SFA_SMTP_*。</p>
-          <div class="settings-grid">
-            <div class="field">
-              <label class="check-line" for="a-smtp-enabled">
-                <input type="checkbox" id="a-smtp-enabled"> 启用 SMTP 发信
-              </label>
-            </div>
-            <div class="field">
-              <label class="check-line" for="a-smtp-tls">
-                <input type="checkbox" id="a-smtp-tls"> 使用 SSL/TLS（默认 465 端口）
-              </label>
-            </div>
-          </div>
-          <div class="form-grid settings-form-grid">
-            <div class="field">
-              <label for="a-smtp-host">SMTP 服务器</label>
-              <input id="a-smtp-host" type="text" placeholder="smtp.example.com"
-                     spellcheck="false" autocomplete="off">
-            </div>
-            <div class="field">
-              <label for="a-smtp-port">端口</label>
-              <input id="a-smtp-port" type="number" min="1" max="65535" step="1"
-                     class="mono" placeholder="465">
-            </div>
-            <div class="field">
-              <label for="a-smtp-user">用户名</label>
-              <input id="a-smtp-user" type="text" placeholder="noreply@example.com"
-                     spellcheck="false" autocomplete="off">
-            </div>
-            <div class="field">
-              <label for="a-smtp-from">发件人地址</label>
-              <input id="a-smtp-from" type="email" placeholder="noreply@example.com"
-                     spellcheck="false" autocomplete="off">
-            </div>
-            <div class="field">
-              <label for="a-smtp-pass">密码 / 授权码</label>
-              <input id="a-smtp-pass" type="password" placeholder="留空保持不变"
-                     autocomplete="new-password" spellcheck="false">
-              <span class="tip" id="smtpPassHint">尚未配置密码</span>
-            </div>
-          </div>
-          <div class="row settings-actions smtp-test-row">
-            <input id="a-smtp-test-to" type="email" placeholder="收件邮箱（用于发送测试邮件）"
-                   maxlength="254" class="input">
-            <button class="btn ghost sm" type="button" id="btn-test-smtp">发送测试邮件</button>
-            <span class="hint" id="smtpTestResult"></span>
-          </div>
+        <p class="hint">作物栏 / 地块视觉补定位使用；仅在原生定位失败时按需调用（每轮至多一次），模型结果仍须经过当前帧与新截图复核，未采纳不会增加任何补救点击。</p>
+        <div class="preset-row" role="group" aria-label="云端厂商预设">
+          <button class="btn ghost sm preset-btn" type="button" data-vlm-preset="zhipu"
+                  data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱（Zhipu）</button>
+          <button class="btn ghost sm preset-btn" type="button" data-vlm-preset="openai"
+                  data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容（自定义）</button>
         </div>
-
-        <div class="settings-block" id="policyBlock">
-          <div class="block-head">
-            <h3>③ 注册与安全策略</h3>
-          </div>
-          <div class="opt-grid settings-switches">
-            <label class="opt"><input type="checkbox" id="a-reg-enabled">
-              <span>开放注册<i class="q" title="关闭后注册页提示禁用，后端直接 403 拒绝">?</i></span></label>
-            <label class="opt"><input type="checkbox" id="a-invite-required">
-              <span>注册需要邀请码<i class="q" title="开启时必填并在注册事务内原子校验与核销">?</i></span></label>
-          </div>
-          <p class="hint">关闭注册后注册页隐藏表单且后端拒绝；开启邀请码时注册必须填写有效邀请码并原子核销次数。</p>
-          <div class="settings-grid settings-parallel-row">
-            <div class="field">
-              <label for="a-max-parallel">最大并发任务数（1~50）</label>
-              <input id="a-max-parallel" type="number" min="1" max="50" step="1"
-                     class="mono" placeholder="20">
-              <span class="tip">默认 20，保存后实时生效；仍受 CPU/内存安全水位保护（高水位自动收缩到下限 4）</span>
-            </div>
-          </div>
-          <div class="row settings-actions">
-            <button class="btn primary sm" type="button" id="btn-save-system">保存系统设置</button>
-            <span class="hint" id="systemSaveResult"></span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    {# ---------------------------------------------------------------- 邀请码管理 #}
-    <section class="panel settings-panel" id="panelInvites" data-settings-panel="admin">
-      <div class="panel-head">
-        <h2>④ 邀请码管理</h2>
-        <span class="hint">批量生成、复制与撤销；支持永久有效</span>
-        <span class="spacer"></span>
-        <span class="badge" id="inviteListBadge">读取中…</span>
-      </div>
-      <div class="panel-body">
-        <div class="invite-create">
+        <p class="hint preset-note" id="presetNote"></p>
+        <div class="settings-grid">
           <div class="field">
-            <label for="inv-count">生成数量</label>
-            <input id="inv-count" type="number" min="1" max="20" value="1" class="mono">
+            <label class="check-line" for="a-vlm-enabled">
+              <input type="checkbox" id="a-vlm-enabled"> 启用云端视觉 API
+            </label>
+            <span class="tip">开启并配置有效 Key 后，启动任务自动开启作物栏模型补定位</span>
           </div>
           <div class="field">
-            <label for="inv-uses">可用次数</label>
-            <input id="inv-uses" type="number" min="1" max="1000" value="1" class="mono">
+            <label for="a-vlm-timeout">超时（秒）</label>
+            <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
+                   class="mono" placeholder="30">
+            <span class="tip">范围 5~120，默认 30</span>
+          </div>
+        </div>
+        <input type="hidden" id="a-vlm-provider" value="zhipu">
+        <div class="form-grid settings-form-grid">
+          <div class="field">
+            <label for="a-vlm-base">Base URL</label>
+            <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                   spellcheck="false" autocomplete="off">
           </div>
           <div class="field">
-            <label for="inv-days">有效天数</label>
-            <input id="inv-days" type="number" min="0" max="3650" value="7" class="mono">
-            <span class="tip">0 = 永久有效</span>
+            <label for="a-vlm-model">Model</label>
+            <input id="a-vlm-model" type="text" placeholder="glm-4v-flash"
+                   spellcheck="false" autocomplete="off">
           </div>
-          <div class="field invite-note-field">
-            <label for="inv-note">备注</label>
-            <input id="inv-note" type="text" maxlength="120" placeholder="可选，例如：朋友的手机">
+          <div class="field">
+            <label for="a-vlm-key">API Key</label>
+            <input id="a-vlm-key" type="password" placeholder="留空保持不变"
+                   autocomplete="new-password" spellcheck="false">
+            <span class="tip" id="vlmKeyHint">尚未配置 API Key</span>
           </div>
-          <button class="btn primary sm" type="button" id="btn-create-invites">生成邀请码</button>
         </div>
-        <p class="hint" id="inviteResult"></p>
-        <div class="invite-table-wrap">
-          <table class="data-table invite-table" id="invites-table">
-            <thead>
-              <tr>
-                <th>邀请码</th>
-                <th>状态</th>
-                <th class="num">已用 / 上限</th>
-                <th>有效期</th>
-                <th>备注</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody><tr><td colspan="6" class="empty-cell">读取邀请码…</td></tr></tbody>
-          </table>
+        <div class="row settings-actions">
+          <button class="btn ghost sm" type="button" id="btn-test-vlm">测试连通性</button>
+          <span class="hint" id="vlmTestResult"></span>
+          <span class="spacer"></span>
+          <span class="hint autosave-hint" id="systemSaveResult" role="status" aria-live="polite"></span>
         </div>
       </div>
-    </section>
-  </div>
+
+      <div class="settings-block" id="smtpBlock">
+        <div class="block-head">
+          <h3>② SMTP 邮件配置</h3>
+          <span class="badge" id="smtpBadge">未启用</span>
+        </div>
+        <p class="hint">用于登录 / 注册邮箱验证码与通知；数据库显式配置并启用后以数据库配置为准，未配置时兼容 .env 的 SFA_MAIL_MODE / SFA_SMTP_*。</p>
+        <div class="settings-grid">
+          <div class="field">
+            <label class="check-line" for="a-smtp-enabled">
+              <input type="checkbox" id="a-smtp-enabled"> 启用 SMTP 发信
+            </label>
+          </div>
+          <div class="field">
+            <label class="check-line" for="a-smtp-tls">
+              <input type="checkbox" id="a-smtp-tls"> 使用 SSL/TLS（默认 465 端口）
+            </label>
+          </div>
+        </div>
+        <div class="form-grid settings-form-grid">
+          <div class="field">
+            <label for="a-smtp-host">SMTP 服务器</label>
+            <input id="a-smtp-host" type="text" placeholder="smtp.example.com"
+                   spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="a-smtp-port">端口</label>
+            <input id="a-smtp-port" type="number" min="1" max="65535" step="1"
+                   class="mono" placeholder="465">
+          </div>
+          <div class="field">
+            <label for="a-smtp-user">用户名</label>
+            <input id="a-smtp-user" type="text" placeholder="noreply@example.com"
+                   spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="a-smtp-from">发件人地址</label>
+            <input id="a-smtp-from" type="email" placeholder="noreply@example.com"
+                   spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="a-smtp-pass">密码 / 授权码</label>
+            <input id="a-smtp-pass" type="password" placeholder="留空保持不变"
+                   autocomplete="new-password" spellcheck="false">
+            <span class="tip" id="smtpPassHint">尚未配置密码</span>
+          </div>
+        </div>
+        <div class="row settings-actions smtp-test-row">
+          <input id="a-smtp-test-to" type="email" placeholder="收件邮箱（用于发送测试邮件）"
+                 maxlength="254" class="input">
+          <button class="btn ghost sm" type="button" id="btn-test-smtp">发送测试邮件</button>
+          <span class="hint" id="smtpTestResult"></span>
+        </div>
+      </div>
+
+      <div class="settings-block" id="policyBlock">
+        <div class="block-head">
+          <h3>③ 注册与安全策略</h3>
+        </div>
+        <div class="opt-grid settings-switches">
+          <label class="opt"><input type="checkbox" id="a-reg-enabled">
+            <span>开放注册<i class="q" title="关闭后注册页提示禁用，后端直接 403 拒绝">?</i></span></label>
+          <label class="opt"><input type="checkbox" id="a-invite-required">
+            <span>注册需要邀请码<i class="q" title="开启时必填并在注册事务内原子校验与核销">?</i></span></label>
+        </div>
+        <p class="hint">关闭注册后注册页隐藏表单且后端拒绝；开启邀请码时注册必须填写有效邀请码并原子核销次数。</p>
+        <div class="settings-grid settings-parallel-row">
+          <div class="field">
+            <label for="a-max-parallel">最大并发任务数（1~50）</label>
+            <input id="a-max-parallel" type="number" min="1" max="50" step="1"
+                   class="mono" placeholder="20">
+            <span class="tip">默认 20，保存后实时生效；仍受 CPU/内存安全水位保护（高水位自动收缩到下限 4）</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 邀请码管理（独立标签页） #}
+  <section class="panel settings-panel" id="panelInvites" data-settings-panel="invites" hidden>
+    <div class="panel-head">
+      <h2>邀请码管理</h2>
+      <span class="hint">批量生成、复制与撤销；支持永久有效</span>
+      <span class="spacer"></span>
+      <span class="badge" id="inviteListBadge">读取中…</span>
+    </div>
+    <div class="panel-body">
+      <div class="invite-create">
+        <div class="field">
+          <label for="inv-count">生成数量</label>
+          <input id="inv-count" type="number" min="1" max="20" value="1" class="mono">
+        </div>
+        <div class="field">
+          <label for="inv-uses">可用次数</label>
+          <input id="inv-uses" type="number" min="1" max="1000" value="1" class="mono">
+        </div>
+        <div class="field">
+          <label for="inv-days">有效天数</label>
+          <input id="inv-days" type="number" min="0" max="3650" value="7" class="mono">
+          <span class="tip">0 = 永久有效</span>
+        </div>
+        <div class="field invite-note-field">
+          <label for="inv-note">备注</label>
+          <input id="inv-note" type="text" maxlength="120" placeholder="可选，例如：朋友的手机">
+        </div>
+        <button class="btn primary sm" type="button" id="btn-create-invites">生成邀请码</button>
+      </div>
+      <p class="hint" id="inviteResult"></p>
+      <div class="invite-table-wrap">
+        <table class="data-table invite-table" id="invites-table">
+          <thead>
+            <tr>
+              <th>邀请码</th>
+              <th>状态</th>
+              <th class="num">已用 / 上限</th>
+              <th>有效期</th>
+              <th>备注</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="6" class="empty-cell">读取邀请码…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
   {% endif %}
 </div>
 {% endblock %}

@@ -77,7 +77,7 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
         # Gate 9B：原生定位连续出屏计数 —— 首次仍走原生全量；连续出屏后启用
         # 轻量静态边缘对齐快路径（verify_open_layout，约 4ms），校验通过直接返回，
         # 校验失败才回退原生全量重算。
-        state = {"native_out_streak": 0}
+        state = {"native_out_streak": 0, "fast_path_logged": False}
 
         def guarded(image, force=False, *, normalized_frame=None):
             """分层定位：原生优先 → 标定兜底 → 都失败才报错。
@@ -114,12 +114,16 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 except Exception:  # noqa: BLE001
                     return False
 
-            # Gate 9B 快路径：已确认标定布局 + 原生连续出屏 → 轻量静态边缘对齐校验
+            # Gate 9B/9C 快路径：已确认标定布局 + 原生连续出屏 → 先做轻量静态边缘对齐
+            # （verify_open_layout，约 4ms）；校验通过直接复用，不再调用原生全量重算。
+            # 仅当快路径校验失败时，才回退原生全量定位。
             if (not force and state["native_out_streak"] >= 1 and valid(layout)):
                 try:
                     if farm_board.verify_open_layout(frame, layout, confirmed=True):
                         vision.remember_verified_frame(image, layout)
-                        log("已校准网格静态对齐校验通过，直接复用（跳过原生全量重算）")
+                        if state.get("fast_path_logged") is not True:
+                            state["fast_path_logged"] = True
+                            log("已校准网格静态对齐校验通过，直接复用（跳过原生全量重算）")
                         return layout
                 except Exception:  # noqa: BLE001 - 快路径失败回退原生全量
                     pass
@@ -129,13 +133,18 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 native = original(image, force=force, normalized_frame=frame)
                 if valid(native):
                     state["native_out_streak"] = 0
+                    state["fast_path_logged"] = False
                     return native
                 state["native_out_streak"] += 1
-                log("原生定位结果出屏，尝试标定值")
+                # 连续出屏只提示一次，避免每帧刷屏「原生定位出屏」
+                if state["native_out_streak"] == 1:
+                    log("原生定位结果出屏，尝试标定值")
             except Exception as exc:  # noqa: BLE001
                 if not _is_position_error(exc):
                     raise
                 state["native_out_streak"] += 1
+                if state["native_out_streak"] == 1:
+                    log("原生定位结果出屏，尝试标定值")
 
             # 第二层：已校准布局（视角未变时最准）
             if valid(layout):

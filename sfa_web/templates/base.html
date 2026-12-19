@@ -7,6 +7,9 @@
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
   {# 首屏防闪烁：必须在样式表之前同步执行，读到主题立即写到 <html>。
      CSP 为 script-src 'self'，内联脚本会被浏览器拦截，因此放到外部文件。 #}
+  {# Gate 9C：Web 与鸿蒙 App 共用同一正式应用图标（favicon + 侧栏 Logo） #}
+  <link rel="icon" type="image/png" href="/static/app_icon.png?v={{ asset_ver }}">
+  <link rel="apple-touch-icon" href="/static/app_icon.png?v={{ asset_ver }}">
   <script src="/static/theme-boot.js?v={{ asset_ver }}"></script>
   <link rel="stylesheet" href="/static/theme.css?v={{ asset_ver }}">
   <link rel="stylesheet" href="/static/app.css?v={{ asset_ver }}">
@@ -18,7 +21,8 @@
   {# 左侧导航严格 6 项：连接向导 / 服务状态 / 自动种植 / 好友采集 / 添加好友 / 运行日志 #}
   <aside class="rail" aria-label="主导航">
     <a class="brand" href="/app">
-      <span class="mark"></span><span>{{ app_name }}</span>
+      <img class="brand-logo" src="/static/app_icon.png?v={{ asset_ver }}" width="28" height="28" alt="">
+      <span>{{ app_name }}</span>
     </a>
 
     <nav class="rail-nav">

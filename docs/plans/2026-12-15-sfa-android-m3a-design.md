@@ -212,7 +212,7 @@ sfa_android/
 ## 13. 需要你确认的 5 个参数
 
 1. 包名：建议 `com.mozuiapp.sfa`。
-2. App 显示名：建议「星友助手」。
+2. App 显示名：建议「星空助手」。
 3. `minSdk`：建议 26（Android 8.0），兼容层一般满足；若你要更低请说。
 4. 签名 keystore：你提供（我把它转成 GitHub Secrets 的操作步骤写进文档），还是先做 debug 签名包用于 M3-B 联调？
 5. APK 分发：直接挂 GitHub Release（公开可下载），还是放你的对象存储/COS 后用短链指向？

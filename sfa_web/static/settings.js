@@ -1,5 +1,7 @@
-/* Gate 9A 设置页：用户设置（全员，自动保存 + 实时同步）与系统设置 / 邀请码（仅管理员）。
- * 外置脚本遵守 CSP script-src 'self'；密钥只写不读（留空提交不覆盖）。
+/* Gate 9A/9C 设置页：用户设置（全员）、系统设置与邀请码管理（仅管理员，3 个独立标签页）。
+ * - 外置脚本遵守 CSP script-src 'self'；密钥只写不读（留空失焦不覆盖原值）。
+ * - Gate 9C：去掉「保存」按钮 —— 输入框失焦（blur）或开关/下拉变更（change）后
+ *   自动静默保存并给出轻量「已自动保存」提示，与手机 App 行为一致。
  */
 (function () {
   'use strict';
@@ -30,6 +32,19 @@
     if (!el) { return; }
     el.textContent = text || '';
     el.className = 'hint' + (kind ? ' ' + kind : '');
+  }
+
+  var autoSaveTimer = null;
+  function flashSaved(el, text) {
+    if (!el) { return; }
+    el.textContent = text || '已自动保存';
+    el.className = 'hint autosave-hint ok';
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(function () {
+      if (el.textContent === (text || '已自动保存')) {
+        el.textContent = '';
+      }
+    }, 2400);
   }
 
   function fmtTime(seconds) {
@@ -96,7 +111,7 @@
       }
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
-      paintUserBadge('已保存 · 修订 ' + userRev, 'ok');
+      paintUserBadge('已自动保存 · 修订 ' + userRev, 'ok');
     }).catch(function () {
       paintUserBadge('网络异常，未保存', 'danger');
     });
@@ -106,7 +121,7 @@
     ['u-adb-host', 'u-adb-port'].forEach(function (id) {
       var el = $(id);
       if (!el) { return; }
-      el.addEventListener('change', function () {
+      var fire = function () {
         if (id === 'u-adb-port') {
           var port = parseInt(el.value, 10);
           if (!(port >= 1024 && port <= 65535)) {
@@ -117,7 +132,9 @@
         } else {
           saveUser({ adb_host: el.value.trim() });
         }
-      });
+      };
+      el.addEventListener('change', fire);
+      el.addEventListener('blur', fire);
     });
     var map = { 'u-audio': 'keep_alive_audio', 'u-location': 'keep_alive_location',
                 'u-reconnect': 'auto_reconnect' };
@@ -145,7 +162,10 @@
     });
   }
 
-  /* ================================================================ 分段切换 */
+  /* ================================================================ 三个独立标签页 */
+  var adminLoaded = false;
+  var invitesLoaded = false;
+
   function switchTab(name) {
     var buttons = document.querySelectorAll('[data-settings-tab]');
     Array.prototype.forEach.call(buttons, function (b) {
@@ -153,14 +173,15 @@
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    var admin = $('adminPanels');
-    if (!admin) { return; }
-    var isAdmin = name === 'admin';
-    admin.hidden = !isAdmin;
-    if ($('panelUser')) { $('panelUser').hidden = isAdmin; }
-    if (isAdmin && !window.__sfaAdminLoaded) {
-      window.__sfaAdminLoaded = true;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-settings-panel]'), function (p) {
+      p.hidden = p.getAttribute('data-settings-panel') !== name;
+    });
+    if (name === 'admin' && !adminLoaded) {
+      adminLoaded = true;
       loadAdmin();
+    }
+    if (name === 'invites' && !invitesLoaded) {
+      invitesLoaded = true;
       loadInvites();
     }
   }
@@ -179,7 +200,7 @@
     var hint = $('vlmKeyHint');
     if (hint) {
       hint.textContent = s.vlm_has_api_key
-        ? ('已配置 API Key：' + (s.vlm_api_key_masked || '****') + '（留空提交保持不变）')
+        ? ('已配置 API Key：' + (s.vlm_api_key_masked || '****') + '（留空保持不变）')
         : '尚未配置 API Key';
     }
     var badge = $('vlmReadyBadge');
@@ -215,7 +236,7 @@
     var hint = $('smtpPassHint');
     if (hint) {
       hint.textContent = s.smtp_has_password
-        ? ('已配置密码：' + (s.smtp_password_masked || '****') + '（留空提交保持不变）')
+        ? ('已配置密码：' + (s.smtp_password_masked || '****') + '（留空保持不变）')
         : '尚未配置密码（可兼容 .env 的 SFA_SMTP_PASS）';
     }
     var badge = $('smtpBadge');
@@ -233,6 +254,12 @@
     if ($('a-max-parallel')) { $('a-max-parallel').value = s.max_parallel_tasks || 20; }
   }
 
+  function paintAdminAll(s) {
+    paintVlm(s);
+    paintSmtp(s);
+    paintPolicy(s);
+  }
+
   function loadAdmin() {
     api('/api/v1/admin/settings').then(function (r) {
       var d = r.body || {};
@@ -242,10 +269,7 @@
         return;
       }
       presets = d.presets || [];
-      var s = d.settings || {};
-      paintVlm(s);
-      paintSmtp(s);
-      paintPolicy(s);
+      paintAdminAll(d.settings || {});
       var badge = $('adminSettingsBadge');
       if (badge) { badge.textContent = '已读取'; badge.className = 'badge ok'; }
     }).catch(function () {
@@ -254,49 +278,44 @@
     });
   }
 
-  function collectSystem() {
-    var out = {
-      vlm_enabled: !!($('a-vlm-enabled') && $('a-vlm-enabled').checked),
-      vlm_timeout: parseInt($('a-vlm-timeout').value, 10) || 30,
-      vlm_provider: $('a-vlm-provider') ? $('a-vlm-provider').value : 'zhipu',
-      vlm_base_url: $('a-vlm-base') ? $('a-vlm-base').value.trim() : '',
-      vlm_model: $('a-vlm-model') ? $('a-vlm-model').value.trim() : '',
-      smtp_enabled: !!($('a-smtp-enabled') && $('a-smtp-enabled').checked),
-      smtp_use_tls: !!($('a-smtp-tls') && $('a-smtp-tls').checked),
-      smtp_host: $('a-smtp-host') ? $('a-smtp-host').value.trim() : '',
-      smtp_port: parseInt($('a-smtp-port').value, 10) || 465,
-      smtp_username: $('a-smtp-user') ? $('a-smtp-user').value.trim() : '',
-      smtp_from: $('a-smtp-from') ? $('a-smtp-from').value.trim() : '',
-      registration_enabled: !!($('a-reg-enabled') && $('a-reg-enabled').checked),
-      invite_required: !!($('a-invite-required') && $('a-invite-required').checked),
-      max_parallel_tasks: parseInt($('a-max-parallel') && $('a-max-parallel').value, 10) || 20
-    };
-    var key = $('a-vlm-key') ? $('a-vlm-key').value.trim() : '';
-    if (key) { out.vlm_api_key = key; }
-    var pass = $('a-smtp-pass') ? $('a-smtp-pass').value : '';
-    if (pass) { out.smtp_password = pass; }
-    return out;
-  }
-
-  function saveSystem() {
+  /* 单字段自动保存：只提交发生变化的键，避免覆盖其他端刚改的字段 */
+  function saveSystemField(patch) {
     var result = $('systemSaveResult');
-    setHint(result, '保存中…');
-    api('/api/v1/admin/settings', { method: 'PATCH', body: collectSystem() }).then(function (r) {
+    if (result) { setHint(result, '保存中…'); }
+    api('/api/v1/admin/settings', { method: 'PATCH', body: patch }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
         setHint(result, '保存失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
         return;
       }
-      var s = d.settings || {};
-      paintVlm(s);
-      paintSmtp(s);
-      paintPolicy(s);
-      setHint(result, '系统设置已保存', 'ok');
+      paintAdminAll(d.settings || {});
+      flashSaved(result, '已自动保存');
       var badge = $('adminSettingsBadge');
-      if (badge) { badge.textContent = '已保存'; badge.className = 'badge ok'; }
+      if (badge) { badge.textContent = '已自动保存'; badge.className = 'badge ok'; }
     }).catch(function () {
       setHint(result, '网络异常，未保存', 'err');
     });
+  }
+
+  function bindAutoField(id, key, kind) {
+    var el = $(id);
+    if (!el) { return; }
+    var fire = function () {
+      if (kind === 'bool') {
+        var p = {}; p[key] = !!el.checked; saveSystemField(p); return;
+      }
+      if (kind === 'int') {
+        var n = parseInt(el.value, 10);
+        if (isNaN(n)) { return; }
+        var q = {}; q[key] = n; saveSystemField(q); return;
+      }
+      var text = el.value.trim();
+      // 密钥/密码框留空失焦绝不覆盖原值
+      if (kind === 'secret' && !text) { return; }
+      var o = {}; o[key] = text; saveSystemField(o);
+    };
+    el.addEventListener('change', fire);
+    el.addEventListener('blur', fire);
   }
 
   function testVlm() {
@@ -341,13 +360,33 @@
         var btn = ev.target.closest ? ev.target.closest('[data-vlm-preset]') : null;
         if (!btn) { return; }
         var key = btn.getAttribute('data-vlm-preset');
+        var base = btn.getAttribute('data-base-url') || '';
+        var model = btn.getAttribute('data-model') || '';
         if ($('a-vlm-provider')) { $('a-vlm-provider').value = key; }
-        if ($('a-vlm-base')) { $('a-vlm-base').value = btn.getAttribute('data-base-url') || ''; }
-        if ($('a-vlm-model')) { $('a-vlm-model').value = btn.getAttribute('data-model') || ''; }
+        if ($('a-vlm-base')) { $('a-vlm-base').value = base; }
+        if ($('a-vlm-model')) { $('a-vlm-model').value = model; }
         paintPreset(key);
+        saveSystemField({ vlm_provider: key, vlm_base_url: base, vlm_model: model });
       });
     }
-    if ($('btn-save-system')) { $('btn-save-system').addEventListener('click', saveSystem); }
+    // VLM 自动保存
+    bindAutoField('a-vlm-enabled', 'vlm_enabled', 'bool');
+    bindAutoField('a-vlm-timeout', 'vlm_timeout', 'int');
+    bindAutoField('a-vlm-base', 'vlm_base_url', 'text');
+    bindAutoField('a-vlm-model', 'vlm_model', 'text');
+    bindAutoField('a-vlm-key', 'vlm_api_key', 'secret');
+    // SMTP 自动保存
+    bindAutoField('a-smtp-enabled', 'smtp_enabled', 'bool');
+    bindAutoField('a-smtp-tls', 'smtp_use_tls', 'bool');
+    bindAutoField('a-smtp-host', 'smtp_host', 'text');
+    bindAutoField('a-smtp-port', 'smtp_port', 'int');
+    bindAutoField('a-smtp-user', 'smtp_username', 'text');
+    bindAutoField('a-smtp-from', 'smtp_from', 'text');
+    bindAutoField('a-smtp-pass', 'smtp_password', 'secret');
+    // 策略自动保存
+    bindAutoField('a-reg-enabled', 'registration_enabled', 'bool');
+    bindAutoField('a-invite-required', 'invite_required', 'bool');
+    bindAutoField('a-max-parallel', 'max_parallel_tasks', 'int');
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
     if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }

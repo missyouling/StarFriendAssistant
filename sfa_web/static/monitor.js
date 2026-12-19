@@ -47,9 +47,25 @@
     }
     var parallel = $('monParallel');
     var parallelCount = Number(d.parallel) || 0;
+    // Gate 9C：分母显示系统设置的并行上限（parallel_limit），高水位动态限流时副文案标明当前限流值
+    var parallelLimit = Number(d.parallel_limit) || Number(d.parallel_max) || 0;
+    var parallelMax = Number(d.parallel_max) || parallelLimit;
     if (parallel) {
-      parallel.textContent = parallelCount + ' / ' + (d.parallel_max || 0);
+      parallel.textContent = parallelCount + ' / ' + parallelLimit;
       parallel.className = 'stat-value mono ' + (parallelCount > 0 ? 'ok' : 'bad');
+      parallel.title = d.parallel_capped
+        ? ('系统设置上限 ' + parallelLimit + '，当前 CPU/内存水位限流为 ' + parallelMax)
+        : ('系统设置的最大并发任务数 ' + parallelLimit);
+    }
+    var parallelSub = $('monParallelSub');
+    if (parallelSub) {
+      if (d.parallel_capped && parallelLimit > 0) {
+        parallelSub.hidden = false;
+        parallelSub.textContent = '水位限流中：当前 ' + parallelMax;
+      } else {
+        parallelSub.hidden = true;
+        parallelSub.textContent = '';
+      }
     }
     var on = !!(d.business_active || d.farm_enabled);
     var biz = $('monBusiness');

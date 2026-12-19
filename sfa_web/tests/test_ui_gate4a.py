@@ -104,7 +104,7 @@ def test_connect_page_qr_plate_white_background(client, helpers):
 def test_connect_page_uses_harmony_client_copy(client, helpers):
     _login_bound(client, helpers)
     body = client.get("/app/connect").text
-    assert "鸿蒙星友助手" in body
+    assert "星空助手" in body
     assert "安卓" not in body
     assert "启动页" not in body
     # 不得泄露票据或密钥
@@ -115,7 +115,7 @@ def test_connect_page_uses_harmony_client_copy(client, helpers):
 def test_download_page_has_no_android_copy(client, helpers):
     _login(client, helpers)
     body = client.get("/app/download").text
-    assert "鸿蒙星友助手" in body
+    assert "星空助手" in body
     assert "安卓" not in body
     assert body.count('class="qr-plate"') == 2
 
@@ -140,8 +140,10 @@ def test_farm_page_carries_all_retained_controls(client, helpers):
 def test_farm_page_has_no_deprecated_switches(client, helpers):
     _login(client, helpers)
     body = client.get("/app/farm").text
-    for gone in ('id="o-grid-beta"', 'id="o-model-diag"', "本地模型", "视觉补识别",
-                 "model-state", "model-note"):
+    # Gate 9C：地块视觉补识别（beta）与云端视觉模型辅助定位为重新加入的运行选项
+    assert 'id="o-grid-beta"' in body and "地块视觉补识别（beta）" in body
+    assert 'id="o-cloud-vlm"' in body and "云端视觉模型辅助定位" in body
+    for gone in ('id="o-model-diag"', "本地模型", "model-state", "model-note"):
         assert gone not in body, f"种植页仍含弃用项 {gone}"
     assert "设备与设置" not in body
 
@@ -165,8 +167,10 @@ def test_logs_page_renders_stream_and_diagnostics(client, helpers):
     assert response.status_code == 200
     body = response.text
     for marker in ('id="logs"', 'id="log-status"', 'id="log-phase"',
-                   'id="diag-thumbs"', "/static/logs.js?v="):
+                   'id="btn-log-copy"', "/static/logs.js?v="):
         assert marker in body, f"日志页缺少 {marker}"
+    # Gate 9C：诊断截图展示卡片已从日志页移除（后端存储/清理接口保留）
+    assert 'id="diag-thumbs"' not in body and "诊断截图" not in body
 
 
 # ---------------------------------------------------------------- 诊断图接口

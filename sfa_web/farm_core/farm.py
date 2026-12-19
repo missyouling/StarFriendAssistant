@@ -2213,7 +2213,16 @@ class FarmRunner:
         return False
 
     def _cloud_model_endpoint(self):
-        """系统设置中的云端视觉模型端点（Gate 9A）；未启用/未配置时返回 None。"""
+        """系统设置中的云端视觉模型端点（Gate 9A）；未启用/未配置时返回 None。
+
+        Gate 9C：运行选项「云端视觉模型辅助定位」（cloud_vlm_assist）关闭时返回 None，
+        调用方自动回退本地模型/原生路径，不发任何云端请求。
+        """
+        try:
+            if not self.live_setting('cloud_vlm_assist', True):
+                return None
+        except Exception:
+            pass
         try:
             from .. import system_settings
             return system_settings.cloud_model_endpoint()

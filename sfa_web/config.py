@@ -78,7 +78,7 @@ class Settings:
     max_parallel: int = 0
     # 唤醒时刻随机错峰窗口（秒）：0 可关闭（测试用）
     wake_jitter_seconds: float = 45.0
-    app_name: str = "星友助手"
+    app_name: str = "星空助手"
     hdc_bin: str = ""
     ocr_bin: str = ""
     hdc_port_base: int = 20000
@@ -144,7 +144,7 @@ def _build() -> Settings:
         min_parallel=_int("SFA_MIN_PARALLEL", 4),
         max_parallel=_int("SFA_MAX_PARALLEL", 0),
         wake_jitter_seconds=float(_str("SFA_WAKE_JITTER_SECONDS", "45") or 45),
-        app_name=_str("SFA_APP_NAME", "星友助手"),
+        app_name=_str("SFA_APP_NAME", "星空助手"),
         hdc_bin=_str("SFA_HDC", ""),
         ocr_bin=_str("SFA_OCR", ""),
         hdc_port_base=_int("SFA_HDC_PORT_BASE", 20000),

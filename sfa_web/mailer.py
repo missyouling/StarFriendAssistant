@@ -25,9 +25,12 @@ def _smtp_settings() -> dict:
 
 def ready() -> bool:
     cfg = config.get()
+    smtp = _smtp_settings()
+    # Gate 9C：数据库显式配置并启用了 SMTP 时，以数据库配置为准（不再被 .env 的 console 模式屏蔽）
+    if smtp.get("source") == "db":
+        return bool(smtp.get("enabled") and smtp.get("host") and smtp.get("from_addr"))
     if cfg.mail_mode == "console":
         return True
-    smtp = _smtp_settings()
     return bool(smtp.get("enabled") and smtp.get("host") and smtp.get("from_addr"))
 
 
@@ -76,12 +79,15 @@ def _deliver(smtp: dict, email: str, subject: str, body: str) -> None:
 
 def send(email: str, subject: str, body: str) -> None:
     cfg = config.get()
-    if cfg.mail_mode != "smtp":
+    smtp = _smtp_settings()
+    # Gate 9C：登录/注册验证码优先走数据库 system_settings 的 SMTP 配置；
+    # 仅当数据库未显式配置 SMTP 且运行在 console 模式时，才写入 mail.log 本地验收。
+    if smtp.get("source") != "db" and cfg.mail_mode != "smtp":
         _console_log(email, subject, body)
         return
     if not ready():
         raise RuntimeError("SMTP 未配置，无法发送邮件")
-    _deliver(_smtp_settings(), email, subject, body)
+    _deliver(smtp, email, subject, body)
 
 
 def send_test(email: str) -> None:
@@ -91,7 +97,7 @@ def send_test(email: str) -> None:
         raise ValueError("请先保存 SMTP 服务器与发件人")
     _deliver(
         smtp, email, f"{config.get().app_name} · SMTP 测试邮件",
-        "这是一封来自星友助手控制台的 SMTP 连通性测试邮件，收到即代表邮件配置可用。",
+        "这是一封来自星空助手控制台的 SMTP 连通性测试邮件，收到即代表邮件配置可用。",
     )
 
 

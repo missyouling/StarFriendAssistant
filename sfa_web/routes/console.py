@@ -125,13 +125,25 @@ async def status_page(request: Request):
         last_seen_text=_fmt_ts(link_device.get("last_seen_at")),
         qr_svg=qr.svg(ticket_payload) if ticket_payload else "",
         tunnel_mode=config.frp_auth_mode(),
+        parallel_limit=_parallel_limit(),
         active="status",
     )
 
 
+def _parallel_limit() -> int:
+    """Gate 9C：状态页「活动任务」分母默认值（系统设置并行上限，异常回落 20）。"""
+    try:
+        from .. import system_settings
+
+        value = int(system_settings.get("max_parallel_tasks", 20) or 20)
+        return max(1, min(50, value))
+    except Exception:  # noqa: BLE001
+        return 20
+
+
 @router.get("/onboarding")
 async def onboarding_page(request: Request):
-    """连接向导：通道 A 星友助手（UDID 自动签发）+ 通道 B 备用 frp助手。"""
+    """连接向导：通道 A 星空助手（UDID 自动签发）+ 通道 B 备用 frp助手。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect

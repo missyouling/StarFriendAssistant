@@ -28,7 +28,7 @@ BAT_CONTENT = (
     "setlocal enabledelayedexpansion\r\n"
     "cd /d \"%~dp0\"\r\n"
     "echo ============================================\r\n"
-    "echo   星友助手 · 获取手机 UDID\r\n"
+    "echo   星空助手 · 获取手机 UDID\r\n"
     "echo ============================================\r\n"
     "echo.\r\n"
     "set \"HDC=%~dp0hdc\\hdc.exe\"\r\n"
@@ -89,7 +89,7 @@ BAT_CONTENT = (
 )
 
 README_CONTENT = (
-    "星友助手 · 获取手机 UDID 使用说明\r\n"
+    "星空助手 · 获取手机 UDID 使用说明\r\n"
     "====================================\r\n"
     "\r\n"
     "前提\r\n"

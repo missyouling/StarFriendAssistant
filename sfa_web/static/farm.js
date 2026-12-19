@@ -57,7 +57,7 @@
     var el = $('live');
     if (!el) { return; }
     el.textContent = text;
-    el.className = 'live action-live' + (kind ? ' ' + kind : '');
+    el.className = 'live action-live farm-status-strip' + (kind ? ' ' + kind : '');
     // 短暂展示操作反馈，4 秒后由实时轮询接管动态条
     toastUntil = Date.now() + 4000;
   }
@@ -128,6 +128,8 @@
     $('o-auto-recover').checked = v.auto_recover !== false;
     $('o-close-star').checked = !!v.close_star_after_planting;
     $('o-slow-mode').checked = !!v.slow_mode;
+    if ($('o-grid-beta')) { $('o-grid-beta').checked = v.grid_model_beta !== false; }
+    if ($('o-cloud-vlm')) { $('o-cloud-vlm').checked = v.cloud_vlm_assist !== false; }
     setRunning(!!v.running);
     $('seed-state').textContent = v.crop ? (v.crop === customLabel ? (v.custom_name || customLabel) : v.crop) : '请选择作物';
   }
@@ -146,7 +148,9 @@
       auto_open: $('o-auto-open').checked,
       auto_recover: $('o-auto-recover').checked,
       close_star_after_planting: $('o-close-star').checked,
-      slow_mode: $('o-slow-mode').checked
+      slow_mode: $('o-slow-mode').checked,
+      grid_model_beta: !!($('o-grid-beta') && $('o-grid-beta').checked),
+      cloud_vlm_assist: !!($('o-cloud-vlm') && $('o-cloud-vlm').checked)
     };
   }
 
@@ -188,12 +192,12 @@
     if (!el || Date.now() < toastUntil) { return; }
     if (!tunnelKnown) {
       el.textContent = '正在读取服务端状态…';
-      el.className = 'live action-live';
+      el.className = 'live action-live farm-status-strip';
       return;
     }
     if (!tunnelOnline) {
       el.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植';
-      el.className = 'live action-live err';
+      el.className = 'live action-live farm-status-strip err';
       return;
     }
     var d = metrics || lastMetrics || {};
@@ -204,7 +208,7 @@
       ? action
       : ('当前无执行操作 · 任务' + (running ? '运行中' : statusText));
     el.textContent = text;
-    el.className = 'live action-live' + (running ? '' : '');
+    el.className = 'live action-live farm-status-strip' + (running ? '' : '');
   }
 
   function pollStatus() {
@@ -239,7 +243,7 @@
         }
         if (!r.body || !r.body.ok) { toast('保存失败', 'err'); return; }
         revision = r.body.config.revision;
-        toast('配置已保存', 'ok');
+        toast('已自动保存', 'ok');
       }).catch(function () { toast('网络异常，配置未保存', 'err'); });
     };
     if (immediate) { run(); } else { saveTimer = setTimeout(run, 400); }
@@ -368,10 +372,14 @@
     ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-order-interval',
      'f-custom'].forEach(function (id) {
       $(id).addEventListener('change', function () { save(); });
+      // Gate 9C：输入框失焦（blur）即自动静默保存，与 App 设置一致
+      $(id).addEventListener('blur', function () { save(); });
     });
     ['o-device-batch', 'o-auto-open', 'o-auto-recover', 'o-close-star',
-     'o-slow-mode', 'o-order-auto'].forEach(function (id) {
-      $(id).addEventListener('change', function () { save(); });
+     'o-slow-mode', 'o-order-auto', 'o-grid-beta', 'o-cloud-vlm'].forEach(function (id) {
+      var el = $(id);
+      if (!el) { return; }
+      el.addEventListener('change', function () { save(); });
     });
 
     $('btn-toggle').addEventListener('click', toggleRun);
@@ -393,6 +401,11 @@
       if (!document.hidden) { pollStatus(); }
     });
 
+    api('/api/v1/meta').then(function (r) {
+      if (!r.body || !r.body.ok) { return; }
+      var hint = $('cloud-vlm-hint');
+      if (hint && !r.body.cloud_vlm_ready) { hint.hidden = false; }
+    }).catch(function () {});
     loadSchema().then(function () {
       loadConfig().then(function () {
         openStream();

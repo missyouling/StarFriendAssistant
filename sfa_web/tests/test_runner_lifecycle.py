@@ -193,6 +193,10 @@ def test_stop_during_wait_does_not_wake_phone(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rm.core, "load", load_with_cycle)
     manager = runner_module.TaskManager(data_root=tmp_path)
+    # Gate 9C：本用例验证熄屏等待期停止不唤醒，显式勾选「等待时关闭星空」
+    monkeypatch.setattr(runner_module.TaskManager, "_farm_options",
+                        lambda self, _uid: {"crop_name": "黄色向日葵", "minutes": 1,
+                                            "close_star_after_planting": True})
     manager._run(session, {"address": "127.0.0.1:10002"})
 
     device = RecordingDevice.instances[-1]

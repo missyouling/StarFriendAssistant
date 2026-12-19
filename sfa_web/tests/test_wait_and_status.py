@@ -112,15 +112,28 @@ def test_unplanted_long_countdown_enters_waiting_and_suspends(tmp_path, monkeypa
 
     _install(monkeypatch, cycle=cycle, next_check=lambda runner, planted: 5832)
     session = TaskSession(user_id=9, data_dir=tmp_path)
+    # Gate 9C：默认未勾选关闭星空 → 亮屏等待，由计时器结束等待
+    threading.Timer(0.2, session.stop.set).start()
     TaskManager(data_root=tmp_path)._run(session, {"address": "127.0.0.1:10002"})
 
     device = RecordingDevice.instances[-1]
-    suspends = [c for c in device.calls if "suspend" in c]
-    assert suspends, f"未播种长等待必须主动熄屏，实际命令: {device.calls}"
+    # Gate 9C：默认 close_star_after_planting=False → 不关星空、不熄屏，保持亮屏等待
+    assert [c for c in device.calls if "suspend" in c] == []
     assert session.phase == "waiting", f"phase 应为 waiting，实际 {session.phase}"
-    assert "已熄屏" in session.message, session.message
+    assert "保持亮屏" in session.message, session.message
     logs = "\n".join(line["text"] for line in session.tail(0)["lines"])
-    assert "已熄屏等待" in logs
+    assert "保持亮屏等待" in logs
+    # 显式勾选关闭星空时才 suspend 熄屏
+    RecordingDevice.instances.clear()
+    _install(monkeypatch, cycle=cycle, next_check=lambda runner, planted: 5832)
+    monkeypatch.setattr(TaskManager, "_farm_options",
+                        lambda self, _uid: {"close_star_after_planting": True})
+    session2 = TaskSession(user_id=91, data_dir=tmp_path / "s2")
+    TaskManager(data_root=tmp_path)._run(session2, {"address": "127.0.0.1:10002"})  # suspend 会触发停止
+    device2 = RecordingDevice.instances[-1]
+    assert [c for c in device2.calls if "suspend" in c], "勾选关闭星空时仍应熄屏等待"
+    logs2 = "\n".join(line["text"] for line in session2.tail(0)["lines"])
+    assert "已熄屏等待" in logs2
 
 
 def test_short_wait_does_not_suspend(tmp_path, monkeypatch):
