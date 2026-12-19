@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import config, db, security, tunnel
+from .. import config, db, reconciler, security, tunnel
 
 router = APIRouter(prefix="/plugin/frps")
 
@@ -129,6 +129,15 @@ async def _handle_auth(request: Request):
             proxy_type=str(content.get("proxy_type") or "tcp"),
         )
         if allowed:
+            # Gate 10B：隧道刚上线（NewProxy）→ 异步延迟 4 秒触发期望状态对账
+            try:
+                device = tunnel._plugin_device(user, metas.get("secret", ""),
+                                               token=metas.get("token", ""))
+                if device is not None:
+                    reconciler.schedule_event_reconcile(
+                        int(device["user_id"]), reason="tunnel-online")
+            except Exception:  # noqa: BLE001 - 对账调度失败不影响代理建立
+                pass
             return JSONResponse(ALLOW)
         db.audit("frp.newproxy", actor_type="device", target=user or "-",
                  detail=f"rejected:{reason}")

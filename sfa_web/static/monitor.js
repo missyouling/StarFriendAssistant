@@ -48,24 +48,30 @@
       online.className = 'stat-value mono ' + (onlineCount > 0 ? 'ok' : 'bad');
     }
     var parallel = $('monParallel');
-    var parallelCount = Number(d.parallel) || 0;
-    // Gate 9C：分母显示系统设置的并行上限（parallel_limit），高水位动态限流时副文案标明当前限流值
-    var parallelLimit = Number(d.parallel_limit) || Number(d.parallel_max) || 0;
-    var parallelMax = Number(d.parallel_max) || parallelLimit;
+    // Gate 10B：主数值固定显示 active_tasks / max_parallel_tasks，颜色随三色负载联动
+    var activeTasks = Number(d.active_tasks);
+    if (!isFinite(activeTasks)) { activeTasks = Number(d.parallel) || 0; }
+    var maxParallel = Number(d.max_parallel_tasks) || Number(d.parallel_max) ||
+      Number(d.parallel_limit) || 0;
+    var queueState = d.queue_state || 'ok';
+    var stateClass = queueState === 'congested' ? 'bad' : (queueState === 'busy' ? 'warn' : 'ok');
     if (parallel) {
-      parallel.textContent = parallelCount + ' / ' + parallelLimit;
-      parallel.className = 'stat-value mono ' + (parallelCount > 0 ? 'ok' : 'bad');
-      parallel.title = d.parallel_capped
-        ? ('系统设置上限 ' + parallelLimit + '，当前 CPU/内存水位限流为 ' + parallelMax)
-        : ('系统设置的最大并发任务数 ' + parallelLimit);
+      parallel.textContent = activeTasks + ' / ' + maxParallel;
+      parallel.className = 'stat-value mono ' + stateClass;
+      parallel.title = '系统设置的最大并发任务数 ' + maxParallel +
+        '（队列状态：' + (d.queue_label || '运行顺畅') + '）';
     }
     var parallelSub = $('monParallelSub');
     if (parallelSub) {
-      if (d.parallel_capped && parallelLimit > 0) {
+      if ((queueState === 'busy' || queueState === 'congested') && d.queue_label) {
         parallelSub.hidden = false;
-        parallelSub.textContent = '水位限流中：当前 ' + parallelMax;
+        parallelSub.className = 'stat-sub ' + (queueState === 'congested' ? 'bad' : 'warn');
+        var extra = queueState === 'congested' && Number(d.eta_seconds) > 0
+          ? ' · 预计延迟约 ' + Number(d.eta_seconds) + ' 秒' : '';
+        parallelSub.textContent = d.queue_label + extra;
       } else {
         parallelSub.hidden = true;
+        parallelSub.className = 'stat-sub';
         parallelSub.textContent = '';
       }
     }
@@ -81,6 +87,10 @@
       phase.textContent = '阶段：' + (p || '--');
     }
     var action = d.current_action || '空闲';
+    if (d.resume_waiting) {
+      // Gate 10B：期望运行但隧道离线/等待恢复
+      action = '等待隧道恢复后自动续种…';
+    }
     lastActionText = action;
     var strip = $('taskStrip');
     if (strip) {

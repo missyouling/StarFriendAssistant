@@ -18,11 +18,13 @@ from .. import (
     config,
     config_store,
     db,
+    desired_state,
     events,
     farm_config,
     features,
     heartbeat,
     mailer,
+    reconciler,
     security,
     store,
     system_settings,
@@ -165,8 +167,15 @@ async def link_ping(request: Request, body: LinkPingIn | None = None):
     tunnel.touch(device["id"], online_seconds=payload.online_seconds,
                  down_bytes=payload.down_bytes)
     if payload.app_version_code or payload.app_version_name:
-        upgrade.record_device_version(device["id"], payload.app_version_code,
-                                      payload.app_version_name)
+        just_done = upgrade.record_device_version(
+            device["id"], payload.app_version_code, payload.app_version_name)
+        # Gate 10B：远程升级完成重连（状态刚由安装中变 done）→ 事件触发期望状态对账
+        if just_done:
+            try:
+                reconciler.schedule_event_reconcile(
+                    int(device["user_id"]), reason="upgrade-reconnected")
+            except Exception:  # noqa: BLE001
+                pass
     # Gate 7C：每次心跳落一条延迟采样（Uptime Kuma 风格竖条数据源）
     heartbeat.record(device["id"], ok=True, rtt_ms=payload.rtt_ms)
     return ok(server_time=db.now(), mail_ready=mailer.ready())
@@ -296,6 +305,12 @@ async def put_module_config(request: Request, module: str, body: ModuleConfigPut
         "source": source,
         "origin_client_id": body.client_id,
     })
+    # Gate 10B：运行中热切换作物 / 保存配置 → 同步更新期望配置快照
+    if module == "farm":
+        try:
+            desired_state.update_config(user["id"], reconciler.snapshot_config(user["id"]))
+        except Exception:  # noqa: BLE001
+            pass
     db.audit("config.module.save", actor_type="user", actor_id=user["id"],
              detail=f"{module}@r{record.revision}@{source}", ip=security.client_ip(request))
     return ok(config=record.as_dict(), overrode=False)
@@ -452,27 +467,32 @@ async def metrics(request: Request):
             queue_position = int(sched.queue_position(user["id"]))
         except Exception:  # noqa: BLE001
             queue_position = 0
-    # Gate 10A：活动任务分母始终取系统设置 max_parallel_tasks（默认 20），
-    # 不再被旧环境变量 SFA_MAX_TASKS 或动态水位 target 截断；动态水位只体现在
-    # parallel_max / parallel_capped 与副文案里（避免线上显示 0 / 8）。
-    parallel_limit = 0
-    try:
-        parallel_limit = int(system_settings.get("max_parallel_tasks", 0) or 0)
-    except Exception:  # noqa: BLE001
-        parallel_limit = 0
+    # Gate 10B：废除「水位限流」，统一输出并发排队 + 三色负载标准字段
+    # （active_tasks / max_parallel_tasks / queued_tasks / queue_state / eta_seconds / queue_label）。
+    queue_metrics: dict[str, Any] = {}
+    if sched is not None and hasattr(sched, "queue_metrics"):
+        try:
+            queue_metrics = dict(sched.queue_metrics())
+        except Exception:  # noqa: BLE001
+            queue_metrics = {}
+    parallel_limit = int(queue_metrics.get("max_parallel_tasks") or 0)
     if parallel_limit <= 0:
         try:
-            limits = sched.limits() if sched is not None else None
-            if limits:
-                parallel_limit = int(limits[1])
+            parallel_limit = int(system_settings.get("max_parallel_tasks", 0) or 0)
         except Exception:  # noqa: BLE001
-            parallel_limit = 20
-    parallel_limit = max(1, min(50, int(parallel_limit)))
-    parallel_max = int(capacity.get("max", 0) or 0)
-    parallel_capped = parallel_max > 0 and parallel_max < parallel_limit
+            parallel_limit = 0
+    parallel_limit = max(1, min(50, int(parallel_limit or 20)))
+    active_tasks = int(queue_metrics.get("active_tasks", capacity.get("max", 0)) or 0)
+    queued_tasks = int(queue_metrics.get("queued_tasks", queue_position) or 0)
+    queue_state = str(queue_metrics.get("queue_state") or ("congested" if queued_tasks > 0 else "ok"))
+    eta_seconds = int(queue_metrics.get("eta_seconds", 0) or 0)
+    queue_label = str(queue_metrics.get("queue_label") or "")
+    parallel_max = parallel_limit
+    parallel_capped = False
     task = manager.status(user["id"])
     farm = config_store.get(device["id"], "farm", farm_config.DEFAULTS) if device else None
     link = tunnel.link_status(user["id"])
+    resume = reconciler.resume_semantics(user["id"], task, device)
     phase = (task or {}).get("phase", "")
     running = bool((task or {}).get("running", False))
     # 只有真正在控制手机的执行阶段才计为「活动任务」；等待/空闲不计。
@@ -500,6 +520,16 @@ async def metrics(request: Request):
         parallel_limit=parallel_limit,
         parallel_capped=parallel_capped,
         queue_position=queue_position,
+        # Gate 10B：三色负载统一字段（Web 与 App v0.2.11 共用）
+        active_tasks=active_tasks,
+        max_parallel_tasks=parallel_limit,
+        queued_tasks=queued_tasks,
+        queue_state=queue_state,
+        eta_seconds=eta_seconds,
+        queue_label=queue_label,
+        # Gate 10B：期望状态语义（用户希望持续种植但隧道离线/等待恢复）
+        desired_running=resume["desired_running"],
+        resume_waiting=resume["resume_waiting"],
         current_action=(task or {}).get("message", "") or "空闲",
         farm_enabled=farm_enabled,
         business_active=bool(farm_enabled or running),
@@ -541,6 +571,12 @@ async def task_start(request: Request):
         session = manager.start(user["id"], store.run_options(user["id"]))
     except Exception as exc:  # ServerBusy / TaskRejected 统一转 4xx
         return fail(str(exc), 429 if type(exc).__name__ == "ServerBusy" else 400)
+    # Gate 10B：用户手动「开始种植」→ 持久化期望运行状态与最新配置
+    try:
+        desired_state.set_desired(user["id"], True, reconciler.snapshot_config(user["id"]))
+        reconciler.record_success(user["id"])
+    except Exception:  # noqa: BLE001 - 期望状态写入失败不阻断启动
+        pass
     db.audit("task.start", actor_type="user", actor_id=user["id"], ip=security.client_ip(request))
     events.publish(user["id"], {"type": "task", "action": "start", "source": "web"})
     return ok(task=session.snapshot(), capacity=manager.capacity())
@@ -551,6 +587,11 @@ async def task_stop(request: Request):
     user = deps.actor_user(request)
     manager = _tasks(request)
     result = manager.stop(user["id"])
+    # Gate 10B：用户手动「停止种植」→ 期望状态置 0（不再自动恢复）
+    try:
+        desired_state.clear(user["id"])
+    except Exception:  # noqa: BLE001
+        pass
     db.audit("task.stop", actor_type="user", actor_id=user["id"],
              detail=json.dumps(result, ensure_ascii=False), ip=security.client_ip(request))
     events.publish(user["id"], {"type": "task", "action": "stop", "source": "web"})
@@ -585,6 +626,11 @@ async def task_restart(request: Request):
     if device is None or not tunnel.online(device["remote_port"]):
         return fail("手机隧道未在线，无法重启任务", 409)
     session = manager.start(user["id"], store.run_options(user["id"]))
+    try:
+        desired_state.set_desired(user["id"], True, reconciler.snapshot_config(user["id"]))
+        reconciler.record_success(user["id"])
+    except Exception:  # noqa: BLE001
+        pass
     db.audit("task.restart", actor_type="user", actor_id=user["id"],
              ip=security.client_ip(request))
     return ok(task=session.snapshot(), capacity=manager.capacity())
@@ -667,6 +713,11 @@ async def unbind(request: Request):
     """解绑当前设备：吊销凭据并释放端口，App 侧同时清空本地加密存储。"""
     user = deps.actor_user(request)
     removed = tunnel.revoke_device(user["id"])
+    # Gate 10B：主动解绑设备 → 期望状态置 0
+    try:
+        desired_state.clear(user["id"])
+    except Exception:  # noqa: BLE001
+        pass
     db.audit("device.unbind", actor_type="user", actor_id=user["id"],
              ip=security.client_ip(request), detail="ok" if removed else "noop")
     return ok(revoked=removed)

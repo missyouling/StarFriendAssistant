@@ -121,8 +121,11 @@ def find_ocr(path: str = "") -> str:
 class Device:
     def __init__(self, hdc: str, ocr: str, address: str, data_dir: Path, *,
                  bundle: str = STAR_BUNDLE, log=None, env: dict | None = None,
-                 lock: threading.RLock | None = None, stop: threading.Event | None = None):
+                 lock: threading.RLock | None = None, stop: threading.Event | None = None,
+                 user_id: int = 0):
         self.hdc = find_hdc(hdc)
+        # Gate 10B：安全审计日志需要归属用户
+        self.user_id = int(user_id or 0)
         self.ocr = find_ocr(ocr)
         self.address = (address or "").strip()
         self.data = Path(data_dir)
@@ -154,8 +157,11 @@ class Device:
     # 需要自动重连的错误特征：hdc server 重启后不会保留 tconn 状态
     # Gate 9B：明确把 `[Fail]Device not founded or connected` 与
     # `ExecuteCommand need connect-key?` 视为瞬态连接失效（hdc 客户端本地拒绝，命令未送达手机）。
+    # Gate 10B：补齐 `need connect-key?`、`please confirm a device`、`target not found`
+    # 以及 rc=0 但 stdout 含 `[Fail]` 的情形。
     _RECONNECT_HINTS = ("need connect-key", "device not founded", "device not found",
-                        "connect failed", "offline", "device not founded or connected")
+                        "connect failed", "offline", "device not founded or connected",
+                        "please confirm a device", "target not found", "[fail]")
 
     def _port_listening(self) -> bool:
         """当前隧道端口是否在监听：只有隧道在线才值得重连。"""
@@ -223,6 +229,12 @@ class Device:
                 executable: str | None = None, _retry: bool = True) -> str:
         if self._interrupted():
             raise InterruptedError("任务已停止")
+        # Gate 10B：HDC 最小权限白名单（Deny-by-Default），在唯一执行入口强制校验。
+        # 仅对 hdc 本体命令生效（显式传 executable 的本地 shell 测试不受限）。
+        if executable is None:
+            from ..farm_core.hdc_guard import validate_hdc_args
+
+            validate_hdc_args(args, user_id=int(getattr(self, "user_id", 0) or 0))
         cmd = [executable or self.hdc]
         if self.target:
             cmd += ["-t", self.target]
@@ -247,7 +259,10 @@ class Device:
         detail = _command_failure_detail(args, proc.returncode, stdout_text, stderr_text)
         if re.search(r"\bConnect server failed\b", output, re.I):
             raise HdcServerUnavailable(detail)
+        # Gate 10B：rc=0 但 stdout 含 `[Fail]` 也判为失败（并触发一次透明重连重试）
+        stdout_fail = "[fail]" in (stdout_text or "").lower()
         failed = (bool(proc.returncode)
+                  or stdout_fail
                   or bool(check_output and ERROR_WORDS.search(
                       re.sub("No Error", "", output, flags=re.I)))
                   or _channel_pending(output))

@@ -374,6 +374,12 @@ def revoke_device(user_id: int) -> bool:
             " created_at = excluded.created_at",
             (device["token_hash"], "REVOKED", db.now()),
         )
+    try:
+        from . import desired_state
+
+        desired_state.clear(user_id)
+    except Exception:  # noqa: BLE001 - 期望状态清理失败不影响吊销
+        pass
     db.audit("device.revoke", actor_type="user", actor_id=user_id, target=str(device["id"]))
     return True
 

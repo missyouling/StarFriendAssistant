@@ -405,7 +405,8 @@ def test_device_retry_is_bounded_and_reraises_original_error(tmp_path):
         )
         script.chmod(0o755)
         with pytest.raises(RuntimeError, match="Device not founded or connected"):
-            device.command("shell", "aa", "force-stop", "x")
+            device.command("shell", "aa", "force-stop",
+                           "com.atomicservice.6917586830203553346")
         text = calls.read_text(encoding="utf-8")
         assert text.count("tconn") == 1
         lines = [line for line in text.splitlines() if "aa force-stop" in line]
@@ -651,7 +652,7 @@ def test_runner_no_watermark_log_without_queue(tmp_path, monkeypatch):
     TaskManager(data_root=tmp_path, scheduler=sched)._run(session, {"address": "127.0.0.1:10002"})
     logs = "\n".join(line["text"] for line in session.tail(0)["lines"])
     assert events == ["cycle"]
-    assert "并发水位已满" not in logs
+    assert "并发已满" not in logs and "并发水位已满" not in logs
     assert "排队中" not in logs
 
 

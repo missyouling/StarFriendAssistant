@@ -218,6 +218,14 @@
     var text = (action && action !== '空闲')
       ? action
       : ('当前无执行操作 · 任务' + (running ? '运行中' : statusText));
+    // Gate 10B：期望运行但隧道离线/等待恢复 → 明确提示自动续种（停止按钮仍可真正取消）
+    if (d.resume_waiting) {
+      text = '等待隧道恢复后自动续种…（点击「停止种植」可取消自动续种）';
+      lastLiveText = text;
+      el.textContent = text;
+      el.className = 'live action-live farm-status-strip warn';
+      return;
+    }
     lastLiveText = text;
     el.textContent = text;
     el.className = 'live action-live farm-status-strip' + (running ? '' : '');

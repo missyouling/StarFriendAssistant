@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -224,6 +224,14 @@ CREATE TABLE IF NOT EXISTS invite_codes (
     created_by INTEGER NOT NULL DEFAULT 0,
     revoked_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
+);
+
+-- Gate 10B v8：种植任务期望状态（服务端重启/升级/隧道离线绝不改写，仅用户手动停止/解绑/致命配置缺失才置 0）
+CREATE TABLE IF NOT EXISTS farm_desired_state (
+    user_id        INTEGER PRIMARY KEY,
+    desired_running INTEGER NOT NULL DEFAULT 0,
+    config_json    TEXT    NOT NULL DEFAULT '{}',
+    updated_at     INTEGER NOT NULL DEFAULT 0
 );
 """
 

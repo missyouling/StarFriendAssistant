@@ -421,6 +421,7 @@ class TaskManager:
                 address=address,
                 data_dir=session.data_dir,
                 log=session.log,
+                user_id=session.user_id,
                 # 走隧道时不能隔离 hdc server：隧道端口由外部 hdc server 建立，
                 # 若这里再起独立 server（OHOS_HDC_SERVER_PORT），两边不共享连接表，
                 # 必然报 "Connect server failed"。
@@ -744,7 +745,7 @@ class TaskManager:
                     session.phase = text
                     session.message = text
                     now = time.monotonic()
-                    # Gate 9B：只有真实排队（前方 >= 1 位）才提示「并发水位已满」，
+                    # Gate 10B：只有真实排队（前方 >= 1 位）才提示并发排队；
                     # 排到第 1 位等待放行时不刷误导日志。
                     ahead_now = max(0, int(pos) - 1)
                     if ahead_now > 0 and (queue_log_state["pos"] != pos
@@ -752,7 +753,7 @@ class TaskManager:
                         queue_log_state["pos"] = pos
                         queue_log_state["at"] = now
                         suffix = "，手机保持熄屏省电" if sleeping else ""
-                        session.log(f"并发水位已满，{text}{suffix}")
+                        session.log(f"并发已满，{text}{suffix}")
 
                 ok = sched.acquire(slot_key, stop_event=session.stop, on_queue=on_queue)
                 if ok:
@@ -975,9 +976,10 @@ class TaskManager:
             woke_star_closed = False
 
             while not session.stop.is_set():
-                # 先拿槽位（水位满时排队并展示「排队中（前方 N 位）」），再进入本轮
+                # 先拿槽位（并发满时排队并展示「排队中（前方 N 位）」），再进入本轮
                 if not acquire_slot():
                     break
+                cycle_started = time.monotonic()
                 skip_crop_cycle = False
                 crop_left_now = crop_remaining()
                 # Gate 9D：仅订单到期唤醒且作物还远（>60 秒）→ 完全跳过种地巡检
@@ -1029,6 +1031,14 @@ class TaskManager:
                             "FarmDeviceLocked", "SeedBarUnavailable", "GardenCalibrationRequired")
                         # Gate 9D 第二层：除手动停止 / 致命配置外，所有页面/识别/批次异常统一纳入 auto_recover
                         if not auto_recover or fatal:
+                            if fatal:
+                                # Gate 10B：致命配置缺失才把期望状态置 0（避免对账器反复拉起）
+                                try:
+                                    from .. import desired_state
+
+                                    desired_state.clear(session.user_id)
+                                except Exception:  # noqa: BLE001
+                                    pass
                             raise
                         recovery_attempts += 1
                         consecutive_recoveries += 1
@@ -1091,6 +1101,10 @@ class TaskManager:
                         session.log("通道探针失败（隧道已彻底断联），停止自愈并退出任务。")
                         raise
                 session.log(f"本轮结束：收获 {harvested}，播种 {planted}")
+                try:
+                    self.sched.record_round(time.monotonic() - cycle_started)
+                except Exception:  # noqa: BLE001 - 统计失败不影响主循环
+                    pass
                 delay = farm.runner_next_check_seconds(runner, planted)
                 session.phase = "idle"
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
@@ -1289,6 +1303,16 @@ class TaskManager:
             session.error = str(exc)
             session.message = "设备未就绪"
             session.log("设备未就绪：" + str(exc))
+            # Gate 10B：致命配置缺失（未绑定 / 目标设备未授权）才清期望状态；
+            # 隧道离线 / HDC 异常绝不清（交给对账器退避续跑）。
+            text = str(exc)
+            if "未绑定" in text or "尚未绑定" in text or "未发现已授权" in text:
+                try:
+                    from .. import desired_state
+
+                    desired_state.clear(session.user_id)
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception as exc:  # noqa: BLE001 - 任何异常都要落到状态里
             session.status = "failed"
             session.error = f"{type(exc).__name__}: {exc}"

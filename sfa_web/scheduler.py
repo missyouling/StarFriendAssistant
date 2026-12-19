@@ -1,18 +1,18 @@
-"""动态水位并发调度器与唤醒微错峰（Gate 7D）。
+"""并发排队调度器与三色负载指示（Gate 10B，废除旧「水位限流」）。
 
-设计原则（拒绝臃肿）：只用标准库 `threading.Condition` + `os.cpu_count()`，
-不引入 Redis / 信号量服务 / 后台协程。调度的是「正在控制手机的活跃任务」：
-
-  - 低水位（cpu < 55% 且 mem < 70%）→ 放行上限扩容到 `max_parallel`；
-  - 高水位（cpu > 75% 或 mem > 80%）→ 收缩放行上限到 `min_parallel`；
-  - **绝不中断在途任务**：已持有槽位的任务继续执行，只是新任务/唤醒排队等位。
-
-「先拿槽位，再唤醒手机」：等待期的任务到点后先向本调度器申请槽位，
-拿到槽位才允许离开熄屏；排队期间手机保持熄屏省电，状态显示
-`排队中（前方 N 位）`（N 为实际排在前面的任务数）。
+设计原则：
+  - 正常情况严格按管理员配置的 `max_parallel_tasks`（默认 20）并行放行；
+  - **单机或低并发（当前活跃任务 ≤ 2）永不因 CPU 瞬时抖动被降容或排队**；
+  - 仅当（a）活跃任务 ≥ max_parallel_tasks，或（b）宿主机 CPU 30 秒滑动均值持续
+    > 90% / 可用内存 < 512 MB 且当前活跃任务 ≥ 2 时，新任务才进入有序 FIFO 队列；
+  - 绝不抢占/中断已持有槽位的在途任务；
+  - 统一输出三色负载字段（供 Web 与后续 App v0.2.11 共同消费）：
+      active_tasks / max_parallel_tasks / queued_tasks / queue_state /
+      eta_seconds / queue_label。
 """
 from __future__ import annotations
 
+import math
 import os
 import random
 import threading
@@ -20,11 +20,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-# 水位阈值（百分比）：留出足够余量给 Web 控制台、SSE 与 frps
-CPU_SCALE_UP_PCT = 55.0
-MEM_SCALE_UP_PCT = 70.0
-CPU_SCALE_DOWN_PCT = 75.0
-MEM_SCALE_DOWN_PCT = 80.0
+# 资源保护阈值（仅在高并发 active >= 2 时才生效）
+CPU_PRESSURE_PCT = 90.0
+MEM_AVAILABLE_FLOOR_MB = 512.0
+RESOURCE_PRESSURE_MIN_ACTIVE = 2
+# 三色负载：占比 >= 70% 且无排队 → busy（橙）
+BUSY_RATIO = 0.70
+# 近期单轮平均耗时默认值（秒），runner 每轮结束会通过 record_round() 更新
+DEFAULT_ROUND_SECONDS = 120.0
 
 DEFAULT_MIN_PARALLEL = 4
 # Gate 9B：默认最大并发上限从 4 提升到 20（管理员可在系统设置 1~50 动态调整）
@@ -83,7 +86,7 @@ def _env_int(key: str, default: int) -> int:
 
 
 def _monitor_sample() -> tuple[float, float]:
-    """读取 monitor 最近一次真实采样（CPU% / 内存%）；未启动或异常时按低水位处理。"""
+    """读取 monitor 最近一次真实采样（CPU% / 内存%）；未启动或异常时按低负载处理。"""
     try:
         from . import monitor
 
@@ -95,25 +98,48 @@ def _monitor_sample() -> tuple[float, float]:
         return 0.0, 0.0
 
 
-class WatermarkScheduler:
-    """按 CPU/内存水位动态伸缩放行上限的 FIFO 槽位调度器。"""
+def _monitor_pressure() -> bool:
+    """宿主机资源压力：CPU 30 秒滑动均值 > 90% 或可用内存 < 512 MB。"""
+    try:
+        from . import monitor
+
+        snap = monitor.snapshot()
+        cpu_avg = float(snap.get("server_cpu_avg30_pct") or snap.get("server_cpu_pct") or 0.0)
+        avail_mb = snap.get("server_mem_avail_mb")
+        if avail_mb is None:
+            total = float(snap.get("server_mem_total_mb") or 0.0)
+            used = float(snap.get("server_mem_used_mb") or 0.0)
+            avail_mb = max(0.0, total - used)
+        return cpu_avg > CPU_PRESSURE_PCT or float(avail_mb) < MEM_AVAILABLE_FLOOR_MB
+    except Exception:  # noqa: BLE001 - 采样不可用按无压力处理
+        return False
+
+
+class ConcurrencyScheduler:
+    """并发排队调度器：固定上限并行放行 + 高并发资源保护 + 三色负载指标。"""
 
     def __init__(
         self,
         *,
         sample_provider: Callable[[], tuple[float, float]] | None = None,
+        pressure_provider: Callable[[], bool] | None = None,
         min_parallel: int | None = None,
         max_parallel: int | None = None,
+        round_provider: Callable[[], float] | None = None,
     ):
-        self._sample: Callable[[], tuple[float, float]] = sample_provider or _monitor_sample
+        self._sample: Callable[[], tuple[float, float]] | None = sample_provider
+        self._pressure = pressure_provider
+        self._round_provider = round_provider
         self._fixed_min = min_parallel
         self._fixed_max = max_parallel
         self._cond = threading.Condition()
         self._active: dict[Any, float] = {}
         self._waiters: list[Any] = []
+        self._round_samples: list[float] = []
 
-    # ------------------------------------------------------------------ 水位
+    # ------------------------------------------------------------------ 上限
     def limits(self) -> tuple[int, int]:
+        """返回 (min_parallel, max_parallel)；min 仅作兼容展示，不参与降容。"""
         lo = self._fixed_min
         if lo is None:
             cfg_min = DEFAULT_MIN_PARALLEL
@@ -144,22 +170,37 @@ class WatermarkScheduler:
         hi = max(lo, hi)
         return lo, hi
 
+    def max_parallel(self) -> int:
+        return self.limits()[1]
+
     def target_parallel(
         self, *, cpu_pct: float | None = None, mem_pct: float | None = None
     ) -> int:
-        """当前水位下允许同时活跃的任务数上限。"""
-        lo, hi = self.limits()
-        if cpu_pct is None or mem_pct is None:
-            s_cpu, s_mem = self._sample()
-            cpu_pct = s_cpu if cpu_pct is None else cpu_pct
-            mem_pct = s_mem if mem_pct is None else mem_pct
-        cpu = float(cpu_pct or 0.0)
-        mem = float(mem_pct or 0.0)
-        if cpu > CPU_SCALE_DOWN_PCT or mem > MEM_SCALE_DOWN_PCT:
-            return lo
-        if cpu < CPU_SCALE_UP_PCT and mem < MEM_SCALE_UP_PCT:
-            return hi
-        return max(lo, min(hi, (lo + hi) // 2))
+        """当前允许并行放行的上限：恒为 max_parallel（不再按水位动态降容）。"""
+        return self.max_parallel()
+
+    def resource_pressure(self) -> bool:
+        """宿主机是否处于高负载：CPU 30s 均值 > 90% 或可用内存 < 512 MB。"""
+        if self._pressure is not None:
+            try:
+                return bool(self._pressure())
+            except Exception:  # noqa: BLE001
+                return False
+        if self._sample is not None:
+            try:
+                cpu, _mem = self._sample()
+                return float(cpu) > CPU_PRESSURE_PCT
+            except Exception:  # noqa: BLE001
+                return False
+        return _monitor_pressure()
+
+    def _can_admit(self) -> bool:
+        """是否允许新任务进场：上限内放行；高并发（active >= 2）且资源压力大时排队。"""
+        active = len(self._active)
+        return not (
+            active >= self.max_parallel()
+            or (active >= RESOURCE_PRESSURE_MIN_ACTIVE and self.resource_pressure())
+        )
 
     # ------------------------------------------------------------------ 槽位
     def occupancy(self) -> int:
@@ -194,8 +235,7 @@ class WatermarkScheduler:
 
         - 已在持有则幂等返回 True；
         - 队列 FIFO，`on_queue(pos)` 收到 1-based 名次（前方人数 = pos - 1）；
-        - 水位变化会实时重算上限：高水位时排队等位，低水位时立刻放行；
-        - 绝不抢占已持有槽位的任务。
+        - 只有队首且 `_can_admit()` 为真时放行；绝不抢占已持有槽位的任务。
         """
         with self._cond:
             if key in self._active:
@@ -212,8 +252,8 @@ class WatermarkScheduler:
                     except ValueError:
                         pos = 1
                     # Gate 9B：能直接拿到槽位时静默放行，不调用 on_queue，
-                    # 避免误报「并发水位已满，排队中（前方 0 位）」。
-                    if pos == 1 and len(self._active) < self.target_parallel():
+                    # 避免误报「排队中（前方 0 位）」。
+                    if pos == 1 and self._can_admit():
                         self._waiters.remove(key)
                         self._active[key] = time.monotonic()
                         self._cond.notify_all()
@@ -242,17 +282,83 @@ class WatermarkScheduler:
                 self._cond.notify_all()
             return existed
 
+    # ------------------------------------------------------------------ 单轮耗时
+    def record_round(self, seconds: float) -> None:
+        """记录一轮种植耗时（秒），用于动态估算排队延迟 eta_seconds。"""
+        try:
+            value = float(seconds)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(value) or value <= 0:
+            return
+        with self._cond:
+            self._round_samples.append(min(value, 3600.0))
+            if len(self._round_samples) > 30:
+                del self._round_samples[:-30]
+
+    def avg_round_seconds(self) -> float:
+        if self._round_provider is not None:
+            try:
+                value = float(self._round_provider())
+                if math.isfinite(value) and value > 0:
+                    return value
+            except Exception:  # noqa: BLE001
+                pass
+        with self._cond:
+            samples = list(self._round_samples)
+        if not samples:
+            return DEFAULT_ROUND_SECONDS
+        return sum(samples) / len(samples)
+
+    # ------------------------------------------------------------------ 三色负载
+    def queue_metrics(self) -> dict[str, Any]:
+        """Gate 10B 统一负载字段（Web 与后续 App v0.2.11 共用）。"""
+        max_parallel = self.max_parallel()
+        with self._cond:
+            active = len(self._active)
+            queued = len(self._waiters)
+        pressure = self.resource_pressure()
+        ratio = (active / max_parallel) if max_parallel > 0 else 0.0
+        if queued > 0:
+            state = "congested"
+        elif ratio >= BUSY_RATIO or (pressure and active >= RESOURCE_PRESSURE_MIN_ACTIVE):
+            state = "busy"
+        else:
+            state = "ok"
+        eta = 0
+        if queued > 0:
+            slots = max(1, max_parallel - active)
+            avg = self.avg_round_seconds()
+            eta = max(1, int(math.ceil(queued * avg / slots)))
+        if state == "congested":
+            label = f"排队中 · {queued} 人等待 · 预计延迟约 {eta} 秒"
+        elif state == "busy":
+            label = "较繁忙"
+        else:
+            label = "运行顺畅"
+        return {
+            "active_tasks": active,
+            "max_parallel_tasks": max_parallel,
+            "queued_tasks": queued,
+            "queue_state": state,
+            "eta_seconds": eta,
+            "queue_label": label,
+            "resource_pressure": bool(pressure),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         lo, hi = self.limits()
         with self._cond:
             active = len(self._active)
             queued = len(self._waiters)
+        metrics = self.queue_metrics()
         return {
             "min_parallel": lo,
             "max_parallel": hi,
-            "target": self.target_parallel(),
+            "target": self.max_parallel(),
             "active": active,
             "queued": queued,
+            **metrics,
         }
 
     def reset(self) -> None:
@@ -260,24 +366,28 @@ class WatermarkScheduler:
         with self._cond:
             self._active.clear()
             self._waiters.clear()
+            self._round_samples.clear()
             self._cond.notify_all()
 
 
+# 向后兼容别名（旧代码/旧测试仍可能 import WatermarkScheduler）
+WatermarkScheduler = ConcurrencyScheduler
+
 _default_lock = threading.Lock()
-_default: WatermarkScheduler | None = None
+_default: ConcurrencyScheduler | None = None
 
 
-def get_scheduler() -> WatermarkScheduler:
+def get_scheduler() -> ConcurrencyScheduler:
     """进程级默认调度器（惰性创建）。"""
     global _default
     if _default is None:
         with _default_lock:
             if _default is None:
-                _default = WatermarkScheduler()
+                _default = ConcurrencyScheduler()
     return _default
 
 
-def set_scheduler(sched: WatermarkScheduler | None) -> None:
+def set_scheduler(sched: ConcurrencyScheduler | None) -> None:
     """替换默认调度器（测试注入用；传 None 恢复惰性创建）。"""
     global _default
     with _default_lock:

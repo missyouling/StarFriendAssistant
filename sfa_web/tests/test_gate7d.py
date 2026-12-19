@@ -174,16 +174,20 @@ def _sched(*, lo: int = 2, hi: int = 8, state: dict | None = None):
 
 
 def test_scheduler_scales_with_watermarks():
+    """Gate 10B：废除水位降容，target_parallel 恒为 max_parallel；高并发资源压力才排队。"""
     sched, state = _sched()
-    assert sched.target_parallel() == 8  # 低水位 → 扩容到上限
+    assert sched.target_parallel() == 8
     state.update(cpu=80.0, mem=30.0)
-    assert sched.target_parallel() == 2  # CPU 高水位 → 收缩到下限
-    state.update(cpu=30.0, mem=85.0)
-    assert sched.target_parallel() == 2  # 内存高水位 → 收缩到下限
-    state.update(cpu=65.0, mem=75.0)
-    assert sched.target_parallel() == (2 + 8) // 2  # 中间水位 → 折中上限
-    # 显式覆盖阈值入参
-    assert sched.target_parallel(cpu_pct=10.0, mem_pct=10.0) == 8
+    assert sched.target_parallel() == 8, "单机低并发不再因 CPU 抖动被降容"
+    state.update(cpu=95.0, mem=30.0)
+    assert sched.target_parallel() == 8
+    # 高并发（active >= 2）且资源压力 → 拒绝进场；单机 active=1 不受影响
+    sched2, state2 = _sched(lo=2, hi=8, state={"cpu": 95.0, "mem": 10.0})
+    sched2._pressure = lambda: True
+    assert sched2.acquire("a") is True
+    assert sched2._can_admit() is True, "活跃 ≤ 2 时永不因 CPU 抖动排队"
+    assert sched2.acquire("b") is True
+    assert sched2._can_admit() is False, "活跃 ≥ 2 且资源压力大时才排队"
 
 
 def test_scheduler_limits_env_and_auto_default(monkeypatch):
@@ -203,8 +207,7 @@ def test_scheduler_limits_env_and_auto_default(monkeypatch):
 
 
 def test_scheduler_queue_fifo_and_never_preempts_in_flight():
-    state = {"cpu": 90.0, "mem": 30.0}  # 高水位 → 上限收缩为 2
-    sched, _ = _sched(lo=2, hi=8, state=state)
+    sched, _ = _sched(lo=2, hi=2, state={"cpu": 10.0, "mem": 30.0})  # 上限=2，占满后排队
     assert sched.acquire("a") is True
     assert sched.acquire("b") is True
     assert sched.occupancy() == 2
@@ -236,7 +239,7 @@ def test_scheduler_queue_fifo_and_never_preempts_in_flight():
 
 
 def test_scheduler_acquire_respects_stop_event_and_tracks_position():
-    sched, _ = _sched(lo=1, hi=4, state={"cpu": 95.0, "mem": 95.0})
+    sched, _ = _sched(lo=1, hi=1, state={"cpu": 10.0, "mem": 10.0})
     assert sched.acquire("holder") is True
     stop = threading.Event()
     out: dict[str, bool] = {}
@@ -366,10 +369,9 @@ def _install_farm(monkeypatch, *, cycle):
 
 def test_runner_waits_in_queue_with_position_until_slot_freed(tmp_path, monkeypatch):
     monkeypatch.setenv("SFA_WAKE_JITTER_SECONDS", "0")
-    state = {"cpu": 95.0, "mem": 95.0}  # 高水位 → 只剩 1 个槽位
     sched = scheduler.WatermarkScheduler(
-        sample_provider=lambda: (state["cpu"], state["mem"]),
-        min_parallel=1, max_parallel=4,
+        sample_provider=lambda: (10.0, 10.0),
+        min_parallel=1, max_parallel=1,
     )
     assert sched.acquire(999)  # 占满唯一槽位
     earlier: dict[str, bool] = {}
@@ -517,12 +519,15 @@ def test_metrics_reports_dynamic_parallel_max_and_queue_position(client, helpers
     token = _bind(client, helpers, "g7dm@example.com")
     headers = {"Authorization": f"Bearer {token}"}
 
+    # Gate 10B：废除水位限流，parallel_max 恒为 max_parallel
     high = scheduler.WatermarkScheduler(sample_provider=lambda: (90.0, 90.0),
                                         min_parallel=2, max_parallel=10)
     monkeypatch.setattr(scheduler, "_default", high)
     body = client.get("/api/v1/metrics", headers=headers).json()
-    assert body["parallel_max"] == 2
+    assert body["parallel_max"] == 10
+    assert body["max_parallel_tasks"] == 10
     assert body["queue_position"] == 0
+    assert body["queue_state"] == "ok"
 
     low = scheduler.WatermarkScheduler(sample_provider=lambda: (10.0, 10.0),
                                        min_parallel=2, max_parallel=10)

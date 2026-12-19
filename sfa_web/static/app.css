@@ -1346,6 +1346,8 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .status-main .stat-row .stat-value { font-size: 20px; }
 .status-main .stat-value.ok { color: var(--ok); }
 .status-main .stat-value.bad { color: var(--danger); }
+/* Gate 10B：三色负载 busy（橙） */
+.status-main .stat-value.warn { color: var(--gold); }
 .status-main .stat-value:empty { min-height: 1em; }
 
 .kpi-grid.kpi-six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1997,12 +1999,17 @@ a.btn:hover { text-decoration: none; }
 .copy-toast.warn { color: var(--gold); background: var(--gold-soft); }
 .copy-toast.err { color: var(--danger); background: var(--danger-soft); }
 
-/* 状态页：活动任务副文案（高水位动态限流提示） */
+/* 状态页：活动任务副文案（Gate 10B 三色负载：busy 橙 / congested 红；ok 时隐藏保持界面干净） */
 .stat-sub {
   font-size: 11px;
   color: var(--gold);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.stat-sub.warn { color: var(--gold); }
+.stat-sub.bad { color: var(--danger); }
 .stat-sub[hidden] { display: none; }
 
 /* 自动种植：状态提示条移到顶部控制卡上方 */
@@ -2014,4 +2021,15 @@ a.btn:hover { text-decoration: none; }
 }
 .farm-vlm-hint { margin: 10px 0 0; font-size: 12px; color: var(--gold); }
 .farm-vlm-hint[hidden] { display: none; }
+/* Gate 10B：锁屏防呆提醒（等待时关闭星空开关下方） */
+.farm-lock-hint {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border-left: 2px solid var(--gold);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--label-secondary);
+}
 

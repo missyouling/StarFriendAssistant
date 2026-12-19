@@ -111,16 +111,29 @@ def ensure_started() -> None:
 
 
 def snapshot() -> dict[str, Any]:
-    """当前值 + 历史序列（供 /api/v1/metrics 合并返回）。"""
+    """当前值 + 历史序列（供 /api/v1/metrics 合并返回）。
+
+    Gate 10B：补充 30 秒滑动均值 CPU（server_cpu_avg30_pct）与可用内存
+    （server_mem_avail_mb），供并发排队调度器做高并发资源保护判定。
+    """
     with _lock:
         history = [dict(item) for item in _history]
     latest = history[-1] if history else {
         "at": 0, "cpu_pct": 0.0, "mem_used_mb": 0.0, "mem_total_mb": 0.0, "mem_pct": 0.0,
     }
+    now_ts = int(time.time())
+    window = [float(p.get("cpu_pct") or 0.0) for p in history
+              if int(p.get("at") or 0) >= now_ts - 30]
+    if not window:
+        window = [float(latest.get("cpu_pct") or 0.0)]
+    cpu_avg30 = round(sum(window) / len(window), 1)
+    avail_mb = max(0.0, float(latest["mem_total_mb"]) - float(latest["mem_used_mb"]))
     return {
         "server_cpu_pct": latest["cpu_pct"],
+        "server_cpu_avg30_pct": cpu_avg30,
         "server_mem_used_mb": latest["mem_used_mb"],
         "server_mem_total_mb": latest["mem_total_mb"],
+        "server_mem_avail_mb": round(avail_mb, 1),
         "server_mem_pct": latest["mem_pct"],
         "server_metrics_history": history,
     }

@@ -51,7 +51,7 @@
           </div>
           <div class="stat">
             <span class="stat-label">活动任务</span>
-            <span class="stat-value mono bad" id="monParallel" title="系统设置中的最大并发任务数；高水位动态限流时会自动收缩">0 / {{ parallel_limit or 20 }}</span>
+            <span class="stat-value mono bad" id="monParallel" title="系统设置的最大并发任务数；队列繁忙或排队时颜色联动">0 / {{ parallel_limit or 20 }}</span>
             <span class="stat-sub" id="monParallelSub" hidden></span>
           </div>
           <div class="stat">

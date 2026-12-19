@@ -420,9 +420,13 @@ def start_upgrade_async(*, user_id: int, task: dict[str, Any] | None,
     return app_release.get_upgrade_state()
 
 
-def record_device_version(device_id: int, version_code: int, version_name: str) -> None:
-    """心跳写入设备当前版本，并在需要时推进升级状态为 done。"""
+def record_device_version(device_id: int, version_code: int, version_name: str) -> bool:
+    """心跳写入设备当前版本，并在需要时推进升级状态为 done。
+
+    Gate 10B：返回「本次心跳是否恰好完成了一次远程升级」（用于触发期望状态对账）。
+    """
     code = int(version_code or 0)
+    just_completed = False
     if code > 0:
         db.ex(
             "UPDATE devices SET app_version_code = ?, app_version_name = ? WHERE id = ?",
@@ -434,9 +438,11 @@ def record_device_version(device_id: int, version_code: int, version_name: str) 
         if (state["status"] in {"pushing", "verifying", "installing"} and latest > 0
                 and code >= latest):
             app_release.set_upgrade_state("done", "新版本已安装并重新连接", latest)
+            just_completed = True
     elif version_name:
         db.ex("UPDATE devices SET app_version_name = ? WHERE id = ?",
               (str(version_name)[:32], device_id))
+    return just_completed
 
 
 def upgrade_snapshot(user_id: int, device: dict[str, Any] | None,

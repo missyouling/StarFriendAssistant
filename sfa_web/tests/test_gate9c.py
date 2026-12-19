@@ -144,8 +144,10 @@ def test_status_page_hb_height_strip_top_and_parallel_limit(client, helpers):
     height = int(re.search(r"height:\s*(\d+)px", bars).group(1))
     assert height >= 48, f"心跳条容器应加高到 48~56px，实际 {height}"
     monitor = _static("monitor.js")
-    assert "parallel_limit" in monitor and "parallel_capped" in monitor
-    assert "monParallelSub" in monitor and "水位限流中" in monitor
+    # Gate 10B：废除水位限流，副文案改由三色负载 queue_state/queue_label 驱动
+    assert "max_parallel_tasks" in monitor and "queue_state" in monitor
+    assert "monParallelSub" in monitor and "queue_label" in monitor
+    assert "水位限流中" not in monitor
     # 系统设置修改后状态页默认分母同步
     system_settings.update({"max_parallel_tasks": 35})
     body2 = client.get("/app/status").text

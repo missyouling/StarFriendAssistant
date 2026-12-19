@@ -172,7 +172,8 @@ def test_web_unbound_status_uses_red_binding_state(client, helpers):
 def test_web_js_unified_status_colors_and_memory_format():
     monitor = _text(ROOT / "sfa_web" / "static" / "monitor.js")
     assert "onlineCount > 0 ? 'ok' : 'bad'" in monitor
-    assert "parallelCount > 0 ? 'ok' : 'bad'" in monitor
+    # Gate 10B：活动任务颜色随三色负载联动（ok 绿 / busy 橙 / congested 红）
+    assert "queueState === 'congested' ? 'bad' : (queueState === 'busy' ? 'warn' : 'ok')" in monitor
     assert "on ? '运行中' : '已停止'" in monitor
     assert "on ? 'ok' : 'bad'" in monitor
     assert "monBusinessDot" not in monitor

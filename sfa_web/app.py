@@ -34,6 +34,13 @@ from .routes import (
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
+_current_tasks: Any = None
+
+
+def current_tasks() -> Any:
+    """当前进程的 TaskManager（供对账器等后台组件复用同一实例）。"""
+    return _current_tasks
+
 
 def tool_status(configured: str, name: str) -> dict[str, Any]:
     """确认外部可执行文件是否就绪；只做只读探测，不改任何状态。"""
@@ -97,6 +104,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(links.router)
 
     # 任务编排器挂在 app.state 上：测试可以整体替换，不必碰全局变量。
+    global _current_tasks
     app.state.tasks = TaskManager(
         max_tasks=cfg.max_tasks,
         hdc_bin=cfg.hdc_bin,
@@ -111,6 +119,11 @@ def create_app(**overrides: Any) -> FastAPI:
         on_event=lambda uid, evt: events.publish(
             uid, {"type": "task", "action": evt, "source": "runner"}),
     )
+    _current_tasks = app.state.tasks
+    # Gate 10B：期望状态对账器（15 秒定时兜底；pytest 环境默认不启动避免跨用例串扰）
+    from . import reconciler
+
+    reconciler.maybe_start_from_env()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
