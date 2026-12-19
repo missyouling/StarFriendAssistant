@@ -8,6 +8,8 @@ import { Credential } from '../service/Credential';
 import { TunnelBridge } from '../service/TunnelBridge';
 import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive';
 import { RuntimeState } from '../service/RuntimeState';
+import { ApiClient } from '../service/ApiClient';
+import { TunnelWatchdog } from '../service/TunnelWatchdog';
 import { TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
@@ -27,6 +29,12 @@ import { AppIcon } from '../view/Icons';
  *  - 已绑定状态下每次打开 App 默认自动开启隧道（无需用户再点电源）；
  *  - 双主题切换（星穹温室 / 鸿蒙晴昼），本地持久化并全局生效；
  *  - 设置页打开时接管系统返回键，返回一定回到连接页。
+ *
+ * Gate 10D：
+ *  - 隧道「期望在线」持久化到 desired_tunnel_on，由 TunnelWatchdog 永生看门狗托管
+ *    （5G 僵尸重启、网络切换防抖重连、401/TOKEN_REVOKED/KICKED_OUT 熔断）；
+ *  - 设置页底部「解除绑定」二次确认后调用服务端解绑并清空本地凭据；
+ *  - 凭证失效由看门狗统一回调弹窗并恢复未绑定态（扫码图标重新出现）。
  */
 @Entry
 @Component
@@ -38,19 +46,28 @@ struct Index {
   @State private keepAliveAudio: boolean = true;
   @State private keepAliveLocation: boolean = false;
   @State private autoReconnect: boolean = true;
+  @State private bound: boolean = false;
   @State private reloadKey: number = 0;
   /** 主题键：themeKey 变化触发整棵子树重建，使所有 Color2 取值重新计算。 */
   @State private themeKey: string = 'orbital';
+  private unbinding: boolean = false;
+
+  private authRevokedListener: (code: string, message: string) => void =
+    (code: string, message: string) => {
+      this.onAuthRevoked(code, message);
+    };
 
   aboutToAppear(): void {
     this.loadSettings();
-    NetworkWatcher.start(() => {
-      this.onNetworkChanged();
+    TunnelWatchdog.onAuthRevoked(this.authRevokedListener);
+    NetworkWatcher.start((available: boolean) => {
+      this.onNetworkChanged(available);
     });
   }
 
   aboutToDisappear(): void {
     NetworkWatcher.stop();
+    TunnelWatchdog.offAuthRevoked(this.authRevokedListener);
   }
 
   /** 系统返回键：设置页优先返回连接页；其他情况交给系统默认处理。 */
@@ -80,15 +97,34 @@ struct Index {
       this.keepAliveLocation = SettingsStore.getBool('keep_alive_location', false);
     }
     this.autoReconnect = SettingsStore.getBool('auto_reconnect', true);
+    // Gate 10D：desired_tunnel_on 一次性迁移——升级前从未手动关闭过隧道的老用户默认期望在线
+    if (SettingsStore.getString('desired_tunnel_schema', '') !== 'v1') {
+      let legacyPaired: boolean = false;
+      try {
+        legacyPaired = await Credential.paired();
+      } catch (error) {
+        legacyPaired = false;
+      }
+      await SettingsStore.put('desired_tunnel_on', legacyPaired);
+      await SettingsStore.put('desired_tunnel_schema', 'v1');
+    }
     const savedTheme: string = SettingsStore.getString('theme', 'orbital');
     ThemeStore.set(savedTheme);
     this.themeKey = ThemeStore.currentName();
     await this.syncWindowChrome();
-    // Gate 8A：已绑定状态下，每次打开 App 默认自动开启隧道
+    this.bound = await Credential.paired();
+    this.syncWatchdogConfig();
+    // Gate 8A/10D：已绑定且期望在线时，自动拉起隧道与已勾选的保活模式
     await this.autoStartTunnel();
   }
 
-  /** 已绑定且隧道未运行时自动拉起隧道（失败不打断界面，由连接页展示原因）。 */
+  private syncWatchdogConfig(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    TunnelWatchdog.configure(ctx, this.hostIp, this.port,
+      this.keepAliveAudio, this.keepAliveLocation, this.autoReconnect);
+  }
+
+  /** 已绑定且期望在线时自动拉起隧道（失败不打断界面，由连接页展示原因）。 */
   private async autoStartTunnel(): Promise<void> {
     let paired: boolean = false;
     try {
@@ -96,16 +132,18 @@ struct Index {
     } catch (error) {
       paired = false;
     }
+    this.bound = paired;
     if (!paired) {
+      await TunnelWatchdog.ensureStarted();
       return;
     }
-    if (TunnelBridge.status().phase === TunnelPhase.RUNNING) {
-      return;
+    await TunnelWatchdog.ensureStarted();
+    if (TunnelWatchdog.desired() && TunnelBridge.status().phase === TunnelPhase.RUNNING) {
+      this.reloadKey += 1;
     }
-    await this.startTunnelFromSettings();
   }
 
-  /** 用本地凭据启动隧道（自动启动 / 设置页改地址后重启共用）。 */
+  /** 用本地凭据启动隧道（设置页改地址后重启共用）。 */
   private async startTunnelFromSettings(): Promise<void> {
     const tunnel: TunnelParams | null = await Credential.tunnel();
     if (tunnel === null) {
@@ -139,21 +177,32 @@ struct Index {
     this.reloadKey += 1;
   }
 
-  private async onNetworkChanged(): Promise<void> {
+  /** 网络切换（Wi-Fi ↔ 5G）：交给看门狗做 2 秒防抖静默重连。 */
+  private onNetworkChanged(available: boolean): void {
     if (!this.autoReconnect) {
       return;
     }
-    if (TunnelBridge.status().phase !== TunnelPhase.RUNNING) {
-      return;
-    }
-    const tunnel = await Credential.tunnel();
-    if (tunnel === null) {
-      return;
-    }
-    TunnelBridge.stop();
-    // Gate 7C：断网重连同样先归一化旧版凭据，补齐 tunnel_token/metadatas，
-    // 否则重启隧道会因缺字段直接失败。
-    await this.startTunnelFromSettings();
+    this.syncWatchdogConfig();
+    TunnelWatchdog.onNetworkChanged(available);
+  }
+
+  /** Gate 10D：凭证失效（401 / TOKEN_REVOKED / KICKED_OUT / 切到通道 B）统一熔断提示。 */
+  private onAuthRevoked(code: string, message: string): void {
+    this.bound = false;
+    this.reloadKey += 1;
+    const title: string = code === 'KICKED_OUT'
+      ? '已在其他设备重新绑定' : '设备已解绑或已切换至其他通道';
+    AlertDialog.show({
+      title: title,
+      message: message,
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      confirm: {
+        value: '知道了',
+        fontColor: Color2.accent,
+        action: () => {},
+      },
+    });
   }
 
   private async persist(): Promise<void> {
@@ -162,6 +211,7 @@ struct Index {
     await SettingsStore.put('keep_alive_audio', this.keepAliveAudio);
     await SettingsStore.put('keep_alive_location', this.keepAliveLocation);
     await SettingsStore.put('auto_reconnect', this.autoReconnect);
+    this.syncWatchdogConfig();
   }
 
   /** Gate 8E：两个保活开关独立且即时生效；失败模式已由 KeepAlive 回弹并 toast。 */
@@ -189,7 +239,39 @@ struct Index {
       runtime.keepAliveDetail = '后台保活失败：' + message;
       promptAction.showToast({ message: '后台保活失败：' + message, duration: 4000 });
     }
+    this.syncWatchdogConfig();
     this.reloadKey += 1;
+  }
+
+  /**
+   * Gate 10D：设置页「解除绑定」二次确认后执行。
+   * 先带旧令牌调用服务端 /api/v1/unbind 吊销设备，再停隧道与保活、置 desired_tunnel_on=false、
+   * 清除本地凭据并回到未绑定态（扫码图标重新显示）。
+   */
+  private async unbindDevice(): Promise<void> {
+    if (this.unbinding) {
+      return;
+    }
+    this.unbinding = true;
+    try {
+      const token: string | null = await Credential.token();
+      if (token !== null && token.length > 0) {
+        const api: ApiClient = new ApiClient();
+        api.setToken(token);
+        await api.unbind();
+      }
+      await TunnelWatchdog.forceStopAndDisable();
+      this.bound = false;
+      this.showSettings = false;
+      this.reloadKey += 1;
+      promptAction.showToast({ message: '已解除绑定', duration: 1800, bottom: '18vp' });
+    } catch (error) {
+      promptAction.showToast({
+        message: '解除绑定失败：' + Redactor.clean((error as Error).message),
+        duration: 1800, bottom: '18vp',
+      });
+    }
+    this.unbinding = false;
   }
 
   private async handleSettingsBack(): Promise<void> {
@@ -197,8 +279,8 @@ struct Index {
     const portChanged: boolean = this.port !== SettingsStore.getString('hdc_port', '42555');
     await this.persist();
     this.showSettings = false;
-    if ((hostChanged || portChanged) && TunnelBridge.status().phase === TunnelPhase.RUNNING) {
-      await this.onNetworkChanged();
+    if (hostChanged || portChanged) {
+      await TunnelWatchdog.restartForSettingsChange();
     }
     this.reloadKey += 1;
   }
@@ -259,11 +341,13 @@ struct Index {
           keepAliveAudio: this.keepAliveAudio,
           keepAliveLocation: this.keepAliveLocation,
           autoReconnect: this.autoReconnect,
+          bound: this.bound,
           onBack: () => { this.handleSettingsBack(); },
           onThemeChange: (name: string) => { this.applyTheme(name); },
           onKeepAliveChange: (audioOn: boolean, locationOn: boolean) => {
             this.applyKeepAlive(audioOn, locationOn);
           },
+          onUnbind: () => { this.unbindDevice(); },
         })
       } else {
         Column() {
@@ -282,6 +366,9 @@ struct Index {
                 onKeepAliveState: (audioOn: boolean, locationOn: boolean) => {
                   this.keepAliveAudio = audioOn;
                   this.keepAliveLocation = locationOn;
+                },
+                onBoundChange: (bound: boolean) => {
+                  this.bound = bound;
                 },
               })
             } else if (this.tab === 1) {

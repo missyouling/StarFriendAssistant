@@ -1,0 +1,524 @@
+import { common } from '@kit.AbilityKit';
+import { connection } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { Redactor } from '../common/Redactor';
+import { LinkStatus, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
+import { ApiClient } from './ApiClient';
+import { Credential } from './Credential';
+import { KeepAlive, KeepAliveState, KeepAliveStatus } from './KeepAlive';
+import { RuntimeState } from './RuntimeState';
+import { SettingsStore } from './Storage';
+import { TunnelBridge } from './TunnelBridge';
+
+const TAG: string = 'SfaWatchdog';
+const DOMAIN: number = 0x0001;
+
+/** 持久化键：用户期望隧道在线（Gate 10D 永生看门狗的唯一真相源）。 */
+export const DESIRED_TUNNEL_KEY: string = 'desired_tunnel_on';
+export const DESIRED_TUNNEL_SCHEMA_KEY: string = 'desired_tunnel_schema';
+/** 连续离线达到该秒数即判定 5G 僵尸连接并重启 frpc（30~45 秒窗口）。 */
+export const OFFLINE_THRESHOLD_SECONDS: number = 35;
+/** 心跳/状态探测连续失败达到该次数即重启 frpc。 */
+export const HEARTBEAT_FAIL_LIMIT: number = 3;
+/** 重连退避阶梯（秒）：5 → 15 → 30 → 60（60 封顶，永不放弃）。 */
+export const BACKOFF_STEPS: number[] = [5, 15, 30, 60];
+/** 网络切换（Wi-Fi ↔ 5G）静默重连防抖（毫秒）。 */
+export const NETWORK_DEBOUNCE_MS: number = 2000;
+/** 看门狗巡检周期（毫秒）。 */
+export const WATCH_INTERVAL_MS: number = 5000;
+
+export type AuthRevokeListener = (code: string, message: string) => void;
+
+/**
+ * 隧道「期望在线」永生看门狗（Gate 10D / v0.2.11）。
+ *
+ * 状态机：
+ *  - desired_tunnel_on 持久化在 preferences；开启隧道置 true；
+ *  - **仅当** 用户手动关闭隧道、主动解除绑定、或服务端返回 401 / TOKEN_REVOKED /
+ *    KICKED_OUT（含网页切换至通道 B）时置 false；
+ *  - App 被系统回收重启 / 远程升级拉起后，只要 isBound && desired_tunnel_on 即自动拉起
+ *    隧道与已勾选的保活模式；
+ *  - desired_tunnel_on && 网络可用时，连续 35 秒服务端离线或探测连续失败 3 次 →
+ *    停旧 frpc → 拉起新 frpc，退避 5→15→30→60 秒封顶，重连成功后清零；
+ *  - 网络切换（netAvailable / netCapabilitiesChange）2 秒防抖静默重连；
+ *  - 凭证失效立即熔断：停隧道与看门狗、desired 置 false、清本地凭据，避免无限撞墙。
+ */
+export class TunnelWatchdog {
+  private static context: common.UIAbilityContext | null = null;
+  private static hostIp: string = '';
+  private static port: string = '42555';
+  private static keepAliveAudio: boolean = true;
+  private static keepAliveLocation: boolean = false;
+  private static autoReconnect: boolean = true;
+
+  private static desiredOn: boolean = false;
+  private static started: boolean = false;
+  private static timer: number = -1;
+  private static debounceTimer: number = -1;
+  private static ticking: boolean = false;
+  private static reconnecting: boolean = false;
+
+  private static offlineSince: number = 0;
+  private static failCount: number = 0;
+  private static backoffIndex: number = 0;
+  private static nextReconnectAt: number = 0;
+
+  private static api: ApiClient = new ApiClient();
+  private static listeners: AuthRevokeListener[] = [];
+
+  /** 注册凭证失效回调（由 Index 弹窗并刷新界面）。 */
+  static onAuthRevoked(listener: AuthRevokeListener): void {
+    if (!TunnelWatchdog.listeners.includes(listener)) {
+      TunnelWatchdog.listeners.push(listener);
+    }
+  }
+
+  static offAuthRevoked(listener: AuthRevokeListener): void {
+    TunnelWatchdog.listeners = TunnelWatchdog.listeners.filter(
+      (item: AuthRevokeListener) => item !== listener);
+  }
+
+  /** 由 Index 注入上下文与设置；任何设置变更后同步调用。 */
+  static configure(context: common.UIAbilityContext, hostIp: string, port: string,
+    keepAliveAudio: boolean, keepAliveLocation: boolean, autoReconnect: boolean): void {
+    TunnelWatchdog.context = context;
+    TunnelWatchdog.hostIp = hostIp;
+    TunnelWatchdog.port = port;
+    TunnelWatchdog.keepAliveAudio = keepAliveAudio;
+    TunnelWatchdog.keepAliveLocation = keepAliveLocation;
+    TunnelWatchdog.autoReconnect = autoReconnect;
+  }
+
+  static desired(): boolean {
+    return TunnelWatchdog.desiredOn;
+  }
+
+  static isStarted(): boolean {
+    return TunnelWatchdog.started;
+  }
+
+  static backoffIndexForTest(): number {
+    return TunnelWatchdog.backoffIndex;
+  }
+
+  /** 错误文本 → 熔断码（STALE_AUTH 为过期在途请求，静默忽略）。 */
+  static authRevokeCode(message: string): string {
+    if (message.indexOf('STALE_AUTH') >= 0) {
+      return '';
+    }
+    if (message.indexOf('KICKED_OUT') >= 0) {
+      return 'KICKED_OUT';
+    }
+    if (message.indexOf('TOKEN_REVOKED') >= 0) {
+      return 'TOKEN_REVOKED';
+    }
+    if (message.indexOf('HTTP 401') >= 0) {
+      return 'TOKEN_REVOKED';
+    }
+    return '';
+  }
+
+  /** 退避阶梯：索引越界钳制在最后一档（60 秒封顶）。 */
+  static backoffSecondsAt(index: number): number {
+    const safe: number = Math.max(0, Math.min(index, BACKOFF_STEPS.length - 1));
+    return BACKOFF_STEPS[safe];
+  }
+
+  /** 是否达到重启阈值：离线 ≥ 35 秒 或 连续失败 ≥ 3 次。 */
+  static shouldRestart(offlineSeconds: number, failCount: number): boolean {
+    if (offlineSeconds >= OFFLINE_THRESHOLD_SECONDS) {
+      return true;
+    }
+    return failCount >= HEARTBEAT_FAIL_LIMIT;
+  }
+
+  static revokeMessage(code: string): string {
+    if (code === 'KICKED_OUT') {
+      return '您的账号已在其他设备重新绑定，当前连接已退出';
+    }
+    return '设备已解绑或已切换至其他通道，请重新扫码绑定';
+  }
+
+  /** 读取持久化的期望状态并启动看门狗；若期望在线且已绑定则自动拉起。 */
+  static async ensureStarted(): Promise<void> {
+    TunnelWatchdog.desiredOn = SettingsStore.getBool(DESIRED_TUNNEL_KEY, false);
+    TunnelWatchdog.started = true;
+    TunnelWatchdog.ensureTimer();
+    if (!TunnelWatchdog.desiredOn) {
+      return;
+    }
+    const paired: boolean = await Credential.paired();
+    if (!paired) {
+      return;
+    }
+    if (TunnelBridge.status().phase === TunnelPhase.RUNNING) {
+      return;
+    }
+    await TunnelWatchdog.startTunnelCore();
+    TunnelWatchdog.offlineSince = Date.now();
+  }
+
+  /** 用户开启隧道（电源按钮 / 首次绑定成功）：置期望在线并确保隧道在跑。 */
+  static async startDesired(): Promise<void> {
+    TunnelWatchdog.desiredOn = true;
+    await SettingsStore.put(DESIRED_TUNNEL_KEY, true);
+    TunnelWatchdog.started = true;
+    TunnelWatchdog.resetBackoff();
+    TunnelWatchdog.ensureTimer();
+    if (TunnelBridge.status().phase === TunnelPhase.RUNNING) {
+      return;
+    }
+    await TunnelWatchdog.startTunnelCore();
+    TunnelWatchdog.offlineSince = Date.now();
+  }
+
+  /** 隧道已由页面拉起（ConnectTab.startTunnel）：只同步期望状态与看门狗计时。 */
+  static async onManualStart(): Promise<void> {
+    TunnelWatchdog.desiredOn = true;
+    await SettingsStore.put(DESIRED_TUNNEL_KEY, true);
+    TunnelWatchdog.started = true;
+    TunnelWatchdog.resetBackoff();
+    TunnelWatchdog.offlineSince = Date.now();
+    TunnelWatchdog.ensureTimer();
+  }
+
+  /** 用户手动关闭隧道：唯一允许把期望状态置 false 的入口之一。 */
+  static async onManualStop(): Promise<void> {
+    TunnelWatchdog.desiredOn = false;
+    await SettingsStore.put(DESIRED_TUNNEL_KEY, false);
+    TunnelWatchdog.started = false;
+    TunnelWatchdog.stopTimer();
+    TunnelWatchdog.stopDebounce();
+    TunnelWatchdog.resetBackoff();
+  }
+
+  /** 网络变化（Wi-Fi ↔ 5G）：desired 在线且网络可用时 2 秒防抖静默重连。 */
+  static onNetworkChanged(available: boolean): void {
+    if (!available) {
+      return;
+    }
+    if (!TunnelWatchdog.started || !TunnelWatchdog.desiredOn) {
+      return;
+    }
+    if (!TunnelWatchdog.autoReconnect) {
+      return;
+    }
+    TunnelWatchdog.stopDebounce();
+    TunnelWatchdog.debounceTimer = setTimeout(() => {
+      TunnelWatchdog.debounceTimer = -1;
+      TunnelWatchdog.silentReconnect();
+    }, NETWORK_DEBOUNCE_MS);
+  }
+
+  /** 设置页改了宿主地址/端口后立即重启隧道（保留期望状态）。 */
+  static async restartForSettingsChange(): Promise<void> {
+    if (!TunnelWatchdog.started || !TunnelWatchdog.desiredOn) {
+      return;
+    }
+    const paired: boolean = await Credential.paired();
+    if (!paired) {
+      return;
+    }
+    await TunnelWatchdog.restartTunnel('settings');
+  }
+
+  /** 外部（ConnectTab / FarmTab 轮询）发现凭证失效：走同一熔断路径。 */
+  static async onDetectedRevoke(code: string): Promise<void> {
+    await TunnelWatchdog.handleAuthRevoked(code);
+  }
+
+  /** 主动解除绑定：停隧道与看门狗、desired 置 false、清本地凭据。 */
+  static async forceStopAndDisable(): Promise<void> {
+    TunnelWatchdog.desiredOn = false;
+    await SettingsStore.put(DESIRED_TUNNEL_KEY, false);
+    TunnelWatchdog.started = false;
+    TunnelWatchdog.reconnecting = false;
+    TunnelWatchdog.stopTimer();
+    TunnelWatchdog.stopDebounce();
+    TunnelWatchdog.resetBackoff();
+    try {
+      TunnelBridge.stop();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'stop failed: %{public}s', Redactor.clean(String(error)));
+    }
+    if (TunnelWatchdog.context !== null) {
+      try {
+        await KeepAlive.stop(TunnelWatchdog.context);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'keepalive stop failed: %{public}s',
+          Redactor.clean(String(error)));
+      }
+    }
+    await Credential.clear();
+    TunnelWatchdog.clearRuntime();
+  }
+
+  private static async silentReconnect(): Promise<void> {
+    if (!TunnelWatchdog.started || !TunnelWatchdog.desiredOn || TunnelWatchdog.reconnecting) {
+      return;
+    }
+    const paired: boolean = await Credential.paired();
+    if (!paired) {
+      return;
+    }
+    TunnelWatchdog.offlineSince = Date.now();
+    TunnelWatchdog.failCount = 0;
+    await TunnelWatchdog.restartTunnel('network');
+  }
+
+  private static async restartTunnel(reason: string): Promise<void> {
+    if (TunnelWatchdog.reconnecting) {
+      return;
+    }
+    TunnelWatchdog.reconnecting = true;
+    try {
+      hilog.info(DOMAIN, TAG, 'restart tunnel reason=%{public}s backoff=%{public}d',
+        reason, TunnelWatchdog.backoffIndex);
+      TunnelBridge.stop();
+      await TunnelWatchdog.startTunnelCore();
+      const snapshot: TunnelSnapshot = TunnelBridge.status();
+      if (snapshot.phase === TunnelPhase.FAILED) {
+        const wait: number = TunnelWatchdog.backoffSecondsAt(TunnelWatchdog.backoffIndex);
+        if (TunnelWatchdog.backoffIndex < BACKOFF_STEPS.length - 1) {
+          TunnelWatchdog.backoffIndex += 1;
+        }
+        TunnelWatchdog.nextReconnectAt = Date.now() + wait * 1000;
+        TunnelWatchdog.offlineSince = Date.now();
+      } else {
+        TunnelWatchdog.offlineSince = Date.now();
+        TunnelWatchdog.failCount = 0;
+      }
+    } catch (error) {
+      const wait: number = TunnelWatchdog.backoffSecondsAt(TunnelWatchdog.backoffIndex);
+      if (TunnelWatchdog.backoffIndex < BACKOFF_STEPS.length - 1) {
+        TunnelWatchdog.backoffIndex += 1;
+      }
+      TunnelWatchdog.nextReconnectAt = Date.now() + wait * 1000;
+      hilog.warn(DOMAIN, TAG, 'restart failed: %{public}s',
+        Redactor.clean(String(error)));
+    } finally {
+      TunnelWatchdog.reconnecting = false;
+    }
+  }
+
+  private static async startTunnelCore(): Promise<void> {
+    const ctx: common.UIAbilityContext | null = TunnelWatchdog.context;
+    if (ctx === null) {
+      return;
+    }
+    let tunnel: TunnelParams | null = null;
+    try {
+      tunnel = await Credential.tunnel();
+    } catch (error) {
+      tunnel = null;
+    }
+    if (tunnel === null) {
+      return;
+    }
+    const safe: TunnelParams = TunnelParams.normalize(tunnel);
+    if (safe.server.length === 0 || safe.remote_port === 0) {
+      return;
+    }
+    const params: TunnelParams = new TunnelParams();
+    params.server = safe.server;
+    params.server_port = safe.server_port;
+    params.user = safe.user;
+    params.secret = safe.secret;
+    params.token = safe.token;
+    params.tls = safe.tls;
+    params.remote_port = safe.remote_port;
+    params.local_ip = TunnelWatchdog.hostIp.trim().length > 0
+      ? TunnelWatchdog.hostIp.trim() : '127.0.0.1';
+    const portValue: number = Number.parseInt(TunnelWatchdog.port, 10);
+    const localPort: number = (Number.isNaN(portValue) || portValue < 1 || portValue > 65535)
+      ? 42555 : portValue;
+    params.hdc_port = localPort;
+    params.proxy_metadatas = safe.proxy_metadatas;
+    params.tunnel_token = safe.tunnel_token;
+    params.metadatas = safe.metadatas;
+
+    const runtime: RuntimeState = RuntimeState.get();
+    let snapshot: TunnelSnapshot = new TunnelSnapshot();
+    try {
+      snapshot = TunnelBridge.start(params, localPort, ctx.cacheDir);
+    } catch (error) {
+      runtime.localPhase = TunnelPhase.FAILED;
+      runtime.error = Redactor.clean((error as Error).message);
+      return;
+    }
+    runtime.localPhase = snapshot.phase;
+    if (snapshot.phase !== TunnelPhase.RUNNING) {
+      return;
+    }
+    if (TunnelWatchdog.keepAliveAudio || TunnelWatchdog.keepAliveLocation) {
+      try {
+        const status: KeepAliveStatus = await KeepAlive.apply(
+          ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation);
+        runtime.keepAlive = status.state;
+        runtime.keepAliveDetail = (status.state === KeepAliveState.ACTIVE
+          && status.failedModes.length === 0) ? '' : status.detail;
+      } catch (error) {
+        runtime.keepAlive = KeepAliveState.FAILED;
+        runtime.keepAliveDetail = '后台保活失败：' + Redactor.clean((error as Error).message);
+      }
+    }
+  }
+
+  private static ensureTimer(): void {
+    if (TunnelWatchdog.timer >= 0) {
+      return;
+    }
+    TunnelWatchdog.timer = setInterval(() => {
+      TunnelWatchdog.tick();
+    }, WATCH_INTERVAL_MS);
+  }
+
+  private static stopTimer(): void {
+    if (TunnelWatchdog.timer >= 0) {
+      clearInterval(TunnelWatchdog.timer);
+      TunnelWatchdog.timer = -1;
+    }
+  }
+
+  private static stopDebounce(): void {
+    if (TunnelWatchdog.debounceTimer >= 0) {
+      clearTimeout(TunnelWatchdog.debounceTimer);
+      TunnelWatchdog.debounceTimer = -1;
+    }
+  }
+
+  private static resetBackoff(): void {
+    TunnelWatchdog.offlineSince = 0;
+    TunnelWatchdog.failCount = 0;
+    TunnelWatchdog.backoffIndex = 0;
+    TunnelWatchdog.nextReconnectAt = 0;
+  }
+
+  private static networkAvailable(): boolean {
+    try {
+      return connection.hasDefaultNetSync();
+    } catch (error) {
+      // 查询 API 异常时按可用处理，避免看门狗失效
+      return true;
+    }
+  }
+
+  private static markOnline(): void {
+    TunnelWatchdog.offlineSince = 0;
+    TunnelWatchdog.failCount = 0;
+    TunnelWatchdog.backoffIndex = 0;
+    TunnelWatchdog.nextReconnectAt = 0;
+    RuntimeState.get().serverOnline = true;
+  }
+
+  private static async tick(): Promise<void> {
+    if (TunnelWatchdog.ticking) {
+      return;
+    }
+    if (!TunnelWatchdog.started || !TunnelWatchdog.desiredOn || TunnelWatchdog.reconnecting) {
+      return;
+    }
+    const now: number = Date.now();
+    if (now < TunnelWatchdog.nextReconnectAt) {
+      return;
+    }
+    if (!TunnelWatchdog.networkAvailable()) {
+      return;
+    }
+    TunnelWatchdog.ticking = true;
+    try {
+      const paired: boolean = await Credential.paired();
+      if (!paired) {
+        return;
+      }
+      const token: string | null = await Credential.token();
+      if (token !== null) {
+        TunnelWatchdog.api.setToken(token);
+      }
+      let status: LinkStatus | null = null;
+      try {
+        status = await TunnelWatchdog.api.linkStatus();
+      } catch (error) {
+        const text: string = Redactor.clean((error as Error).message);
+        const code: string = TunnelWatchdog.authRevokeCode(text);
+        if (code.length > 0) {
+          await TunnelWatchdog.handleAuthRevoked(code);
+          return;
+        }
+        TunnelWatchdog.failCount += 1;
+      }
+      if (status !== null) {
+        if (status.channel === 'frp') {
+          await TunnelWatchdog.handleAuthRevoked('CHANNEL_SWITCHED');
+          return;
+        }
+        if (status.online) {
+          TunnelWatchdog.markOnline();
+          return;
+        }
+        // 服务端明确离线：累计离线起点，心跳失败计数清零
+        TunnelWatchdog.failCount = 0;
+        if (TunnelWatchdog.offlineSince <= 0) {
+          TunnelWatchdog.offlineSince = now;
+        }
+      }
+      const offlineSeconds: number = TunnelWatchdog.offlineSince > 0
+        ? (now - TunnelWatchdog.offlineSince) / 1000 : 0;
+      if (TunnelWatchdog.shouldRestart(offlineSeconds, TunnelWatchdog.failCount)) {
+        await TunnelWatchdog.restartTunnel('watchdog');
+      }
+    } finally {
+      TunnelWatchdog.ticking = false;
+    }
+  }
+
+  private static async handleAuthRevoked(code: string): Promise<void> {
+    TunnelWatchdog.desiredOn = false;
+    await SettingsStore.put(DESIRED_TUNNEL_KEY, false);
+    TunnelWatchdog.started = false;
+    TunnelWatchdog.stopTimer();
+    TunnelWatchdog.stopDebounce();
+    TunnelWatchdog.resetBackoff();
+    try {
+      TunnelBridge.stop();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'stop failed: %{public}s', Redactor.clean(String(error)));
+    }
+    if (TunnelWatchdog.context !== null) {
+      try {
+        await KeepAlive.stop(TunnelWatchdog.context);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'keepalive stop failed: %{public}s',
+          Redactor.clean(String(error)));
+      }
+    }
+    await Credential.clear();
+    const message: string = TunnelWatchdog.revokeMessage(code);
+    const runtime: RuntimeState = RuntimeState.get();
+    runtime.bound = false;
+    runtime.localPhase = TunnelPhase.STOPPED;
+    runtime.serverOnline = false;
+    runtime.keepAlive = KeepAliveState.OFF;
+    runtime.keepAliveDetail = '';
+    runtime.notice = message;
+    runtime.error = message;
+    runtime.revision += 1;
+    for (const listener of TunnelWatchdog.listeners) {
+      try {
+        listener(code, message);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'listener failed');
+      }
+    }
+  }
+
+  private static clearRuntime(): void {
+    const runtime: RuntimeState = RuntimeState.get();
+    runtime.bound = false;
+    runtime.localPhase = TunnelPhase.STOPPED;
+    runtime.serverOnline = false;
+    runtime.keepAlive = KeepAliveState.OFF;
+    runtime.keepAliveDetail = '';
+    runtime.revision += 1;
+  }
+}

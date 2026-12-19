@@ -123,7 +123,7 @@ def test_harmony_connect_labels_colors_and_memory_units():
                   "this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.danger",
                   "this.serverOnline ? Color2.ok : Color2.danger",
                   "this.metrics.online_devices > 0 ? Color2.ok : Color2.danger",
-                  "this.metrics.parallel > 0 ? Color2.ok : Color2.danger",
+                  "this.queueColor()",
                   "this.businessOn() ? Color2.ok : Color2.danger"):
         assert token in src, f"ConnectTab 缺少状态颜色 {token}"
     assert "Text(this.businessOn() ? '运行中' : '已停止')" in src
@@ -136,6 +136,9 @@ def test_harmony_connect_labels_colors_and_memory_units():
     start = src.index("Text('业务状态')")
     biz_block = src[start:src.index("// 实时监测面板", start)]
     assert "Circle()" not in biz_block
+    # Gate 10D：活动任务按三色负载联动，不再用 parallel > 0 二值判断
+    assert "this.metrics.parallel > 0 ? Color2.ok : Color2.danger" not in src
+    assert "this.activeTasksText()" in src
 
 
 # ================================================================ 3) Web 状态页文案 / 颜色 / 无圆点 / 内存 MB
@@ -243,8 +246,8 @@ def test_web_menu_pages_have_no_big_heading(client, helpers):
 # ================================================================ 5) 版本 / 手册
 def test_version_0_2_6():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000011' in app
-    assert '"versionName": "0.2.10"' in app
+    assert '"versionCode": 1000012' in app
+    assert '"versionName": "0.2.11"' in app
 
 
 def test_manual_01_synced_for_gate8d():

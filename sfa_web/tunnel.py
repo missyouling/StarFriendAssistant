@@ -321,15 +321,24 @@ def online(remote_port: int) -> bool:
         return False
 
 
+def _active_channel(user_id: int) -> str:
+    """Gate 10D：当前生效通道（'' / 'app' / 'frp'），供 App 检测网页切到通道 B。"""
+    row = db.q1("SELECT active_channel FROM users WHERE id = ?", (int(user_id),))
+    value = str((row or {}).get("active_channel") or "")
+    return value if value in {"app", "frp"} else ""
+
+
 def link_status(user_id: int) -> dict:
     device = device_for(user_id)
     if not device:
-        return {"state": "unbound", "online": False, "bound": False, "device": None}
+        return {"state": "unbound", "online": False, "bound": False,
+                "channel": _active_channel(user_id), "device": None}
     up = online(device["remote_port"])
     return {
         "state": "online" if up else "waiting",
         "online": up,
         "bound": is_bound(user_id),
+        "channel": _active_channel(user_id),
         "device": {
             "id": device["id"],
             "name": device["name"],

@@ -440,8 +440,8 @@ def test_harmony_index_migrates_legacy_and_applies_immediately():
 
 def test_version_0_2_7_and_manuals_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000011' in app
-    assert '"versionName": "0.2.10"' in app
+    assert '"versionCode": 1000012' in app
+    assert '"versionName": "0.2.11"' in app
     doc1 = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8E", "keep_alive_audio", "keep_alive_location",
                   "音频 + 定位", "状态栏定位图标", "不上报", "错误码", "回弹",

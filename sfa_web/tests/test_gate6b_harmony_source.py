@@ -86,7 +86,9 @@ def test_connect_three_metric_labels_and_business_status():
     assert "Text('业务')" not in src
     assert "Text(this.businessOn() ? '运行中' : '已停止')" in src
     assert "this.businessOn() ? Color2.ok : Color2.danger" in src
-    assert "this.metrics.parallel > 0 ? Color2.ok : Color2.danger" in src
+    # Gate 10D：活动任务颜色随 queue_state 三色联动（ok 绿 / busy 橙 / congested 红）
+    assert "this.queueColor()" in src
+    assert "this.metrics.queueLevel()" in src
     assert "this.metrics.online_devices > 0 ? Color2.ok : Color2.danger" in src
     assert "this.paired ? Color2.ok : Color2.danger" in src
     assert "this.phase === TunnelPhase.RUNNING ? Color2.ok : Color2.danger" in src
@@ -96,12 +98,13 @@ def test_connect_three_metric_labels_and_business_status():
     assert "Text('并行')" not in src
 
 
-def test_connect_monitor_after_metrics_and_task_status_below_monitor():
+def test_connect_monitor_after_metrics_and_task_status_above_hero():
     src = _text(ETS / "view" / "ConnectTab.ets")
+    i_strip = src.index("this.taskStripText")
     i_metrics = src.index("Text('在线人数')")
     i_monitor = src.index("Text('实时监测')")
-    i_action = src.index("this.metrics.current_action")
-    assert i_metrics < i_monitor < i_action, "实时任务状态卡片必须位于监测面板下方"
+    # Gate 10D：任务状态条移至最顶部（对齐 Web status.html 的 task-strip），指标卡在监测面板之前
+    assert i_strip < i_metrics < i_monitor
 
 
 def test_connect_monitor_has_server_curves_and_kpis():

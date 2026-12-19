@@ -114,10 +114,13 @@ def test_farm_tab_toggle_guards_offline():
 # ================================================================ 3) 设置页与主题
 def test_settings_page_removed_diag_and_unbind():
     src = _text(ETS / "view" / "SettingsPage.ets")
+    # Gate 10D：设置页仅保留带二次确认的「解除绑定」入口（onUnbind 由 Index 注入）
     for gone in ("连接诊断", "诊断工具", "测试本机调试端口", "隧道诊断日志",
-                 "解绑设备", "确认解绑", "onUnbind", "doUnbind", "ProbeResult",
+                 "解绑设备", "确认解绑", "doUnbind", "ProbeResult",
                  "PortProbe", "TunnelBridge", "ApiClient", "Credential"):
         assert gone not in src, f"设置页仍含已删除项 {gone}"
+    assert "解除绑定" in src and "private confirmUnbind(): void" in src
+    assert "AlertDialog.show" in src
     # Gate 8E：纯图标返回按钮（42×42 浅底圆角），无顶栏大标题
     assert "Text('设置')" not in src
     assert "Text('返回')" not in src

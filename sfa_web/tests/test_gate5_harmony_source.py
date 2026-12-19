@@ -22,7 +22,8 @@ def test_connect_tab_metrics_read_state_directly():
     # 三项指标不再经按值传参的 @Builder 渲染（那是永远 0 的根因）
     assert "MetricCell(" not in src
     assert "this.metrics.online_devices" in src
-    assert "this.metrics.parallel + '/' + this.metrics.parallel_max" in src
+    # Gate 10D：活动任务改读三色负载字段 active_tasks / max_parallel_tasks（与 Web 1:1）
+    assert "this.metrics.active_tasks + ' / ' + this.metrics.max_parallel_tasks" in src
     assert "businessOn()" in src
     assert "business_active || this.metrics.farm_enabled" in src
 

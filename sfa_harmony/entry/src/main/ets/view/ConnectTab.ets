@@ -11,6 +11,7 @@ import { TunnelBridge } from '../service/TunnelBridge';
 import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { RuntimeState } from '../service/RuntimeState';
+import { TunnelWatchdog } from '../service/TunnelWatchdog';
 import { AppIcon } from './Icons';
 
 /**
@@ -28,7 +29,7 @@ import { AppIcon } from './Icons';
  * Gate 6B 调整（对齐截图标注）：
  *  - 右上角按钮顺序：扫码 → 设置 → 电源；
  *  - 三栏卡片文案：「在线人数 / 活动任务 / 业务状态（纯文字无圆点）」；
- *  - 「实时任务状态卡片」移到「实时监测」面板下方；
+ *  - Gate 10D：任务状态条移至页面最顶部（与 Web task-strip 对齐），实时监测面板置底；
  *  - 实时监测改为服务端真实 CPU/内存曲线（消费 server_metrics_history）、
  *    本次/累计时长、下行/累计流量、CPU/内存 KPI；
  *  - 心跳 POST /api/v1/link/ping 按增量 delta 上报 online_seconds / down_bytes，仅前台运行。
@@ -38,6 +39,43 @@ import { AppIcon } from './Icons';
  *  - metrics.has_update 为 true 时展示柔和的新版本提醒条，点击弹确认框后调用
  *    POST /api/v1/app/upgrade/push 由服务端两段式推送安装。
  */
+/** Gate 10D：两位补零（倒计时 HH:MM:SS 格式化用）。 */
+function pad2(n: number): string {
+  return n.toString().padStart(2, '0');
+}
+
+/** 剩余秒数（按绝对时间戳 wake_at，秒级）；wake_at 无效返回 -1。 */
+function remainingSeconds(wakeAt: number): number {
+  if (!Number.isFinite(wakeAt) || wakeAt <= 0) {
+    return -1;
+  }
+  return Math.max(0, Math.floor(wakeAt) - Math.floor(Date.now() / 1000));
+}
+
+/** 把「约 N 秒后」替换为「约 HH:MM:SS 后」；到点显示「即将开始」（与 Web task-countdown.js 同口径）。 */
+function formatTaskCountdown(text: string, wakeAt: number): string {
+  if (text.length === 0) {
+    return text;
+  }
+  const left: number = remainingSeconds(wakeAt);
+  if (left < 0) {
+    return text;
+  }
+  if (left <= 0) {
+    return text.replace(/约\s*\d+\s*秒后/, '即将开始');
+  }
+  const sec: number = Math.floor(left);
+  const hhmmss: string = pad2(Math.floor(sec / 3600)) + ':'
+    + pad2(Math.floor((sec % 3600) / 60)) + ':' + pad2(sec % 60);
+  if (/约\s*\d+\s*秒后/.test(text)) {
+    return text.replace(/约\s*\d+\s*秒后/, '约 ' + hhmmss + ' 后');
+  }
+  if (/约\s*\d{2}:\d{2}:\d{2}\s*后/.test(text)) {
+    return text.replace(/约\s*\d{2}:\d{2}:\d{2}\s*后/, '约 ' + hhmmss + ' 后');
+  }
+  return text;
+}
+
 @Component
 export struct ConnectTab {
   @Prop hostIp: string;
@@ -74,6 +112,9 @@ export struct ConnectTab {
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
   private monTimer: number = -1;
+  /** Gate 10D：顶部状态条倒计时（每秒按 wake_at 绝对时间戳重算）。 */
+  private countdownTimer: number = -1;
+  private taskStripBase: string = '';
   /** 绑定/启动后的快速建连追踪剩余次数（每 1.2s 查一次 link/status，直到服务端确认在线）。 */
   private fastRetries: number = 0;
 
@@ -95,6 +136,9 @@ export struct ConnectTab {
   @State private heartbeatBars: HeartbeatPoint[] = [];
   @State private lastRttMs: number = 0;
   @State private heartbeatUptimePct: number = 100;
+  /** Gate 10D：顶部任务状态条每秒倒计时文案（resume_waiting / wake_at 驱动）。 */
+  @State private taskStripText: string = '';
+  @State private taskStripWarn: boolean = false;
   /** 上一次 linkPing 实测往返耗时（毫秒），随下一次心跳上报。 */
   private lastPingRtt: number = 0;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
@@ -105,16 +149,20 @@ export struct ConnectTab {
     if (foreground) {
       this.startPolling();
       this.startMonitor();
+      this.startCountdown();
       this.tick();
     } else {
       this.stopPolling();
       this.stopMonitor();
+      this.stopCountdown();
     }
   };
 
   onOpenSettings: () => void = () => {};
   /** 保活启动失败自动回弹时同步父组件开关状态。 */
   onKeepAliveState: (audio: boolean, location: boolean) => void = () => {};
+  /** Gate 10D：绑定态变化同步给 Index（设置页解绑入口与扫码图标显隐依赖）。 */
+  onBoundChange: (bound: boolean) => void = () => {};
 
   private ctx(): common.UIAbilityContext {
     return getContext(this) as common.UIAbilityContext;
@@ -124,12 +172,51 @@ export struct ConnectTab {
     AppLifecycle.on(this.lifecycle);
     this.bootstrap();
     this.startMonitor();
+    this.startCountdown();
   }
 
   aboutToDisappear(): void {
     AppLifecycle.off(this.lifecycle);
     this.stopPolling();
     this.stopMonitor();
+    this.stopCountdown();
+  }
+
+  /** Gate 10D：顶部任务状态条每秒刷新（与 Web task-countdown.js 同口径）。 */
+  private startCountdown(): void {
+    this.stopCountdown();
+    this.countdownTimer = setInterval(() => {
+      this.paintTaskStrip();
+    }, 1000);
+  }
+
+  private stopCountdown(): void {
+    if (this.countdownTimer >= 0) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = -1;
+    }
+  }
+
+  /** 顶部任务状态条：resume_waiting 优先，其次 current_action；wake_at 驱动倒计时。 */
+  private updateTaskStrip(): void {
+    const m: Metrics = this.metrics;
+    if (m.resume_waiting) {
+      this.taskStripBase = '等待隧道恢复后自动续种…';
+      this.taskStripWarn = true;
+    } else {
+      const action: string = m.current_action.length > 0 ? m.current_action : '空闲';
+      this.taskStripWarn = false;
+      this.taskStripBase = action === '空闲' ? '' : action;
+    }
+    this.paintTaskStrip();
+  }
+
+  private paintTaskStrip(): void {
+    if (this.taskStripBase.length === 0) {
+      this.taskStripText = '';
+      return;
+    }
+    this.taskStripText = formatTaskCountdown(this.taskStripBase, this.metrics.wake_at);
   }
 
   private stopPolling(): void {
@@ -392,6 +479,7 @@ export struct ConnectTab {
         this.api.setToken(token);
       }
       this.runtime.bound = this.paired;
+      this.onBoundChange(this.paired);
       // 再从原生层回读真实相位（组件重建后自愈）
       const phase: TunnelPhase = TunnelBridge.status().phase;
       this.runtime.syncFromNative(phase);
@@ -424,13 +512,18 @@ export struct ConnectTab {
         this.runtime.serverOnline = true;
       }
       this.applyServerMetrics(m);
+      this.updateTaskStrip();
     } catch (error) {
-      // Gate 7B：被其他设备顶号 → 停止隧道、清凭据、弹窗提示
+      // Gate 7B/10D：被其他设备顶号、设备被解绑或切通道 → 熔断看门狗并提示
       this.handleKickedOut(error);
     }
   }
 
-  /** 被其他设备顶号：停止本地隧道、清除绑定凭证，并弹窗告知（只提示一次）。 */
+  /**
+   * Gate 10D：凭证失效统一入口（401 / TOKEN_REVOKED / KICKED_OUT）。
+   * 停轮询后交由 TunnelWatchdog 熔断（停隧道与保活、desired_tunnel_on=false、清凭据），
+   * 弹窗由 Index 的 onAuthRevoked 统一展示，避免重复提示。
+   */
   private handleKickedOut(error: Object): void {
     const text: string = (error as Error).message;
     // Gate 8C 热修（0.2.5）：重绑前发出的过期在途请求（世代/token 已变）静默丢弃，
@@ -438,7 +531,8 @@ export struct ConnectTab {
     if (text.indexOf('STALE_AUTH') >= 0) {
       return;
     }
-    if (text.indexOf('KICKED_OUT') < 0) {
+    const code: string = TunnelWatchdog.authRevokeCode(text);
+    if (code.length === 0) {
       return;
     }
     if (this.kickedNotified) {
@@ -446,12 +540,8 @@ export struct ConnectTab {
     }
     this.kickedNotified = true;
     this.stopPolling();
-    try {
-      TunnelBridge.stop();
-    } catch (e) {
-      // 隧道已停
-    }
-    Credential.clear();
+    this.stopCountdown();
+    TunnelWatchdog.onDetectedRevoke(code);
     this.runtime.bound = false;
     this.runtime.localPhase = TunnelPhase.STOPPED;
     this.runtime.serverOnline = false;
@@ -459,18 +549,8 @@ export struct ConnectTab {
     this.paired = false;
     this.phase = TunnelPhase.STOPPED;
     this.serverOnline = false;
-    this.detail = '账号已在其他设备重新绑定';
-    AlertDialog.show({
-      title: '已在其他设备重新绑定',
-      message: '您的账号已在其他设备重新绑定，当前连接已退出。',
-      autoCancel: false,
-      alignment: DialogAlignment.Center,
-      confirm: {
-        value: '知道了',
-        fontColor: Color2.accent,
-        action: () => {},
-      },
-    });
+    this.detail = TunnelWatchdog.revokeMessage(code);
+    this.onBoundChange(false);
   }
 
   /** 把服务端 CPU/内存实时值与历史序列投影到图表（历史来自 server_metrics_history）。 */
@@ -508,8 +588,18 @@ export struct ConnectTab {
     }
     try {
       const status = await this.api.linkStatus();
+      // Gate 10D：网页端切到通道 B（frp）→ 立即熔断，避免无限撞墙
+      if (status.channel === 'frp') {
+        this.handleKickedOut(new Error('TOKEN_REVOKED'));
+        return;
+      }
       this.runtime.serverOnline = status.online === true;
     } catch (error) {
+      const text: string = (error as Error).message;
+      if (TunnelWatchdog.authRevokeCode(text).length > 0) {
+        this.handleKickedOut(error);
+        return;
+      }
       this.runtime.serverOnline = false;
     }
     this.serverOnline = this.runtime.serverOnline;
@@ -607,6 +697,8 @@ export struct ConnectTab {
     if (!this.serverOnline && this.phase === TunnelPhase.RUNNING) {
       this.fastRetries = 12;
     }
+    // Gate 10D：用户手动开启隧道 → 持久化 desired_tunnel_on=true，交给永生看门狗托管
+    await TunnelWatchdog.onManualStart();
     this.startPolling();
     this.refreshTick += 1;
     this.busy = false;
@@ -622,6 +714,8 @@ export struct ConnectTab {
     this.busy = true;
     TunnelBridge.stop();
     await KeepAlive.stop(this.ctx());
+    // Gate 10D：仅用户手动关闭隧道才把 desired_tunnel_on 置 false
+    await TunnelWatchdog.onManualStop();
     this.phase = TunnelPhase.STOPPED;
     this.runtime.localPhase = TunnelPhase.STOPPED;
     this.runtime.serverOnline = false;
@@ -696,6 +790,7 @@ export struct ConnectTab {
       this.phase = TunnelPhase.STOPPED;
       this.serverOnline = false;
       this.applyRuntime();
+      this.onBoundChange(true);
       this.detail = '绑定成功';
       await this.refreshMetrics();
       await this.startTunnel();
@@ -774,6 +869,29 @@ export struct ConnectTab {
     return this.metrics.business_active || this.metrics.farm_enabled || this.metrics.task.running;
   }
 
+  /** Gate 10D：活动任务主数值 active_tasks / max_parallel_tasks（与 Web 1:1）。 */
+  private activeTasksText(): string {
+    return this.metrics.active_tasks + ' / ' + this.metrics.max_parallel_tasks;
+  }
+
+  /** Gate 10D：三色负载联动色（ok 绿 / busy 橙 / congested 红）。 */
+  private queueColor(): string {
+    const level: string = this.metrics.queueLevel();
+    if (level === 'bad') {
+      return Color2.danger;
+    }
+    if (level === 'warn') {
+      return Color2.warn;
+    }
+    return Color2.ok;
+  }
+
+  /** Gate 10D：本次会话下行流量（服务端 session_down_bytes，0 显示 0 B）。 */
+  private sessionDownText(): string {
+    const bytes: number = this.metrics.session_down_bytes > 0 ? this.metrics.session_down_bytes : 0;
+    return this.bytesText(bytes);
+  }
+
   private bytesText(bytes: number): string {
     if (bytes < 1024) {
       return bytes.toFixed(0) + ' B';
@@ -848,16 +966,20 @@ export struct ConnectTab {
   build() {
     Column() {
       // 顶栏：不放大标题，右侧扫码 → 设置 → 电源（开机/关机）
+      // Gate 10D：已绑定后隐藏扫码图标，防止误触覆盖凭证；未绑定（首次/解绑/吊销）自动重新显示
       Row() {
         Blank()
         Row({ space: Space.x2 }) {
-          Button({ type: ButtonType.Circle }) {
-            AppIcon({ kind: 'scan', iconSize: 19, color: Color2.label })
+          if (!this.paired) {
+            Button({ type: ButtonType.Circle }) {
+              AppIcon({ kind: 'scan', iconSize: 19, color: Color2.label })
+            }
+            .width(36)
+            .height(36)
+            .backgroundColor(Color2.raised)
+            .accessibilityText('扫码绑定')
+            .onClick(() => { this.scan(); })
           }
-          .width(36)
-          .height(36)
-          .backgroundColor(Color2.raised)
-          .onClick(() => { this.scan(); })
 
           Button({ type: ButtonType.Circle }) {
             AppIcon({ kind: 'settings', iconSize: 19, color: Color2.label })
@@ -886,6 +1008,27 @@ export struct ConnectTab {
 
       Scroll() {
         Column({ space: Space.x3 }) {
+          // Gate 10D：顶部任务状态条（与 Web 状态页 task-strip 对齐）
+          // resume_waiting 时显示「等待隧道恢复后自动续种…」，wake_at 每秒倒计时刷新
+          if (this.taskStripText.length > 0) {
+            Row({ space: Space.x2 }) {
+              Circle()
+                .width(7)
+                .height(7)
+                .fill(this.taskStripWarn ? Color2.warn : Color2.accent)
+              Text(this.taskStripText)
+                .fontSize(Type.caption)
+                .fontColor(this.taskStripWarn ? Color2.warn : Color2.accent)
+                .layoutWeight(1)
+                .fontFeature('"tnum" on')
+            }
+            .width('100%')
+            .padding(Space.x3)
+            .borderRadius(Radius.field)
+            .backgroundColor(this.taskStripWarn ? Color2.dangerSoft : Color2.accentSoft)
+            .border({ width: 1, color: Color2.hairline })
+          }
+
           // 状态卡：surface + hairline，无渐变
           Column({ space: Space.x3 }) {
             Row({ space: Space.x2 }) {
@@ -988,9 +1131,10 @@ export struct ConnectTab {
 
               Column({ space: 3 }) {
                 Text('活动任务').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.metrics.parallel + '/' + this.metrics.parallel_max)
+                // Gate 10D：active_tasks / max_parallel_tasks，颜色随 queue_state 三色联动
+                Text(this.activeTasksText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(this.metrics.parallel > 0 ? Color2.ok : Color2.danger)
+                  .fontColor(this.queueColor())
                   .fontFeature('"tnum" on')
               }
               .layoutWeight(1)
@@ -1006,6 +1150,15 @@ export struct ConnectTab {
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
+
+            // Gate 10D：busy / congested 时展示 queue_label（含排队人数与预计延迟）
+            if (this.metrics.queueSubText().length > 0) {
+              Text(this.metrics.queueSubText())
+                .fontSize(Type.micro)
+                .fontColor(this.metrics.queueLevel() === 'bad' ? Color2.danger : Color2.warn)
+                .width('100%')
+                .fontFeature('"tnum" on')
+            }
           }
           .width('100%')
           .padding(Space.x4)
@@ -1096,7 +1249,8 @@ export struct ConnectTab {
 
               Column({ space: 3 }) {
                 Text('下行流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.bytesText(this.downTotal))
+                // Gate 10D：对齐 Web 状态页，展示服务端 session_down_bytes（0 显示 0 B）
+                Text(this.sessionDownText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
                   .fontFeature('"tnum" on')
@@ -1145,22 +1299,6 @@ export struct ConnectTab {
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
-
-          // 实时任务状态卡片（移至监测面板下方）
-          if (this.metrics.current_action.length > 0 && this.metrics.current_action !== '空闲') {
-            Row({ space: Space.x2 }) {
-              LoadingProgress().width(13).height(13).color(Color2.accent)
-              Text(this.metrics.current_action)
-                .fontSize(Type.caption)
-                .fontColor(Color2.accent)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .padding(Space.x3)
-            .borderRadius(Radius.field)
-            .backgroundColor(Color2.accentSoft)
-            .border({ width: 1, color: Color2.hairline })
-          }
 
           if (this.busy) {
             Row({ space: Space.x2 }) {

@@ -87,6 +87,8 @@ export class DeviceInfo {
 export class LinkStatus {
   state: string = '';
   online: boolean = false;
+  /** Gate 10D：服务端当前生效通道（'' / 'app' / 'frp'），网页切到通道 B 时 App 需熔断。 */
+  channel: string = '';
   device: DeviceInfo = new DeviceInfo();
 }
 
@@ -254,6 +256,49 @@ export class Metrics {
   heartbeat_history: HeartbeatPoint[] = [];
   last_rtt_ms: number = 0;
   heartbeat_uptime_pct: number = 100;
+  /** Gate 10D：三色并发负载（与 Web 端同源字段）。 */
+  active_tasks: number = 0;
+  max_parallel_tasks: number = 0;
+  queued_tasks: number = 0;
+  queue_state: string = 'ok';
+  eta_seconds: number = 0;
+  queue_label: string = '';
+  /** Gate 10D：期望状态语义（期望运行但隧道离线/等待恢复）。 */
+  desired_running: boolean = false;
+  resume_waiting: boolean = false;
+  /** Gate 10D：顶部状态条倒计时绝对唤醒时间戳（epoch 秒，0=无等待）。 */
+  wake_at: number = 0;
+  /** Gate 10D：本次会话下行流量（服务端计算，0 也返回 0）。 */
+  session_down_bytes: number = 0;
+
+  /**
+   * Gate 10D：队列负载颜色语义（与 Web monitor.js 1:1）。
+   * ok 绿 / busy 橙 / congested 红。
+   */
+  queueLevel(): string {
+    if (this.queue_state === 'congested') {
+      return 'bad';
+    }
+    if (this.queue_state === 'busy') {
+      return 'warn';
+    }
+    return 'ok';
+  }
+
+  /** Gate 10D：排队副标题（仅 busy / congested 且有 queue_label 时展示）。 */
+  queueSubText(): string {
+    if (this.queue_state !== 'busy' && this.queue_state !== 'congested') {
+      return '';
+    }
+    const label: string = this.queue_label.length > 0 ? this.queue_label : '';
+    if (label.length === 0) {
+      return '';
+    }
+    if (this.queue_state === 'congested' && this.eta_seconds > 0) {
+      return label + ' · 预计延迟约 ' + this.eta_seconds + ' 秒';
+    }
+    return label;
+  }
 
   /** 服务端响应归一化：缺字段一律补默认值，绝不让 UI 读到 undefined。 */
   static normalize(raw: Metrics | undefined | null): Metrics {
@@ -317,6 +362,17 @@ export class Metrics {
     out.heartbeat_history = safeBeats;
     out.last_rtt_ms = asNumber(raw.last_rtt_ms, 0);
     out.heartbeat_uptime_pct = asNumber(raw.heartbeat_uptime_pct, 100);
+    // Gate 10D：旧服务端缺字段时回落到旧 parallel / parallel_max，绝不显示 0/0
+    out.active_tasks = asNumber(raw.active_tasks, out.parallel);
+    out.max_parallel_tasks = asNumber(raw.max_parallel_tasks, out.parallel_max);
+    out.queued_tasks = asNumber(raw.queued_tasks, 0);
+    out.queue_state = asString(raw.queue_state) || 'ok';
+    out.eta_seconds = asNumber(raw.eta_seconds, 0);
+    out.queue_label = asString(raw.queue_label);
+    out.desired_running = asBool(raw.desired_running);
+    out.resume_waiting = asBool(raw.resume_waiting);
+    out.wake_at = asNumber(raw.wake_at, 0);
+    out.session_down_bytes = asNumber(raw.session_down_bytes, 0);
     return out;
   }
 }

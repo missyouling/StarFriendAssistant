@@ -6,6 +6,7 @@ import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { TunnelBridge } from '../service/TunnelBridge';
+import { TunnelWatchdog } from '../service/TunnelWatchdog';
 
 /**
  * 种植页：自动种植 + 花园订单（与 Web 端 Gate 4A 最终保留项 100% 对齐）。
@@ -26,6 +27,31 @@ import { TunnelBridge } from '../service/TunnelBridge';
  *   修复：全部 12+ 项字段拆成独立 `@State` 原始值，build() 内直接读取，`applyConfig()`
  *   统一把服务端配置投影到这些原始值；首次加载与长轮询/事件推送都走同一条路径。
  */
+/** Gate 10D：顶部任务条倒计时（与 Web task-countdown.js 同口径）。 */
+function pad2(n: number): string {
+  return n.toString().padStart(2, '0');
+}
+
+function formatFarmCountdown(text: string, wakeAt: number): string {
+  if (text.length === 0 || !Number.isFinite(wakeAt) || wakeAt <= 0) {
+    return text;
+  }
+  const left: number = Math.floor(wakeAt) - Math.floor(Date.now() / 1000);
+  if (left <= 0) {
+    return text.replace(/约\s*\d+\s*秒后/, '即将开始');
+  }
+  const sec: number = Math.max(0, left);
+  const hhmmss: string = pad2(Math.floor(sec / 3600)) + ':'
+    + pad2(Math.floor((sec % 3600) / 60)) + ':' + pad2(sec % 60);
+  if (/约\s*\d+\s*秒后/.test(text)) {
+    return text.replace(/约\s*\d+\s*秒后/, '约 ' + hhmmss + ' 后');
+  }
+  if (/约\s*\d{2}:\d{2}:\d{2}\s*后/.test(text)) {
+    return text.replace(/约\s*\d{2}:\d{2}:\d{2}\s*后/, '约 ' + hhmmss + ' 后');
+  }
+  return text;
+}
+
 @Component
 export struct FarmTab {
   @State private config: FarmConfig = new FarmConfig();
@@ -53,9 +79,14 @@ export struct FarmTab {
   @State private slowMode: boolean = false;
   /** 自动种植运行态（真相源是服务端任务状态，而不是配置里的 running 字段）。 */
   @State private running: boolean = false;
+  /** Gate 10D：顶部任务状态条（resume_waiting / wake_at 倒计时，与 Web 种植页对齐）。 */
+  @State private taskStripText: string = '';
+  @State private taskStripWarn: boolean = false;
 
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
+  private countdownTimer: number = -1;
+  private taskStripBase: string = '';
   /** 前台长轮询是否在跑（切后台/离开页面必须停止）。 */
   private pollingEvents: boolean = false;
   /** 顶号已提示，避免重复弹窗。 */
@@ -72,8 +103,10 @@ export struct FarmTab {
       this.syncNow();
       this.startPolling();
       this.startEventLoop();
+      this.startCountdown();
     } else {
       this.stopPolling();
+      this.stopCountdown();
       this.pollingEvents = false;
     }
   };
@@ -81,12 +114,56 @@ export struct FarmTab {
   aboutToAppear(): void {
     AppLifecycle.on(this.lifecycle);
     this.bootstrap();
+    this.startCountdown();
   }
 
   aboutToDisappear(): void {
     AppLifecycle.off(this.lifecycle);
     this.stopPolling();
+    this.stopCountdown();
     this.pollingEvents = false;
+  }
+
+  /** Gate 10D：顶部状态条每秒倒计时（与 Web task-countdown.js 同口径）。 */
+  private startCountdown(): void {
+    this.stopCountdown();
+    this.countdownTimer = setInterval(() => {
+      this.paintTaskStrip();
+    }, 1000);
+  }
+
+  private stopCountdown(): void {
+    if (this.countdownTimer >= 0) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = -1;
+    }
+  }
+
+  /** 顶部任务状态条：resume_waiting 优先（期望运行但隧道离线），其次当前动作。 */
+  private updateTaskStrip(): void {
+    const m: Metrics = this.metrics;
+    if (m.resume_waiting) {
+      this.taskStripBase = '等待隧道恢复后自动续种…（点「停止」可取消）';
+      this.taskStripWarn = true;
+    } else if (m.desired_running && m.current_action.length > 0 && m.current_action !== '空闲') {
+      this.taskStripBase = m.current_action;
+      this.taskStripWarn = false;
+    } else if (m.current_action.length > 0 && m.current_action !== '空闲') {
+      this.taskStripBase = m.current_action;
+      this.taskStripWarn = false;
+    } else {
+      this.taskStripBase = '';
+      this.taskStripWarn = false;
+    }
+    this.paintTaskStrip();
+  }
+
+  private paintTaskStrip(): void {
+    if (this.taskStripBase.length === 0) {
+      this.taskStripText = '';
+      return;
+    }
+    this.taskStripText = formatFarmCountdown(this.taskStripBase, this.metrics.wake_at);
   }
 
   /**
@@ -177,14 +254,15 @@ export struct FarmTab {
     this.pollingEvents = false;
   }
 
-  /** 被其他设备顶号：停止本地隧道、清凭据、弹窗提示。返回 true 表示已处理。 */
+  /** 被其他设备顶号 / 被解绑 / 切通道：交由看门狗统一熔断并清凭据。返回 true 表示已处理。 */
   private handleKickedOut(error: Object): boolean {
     const text: string = (error as Error).message;
     // Gate 8C 热修（0.2.5）：重绑/清空前的过期在途响应静默丢弃，不算顶号
     if (text.indexOf('STALE_AUTH') >= 0) {
       return false;
     }
-    if (text.indexOf('KICKED_OUT') < 0) {
+    const code: string = TunnelWatchdog.authRevokeCode(text);
+    if (code.length === 0) {
       return false;
     }
     if (this.kickedNotified) {
@@ -192,16 +270,11 @@ export struct FarmTab {
     }
     this.kickedNotified = true;
     this.pollingEvents = false;
-    try {
-      TunnelBridge.stop();
-    } catch (e) {
-      // 隧道已停
-    }
-    Credential.clear();
+    TunnelWatchdog.onDetectedRevoke(code);
     this.paired = false;
     this.applyConfig(new FarmConfig());
     this.revision = 0;
-    promptAction.showToast({ message: '您的账号已在其他设备重新绑定，当前连接已退出',
+    promptAction.showToast({ message: TunnelWatchdog.revokeMessage(code),
       duration: 3000, bottom: '18vp' });
     return true;
   }
@@ -290,6 +363,7 @@ export struct FarmTab {
       this.metrics = m;
       // 运行态真相源：服务端任务状态（metrics.task.running）
       this.running = m.task !== undefined && m.task !== null ? m.task.running === true : false;
+      this.updateTaskStrip();
       if (m.farm_revision > this.revision) {
         await this.syncNow();
       }
@@ -427,6 +501,26 @@ export struct FarmTab {
 
       Scroll() {
         Column({ space: Space.x3 }) {
+          // Gate 10D：顶部任务状态条（resume_waiting 提示 + wake_at 每秒倒计时）
+          if (this.taskStripText.length > 0) {
+            Row({ space: Space.x2 }) {
+              Circle()
+                .width(7)
+                .height(7)
+                .fill(this.taskStripWarn ? Color2.warn : Color2.accent)
+              Text(this.taskStripText)
+                .fontSize(Type.caption)
+                .fontColor(this.taskStripWarn ? Color2.warn : Color2.accent)
+                .layoutWeight(1)
+                .fontFeature('"tnum" on')
+            }
+            .width('100%')
+            .padding(Space.x3)
+            .borderRadius(Radius.field)
+            .backgroundColor(this.taskStripWarn ? Color2.dangerSoft : Color2.accentSoft)
+            .border({ width: 1, color: Color2.hairline })
+          }
+
           // 顶部：模块标题 + 开关（离线禁用，必须隧道在线才允许开启）
           Row({ space: Space.x2 }) {
             Column({ space: 2 }) {
