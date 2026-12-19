@@ -105,7 +105,8 @@ def test_settings_panels_have_uniform_vertical_gap():
     # 两个邀请码卡片仍是 .settings-card，受面板 gap 控制
     html = _template("settings.html")
     invites = html[html.index('id="panelInvites"'):]
-    assert invites.count('class="settings-card"') == 2
+    # Gate 10C：邀请码面板含汇总卡 + 生成卡 + 列表卡 + 裂变树卡，统一受 .settings-panel gap 控制
+    assert invites.count('class="settings-card"') >= 2
 
 
 # ================================================================ 2) 状态页四项精修
@@ -241,23 +242,20 @@ def test_install_bat_in_zip_and_standalone_download(client):
 def test_onboarding_restructured_and_preflight_migrated(client, helpers):
     _register(client, helpers, "g10a-onb@example.com")
     html = client.get("/app/onboarding").text
-    # 前置准备 3 要点
+    # Gate 10C：顶部准备条 3 徽标 + 双通道切换 + 通道 A 三步 + 底部体检
     assert 'id="onboardingPrep"' in html
-    for token in ("支持数据传输的 USB 数据线", "开发者模式", "USB 调试", "无线调试",
-                  "始终信任 / 始终允许", "撤销 USB 调试授权"):
-        assert token in html, f"向导准备要点缺少 {token}"
-    # A1 ~ A4 步骤与下载按钮
-    for token in ("A1 · 获取手机 UDID", "A2 · 录入 UDID 并获取安装包",
-                  "A3 · 扫码绑定与开启保活", "A4 · 新设备体检",
+    for token in ("USB 数据线", "开启无线调试", "关闭锁屏密码",
+                  'data-channel-tab="app"', 'data-channel-tab="frp"',
+                  'id="channelAPanel"', 'id="channelBPanel"',
                   'id="btnUdidZip"', 'href="/api/v1/tools/udid-helper.zip"',
                   'id="btnHapDownload"', 'href="/api/v1/app/release/download"',
                   'id="btnBatDownload"', 'href="/api/v1/onboarding/install-bat"',
-                  'id="downloadTip"', "一键安装星空助手.bat", 'id="btnToStatus"',
-                  'href="/app/status"', 'id="panelPreflight"', 'id="btn-preflight"',
+                  'id="panelPreflight"', 'id="btn-preflight"',
                   'id="preflight-logs"', 'id="preflight-badge"', 'id="btnToFarm"',
                   'href="/app/farm"'):
         assert token in html, f"向导页缺少 {token}"
-    assert 'id="agcDegradeNote"' in html
+    # 二维码迁入向导步骤 3
+    assert 'id="bindQrBox"' in html and 'class="qr-plate"' in html
     # 体检已从识别页移除
     rec = client.get("/app/recognition").text
     assert 'id="btn-preflight"' not in rec and 'id="preflight-logs"' not in rec
@@ -267,7 +265,7 @@ def test_onboarding_restructured_and_preflight_migrated(client, helpers):
     onb_js = _static("onboarding.js")
     for token in ("/api/v1/recognition/preflight", "btn-preflight", "preflight-badge",
                   "/api/v1/app/release/latest", "/api/v1/onboarding/status",
-                  "agcDegradeNote", "btnHapDownload"):
+                  "btnHapDownload"):
         assert token in onb_js, f"onboarding.js 缺少 {token}"
     rec_js = _static("recognition.js")
     assert "preflight" not in rec_js

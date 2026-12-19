@@ -2,176 +2,179 @@
 {% block title %}连接向导 · {{ app_name }}{% endblock %}
 
 {% block content %}
-<div class="onboarding-layout">
-  {# Gate 10A：前置准备改为紧凑要点条 —— 3 个关键注意事项，一眼扫完 #}
+{# Gate 10C：连接向导推倒重做 —— 顶部准备条 + 双通道二选一对比切换 + 通道 A 三步（二维码原地显隐）+ 通道 B 三步 + 底部体检通栏 #}
+<div class="onboarding-layout" id="onboardingRoot"
+     data-bound="{{ '1' if bound else '0' }}"
+     data-channel="{{ channel or '' }}"
+     data-default-channel="{{ default_channel }}"
+     data-quota-left="{{ app_quota_left }}"
+     data-quota-limit="{{ app_quota_limit }}">
+
+  {# 顶部准备条：一行紧凑徽标 #}
   <section class="panel" id="onboardingPrep">
-    <div class="panel-head">
-      <h2>通用准备</h2>
-      <span class="hint">两台手机都先做这一步</span>
+    <div class="panel-body prep-bar">
+      <span class="prep-chip"><i class="prep-dot" aria-hidden="true"></i>USB 数据线</span>
+      <span class="prep-chip"><i class="prep-dot" aria-hidden="true"></i>开启无线调试</span>
+      <span class="prep-chip"><i class="prep-dot" aria-hidden="true"></i>关闭锁屏密码</span>
       <span class="spacer"></span>
-      <span class="badge">3 项必做</span>
+      <span class="badge">3 项准备</span>
     </div>
+  </section>
+
+  {# 双通道二选一对比切换卡 #}
+  <div class="channel-switch" role="tablist" aria-label="接入通道">
+    <button class="channel-option" type="button" role="tab" id="channelA" data-channel-tab="app"
+            aria-controls="channelAPanel">
+      <span class="channel-opt-head">
+        <span class="channel-opt-name">通道 A · 星空助手 App</span>
+        <span class="badge online">推荐</span>
+      </span>
+      <span class="channel-opt-quota" id="quotaBadge">剩余 {{ app_quota_left }} / {{ app_quota_limit }}</span>
+      <span class="channel-opt-points">扫码免配 · 音频/定位保活 · 无线推送升级</span>
+      <span class="channel-opt-full" id="channelAFull" hidden>名额已满</span>
+    </button>
+    <button class="channel-option" type="button" role="tab" id="channelB" data-channel-tab="frp"
+            aria-controls="channelBPanel">
+      <span class="channel-opt-head">
+        <span class="channel-opt-name">通道 B · 应用市场 frp助手</span>
+        <span class="badge waiting">不限名额</span>
+      </span>
+      <span class="channel-opt-quota muted">无需登记 UDID</span>
+      <span class="channel-opt-points">应用市场直装 · 粘贴 TOML 接入 · 无设备上限</span>
+    </button>
+  </div>
+
+  {# ---------------------------------------------------------------- 通道 A 主流程 #}
+  <section class="panel channel-panel" id="channelAPanel" data-channel-panel="app">
     <div class="panel-body">
-      <div class="prep-grid">
-        <div class="prep-item">
-          <span class="prep-no">1</span>
-          <div class="prep-text">
-            <b>准备 USB 数据线</b>
-            <span>必须使用<strong>支持数据传输的 USB 数据线</strong>（仅充电线无法识别手机）。</span>
+      <div class="flow-step">
+        <span class="flow-no">1</span>
+        <div class="flow-main">
+          <div class="flow-title">获取 UDID</div>
+          <div class="flow-desc">插线双击批处理，或用卓易通复制设备标识</div>
+        </div>
+        <a class="btn primary-solid" href="/api/v1/tools/udid-helper.zip" id="btnUdidZip" download>下载 UDID 工具包</a>
+      </div>
+
+      <div class="flow-step">
+        <span class="flow-no">2</span>
+        <div class="flow-main">
+          <div class="flow-title">录入 UDID 并安装</div>
+          <div class="flow-row">
+            <input class="input mono" id="udidInput" type="text" maxlength="64" autocomplete="off"
+                   spellcheck="false" placeholder="粘贴 64 位 UDID" aria-label="64 位 UDID">
+            <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交</button>
+          </div>
+          <div class="hint" id="udidHint" hidden></div>
+          <div class="udid-status" id="udidStatus" hidden>
+            <span class="badge" id="udidBadge">--</span>
+            <span id="udidMessage"></span>
+          </div>
+          <div class="download-row" id="downloadRow">
+            <a class="btn ghost" href="/api/v1/app/release/download" id="btnHapDownload" download>
+              <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
+              </svg>
+              下载安装包（.hap）
+            </a>
+            <a class="btn ghost" href="/api/v1/onboarding/install-bat" id="btnBatDownload" download>
+              <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
+              </svg>
+              下载一键侧载脚本（.bat）
+            </a>
           </div>
         </div>
-        <div class="prep-item">
-          <span class="prep-no">2</span>
-          <div class="prep-text">
-            <b>开启开发者模式与调试</b>
-            <span>「设置 → 关于手机」连点版本号 7 次打开<strong>开发者模式</strong>；在「开发者选项」打开 <strong>USB 调试</strong> 与 <strong>无线调试</strong>，并关闭「锁屏后断开无线调试」类省电选项。</span>
+      </div>
+
+      <div class="flow-step flow-step-qr" id="stepBind">
+        <span class="flow-no">3</span>
+        <div class="flow-main">
+          <div class="flow-title" id="stepBindTitle">{{ '扫码绑定' if not bound else '已绑定' }}</div>
+
+          {# 未绑定态：原地直接展示二维码（含倒计时与手动刷新） #}
+          <div class="bind-qr" id="bindQrBox" data-expires="{{ ticket_expires }}"{% if bound or not qr_svg %} hidden{% endif %}>
+            <div class="qr-box">
+              <div class="qr-plate">{{ qr_svg | safe }}</div>
+              <p class="qr-count">有效期 <span class="mono" id="countdown">--:--</span></p>
+              <a class="qr-refresh" id="qrRefresh" href="/app/onboarding" hidden>二维码已过期，点此刷新</a>
+            </div>
+            <p class="bind-qr-note">用「星空助手」扫描上方二维码完成绑定</p>
           </div>
-        </div>
-        <div class="prep-item">
-          <span class="prep-no">3</span>
-          <div class="prep-text">
-            <b>插线弹窗点「始终信任 / 始终允许」</b>
-            <span>手机弹出调试授权框时勾选 <strong>始终信任 / 始终允许</strong> 并点允许；误点取消需回开发者选项「撤销 USB 调试授权」后重新插线。另：<strong>无锁屏密码</strong>才能启用「等待时关闭星空」熄屏省电；有锁屏密码请保持常亮等待（OLED 长时间常亮存在烧屏风险）。</span>
+
+          {# 已绑定态：紧凑状态条（不留空白洞），解除绑定后二次确认再展开二维码 #}
+          <div class="bind-status" id="bindStatus"{% if not bound %} hidden{% endif %}>
+            <span class="bind-dot" aria-hidden="true"></span>
+            <span class="bind-name" id="bindDeviceName">{{ device_name }}</span>
+            <span class="badge online" id="bindChannelBadge">通道 A</span>
+            <span class="spacer"></span>
+            <form method="post" action="/app/unbind" id="unbindForm">
+              <button class="btn danger sm" type="submit" id="btnUnbind">解除绑定</button>
+            </form>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <div class="onboarding-channels">
-    {# ---------------------------------------------------------------- 通道 A #}
-    <section class="panel channel-card" id="channelA">
-      <div class="panel-head">
-        <h2>通道 A · 专属星空助手 App</h2>
-        <span class="spacer"></span>
-        <span class="badge online">推荐</span>
+  {# ---------------------------------------------------------------- 通道 B 主流程 #}
+  <section class="panel channel-panel" id="channelBPanel" data-channel-panel="frp" hidden>
+    <div class="panel-body">
+      <div class="flow-step">
+        <span class="flow-no">1</span>
+        <div class="flow-main">
+          <div class="flow-title">应用市场安装「frp助手」</div>
+          <div class="flow-desc">华为应用市场搜索并安装，打开保持前台</div>
+        </div>
+        {% if frp_helper_url %}
+        <a class="btn ghost" href="{{ frp_helper_url }}" target="_blank" rel="noopener">打开下载页</a>
+        {% endif %}
       </div>
-      <div class="panel-body">
-        <p class="channel-lead">专属 App 自动完成扫码绑定、隧道保活与配置同步，只需要先登记一次手机 UDID。</p>
 
-        <h3 class="sub">A1 · 获取手机 UDID（64 位）</h3>
-        <div class="step-card">
-          <div class="step-row">
-            <div class="step-main">
-              <b>下载 UDID 工具包（已内置轻量 hdc 与侧载脚本，免装 DevEco Studio）</b>
-              <span>解压后插线双击「获取手机UDID.bat」，自动读取并复制 64 位 UDID；也可用卓易通 → 我的 → 设备信息 → 复制「设备标识」。</span>
+      <div class="flow-step">
+        <span class="flow-no">2</span>
+        <div class="flow-main">
+          <div class="flow-title">输入无线调试端口生成 TOML</div>
+          <div class="flow-row">
+            <input class="input mono" id="frpLocalPort" type="number" min="1024" max="65535"
+                   inputmode="numeric" placeholder="1024 ~ 65535，例如 42555" aria-label="无线调试端口">
+            <button class="btn primary-solid" type="button" id="btnFrpToml">生成专属 TOML</button>
+          </div>
+          <div class="hint" id="frpHint" hidden></div>
+        </div>
+      </div>
+
+      <div class="flow-step">
+        <span class="flow-no">3</span>
+        <div class="flow-main">
+          <div class="flow-title">粘贴配置并开启后台保活</div>
+          <div class="flow-desc">允许自启动、后台活动、忽略电池优化</div>
+          <div id="frpResult" hidden>
+            <div class="row frp-result-row">
+              <button class="btn primary-solid" type="button" id="btnFrpCopy">一键复制 TOML</button>
+              <button class="btn ghost" type="button" id="btnFrpReset">一键重置隧道凭证</button>
+              <span class="hint" id="frpCopyHint"></span>
             </div>
-            <a class="btn primary-solid" href="/api/v1/tools/udid-helper.zip" id="btnUdidZip" download>下载 UDID 工具包</a>
+            <pre class="toml-box mono" id="frpToml" aria-label="专属 TOML 配置"></pre>
           </div>
-        </div>
-
-        <h3 class="sub">A2 · 录入 UDID 并获取安装包</h3>
-        <div class="row">
-          <input class="input mono" id="udidInput" type="text" maxlength="64" autocomplete="off"
-                 spellcheck="false" placeholder="粘贴 64 位 UDID（仅字母与数字）" aria-label="64 位 UDID">
-          <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交并自动签发</button>
-        </div>
-        <div class="hint" id="udidHint">提交后服务端会把设备加入调试 Profile 并重签安装包；重复提交同一 UDID 不会重复占额度。未配置 AGC 凭证时会自动降级登记，可直接下载下方最新已签名安装包。</div>
-        <div class="udid-status" id="udidStatus" hidden>
-          <span class="badge" id="udidBadge">--</span>
-          <span id="udidMessage"></span>
-        </div>
-        <div class="download-row" id="downloadRow">
-          <a class="btn primary-solid" href="/api/v1/app/release/download" id="btnHapDownload" download>
-            <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-              <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
-            </svg>
-            下载星空助手安装包（.hap）
-          </a>
-          <a class="btn ghost" href="/api/v1/onboarding/install-bat" id="btnBatDownload" download>
-            <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-              <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
-            </svg>
-            下载一键侧载脚本（.bat）
-          </a>
-        </div>
-        <p class="download-tip" id="downloadTip">把下载的 <code>.hap</code> 放到解压后的 <code>udid-helper</code> 目录（与 <code>hdc</code> 子目录同级），保持数据线连接并解锁亮屏，双击 <code>一键安装星空助手.bat</code> 即可完成安装；后续升级全走无线推送，无需再连电脑。</p>
-        <div class="notice" id="agcDegradeNote" hidden>当前服务端未配置 AGC 自动签发凭证：提交 UDID 后会自动登记为待人工处理，你可以直接下载下方最新已签名安装包先完成安装。</div>
-
-        <h3 class="sub">A3 · 扫码绑定与开启保活</h3>
-        <ol class="steps steps-compact">
-          <li>打开手机「星空助手」→ 在「连接」页扫描「服务状态」页二维码。</li>
-          <li>按需开启「音频长任务保活 / 定位长任务保活」，确认隧道在线。</li>
-        </ol>
-        <div class="row">
-          <a class="btn ghost" href="/app/status" id="btnToStatus">前往服务状态扫码</a>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    {# ---------------------------------------------------------------- 通道 B #}
-    <section class="panel channel-card" id="channelB">
-      <div class="panel-head">
-        <h2>通道 B · 备用接入（应用市场 frp助手）</h2>
-        <span class="spacer"></span>
-        <span class="badge waiting">备用</span>
-      </div>
-      <div class="panel-body">
-        <p class="channel-lead">不想装专属 App 时，用应用市场的「frp助手」粘贴一份专属配置即可打通隧道。</p>
-
-        <h3 class="sub">B1 · 安装 frp助手</h3>
-        <div class="two-col tight">
-          <div class="mini-card">
-            <div class="mini-title">应用市场下载</div>
-            <p class="mini-text">在华为应用市场搜索「frp助手」并安装，打开后保持在前台。</p>
-            {% if frp_helper_url %}
-            <a class="btn ghost" href="{{ frp_helper_url }}" target="_blank" rel="noopener">打开下载页</a>
-            {% else %}
-            <span class="hint">服务端未配置下载链接，请直接在应用市场搜索。</span>
-            {% endif %}
-          </div>
-          {% if frp_qr_svg %}
-          <div class="mini-card qr-mini">
-            <div class="qr-plate small">{{ frp_qr_svg | safe }}</div>
-            <p class="mini-text">手机扫码直达下载页</p>
-          </div>
-          {% endif %}
-        </div>
-
-        <h3 class="sub">B2 · 填写手机无线调试端口</h3>
-        <div class="row">
-          <input class="input mono" id="frpLocalPort" type="number" min="1024" max="65535"
-                 inputmode="numeric" placeholder="1024 ~ 65535，例如 42555" aria-label="无线调试端口">
-          <button class="btn primary-solid" type="button" id="btnFrpToml">生成专属 TOML</button>
-        </div>
-        <div class="hint" id="frpHint">端口在手机「开发者选项 → 无线调试」页面顶部显示，每次重开无线调试可能会变。</div>
-
-        <div id="frpResult" hidden>
-          <div class="row">
-            <button class="btn primary-solid" type="button" id="btnFrpCopy">一键复制 TOML</button>
-            <button class="btn ghost" type="button" id="btnFrpReset">一键重置隧道凭证</button>
-            <span class="hint" id="frpCopyHint"></span>
-          </div>
-          <pre class="toml-box mono" id="frpToml" aria-label="专属 TOML 配置"></pre>
-        </div>
-
-        <h3 class="sub">B3 · 在 frp助手粘贴并开启保活</h3>
-        <ol class="steps">
-          <li>把上面生成的 TOML 整体粘贴到 frp助手 的配置编辑框，保存并启动。</li>
-          <li>在系统设置里允许 frp助手「自启动」「后台活动」「忽略电池优化」，并保持通知常驻。</li>
-          <li>在「服务状态」页看到隧道在线后，再回到「自动种植」页开始任务。</li>
-        </ol>
-        <div class="notice">
-          重置隧道凭证会让旧配置立即失效；重置后需要重新生成 TOML 并粘贴到 frp助手。
-        </div>
-      </div>
-    </section>
-  </div>
-
-  {# ---------------------------------------------------------------- A4 · 新设备体检（底部通栏） #}
+  {# ---------------------------------------------------------------- 底部通栏：紧凑设备体检 #}
   <section class="panel" id="panelPreflight">
     <div class="panel-head">
-      <h2>A4 · 新设备体检</h2>
-      <span class="hint">只读检查 4 步：HDC 连接 → 竖屏画面 → 自家花园 → 地块定位；不点击手机，不执行收种</span>
+      <h2>设备体检</h2>
       <span class="spacer"></span>
       <span class="badge" id="preflight-badge">未运行</span>
       <button class="btn primary sm" type="button" id="btn-preflight">开始体检</button>
     </div>
     <div class="panel-body">
-      <pre class="logs preflight-logs" id="preflight-logs">尚未执行体检。完成 A3 扫码绑定并确认隧道在线后，点击右上角「开始体检」。</pre>
+      <pre class="logs preflight-logs" id="preflight-logs">尚未执行体检。</pre>
       <div class="row preflight-actions">
         <a class="btn ghost" href="/app/farm" id="btnToFarm">前往自动种植</a>
-        <span class="hint" id="preflight-hint">全绿后即可直接前往自动种植开始收种。</span>
+        <span class="hint" id="preflight-hint"></span>
       </div>
     </div>
   </section>

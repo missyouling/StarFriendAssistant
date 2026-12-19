@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS users (
     session_ver        INTEGER NOT NULL DEFAULT 1,
     disclaimer_version TEXT    NOT NULL DEFAULT '',
     disclaimer_at      INTEGER NOT NULL DEFAULT 0,
+    -- Gate 10C v9：注册强同意落库时间（与 disclaimer_at 同步写入）
+    disclaimer_accepted_at INTEGER NOT NULL DEFAULT 0,
+    -- Gate 10C v9：当前生效接入通道（app / frp / ''），双通道严格互斥
+    active_channel     TEXT    NOT NULL DEFAULT '',
     created_at         INTEGER NOT NULL,
     last_login_at      INTEGER NOT NULL DEFAULT 0
 );
@@ -223,6 +227,11 @@ CREATE TABLE IF NOT EXISTS invite_codes (
     note       TEXT    NOT NULL DEFAULT '',
     created_by INTEGER NOT NULL DEFAULT 0,
     revoked_at INTEGER NOT NULL DEFAULT 0,
+    -- Gate 10C v9：每人 1 枚一次性专属邀请码 + 裂变追踪
+    owner_user_id   INTEGER NOT NULL DEFAULT 0,
+    used_by_user_id INTEGER NOT NULL DEFAULT 0,
+    used_at         INTEGER NOT NULL DEFAULT 0,
+    source          TEXT    NOT NULL DEFAULT 'admin',
     created_at INTEGER NOT NULL
 );
 
@@ -429,6 +438,26 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE config_events ADD COLUMN origin_client_id TEXT NOT NULL DEFAULT ''"
         )
+    # v9：users.active_channel 与 invite_codes 裂变字段
+    user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "active_channel" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN active_channel TEXT NOT NULL DEFAULT ''")
+    if "disclaimer_accepted_at" not in user_cols:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN disclaimer_accepted_at INTEGER NOT NULL DEFAULT 0"
+        )
+    invite_cols = {row[1] for row in conn.execute("PRAGMA table_info(invite_codes)").fetchall()}
+    for column, ddl in (
+        ("owner_user_id", "INTEGER NOT NULL DEFAULT 0"),
+        ("used_by_user_id", "INTEGER NOT NULL DEFAULT 0"),
+        ("used_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("source", "TEXT NOT NULL DEFAULT 'admin'"),
+    ):
+        if column not in invite_cols:
+            conn.execute(f"ALTER TABLE invite_codes ADD COLUMN {column} {ddl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS invite_codes_owner ON invite_codes(owner_user_id)"
+    )
     # v7：旧 invites 表数据无损迁入 invite_codes（含已用次数/吊销/过期），
     # 之后 Web 管理端、注册核销统一走 invite_codes；重复执行由 UNIQUE(code) + INSERT OR IGNORE 保证幂等。
     try:

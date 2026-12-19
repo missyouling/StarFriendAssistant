@@ -33,7 +33,7 @@ def test_status_after_revoked_kicked_out_device_returns_200_and_reallocates(clie
     resp = client.get("/app/status", follow_redirects=False)
     assert resp.status_code == 200, resp.text[:500]
     body = resp.text
-    assert 'class="qr-plate"' in body
+    assert 'id="deviceInfoPanel"' in body
     assert "未绑定" in body and "等待扫码绑定" in body
 
     active = db.q1("SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0", (user_id,))
@@ -67,7 +67,7 @@ def test_reconnect_route_repeated_resets_stay_200(client, helpers):
         assert resp.headers["location"] == "/app/status"
         page = client.get("/app/status", follow_redirects=False)
         assert page.status_code == 200
-        assert 'class="qr-plate"' in page.text
+        assert 'id="deviceInfoPanel"' in page.text
 
     rows = db.q("SELECT * FROM devices WHERE user_id = ? ORDER BY id", (user_id,))
     assert len(rows) == 3
@@ -94,7 +94,7 @@ def test_status_returns_200_with_qr_when_device_allocation_fails(client, helpers
     resp = client.get("/app/status", follow_redirects=False)
     assert resp.status_code == 200
     body = resp.text
-    assert 'class="qr-plate"' in body
+    assert 'id="deviceInfoPanel"' in body
     assert 'id="deviceError"' in body
     assert "穿透端口池已用完" in body
     # 空设备也不能把模板打崩：设备名称与端口有兜底展示
@@ -113,7 +113,7 @@ def test_status_renders_with_empty_device_fields(client, helpers):
     )
     resp = client.get("/app/status", follow_redirects=False)
     assert resp.status_code == 200
-    assert 'class="qr-plate"' in resp.text
+    assert 'id="deviceInfoPanel"' in resp.text
     assert "我的手机" in resp.text
     assert "—" in resp.text
 
@@ -168,7 +168,7 @@ def test_v5_devices_global_unique_migrates_to_active_partial_indexes(tmp_path, m
     db.init()
     db.init()  # 幂等
 
-    assert db.q1("PRAGMA user_version")["user_version"] == 8
+    assert db.q1("PRAGMA user_version")["user_version"] == 9
     rows = db.q("SELECT * FROM devices ORDER BY id")
     assert [row["id"] for row in rows] == [1, 2]
     assert rows[0]["remote_port"] == 10002 and rows[0]["revoked_at"] > 0

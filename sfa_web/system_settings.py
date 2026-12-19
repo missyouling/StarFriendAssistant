@@ -48,6 +48,8 @@ DEFAULTS: dict[str, Any] = {
     "smtp_username": "",
     "smtp_password": "",
     "smtp_from": "",
+    # Gate 10C：纯自愿赞赏入口（赞赏码图片 URL，留空则不展示入口）
+    "donate_qr_url": "",
 }
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls"}
@@ -57,7 +59,7 @@ INT_RANGES: dict[str, tuple[int, int]] = {
     "max_parallel_tasks": (1, 50),
 }
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
-            "smtp_host", "smtp_username", "smtp_password", "smtp_from"}
+            "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url"}
 SECRET_KEYS = ("vlm_api_key", "smtp_password")
 # 环境变量兜底（历史部署/容器 .env 兼容）
 ENV_FALLBACK = {
@@ -87,11 +89,23 @@ def _decode(key: str, raw: str) -> Any:
 
 
 def _load_raw() -> dict[str, str]:
+    """读原始表值；敏感键自动解密（兼容旧明文：非 enc:v1: 前缀原样返回）。"""
+    from . import crypto
+
     try:
         rows = db.q("SELECT key, value FROM system_settings")
     except Exception:  # noqa: BLE001 - 初始化前/表缺失时按默认值处理
         return {}
-    return {str(row["key"]): str(row["value"]) for row in rows if row["key"] in DEFAULTS}
+    out: dict[str, str] = {}
+    for row in rows:
+        key = str(row["key"])
+        if key not in DEFAULTS:
+            continue
+        value = str(row["value"])
+        if key in SECRET_KEYS and crypto.is_encrypted(value):
+            value = crypto.decrypt(value)
+        out[key] = value
+    return out
 
 
 def effective() -> dict[str, Any]:
@@ -170,16 +184,21 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 raise ValueError("vlm_provider 过长")
             if key == "smtp_host" and text and any(ch.isspace() for ch in text):
                 raise ValueError("SMTP 服务器地址不能包含空格")
+            if key == "donate_qr_url" and text and not text.startswith(("http://", "https://", "/static/")):
+                raise ValueError("赞赏码地址必须以 http(s):// 或 /static/ 开头")
             cleaned[key] = text
     stamp = db.now()
+    from . import crypto
+
     with db.tx() as conn:
         for key, value in cleaned.items():
+            stored = crypto.encrypt(value) if key in SECRET_KEYS and value else value
             conn.execute(
                 "INSERT INTO system_settings(key, value, updated_by, updated_at)"
                 " VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
                 " value = excluded.value, updated_by = excluded.updated_by,"
                 " updated_at = excluded.updated_at",
-                (key, value, str(source)[:32], stamp),
+                (key, stored, str(source)[:32], stamp),
             )
     return effective()
 

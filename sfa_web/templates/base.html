@@ -75,8 +75,26 @@
 {% endif %}
 
 <footer class="site-foot">
-  <a href="/disclaimer">免责声明</a> · 仅供个人使用
+  <a href="/disclaimer">免责声明</a>
+  {% if donate_qr_url %}
+  <button class="link-btn" type="button" id="btnDonateOpen">赞赏支持</button>
+  {% endif %}
+  · 仅供个人使用
 </footer>
+{% if donate_qr_url %}
+<div class="modal-mask" id="donateModal" hidden role="dialog" aria-modal="true" aria-labelledby="donateModalTitle">
+  <div class="modal-card modal-small">
+    <div class="modal-head">
+      <h2 id="donateModalTitle">赞赏支持</h2>
+      <button class="modal-close" type="button" id="btnDonateClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body donate-body">
+      <p class="donate-note">纯自愿用于分摊服务器成本，与账号名额、通道权限、排队优先级完全无关。</p>
+      <img class="donate-qr" src="{{ donate_qr_url }}" alt="赞赏码">
+    </div>
+  </div>
+</div>
+{% endif %}
 
 <script src="/static/topbar.js?v={{ asset_ver }}"></script>
 <script src="/static/task-countdown.js?v={{ asset_ver }}"></script>

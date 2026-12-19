@@ -12,7 +12,7 @@ from __future__ import annotations
 import socket
 import sqlite3
 
-from . import config, db, security
+from . import config, crypto, db, security
 
 
 class TunnelError(Exception):
@@ -98,6 +98,14 @@ def is_bound(user_id: int) -> bool:
         or (device["tunnel_token_hash"] or "")
         or (device["tunnel_token_plain"] or "")
     )
+
+
+def tunnel_token_of(device: dict | None) -> str:
+    """取设备隧道令牌明文（Gate 10C：库里存密文，读取时透明解密并兼容旧明文）。"""
+    if not device:
+        return ""
+    raw = str(device.get("tunnel_token_plain") or "")
+    return crypto.decrypt(raw) if raw else ""
 
 
 def device_by_token(plain: str) -> dict | None:
@@ -243,8 +251,8 @@ def claim(ticket: str, *, ip: str = "") -> dict:
             " tunnel_token_plain = ?, last_seen_at = ?, revoked_reason = '',"
             " rebind_count = ?, rebind_window_at = ? WHERE id = ?",
             (security.digest(device_token), security.digest(secret),
-             security.digest(tunnel_token), tunnel_token, moment, count + 1, window_start,
-             device["id"]),
+             security.digest(tunnel_token), crypto.encrypt(tunnel_token), moment,
+             count + 1, window_start, device["id"]),
         )
         device_id = device["id"]
         user_id = row["user_id"]
@@ -350,7 +358,8 @@ def reset_tunnel_token(user_id: int) -> str:
     db.ex(
         "UPDATE devices SET tunnel_token_hash = ?, tunnel_token_plain = ?,"
         " rebind_count = ?, rebind_window_at = ? WHERE id = ?",
-        (security.digest(token), token, count + 1, window_start, device["id"]),
+        (security.digest(token), crypto.encrypt(token), count + 1, window_start,
+         device["id"]),
     )
     db.audit("device.reset_token", actor_type="user", actor_id=user_id,
              target=str(device["id"]))

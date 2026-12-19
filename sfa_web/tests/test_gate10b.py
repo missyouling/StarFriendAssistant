@@ -130,8 +130,8 @@ def test_maybe_reconnect_triggers_on_new_phrases(tmp_path):
 
 # ================================================================ 2) DB v8 期望状态与对账器
 def test_db_v8_expected_state_table_and_helpers(env):
-    assert db.SCHEMA_VERSION == 8
-    assert db.q1("PRAGMA user_version")["user_version"] == 8
+    assert db.SCHEMA_VERSION == 9
+    assert db.q1("PRAGMA user_version")["user_version"] == 9
     tables = {row["name"] for row in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "farm_desired_state" in tables
     assert desired_state.get(1)["desired_running"] is False
@@ -473,9 +473,10 @@ def test_lock_screen_hints_on_farm_and_onboarding():
     assert 'id="close-star-lock-hint"' in farm_html
     for token in ("需手机关闭锁屏密码", "取消勾选以保持常亮等待", "烧屏风险"):
         assert token in farm_html, f"种植页缺少锁屏提示 {token}"
+    # Gate 10C：向导页顶部准备条以紧凑徽标提示「关闭锁屏密码」
     onboarding = _template("onboarding.html")
-    for token in ("无锁屏密码", "等待时关闭星空", "烧屏风险"):
-        assert token in onboarding, f"向导页缺少锁屏提示 {token}"
+    assert "关闭锁屏密码" in onboarding
+    assert 'id="onboardingPrep"' in onboarding
     css = _static("app.css")
     assert ".farm-lock-hint" in css
 

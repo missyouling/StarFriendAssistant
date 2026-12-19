@@ -104,9 +104,14 @@ def send_test(email: str) -> None:
 def send_code(email: str, code: str, purpose: str) -> None:
     title = "注册验证码" if purpose == "register" else "登录验证码"
     minutes = max(1, config.get().code_ttl // 60)
+    cfg = config.get()
+    disclaimer_url = (cfg.public_url or "").rstrip("/") + "/disclaimer"
     body = (
         f"你的{title}是 {code}，{minutes} 分钟内有效。\n\n"
+        "风险提示：本服务涉及高权限远程控制，严禁在存放大额资金或敏感信息的主力机上运行，"
+        "也严禁用于控制他人设备；自动化操作可能违反第三方应用规则，后果由使用者自行承担。\n"
+        f"免责声明全文：{disclaimer_url}\n\n"
         "如果不是你本人操作，请忽略本邮件，不要把它转发给任何人。\n"
-        f"{config.get().app_name}"
+        f"{cfg.app_name}"
     )
-    send(email, f"{config.get().app_name} · {title}", body)
+    send(email, f"{cfg.app_name} · {title}", body)

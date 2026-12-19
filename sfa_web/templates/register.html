@@ -7,12 +7,12 @@
   <div class="msg show">当前已关闭新用户注册，请联系管理员在「设置 → 系统设置 → 注册与安全策略」中开启。</div>
   <p class="hint">已有账号？<a href="/">返回登录</a></p>
   {% else %}
-  <p class="lead">{% if invite_required is defined and not invite_required %}只需邮箱与验证码；邀请码校验已关闭。{% else %}只需邮箱、验证码与邀请码。{% endif %}注册成功后会立即生成专属配置二维码。</p>
+  <p class="lead">邮箱验证码 + 邀请码注册，登录后按向导接入设备。</p>
 
   {% if error %}<div class="msg show">{{ error }}</div>{% endif %}
   <div class="msg" id="msg"></div>
 
-  <form method="post" action="/register" autocomplete="on">
+  <form method="post" action="/register" autocomplete="on" id="registerForm">
     <label for="email">邮箱</label>
     <input id="email" name="email" type="email" required maxlength="254"
            value="{{ email or '' }}" placeholder="you@example.com" autocomplete="email">
@@ -28,19 +28,38 @@
     {% if invite_required is not defined or invite_required %}
     <label for="invite">邀请码</label>
     <input id="invite" name="invite" type="text" required maxlength="32"
-           value="{{ invite or '' }}" placeholder="由管理员发放，一码一用" autocapitalize="characters">
+           value="{{ invite or '' }}" placeholder="一码一用" autocapitalize="characters">
     {% endif %}
 
-    <label class="check">
-      <input type="checkbox" name="agree" value="on" required>
-      <span>我已阅读并同意 <a href="/disclaimer" target="_blank" rel="noopener">免责声明</a>，并确认本人为该设备的合法使用者。</span>
+    <label class="check agree-check">
+      <input type="checkbox" name="agree" id="agreeBox" value="on">
+      <span>我已阅读并同意
+        <button type="button" class="link-btn" id="btnDisclaimerOpen">《免责声明》</button>
+        （{{ disclaimer_version }}），确认本人为设备合法使用者。</span>
     </label>
+    <div class="msg" id="agreeMsg"></div>
 
-    <button class="primary" type="submit">注册并生成配置</button>
+    <button class="primary" type="submit" id="btnRegister">注册</button>
   </form>
 
   <p class="hint">已有账号？<a href="/">返回登录</a></p>
   {% endif %}
+</div>
+
+{# 免责声明弹窗（默认隐藏；点击「《免责声明》」展开完整正文） #}
+<div class="modal-mask" id="disclaimerModal" hidden role="dialog" aria-modal="true" aria-labelledby="disclaimerModalTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="disclaimerModalTitle">免责声明</h2>
+      <button class="modal-close" type="button" id="btnDisclaimerClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      {% include "_disclaimer_body.html" %}
+    </div>
+    <div class="modal-foot">
+      <button class="primary" type="button" id="btnDisclaimerAgree">我已阅读并同意</button>
+    </div>
+  </div>
 </div>
 {% endblock %}
 {% block script %}<script src="/static/auth.js?v={{ asset_ver }}"></script>{% endblock %}

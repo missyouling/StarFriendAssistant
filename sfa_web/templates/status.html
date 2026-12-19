@@ -4,7 +4,7 @@
 {% block content %}
 {# 默认主页：与鸿蒙 App 连接页（ConnectTab）完全一致的信息层级与视觉语言。
    左列：状态主卡 → 任务指标三栏 → 统一实时监测 → 实时任务状态条
-   右列：客户端版本与远程升级 → 扫码绑定 / 重置凭证 #}
+   右列：客户端版本与远程升级 → 设备信息（Gate 10C：扫码绑定已迁至连接向导） #}
 <div class="status-layout">
   <div class="status-main">
 
@@ -145,31 +145,23 @@
       </div>
     </section>
 
-    {# 6. 扫码绑定 / 重置凭证 #}
-    <section class="panel qr-panel">
+    {# 6. 设备信息（Gate 10C：扫码绑定迁至连接向导；此处仅保留紧凑设备信息与解除绑定） #}
+    <section class="panel" id="deviceInfoPanel">
       <div class="panel-head">
-        <h2>扫码绑定</h2>
+        <h2>设备信息</h2>
         <span class="spacer"></span>
         <a class="btn ghost sm" href="/app/onboarding">连接向导</a>
       </div>
-      <div class="panel-body qr-body">
+      <div class="panel-body">
         {% if device_error %}
         <div class="notice" id="deviceError">设备分配暂不可用：{{ device_error }}</div>
         {% endif %}
-        <div class="qr-box" id="qrBox" data-expires="{{ ticket.expires_at }}">
-          <div class="qr-plate">{{ qr_svg | safe }}</div>
-          <p class="qr-count">有效期 <span class="mono" id="countdown">--:--</span></p>
-          <a class="qr-refresh" id="qrRefresh" href="/app/status" hidden>二维码已过期，点此刷新</a>
-        </div>
-        <p class="qr-note">用「星空助手」扫描上方二维码即可完成绑定与隧道配置。二维码只含一次性票据，不含任何密钥或服务端参数，扫一次即失效。</p>
-      </div>
-      <div class="panel-body panel-body-flush">
-        <div class="meta"><span>设备名称</span><span>{{ device_name }}</span></div>
+        <div class="meta"><span>设备名称</span><span id="deviceName">{{ device_name }}</span></div>
+        <div class="meta"><span>当前通道</span><span id="deviceChannel">{{ channel_label }}</span></div>
         <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
-        <div class="meta"><span>鉴权模式</span><span>{{ '每设备独立凭据' if tunnel_mode == 'plugin' else '共享密钥（兼容）' }}</span></div>
-        <div class="meta"><span>穿透端口</span><span class="mono">{{ device_port if device_port else '—' }}</span></div>
-        <form method="post" action="/app/reconnect" class="reconnect-form">
-          <button class="btn danger" type="submit">重置隧道凭证（旧凭据立即失效）</button>
+        <div class="meta"><span>穿透端口</span><span class="mono" id="devicePort">{{ device_port if device_port else '—' }}</span></div>
+        <form method="post" action="/app/reconnect" class="reconnect-form" id="unbindForm">
+          <button class="btn danger" type="submit" id="btnUnbind">解除绑定</button>
         </form>
       </div>
     </section>

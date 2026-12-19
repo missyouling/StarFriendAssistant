@@ -87,8 +87,8 @@ def test_asset_version_is_content_hash(monkeypatch):
 
 # ---------------------------------------------------------------- 连接页
 def test_connect_page_qr_plate_white_background(client, helpers):
-    _login_bound(client, helpers)
-    body = client.get("/app/connect").text
+    _login(client, helpers, "ui4a-qr@example.com")
+    body = client.get("/app/onboarding").text
     assert 'class="qr-plate"' in body
     assert "<svg" in body
     # 二维码必须被白色底板包住（svg 前可能带 xml 声明/换行）

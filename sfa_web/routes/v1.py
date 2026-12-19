@@ -94,6 +94,8 @@ class ConfigPatch(BaseModel):
 @router.post("/email-code")
 async def email_code(request: Request, body: EmailCodeIn):
     ip = security.client_ip(request)
+    if not security.throttle("email-code", ip, body.email, 10, 600):
+        return fail("请求过于频繁，请稍后再试", 429)
     try:
         codes.issue(body.email, body.purpose, ip=ip)
     except codes.CodeError as exc:

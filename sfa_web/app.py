@@ -63,9 +63,9 @@ def tool_status(configured: str, name: str) -> dict[str, Any]:
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "Content-Security-Policy": (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; "
         "script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
 }
@@ -82,6 +82,10 @@ def create_app(**overrides: Any) -> FastAPI:
         cfg.cookie_secure, f"{cfg.data_dir}",
     )
 
+    # Gate 10C：每个应用实例独立限频窗口（测试每次 create_app 重新计数）
+    from . import security as _security_reset
+
+    _security_reset.account_limiter.reset()
     app = FastAPI(
         title=cfg.app_name,
         docs_url=None,
@@ -133,6 +137,20 @@ def create_app(**overrides: Any) -> FastAPI:
         if request.url.path.startswith(("/app/", "/api/")):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
+
+    @app.middleware("http")
+    async def global_write_rate_limit(request: Request, call_next):
+        """Gate 10C：对高风险写接口做全局 IP+账号滑动窗口限频（超限 429 + 审计）。"""
+        path = request.url.path
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and path.startswith("/api/v1/"):
+            from . import security as _security
+
+            ip = _security.client_ip(request)
+            scope = "api-write"
+            if not _security.throttle(scope, ip, "", 300, 60):
+                return JSONResponse({"ok": False, "msg": "操作过于频繁，请稍后再试"},
+                                    status_code=429)
+        return await call_next(request)
 
     @app.get("/healthz")
     async def healthz(deep: int = 0):

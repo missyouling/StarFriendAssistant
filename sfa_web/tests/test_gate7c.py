@@ -196,12 +196,13 @@ def test_onboarding_page_requires_login_and_renders_channels(client, helpers):
     resp = client.get("/app/onboarding")
     assert resp.status_code == 200
     body = resp.text
-    for marker in ('id="channelA"', 'id="channelB"', 'id="udidInput"', 'id="btnUdidSubmit"',
+    for marker in ('id="channelA"', 'id="channelB"', 'id="channelAPanel"', 'id="channelBPanel"',
+                   'id="udidInput"', 'id="btnUdidSubmit"',
                    'id="frpLocalPort"', 'id="btnFrpToml"', 'id="frpToml"',
                    'id="btnFrpCopy"', 'id="btnFrpReset"', "/static/onboarding.js?v=",
                    "/api/v1/tools/udid-helper.zip"):
         assert marker in body, f"向导页缺少 {marker}"
-    for label in ("通用准备", "开发者模式", "无线调试", "始终信任", "获取手机 UDID",
+    for label in ("USB 数据线", "开启无线调试", "关闭锁屏密码", "获取 UDID",
                   "卓易通", "frp助手", "一键复制 TOML", "一键重置隧道凭证"):
         assert label in body, f"向导页缺少文案 {label}"
     # CSP：无内联脚本
@@ -209,7 +210,8 @@ def test_onboarding_page_requires_login_and_renders_channels(client, helpers):
     assert inline == [], f"向导页存在内联脚本: {inline}"
     js = _text(ROOT / "sfa_web" / "static" / "onboarding.js")
     for token in ("/api/v1/onboarding/udid", "/api/v1/link/frp-toml",
-                  "/api/v1/link/reset-token", "0-9A-Za-z]{64}", "navigator.clipboard"):
+                  "/api/v1/link/reset-token", "0-9A-Za-z]{64}", "navigator.clipboard",
+                  "data-channel-tab", "data-channel-panel", "need_confirm", "confirm_switch"):
         assert token in js, f"onboarding.js 缺少 {token}"
     assert "Math.random" not in js
 
@@ -551,7 +553,9 @@ def test_frp_toml_ensure_token_backfills_legacy_device(env, monkeypatch):
         )
     device, token = frp_toml.ensure_token(user_id)
     assert token.startswith(tunnel.TUNNEL_PREFIX)
-    assert device["tunnel_token_plain"] == token
+    # Gate 10C：库里存密文，读取透明解密后与明文一致
+    assert device["tunnel_token_plain"].startswith("enc:v1:")
+    assert tunnel.tunnel_token_of(device) == token
     assert device["tunnel_token_hash"] == security.digest(token)
 
 

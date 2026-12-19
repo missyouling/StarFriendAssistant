@@ -66,7 +66,7 @@ class Settings:
     smtp_tls: str  # ssl | starttls | none
     # ---- 业务 ----
     admin_emails: tuple[str, ...] = field(default_factory=tuple)
-    disclaimer_version: str = "2026-12-15"
+    disclaimer_version: str = "v1.0"
     code_ttl: int = 600
     code_cooldown: int = 60
     ticket_ttl: int = 300
@@ -136,7 +136,7 @@ def _build() -> Settings:
         smtp_from=_str("SFA_SMTP_FROM"),
         smtp_tls=_str("SFA_SMTP_TLS", "ssl").lower(),
         admin_emails=_csv("SFA_ADMIN_EMAILS"),
-        disclaimer_version=_str("SFA_DISCLAIMER_VERSION", "2026-12-15"),
+        disclaimer_version=_str("SFA_DISCLAIMER_VERSION", "v1.0"),
         code_ttl=_int("SFA_CODE_TTL", 600),
         code_cooldown=_int("SFA_CODE_COOLDOWN", 60),
         ticket_ttl=_int("SFA_TICKET_TTL", 300),

@@ -166,7 +166,7 @@ def test_web_unbound_status_uses_red_binding_state(client, helpers):
     helpers.register(client, "g8d-unbound@example.com")
     body = client.get("/app/status").text
     assert 'class="v bad" id="stateBind"' in body
-    assert 'class="qr-plate"' in body
+    assert 'id="deviceInfoPanel"' in body
 
 
 def test_web_js_unified_status_colors_and_memory_format():

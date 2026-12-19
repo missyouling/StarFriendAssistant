@@ -1091,6 +1091,10 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   color: var(--label-secondary);
   line-height: 1.6;
 }
+/* Gate 10C：修复 hidden 属性被 display:flex 覆盖导致的空占位框 */
+.udid-status[hidden] { display: none; }
+.qr-box[hidden] { display: none; }
+.download-row[hidden] { display: none; }
 .toml-box {
   margin: var(--s3) 0 0;
   padding: var(--s3);
@@ -2033,3 +2037,371 @@ a.btn:hover { text-decoration: none; }
   color: var(--label-secondary);
 }
 
+
+/* ==========================================================================
+   Gate 10C · 连接向导推倒重做 / 状态页瘦身 / 设置页专属邀请码与裂变树 /
+   注册强同意弹窗 / 赞赏弹窗
+   ========================================================================== */
+
+/* 顶部准备条：一行紧凑徽标 */
+.prep-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+}
+.prep-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  color: var(--label-secondary);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  white-space: nowrap;
+}
+.prep-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+/* 双通道二选一对比切换卡 */
+.channel-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+}
+.channel-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
+  min-width: 0;
+}
+.channel-option:hover { border-color: var(--hairline-strong); }
+.channel-option.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--surface-raised);
+}
+.channel-option.full,
+.channel-option:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.channel-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.channel-opt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.channel-opt-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.channel-opt-quota {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.channel-opt-quota.muted { color: var(--label-tertiary); font-weight: 400; }
+.channel-opt-points {
+  font-size: 12px;
+  color: var(--label-secondary);
+  line-height: 1.5;
+}
+.channel-opt-full {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger);
+}
+.channel-opt-full[hidden] { display: none; }
+
+/* 通道主流程：编号步骤 */
+.channel-panel .panel-body { display: flex; flex-direction: column; gap: 0; padding: 4px 16px; }
+.flow-step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: 14px 0;
+  border-bottom: 1px solid var(--divider);
+}
+.flow-step:last-child { border-bottom: 0; }
+.flow-no {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-variant-numeric: tabular-nums;
+  margin-top: 1px;
+}
+.flow-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.flow-title { font-size: 13.5px; font-weight: 600; color: var(--label); line-height: 1.4; }
+.flow-desc { font-size: 12px; color: var(--label-secondary); line-height: 1.6; }
+.flow-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.flow-row .input { flex: 1 1 260px; min-width: 0; }
+.flow-row .btn { height: 38px; flex: none; }
+.flow-step > .btn { flex: none; height: 38px; margin-top: 2px; }
+.flow-step .hint[hidden] { display: none; }
+
+/* 二维码原地显隐（未绑定态） */
+.bind-qr { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.bind-qr[hidden] { display: none; }
+.bind-qr .qr-box { align-items: flex-start; }
+.bind-qr-note { margin: 0; font-size: 12px; color: var(--label-tertiary); }
+
+/* 已绑定状态条（紧凑、无空白洞） */
+.bind-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  min-height: 46px;
+}
+.bind-status[hidden] { display: none; }
+.bind-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+  flex: none;
+}
+.bind-name { font-size: 13.5px; font-weight: 500; color: var(--label); }
+.bind-status .spacer { flex: 1; }
+.bind-status .btn { height: 32px; }
+.frp-result-row { margin-top: 4px; }
+
+/* 设置页：我的专属邀请码 */
+.personal-invite-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+.personal-invite-code {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: var(--r-field);
+  background: var(--surface);
+  border: 1px dashed var(--hairline-strong);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  color: var(--label);
+}
+.personal-invite-row .hint { font-size: 12px; color: var(--label-tertiary); }
+
+/* 邀请码汇总条 + 状态筛选 */
+.invite-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  flex-wrap: wrap;
+}
+.inv-sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.inv-sum b { font-size: 20px; font-weight: 600; color: var(--label); }
+.inv-sum span { font-size: 12px; color: var(--label-tertiary); }
+.invite-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.invite-filter {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color .16s ease, color .16s ease, background-color .16s ease;
+}
+.invite-filter:hover { color: var(--label); border-color: var(--hairline-strong); }
+.invite-filter.on {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  color: var(--accent);
+}
+
+/* 人员裂变树（纯 HTML/CSS 层级缩进） */
+.fission-tree { display: flex; flex-direction: column; gap: var(--s3); }
+.fission-root {
+  padding-left: 12px;
+  border-left: 2px solid var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fission-node {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 28px;
+}
+.fission-node.parent .fission-email { font-weight: 600; color: var(--label); }
+.fission-node.child {
+  margin-left: 18px;
+  padding-left: 12px;
+  border-left: 1px dashed var(--divider);
+  position: relative;
+}
+.fission-node.child::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  width: 12px;
+  height: 1px;
+  background: var(--divider);
+}
+.fission-email { font-size: 13px; color: var(--label); }
+.fission-meta { font-size: 12px; color: var(--label-tertiary); font-variant-numeric: tabular-nums; }
+
+/* 链接样式按钮（免责声明 / 赞赏） */
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.link-btn:hover { color: var(--label); }
+
+/* 注册页强同意勾选 */
+.agree-check { align-items: flex-start; }
+.agree-check input[type="checkbox"] { margin-top: 3px; flex: none; }
+
+/* 通用弹窗（免责声明 / 赞赏） */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(4, 8, 18, .62);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.modal-mask[hidden] { display: none; }
+.modal-card {
+  width: min(620px, 100%);
+  max-height: min(80vh, 720px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-card);
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .42);
+  overflow: hidden;
+}
+.modal-small { width: min(420px, 100%); }
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--divider);
+}
+.modal-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--label); }
+.modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.modal-close:hover { color: var(--label); border-color: var(--hairline-strong); }
+.modal-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--label-secondary);
+}
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  padding: 12px 18px;
+  border-top: 1px solid var(--divider);
+}
+.disclaimer-version { margin: 0 0 10px; font-size: 12px; color: var(--label-tertiary); }
+.disclaimer-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.disclaimer-list li::marker { color: var(--accent); font-weight: 600; }
+.disclaimer-list strong { color: var(--label); }
+.disclaimer-list a { color: var(--accent); }
+
+/* 赞赏弹窗 */
+.donate-body { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.donate-note {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--r-field);
+  background: var(--gold-soft);
+  color: var(--label);
+  font-size: 12.5px;
+  line-height: 1.65;
+  text-align: center;
+}
+.donate-qr {
+  width: 200px;
+  height: 200px;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #fff;
+  padding: 8px;
+  border: 1px solid var(--divider);
+}
+
+@media (max-width: 860px) {
+  .channel-switch { grid-template-columns: minmax(0, 1fr); }
+}

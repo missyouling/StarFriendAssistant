@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import config, db, features, qr, store, tunnel, ui, user_settings
+from .. import channels, config, db, features, qr, store, tunnel, ui, user_settings
 from . import deps
 from .links import apk_info
 
@@ -102,7 +102,6 @@ async def status_page(request: Request):
         device_error = "设备分配失败，请稍后重试"
         device = None
 
-    ticket = tunnel.issue_ticket(user["id"])
     link = tunnel.link_status(user["id"])
     status = link if isinstance(link, dict) else {}
     status["online"] = bool(status.get("online"))
@@ -110,7 +109,7 @@ async def status_page(request: Request):
     device_row = device if isinstance(device, dict) else {}
     device_name = str(device_row.get("name") or "").strip() or "我的手机"
     device_port = device_row.get("remote_port")
-    ticket_payload = str(ticket.get("payload") or "")
+    channel = channels.channel_of(user["id"])
     return ui.render(
         request,
         "status.html",
@@ -120,11 +119,10 @@ async def status_page(request: Request):
         device_port=device_port,
         device_error=device_error,
         bound=bound,
-        ticket=ticket,
         status=status,
         last_seen_text=_fmt_ts(link_device.get("last_seen_at")),
-        qr_svg=qr.svg(ticket_payload) if ticket_payload else "",
         tunnel_mode=config.frp_auth_mode(),
+        channel_label=channels.channel_label(channel),
         parallel_limit=_parallel_limit(),
         active="status",
     )
@@ -143,15 +141,40 @@ def _parallel_limit() -> int:
 
 @router.get("/onboarding")
 async def onboarding_page(request: Request):
-    """连接向导：通道 A 星空助手（UDID 自动签发）+ 通道 B 备用 frp助手。"""
+    """连接向导（Gate 10C）：单主区 + 双通道切换；扫码绑定二维码迁入通道 A 步骤 3。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect
     helper_url = config.get().frp_helper_url
+    bound = bool(tunnel.is_bound(user["id"]))
+    device = tunnel.device_for(user["id"])
+    channel = channels.channel_of(user["id"])
+    quota = channels.app_quota()
+    qr_svg = ""
+    ticket_expires = 0
+    if not bound:
+        try:
+            ticket = tunnel.issue_ticket(user["id"])
+            qr_svg = qr.svg(str(ticket.get("payload") or ""))
+            ticket_expires = int(ticket.get("expires_at") or 0)
+        except Exception:  # noqa: BLE001 - 票据签发异常不阻断向导渲染
+            qr_svg = ""
+    default_channel = "frp" if quota["app_quota_left"] <= 0 else (
+        channel if channel in {"app", "frp"} else "app")
     return ui.render(
         request, "onboarding.html", user=user, active="onboarding",
         frp_helper_url=helper_url,
         frp_qr_svg=qr.svg(helper_url) if helper_url else "",
+        bound=bound,
+        device_name=str((device or {}).get("name") or "我的手机"),
+        channel=channel,
+        channel_label=channels.channel_label(channel),
+        default_channel=default_channel,
+        qr_svg=qr_svg,
+        ticket_expires=ticket_expires,
+        app_quota_used=quota["app_quota_used"],
+        app_quota_limit=quota["app_quota_limit"],
+        app_quota_left=quota["app_quota_left"],
     )
 
 
@@ -171,6 +194,16 @@ async def reconnect(request: Request):
     tunnel.revoke_device(user["id"])
     tunnel.allocate_port(user["id"])
     return RedirectResponse("/app/status", status_code=303)
+
+
+@router.post("/unbind")
+async def unbind_from_onboarding(request: Request):
+    """连接向导「解除绑定」：二次确认后吊销设备并回到向导未绑定态（重新展开二维码）。"""
+    deps.browser_guard(request)
+    user = deps.require_user(request)
+    tunnel.revoke_device(user["id"])
+    tunnel.allocate_port(user["id"])
+    return RedirectResponse("/app/onboarding", status_code=303)
 
 
 # ---------------------------------------------------------------- 好友采集 / 添加好友（P2 占位）

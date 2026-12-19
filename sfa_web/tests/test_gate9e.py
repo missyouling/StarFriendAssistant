@@ -167,7 +167,7 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     assert "<h1" not in html
     # 首行为分段胶囊标签栏 + 自动保存状态胶囊，没有「设置」大标题与副标题
     assert 'class="settings-bar"' in html
-    assert 'id="settingsStatus"' in html and "所有修改自动保存" in html
+    assert 'id="settingsStatus"' in html and "自动保存" in html
     assert "settings-head" not in html
     # 普通用户仅见「用户设置」一个标签，无系统设置/邀请码
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)

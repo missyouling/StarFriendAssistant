@@ -22,9 +22,9 @@ def test_unbound_status_returns_200_with_qr_plate(client, helpers):
     assert resp.status_code == 200, f"未绑定访问 /app/status 必须 200，实际 {resp.status_code}"
     assert "location" not in {k.lower() for k in resp.headers}
     body = resp.text
-    assert 'class="qr-plate"' in body, "未绑定服务状态页必须展示扫码绑定二维码"
-    assert 'id="qrBox"' in body
+    # Gate 10C：扫码绑定二维码迁至连接向导；状态页仍展示未绑定状态与设备信息
     assert "未绑定" in body and "等待扫码绑定" in body
+    assert 'id="deviceInfoPanel"' in body
     # 仅根入口 /app 保留首次分流
     root = client.get("/app", follow_redirects=False)
     assert root.status_code == 303
@@ -36,7 +36,8 @@ def test_nav_and_onboarding_a3_point_directly_to_status_and_no_redirect_loop():
     rail = base[base.index('<aside class="rail"'):base.index("</aside>")]
     assert 'href="/app/status"' in rail, "左侧菜单「服务状态」必须直达 /app/status"
     onboarding = _text(ROOT / "sfa_web" / "templates" / "onboarding.html")
-    assert 'href="/app/status"' in onboarding and "前往服务状态" in onboarding
+    # Gate 10C：二维码原地展示在向导步骤 3，不再跳转服务状态页
+    assert 'id="bindQrBox"' in onboarding and "qr-plate" in onboarding
     assert 'href="/app"' not in onboarding, "向导页不得绕经 /app 根分流入口"
     console = _text(ROOT / "sfa_web" / "routes" / "console.py")
     start = console.index("async def status_page")

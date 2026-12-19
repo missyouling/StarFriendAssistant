@@ -38,7 +38,53 @@ def invite_dict(row: dict, now: int | None = None) -> dict:
     out["status"] = status
     out["status_label"] = label
     out["permanent"] = int(row.get("expires_at") or 0) == 0
+    out.setdefault("owner_user_id", 0)
+    out.setdefault("used_by_user_id", 0)
+    out.setdefault("used_at", 0)
+    out.setdefault("source", "admin")
     return out
+
+
+def personal_invite(user_id: int) -> dict:
+    """Gate 10C：每人 1 枚一次性专属邀请码；不存在时懒签发（幂等）。"""
+    uid = int(user_id)
+    row = db.q1("SELECT * FROM invite_codes WHERE owner_user_id = ? AND source = 'user_personal'"
+                " ORDER BY id ASC LIMIT 1", (uid,))
+    if row is None:
+        stamp = db.now()
+        code = _new_code()
+        with db.tx() as conn:
+            # 事务内二次确认，避免并发首次访问重复签发
+            existing = conn.execute(
+                "SELECT * FROM invite_codes WHERE owner_user_id = ? AND source = 'user_personal'"
+                " ORDER BY id ASC LIMIT 1", (uid,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO invite_codes(code, max_uses, used_count, expires_at,"
+                    " created_by, note, created_at, owner_user_id, source)"
+                    " VALUES (?,1,0,0,?,?,?,?,?)",
+                    (code, uid, "专属邀请码", stamp, uid, "user_personal"),
+                )
+                row = conn.execute(
+                    "SELECT * FROM invite_codes WHERE code = ?", (code,)).fetchone()
+            else:
+                row = existing
+    data = dict(row)
+    used_by = int(data.get("used_by_user_id") or 0)
+    used_email = ""
+    if used_by:
+        user = db.q1("SELECT email FROM users WHERE id = ?", (used_by,))
+        used_email = str((user or {}).get("email") or "")
+    data["used_by_email"] = used_email
+    data["status"] = "used" if int(data.get("used_count") or 0) >= int(data.get("max_uses") or 1) else "active"
+    data["status_label"] = ("已由 " + used_email + " 使用") if data["status"] == "used" else "未使用"
+    data["code"] = str(data.get("code") or "")
+    return data
+
+
+def _new_code() -> str:
+    raw = "".join(secrets.choice(ALPHABET) for _ in range(12))
+    return f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
 
 
 def create_invites(*, count: int = 1, max_uses: int = 1, days: int = 7,
@@ -52,26 +98,87 @@ def create_invites(*, count: int = 1, max_uses: int = 1, days: int = 7,
     created: list[dict] = []
     with db.tx() as conn:
         for _ in range(count):
-            raw = "".join(secrets.choice(ALPHABET) for _ in range(12))
-            code = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
+            code = _new_code()
             invite_id = conn.execute(
-                "INSERT INTO invite_codes(code, max_uses, expires_at, created_by, note, created_at) "
-                "VALUES (?,?,?,?,?,?)",
-                (code, max_uses, expires_at, int(created_by or 0), note[:120], stamp),
+                "INSERT INTO invite_codes(code, max_uses, expires_at, created_by, note,"
+                " created_at, source) VALUES (?,?,?,?,?,?,?)",
+                (code, max_uses, expires_at, int(created_by or 0), note[:120], stamp, "admin"),
             ).lastrowid
             created.append({
                 "id": int(invite_id), "code": code, "max_uses": max_uses, "used_count": 0,
                 "expires_at": expires_at, "created_by": int(created_by or 0),
                 "note": note[:120], "revoked_at": 0, "created_at": stamp,
+                "owner_user_id": 0, "used_by_user_id": 0, "used_at": 0, "source": "admin",
             })
     now = db.now()
     return [invite_dict(item, now) for item in created]
 
 
-def list_invites(limit: int = 100) -> list[dict]:
+def list_invites(limit: int = 100, *, status: str = "", source: str = "") -> list[dict]:
     rows = db.q("SELECT * FROM invite_codes ORDER BY id DESC LIMIT ?", (max(1, min(500, limit)),))
     now = db.now()
-    return [invite_dict(dict(row), now) for row in rows]
+    items = [invite_dict(dict(row), now) for row in rows]
+    if source:
+        items = [it for it in items if str(it.get("source") or "admin") == source]
+    if status:
+        items = [it for it in items if it["status"] == status]
+    return items
+
+
+def invite_summary() -> dict:
+    """邀请码汇总：总计 / 可用 / 已转化（已用）。"""
+    rows = db.q("SELECT * FROM invite_codes")
+    now = db.now()
+    items = [invite_dict(dict(row), now) for row in rows]
+    active = sum(1 for it in items if it["status"] == "active")
+    used = sum(1 for it in items if it["status"] == "used")
+    return {"total": len(items), "active": active, "used": used}
+
+
+def invite_tree(limit: int = 200) -> list[dict]:
+    """人员裂变树：邀请人 → 被邀请人（注册日期 · 当前通道）。
+
+    只统计通过邀请码注册产生的真实上下级；按邀请时间倒序取最近 limit 条。
+    """
+    rows = db.q(
+        "SELECT i.id, i.code, i.owner_user_id, i.used_by_user_id, i.used_at, i.source,"
+        " i.used_count, i.max_uses, i.revoked_at, i.expires_at,"
+        " o.email AS owner_email, o.active_channel AS owner_channel,"
+        " u.email AS used_email, u.created_at AS used_created_at,"
+        " u.active_channel AS used_channel"
+        " FROM invite_codes i"
+        " LEFT JOIN users o ON o.id = i.owner_user_id"
+        " LEFT JOIN users u ON u.id = i.used_by_user_id"
+        " WHERE i.used_by_user_id > 0 OR i.owner_user_id > 0"
+        " ORDER BY COALESCE(NULLIF(i.used_at, 0), i.created_at) DESC LIMIT ?",
+        (max(1, min(500, limit)),),
+    )
+    # 同一邀请人合并成一条根节点，下面挂多个被邀请人
+    roots: dict[str, dict] = {}
+    for row in rows:
+        owner_id = int(row.get("owner_user_id") or 0)
+        used_id = int(row.get("used_by_user_id") or 0)
+        if not used_id:
+            continue
+        root_key = f"u{owner_id}" if owner_id else "admin"
+        root = roots.setdefault(root_key, {
+            "owner_id": owner_id,
+            "owner_email": str(row.get("owner_email") or ("管理员" if not owner_id else f"用户#{owner_id}")),
+            "owner_channel": str(row.get("owner_channel") or ""),
+            "invitee_count": 0,
+            "invitees": [],
+        })
+        root["invitees"].append({
+            "user_id": used_id,
+            "email": str(row.get("used_email") or f"用户#{used_id}"),
+            "registered_at": int(row.get("used_created_at") or 0),
+            "used_at": int(row.get("used_at") or 0),
+            "channel": str(row.get("used_channel") or ""),
+            "code": str(row.get("code") or ""),
+            "source": str(row.get("source") or "admin"),
+        })
+        root["invitee_count"] += 1
+    return list(roots.values())
 
 
 def revoke_invite(code: str) -> bool:

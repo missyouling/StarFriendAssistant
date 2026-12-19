@@ -29,6 +29,7 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 静态资源版本号：按文件内容 hash，改了就换 URL，
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
+    payload.setdefault("donate_qr_url", _donate_qr_url())
     payload.update(context)
     return templates.TemplateResponse(request, name, payload, status_code=status_code)
 
@@ -66,6 +67,16 @@ def _user_theme(request: Request) -> str:
         return user_settings.theme_for(int(user["id"]))
     except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
         return "orbital"
+
+
+def _donate_qr_url() -> str:
+    """Gate 10C：赞赏码图片 URL（管理员可选配置；未配置时页脚不展示入口）。"""
+    try:
+        from . import system_settings
+
+        return str(system_settings.get("donate_qr_url", "") or "").strip()
+    except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
+        return ""
 
 
 def _tunnel_online(request: Request) -> bool:

@@ -82,7 +82,7 @@ def test_home_routes_unbound_to_onboarding(client, helpers):
     # 热修 0.2.5：未绑定用户主动点击「服务状态」必须 200 展示扫码绑定二维码，绝不 303 回向导
     status = client.get("/app/status", follow_redirects=False)
     assert status.status_code == 200
-    assert 'class="qr-plate"' in status.text
+    assert 'id="deviceInfoPanel"' in status.text
 
 
 def test_home_routes_bound_to_status_and_connect_compat(client, helpers):
@@ -183,15 +183,16 @@ def test_status_page_matches_app_connect_hierarchy(client, helpers):
     assert 'id="taskStrip"' in body
     assert body.index('id="taskStrip"') < body.index('id="statusHero"')
     assert body.index('id="taskStrip"') < body.index('id="monitorPanel"')
-    # 远程升级 + 扫码绑定 / 重置凭证区，白色二维码底板保留
-    for marker in ('id="clientReleasePanel"', 'id="btnPushUpgrade"', 'id="qrBox"',
-                   'class="qr-plate"', 'action="/app/reconnect"'):
+    # Gate 10C：远程升级 + 紧凑设备信息卡（扫码绑定已迁至连接向导）
+    for marker in ('id="clientReleasePanel"', 'id="btnPushUpgrade"', 'id="deviceInfoPanel"',
+                   'action="/app/reconnect"'):
         assert marker in body, f"服务状态页缺少 {marker}"
+    assert 'id="qrBox"' not in body
     assert _inline_scripts(body) == []
     # /app/connect 兼容指向同一页面（票据每次签发不同，比较结构标记而非整页文本）
     legacy = client.get("/app/connect").text
     for marker in ('id="statusHero"', 'id="monitorPanel"', 'id="clientReleasePanel"',
-                   'id="qrBox"', 'id="taskStrip"'):
+                   'id="deviceInfoPanel"', 'id="taskStrip"'):
         assert marker in legacy, f"/app/connect 未指向服务状态页：缺少 {marker}"
     assert "连接与隧道" not in legacy
 

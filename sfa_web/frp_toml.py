@@ -38,7 +38,7 @@ def ensure_token(user_id: int) -> tuple[dict[str, Any], str]:
     device = tunnel.device_for(user_id)
     if not device:
         raise tunnel.TunnelError("尚未绑定设备")
-    token = str(device.get("tunnel_token_plain") or "")
+    token = tunnel.tunnel_token_of(device)
     if not token:
         token = tunnel.reset_tunnel_token(user_id)
         device = tunnel.device_for(user_id)

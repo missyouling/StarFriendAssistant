@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import codes, config, db, security, system_settings, tunnel, ui
+from .. import admin, codes, config, db, security, system_settings, tunnel, ui
 from . import deps
 
 router = APIRouter()
@@ -45,6 +45,10 @@ async def login(request: Request):
     ip = security.client_ip(request)
 
     if not security.limiter.allow("login-ip", ip or "-", 30, 3600):
+        return ui.render(request, "login.html", email=email,
+                         error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429,
+                         registration_enabled=system_settings.registration_policy()["registration_enabled"])
+    if not security.throttle("login", ip, email, 30, 3600):
         return ui.render(request, "login.html", email=email,
                          error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
@@ -109,6 +113,8 @@ async def register(request: Request):
         return fail("当前已关闭新用户注册，请联系管理员", 403)
     if not security.limiter.allow("register-ip", ip or "-", 20, 3600):
         return fail("尝试过于频繁，请稍后再试", 429)
+    if not security.throttle("register", ip, email, 20, 3600):
+        return fail("尝试过于频繁，请稍后再试", 429)
     if not security.valid_email(email):
         return fail("邮箱格式不正确")
     if not agree:
@@ -165,18 +171,29 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
             conn.execute("UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?",
                          (invite_id,))
         role = "admin" if email in cfg.admin_emails else "user"
+        stamp = db.now()
         user_id = conn.execute(
-            "INSERT INTO users(email, role, disclaimer_version, disclaimer_at, created_at) "
-            "VALUES (?,?,?,?,?)",
-            (email, role, cfg.disclaimer_version, db.now(), db.now()),
+            "INSERT INTO users(email, role, disclaimer_version, disclaimer_at,"
+            " disclaimer_accepted_at, created_at) VALUES (?,?,?,?,?,?)",
+            (email, role, cfg.disclaimer_version, stamp, stamp, stamp),
         ).lastrowid
         if invite_id:
             conn.execute(
                 "INSERT INTO invite_uses(invite_id, user_id, created_at) VALUES (?,?,?)",
-                (invite_id, user_id, db.now()),
+                (invite_id, user_id, stamp),
+            )
+            # Gate 10C：记录邀请码被谁在何时使用（裂变树数据源）
+            conn.execute(
+                "UPDATE invite_codes SET used_by_user_id = ?, used_at = ? WHERE id = ?",
+                (user_id, stamp, invite_id),
             )
 
     tunnel.allocate_port(user_id)
+    # Gate 10C：新用户注册自动签发 1 枚一次性专属邀请码
+    try:
+        admin.personal_invite(user_id)
+    except Exception:  # noqa: BLE001 - 签发失败不阻断注册
+        pass
     db.audit("user.register", actor_type="user", actor_id=user_id, target=email, ip=ip,
              detail=f"invite={invite}" if invite_required else "invite-free")
     return user_id

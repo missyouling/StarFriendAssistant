@@ -117,6 +117,63 @@ class RateLimiter:
 limiter = RateLimiter()
 
 
+class AccountRateLimiter:
+    """Gate 10C：按 IP + 账号双维度限频的轻量内存滑动窗口。
+
+    - 覆盖登录、注册、发验证码、UDID 提交与管理员写接口；
+    - 超限返回 False 并写入 `rate_limited` 审计日志（由调用方决定是否记）；
+    - 进程内实现，单实例部署足够。
+    """
+
+    def __init__(self) -> None:
+        self._hits: dict[tuple[str, str], list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, scope: str, ip: str, account: str, limit: int, window: int) -> bool:
+        if limit <= 0:
+            return True
+        moment = time.time()
+        keys = [(scope, f"ip:{ip or '-'}"), (scope, f"acct:{(account or '').lower() or '-'}")]
+        with self._lock:
+            # 先全部检查，任一维度超限即拒绝（不消费另一维度额度）
+            for full_key in keys:
+                hits = [t for t in self._hits.get(full_key, ()) if moment - t < window]
+                self._hits[full_key] = hits
+                if len(hits) >= limit:
+                    return False
+            for full_key in keys:
+                self._hits.setdefault(full_key, []).append(moment)
+            if len(self._hits) > 8192:
+                self._prune(moment)
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+    def _prune(self, moment: float) -> None:
+        for key in [k for k, v in self._hits.items() if not v or moment - v[-1] > 3600]:
+            self._hits.pop(key, None)
+
+
+account_limiter = AccountRateLimiter()
+
+
+def throttle(scope: str, ip: str, account: str, limit: int, window: int, *,
+             actor_id: int = 0) -> bool:
+    """统一入口：允许返回 True；超限记审计并返回 False。"""
+    if account_limiter.allow(scope, ip, account, limit, window):
+        return True
+    try:
+        from . import db
+
+        db.audit("rate_limited", actor_type="user", actor_id=int(actor_id or 0),
+                 target=scope, ip=ip or "", detail=f"limit={limit}/{window}s acct={account[:64]}")
+    except Exception:  # noqa: BLE001 - 审计失败不影响拒绝
+        pass
+    return False
+
+
 # ---------------------------------------------------------------- 请求信息
 
 def client_ip(request: Request) -> str:

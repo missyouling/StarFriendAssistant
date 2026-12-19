@@ -44,12 +44,19 @@ class UserSettingsPatch(BaseModel):
 
 @router.get("/settings/user")
 async def get_user_settings(request: Request):
-    """当前账号的用户设置（Web Cookie / App 设备令牌均可读）。"""
+    """当前账号的用户设置（Web Cookie / App 设备令牌均可读）。
+
+    Gate 10C：顺带懒签发并返回该账号的专属一次性邀请码（已用完即失效）。
+    """
     user = deps.actor_user(request)
     record = user_settings.get(user["id"])
+    try:
+        personal = admin.personal_invite(user["id"])
+    except Exception:  # noqa: BLE001 - 专属邀请码异常不影响设置读取
+        personal = {"code": "", "status": "active", "status_label": "未使用"}
     return ok(settings=record["settings"], value=record["settings"],
               revision=record["revision"], updated_at=record["updated_at"],
-              updated_by=record["updated_by"])
+              updated_by=record["updated_by"], personal_invite=personal)
 
 
 @router.patch("/settings/user")
@@ -99,6 +106,9 @@ async def get_admin_settings(request: Request):
 async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
     values = body.model_dump(exclude_unset=True)
     try:
         system_settings.update(values, actor_id=int(admin_user["id"]), source="admin")
@@ -161,16 +171,26 @@ class InviteCreateIn(BaseModel):
 
 
 @router.get("/admin/invites")
-async def list_invites(request: Request):
+async def list_invites(request: Request, status: str = "", source: str = ""):
     deps.require_admin(request)
-    items = admin.list_invites(limit=200)
-    return ok(items=items, total=len(items))
+    items = admin.list_invites(limit=200, status=status, source=source)
+    return ok(items=items, total=len(items), summary=admin.invite_summary(),
+              tree=admin.invite_tree())
+
+
+@router.get("/admin/invites/tree")
+async def invite_tree(request: Request):
+    deps.require_admin(request)
+    return ok(tree=admin.invite_tree(), summary=admin.invite_summary())
 
 
 @router.post("/admin/invites")
 async def create_invites(request: Request, body: InviteCreateIn):
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
     items = admin.create_invites(
         count=body.count, max_uses=body.max_uses, days=body.days,
         note=body.note, created_by=int(admin_user["id"]),

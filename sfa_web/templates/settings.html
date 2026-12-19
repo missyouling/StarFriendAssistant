@@ -16,28 +16,39 @@
               data-settings-tab="invites">邀请码管理</button>
       {% endif %}
     </div>
-    <span class="settings-status" id="settingsStatus" role="status" aria-live="polite">所有修改自动保存</span>
+    <span class="settings-status" id="settingsStatus" role="status" aria-live="polite">自动保存</span>
   </div>
 
   {# ---------------------------------------------------------------- 用户设置 #}
   <section class="settings-panel" id="panelUser" data-settings-panel="user">
+    <div class="settings-card" id="personalInviteCard">
+      <div class="settings-card-head">
+        <h3>我的专属邀请码</h3>
+        <span class="badge" id="personalInviteBadge">读取中…</span>
+      </div>
+      <div class="personal-invite-row">
+        <code class="personal-invite-code mono" id="personalInviteCode">—</code>
+        <button class="btn ghost sm" type="button" id="btnCopyPersonalInvite">复制</button>
+        <span class="hint" id="personalInviteStatus"></span>
+      </div>
+    </div>
+
     <div class="settings-card">
       <div class="settings-card-head">
         <h3>调试连接</h3>
-        <span class="hint">HDC 隧道地址与无线调试端口</span>
       </div>
       <div class="settings-grid two">
         <div class="settings-field">
           <label for="u-adb-host">调试地址</label>
           <input id="u-adb-host" type="text" maxlength="255" placeholder="127.0.0.1"
                  autocomplete="off" spellcheck="false">
-          <span class="tip">留空默认 127.0.0.1；无线调试或 HDC 隧道地址</span>
+          <span class="tip">留空默认 127.0.0.1</span>
         </div>
         <div class="settings-field">
           <label for="u-adb-port">无线调试端口</label>
           <input id="u-adb-port" type="number" min="1024" max="65535" step="1"
                  placeholder="42555" class="mono">
-          <span class="tip">范围 1024~65535，默认 42555</span>
+          <span class="tip">1024~65535</span>
         </div>
       </div>
     </div>
@@ -51,7 +62,7 @@
         <label class="setting-row" for="u-audio">
           <span class="setting-row-text">
             <span class="setting-row-title">音频长任务保活<i class="q" title="播放低音量底噪维持长时任务，保持隧道后台在线">?</i></span>
-            <span class="setting-row-desc">持续保持隧道在线，不打断视频与音乐</span>
+            <span class="setting-row-desc">保持隧道后台在线</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="u-audio">
@@ -71,7 +82,7 @@
         <label class="setting-row" for="u-reconnect">
           <span class="setting-row-text">
             <span class="setting-row-title">自动重连隧道<i class="q" title="断网或切换网络后自动恢复隧道">?</i></span>
-            <span class="setting-row-desc">断网或切换网络后自动恢复连接</span>
+            <span class="setting-row-desc">断网后自动恢复连接</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="u-reconnect">
@@ -84,7 +95,6 @@
     <div class="settings-card">
       <div class="settings-card-head">
         <h3>外观主题</h3>
-        <span class="hint">与顶栏主题按钮保持一致，并按账号同步</span>
       </div>
       <div class="theme-cards" role="radiogroup" aria-label="外观主题">
         <label class="theme-card" data-theme-card="orbital">
@@ -128,7 +138,7 @@
         </button>
       </div>
       <div class="drawer-body" id="vlmBody" hidden>
-      <p class="settings-card-desc">作物栏 / 地块视觉补定位使用；仅在原生定位失败时按需调用（每轮至多一次），模型结果仍须经过当前帧与新截图复核，未采纳不会增加任何补救点击。</p>
+      <p class="settings-card-desc">仅在原生定位失败时按需调用。</p>
       <div class="preset-row" role="group" aria-label="云端厂商预设">
         <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
                 data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
@@ -140,7 +150,7 @@
         <label class="setting-row" for="a-vlm-enabled">
           <span class="setting-row-text">
             <span class="setting-row-title">启用云端视觉 API</span>
-            <span class="setting-row-desc">开启并配置有效 Key 后，启动任务自动开启作物栏模型补定位</span>
+            <span class="setting-row-desc">开启后自动启用作物栏模型补定位</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="a-vlm-enabled">
@@ -199,12 +209,12 @@
         </button>
       </div>
       <div class="drawer-body" id="smtpBody" hidden>
-      <p class="settings-card-desc">用于登录 / 注册邮箱验证码与通知；数据库显式配置并启用后以数据库配置为准，未配置时兼容 .env 的 SFA_MAIL_MODE / SFA_SMTP_*。</p>
+      <p class="settings-card-desc">用于验证码与通知发信。</p>
       <div class="settings-rows">
         <label class="setting-row" for="a-smtp-enabled">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 SMTP 发信</span>
-            <span class="setting-row-desc">开启后验证码与通知走下方配置发信</span>
+            <span class="setting-row-desc">开启后走下方配置发信</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="a-smtp-enabled">
@@ -214,7 +224,7 @@
         <label class="setting-row" for="a-smtp-tls">
           <span class="setting-row-text">
             <span class="setting-row-title">使用 SSL/TLS</span>
-            <span class="setting-row-desc">默认 465 端口；关闭时按明文 / STARTTLS 协商</span>
+            <span class="setting-row-desc">默认 465 端口</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="a-smtp-tls">
@@ -272,7 +282,7 @@
         <label class="setting-row" for="a-reg-enabled">
           <span class="setting-row-text">
             <span class="setting-row-title">开放注册<i class="q" title="关闭后注册页提示禁用，后端直接 403 拒绝">?</i></span>
-            <span class="setting-row-desc">关闭后注册页隐藏表单，后端直接拒绝</span>
+            <span class="setting-row-desc">关闭后禁止新注册</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="a-reg-enabled">
@@ -282,7 +292,7 @@
         <label class="setting-row" for="a-invite-required">
           <span class="setting-row-text">
             <span class="setting-row-title">注册需要邀请码<i class="q" title="开启时必填并在注册事务内原子校验与核销">?</i></span>
-            <span class="setting-row-desc">开启后注册必须填写有效邀请码并原子核销次数</span>
+            <span class="setting-row-desc">注册必须填写有效邀请码</span>
           </span>
           <span class="toggle">
             <input type="checkbox" id="a-invite-required">
@@ -295,7 +305,13 @@
           <label for="a-max-parallel">最大并发任务数（1~50）</label>
           <input id="a-max-parallel" type="number" min="1" max="50" step="1"
                  class="mono" placeholder="20">
-          <span class="tip">默认 20，保存后实时生效；仍受 CPU/内存安全水位保护（高水位自动收缩到下限 4）</span>
+          <span class="tip">默认 20，实时生效</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-donate-url">赞赏码图片 URL</label>
+          <input id="a-donate-url" type="url" placeholder="https://… 或 /static/…"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">留空则隐藏赞赏入口</span>
         </div>
       </div>
     </div>
@@ -303,10 +319,24 @@
 
   {# ---------------------------------------------------------------- 邀请码管理 #}
   <section class="settings-panel" id="panelInvites" data-settings-panel="invites" hidden>
+    <div class="settings-card" id="inviteSummaryCard">
+      <div class="invite-summary" id="inviteSummary">
+        <span class="inv-sum"><b class="mono" id="invSumTotal">0</b><span>总计</span></span>
+        <span class="inv-sum"><b class="mono" id="invSumActive">0</b><span>可用</span></span>
+        <span class="inv-sum"><b class="mono" id="invSumUsed">0</b><span>已转化</span></span>
+      </div>
+      <div class="invite-filters" role="group" aria-label="邀请码状态筛选">
+        <button class="invite-filter on" type="button" data-inv-filter="">全部</button>
+        <button class="invite-filter" type="button" data-inv-filter="active">可用</button>
+        <button class="invite-filter" type="button" data-inv-filter="used">已用</button>
+        <button class="invite-filter" type="button" data-inv-filter="expired">已过期</button>
+        <button class="invite-filter" type="button" data-inv-filter="revoked">已撤销</button>
+      </div>
+    </div>
+
     <div class="settings-card">
       <div class="settings-card-head">
         <h3>生成邀请码</h3>
-        <span class="hint">批量生成、复制与撤销；支持永久有效</span>
       </div>
       <div class="invite-create">
         <div class="settings-field">
@@ -326,8 +356,8 @@
         </div>
         <div class="settings-field invite-note-field">
           <label for="inv-note">备注</label>
-          <input id="inv-note" type="text" maxlength="120" placeholder="可选，例如：朋友的手机">
-          <span class="tip">仅自己可见，便于区分用途</span>
+          <input id="inv-note" type="text" maxlength="120" placeholder="可选">
+          <span class="tip">可选</span>
         </div>
         <button class="btn primary" type="button" id="btn-create-invites">生成邀请码</button>
       </div>
@@ -353,6 +383,15 @@
           </thead>
           <tbody><tr><td colspan="6" class="empty-cell">读取邀请码…</td></tr></tbody>
         </table>
+      </div>
+    </div>
+
+    <div class="settings-card" id="fissionCard">
+      <div class="settings-card-head">
+        <h3>人员裂变树</h3>
+      </div>
+      <div class="fission-tree" id="fissionTree">
+        <p class="hint">暂无邀请记录</p>
       </div>
     </div>
   </section>

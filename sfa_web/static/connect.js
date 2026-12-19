@@ -1,4 +1,4 @@
-/* 服务状态页：绑定状态实时刷新（/api/v1/link/status）+ 二维码有效期倒计时。
+/* 服务状态页：绑定状态实时刷新（/api/v1/link/status）+ 二维码有效期倒计时（如页面含 qrBox）。
  * 外置脚本，遵守 CSP script-src 'self'；不依赖返回体的 ok 字段，只看 online 布尔。
  */
 (function () {
@@ -7,31 +7,31 @@
   var box = document.getElementById('qrBox');
   var badge = document.getElementById('stateBadge');
   var seen = document.getElementById('lastSeen');
-  if (!box) return;
+  if (!badge && !seen && !box) return;
 
-  var expires = parseInt(box.getAttribute('data-expires'), 10) || 0;
-  var clock = document.getElementById('countdown');
-  var refresh = document.getElementById('qrRefresh');
-  var done = false;
-
-  function pad(n) { return n < 10 ? '0' + n : '' + n; }
-
-  function tick() {
-    var secs = expires - Math.floor(Date.now() / 1000);
-    if (secs <= 0) {
-      if (clock) clock.textContent = '已过期';
-      if (refresh) { refresh.hidden = false; }
-      if (!done) {
-        done = true;
-        clearInterval(timer);
+  // Gate 10C：扫码绑定二维码已迁至连接向导；状态页无 qrBox 时仍正常轮询绑定状态
+  if (box) {
+    var expires = parseInt(box.getAttribute('data-expires'), 10) || 0;
+    var clock = document.getElementById('countdown');
+    var refresh = document.getElementById('qrRefresh');
+    var done = false;
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+    var tick = function () {
+      var secs = expires - Math.floor(Date.now() / 1000);
+      if (secs <= 0) {
+        if (clock) clock.textContent = '已过期';
+        if (refresh) { refresh.hidden = false; }
+        if (!done) {
+          done = true;
+          clearInterval(timer);
+        }
+        return;
       }
-      return;
-    }
-    if (clock) clock.textContent = pad(Math.floor(secs / 60)) + ':' + pad(secs % 60);
+      if (clock) clock.textContent = pad(Math.floor(secs / 60)) + ':' + pad(secs % 60);
+    };
+    tick();
+    var timer = setInterval(tick, 1000);
   }
-
-  tick();
-  var timer = setInterval(tick, 1000);
 
   function setText(id, text) {
     var el = document.getElementById(id);

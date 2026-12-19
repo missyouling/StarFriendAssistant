@@ -38,7 +38,7 @@
   function paintStatus(text, kind) {
     var el = $('settingsStatus');
     if (!el) { return; }
-    el.textContent = text || '所有修改自动保存';
+    el.textContent = text || '自动保存';
     el.className = 'settings-status' + (kind ? ' ' + kind : '');
   }
   function flashStatus(text, kind) {
@@ -47,7 +47,7 @@
     statusTimer = setTimeout(function () {
       var el = $('settingsStatus');
       if (el && el.classList.contains('ok')) {
-        paintStatus('所有修改自动保存', '');
+        paintStatus('自动保存', '');
       }
     }, 2600);
   }
@@ -91,6 +91,34 @@
     paintThemeCards(s.theme === 'daylight' ? 'daylight' : 'orbital');
   }
 
+  var personalInviteCode = '';
+  function paintPersonalInvite(info) {
+    var codeEl = $('personalInviteCode');
+    var badge = $('personalInviteBadge');
+    var status = $('personalInviteStatus');
+    personalInviteCode = String(info.code || '');
+    if (codeEl) { codeEl.textContent = personalInviteCode || '—'; }
+    var used = info.status === 'used';
+    if (badge) {
+      badge.textContent = used ? '已使用' : '未使用';
+      badge.className = 'badge ' + (used ? '' : 'ok');
+    }
+    if (status) {
+      status.textContent = info.status_label || (used ? '已使用' : '未使用');
+    }
+  }
+
+  function bindPersonalInvite() {
+    var btn = $('btnCopyPersonalInvite');
+    if (!btn) { return; }
+    btn.addEventListener('click', function () {
+      if (!personalInviteCode) { return; }
+      copyText(personalInviteCode, function (ok) {
+        flashStatus(ok ? '已复制专属邀请码' : '复制失败，请手动复制', ok ? 'ok' : 'danger');
+      });
+    });
+  }
+
   function loadUser() {
     api('/api/v1/settings/user').then(function (r) {
       var d = r.body || {};
@@ -100,7 +128,8 @@
       }
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
-      paintStatus(userRev > 0 ? ('已保存 · 修订 ' + userRev) : '所有修改自动保存', userRev > 0 ? 'ok' : '');
+      paintPersonalInvite(d.personal_invite || {});
+      paintStatus(userRev > 0 ? ('已保存 · 修订 ' + userRev) : '自动保存', userRev > 0 ? 'ok' : '');
     }).catch(function () {
       paintStatus('网络异常，未读取到设置', 'danger');
     });
@@ -295,6 +324,7 @@
     if ($('a-reg-enabled')) { $('a-reg-enabled').checked = s.registration_enabled !== false; }
     if ($('a-invite-required')) { $('a-invite-required').checked = s.invite_required !== false; }
     if ($('a-max-parallel')) { $('a-max-parallel').value = s.max_parallel_tasks || 20; }
+    if ($('a-donate-url')) { $('a-donate-url').value = s.donate_qr_url || ''; }
   }
 
   function paintAdminAll(s) {
@@ -481,6 +511,7 @@
     bindAutoField('a-reg-enabled', 'registration_enabled', 'bool');
     bindAutoField('a-invite-required', 'invite_required', 'bool');
     bindAutoField('a-max-parallel', 'max_parallel_tasks', 'int');
+    bindAutoField('a-donate-url', 'donate_qr_url', 'text');
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
     if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }
@@ -523,12 +554,66 @@
     el.className = 'invite-result' + (kind ? ' ' + kind : '');
   }
 
+  var inviteItems = [];
+  var inviteFilter = '';
+
+  function paintSummary(summary) {
+    summary = summary || {};
+    if ($('invSumTotal')) { $('invSumTotal').textContent = String(summary.total || 0); }
+    if ($('invSumActive')) { $('invSumActive').textContent = String(summary.active || 0); }
+    if ($('invSumUsed')) { $('invSumUsed').textContent = String(summary.used || 0); }
+  }
+
+  function paintFissionTree(tree) {
+    var host = $('fissionTree');
+    if (!host) { return; }
+    if (!tree || !tree.length) {
+      host.innerHTML = '<p class="hint">暂无邀请记录</p>';
+      return;
+    }
+    function fmtDate(ts) {
+      var n = Number(ts) || 0;
+      if (!n) { return ''; }
+      var d = new Date(n * 1000);
+      if (isNaN(d.getTime())) { return ''; }
+      function pad(v) { return v < 10 ? '0' + v : '' + v; }
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+    function channelText(ch) {
+      if (ch === 'app') { return 'App'; }
+      if (ch === 'frp') { return 'frp助手'; }
+      return '未选择';
+    }
+    host.innerHTML = tree.map(function (root) {
+      var children = (root.invitees || []).map(function (it) {
+        var date = fmtDate(it.registered_at);
+        return '<div class="fission-node child">' +
+          '<span class="fission-email">' + esc(it.email) + '</span>' +
+          '<span class="fission-meta">' + esc(date) + ' · ' + esc(channelText(it.channel)) + '</span>' +
+          '</div>';
+      }).join('');
+      return '<div class="fission-root">' +
+        '<div class="fission-node parent">' +
+        '<span class="fission-email">' + esc(root.owner_email) + '</span>' +
+        '<span class="fission-meta">邀请 ' + Number(root.invitee_count || 0) + ' 人</span>' +
+        '</div>' + children + '</div>';
+    }).join('');
+  }
+
+  function applyInviteFilter() {
+    var list = inviteItems;
+    if (inviteFilter) {
+      list = inviteItems.filter(function (it) { return it.status === inviteFilter; });
+    }
+    paintInvites(list);
+  }
+
   function paintInvites(items) {
     var body = document.querySelector('#invites-table tbody');
     var badge = $('inviteListBadge');
     if (!body) { return; }
     if (!items || !items.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty-cell">还没有邀请码，点击「生成邀请码」创建。</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="empty-cell">没有符合条件的邀请码</td></tr>';
       if (badge) { badge.textContent = '共 0 个'; badge.className = 'badge'; }
       return;
     }
@@ -562,7 +647,10 @@
         if (badge) { badge.textContent = r.status === 403 ? '需要管理员权限' : '读取失败'; badge.className = 'badge danger'; }
         return;
       }
-      paintInvites(d.items || []);
+      inviteItems = d.items || [];
+      paintSummary(d.summary || {});
+      paintFissionTree(d.tree || []);
+      applyInviteFilter();
     }).catch(function () {
       var badge = $('inviteListBadge');
       if (badge) { badge.textContent = '网络异常'; badge.className = 'badge danger'; }
@@ -593,6 +681,15 @@
   }
 
   function bindInvites() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-inv-filter]'), function (btn) {
+      btn.addEventListener('click', function () {
+        inviteFilter = btn.getAttribute('data-inv-filter') || '';
+        Array.prototype.forEach.call(document.querySelectorAll('[data-inv-filter]'), function (b) {
+          b.classList.toggle('on', b === btn);
+        });
+        applyInviteFilter();
+      });
+    });
     var table = $('invites-table');
     if (!table) { return; }
     table.addEventListener('click', function (ev) {
@@ -643,6 +740,7 @@
     bindUser();
     bindAdmin();
     bindInvites();
+    bindPersonalInvite();
     bindSync();
     loadUser();
     Array.prototype.forEach.call(document.querySelectorAll('[data-settings-tab]'), function (b) {
