@@ -26,6 +26,8 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 彻底消除「/app/status 说在线、/app/farm 说离线」的分裂。
     payload.setdefault("tunnel_online", _tunnel_online(request))
     payload.setdefault("user_theme", _user_theme(request))
+    payload.setdefault("theme_pref", _theme_pref(request))
+    payload.setdefault("user_channel", _user_channel(request))
     # 静态资源版本号：按文件内容 hash，改了就换 URL，
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
@@ -67,6 +69,32 @@ def _user_theme(request: Request) -> str:
         return user_settings.theme_for(int(user["id"]))
     except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
         return "orbital"
+
+
+def _theme_pref(request: Request) -> str:
+    """Gate 11B：主题偏好原值（orbital / daylight / auto），供 data-theme-pref 注入。"""
+    try:
+        from . import user_settings
+        from .routes import deps
+        user = deps.current_user(request)
+        if not user:
+            return "orbital"
+        return user_settings.theme_pref(int(user["id"]))
+    except Exception:  # noqa: BLE001
+        return "orbital"
+
+
+def _user_channel(request: Request) -> str:
+    """Gate 11B：当前账号生效通道（app / frp / ''），供设置页 frp 适配使用。"""
+    try:
+        from . import channels
+        from .routes import deps
+        user = deps.current_user(request)
+        if not user:
+            return ""
+        return channels.channel_of(int(user["id"]))
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _donate_qr_url() -> str:

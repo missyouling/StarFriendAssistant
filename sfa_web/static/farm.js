@@ -93,6 +93,18 @@
     return 0;
   }
 
+  /* Gate 11B：自定义作物名称输入框的可编辑性。
+   * 对齐 origin/main：只有选中「自定义作物」时才允许填写新品种名称；但 Web 端旧逻辑在
+   * fillForm / 初次加载时把输入框永久置灰（disabled），用户误以为输入框坏了。
+   * 现在改为：输入框始终可编辑（选中「自定义作物」或正在输入时都保持可编辑），
+   * 仅以 placeholder 与提示文案引导「先输入名称再采集播种图标」的顺序。 */
+  function syncCustomInput() {
+    var el = $('f-custom');
+    if (!el) { return; }
+    el.disabled = false;
+    el.removeAttribute('disabled');
+  }
+
   function onCropChange() {
     var sel = $('f-crop');
     var opt = sel.options[sel.selectedIndex];
@@ -103,7 +115,7 @@
       $('f-minutes').value = def;
     }
     var isCustom = opt.value === customLabel;
-    $('f-custom').disabled = !isCustom;
+    syncCustomInput();
     if (isCustom) { $('f-custom').focus(); }
     save();
   }
@@ -122,7 +134,7 @@
     $('f-order-interval').value = v.order_interval_ms || 600;
     $('o-order-auto').checked = v.order_auto_submit !== false;
     $('f-custom').value = v.custom_name || '';
-    $('f-custom').disabled = (v.crop !== customLabel);
+    syncCustomInput();
     $('o-device-batch').checked = v.device_batch !== false;
     $('o-auto-open').checked = v.auto_open !== false;
     $('o-auto-recover').checked = v.auto_recover !== false;
@@ -395,6 +407,14 @@
       toast('校准模块未加载，请刷新页面', 'err');
       return;
     }
+    // Gate 11B：对齐 origin/main 的「先输入名称再采集」顺序 —— 自定义作物必须已有名称
+    var crop = $('f-crop') ? $('f-crop').value : '';
+    var customName = $('f-custom') ? $('f-custom').value.trim() : '';
+    if (crop === customLabel && !customName) {
+      toast('请先输入自定义作物名称，再采集播种图标', 'err');
+      if ($('f-custom')) { $('f-custom').focus(); }
+      return;
+    }
     toast('正在截取手机作物栏…');
     window.SfaCalibrate.seed();
   }
@@ -440,6 +460,22 @@
       // Gate 9C：输入框失焦（blur）即自动静默保存，与 App 设置一致
       $(id).addEventListener('blur', function () { save(); });
     });
+    // Gate 11B：在自定义名称框直接输入新品种名时，自动把循环作物切到「自定义作物」
+    if ($('f-custom')) {
+      $('f-custom').addEventListener('input', function () {
+        var name = this.value.trim();
+        var sel = $('f-crop');
+        if (!sel) { return; }
+        if (name && sel.value !== customLabel) {
+          sel.value = customLabel;
+          if (!$('f-minutes').value) { $('f-minutes').value = 60; }
+        }
+        if ($('seed-state')) {
+          $('seed-state').textContent = name || (sel.value === customLabel ? customLabel : '请选择作物');
+        }
+      });
+    }
+    syncCustomInput();
     ['o-device-batch', 'o-auto-open', 'o-auto-recover', 'o-close-star',
      'o-slow-mode', 'o-order-auto', 'o-grid-beta', 'o-cloud-vlm'].forEach(function (id) {
       var el = $(id);

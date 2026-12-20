@@ -18,10 +18,22 @@ DEFAULTS: dict[str, Any] = {
     "keep_alive_audio": True,
     "keep_alive_location": False,
     "auto_reconnect": True,
-    "theme": "orbital",          # orbital（星穹温室）/ daylight（鸿蒙晴昼）
+    "theme": "orbital",          # orbital（星穹温室）/ daylight（鸿蒙晴昼）/ auto（自动日夜）
 }
 BOOL_KEYS = {"keep_alive_audio", "keep_alive_location", "auto_reconnect"}
-THEMES = {"orbital", "daylight"}
+THEMES = {"orbital", "daylight", "auto"}
+# 自动日夜主题的时段：06:00~18:59 浅色（daylight），19:00~05:59 深色（orbital）
+AUTO_DAY_START_HOUR = 6
+AUTO_DAY_END_HOUR = 19
+
+
+def auto_theme_for_hour(hour: int) -> str:
+    """Gate 11B：按本地小时数换算自动主题（白天浅色 / 夜间深色）。"""
+    try:
+        h = int(hour) % 24
+    except (TypeError, ValueError):
+        h = 0
+    return "daylight" if AUTO_DAY_START_HOUR <= h < AUTO_DAY_END_HOUR else "orbital"
 
 
 def _row(user_id: int) -> dict[str, Any] | None:
@@ -63,7 +75,7 @@ def _validate(raw: dict[str, Any]) -> dict[str, Any]:
     if "theme" in raw and raw["theme"] is not None:
         theme = str(raw["theme"]).strip()
         if theme not in THEMES:
-            raise ValueError("外观主题只能是 orbital 或 daylight")
+            raise ValueError("外观主题只能是 orbital、daylight 或 auto")
         cleaned["theme"] = theme
     return cleaned
 
@@ -139,11 +151,30 @@ def patch(user_id: int, values: dict[str, Any], *, source: str = "web") -> dict[
 
 
 def theme_for(user_id: int | None) -> str:
-    """模板首屏主题：已登录按用户设置（缺省 orbital）。"""
+    """模板首屏主题：已登录按用户设置（缺省 orbital）。
+
+    Gate 11B：auto 模式下按服务器本地时间换算实际主题，并把偏好值写回 data-theme-pref
+    由前端 theme-boot.js / topbar.js 继续按本地小时滚动切换。
+    """
     if not user_id:
         return "orbital"
     try:
         theme = str(get(int(user_id))["settings"].get("theme") or "orbital")
     except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
+        return "orbital"
+    if theme == "auto":
+        import time
+
+        return auto_theme_for_hour(time.localtime().tm_hour)
+    return theme if theme in THEMES else "orbital"
+
+
+def theme_pref(user_id: int | None) -> str:
+    """用户主题偏好原值（orbital / daylight / auto）。"""
+    if not user_id:
+        return "orbital"
+    try:
+        theme = str(get(int(user_id))["settings"].get("theme") or "orbital")
+    except Exception:  # noqa: BLE001
         return "orbital"
     return theme if theme in THEMES else "orbital"

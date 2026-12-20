@@ -27,7 +27,7 @@ from sfa_web.adapter import runner as runner_module
 from sfa_web.adapter.runner import TaskManager, TaskSession
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "tests" / "fixtures"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def _text(path: Path) -> str:
@@ -604,7 +604,7 @@ def test_wait_over_sixty_seconds_respects_close_star_switch(tmp_path, monkeypatc
 # ================================================================ 6) 订单识别热点优化
 def _vision(cache_path=None):
     mod = _orders_module()
-    return mod.OrderVision(ROOT / "assets" / "orders", cache_path=cache_path)
+    return mod.OrderVision(ROOT / "sfa_web" / "assets" / "orders", cache_path=cache_path)
 
 
 def test_scale_cache_persists_across_instances(tmp_path):

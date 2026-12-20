@@ -34,22 +34,39 @@
     el.className = 'hint' + (kind ? ' ' + kind : '');
   }
 
+  /* Gate 11B：保存状态胶囊改为瞬时提示 —— 平时隐藏，仅修改保存成功后显示，约 2.5 秒后平滑淡出。 */
   var statusTimer = null;
   function paintStatus(text, kind) {
     var el = $('settingsStatus');
     if (!el) { return; }
-    el.textContent = text || '自动保存';
+    el.textContent = text || '';
     el.className = 'settings-status' + (kind ? ' ' + kind : '');
+    el.hidden = !text;
+    if (text) { el.classList.remove('fade-out'); }
   }
-  function flashStatus(text, kind) {
-    paintStatus(text || '已自动保存', kind || 'ok');
+  function hideStatus() {
+    var el = $('settingsStatus');
+    if (!el) { return; }
+    el.classList.add('fade-out');
     clearTimeout(statusTimer);
     statusTimer = setTimeout(function () {
-      var el = $('settingsStatus');
-      if (el && el.classList.contains('ok')) {
-        paintStatus('自动保存', '');
+      el.hidden = true;
+      el.classList.remove('fade-out');
+      el.textContent = '';
+      el.className = 'settings-status';
+    }, 320);
+  }
+  function flashStatus(text, kind) {
+    paintStatus(text || '已保存', kind || 'ok');
+    var el = $('settingsStatus');
+    if (el) { el.classList.remove('fade-out'); }
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () {
+      var node = $('settingsStatus');
+      if (node && node.classList.contains('ok')) {
+        hideStatus();
       }
-    }, 2600);
+    }, 2500);
   }
 
   function fmtTime(seconds) {
@@ -69,8 +86,14 @@
   /* ================================================================ 用户设置 */
   var userRev = 0;
 
+  /* Gate 11B：三态主题卡片（orbital / daylight / auto），与顶栏图标双向联动 */
+  function normalizeTheme(value) {
+    if (value === 'daylight' || value === 'auto') { return value; }
+    return 'orbital';
+  }
+
   function paintThemeCards(theme) {
-    var value = theme === 'daylight' ? 'daylight' : 'orbital';
+    var value = normalizeTheme(theme);
     if ($('u-theme')) { $('u-theme').value = value; }
     var cards = document.querySelectorAll('[data-theme-card]');
     Array.prototype.forEach.call(cards, function (card) {
@@ -88,14 +111,13 @@
     if ($('u-audio')) { $('u-audio').checked = !!s.keep_alive_audio; }
     if ($('u-location')) { $('u-location').checked = !!s.keep_alive_location; }
     if ($('u-reconnect')) { $('u-reconnect').checked = !!s.auto_reconnect; }
-    paintThemeCards(s.theme === 'daylight' ? 'daylight' : 'orbital');
+    paintThemeCards(normalizeTheme(s.theme));
   }
 
   var personalInviteCode = '';
   function paintPersonalInvite(info) {
     var codeEl = $('personalInviteCode');
     var badge = $('personalInviteBadge');
-    var status = $('personalInviteStatus');
     personalInviteCode = String(info.code || '');
     if (codeEl) { codeEl.textContent = personalInviteCode || '—'; }
     var used = info.status === 'used';
@@ -103,9 +125,25 @@
       badge.textContent = used ? '已使用' : '未使用';
       badge.className = 'badge ' + (used ? '' : 'ok');
     }
-    if (status) {
-      status.textContent = info.status_label || (used ? '已使用' : '未使用');
+  }
+
+  /* Gate 11B：通道 B（frp助手）时，音频/定位长任务保活置灰禁用并给出提示 */
+  function applyChannelAdaptation() {
+    var root = $('panelUser');
+    var channel = root ? (root.getAttribute('data-channel') || '') : '';
+    if (!channel && document.documentElement) {
+      channel = document.documentElement.getAttribute('data-user-channel') || '';
     }
+    var isFrp = channel === 'frp';
+    var hint = $('frpKeepAliveHint');
+    if (hint) { hint.hidden = !isFrp; }
+    ['u-audio', 'u-location'].forEach(function (id) {
+      var el = $(id);
+      if (!el) { return; }
+      el.disabled = isFrp;
+      var row = el.closest ? el.closest('.setting-row') : null;
+      if (row) { row.classList.toggle('disabled', isFrp); }
+    });
   }
 
   function bindPersonalInvite() {
@@ -129,7 +167,8 @@
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
       paintPersonalInvite(d.personal_invite || {});
-      paintStatus(userRev > 0 ? ('已保存 · 修订 ' + userRev) : '自动保存', userRev > 0 ? 'ok' : '');
+      // Gate 11B：加载完成后胶囊保持隐藏（仅保存成功后瞬时提示）
+      paintStatus('', '');
     }).catch(function () {
       paintStatus('网络异常，未读取到设置', 'danger');
     });
@@ -148,7 +187,7 @@
       }
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
-      flashStatus('已自动保存 · 修订 ' + userRev, 'ok');
+      flashStatus('已保存 · 修订 ' + userRev, 'ok');
     }).catch(function () {
       paintStatus('网络异常，未保存', 'danger');
     });
@@ -179,6 +218,7 @@
       var el = $(id);
       if (!el) { return; }
       el.addEventListener('change', function () {
+        if (el.disabled) { return; }
         var patch = {};
         patch[map[id]] = !!el.checked;
         saveUser(patch);
@@ -190,17 +230,19 @@
       if (!input) { return; }
       input.addEventListener('change', function () {
         if (!input.checked) { return; }
-        var value = card.getAttribute('data-theme-card') === 'daylight' ? 'daylight' : 'orbital';
+        var value = normalizeTheme(card.getAttribute('data-theme-card'));
         paintThemeCards(value);
         if (window.SfaTheme) { window.SfaTheme.apply(value); }
         saveUser({ theme: value });
       });
     });
-    // 顶栏主题按钮切换时，设置页主题卡片同步
+    // 顶栏主题按钮切换时，设置页主题卡片同步（Gate 11B：按偏好值 pref 联动，含 auto）
     document.addEventListener('sfa-theme-change', function (ev) {
-      var value = ev && ev.detail && ev.detail.theme === 'daylight' ? 'daylight' : 'orbital';
-      paintThemeCards(value);
+      var pref = ev && ev.detail && ev.detail.pref;
+      if (!pref && window.SfaTheme && window.SfaTheme.current) { pref = window.SfaTheme.current(); }
+      paintThemeCards(normalizeTheme(pref));
     });
+    applyChannelAdaptation();
   }
 
   /* ================================================================ 三个独立标签页 */

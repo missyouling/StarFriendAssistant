@@ -194,6 +194,17 @@
       notify('请先选择循环作物，再采集该作物的图标', true);
       return;
     }
+    // Gate 11B：自定义作物必须先在名称框输入名称（对齐 origin/main「先命名再采集」顺序）
+    var display = crop;
+    if (crop === '自定义作物') {
+      var customName = ($('f-custom') && $('f-custom').value.trim()) || '';
+      if (!customName) {
+        notify('请先输入自定义作物名称，再采集播种图标', true);
+        if ($('f-custom')) { $('f-custom').focus(); }
+        return;
+      }
+      display = customName;
+    }
     notify('正在截取手机作物栏画面…');
     api('/api/v1/calibrate/seed/begin', { method: 'POST', body: {} }).then(function (r) {
       if (!r.body || !r.body.ok) {
@@ -203,8 +214,8 @@
       seedState.sessionId = r.body.session_id;
       seedState.size = r.body.size;
       seedState.point = null;
-      renderSeed(r.body.image, crop, r.body.hint);
-      notify('请点击作物栏中「' + crop + '」图标的中心');
+      renderSeed(r.body.image, display, r.body.hint);
+      notify('请点击作物栏中「' + display + '」图标的中心');
     });
   }
 

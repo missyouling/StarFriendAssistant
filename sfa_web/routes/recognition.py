@@ -55,6 +55,18 @@ def _icons_module():
 # 已废弃的页面基准（抖音评论区不再属于云控流程）：接口与重新识别一律跳过。
 DEPRECATED_PAGE_KEYS = frozenset({"douyin-comments"})
 
+# Gate 11B：隧道未连接时给用户的友好提示（绝不把 RuntimeError: tconn ... 技术栈直接甩给用户）
+TUNNEL_OFFLINE_MESSAGE = "当前手机隧道未连接，请先在『连接向导』完成绑定并启动隧道后再读取设备模板"
+
+
+def _is_tunnel_error(exc: BaseException) -> bool:
+    """判断设备打开失败是否属于「隧道未连接」类可预期状态。"""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    hints = ("tconn", "连接隧道失败", "connect failed", "connect server failed",
+             "device not founded", "not found", "need connect-key", "devicenotready",
+             "tunnel", "连接失败", "未连接")
+    return any(hint in text for hint in hints)
+
 
 def _make_preflight_probe():
     """最小替身：暴露 device_preflight 所需的 FarmRunner 只读方法（含 navigation）。
@@ -102,9 +114,16 @@ async def icons_list(request: Request):
             finally:
                 dev.close()
         except Exception as exc:  # noqa: BLE001 - 未连接时仍返回清单
-            return ok(items=items, device_connected=False,
+            if _is_tunnel_error(exc):
+                # Gate 11B：拦截原始技术报错，改为简洁友好的未连接提示
+                return ok(items=items, device_connected=False, tunnel_offline=True,
+                          friendly_message=TUNNEL_OFFLINE_MESSAGE,
+                          warning=TUNNEL_OFFLINE_MESSAGE)
+            return ok(items=items, device_connected=False, tunnel_offline=False,
+                      friendly_message="",
                       warning=f"{type(exc).__name__}: {exc}")
-    return ok(items=items, device_connected=device_row is not None)
+    return ok(items=items, device_connected=device_row is not None,
+              tunnel_offline=False, friendly_message="")
 
 
 # ---------------------------------------------------------------- 新设备体检

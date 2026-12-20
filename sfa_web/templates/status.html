@@ -47,12 +47,12 @@
     </div>
   </section>
 
-  <section class="panel" id="monitorPanel">
+  <section class="panel" id="monitorPanel" data-online="{{ '1' if status.online else '0' }}">
     <div class="panel-head">
       <h2>实时监测</h2>
       <span class="spacer"></span>
       <span class="hint mono" id="monPhase">阶段：--</span>
-      <span class="hint mono" id="monSession">本次时长 00:00:00</span>
+      <span class="hint mono" id="monSession">本次时长 {{ '00:00:00' if status.online else '--' }}</span>
     </div>
     <div class="panel-body">
       <div class="monitor-plots">
@@ -78,38 +78,39 @@
           </div>
         </div>
       </div>
+      {# Gate 11B：未连接隧道前实时监测全部为空态（-- 与空画布），不展示虚假的 0 / 100% #}
       <div class="kpi-grid kpi-five">
         <div class="kpi">
           <span class="kpi-label">本次时长</span>
-          <span class="kpi-value mono" id="monSessionValue">00:00:00</span>
+          <span class="kpi-value mono" id="monSessionValue">{{ '00:00:00' if status.online else '--' }}</span>
         </div>
         <div class="kpi">
           <span class="kpi-label">累计时长</span>
-          <span class="kpi-value mono" id="monTotal">00:00:00</span>
+          <span class="kpi-value mono" id="monTotal">{{ '00:00:00' if status.online else '--' }}</span>
         </div>
         <div class="kpi">
           <span class="kpi-label">下行流量</span>
-          <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">—</span>
+          <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">{{ '0 B' if status.online else '--' }}</span>
         </div>
         <div class="kpi">
           <span class="kpi-label">累计流量</span>
-          <span class="kpi-value mono" id="monDown">0 B</span>
+          <span class="kpi-value mono" id="monDown">{{ '0 B' if status.online else '--' }}</span>
         </div>
         <div class="kpi">
           <span class="kpi-label">内存占用</span>
-          <span class="kpi-value mono" id="monMem">0.0 MB</span>
+          <span class="kpi-value mono" id="monMem">{{ '0.0 MB' if status.online else '--' }}</span>
         </div>
       </div>
-      <p class="monitor-note mono" id="hbWindow">最近 0 次心跳</p>
+      <p class="monitor-note mono" id="hbWindow">{{ '最近 0 次心跳' if status.online else '隧道未连接，连接后将展示实时监测数据' }}</p>
     </div>
   </section>
 
   <div class="status-bottom">
-    <section class="panel" id="clientReleasePanel">
+    <section class="panel" id="clientReleasePanel" data-bound="{{ '1' if bound else '0' }}" data-channel="{{ channel or '' }}">
       <div class="panel-head">
         <h2>客户端版本与远程升级</h2>
         <span class="spacer"></span>
-        <span class="badge" id="relBadge">--</span>
+        <span class="badge" id="relBadge">{{ '不适用' if channel == 'frp' else '--' }}</span>
       </div>
       <div class="panel-body">
         <div class="meta"><span>服务端最新包</span><span id="relLatest">读取中…</span></div>
@@ -121,7 +122,7 @@
         </div>
         <div class="row release-row">
           <button class="btn primary-solid" type="button" id="btnPushUpgrade">推送最新客户端到手机</button>
-          <span class="hint" id="relHint"></span>
+          <span class="hint" id="relHint">{{ 'frp助手无需无线推送升级' if channel == 'frp' else '' }}</span>
         </div>
       </div>
     </section>
@@ -140,7 +141,8 @@
         <div class="meta"><span>当前通道</span><span id="deviceChannel">{{ channel_label }}</span></div>
         <div class="meta"><span>最近心跳</span><span id="lastSeen">{{ last_seen_text }}</span></div>
         <div class="meta"><span>穿透端口</span><span class="mono" id="devicePort">{{ device_port if device_port else '—' }}</span></div>
-        <form method="post" action="/app/reconnect" class="reconnect-form" id="unbindForm" data-confirm-unbind>
+        {# Gate 11B：未绑定任何隧道时隐藏「解除绑定」，仅已绑定时显示 #}
+        <form method="post" action="/app/reconnect" class="reconnect-form" id="unbindForm" data-confirm-unbind{% if not bound %} hidden{% endif %}>
           <button class="btn danger" type="submit" id="btnUnbind">解除绑定</button>
         </form>
       </div>

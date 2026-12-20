@@ -54,12 +54,13 @@
           </div>
           <div class="field">
             <label for="f-custom">自定义作物名称</label>
-            <input type="text" id="f-custom" maxlength="30" placeholder="自定义作物名称">
+            <input type="text" id="f-custom" maxlength="30" placeholder="选择「自定义作物」后可输入名称">
+            <span class="tip" id="custom-tip">先输入名称再采集播种图标</span>
           </div>
           <div class="field">
             <label>播种图标</label>
             <button class="btn ghost" id="btn-capture">采集播种图标</button>
-            <span class="tip" id="seed-tip">采集后用于识别作物栏位置</span>
+            <span class="tip" id="seed-tip">先输入名称再采集，用于识别作物栏位置</span>
           </div>
         </div>
       </div>
@@ -88,7 +89,7 @@
         <div class="farm-rows">
           <label class="setting-row" for="o-order-auto">
             <span class="setting-row-text">
-              <span class="setting-row-title">自动提交订单<i class="q" title="关闭后只清点与读倒计时，绝不提交订单">?</i></span>
+              <span class="setting-row-title">自动提交订单<i class="q" data-tip="关闭后只清点与读倒计时，绝不提交订单" aria-label="关闭后只清点与读倒计时，绝不提交订单">?</i></span>
               <span class="setting-row-desc">关闭后只清点与读倒计时，不提交订单</span>
             </span>
             <span class="toggle">
@@ -112,7 +113,7 @@
       <div class="farm-rows farm-rows-grid">
         <label class="setting-row" for="o-device-batch">
           <span class="setting-row-text">
-            <span class="setting-row-title">设备端批量点击<i class="q" title="一条命令最多 24 次；暂停在本组结束后生效">?</i></span>
+            <span class="setting-row-title">设备端批量点击<i class="q" data-tip="一条命令最多 24 次；暂停在本组结束后生效" aria-label="一条命令最多 24 次；暂停在本组结束后生效">?</i></span>
             <span class="setting-row-desc">一条命令最多 24 次；暂停在本组结束后生效</span>
           </span>
           <span class="toggle">
@@ -122,7 +123,7 @@
         </label>
         <label class="setting-row" for="o-auto-open">
           <span class="setting-row-text">
-            <span class="setting-row-title">自动打开鸿蒙星空<i class="q" title="需要手机解锁">?</i></span>
+            <span class="setting-row-title">自动打开鸿蒙星空<i class="q" data-tip="需要手机解锁" aria-label="需要手机解锁">?</i></span>
             <span class="setting-row-desc">需要手机解锁</span>
           </span>
           <span class="toggle">
@@ -132,7 +133,7 @@
         </label>
         <label class="setting-row" for="o-auto-recover">
           <span class="setting-row-text">
-            <span class="setting-row-title">异常后自动恢复<i class="q" title="异常后自动重试一轮">?</i></span>
+            <span class="setting-row-title">异常后自动恢复<i class="q" data-tip="异常后自动重试一轮" aria-label="异常后自动重试一轮">?</i></span>
             <span class="setting-row-desc">异常后自动重试一轮</span>
           </span>
           <span class="toggle">
@@ -142,7 +143,7 @@
         </label>
         <label class="setting-row" for="o-close-star">
           <span class="setting-row-text">
-            <span class="setting-row-title">等待时关闭星空<i class="q" title="等待期间关闭星空以省电">?</i></span>
+            <span class="setting-row-title">等待时关闭星空<i class="q" data-tip="等待期间关闭星空以省电" aria-label="等待期间关闭星空以省电">?</i></span>
             <span class="setting-row-desc">等待期间关闭星空并熄屏省电</span>
           </span>
           <span class="toggle">
@@ -152,7 +153,7 @@
         </label>
         <label class="setting-row" for="o-slow-mode">
           <span class="setting-row-text">
-            <span class="setting-row-title">慢速兼容模式<i class="q" title="降低点击频率以兼容低端机">?</i></span>
+            <span class="setting-row-title">慢速兼容模式<i class="q" data-tip="降低点击频率以兼容低端机" aria-label="降低点击频率以兼容低端机">?</i></span>
             <span class="setting-row-desc">降低点击频率以兼容低端机</span>
           </span>
           <span class="toggle">
@@ -162,7 +163,7 @@
         </label>
         <label class="setting-row" for="o-grid-beta">
           <span class="setting-row-text">
-            <span class="setting-row-title">地块视觉补识别（beta）<i class="q" title="满作物遮挡时用轻量网格分类器补识别地块，减少 15/16 抖动">?</i></span>
+            <span class="setting-row-title">地块视觉补识别（beta）<i class="q" data-tip="满作物遮挡时用轻量网格分类器补识别地块，减少 15/16 抖动" aria-label="满作物遮挡时用轻量网格分类器补识别地块，减少 15/16 抖动">?</i></span>
             <span class="setting-row-desc">满作物遮挡时补识别地块，减少 15/16 抖动</span>
           </span>
           <span class="toggle">
@@ -172,7 +173,7 @@
         </label>
         <label class="setting-row" for="o-cloud-vlm">
           <span class="setting-row-text">
-            <span class="setting-row-title">云端视觉模型辅助定位<i class="q" title="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用">?</i></span>
+            <span class="setting-row-title">云端视觉模型辅助定位<i class="q" data-tip="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用" aria-label="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用">?</i></span>
             <span class="setting-row-desc">原生定位失败时按需调用云端视觉 API</span>
           </span>
           <span class="toggle">
@@ -182,7 +183,7 @@
         </label>
       </div>
       <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>尚未在「设置 → 系统设置」配置云端视觉 API，该项开启后暂不会生效。</p>
-      <p class="hint farm-lock-hint" id="close-star-lock-hint">开启「等待时关闭星空」后将在等待期关闭星空并熄屏省电（需手机关闭锁屏密码）；若手机设有锁屏密码，请取消勾选以保持常亮等待（注意 OLED 长时间常亮存在烧屏风险）。</p>
+      <p class="hint farm-lock-hint" id="close-star-lock-hint">开启「等待时关闭星空」后将在等待期关闭星空助手并熄屏省电（需手机关闭锁屏密码才能实现自动唤醒）；若手机设有锁屏密码，请取消勾选以保持常亮等待（注意 OLED 长时间常亮存在烧屏风险）。</p>
     </div>
   </section>
 

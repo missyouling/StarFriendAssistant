@@ -188,8 +188,17 @@ a:hover { text-decoration: underline; }
   padding: 0;
 }
 .icon-glyph, .theme-glyph { flex: none; display: block; }
-[data-theme="orbital"] .theme-glyph .glyph-sun { display: none; }
-[data-theme="daylight"] .theme-glyph .glyph-moon { display: none; }
+/* Gate 11B：三态循环图标按「主题偏好」显示（auto 模式实际 data-theme 由日夜换算） */
+[data-theme-pref="orbital"] .theme-glyph .glyph-sun,
+[data-theme-pref="orbital"] .theme-glyph .glyph-auto,
+[data-theme-pref="daylight"] .theme-glyph .glyph-moon,
+[data-theme-pref="daylight"] .theme-glyph .glyph-auto,
+[data-theme-pref="auto"] .theme-glyph .glyph-moon,
+[data-theme-pref="auto"] .theme-glyph .glyph-sun { display: none; }
+:root:not([data-theme-pref])[data-theme="orbital"] .theme-glyph .glyph-sun,
+:root:not([data-theme-pref])[data-theme="orbital"] .theme-glyph .glyph-auto { display: none; }
+:root:not([data-theme-pref])[data-theme="daylight"] .theme-glyph .glyph-moon,
+:root:not([data-theme-pref])[data-theme="daylight"] .theme-glyph .glyph-auto { display: none; }
 
 .site-foot {
   text-align: center;
@@ -1001,11 +1010,21 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .log-tools .btn.sm { height: 30px; padding: 0 12px; border-radius: var(--r-pill); }
 .log-tools .log-copy-btn,
-.log-tools .log-clear-btn {
+.log-tools .log-clear-btn,
+.log-tools .log-pause-btn {
   width: 30px;
   height: 30px;
   border: 1px solid var(--hairline);
   background: var(--surface-sunken);
+}
+/* Gate 11B：暂停滚动改为纯图标按钮，暂停态切换为播放（继续）图标并轻度高亮 */
+.log-tools .log-pause-btn .play-icon { display: none; }
+.log-tools .log-pause-btn[aria-pressed="true"] .pause-icon { display: none; }
+.log-tools .log-pause-btn[aria-pressed="true"] .play-icon { display: block; }
+.log-tools .log-pause-btn[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
 }
 .logs-tall { max-height: 56vh; min-height: 220px; }
 
@@ -1581,6 +1600,10 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 .settings-status.danger { color: var(--danger); }
 .settings-status.danger::before { background: var(--danger); }
 .settings-status.waiting::before { background: var(--gold); }
+/* Gate 11B：保存胶囊瞬时提示 —— 平时隐藏，保存成功后约 2.5 秒平滑淡出 */
+.settings-status[hidden] { display: none; }
+.settings-status { transition: opacity .3s ease; }
+.settings-status.fade-out { opacity: 0; }
 
 /* 面板切换（Gate 10A：面板内卡片统一 16px 垂直间距，修复邀请码两张卡片紧贴） */
 .settings-panel[hidden] { display: none; }
@@ -1760,6 +1783,21 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .setting-row:last-child { border-bottom: 0; padding-bottom: 2px; }
 .setting-row:first-child { padding-top: 2px; }
+/* Gate 11B：通道 B（frp助手）下不适用的设置行置灰 */
+.setting-row.disabled { opacity: .55; cursor: not-allowed; }
+.setting-row.disabled .setting-row-title,
+.setting-row.disabled .setting-row-desc { color: var(--label-tertiary); }
+.frp-keepalive-hint {
+  margin: var(--s3) 0 0;
+  padding: 9px 12px;
+  border-radius: var(--r-field);
+  background: var(--gold-soft);
+  border-left: 2px solid var(--gold);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--label-secondary);
+}
+.frp-keepalive-hint[hidden] { display: none; }
 .setting-row-text {
   display: flex;
   flex-direction: column;
@@ -1776,7 +1814,7 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   color: var(--label);
   line-height: 1.4;
   white-space: nowrap;
-  overflow: hidden;
+  overflow: visible;
   text-overflow: ellipsis;
 }
 .setting-row-desc {
@@ -1787,7 +1825,8 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.setting-row .q {
+.setting-row .q,
+.settings-card-head h3 .q {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1799,7 +1838,31 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   font-style: normal;
   cursor: help;
   flex: none;
+  margin-left: 6px;
 }
+.settings-card-head h3 .q { vertical-align: middle; }
+/* Gate 11B：即时悬停气泡（替代浏览器 title 约 1 秒延迟；由 site-ui.js 定位） */
+.q-tip {
+  position: fixed;
+  z-index: 200;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--label-secondary);
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .08s ease;
+}
+.q-tip.show { opacity: 1; }
+.q-tip[hidden] { display: none; }
 
 /* Toggle Switch：HarmonyOS 风格滑动开关，固定宽度不随文字拉伸 */
 .toggle {
@@ -1855,12 +1918,12 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .toggle input:disabled + .toggle-track { opacity: .5; cursor: not-allowed; }
 
-/* 外观主题双选项卡片 */
+/* 外观主题三态选项卡片（Gate 11B：星穹温室 / 鸿蒙晴昼 / 自动切换） */
 .theme-cards {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--s3);
-  max-width: 560px;
+  max-width: 760px;
 }
 .theme-card {
   position: relative;
@@ -1898,6 +1961,18 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
 }
 .theme-swatch.daylight {
   background: linear-gradient(150deg, #FFFFFF 0%, #E9EEF7 55%, #2563EB 100%);
+}
+.theme-swatch.auto {
+  background: linear-gradient(120deg, #0B1226 0% 50%, #FFFFFF 50% 100%);
+  position: relative;
+}
+.theme-swatch.auto::after {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: linear-gradient(90deg, var(--accent) 50%, transparent 50%);
 }
 .theme-card-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .theme-card-name { font-size: 13.5px; font-weight: 500; color: var(--label); }

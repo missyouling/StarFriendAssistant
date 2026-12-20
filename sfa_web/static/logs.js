@@ -149,7 +149,10 @@
   document.addEventListener('DOMContentLoaded', function () {
     $('btn-log-pause').addEventListener('click', function () {
       paused = !paused;
-      this.textContent = paused ? '恢复滚动' : '暂停滚动';
+      // Gate 11B：纯图标按钮，用 aria-pressed + title/aria-label 表达暂停/继续状态
+      this.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      this.setAttribute('aria-label', paused ? '继续滚动' : '暂停滚动');
+      this.setAttribute('title', paused ? '继续滚动' : '暂停滚动');
       if (!paused) { paint(); }
     });
     $('btn-log-clear').addEventListener('click', function () {

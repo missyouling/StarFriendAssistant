@@ -147,7 +147,58 @@
     }
   }
 
+  /* Gate 11B：未连接隧道前的空态 —— 所有实时监测值显示「--」，画布清空不画曲线。
+     仅当 tunnel_online 为真（隧道成功建立）后才展示实时数据与曲线。 */
+  function clearCanvas(el, c) {
+    if (!el || !c) { return; }
+    var ratio = window.devicePixelRatio || 1;
+    var rect = el.getBoundingClientRect();
+    var w = Math.max(1, Math.round(rect.width * ratio));
+    var h = Math.max(1, Math.round(rect.height * ratio));
+    if (el.width !== w || el.height !== h) {
+      el.width = w;
+      el.height = h;
+    }
+    c.clearRect(0, 0, w, h);
+  }
+
+  function paintOffline() {
+    history = [];
+    hbHistory = [];
+    var memEl = $('monMem');
+    if (memEl) { memEl.textContent = '--'; }
+    var cpuLegend = $('monCpuLegend');
+    if (cpuLegend) { cpuLegend.textContent = '--%'; }
+    var rttEl = $('hbRtt');
+    if (rttEl) {
+      rttEl.textContent = 'RTT -- ms';
+      rttEl.className = 'plot-pill mono ok';
+    }
+    var uptimeEl = $('hbUptime');
+    if (uptimeEl) { uptimeEl.textContent = '在线率 --%'; }
+    var session = $('monSession');
+    if (session) { session.textContent = '本次时长 --'; }
+    var sessionValue = $('monSessionValue');
+    if (sessionValue) { sessionValue.textContent = '--'; }
+    var total = $('monTotal');
+    if (total) { total.textContent = '--'; }
+    var sessionDown = $('monSessionDown');
+    if (sessionDown) { sessionDown.textContent = '--'; }
+    var down = $('monDown');
+    if (down) { down.textContent = '--'; }
+    var winEl = $('hbWindow');
+    if (winEl) { winEl.textContent = '隧道未连接，连接后将展示实时监测数据'; }
+    clearCanvas(canvas, ctx);
+    if (hbCanvas && hbCtx) { clearCanvas(hbCanvas, hbCtx); }
+  }
+
   function paintMonitor(d) {
+    var online = d.tunnel_online === true;
+    if (panel) { panel.setAttribute('data-online', online ? '1' : '0'); }
+    if (!online) {
+      paintOffline();
+      return;
+    }
     var cpu = Number(d.server_cpu_pct) || 0;
     var memUsed = Number(d.server_mem_used_mb) || 0;
     var memEl = $('monMem');
@@ -447,14 +498,26 @@
       start();
     }
   });
-  window.addEventListener('resize', function () { draw(); drawHeartbeat(); });
+  function isOnline() {
+    return !panel || panel.getAttribute('data-online') !== '0';
+  }
+
+  window.addEventListener('resize', function () {
+    if (!isOnline()) { paintOffline(); return; }
+    draw(); drawHeartbeat();
+  });
 
   // 主题切换后曲线颜色需重新取语义色（topbar.js 单按钮切换后派发事件）
   document.addEventListener('sfa-theme-change', function () {
-    setTimeout(function () { draw(); drawHeartbeat(); }, 60);
+    setTimeout(function () {
+      if (!isOnline()) { paintOffline(); return; }
+      draw(); drawHeartbeat();
+    }, 60);
   });
 
   if (!document.hidden) {
     start();
   }
+  // 首屏未在线时立即渲染空态，不等第一次轮询
+  if (panel && panel.getAttribute('data-online') === '0') { paintOffline(); }
 })();

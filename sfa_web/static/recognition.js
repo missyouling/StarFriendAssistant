@@ -48,11 +48,14 @@
       badge.textContent = d.device_connected ? '设备已连接' : '未连接设备（仅显示内置清单）';
       badge.className = 'badge ' + (d.device_connected ? 'online' : 'waiting');
       var warn = $('icons-warning');
+      // Gate 11B：隧道未连接时拦截原始 tconn 技术报错，改为简洁友好的提示条
+      var friendly = d.friendly_message || '当前手机隧道未连接，请先在『连接向导』完成绑定并启动隧道后再读取设备模板';
       if (d.warning) {
         warn.hidden = false;
-        warn.textContent = '读取设备模板版本时提示：' + d.warning;
+        warn.textContent = d.tunnel_offline ? friendly : ('读取设备模板版本时提示：' + d.warning);
       } else {
         warn.hidden = true;
+        warn.textContent = '';
       }
     }).catch(function () {
       body.innerHTML = '<tr><td colspan="5" class="empty-cell">网络异常，无法读取模板清单</td></tr>';

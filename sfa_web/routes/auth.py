@@ -27,18 +27,26 @@ async def index(request: Request):
     user = deps.current_user(request)
     if user:
         return RedirectResponse("/app", status_code=303)
-    return ui.render(request, "login.html",
-                     registration_enabled=system_settings.registration_policy()["registration_enabled"])
+    policy = system_settings.registration_policy()
+    return ui.render(request, "login.html", auth_mode="login",
+                     registration_enabled=policy["registration_enabled"],
+                     invite_required=policy["invite_required"])
 
 
 @router.get("/login")
 async def login_page(request: Request):
-    """Gate 10F：/login 直接渲染深空登录页（200），不再 303 回 /，地址栏与页面一致。"""
+    """Gate 10F：/login 直接渲染深空登录页（200），不再 303 回 /，地址栏与页面一致。
+
+    Gate 11B：登录与注册共用同一套深空外壳，页面内同时含两个表单面板（同页无刷新切换），
+    因此需要同时传入注册策略，保证注册面板字段可见性与注册页一致。
+    """
     user = deps.current_user(request)
     if user:
         return RedirectResponse("/app", status_code=303)
-    return ui.render(request, "login.html",
-                     registration_enabled=system_settings.registration_policy()["registration_enabled"])
+    policy = system_settings.registration_policy()
+    return ui.render(request, "login.html", auth_mode="login",
+                     registration_enabled=policy["registration_enabled"],
+                     invite_required=policy["invite_required"])
 
 
 @router.post("/login")
@@ -50,11 +58,11 @@ async def login(request: Request):
     ip = security.client_ip(request)
 
     if not security.limiter.allow("login-ip", ip or "-", 30, 3600):
-        return ui.render(request, "login.html", email=email,
+        return ui.render(request, "login.html", auth_mode="login", email=email,
                          error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
     if not security.throttle("login", ip, email, 30, 3600):
-        return ui.render(request, "login.html", email=email,
+        return ui.render(request, "login.html", auth_mode="login", email=email,
                          error="尝试过于频繁，请稍后再试", codes_enabled=True, status_code=429,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
@@ -63,17 +71,17 @@ async def login(request: Request):
             raise ValueError("邮箱格式不正确")
         codes.verify(email, "login", code)
     except (ValueError, codes.CodeError) as exc:
-        return ui.render(request, "login.html", email=email, error=str(exc),
+        return ui.render(request, "login.html", auth_mode="login", email=email, error=str(exc),
                          codes_enabled=True, status_code=400,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
     user = db.q1("SELECT * FROM users WHERE email = ?", (email,))
     if not user:
-        return ui.render(request, "login.html", email=email, error="该邮箱尚未注册，请先完成注册",
+        return ui.render(request, "login.html", auth_mode="login", email=email, error="该邮箱尚未注册，请先完成注册",
                          codes_enabled=True, status_code=400,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
     if user["status"] != "active":
-        return ui.render(request, "login.html", email=email, error="账号已被停用，请联系管理员",
+        return ui.render(request, "login.html", auth_mode="login", email=email, error="账号已被停用，请联系管理员",
                          codes_enabled=True, status_code=403,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
@@ -94,7 +102,7 @@ async def register_page(request: Request):
     policy = system_settings.registration_policy()
     # Gate 10F：支持 ?invite=XXXX 直接预填邀请码（auth.js 同步兜底）
     invite = str(request.query_params.get("invite") or "").strip().upper()[:32]
-    return ui.render(request, "register.html", codes_enabled=True,
+    return ui.render(request, "register.html", auth_mode="register", codes_enabled=True,
                      invite=invite,
                      registration_enabled=policy["registration_enabled"],
                      invite_required=policy["invite_required"])
@@ -112,7 +120,7 @@ async def register(request: Request):
     ip = security.client_ip(request)
 
     def fail(message: str, status_code: int = 400):
-        return ui.render(request, "register.html", email=email, invite=invite,
+        return ui.render(request, "register.html", auth_mode="register", email=email, invite=invite,
                          error=message, codes_enabled=True, status_code=status_code,
                          registration_enabled=policy["registration_enabled"],
                          invite_required=policy["invite_required"])

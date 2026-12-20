@@ -16,11 +16,12 @@
               data-settings-tab="invites">邀请码管理</button>
       {% endif %}
     </div>
-    <span class="settings-status" id="settingsStatus" role="status" aria-live="polite">自动保存</span>
+    {# Gate 11B：保存状态胶囊平时隐藏，仅在修改并保存成功后显示，约 2.5 秒后平滑淡出 #}
+    <span class="settings-status" id="settingsStatus" role="status" aria-live="polite" hidden></span>
   </div>
 
   {# ---------------------------------------------------------------- 用户设置 #}
-  <section class="settings-panel" id="panelUser" data-settings-panel="user">
+  <section class="settings-panel" id="panelUser" data-settings-panel="user" data-channel="{{ user_channel or '' }}">
     <div class="settings-card" id="personalInviteCard">
       <div class="settings-card-head">
         <h3>我的专属邀请码</h3>
@@ -29,13 +30,12 @@
       <div class="personal-invite-row">
         <code class="personal-invite-code mono" id="personalInviteCode">—</code>
         <button class="btn ghost sm" type="button" id="btnCopyPersonalInvite">复制</button>
-        <span class="hint" id="personalInviteStatus"></span>
       </div>
     </div>
 
     <div class="settings-card">
       <div class="settings-card-head">
-        <h3>调试连接</h3>
+        <h3>调试连接<i class="q" data-tip="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。" aria-label="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。">?</i></h3>
       </div>
       <div class="settings-grid two">
         <div class="settings-field">
@@ -53,15 +53,15 @@
       </div>
     </div>
 
-    <div class="settings-card">
+    <div class="settings-card" id="keepAliveCard" data-channel="{{ user_channel or '' }}">
       <div class="settings-card-head">
         <h3>后台保活与重连</h3>
         <span class="hint">与鸿蒙 App 设置页双向同步</span>
       </div>
       <div class="settings-rows">
-        <label class="setting-row" for="u-audio">
+        <label class="setting-row" for="u-audio" data-frp-disabled="1">
           <span class="setting-row-text">
-            <span class="setting-row-title">音频长任务保活<i class="q" title="播放低音量底噪维持长时任务，保持隧道后台在线">?</i></span>
+            <span class="setting-row-title">音频长任务保活<i class="q" data-tip="播放低音量底噪维持长时任务，保持隧道后台在线" aria-label="播放低音量底噪维持长时任务，保持隧道后台在线">?</i></span>
             <span class="setting-row-desc">保持隧道后台在线</span>
           </span>
           <span class="toggle">
@@ -69,9 +69,9 @@
             <span class="toggle-track"></span>
           </span>
         </label>
-        <label class="setting-row" for="u-location">
+        <label class="setting-row" for="u-location" data-frp-disabled="1">
           <span class="setting-row-text">
-            <span class="setting-row-title">定位长任务保活<i class="q" title="仅模糊定位维持长时任务，不上报任何坐标">?</i></span>
+            <span class="setting-row-title">定位长任务保活<i class="q" data-tip="仅模糊定位维持长时任务，不上报任何坐标" aria-label="仅模糊定位维持长时任务，不上报任何坐标">?</i></span>
             <span class="setting-row-desc">仅模糊定位，不上报坐标</span>
           </span>
           <span class="toggle">
@@ -81,7 +81,7 @@
         </label>
         <label class="setting-row" for="u-reconnect">
           <span class="setting-row-text">
-            <span class="setting-row-title">自动重连隧道<i class="q" title="断网或切换网络后自动恢复隧道">?</i></span>
+            <span class="setting-row-title">自动重连隧道<i class="q" data-tip="断网或切换网络后自动恢复隧道" aria-label="断网或切换网络后自动恢复隧道">?</i></span>
             <span class="setting-row-desc">断网后自动恢复连接</span>
           </span>
           <span class="toggle">
@@ -90,6 +90,8 @@
           </span>
         </label>
       </div>
+      {# Gate 11B：通道 B（frp助手）不适用 App 内保活开关，提示用户在手机端 frp助手内开启 #}
+      <p class="hint frp-keepalive-hint" id="frpKeepAliveHint"{% if (user_channel or '') != 'frp' %} hidden{% endif %}>当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关</p>
     </div>
 
     <div class="settings-card">
@@ -112,6 +114,16 @@
           <span class="theme-card-text">
             <span class="theme-card-name">鸿蒙晴昼</span>
             <span class="theme-card-desc">浅色 · 清透日光玻璃</span>
+          </span>
+          <span class="theme-card-check" aria-hidden="true">✓</span>
+        </label>
+        {# Gate 11B：第三态自动切换（随日夜自适应），与顶栏图标双向联动 #}
+        <label class="theme-card" data-theme-card="auto">
+          <input type="radio" name="u-theme-radio" id="u-theme-auto" value="auto">
+          <span class="theme-swatch auto" aria-hidden="true"></span>
+          <span class="theme-card-text">
+            <span class="theme-card-name">自动切换</span>
+            <span class="theme-card-desc">随日夜自适应 · 白天浅色 / 夜间深色</span>
           </span>
           <span class="theme-card-check" aria-hidden="true">✓</span>
         </label>
@@ -281,7 +293,7 @@
       <div class="settings-rows">
         <label class="setting-row" for="a-reg-enabled">
           <span class="setting-row-text">
-            <span class="setting-row-title">开放注册<i class="q" title="关闭后注册页提示禁用，后端直接 403 拒绝">?</i></span>
+            <span class="setting-row-title">开放注册<i class="q" data-tip="关闭后注册页提示禁用，后端直接 403 拒绝" aria-label="关闭后注册页提示禁用，后端直接 403 拒绝">?</i></span>
             <span class="setting-row-desc">关闭后禁止新注册</span>
           </span>
           <span class="toggle">
@@ -291,7 +303,7 @@
         </label>
         <label class="setting-row" for="a-invite-required">
           <span class="setting-row-text">
-            <span class="setting-row-title">注册需要邀请码<i class="q" title="开启时必填并在注册事务内原子校验与核销">?</i></span>
+            <span class="setting-row-title">注册需要邀请码<i class="q" data-tip="开启时必填并在注册事务内原子校验与核销" aria-label="开启时必填并在注册事务内原子校验与核销">?</i></span>
             <span class="setting-row-desc">注册必须填写有效邀请码</span>
           </span>
           <span class="toggle">

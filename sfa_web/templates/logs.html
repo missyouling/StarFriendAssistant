@@ -2,17 +2,23 @@
 {% block title %}运行日志 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 10G：对齐连接向导页的卡片圆角、工具栏胶囊、一键复制按钮与边距节奏 #}
+{# Gate 11B：日志顶栏瘦身 —— 阶段徽标中文、去掉冗余时区/行数文案、
+   暂停滚动改为纯图标按钮，与复制/清屏图标统一排在右上角。 #}
 <div class="logs-page">
   <section class="panel">
     <div class="panel-head logs-head">
       <h2>实时日志</h2>
       <span class="badge" id="log-status">未运行</span>
-      <span class="badge mono" id="log-phase">idle</span>
+      <span class="badge mono" id="log-phase">空闲</span>
       <span class="spacer"></span>
-      <span class="hint">东八区（UTC+8） · 最多 500 行</span>
       <div class="log-tools" role="toolbar" aria-label="日志工具">
-        <button class="btn ghost sm" type="button" id="btn-log-pause">暂停滚动</button>
+        <button class="icon-btn log-pause-btn" type="button" id="btn-log-pause"
+                aria-label="暂停滚动" aria-pressed="false" title="暂停滚动">
+          <svg class="icon-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path class="pause-icon" fill="currentColor" d="M4.4 3h2.4v10H4.4V3Zm4.8 0h2.4v10h-2.4V3Z"/>
+            <path class="play-icon" fill="currentColor" d="M4.6 3.1 12.4 8l-7.8 4.9V3.1Z"/>
+          </svg>
+        </button>
         <button class="icon-btn log-copy-btn" type="button" id="btn-log-copy"
                 aria-label="复制全部日志" title="复制当前全部实时日志到剪贴板">
           <svg class="icon-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">

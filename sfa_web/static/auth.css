@@ -184,6 +184,14 @@ body.auth-body {
   box-shadow: 0 4px 14px rgba(40, 90, 200, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
+/* Gate 11B：同页面板切换（登录 / 注册共用一套外壳，切面板不重载背景与画布） */
+.auth-panel[hidden] { display: none; }
+.auth-panel { animation: auth-panel-in .18s ease both; }
+@keyframes auth-panel-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
 /* 表单 */
 .auth-form {
   display: flex;
@@ -594,4 +602,5 @@ body.auth-body {
   .auth-tab, .auth-input, .auth-submit, .auth-code-btn, .auth-foot-link {
     transition: none;
   }
+  .auth-panel { animation: none; }
 }

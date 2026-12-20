@@ -63,7 +63,71 @@
     hint.className = 'hint' + (kind ? ' ' + kind : '');
   }
 
+  /* Gate 11B：通道 B（frp助手）无需无线推送升级；未绑定时也不残留升级完成文案 */
+  function isFrpChannel(d) {
+    var channel = d && d.tunnel_channel;
+    if (!channel) {
+      channel = panel.getAttribute('data-channel') || '';
+    }
+    if (!channel && window.SfaChannel) { channel = window.SfaChannel; }
+    return channel === 'frp';
+  }
+
+  function isBound(d) {
+    if (d && typeof d.tunnel_bound === 'boolean') { return d.tunnel_bound; }
+    return panel.getAttribute('data-bound') === '1';
+  }
+
+  function paintNotApplicable() {
+    var badge = $('relBadge');
+    var latestEl = $('relLatest');
+    var deviceEl = $('relDevice');
+    var statusEl = $('relStatus');
+    var timeEl = $('relTime');
+    var btn = $('btnPushUpgrade');
+    var notice = $('relNotice');
+    if (badge) {
+      badge.textContent = '不适用';
+      badge.className = 'badge';
+    }
+    if (latestEl) { latestEl.textContent = 'frp助手不使用无线推送升级'; }
+    if (deviceEl) { deviceEl.textContent = '不适用'; }
+    if (statusEl) { statusEl.textContent = '不适用'; }
+    if (timeEl) { timeEl.textContent = '尚无'; }
+    if (notice) { notice.hidden = true; }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '推送最新客户端到手机';
+    }
+    setHint('frp助手无需无线推送升级', '');
+  }
+
+  function paintUnbound() {
+    var badge = $('relBadge');
+    var btn = $('btnPushUpgrade');
+    var statusEl = $('relStatus');
+    if (badge) {
+      badge.textContent = '未绑定';
+      badge.className = 'badge';
+    }
+    if (statusEl) { statusEl.textContent = '空闲'; }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '推送最新客户端到手机';
+    }
+    // 未绑定时绝不显示残留的「升级完成，手机已重连」
+    setHint('绑定设备并启动隧道后可推送升级', '');
+  }
+
   function paint(d) {
+    if (isFrpChannel(d)) {
+      paintNotApplicable();
+      return;
+    }
+    if (!isBound(d)) {
+      paintUnbound();
+      return;
+    }
     var latest = d.latest_release || {};
     var badge = $('relBadge');
     var latestEl = $('relLatest');
@@ -71,6 +135,8 @@
     var statusEl = $('relStatus');
     var timeEl = $('relTime');
     var btn = $('btnPushUpgrade');
+    var notice = $('relNotice');
+    if (notice) { notice.hidden = false; }
 
     if (latest.available) {
       if (latestEl) {

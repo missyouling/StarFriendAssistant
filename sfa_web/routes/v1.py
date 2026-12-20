@@ -547,6 +547,9 @@ async def metrics(request: Request):
     hb_info = heartbeat.snapshot(int((device or {}).get("id") or 0))
     return ok(
         tunnel_online=bool(link.get("online")),
+        # Gate 11B：绑定状态与通道（前端据此隐藏解绑按钮、判断通道 B 升级/保活不适用）
+        tunnel_bound=bool(link.get("bound")),
+        tunnel_channel=str(link.get("channel") or ""),
         online_devices=1 if link.get("online") else 0,
         tunnel_state=link.get("state", "unbound"),
         remote_port=(link.get("device") or {}).get("remote_port", 0),

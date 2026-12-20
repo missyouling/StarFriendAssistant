@@ -1,8 +1,0 @@
-/build-profile.json5
-/local.properties
-**/build/
-**/.hvigor/
-**/oh_modules/
-/.idea/
-**/oh-package-lock.json5
-**/.cxx/
