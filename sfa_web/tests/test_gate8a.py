@@ -100,14 +100,14 @@ def test_farm_tab_uses_independent_state_not_value_builders():
     assert "Toggle({ type: ToggleType.Switch, isOn: this.closeStarAfterPlanting })" in src
     assert "isOn: this.orderAutoSubmit" in src
     # 离线门控：自动种植开关必须隧道在线才能开启
-    assert ".enabled(this.metrics.tunnel_online && !this.busy)" in src
+    assert ".enabled(this.tunnelOnline() && !this.busy)" in src
     assert "请先在「连接」页启动隧道，在线后才能开始种植" in src
 
 
 def test_farm_tab_toggle_guards_offline():
     src = _text(ETS / "view" / "FarmTab.ets")
     assert "private onToggleRunning(value: boolean): void" in src
-    assert "if (value && !this.metrics.tunnel_online)" in src
+    assert "if (value && !this.tunnelOnline())" in src
     assert "this.running = false;" in src
 
 
@@ -137,12 +137,13 @@ def test_settings_page_has_theme_switch():
     assert "星穹温室" not in src and "鸿蒙晴昼" not in src
     connect = _text(ETS / "view" / "ConnectTab.ets")
     assert "onToggleTheme" in connect
-    assert "this.themeKey === 'daylight' ? 'moon' : 'sun'" in connect
+    assert "kind: this.themeGlyphKind()," in connect and "return 'auto';" in connect
 
 
 def test_theme_has_dual_palettes_and_getters():
     src = _text(ETS / "common" / "Theme.ets")
     assert "export type ThemeName = 'orbital' | 'daylight';" in src
+    assert "export type ThemePref = 'orbital' | 'daylight' | 'auto';" in src
     assert "class ThemeStore" in src
     assert "static isLight(): boolean" in src
     assert "const ORBITAL: Palette" in src and "const DAYLIGHT: Palette" in src

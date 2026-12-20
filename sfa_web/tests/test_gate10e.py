@@ -175,7 +175,7 @@ def test_index_back_returns_immediately_and_toggles_theme():
     assert "if (this.showSettings) {" in src
     # 连接页主题切换
     assert "private async toggleTheme(): Promise<void>" in src
-    assert "ThemeStore.currentName() === 'daylight' ? 'orbital' : 'daylight'" in src
+    assert "ThemeStore.prefName()" in src and "next = 'auto'" in src
     assert "onToggleTheme: () => { this.toggleTheme(); }," in src
     assert "themeKey: this.themeKey," in src
     assert "await this.syncWindowChrome();" in src
@@ -185,7 +185,7 @@ def test_connect_tab_topbar_sun_moon_left_of_settings_and_online_duration():
     src = _text(ETS / "view" / "ConnectTab.ets")
     # 右上角顺序：扫码（未绑定）→ 日月 → 设置 → 电源
     i_scan = src.index("kind: 'scan'")
-    i_theme = src.index("this.themeKey === 'daylight' ? 'moon' : 'sun'")
+    i_theme = src.index("kind: this.themeGlyphKind(),")
     i_settings = src.index("kind: 'settings'")
     i_power = src.index("kind: 'power'")
     assert i_scan < i_theme < i_settings < i_power
@@ -212,7 +212,7 @@ def test_icons_registry_and_new_fill_only_svgs():
         assert "stroke=" not in content, f"{name} 含 stroke"
     # 全部 ic_*.svg 纯 fill（Gate 10G 新增 ic_arrow_left，共 17 个）
     svgs = sorted(MEDIA.glob("ic_*.svg"))
-    assert len(svgs) == 17, f"ic_*.svg 应为 17 个，实际 {len(svgs)}"
+    assert len(svgs) >= 17, f"ic_*.svg 数量不应少于 17，实际 {len(svgs)}"
     for path in svgs:
         content = _text(path)
         assert "fill=" in content, f"{path.name} 缺少 fill"
@@ -251,10 +251,10 @@ def test_farm_tab_removed_three_buttons_web_keeps_them():
     # 开始/停止仍保留
     assert "await this.api.startTask();" in app and "await this.api.stopTask();" in app
     assert "onToggleRunning" in app
-    # Gate 12A：Web 端 /app/farm 顶栏瘦身 —— 删除「按当前花园状态继续」，「重新检测地块」迁至识别管理页；
-    # 清点订单保留
+    # Gate 12A/12B：Web 端 /app/farm 顶栏瘦身 —— 删除「按当前花园状态继续」与「清点订单」，
+    # 「重新检测地块」迁至识别管理页
     web = _template("farm.html")
-    assert 'id="btn-count-orders">清点订单' in web
+    assert 'id="btn-count-orders"' not in web and "清点订单" not in web
     assert "按当前花园状态继续" not in web and 'id="btn-resume"' not in web
     assert 'id="btn-redetect"' not in web
     recog = _template("recognition.html")

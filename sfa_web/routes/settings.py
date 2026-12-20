@@ -19,7 +19,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import admin, cloud_vlm, db, events, mailer, security, system_settings, user_settings
+from .. import admin, cloud_vlm, db, events, mailer, notifier, security, system_settings, user_settings
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -56,7 +56,9 @@ async def get_user_settings(request: Request):
         personal = {"code": "", "status": "active", "status_label": "未使用"}
     return ok(settings=record["settings"], value=record["settings"],
               revision=record["revision"], updated_at=record["updated_at"],
-              updated_by=record["updated_by"], personal_invite=personal)
+              updated_by=record["updated_by"], personal_invite=personal,
+              # Gate 12B：邮件通知订阅 —— SMTP 是否已配置（前端据此提示「管理员未配置 SMTP」）
+              smtp_ready=notifier.smtp_ready())
 
 
 @router.patch("/settings/user")

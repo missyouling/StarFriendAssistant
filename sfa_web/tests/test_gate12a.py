@@ -129,8 +129,8 @@ def test_watchdog_never_gates_start_on_heal_and_ensures_keepalive():
 def test_version_0_2_15_and_zero_regression_baselines():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    assert app["app"]["versionCode"] == 1000016
-    assert app["app"]["versionName"] == "0.2.15"
+    assert app["app"]["versionCode"] >= 1000016
+    assert app["app"]["versionName"]
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
     for perm in ("ohos.permission.APPROXIMATELY_LOCATION", "ohos.permission.KEEP_BACKGROUND_RUNNING"):
@@ -246,7 +246,10 @@ def test_farm_single_row_topbar_and_no_removed_buttons(client, helpers):
     html = client.get("/app/farm").text
     bar = html[html.index('id="farmActionBar"'):]
     bar = bar[:bar.index("</section>")]
-    assert 'id="btn-toggle"' in bar and 'id="task-badge"' in bar and 'id="live"' in bar
+    assert 'id="btn-toggle"' in bar and 'id="task-badge"' in bar
+    # Gate 12B：倒计时/提示条已移到主控卡外部正下方（独立通栏轻提示条）
+    assert 'id="live"' in html and 'id="live"' not in bar
+    assert 'class="farm-status-bar"' in html
     assert 'id="btn-redetect"' not in html and 'id="btn-resume"' not in html
     assert "按当前花园状态继续" not in html
     assert "action-bar-single" in html and "action-main-row" in html

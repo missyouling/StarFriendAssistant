@@ -130,6 +130,57 @@
       </div>
       <input type="hidden" id="u-theme" value="orbital">
     </div>
+
+    {# Gate 12B：邮件通知订阅（仅邮件渠道，默认全部关闭；SMTP 未配置时提示管理员未配置） #}
+    <div class="settings-card" id="notifyCard">
+      <div class="settings-card-head">
+        <h3>邮件通知</h3>
+        <span class="hint">仅邮件渠道 · 异步发送 · 默认全部关闭</span>
+      </div>
+      <div class="settings-rows">
+        <label class="setting-row" for="u-notify-task-report">
+          <span class="setting-row-text">
+            <span class="setting-row-title">任务完成报告<i class="q" data-tip="每轮种植/订单任务完成后发送精炼执行报告（作物、收获/播种数、订单提交数、耗时、下次唤醒时间）" aria-label="每轮种植/订单任务完成后发送精炼执行报告">?</i></span>
+            <span class="setting-row-desc">每轮种植/订单任务完成后的执行报告</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="u-notify-task-report">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="u-notify-tunnel-offline">
+          <span class="setting-row-text">
+            <span class="setting-row-title">隧道离线告警<i class="q" data-tip="隧道意外离线持续 ≥ 2 分钟后发送下线告警，避免 5G 瞬断误报，带冷却防刷屏" aria-label="隧道意外离线持续 ≥ 2 分钟后发送下线告警">?</i></span>
+            <span class="setting-row-desc">意外离线持续 ≥ 2 分钟时告警</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="u-notify-tunnel-offline">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="u-notify-tunnel-online">
+          <span class="setting-row-text">
+            <span class="setting-row-title">隧道恢复上线<i class="q" data-tip="隧道离线后恢复上线时发送恢复通知" aria-label="隧道离线后恢复上线时发送恢复通知">?</i></span>
+            <span class="setting-row-desc">离线后恢复上线时通知</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="u-notify-tunnel-online">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="u-notify-task-error">
+          <span class="setting-row-text">
+            <span class="setting-row-title">任务异常告警<i class="q" data-tip="任务异常或自愈连续失败进入退避时发送告警邮件" aria-label="任务异常或自愈连续失败进入退避时发送告警邮件">?</i></span>
+            <span class="setting-row-desc">任务异常或自愈进入退避时告警</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="u-notify-task-error">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+      </div>
+      <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
+    </div>
   </section>
 
   {% if is_admin %}

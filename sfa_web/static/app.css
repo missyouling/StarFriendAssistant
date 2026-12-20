@@ -1509,7 +1509,28 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   flex-direction: column;
   min-width: 0;
 }
-.status-bottom > .panel > .panel-body { flex: 1 1 auto; }
+/* Gate 12B：底部两卡（客户端版本与远程升级 / 设备信息）严格等高齐底 ——
+   panel-body 撑满并用 space-between 把底部按钮推到同一底边，两个通栏按钮高度统一 40px */
+.status-bottom > .panel > .panel-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.status-bottom > .panel > .panel-body > .release-row,
+.status-bottom > .panel > .panel-body > .reconnect-form {
+  margin-top: auto;
+}
+.status-bottom .release-btn,
+.status-bottom .reconnect-form .btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
+}
 @media (max-width: 1080px) {
   .status-bottom { grid-template-columns: 1fr; }
 }
@@ -2245,6 +2266,47 @@ a.btn:hover { text-decoration: none; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Gate 12B：倒计时/提示条移到自动种植主控卡外部正下方，作为独立通栏轻提示条 */
+.farm-status-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--r-field);
+  background: var(--accent-soft);
+  border: 1px solid var(--hairline);
+  color: var(--accent);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+.farm-status-bar:empty { display: none; }
+.farm-status-bar.warn {
+  background: var(--gold-soft);
+  border-color: color-mix(in srgb, var(--gold) 28%, transparent);
+  color: var(--gold);
+}
+.farm-status-bar.err {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  color: var(--danger);
+}
+.farm-status-bar.ok {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+  color: var(--ok);
+}
+/* Gate 12B：邮件通知卡片 SMTP 未配置提示 */
+.notify-smtp-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--gold);
+}
+.notify-smtp-hint[hidden] { display: none; }
 .farm-vlm-hint { margin: 10px 0 0; font-size: 12px; color: var(--gold); }
 .farm-vlm-hint[hidden] { display: none; }
 /* Gate 10B：锁屏防呆提醒（等待时关闭星空开关下方） */

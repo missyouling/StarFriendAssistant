@@ -57,7 +57,7 @@
     var el = $('live');
     if (!el) { return; }
     el.textContent = text;
-    el.className = 'live action-live farm-status-strip' + (kind ? ' ' + kind : '');
+    el.className = 'live farm-status-bar' + (kind ? ' ' + kind : '');
     // 短暂展示操作反馈，4 秒后由实时轮询接管动态条
     toastUntil = Date.now() + 4000;
   }
@@ -244,6 +244,26 @@
     }
   }
 
+  /* Gate 12B：订单状态胶囊 —— 仅在运行中且有真实订单数据（含「订单总数」）时展示精简胶囊，
+     无数据时隐藏，不再出现空态占位胶囊。 */
+  function paintOrderState(metrics) {
+    var badge = $('order-state');
+    if (!badge) { return; }
+    var d = metrics || lastMetrics || {};
+    var task = d.task || {};
+    var raw = String(task.order_state || '');
+    var isRunning = running || task.running === true || task.status === 'running';
+    if (!isRunning || raw.indexOf('订单总数') < 0) {
+      badge.hidden = true;
+      badge.textContent = '';
+      return;
+    }
+    var compact = raw.split(' · ').slice(0, 2).join(' · ');
+    badge.hidden = false;
+    badge.textContent = compact;
+    badge.className = 'badge online';
+  }
+
   /* Gate 10A：按绝对时间戳 wake_at 每秒刷新顶部状态条倒计时 */
   var lastLiveText = '';
   function renderLiveCountdown() {
@@ -261,7 +281,7 @@
     if (!el || Date.now() < toastUntil) { return; }
     if (!tunnelKnown) {
       el.textContent = '正在读取服务端状态…';
-      el.className = 'live action-live farm-status-strip';
+      el.className = 'live farm-status-bar';
       return;
     }
     var d = metrics || lastMetrics || {};
@@ -272,10 +292,10 @@
     if (!tunnelOnline) {
       if (isRunning || d.desired_running) {
         el.textContent = '隧道暂时离线，恢复后将自动续种';
-        el.className = 'live action-live farm-status-strip warn';
+        el.className = 'live farm-status-bar warn';
       } else {
         el.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植';
-        el.className = 'live action-live farm-status-strip err';
+        el.className = 'live farm-status-bar err';
       }
       paintTaskBadge(d);
       return;
@@ -290,13 +310,13 @@
       text = '等待隧道恢复后自动续种…（点击「停止种植」可取消自动续种）';
       lastLiveText = text;
       el.textContent = text;
-      el.className = 'live action-live farm-status-strip warn';
+      el.className = 'live farm-status-bar warn';
       paintTaskBadge(d);
       return;
     }
     lastLiveText = text;
     el.textContent = text;
-    el.className = 'live action-live farm-status-strip';
+    el.className = 'live farm-status-bar';
     renderLiveCountdown();
   }
 
@@ -311,6 +331,7 @@
         setRunning(d.task.running, true);
       }
       paintTaskBadge(d);
+      paintOrderState(d);
       applyGate();
       paintLive(d);
     }).catch(function () { /* 网络抖动保持上一次状态 */ });
@@ -392,18 +413,6 @@
       return;
     }
     submit();
-  }
-
-  function countOrders() {
-    toast('正在清点花园订单…');
-    api('/api/v1/orders/count', { method: 'POST', body: {} }).then(function (r) {
-      if (r.body && r.body.ok) {
-        $('order-state').textContent = r.body.queued ? '已排队，等待当前操作结束' : '清点中…';
-        toast(r.body.msg || '已触发清点，结果会在「运行日志」中回报', 'warn');
-      } else {
-        toast((r.body && (r.body.msg || r.body.error)) || '清点请求失败', 'err');
-      }
-    }).catch(function () { toast('网络异常，清点请求未提交', 'err'); });
   }
 
   function captureSeed() {
@@ -495,7 +504,6 @@
     applyVlmGate(false);
 
     $('btn-toggle').addEventListener('click', toggleRun);
-    $('btn-count-orders').addEventListener('click', countOrders);
     $('btn-capture').addEventListener('click', captureSeed);
     $('btn-view-seed').addEventListener('click', function () {
       if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }

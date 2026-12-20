@@ -14,18 +14,68 @@
  */
 
 export type ThemeName = 'orbital' | 'daylight';
+/** Gate 12B：主题偏好三态（与 Web 端 100% 一致）：daylight / orbital / auto。 */
+export type ThemePref = 'orbital' | 'daylight' | 'auto';
 
-/** 全局主题状态（单例，由 Index 负责持久化与驱动刷新）。 */
+/** 自动日夜时段：06:00~18:59 浅色（daylight），19:00~05:59 深色（orbital）。 */
+export const AUTO_DAY_START_HOUR: number = 6;
+export const AUTO_DAY_END_HOUR: number = 19;
+
+/**
+ * 全局主题状态（单例，由 Index 负责持久化与驱动刷新）。
+ *
+ * Gate 12B：升级为三态循环 —— 鸿蒙晴昼（daylight）→ 星穹温室（orbital）→ 自动切换（auto），
+ * 与 Web 端 user_settings.theme 字段双向同步。auto 模式下按本地小时换算实际生效主题，
+ * 由 Index 定时（每 60 秒）检测跨分界点自动切换。
+ */
 export class ThemeStore {
+  /** 当前实际生效主题（palette 选择依据）。 */
   private static current: ThemeName = 'orbital';
+  /** 用户偏好原值（含 auto）。 */
+  private static pref: ThemePref = 'orbital';
 
-  /** 当前主题名。注意不能叫 name()：会与 Function.name 内置属性冲突导致 ArkTS 编译失败。 */
+  /** 当前实际生效主题名。注意不能叫 name()：会与 Function.name 内置属性冲突导致 ArkTS 编译失败。 */
   static currentName(): ThemeName {
     return ThemeStore.current;
   }
 
-  static set(name: string): void {
-    ThemeStore.current = name === 'daylight' ? 'daylight' : 'orbital';
+  /** 用户偏好原值：orbital / daylight / auto。 */
+  static prefName(): ThemePref {
+    return ThemeStore.pref;
+  }
+
+  /** 按本地小时换算 auto 模式的实际主题（与 Web auto_theme_for_hour 同口径）。 */
+  static autoThemeForHour(hour: number): ThemeName {
+    let h: number = Math.floor(hour) % 24;
+    if (h < 0) {
+      h += 24;
+    }
+    return (h >= AUTO_DAY_START_HOUR && h < AUTO_DAY_END_HOUR) ? 'daylight' : 'orbital';
+  }
+
+  /** 写入偏好并换算实际主题；返回实际生效主题。 */
+  static set(name: string): ThemeName {
+    const pref: ThemePref = name === 'daylight' ? 'daylight' : (name === 'auto' ? 'auto' : 'orbital');
+    ThemeStore.pref = pref;
+    if (pref === 'auto') {
+      ThemeStore.current = ThemeStore.autoThemeForHour(new Date().getHours());
+    } else {
+      ThemeStore.current = pref;
+    }
+    return ThemeStore.current;
+  }
+
+  /** Gate 12B：自动模式下按当前小时重新换算（跨分界点时返回 true 表示主题发生变化）。 */
+  static refreshAuto(): boolean {
+    if (ThemeStore.pref !== 'auto') {
+      return false;
+    }
+    const next: ThemeName = ThemeStore.autoThemeForHour(new Date().getHours());
+    if (next === ThemeStore.current) {
+      return false;
+    }
+    ThemeStore.current = next;
+    return true;
   }
 
   static isLight(): boolean {

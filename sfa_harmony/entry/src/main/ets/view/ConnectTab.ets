@@ -12,6 +12,7 @@ import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive
 import { AppLifecycle } from '../service/AppLifecycle';
 import { RuntimeState } from '../service/RuntimeState';
 import { TunnelWatchdog } from '../service/TunnelWatchdog';
+import { AppState } from '../service/AppState';
 import { AppIcon } from './Icons';
 
 /**
@@ -86,6 +87,8 @@ export struct ConnectTab {
   @Prop reloadKey: number;
   /** Gate 10E：当前主题名与日月切换回调（浅色显示月亮、深色显示太阳）。 */
   @Prop themeKey: string;
+  /** Gate 12B：主题偏好原值（daylight / orbital / auto），用于三态图标与提示。 */
+  @Prop themePref: string;
   // 关键：bound / serverOnline / keepAlive 的真相源在 RuntimeState 单例里。
   // 切 Tab 重建组件时，aboutToAppear 会从全局态立刻恢复，
   // 不会再出现"卡片说正常、三栏说未启动"的分裂。
@@ -519,6 +522,8 @@ export struct ConnectTab {
     try {
       const m: Metrics = await this.api.metrics();
       this.metrics = m;
+      // Gate 12B：写入 App 级共享状态（FarmTab 等页面直接绑定，切页不再复位闪跳）
+      AppState.publishMetrics(m);
       // 在线/活动任务/当前操作全部来自服务端同一真相源
       if (m.tunnel_online) {
         this.runtime.serverOnline = true;
@@ -865,6 +870,25 @@ export struct ConnectTab {
     }
   }
 
+  /** Gate 12B：三态主题图标 —— 浅色太阳 / 深色月亮 / 自动日夜图标（与 Web 顶栏一致）。 */
+  private themeGlyphKind(): string {
+    if (this.themePref === 'auto') {
+      return 'auto';
+    }
+    return this.themeKey === 'daylight' ? 'sun' : 'moon';
+  }
+
+  /** Gate 12B：三态主题按钮无障碍提示（悬停/读屏可读出当前态与下一态）。 */
+  private themeGlyphTip(): string {
+    if (this.themePref === 'daylight') {
+      return '当前鸿蒙晴昼，点击切换到星穹温室';
+    }
+    if (this.themePref === 'orbital') {
+      return '当前星穹温室，点击切换到自动切换';
+    }
+    return '当前自动切换（随日夜自适应），点击切换到鸿蒙晴昼';
+  }
+
   private healthy(): boolean {
     return this.paired && this.phase === TunnelPhase.RUNNING && this.serverOnline;
   }
@@ -1019,10 +1043,11 @@ export struct ConnectTab {
             .onClick(() => { this.scan(); })
           }
 
-          // Gate 10E：日/月主题切换图标（位于设置齿轮左侧；深色显示太阳、浅色显示月亮）
+          // Gate 12B：三态主题切换图标（位于设置齿轮左侧）——
+          // 浅色态显示太阳、深色态显示月亮、自动态显示自动日夜图标（与 Web 顶栏 100% 一致）
           Button({ type: ButtonType.Circle }) {
             AppIcon({
-              kind: this.themeKey === 'daylight' ? 'moon' : 'sun',
+              kind: this.themeGlyphKind(),
               iconSize: 19,
               color: Color2.label,
             })
@@ -1030,7 +1055,7 @@ export struct ConnectTab {
           .width(36)
           .height(36)
           .backgroundColor(Color2.raised)
-          .accessibilityText(this.themeKey === 'daylight' ? '切换到星穹温室' : '切换到鸿蒙晴昼')
+          .accessibilityText(this.themeGlyphTip())
           .onClick(() => { this.onToggleTheme(); })
 
           Button({ type: ButtonType.Circle }) {

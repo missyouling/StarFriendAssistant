@@ -7,6 +7,7 @@ import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { TunnelBridge } from '../service/TunnelBridge';
 import { TunnelWatchdog } from '../service/TunnelWatchdog';
+import { AppState } from '../service/AppState';
 
 /**
  * 种植页：自动种植 + 花园订单（与 Web 端 Gate 4A 最终保留项 100% 对齐）。
@@ -79,6 +80,13 @@ export struct FarmTab {
   @State private slowMode: boolean = false;
   /** 自动种植运行态（真相源是服务端任务状态，而不是配置里的 running 字段）。 */
   @State private running: boolean = false;
+  /** Gate 12B：绑定 App 级共享状态，切页不再复位为默认 false/红态导致「关→开」闪跳。 */
+  @StorageProp('sfa_tunnel_online') private sharedTunnelOnline: boolean = false;
+  @StorageProp('sfa_task_running') private sharedTaskRunning: boolean = false;
+  @StorageProp('sfa_desired_running') private sharedDesiredRunning: boolean = false;
+  @StorageProp('sfa_resume_waiting') private sharedResumeWaiting: boolean = false;
+  /** Gate 12B：启停操作短防抖锁（防止乐观更新被在途轮询结果覆盖造成闪跳）。 */
+  private toggleLockUntil: number = 0;
   /** Gate 10D：顶部任务状态条（resume_waiting / wake_at 倒计时，与 Web 种植页对齐）。 */
   @State private taskStripText: string = '';
   @State private taskStripWarn: boolean = false;
@@ -113,6 +121,9 @@ export struct FarmTab {
 
   aboutToAppear(): void {
     AppLifecycle.on(this.lifecycle);
+    // Gate 12B：先用共享状态渲染首帧（切页不复位为默认 false，消除开关闪跳）
+    AppState.ensureDefaults();
+    this.running = this.sharedTaskRunning;
     this.bootstrap();
     this.startCountdown();
   }
@@ -361,8 +372,12 @@ export struct FarmTab {
     try {
       const m: Metrics = await this.api.metrics();
       this.metrics = m;
-      // 运行态真相源：服务端任务状态（metrics.task.running）
-      this.running = m.task !== undefined && m.task !== null ? m.task.running === true : false;
+      // Gate 12B：写入 App 级共享状态（ConnectTab 等页面共享，切页不再复位）
+      AppState.publishMetrics(m);
+      // 运行态真相源：服务端任务状态（metrics.task.running）；防抖锁窗口内以乐观值为准
+      if (Date.now() >= this.toggleLockUntil) {
+        this.running = m.task !== undefined && m.task !== null ? m.task.running === true : false;
+      }
       this.updateTaskStrip();
       if (m.farm_revision > this.revision) {
         await this.syncNow();
@@ -441,15 +456,26 @@ export struct FarmTab {
     this.busy = false;
   }
 
+  /** Gate 12B：隧道在线以共享状态为准（切页不复位），无共享值时回退本地 metrics。 */
+  private tunnelOnline(): boolean {
+    if (this.sharedTunnelOnline) {
+      return true;
+    }
+    return this.metrics.tunnel_online === true;
+  }
+
   /** 自动种植开关：必须隧道在线才允许开启（离线禁用并轻提示）。 */
   private onToggleRunning(value: boolean): void {
-    if (value && !this.metrics.tunnel_online) {
+    if (value && !this.tunnelOnline()) {
       promptAction.showToast({ message: '请先在「连接」页启动隧道，在线后才能开始种植',
         duration: 1800, bottom: '18vp' });
       this.running = false;
       return;
     }
+    // Gate 12B：乐观更新 + 短防抖锁，避免在途轮询把开关弹回造成「关→开 / 红→绿」闪跳
     this.running = value;
+    this.toggleLockUntil = Date.now() + 4000;
+    AppState.optimisticRunning(value);
     this.taskAction(value ? 'start' : 'stop', value ? '开始种植' : '停止种植');
   }
 
@@ -510,16 +536,16 @@ export struct FarmTab {
             Column({ space: 2 }) {
               Text('自动种植')
                 .fontSize(Type.title).fontWeight(FontWeight.Medium).fontColor(Color2.label)
-              Text(this.metrics.tunnel_online ? '隧道在线，可随时开始' : '隧道未在线，无法开启')
+              Text(this.tunnelOnline() ? '隧道在线，可随时开始' : '隧道未在线，无法开启')
                 .fontSize(Type.micro)
-                .fontColor(this.metrics.tunnel_online ? Color2.labelTertiary : Color2.warn)
+                .fontColor(this.tunnelOnline() ? Color2.labelTertiary : Color2.warn)
             }
             .alignItems(HorizontalAlign.Start)
             Blank()
-            Toggle({ type: ToggleType.Switch, isOn: this.running })
+            Toggle({ type: ToggleType.Switch, isOn: this.sharedTaskRunning || this.running })
               .selectedColor(Color2.ok)
-              .enabled(this.metrics.tunnel_online && !this.busy)
-              .opacity(this.metrics.tunnel_online ? 1 : 0.4)
+              .enabled(this.tunnelOnline() && !this.busy)
+              .opacity(this.tunnelOnline() ? 1 : 0.4)
               .onChange((value: boolean) => {
                 this.onToggleRunning(value);
               })
@@ -737,7 +763,7 @@ export struct FarmTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          if (!this.metrics.tunnel_online) {
+          if (!this.tunnelOnline()) {
             Text('隧道未在线，请先在「连接」页启动隧道。')
               .fontSize(Type.micro).fontColor(Color2.warn).width('100%')
           }

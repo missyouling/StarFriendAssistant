@@ -132,6 +132,12 @@ export class ApiClient {
     return parsed.tunnel;
   }
 
+  /** Gate 12B：三态主题与 Web 端 user_settings.theme 双向同步（daylight / orbital / auto）。 */
+  async patchUserTheme(theme: string): Promise<void> {
+    const body: string = JSON.stringify({ theme: theme, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
   async linkStatus(): Promise<LinkStatus> {
     const text: string = await this.request('/api/v1/link/status', http.RequestMethod.GET);
     return JSON.parse(text) as LinkStatus;

@@ -111,6 +111,11 @@
     if ($('u-audio')) { $('u-audio').checked = !!s.keep_alive_audio; }
     if ($('u-location')) { $('u-location').checked = !!s.keep_alive_location; }
     if ($('u-reconnect')) { $('u-reconnect').checked = !!s.auto_reconnect; }
+    // Gate 12B：邮件通知订阅回显（默认全部关闭）
+    if ($('u-notify-task-report')) { $('u-notify-task-report').checked = !!s.notify_task_report; }
+    if ($('u-notify-tunnel-offline')) { $('u-notify-tunnel-offline').checked = !!s.notify_tunnel_offline; }
+    if ($('u-notify-tunnel-online')) { $('u-notify-tunnel-online').checked = !!s.notify_tunnel_online; }
+    if ($('u-notify-task-error')) { $('u-notify-task-error').checked = !!s.notify_task_error; }
     paintThemeCards(normalizeTheme(s.theme));
   }
 
@@ -167,6 +172,9 @@
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
       paintPersonalInvite(d.personal_invite || {});
+      // Gate 12B：SMTP 未配置时提示「管理员未配置 SMTP」
+      var smtpHint = $('notifySmtpHint');
+      if (smtpHint) { smtpHint.hidden = !!d.smtp_ready; }
       // Gate 11B：加载完成后胶囊保持隐藏（仅保存成功后瞬时提示）
       paintStatus('', '');
     }).catch(function () {
@@ -213,7 +221,11 @@
       el.addEventListener('blur', fire);
     });
     var map = { 'u-audio': 'keep_alive_audio', 'u-location': 'keep_alive_location',
-                'u-reconnect': 'auto_reconnect' };
+                'u-reconnect': 'auto_reconnect',
+                'u-notify-task-report': 'notify_task_report',
+                'u-notify-tunnel-offline': 'notify_tunnel_offline',
+                'u-notify-tunnel-online': 'notify_tunnel_online',
+                'u-notify-task-error': 'notify_task_error' };
     Object.keys(map).forEach(function (id) {
       var el = $(id);
       if (!el) { return; }

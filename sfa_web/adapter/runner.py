@@ -1085,6 +1085,18 @@ class TaskManager:
                             release_slot()
                             session.phase = "waiting"
                             session.message = f"自愈退避中，{RECOVERY_BACKOFF_SECONDS:.0f} 秒后继续兜底"
+                            # Gate 12B：自愈连续失败进入退避 → 邮件告警（异步 + 冷却防刷屏）
+                            try:
+                                from .. import notifier
+
+                                notifier.notify_task_error(
+                                    session.user_id,
+                                    error=str(exc),
+                                    backoff_seconds=int(RECOVERY_BACKOFF_SECONDS),
+                                    consecutive_failures=int(consecutive_recoveries),
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
                             if session.stop.wait(RECOVERY_BACKOFF_SECONDS):
                                 break
                             recovery_attempts = 0
@@ -1106,6 +1118,27 @@ class TaskManager:
                 except Exception:  # noqa: BLE001 - 统计失败不影响主循环
                     pass
                 delay = farm.runner_next_check_seconds(runner, planted)
+                # Gate 12B：邮件通知 —— 每轮任务完成后的精炼执行报告（异步发送，绝不阻塞主循环）
+                try:
+                    from .. import notifier
+
+                    order_total = 0
+                    try:
+                        if orders is not None and getattr(orders, "count", None) is not None:
+                            order_total = int(getattr(orders.count, "total", 0) or 0)
+                    except Exception:  # noqa: BLE001
+                        order_total = 0
+                    notifier.notify_task_report(
+                        session.user_id,
+                        crop=str(options.get("crop_name", "") or options.get("crop", "") or ""),
+                        harvested=int(harvested or 0),
+                        planted=int(planted or 0),
+                        orders_submitted=order_total,
+                        duration_seconds=int(max(0.0, time.monotonic() - cycle_started)),
+                        next_wake_at=int(time.time() + max(0.0, float(delay or 0))),
+                    )
+                except Exception:  # noqa: BLE001 - 通知失败绝不影响种植
+                    pass
                 session.phase = "idle"
                 session.message = f"等待 {max(1, int(delay))} 秒后检查成熟状态"
 
@@ -1320,6 +1353,18 @@ class TaskManager:
             session.log("任务异常：" + session.error)
             for line in traceback.format_exc().splitlines()[-6:]:
                 session.log(line)
+            # Gate 12B：任务异常结束 → 邮件告警（异步 + 冷却防刷屏）
+            try:
+                from .. import notifier
+
+                notifier.notify_task_error(
+                    session.user_id,
+                    error=session.error,
+                    backoff_seconds=0,
+                    consecutive_failures=1,
+                )
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             # Gate 10A：任务结束清空倒计时时间戳，避免前端继续显示旧的唤醒时间
             session.wake_at = 0

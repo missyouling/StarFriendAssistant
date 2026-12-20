@@ -10,7 +10,9 @@ import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive
 import { RuntimeState } from '../service/RuntimeState';
 import { ApiClient } from '../service/ApiClient';
 import { TunnelWatchdog } from '../service/TunnelWatchdog';
-import { TunnelParams, TunnelPhase } from '../model/Models';
+import { AppState } from '../service/AppState';
+import { AppLifecycle } from '../service/AppLifecycle';
+import { Metrics, TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
 import { CollectTab } from '../view/CollectTab';
@@ -50,24 +52,102 @@ struct Index {
   @State private reloadKey: number = 0;
   /** 主题键：themeKey 变化触发整棵子树重建，使所有 Color2 取值重新计算。 */
   @State private themeKey: string = 'orbital';
+  /** Gate 12B：主题偏好三态（daylight / orbital / auto），与 Web user_settings.theme 双向同步。 */
+  @State private themePref: string = 'orbital';
   private unbinding: boolean = false;
+  /** Gate 12B：自动日夜检测定时器（每 60 秒检查是否跨 06:00 / 19:00 分界点）。 */
+  private autoThemeTimer: number = -1;
+  /** Gate 12B：App 级共享状态唯一轮询（ConnectTab / FarmTab 都读 AppStorage，切页不复位）。 */
+  private stateTimer: number = -1;
+  private stateApi: ApiClient = new ApiClient();
+  private statePolling: boolean = false;
 
   private authRevokedListener: (code: string, message: string) => void =
     (code: string, message: string) => {
       this.onAuthRevoked(code, message);
     };
 
+  private lifecycleListener: (foreground: boolean) => void = (foreground: boolean) => {
+    if (foreground) {
+      this.pollSharedState();
+      this.startStatePolling();
+    } else {
+      this.stopStatePolling();
+    }
+  };
+
   aboutToAppear(): void {
+    AppState.ensureDefaults();
     this.loadSettings();
     TunnelWatchdog.onAuthRevoked(this.authRevokedListener);
     NetworkWatcher.start((available: boolean) => {
       this.onNetworkChanged(available);
     });
+    AppLifecycle.on(this.lifecycleListener);
+    this.startAutoThemeTick();
+    this.startStatePolling();
   }
 
   aboutToDisappear(): void {
     NetworkWatcher.stop();
     TunnelWatchdog.offAuthRevoked(this.authRevokedListener);
+    AppLifecycle.off(this.lifecycleListener);
+    this.stopAutoThemeTick();
+    this.stopStatePolling();
+  }
+
+  /** Gate 12B：自动主题定时检测（每分钟检查一次是否跨日夜分界点）。 */
+  private startAutoThemeTick(): void {
+    this.stopAutoThemeTick();
+    this.autoThemeTimer = setInterval(async () => {
+      if (ThemeStore.refreshAuto()) {
+        this.themeKey = ThemeStore.currentName();
+        await this.syncWindowChrome();
+        this.reloadKey += 1;
+      }
+    }, 60000);
+  }
+
+  private stopAutoThemeTick(): void {
+    if (this.autoThemeTimer >= 0) {
+      clearInterval(this.autoThemeTimer);
+      this.autoThemeTimer = -1;
+    }
+  }
+
+  /** Gate 12B：唯一轮询者 —— 每 5 秒拉一次 metrics 写入 AppStorage，所有页面共享。 */
+  private startStatePolling(): void {
+    this.stopStatePolling();
+    this.stateTimer = setInterval(() => {
+      this.pollSharedState();
+    }, 5000);
+  }
+
+  private stopStatePolling(): void {
+    if (this.stateTimer >= 0) {
+      clearInterval(this.stateTimer);
+      this.stateTimer = -1;
+    }
+  }
+
+  private async pollSharedState(): Promise<void> {
+    if (this.statePolling) {
+      return;
+    }
+    this.statePolling = true;
+    try {
+      const token: string | null = await Credential.token();
+      if (token === null || token.length === 0) {
+        return;
+      }
+      this.stateApi.setToken(token);
+      const metrics: Metrics = await this.stateApi.metrics();
+      AppState.publishMetrics(metrics);
+    } catch (error) {
+      // 轮询失败保留上次快照，不打断界面
+    } finally {
+      this.statePolling = false;
+    }
   }
 
   /** 系统返回键：设置页优先返回连接页；其他情况交给系统默认处理。 */
@@ -110,6 +190,7 @@ struct Index {
     }
     const savedTheme: string = SettingsStore.getString('theme', 'orbital');
     ThemeStore.set(savedTheme);
+    this.themePref = ThemeStore.prefName();
     this.themeKey = ThemeStore.currentName();
     await this.syncWindowChrome();
     this.bound = await Credential.paired();
@@ -310,19 +391,41 @@ struct Index {
     }
   }
 
-  /** Gate 10E：连接页右上角日月图标一键切换双主题（与 Web 顶栏交互一致）。 */
+  /**
+   * Gate 12B：三态循环切换主题（与 Web 顶栏 100% 一致）：
+   *   鸿蒙晴昼（daylight）→ 星穹温室（orbital）→ 自动切换（auto）→ 鸿蒙晴昼 …
+   */
   private async toggleTheme(): Promise<void> {
-    const next: string = ThemeStore.currentName() === 'daylight' ? 'orbital' : 'daylight';
+    const pref: string = ThemeStore.prefName();
+    let next: string = 'daylight';
+    if (pref === 'daylight') {
+      next = 'orbital';
+    } else if (pref === 'orbital') {
+      next = 'auto';
+    } else {
+      next = 'daylight';
+    }
     await this.applyTheme(next);
   }
 
-  /** 切换主题：写全局态 + 持久化 + 同步窗口底色 + 改 themeKey 触发全局重建。 */
+  /** 切换主题：写全局态 + 持久化偏好原值 + 同步窗口底色 + 改 themeKey 触发全局重建。 */
   private async applyTheme(name: string): Promise<void> {
     ThemeStore.set(name);
+    this.themePref = ThemeStore.prefName();
     this.themeKey = ThemeStore.currentName();
-    await SettingsStore.put('theme', this.themeKey);
+    await SettingsStore.put('theme', this.themePref);
     await this.syncWindowChrome();
     this.reloadKey += 1;
+    // Gate 12B：与 Web 端 user_settings.theme 双向同步（失败不阻断本地主题切换）
+    try {
+      const token: string | null = await Credential.token();
+      if (token !== null && token.length > 0) {
+        this.stateApi.setToken(token);
+        await this.stateApi.patchUserTheme(this.themePref);
+      }
+    } catch (error) {
+      // 离线或未绑定：仅本地生效
+    }
   }
 
   build() {
@@ -382,6 +485,7 @@ struct Index {
                 autoReconnect: this.autoReconnect,
                 reloadKey: this.reloadKey,
                 themeKey: this.themeKey,
+                themePref: this.themePref,
                 onToggleTheme: () => { this.toggleTheme(); },
                 onOpenSettings: () => { this.showSettings = true; },
                 onKeepAliveState: (audioOn: boolean, locationOn: boolean) => {

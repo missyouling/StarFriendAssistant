@@ -19,8 +19,16 @@ DEFAULTS: dict[str, Any] = {
     "keep_alive_location": False,
     "auto_reconnect": True,
     "theme": "orbital",          # orbital（星穹温室）/ daylight（鸿蒙晴昼）/ auto（自动日夜）
+    # Gate 12B：邮件通知订阅（仅邮件渠道；默认全部关闭避免打扰，用户按需开启）
+    "notify_task_report": False,     # 每轮种植/订单任务完成后的精炼执行报告
+    "notify_tunnel_offline": False,  # 隧道意外离线持续 ≥ 2 分钟告警
+    "notify_tunnel_online": False,   # 隧道离线后恢复上线通知
+    "notify_task_error": False,      # 任务异常 / 自愈连续失败进入退避告警
 }
-BOOL_KEYS = {"keep_alive_audio", "keep_alive_location", "auto_reconnect"}
+BOOL_KEYS = {
+    "keep_alive_audio", "keep_alive_location", "auto_reconnect",
+    "notify_task_report", "notify_tunnel_offline", "notify_tunnel_online", "notify_task_error",
+}
 THEMES = {"orbital", "daylight", "auto"}
 # 自动日夜主题的时段：06:00~18:59 浅色（daylight），19:00~05:59 深色（orbital）
 AUTO_DAY_START_HOUR = 6

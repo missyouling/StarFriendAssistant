@@ -26,6 +26,16 @@ const BG_MODE_AUDIO: string = 'audioPlayback';
 const BG_MODE_LOCATION: string = 'location';
 /** Gate 12A：连续写入失败达到该次数 → 判定渲染器失效并重建整条音频保活链路。 */
 const WRITE_FAIL_LIMIT: number = 3;
+/**
+ * Gate 12B：writeData 回调连续「长时间未触发」阈值（毫秒）。
+ *
+ * 真机铁证（v0.2.15，Mate 80）：旧实现用 setInterval + 同步 renderer.write(2 秒缓冲)，
+ * 锁屏后系统冻结渲染线程，`RendererInClientInner: write data time out` 与
+ * `write interval too long cost 27213` 出现，长时任务因 AUDIO_PLAYBACK 未真正在播被挂起/取消
+ * （`OnStandbyPlaybackInServer: standby because of being frozen`）。改为 writeData 回调由音频
+ * 服务按帧率主动拉取后，回调停摆即代表渲染器/长时任务失效，需要重建。
+ */
+const WRITE_STALL_MS: number = 12000;
 
 export enum KeepAliveState {
   OFF = 'OFF',
@@ -87,6 +97,14 @@ export class KeepAlive {
   private static interruptedByOther: boolean = false;
   /** Gate 12A：连续写入失败计数；超过阈值视为渲染器已失效，自动重建保活链路。 */
   private static writeFailures: number = 0;
+  /** Gate 12B：writeData 回调最近一次触发时间（毫秒），用于判定渲染器是否真在被消费。 */
+  private static lastWriteAt: number = 0;
+  /** Gate 12B：writeData 累计帧数（可观测性：日志回执里能看到是否真的在喂帧）。 */
+  private static writeFrames: number = 0;
+  /** Gate 12B：是否已注册长时任务取消/挂起监听（全局只注册一次）。 */
+  private static taskListenersBound: boolean = false;
+  /** Gate 12B：最近一次长时任务申请结果回执（供诊断/日志核验）。 */
+  private static taskReceipt: string = '';
 
   static current(): KeepAliveStatus {
     return KeepAlive.status;
@@ -108,6 +126,12 @@ export class KeepAlive {
       return false;
     }
     if (KeepAlive.activeAudio && (KeepAlive.renderer === null || KeepAlive.session === null)) {
+      return false;
+    }
+    // Gate 12B：音频模式下 writeData 回调长时间未触发 = 系统已不再消费音频帧（冻结/回收），
+    // 此时即便句柄仍在也必须判定为失效并重建，否则长时任务会被判「未真正播放」而取消。
+    if (KeepAlive.activeAudio && KeepAlive.lastWriteAt > 0
+      && (Date.now() - KeepAlive.lastWriteAt) > WRITE_STALL_MS) {
       return false;
     }
     if (KeepAlive.activeLocation && !KeepAlive.locationListening) {
@@ -451,6 +475,7 @@ export class KeepAlive {
     });
     await session.activate();
     KeepAlive.session = session;
+    hilog.info(DOMAIN, TAG, 'AVSession PLAY 激活成功 sessionTag=sfa_keepalive');
   }
 
   private static async updateSessionMetadata(label: string): Promise<void> {
@@ -470,6 +495,7 @@ export class KeepAlive {
       position: { elapsedTime: 0, updateTime: Date.now() },
     });
     await session.activate();
+    hilog.info(DOMAIN, TAG, 'AVSession 元数据与 PLAY 状态已更新 label=%{public}s', label);
   }
 
   private static async startBackgroundModes(context: common.UIAbilityContext,
@@ -483,7 +509,77 @@ export class KeepAlive {
       requestCode: 0,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
     });
-    await backgroundTaskManager.startBackgroundRunning(context, bgModes, agent);
+    try {
+      KeepAlive.bindTaskListeners();
+      const notification = await backgroundTaskManager.startBackgroundRunning(context, bgModes, agent);
+      KeepAlive.taskReceipt = 'OK modes=' + bgModes.join(',');
+      hilog.info(DOMAIN, TAG, '长时任务申请成功 modes=%{public}s notificationId=%{public}d',
+        bgModes.join(','), notification ? notification.notificationId : 0);
+    } catch (error) {
+      const code: number = KeepAlive.errorCode(error as Object);
+      KeepAlive.taskReceipt = 'FAIL code=' + code;
+      hilog.error(DOMAIN, TAG, '长时任务申请失败 modes=%{public}s code=%{public}d detail=%{public}s',
+        bgModes.join(','), code, Redactor.clean((error as Error).message || ''));
+      throw error as Error;
+    }
+  }
+
+  /**
+   * Gate 12B：注册长时任务取消/挂起/恢复监听（全局一次）。
+   *
+   * 真机证据：系统在判定 AUDIO_PLAYBACK 未真正在播时会先挂起再取消长时任务
+   * （ContinuousTaskCancelReason.SYSTEM_CANCEL_AUDIO_PLAYBACK_NOT_RUNNING=6 /
+   *   NOT_USE_AVSESSION=5）。此前代码对取消/挂起一无所知，隧道照常跑直到 frpc 被冻结；
+   * 现在收到事件立刻打印回执并自动重建保活链路。
+   */
+  private static bindTaskListeners(): void {
+    if (KeepAlive.taskListenersBound) {
+      return;
+    }
+    KeepAlive.taskListenersBound = true;
+    try {
+      backgroundTaskManager.on('continuousTaskCancel',
+        (info: backgroundTaskManager.ContinuousTaskCancelInfo) => {
+          hilog.warn(DOMAIN, TAG, '长时任务被取消 id=%{public}d reason=%{public}d',
+            info.id, info.reason);
+          KeepAlive.backgroundTaskActive = false;
+          KeepAlive.handleTaskLost('cancel reason=' + info.reason);
+        });
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, '注册 continuousTaskCancel 监听失败：%{public}s',
+        Redactor.clean(String(error)));
+    }
+    try {
+      backgroundTaskManager.on('continuousTaskSuspend',
+        (info: backgroundTaskManager.ContinuousTaskSuspendInfo) => {
+          hilog.warn(DOMAIN, TAG, '长时任务被挂起 id=%{public}d state=%{public}s reason=%{public}d',
+            info.continuousTaskId, String(info.suspendState), info.suspendReason);
+          if (info.suspendState) {
+            KeepAlive.handleTaskLost('suspend reason=' + info.suspendReason);
+          }
+        });
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, '注册 continuousTaskSuspend 监听失败：%{public}s',
+        Redactor.clean(String(error)));
+    }
+  }
+
+  /** Gate 12B：长时任务被系统取消/挂起 → 若仍在期望保活则立即重建整条链路。 */
+  private static handleTaskLost(reason: string): void {
+    if (!KeepAlive.activeAudio && !KeepAlive.activeLocation) {
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = KeepAlive.context;
+    if (ctx === null) {
+      return;
+    }
+    hilog.warn(DOMAIN, TAG, '长时任务丢失（%{public}s），触发保活重建', reason);
+    KeepAlive.rebuildAudio();
+  }
+
+  /** Gate 12B：保活回执（供诊断/日志核验）。 */
+  static receipt(): string {
+    return KeepAlive.taskReceipt;
   }
 
   /** 起播前激活并发混音策略：AudioSession 负责不抢其他应用焦点，AVSession/长时任务负责后台存活。 */
@@ -563,9 +659,31 @@ export class KeepAlive {
       }
     });
 
+    // Gate 12B（P0 真机根因修复）：改用 writeData 回调由音频服务按帧率主动拉取 PCM。
+    // 真机铁证：v0.2.15 的 setInterval + 同步 renderer.write(2 秒缓冲) 在锁屏后被冻结阻塞
+    // 19~27 秒（RendererInClientInner: write data time out / write interval too long cost 27213），
+    // 系统据此判定 AUDIO_PLAYBACK 未真正在播 → OnStandbyPlaybackInServer standby because of being
+    // frozen → 长时任务被挂起/取消 → 隧道随之掉线。回调模式写入量与帧长由系统掌控，
+    // 后台不依赖 JS 定时器唤醒，且回调停摆本身就是渲染器失效的可靠信号。
+    renderer.on('writeData', (data: ArrayBuffer) => {
+      const view: Int16Array = new Int16Array(data);
+      const frames: number = view.length;
+      for (let i = 0; i < frames; i++) {
+        view[i] = (i % 2 === 0) ? DITHER_AMPLITUDE : -DITHER_AMPLITUDE;
+      }
+      KeepAlive.lastWriteAt = Date.now();
+      KeepAlive.writeFrames += 1;
+      KeepAlive.writeFailures = 0;
+      if (KeepAlive.writeFrames % 600 === 0) {
+        hilog.info(DOMAIN, TAG, 'writeData 回调持续喂帧 frames=%{public}d', KeepAlive.writeFrames);
+      }
+      return audio.AudioDataCallbackResult.VALID;
+    });
+
     KeepAlive.renderer = renderer;
     KeepAlive.buildBuffer();
     KeepAlive.scheduleWrite();
+    hilog.info(DOMAIN, TAG, '音频渲染器已启动（STREAM_USAGE_GAME + CONCURRENCY_MIX_WITH_OTHERS + writeData 回调）');
   }
 
   private static async stopRendererOnly(): Promise<void> {
@@ -576,6 +694,9 @@ export class KeepAlive {
     const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
     KeepAlive.renderer = null;
     KeepAlive.interruptedByOther = false;
+    KeepAlive.lastWriteAt = 0;
+    KeepAlive.writeFrames = 0;
+    KeepAlive.writeFailures = 0;
     if (renderer === null) {
       await KeepAlive.deactivateMixSession();
       return;
@@ -622,32 +743,54 @@ export class KeepAlive {
     KeepAlive.buffer = buffer;
   }
 
-  /** 循环写入：间隔等于缓冲时长，最大化降低 CPU 唤醒次数。 */
+  /**
+   * Gate 12B：保活巡检定时器（不再自己写音频帧，改为监视 writeData 回调是否仍在被系统拉取）。
+   *
+   * 旧实现每 1.8 秒同步 renderer.write(2 秒缓冲)，锁屏冻结后写入阻塞 19~27 秒并触发系统
+   * 判定「未真正播放」；现在写入由 writeData 回调驱动，本定时器只做两件事：
+   *   1. 记录回调停摆（超过 WRITE_STALL_MS 未触发）→ 判定渲染器失效并重建；
+   *   2. 保活心跳日志（每 5 轮打一次帧计数），便于真机 hilog 一眼核验。
+   */
   private static scheduleWrite(): void {
     if (KeepAlive.writeTimer >= 0) {
       clearInterval(KeepAlive.writeTimer);
     }
     KeepAlive.writeFailures = 0;
+    KeepAlive.writeFrames = 0;
+    KeepAlive.lastWriteAt = Date.now();
+    let ticks: number = 0;
     KeepAlive.writeTimer = setInterval(async () => {
       const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
       if (renderer === null) {
         return;
       }
+      ticks += 1;
       try {
-        await renderer.write(KeepAlive.buffer);
-        KeepAlive.writeFailures = 0;
-      } catch (error) {
-        hilog.warn(DOMAIN, TAG, 'write failed: %{public}s',
-          KeepAlive.formatError('音频写入', error as Object));
-        // Gate 12A：连续写入失败说明底层渲染器/长时任务已被系统回收或打断未恢复，
-        // 自动重建整条保活链路（AVSession + AUDIO_PLAYBACK + STREAM_USAGE_GAME + 并发混音）。
-        KeepAlive.writeFailures += 1;
-        if (KeepAlive.writeFailures >= WRITE_FAIL_LIMIT && KeepAlive.activeAudio) {
-          KeepAlive.writeFailures = 0;
-          await KeepAlive.rebuildAudio();
+        const now: number = Date.now();
+        const gap: number = now - KeepAlive.lastWriteAt;
+        if (gap > WRITE_STALL_MS && KeepAlive.activeAudio) {
+          // Gate 12A/12B：回调长时间未触发说明渲染器已被冻结/回收或打断未恢复，
+          // 自动重建整条保活链路（AVSession + AUDIO_PLAYBACK + STREAM_USAGE_GAME + 并发混音）。
+          KeepAlive.writeFailures += 1;
+          hilog.warn(DOMAIN, TAG,
+            'writeData 回调停摆 %{public}dms，第 %{public}d 次判定失效',
+            Math.round(gap), KeepAlive.writeFailures);
+          if (KeepAlive.writeFailures >= WRITE_FAIL_LIMIT) {
+            KeepAlive.writeFailures = 0;
+            await KeepAlive.rebuildAudio();
+          }
         }
+        if (ticks % 5 === 0) {
+          hilog.info(DOMAIN, TAG,
+            '保活巡检 state=%{public}s bgTask=%{public}s frames=%{public}d lastGap=%{public}dms',
+            KeepAlive.status.state, String(KeepAlive.backgroundTaskActive),
+            KeepAlive.writeFrames, Math.round(gap));
+        }
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'watchdog tick failed: %{public}s',
+          KeepAlive.formatError('保活巡检', error as Object));
       }
-    }, BUFFER_SECONDS * 1000 - 200);
+    }, 3000);
   }
 
   /** Gate 12A：音频保活链路失效时重建（保留定位保活，不打断独立开启的定位长任务）。 */

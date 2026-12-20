@@ -60,6 +60,10 @@ export struct AppIcon {
     if (this.kind === 'moon') {
       return $r('app.media.ic_moon');
     }
+    // Gate 12B：三态主题的自动日夜自适应图标（纯 fill SVG）
+    if (this.kind === 'auto') {
+      return $r('app.media.ic_theme_auto');
+    }
     if (this.kind === 'copy') {
       return $r('app.media.ic_copy');
     }

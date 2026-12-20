@@ -5,20 +5,21 @@
 {# Gate 10G：以连接向导页为视觉标杆 —— 顶部主控卡合并实时倒计时条；
    种植参数 / 花园订单左右等高；全部布尔项升级为 Toggle Switch；底部识别管理单行紧凑。 #}
 <div class="farm-page">
-  {# Gate 12A：顶栏瘦身成单行 —— 左侧「自动种植 + 状态徽标 + 倒计时/状态条」，右侧仅「开始/停止种植」；
-     恢复续种按钮已移除，地块检测按钮迁至「识别与定位管理」页 #}
+  {# Gate 12B：主控卡只留干净单行（自动种植 + 状态徽标 + 右侧开始/停止按钮）；
+     倒计时/提示条移至卡片外部正下方作为独立通栏轻提示条 #}
   <section class="panel action-bar" id="farmActionBar">
     <div class="panel-body action-bar-body action-bar-single">
       <div class="action-main action-main-row">
         <h2 class="action-heading">自动种植</h2>
         <span class="badge" id="task-badge">未运行</span>
-        <div class="live action-live farm-status-strip" id="live">正在读取服务端状态…</div>
       </div>
       <div class="action-controls">
         <button class="btn start" id="btn-toggle" disabled>开始种植</button>
       </div>
     </div>
   </section>
+  {# Gate 12B：倒计时/状态轻提示条（「已熄屏，约 00:24:54 后自动唤醒收获」或离线提示） #}
+  <div class="farm-status-bar" id="live" role="status" aria-live="polite">正在读取服务端状态…</div>
 
   <div class="two-col farm-pair">
     {# 区块 1：种植参数 #}
@@ -69,8 +70,8 @@
       <div class="panel-head">
         <h2>花园订单</h2>
         <span class="spacer"></span>
-        <span class="badge" id="order-state">订单数量尚未清点</span>
-        <button class="btn ghost sm" id="btn-count-orders">清点订单</button>
+        {# Gate 12B：移除订单手动清点按钮与无意义占位胶囊，仅运行中有真实订单数据时展示精简状态胶囊 #}
+        <span class="badge" id="order-state" hidden></span>
       </div>
       <div class="panel-body">
         <div class="form-grid">

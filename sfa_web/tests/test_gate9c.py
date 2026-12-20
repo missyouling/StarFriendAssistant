@@ -156,9 +156,9 @@ def test_status_page_hb_height_strip_top_and_parallel_limit(client, helpers):
 def test_farm_page_strip_top_and_two_new_options(client, helpers):
     _register(client, helpers, "g9c-farm@example.com", bind=True)
     body = client.get("/app/farm").text
-    # Gate 10G：实时倒计时条合并进「自动种植」主控卡内部
+    # Gate 12B：实时倒计时条移到「自动种植」主控卡外部正下方
     bar = body[body.index('id="farmActionBar"'):]
-    assert bar.index('id="live"') < bar.index('</section>')
+    assert bar.index('</section>') < bar.index('id="live"')
     assert 'id="o-grid-beta"' in body and "地块视觉补识别（beta）" in body
     assert 'id="o-cloud-vlm"' in body and "云端视觉模型辅助定位" in body
     assert 'id="cloud-vlm-hint"' in body
@@ -172,7 +172,7 @@ def test_farm_page_strip_top_and_two_new_options(client, helpers):
     js = _static("farm.js")
     for token in ("o-grid-beta", "o-cloud-vlm", "grid_model_beta", "cloud_vlm_assist",
                   "cloud_vlm_ready", "cloud-vlm-hint", "已自动保存", "'blur'",
-                  "farm-status-strip"):
+                  "farm-status-bar"):
         assert token in js, f"farm.js 缺少 {token}"
 
 

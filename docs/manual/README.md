@@ -132,6 +132,19 @@
     VLM/SMTP `.env` 回显。
   - 部署：根目录 `docker-compose.yml` 编排 `sfa-web` + `frps`（配套 `deploy/frps.toml` 精简模板与 `.env.example`），
     `README.md` 精简重写。
+- **Gate 12B · 真机溯源根治 App 熄屏掉线 + 三态主题与共享状态 + 邮件通知订阅（2026-12-20）**：
+  - 真机铁证（`hdc` `hilog`）：`RendererInClientInner: write data time out`、`NapiAudioRenderer: Write length < 0`、
+    `write interval too long cost 27213`、`SUSPEND_MSG: standby because of being frozen`、`Force delete ntf: *_bgmode_*`；
+    根因=旧实现 `setInterval + 同步 renderer.write(2 秒缓冲)` 锁屏被冻结阻塞，系统判定 `AUDIO_PLAYBACK` 未真正在播。
+  - App v0.2.16（1000017）：`writeData` 回调喂帧替代阻塞写入；巡检检测回调停摆（12 秒）自动重建；
+    注册 `continuousTaskCancel/Suspend` 监听；保活回执日志（长时任务申请成功/失败错误码、AVSession PLAY 激活）。
+  - App 三态主题：`daylight / orbital / auto`（06:00~18:59 浅色 / 19:00~05:59 深色，每 60 秒检测）；
+    顶栏浅色太阳 / 深色月亮 / 自动日夜图标（`ic_theme_auto.svg` 纯 fill、stroke=0），与 Web `theme` 双向同步。
+  - App 共享状态：`AppState`（AppStorage 单例）收口 `tunnelOnline/taskRunning/desiredRunning/resumeWaiting/metrics`，
+    `FarmTab` `@StorageProp` 绑定 + 乐观更新 + 4 秒防抖锁，消除切页闪跳。
+  - Web：`user_settings` 新增 4 个通知偏好（默认全关）+ `notifier.py`（异步发送 + 冷却 + 离线 ≥2 分钟 + 恢复边沿）；
+    设置页「邮件通知」卡片与 SMTP 未配置提示；状态页底部双按钮 40px 等高齐底；种植页状态条外置通栏；
+    删除清点订单按钮与占位胶囊。
 - **Gate 11A · Web 隧道数据源根治 + 阶段汉化 + UDID 门禁 + 全站二次确认（2026-12-20）**：
   - 根因：`tunnel.online()` 仅 TCP 探测，瞬断即判离线；`session_online_seconds` 误用心跳间隔。
   - 修复：`tunnel.device_online()` 优先探测 + 45s 心跳 / 90s frps 登录兜底，Web 与 App 同源；

@@ -25,6 +25,7 @@ from .. import (
     features,
     heartbeat,
     mailer,
+    notifier,
     phases,
     reconciler,
     security,
@@ -543,6 +544,12 @@ async def metrics(request: Request):
     if online_flag and device is not None:
         tunnel.ensure_session_start(device)
     session_online = tunnel.session_online_seconds(device, online_flag)
+    # Gate 12B：隧道在线态边沿观测 → 离线 ≥2 分钟告警 / 恢复上线通知（异步 + 冷却）
+    try:
+        if link.get("bound"):
+            notifier.observe_tunnel_state(int(user["id"]), online_flag)
+    except Exception:  # noqa: BLE001 - 通知观测失败绝不影响 metrics
+        pass
     upgrade_info = upgrade.upgrade_snapshot(user["id"], device, task)
     hb_info = heartbeat.snapshot(int((device or {}).get("id") or 0))
     return ok(

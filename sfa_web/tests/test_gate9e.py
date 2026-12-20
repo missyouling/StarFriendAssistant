@@ -174,16 +174,20 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
     assert tabs == ["user"], tabs
     assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
-    # 三个分区卡片
-    for head in ("调试连接", "后台保活与重连", "外观主题"):
+    # 四个分区卡片（Gate 12B 新增邮件通知）
+    for head in ("调试连接", "后台保活与重连", "外观主题", "邮件通知"):
         assert head in html
     # 主题双选项卡片
     assert 'data-theme-card="orbital"' in html and 'data-theme-card="daylight"' in html
     assert "星穹温室" in html and "鸿蒙晴昼" in html
-    # 3 个水平设置行 Toggle
-    rows = re.findall(r'class="setting-row" for="(u-[a-z]+)"', html)
-    assert rows == ["u-audio", "u-location", "u-reconnect"], rows
-    assert html.count('class="toggle"') == 3
+    # Gate 12B：7 个水平设置行 Toggle（3 保活/重连 + 4 邮件通知）
+    rows = re.findall(r'class="setting-row" for="(u-[a-z0-9-]+)"', html)
+    assert rows == [
+        "u-audio", "u-location", "u-reconnect",
+        "u-notify-task-report", "u-notify-tunnel-offline",
+        "u-notify-tunnel-online", "u-notify-task-error",
+    ], rows
+    assert html.count('class="toggle"') == 7
 
 
 def test_settings_page_admin_tabs_and_cards(client, helpers):
@@ -198,14 +202,16 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
     for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
-    # 8 个 Toggle Switch 水平设置行：3 用户 + 5 管理
+    # Gate 12B：12 个 Toggle Switch 水平设置行：7 用户（3 保活/重连 + 4 邮件通知）+ 5 管理
     toggle_rows = re.findall(r'class="setting-row" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-audio", "u-location", "u-reconnect",
+        "u-notify-task-report", "u-notify-tunnel-offline",
+        "u-notify-tunnel-online", "u-notify-task-error",
         "a-vlm-enabled", "a-smtp-enabled", "a-smtp-tls",
         "a-reg-enabled", "a-invite-required",
     ], toggle_rows
-    assert html.count('class="toggle"') == 8
+    assert html.count('class="toggle"') == 12
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊
