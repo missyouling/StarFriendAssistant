@@ -751,9 +751,10 @@
     }
     body.innerHTML = items.map(function (it) {
       var expiry = it.permanent ? '永久有效' : fmtTime(it.expires_at);
-      var revoke = it.status === 'revoked'
-        ? '<span class="hint">已撤销</span>'
-        : '<button class="btn danger sm" type="button" data-revoke="' + esc(it.code) + '">撤销</button>';
+      // Gate 12C：可用 → 撤销；已过期/已撤销/已用完 → 删除（统一页内二次确认）
+      var action = it.status === 'active'
+        ? '<button class="btn danger sm" type="button" data-revoke="' + esc(it.code) + '">撤销</button>'
+        : '<button class="btn ghost sm" type="button" data-delete-invite="' + esc(it.code) + '">删除</button>';
       return '<tr>' +
         '<td><span class="invite-code mono">' + esc(it.code) + '</span>' +
           '<button class="btn ghost sm" type="button" data-copy="' + esc(it.code) + '">复制</button></td>' +
@@ -761,7 +762,7 @@
         '<td class="num mono">' + Number(it.used_count || 0) + ' / ' + Number(it.max_uses || 1) + '</td>' +
         '<td class="small mono">' + esc(expiry) + '</td>' +
         '<td class="small">' + esc(it.note || '—') + '</td>' +
-        '<td>' + revoke + '</td>' +
+        '<td>' + action + '</td>' +
         '</tr>';
     }).join('');
     if (badge) {
@@ -867,7 +868,81 @@
           doRevoke();
         }
       }
+      // Gate 12C：单条删除已过期/已撤销/已用完的邀请码（统一页内二次确认）
+      var delCode = target.getAttribute('data-delete-invite');
+      if (delCode) {
+        var doDelete = function () {
+          target.disabled = true;
+          api('/api/v1/admin/invites/' + encodeURIComponent(delCode) + '/purge', { method: 'DELETE' }).then(function (r) {
+            var d = r.body || {};
+            if (!d.ok) {
+              target.disabled = false;
+              setInviteResult('删除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+              return;
+            }
+            setInviteResult('已删除 ' + delCode, 'ok');
+            loadInvites();
+          }).catch(function () {
+            target.disabled = false;
+            setInviteResult('网络异常，删除未完成', 'err');
+          });
+        };
+        if (window.SfaConfirm) {
+          window.SfaConfirm.open({
+            title: '删除邀请码',
+            message: '删除后该记录 ' + delCode + ' 将从列表永久移除，无法恢复，确认删除吗？',
+            okText: '确认删除',
+            danger: true,
+            onConfirm: doDelete
+          });
+        } else {
+          doDelete();
+        }
+      }
     });
+    // Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码（统一页内二次确认）
+    var purgeBtn = $('btn-purge-invites');
+    if (purgeBtn) {
+      purgeBtn.addEventListener('click', function () {
+        var expired = inviteItems.filter(function (it) { return it.status === 'expired'; }).length;
+        var revoked = inviteItems.filter(function (it) { return it.status === 'revoked'; }).length;
+        var used = inviteItems.filter(function (it) { return it.status === 'used'; }).length;
+        var total = expired + revoked + used;
+        if (!total) {
+          setInviteResult('没有可清除的失效邀请码（已过期/已撤销/已用完）', 'ok');
+          return;
+        }
+        var doPurge = function () {
+          purgeBtn.disabled = true;
+          api('/api/v1/admin/invites/purge', { method: 'POST' }).then(function (r) {
+            purgeBtn.disabled = false;
+            var d = r.body || {};
+            if (!d.ok) {
+              setInviteResult('清除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+              return;
+            }
+            setInviteResult(d.msg || ('已清除 ' + Number(d.deleted || 0) + ' 个失效邀请码'), 'ok');
+            loadInvites();
+          }).catch(function () {
+            purgeBtn.disabled = false;
+            setInviteResult('网络异常，清除未完成', 'err');
+          });
+        };
+        var message = '将永久删除 ' + total + ' 个失效邀请码（已过期 ' + expired + ' / 已撤销 ' + revoked
+          + ' / 已用完 ' + used + '），可用邀请码不受影响，确认清除吗？';
+        if (window.SfaConfirm) {
+          window.SfaConfirm.open({
+            title: '清除已过期邀请码',
+            message: message,
+            okText: '确认清除',
+            danger: true,
+            onConfirm: doPurge
+          });
+        } else {
+          doPurge();
+        }
+      });
+    }
   }
 
   /* ================================================================ 实时同步（其他端修改用户设置） */

@@ -109,6 +109,22 @@ def _normalize(plots: Any) -> list[tuple[int, int]] | None:
     return sorted(set(out)) or None
 
 
+def complete_missing(detected: Any, anchor: Any) -> list[tuple[int, int]] | None:
+    """Gate 12C：满作物遮挡导致本次检出少于锚点时，按锚点补全并返回排序后的完整列表。
+
+    仅当本次检出是锚点的「真子集」时补全；返回 None 表示无需补全（或数据无效）。
+    调用方必须把返回值同步回写到执行流程的内存网格（vision.grid），
+    否则本轮收获/播种仍按补全前的数量执行（实测 14/16 漏种 2 块）。
+    """
+    cells = _normalize(detected)
+    confirmed = _normalize(anchor)
+    if not cells or not confirmed:
+        return None
+    if set(cells) < set(confirmed):
+        return sorted(confirmed)
+    return None
+
+
 def intersect(plots: Any, anchor: Any) -> list[tuple[int, int]]:
     """与锚点取交集，保持锚点顺序（绝不扩增）。"""
     allowed = set(anchor)

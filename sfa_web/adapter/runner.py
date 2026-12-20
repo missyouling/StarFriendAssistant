@@ -583,11 +583,12 @@ class TaskManager:
                             # 收成/播种循环用的是 vision.grid，不补全就会漏掉地块。
                             anchor_now = grid_anchor.read(session.data_dir)
                             grid_now = getattr(vision, "grid", None) or []
-                            if anchor_now and grid_now and set(grid_now) < set(anchor_now):
-                                merged = sorted(anchor_now)
+                            merged = grid_anchor.complete_missing(grid_now, anchor_now)
+                            if merged is not None:
                                 session.log(f"本次检出 {len(grid_now)} 块少于锚点 "
                                             f"{len(anchor_now)} 块，按锚点补全 vision.grid")
                                 vision.grid = [tuple(p) for p in merged]
+                                session.log(f"执行网格已同步为 {len(merged)} 块（本轮按 {len(merged)} 块收种）")
                             return result
                         except Exception as exc:  # noqa: BLE001
                             if "不一致" not in str(exc):
@@ -658,24 +659,29 @@ class TaskManager:
                         # 满作物会让个别已解锁格被误判成草地（实测 16 → 14），
                         # 一旦记录变小，后续收获/播种就只处理这 14 格，漏掉 2 块地。
                         # 所以以锚点为准补全后再落盘。
-                        if current and cells and set(cells) < set(current):
-                            merged = sorted(set(current))
+                        merged = grid_anchor.complete_missing(cells, current)
+                        if merged is not None:
                             session.log(f"本次检出 {len(cells)} 块少于锚点 {len(current)} 块，"
                                         f"按锚点补全后保存（避免漏收）")
                             original_save_grid(image, [list(p) for p in merged], layout)
-                            return
-                        original_save_grid(image, plots, layout)
+                            # Gate 12C：补全后的 16 块必须同步回写执行流程的内存变量 vision.grid，
+                            # 否则本轮收获/播种仍按补全前的 14 块计数（实测漏种 2 块）。
+                            vision.grid = [tuple(p) for p in merged]
+                            session.log(f"已同步执行网格为锚点补全后的 {len(merged)} 块（本轮按 {len(merged)} 块收种）")
+                            return [list(p) for p in merged]
+                        saved = original_save_grid(image, plots, layout)
                         try:
                             if not cells:
-                                return
+                                return saved
                             if current is not None and len(cells) <= len(current):
                                 session.log(f"锚点保持 {len(current)} 块（本次检出 {len(cells)} 块）")
-                                return
+                                return saved
                             if grid_anchor.write(session.data_dir, cells,
                                                  source="authoritative-detection"):
                                 session.log(f"地块锚点已更新：{len(cells)} 块（本次解锁更多）")
                         except Exception as exc:  # noqa: BLE001
                             session.log(f"锚点更新跳过：{type(exc).__name__}: {exc}")
+                        return saved
 
                     runner.save_detected_grid = save_grid_and_anchor
 

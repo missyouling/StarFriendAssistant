@@ -78,8 +78,8 @@ def test_keepalive_real_liveness_check_and_rebuild():
         "if (KeepAlive.isAlive()\n      && KeepAlive.activeAudio === audioOn",
         "WRITE_FAIL_LIMIT: number = 3;",
         "KeepAlive.writeFailures += 1;",
-        "await KeepAlive.rebuildAudio();",
-        "private static async rebuildAudio(): Promise<void>",
+        "await KeepAlive.rebuildAudio('writeData 回调停摆');",
+        "private static async rebuildAudio(reason: string = 'keepalive unhealthy'): Promise<void>",
     ):
         assert token in src, f"KeepAlive.ets 缺少 Gate 12A 保活修复 {token}"
     # 早退必须走真实存活校验（不能只比较状态枚举）

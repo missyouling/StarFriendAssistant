@@ -1,8 +1,11 @@
 """向日葵图标重制：从原黑底高清图精准抠出主体并柔化边缘抗锯齿。
 
-产出两份：
+产出三份：
   1. Web 端（完全透明背景）：sfa_web/static/app_icon.png
-  2. 鸿蒙 App 端（柔和半透明白底 rgba(255,255,255,0.86)）：sfa_harmony AppScope 与 entry 两份 app_icon.png
+  2. 鸿蒙 App 端桌面图标（柔和半透明白底 rgba(255,255,255,0.86)）：sfa_harmony AppScope 与 entry 两份 app_icon.png
+  3. Gate 12C 鸿蒙启动窗图标（完全透明背景）：entry 的 start_window_icon.png
+     —— 冷启动瞬间不再出现半透明白底方块（startWindowIcon 若复用 app_icon 会在深色首屏上
+     突兀地闪一个白色方块再渐变消失），与 Web 透明向日葵同源。
 
 原理：
   - 原图背景是极暗的深蓝渐变（近似 #070B19 → #0A1020，中心略亮），先拟合二次曲面背景模型；
@@ -185,6 +188,13 @@ def main() -> None:
         path = ROOT / rel
         app.save(path, "PNG", optimize=True)
         print("app:", rel, app.size, path.stat().st_size, "bytes")
+
+    # Gate 12C：启动窗图标必须纯透明底（与 Web 透明向日葵同源），
+    # 彻底去掉 startWindowIcon 复用桌面图标时的半透明白底方块渐变。
+    start = compose(subject, args.app_size, None)
+    start_path = ROOT / "sfa_harmony" / "entry" / "src" / "main" / "resources" / "base" / "media" / "start_window_icon.png"
+    start.save(start_path, "PNG", optimize=True)
+    print("start:", start_path.relative_to(ROOT), start.size, start_path.stat().st_size, "bytes")
 
 
 if __name__ == "__main__":

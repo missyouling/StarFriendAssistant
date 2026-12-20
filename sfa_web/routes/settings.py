@@ -9,6 +9,8 @@
   GET   /api/v1/admin/invites       邀请码列表（状态徽标）
   POST  /api/v1/admin/invites       批量生成邀请码（1~20）
   DELETE /api/v1/admin/invites/{code} 撤销邀请码
+  DELETE /api/v1/admin/invites/{code}/purge 单条删除（仅已过期/已撤销/已用完）
+  POST  /api/v1/admin/invites/purge 一键清除已过期/已撤销/已用完邀请码
 """
 from __future__ import annotations
 
@@ -212,3 +214,38 @@ async def revoke_invite(request: Request, code: str):
     db.audit("invite.revoke", actor_type="user", actor_id=admin_user["id"],
              target=code[:64], ip=security.client_ip(request))
     return ok(revoked=True, code=code)
+
+
+@router.post("/admin/invites/purge")
+async def purge_invites(request: Request):
+    """Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码（可用邀请码绝不触碰）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    result = admin.purge_invites()
+    db.audit("invite.purge", actor_type="user", actor_id=admin_user["id"],
+             detail=(f"deleted={result['deleted']} expired={result['expired']} "
+                     f"revoked={result['revoked']} used={result['used']}"),
+             ip=security.client_ip(request))
+    return ok(**result, msg=(f"已清除 {result['deleted']} 个失效邀请码" if result["deleted"]
+                             else "没有可清除的失效邀请码"))
+
+
+@router.delete("/admin/invites/{code}/purge")
+async def delete_invite(request: Request, code: str):
+    """Gate 12C：单条删除已过期 / 已撤销 / 已用完的邀请码（可用码需先撤销）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    deleted, reason = admin.delete_invite(code)
+    if not deleted:
+        if reason == "not_found":
+            return fail("邀请码不存在", 404)
+        return fail("该邀请码仍可用，请先撤销后再删除", 400)
+    db.audit("invite.delete", actor_type="user", actor_id=admin_user["id"],
+             target=code[:64], detail=f"status={reason}", ip=security.client_ip(request))
+    return ok(deleted=True, code=code, status=reason)

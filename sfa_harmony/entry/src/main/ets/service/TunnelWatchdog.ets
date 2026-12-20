@@ -409,9 +409,17 @@ export class TunnelWatchdog {
     }
     try {
       // Gate 12A：链路真实存活时走 ensure 零开销直返；已失效则走 apply 完整重建
-      const status: KeepAliveStatus = KeepAlive.isAlive()
-        ? await KeepAlive.ensure(ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation)
-        : await KeepAlive.apply(ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation);
+      // Gate 12C：重建冷却期内绝不拆建（否则回调短暂停摆会让看门狗每 5 秒拆一次长时任务，
+      // 反而触发系统取消长时任务并冻结进程）。冷却期直接复用当前状态。
+      let status: KeepAliveStatus;
+      if (KeepAlive.isAlive()) {
+        status = await KeepAlive.ensure(ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation);
+      } else if (!KeepAlive.rebuildAllowed()) {
+        hilog.info(DOMAIN, TAG, '保活重建冷却中，跳过本轮拆建（reason=cooldown）');
+        status = KeepAlive.current();
+      } else {
+        status = await KeepAlive.apply(ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation);
+      }
       runtime.keepAlive = status.state;
       runtime.keepAliveDetail = (status.state === KeepAliveState.ACTIVE
         && status.failedModes.length === 0) ? '' : status.detail;

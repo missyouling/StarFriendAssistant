@@ -483,10 +483,15 @@ input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled { opa
   word-break: break-all;
   color: var(--label-secondary);
   font-variant-numeric: tabular-nums;
+  /* Gate 12C：视觉隐藏滚动条但保留滚动（滚轮/触控） */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 .logs .err { color: var(--danger); }
 .logs .warn { color: var(--gold); }
 .logs .time { color: var(--label-tertiary); }
+/* Gate 12C：运行日志终端视觉隐藏滚动条（保留鼠标滚轮与触控滚动） */
+.logs::-webkit-scrollbar { display: none; }
 
 /* ---------------------------------------------------------------- 状态徽章 */
 .badge {
@@ -2181,6 +2186,8 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   white-space: nowrap;
 }
 .invite-table td:last-child { white-space: nowrap; text-align: right; }
+/* Gate 12C：邀请码管理顶栏「清除已过期」按钮与抽屉按钮等高 */
+.drawer-head .invite-purge-btn { flex: none; height: 30px; padding: 0 12px; border-radius: var(--r-pill); }
 
 @media (max-width: 1180px) {
   .settings-grid.vlm { grid-template-columns: repeat(2, minmax(0, 1fr)); }

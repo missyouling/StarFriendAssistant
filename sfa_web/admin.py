@@ -190,6 +190,45 @@ def revoke_invite(code: str) -> bool:
     return True
 
 
+def delete_invite(code: str) -> tuple[bool, str]:
+    """Gate 12C：单条删除邀请码。
+
+    只允许删除「已过期 / 已撤销 / 已用完」的记录；可用（active）邀请码必须先撤销再删除，
+    避免管理员误删仍在流通的可用码。返回 (是否删除, 原因/状态)。
+    """
+    row = db.q1("SELECT * FROM invite_codes WHERE code = ?", (code,))
+    if not row:
+        return False, "not_found"
+    status, _label = invite_status(dict(row))
+    if status == "active":
+        return False, "active"
+    invite_id = int(row["id"])
+    with db.tx() as conn:
+        conn.execute("DELETE FROM invite_uses WHERE invite_id = ?", (invite_id,))
+        conn.execute("DELETE FROM invite_codes WHERE id = ?", (invite_id,))
+    return True, status
+
+
+def purge_invites() -> dict:
+    """Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码，返回各类删除数量。"""
+    rows = db.q("SELECT * FROM invite_codes")
+    now = db.now()
+    removable = [dict(row) for row in rows if invite_status(dict(row), now)[0] != "active"]
+    if not removable:
+        return {"deleted": 0, "expired": 0, "revoked": 0, "used": 0}
+    counts = {"expired": 0, "revoked": 0, "used": 0}
+    ids: list[int] = []
+    for item in removable:
+        status, _label = invite_status(item, now)
+        counts[status] = counts.get(status, 0) + 1
+        ids.append(int(item["id"]))
+    with db.tx() as conn:
+        for invite_id in ids:
+            conn.execute("DELETE FROM invite_uses WHERE invite_id = ?", (invite_id,))
+            conn.execute("DELETE FROM invite_codes WHERE id = ?", (invite_id,))
+    return {"deleted": len(ids), **counts}
+
+
 def new_invite(*, max_uses: int = 1, days: int = 7, note: str = "", created_by: int | None = None) -> str:
     return create_invites(count=1, max_uses=max_uses, days=days, note=note,
                           created_by=created_by)[0]["code"]

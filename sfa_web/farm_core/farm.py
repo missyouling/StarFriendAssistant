@@ -50,6 +50,12 @@ MATCH_LABELS = {
     'basket': '收获篮子', 'harvest_label': '收获提示',
     'seedbar_top': '作物栏顶部', 'countdown': '倒计时图标',
 }
+# Gate 12C：批量收获安全点击区域（虚拟坐标 852×1920）—— 仅底部收获篮区域允许批量点击。
+# 实测（21:48:47）：识别到「可收获」成熟气泡后按气泡右侧小铲子 (580,998) 连续点击 16 次，
+# 会误触小铲子弹出「铲除确认」框。底部收获篮是唯一确认安全的批量收获落点。
+HARVEST_SAFE_ZONE = (150, 1560, 700, 1860)
+# Gate 12C：铲除确认弹窗关键词（OCR 命中即视为误触，立刻发系统 Back 取消，绝不点确认）。
+UPROOT_CONFIRM_KEYWORDS = ('铲除', '移除作物', '确认铲除', '确定铲除')
 PHASE_LABELS = {
     'select_seed': '选种',
     'idle': '待机', 'go_space': '前往星空', 'return_garden': '返回花园',
@@ -2076,7 +2082,12 @@ class FarmRunner:
         save_grid = (force or old is None or (legacy and not used_saved_plots)) and not used_model
         self.vision.grid = detected
         if save_grid:
-            self.save_detected_grid(image, detected)
+            # Gate 12C：save_detected_grid 可能按锚点补全（14 → 16）后再落盘。
+            # 补全后的列表必须同步回写 vision.grid，否则 run_cycle 的 count 仍按 14 算，
+            # 出现「按锚点补全后保存」紧接着又打印「已确认 14 块」并只播种 14 次的漏种。
+            saved = self.save_detected_grid(image, detected)
+            if isinstance(saved, list | tuple) and saved:
+                self.vision.grid = [tuple(p) for p in saved]
         if isinstance(self.vision, FarmVision):
             # Announce accepted grids, not speculative candidates, diagnostics or
             # per-tile reads. An in-session reference is not a saved outfit.
@@ -2118,6 +2129,8 @@ class FarmRunner:
         self.log(f'已检测并保存 {len(plots)} 块已解锁地块。' if identity else
                  f'已检测 {len(plots)} 块已解锁地块；手机身份未验证，仅用于当前任务。')
         self.log(f'地块编号图：{marked_path}')
+        # Gate 12C：返回实际落盘的格子列表，调用方据此回写 vision.grid（锚点补全场景）
+        return [list(p) for p in plots]
 
     def _local_model_trace(self):
         enabled = getattr(self, 'local_model_diagnostics', False)
@@ -3271,8 +3284,89 @@ class FarmRunner:
     def live_setting(self, key, default):
         return self.settings_provider().get(key, default) if self.settings_provider else default
 
-    def click_batch(self, pos, count, on_attempt=None):
+    def is_safe_harvest_point(self, pos):
+        """Gate 12C：批量收获落点必须落在底部收获篮安全区域内（远离气泡小铲子）。"""
+        if pos is None or len(pos) != 2:
+            return False
+        try:
+            x, y = float(pos[0]), float(pos[1])
+        except (TypeError, ValueError):
+            return False
+        left, top, right, bottom = HARVEST_SAFE_ZONE
+        return left <= x <= right and top <= y <= bottom
+
+    def safe_batch_harvest_point(self, image, basket):
+        """Gate 12C：确认可用于批量收获的安全坐标；确认不了就返回 None（绝不盲点小铲子）。
+
+        优先级：
+          1. 底部收获篮模板实测坐标（vision.basket_position 且 icon_evidence 已接受）；
+          2. 传入的 basket 仅当它本身就在底部安全区域内才放行；
+          3. 气泡右侧小铲子推导坐标（maturity_bubble_button）一律不用于批量收获 ——
+             实测会弹出「铲除确认」框，属于高危误触。
+        """
+        vision = self.vision
+        bottom = None
+        try:
+            bottom = vision.basket_position(image)
+        except Exception:  # noqa: BLE001 - 识别异常按未确认处理
+            bottom = None
+        if bottom is not None and self.is_safe_harvest_point(bottom):
+            evidence = getattr(vision, 'icon_evidence', {}).get('basket') or {}
+            if evidence.get('accepted') is True:
+                return bottom
+        if basket is not None and self.is_safe_harvest_point(basket):
+            return basket
+        return None
+
+    def is_uproot_confirm(self, image):
+        """Gate 12C：是否出现「铲除确认」弹窗（OCR 命中铲除关键词）。
+
+        只在画面上存在面板特征（底部篮子/可收获提示/作物栏）时才做 OCR，避免对纯花园
+        画面每帧多跑一次 OCR；OCR 异常按「未检测到」处理，绝不因弹窗识别失败中断流程。
+        """
+        vision = self.vision
+        try:
+            frame = vision.bgr(image)
+            basket, _ = vision.overlay_icon(frame, 'basket')
+            label, _ = vision.overlay_icon(frame, 'harvest_label')
+            if basket < .70 and label < .70:
+                return False
+        except Exception:  # noqa: BLE001 - 特征检测失败时仍按 OCR 结果为准
+            pass
+        try:
+            text = self.popup_text(image) or ''
+        except FarmStopped:
+            raise
+        except Exception:  # noqa: BLE001 - OCR 失败按未检测处理
+            return False
+        compact = re.sub(r'\s+', '', text)
+        return any(keyword in compact for keyword in UPROOT_CONFIRM_KEYWORDS)
+
+    def cancel_uproot_confirm(self, image):
+        """Gate 12C：检测到铲除确认弹窗 → 立即发送系统 Back 取消关闭，绝不点击确认。
+
+        返回 True 表示确实检测到并已发送 Back。
+        """
+        if not self.is_uproot_confirm(image):
+            return False
+        self.log('检测到「铲除确认」弹窗（误触小铲子），立即发送系统返回键（Back）取消关闭，绝不点击确认。')
+        try:
+            self.garden_input((), 'shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+        except FarmStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - Back 发送失败要如实记录
+            self.log(f'铲除确认弹窗取消失败：{type(exc).__name__}: {exc}')
+            return True
+        self.wait(1.0)
+        self.log('已发送系统 Back 取消铲除确认弹窗。')
+        return True
+
+    def click_batch(self, pos, count, on_attempt=None, *, harvest=False):
         """Pace click start times; account for time spent in the HDC command."""
+        if harvest and not self.is_safe_harvest_point(pos):
+            raise FarmNeedsReview(
+                f'批量收获落点 {pos} 不在底部收获篮安全区域 {HARVEST_SAFE_ZONE} 内（疑似小铲子），'
+                '已拒绝执行，避免误触铲除确认。')
         if isinstance(self.vision, FarmVision):
             self.vision.clear_normalization_capture()
         if self.live_setting('device_batch', self.device_batch):
@@ -4149,6 +4243,10 @@ class FarmRunner:
         return None
 
     def verify_dispatched_batch(self, image, batch, count, sent):
+        # Gate 12C：批量点击后若误触「铲除确认」弹窗，立刻发系统 Back 取消，绝不点确认。
+        if self.cancel_uproot_confirm(image):
+            self.wait(.8)
+            image = self.transition_screenshot()
         receipt = getattr(self, '_full_batch_receipt', None)
         self._full_batch_receipt = None
         receipt_confirmed = (isinstance(self.vision, FarmVision) and sent == count == receipt
@@ -4333,6 +4431,11 @@ class FarmRunner:
         for attempt in range(max_frames):
             capture_start = time.perf_counter()
             image = self.transition_screenshot(focus=PLOT_RESPONSE_AREA)
+            # Gate 12C：一旦检测到「铲除确认」弹窗，立即发送系统 Back 取消关闭，绝不点确认；
+            # 取消后重新取图再判读本次点击响应。
+            if self.cancel_uproot_confirm(image):
+                self.wait(.5)
+                image = self.transition_screenshot(focus=PLOT_RESPONSE_AREA)
             observed_at = time.time()
             capture_ms = (time.perf_counter() - capture_start) * 1000
             signals_start = time.perf_counter()
@@ -4594,10 +4697,19 @@ class FarmRunner:
         harvested = planted = 0
         if state == 'mature':
             self.phase = 'harvest'
+            # Gate 12C：批量收获前必须确认底部收获篮的有效安全坐标（远离气泡右侧小铲子）。
+            # 实测（21:48:47）识别到「可收获」气泡后按小铲子 (580,998) 连点 16 次会误触
+            # 「铲除确认」弹窗；确认不了底部收获篮就拒绝批量点击。
+            harvest_point = self.safe_batch_harvest_point(image, basket)
+            if harvest_point is None:
+                self.log('未确认底部收获篮有效安全坐标（仅气泡小铲子不用于批量收获），'
+                         '本轮拒绝批量点击，避免误触铲除确认。')
+                raise FarmNeedsReview('未确认底部收获篮安全坐标，未执行批量收获，请关闭气泡后重试。')
+            basket = harvest_point
             self.log(f'按同一批次的 {count} 块地连续点击收获篮 {count} 次。')
             self.mark_pending('收获')
             self.record_decision('action', image, 'dispatching', batch='收获', point=basket, count=count)
-            harvested = self.click_batch(basket, count)
+            harvested = self.click_batch(basket, count, harvest=True)
             self.record_decision('action', image, 'sent', batch='收获', point=basket, count=harvested)
             self.log(f'收获触摸回执 {harvested}/{count}。')
             image = self.verify_dispatched_batch(self.transition_screenshot(), '收获', count, harvested)

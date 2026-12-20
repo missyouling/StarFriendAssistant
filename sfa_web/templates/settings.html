@@ -94,43 +94,6 @@
       <p class="hint frp-keepalive-hint" id="frpKeepAliveHint"{% if (user_channel or '') != 'frp' %} hidden{% endif %}>当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关</p>
     </div>
 
-    <div class="settings-card">
-      <div class="settings-card-head">
-        <h3>外观主题</h3>
-      </div>
-      <div class="theme-cards" role="radiogroup" aria-label="外观主题">
-        <label class="theme-card" data-theme-card="orbital">
-          <input type="radio" name="u-theme-radio" id="u-theme-orbital" value="orbital">
-          <span class="theme-swatch orbital" aria-hidden="true"></span>
-          <span class="theme-card-text">
-            <span class="theme-card-name">星穹温室</span>
-            <span class="theme-card-desc">暗色 · 深空磨砂玻璃</span>
-          </span>
-          <span class="theme-card-check" aria-hidden="true">✓</span>
-        </label>
-        <label class="theme-card" data-theme-card="daylight">
-          <input type="radio" name="u-theme-radio" id="u-theme-daylight" value="daylight">
-          <span class="theme-swatch daylight" aria-hidden="true"></span>
-          <span class="theme-card-text">
-            <span class="theme-card-name">鸿蒙晴昼</span>
-            <span class="theme-card-desc">浅色 · 清透日光玻璃</span>
-          </span>
-          <span class="theme-card-check" aria-hidden="true">✓</span>
-        </label>
-        {# Gate 11B：第三态自动切换（随日夜自适应），与顶栏图标双向联动 #}
-        <label class="theme-card" data-theme-card="auto">
-          <input type="radio" name="u-theme-radio" id="u-theme-auto" value="auto">
-          <span class="theme-swatch auto" aria-hidden="true"></span>
-          <span class="theme-card-text">
-            <span class="theme-card-name">自动切换</span>
-            <span class="theme-card-desc">随日夜自适应 · 白天浅色 / 夜间深色</span>
-          </span>
-          <span class="theme-card-check" aria-hidden="true">✓</span>
-        </label>
-      </div>
-      <input type="hidden" id="u-theme" value="orbital">
-    </div>
-
     {# Gate 12B：邮件通知订阅（仅邮件渠道，默认全部关闭；SMTP 未配置时提示管理员未配置） #}
     <div class="settings-card" id="notifyCard">
       <div class="settings-card-head">
@@ -181,6 +144,43 @@
       </div>
       <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
     </div>
+    <div class="settings-card">
+      <div class="settings-card-head">
+        <h3>外观主题</h3>
+      </div>
+      <div class="theme-cards" role="radiogroup" aria-label="外观主题">
+        <label class="theme-card" data-theme-card="orbital">
+          <input type="radio" name="u-theme-radio" id="u-theme-orbital" value="orbital">
+          <span class="theme-swatch orbital" aria-hidden="true"></span>
+          <span class="theme-card-text">
+            <span class="theme-card-name">星穹温室</span>
+            <span class="theme-card-desc">暗色 · 深空磨砂玻璃</span>
+          </span>
+          <span class="theme-card-check" aria-hidden="true">✓</span>
+        </label>
+        <label class="theme-card" data-theme-card="daylight">
+          <input type="radio" name="u-theme-radio" id="u-theme-daylight" value="daylight">
+          <span class="theme-swatch daylight" aria-hidden="true"></span>
+          <span class="theme-card-text">
+            <span class="theme-card-name">鸿蒙晴昼</span>
+            <span class="theme-card-desc">浅色 · 清透日光玻璃</span>
+          </span>
+          <span class="theme-card-check" aria-hidden="true">✓</span>
+        </label>
+        {# Gate 11B：第三态自动切换（随日夜自适应），与顶栏图标双向联动 #}
+        <label class="theme-card" data-theme-card="auto">
+          <input type="radio" name="u-theme-radio" id="u-theme-auto" value="auto">
+          <span class="theme-swatch auto" aria-hidden="true"></span>
+          <span class="theme-card-text">
+            <span class="theme-card-name">自动切换</span>
+            <span class="theme-card-desc">随日夜自适应 · 白天浅色 / 夜间深色</span>
+          </span>
+          <span class="theme-card-check" aria-hidden="true">✓</span>
+        </label>
+      </div>
+      <input type="hidden" id="u-theme" value="orbital">
+    </div>
+
   </section>
 
   {% if is_admin %}
@@ -511,6 +511,8 @@
         <h3>邀请码管理</h3>
         <span class="drawer-summary" id="inviteListSummary">点击展开邀请码列表</span>
         <span class="badge" id="inviteListBadge">读取中…</span>
+        {# Gate 12C：一键清除已过期/已撤销/已用完的邀请码（统一页内二次确认） #}
+        <button class="btn ghost sm invite-purge-btn" type="button" id="btn-purge-invites">清除已过期</button>
         <button class="drawer-toggle" type="button" data-drawer-btn="invites" aria-expanded="false">
           <span data-drawer-label="invites">展开</span>
           <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">

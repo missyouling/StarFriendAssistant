@@ -15,7 +15,9 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:app_icon",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:app_icon",
+        // Gate 12C：启动窗图标改为纯透明底向日葵（start_window_icon.png，与 Web 透明向日葵同源），
+        // 桌面图标 app_icon.png 仍保留半透明白底不变；启动窗底色与首屏 canvas(#070B18) 一致。
+        "startWindowIcon": "$media:start_window_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         // 长时任务类型必须在此声明，否则 startBackgroundRunning 直接被拒。

@@ -5,6 +5,8 @@ import { AppLifecycle } from '../service/AppLifecycle';
 
 const TAG: string = 'SfaEntry';
 const DOMAIN: number = 0x0001;
+/** Gate 12C：与 resources/base/element/color.json 的 start_window_background 同值。 */
+const START_WINDOW_BG: string = '#070B18';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -12,6 +14,14 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    // Gate 12C：首帧前先把窗口底色对齐启动窗底色（#070B18，与星穹温室 canvas 同色），
+    // 并绝不在 onWindowStageCreate 里做任何同步阻塞操作 —— 冷启动时从启动窗图标平滑
+    // 过渡到首屏，不再出现「方块渐变」或白底闪屏。
+    try {
+      windowStage.getMainWindowSync().setWindowBackgroundColor(START_WINDOW_BG);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'setWindowBackgroundColor skipped: %{public}s', String(error));
+    }
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'loadContent failed: %{public}s', err.message);
