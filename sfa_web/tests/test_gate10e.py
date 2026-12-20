@@ -251,11 +251,14 @@ def test_farm_tab_removed_three_buttons_web_keeps_them():
     # 开始/停止仍保留
     assert "await this.api.startTask();" in app and "await this.api.stopTask();" in app
     assert "onToggleRunning" in app
-    # Web 端 /app/farm 原样保留三个按钮
+    # Gate 12A：Web 端 /app/farm 顶栏瘦身 —— 删除「按当前花园状态继续」，「重新检测地块」迁至识别管理页；
+    # 清点订单保留
     web = _template("farm.html")
-    for keep in ("id=\"btn-redetect\">重新检测地块", "id=\"btn-resume\">按当前花园状态继续",
-                 "id=\"btn-count-orders\">清点订单"):
-        assert keep in web, f"Web 种植页缺少 {keep}"
+    assert 'id="btn-count-orders">清点订单' in web
+    assert "按当前花园状态继续" not in web and 'id="btn-resume"' not in web
+    assert 'id="btn-redetect"' not in web
+    recog = _template("recognition.html")
+    assert 'id="btn-redetect">重新检测地块' in recog
 
 
 # ================================================================ 4) 版本 / 5 项基线 / 手册

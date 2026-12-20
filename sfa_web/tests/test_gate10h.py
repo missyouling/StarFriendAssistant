@@ -285,7 +285,7 @@ def test_app_credential_validity_and_self_heal_sources():
     for token in ("static async healTunnelParams(): Promise<boolean>",
                   "if (await Credential.hasValidTunnel()) {",
                   "await Credential.saveTunnel(safe);",
-                  "if (!(await TunnelWatchdog.healTunnelParams())) {",
+                  "if (!(await Credential.hasValidTunnel())) {",
                   "await TunnelWatchdog.healTunnelParams();"):
         assert token in wd, f"TunnelWatchdog.ets 缺少 {token}"
 
@@ -318,8 +318,8 @@ def test_app_connect_tab_breaks_deadlock_and_offers_quick_actions():
 def test_version_0_2_14_bumped():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    assert app["app"]["versionCode"] == 1000015
-    assert app["app"]["versionName"] == "0.2.14"
+    assert app["app"]["versionCode"] == 1000016
+    assert app["app"]["versionName"] == "0.2.15"
     assert app["app"]["icon"] == "$media:app_icon"
 
 

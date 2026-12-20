@@ -142,6 +142,7 @@
     $('o-slow-mode').checked = !!v.slow_mode;
     if ($('o-grid-beta')) { $('o-grid-beta').checked = v.grid_model_beta !== false; }
     if ($('o-cloud-vlm')) { $('o-cloud-vlm').checked = v.cloud_vlm_assist !== false; }
+    applyVlmGate(vlmReady);
     setRunning(!!v.running);
     $('seed-state').textContent = v.crop ? (v.crop === customLabel ? (v.custom_name || customLabel) : v.crop) : '请选择作物';
   }
@@ -192,6 +193,32 @@
     paintTaskBadge(fromPoll ? lastMetrics : null);
     applyGate();
     if (!fromPoll) { paintLive(lastMetrics); }
+  }
+
+  /* Gate 12A：「等待时关闭星空」反向条件显隐 —— 打开开关隐藏提醒条，关闭（取消勾选）时才显示 */
+  function paintCloseStarHint() {
+    var hint = $('close-star-lock-hint');
+    var box = $('o-close-star');
+    if (!hint || !box) { return; }
+    hint.hidden = !!box.checked;
+  }
+
+  /* Gate 12A：云端视觉模型辅助定位按配置联动 —— 管理员未配置时置灰禁用并提示 */
+  var vlmReady = false;
+  function applyVlmGate(ready) {
+    vlmReady = !!ready;
+    var row = $('cloud-vlm-row');
+    var box = $('o-cloud-vlm');
+    var hint = $('cloud-vlm-hint');
+    if (hint) { hint.hidden = vlmReady; }
+    if (box) {
+      box.disabled = !vlmReady;
+      if (!vlmReady) { box.checked = false; }
+    }
+    if (row) {
+      row.classList.toggle('disabled', !vlmReady);
+      row.setAttribute('data-vlm-disabled', vlmReady ? '0' : '1');
+    }
   }
 
   /* Gate 10G：运行状态徽标与倒计时状态保持一致 —— 期望运行但隧道离线/等待恢复时显示「等待恢复」，
@@ -367,29 +394,6 @@
     submit();
   }
 
-  function redetect() {
-    // 先走 main 原生自动检测；失败则自动进入四角手动校准
-    toast('正在重新检测地块…');
-    api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
-      if (r.body && r.body.ok) {
-        toast('自动检测完成', 'ok');
-        var g = (r.body.report || {}).garden || {};
-        if (g.found) { return; }
-      } else {
-        toast('自动检测未成功：' + ((r.body && (r.body.msg || r.body.error)) || '未知'), 'warn');
-      }
-      toast('自动检测未确认地块，转入手动标记四角', 'warn');
-      if (window.SfaCalibrate) { window.SfaCalibrate.corners(); }
-    }).catch(function () { toast('网络异常，检测未启动', 'err'); });
-  }
-
-  function resumeCurrent() {
-    // 上游 v0.2.55 已用 farm_pending.json 自动续跑，无需再写 resume_current_garden 键。
-    // 这里只保存当前表单，下一次启动会按 pending 记录自动确认当前花园状态。
-    save(true);
-    toast('已保存当前配置；存在待确认批次时，下次启动会自动按当前花园状态继续', 'ok');
-  }
-
   function countOrders() {
     toast('正在清点花园订单…');
     api('/api/v1/orders/count', { method: 'POST', body: {} }).then(function (r) {
@@ -480,12 +484,17 @@
      'o-slow-mode', 'o-order-auto', 'o-grid-beta', 'o-cloud-vlm'].forEach(function (id) {
       var el = $(id);
       if (!el) { return; }
-      el.addEventListener('change', function () { save(); });
+      el.addEventListener('change', function () {
+        // Gate 12A：被禁用的云端视觉开关不触发保存
+        if (el.disabled) { return; }
+        save();
+        if (id === 'o-close-star') { paintCloseStarHint(); }
+      });
     });
+    paintCloseStarHint();
+    applyVlmGate(false);
 
     $('btn-toggle').addEventListener('click', toggleRun);
-    $('btn-redetect').addEventListener('click', redetect);
-    $('btn-resume').addEventListener('click', resumeCurrent);
     $('btn-count-orders').addEventListener('click', countOrders);
     $('btn-capture').addEventListener('click', captureSeed);
     $('btn-view-seed').addEventListener('click', function () {
@@ -507,12 +516,12 @@
 
     api('/api/v1/meta').then(function (r) {
       if (!r.body || !r.body.ok) { return; }
-      var hint = $('cloud-vlm-hint');
-      if (hint && !r.body.cloud_vlm_ready) { hint.hidden = false; }
+      applyVlmGate(!!r.body.cloud_vlm_ready);
     }).catch(function () {});
     loadSchema().then(function () {
       loadConfig().then(function () {
         openStream();
+        paintCloseStarHint();
         if (window.SfaCalibrate) { window.SfaCalibrate.refreshSeedStatus(); }
       });
     });

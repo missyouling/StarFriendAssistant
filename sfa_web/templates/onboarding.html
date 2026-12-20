@@ -8,10 +8,13 @@
      data-channel="{{ channel or '' }}"
      data-default-channel="{{ default_channel }}"
      data-quota-left="{{ app_quota_left }}"
-     data-quota-limit="{{ app_quota_limit }}">
+     data-quota-limit="{{ app_quota_limit }}"
+     data-agc-configured="{{ '1' if agc_configured else '0' }}"
+     data-app-available="{{ '1' if app_available else '0' }}">
 
-  {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡） #}
-  <section class="panel" id="onboardingPrep">
+  {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡）
+     Gate 12A：外层 panel 不再裁切悬停气泡（overflow visible + 抬升层级） #}
+  <section class="panel prep-panel" id="onboardingPrep">
     <div class="panel-body prep-bar">
       <span class="prep-chip-wrap">
         <button class="prep-chip" type="button" data-prep-tip="usb" aria-describedby="prepTipUsb">
@@ -51,17 +54,19 @@
     </div>
   </section>
 
-  {# 双通道二选一对比切换卡 #}
+  {# 双通道二选一对比切换卡（Gate 12A：AGC 未配置时通道 A 灰态不可选） #}
   <div class="channel-switch" role="tablist" aria-label="接入通道">
-    <button class="channel-option" type="button" role="tab" id="channelA" data-channel-tab="app"
-            aria-controls="channelAPanel">
+    <button class="channel-option{% if not app_available %} full{% endif %}" type="button" role="tab" id="channelA" data-channel-tab="app"
+            aria-controls="channelAPanel"{% if not app_available %} aria-disabled="true"{% endif %}>
       <span class="channel-opt-head">
         <span class="channel-opt-name">通道 A · 星空助手 App</span>
-        <span class="badge online">推荐</span>
+        <span class="badge {{ 'online' if app_available else '' }}">{{ '推荐' if app_available else '不可用' }}</span>
       </span>
       <span class="channel-opt-quota" id="quotaBadge">剩余 {{ app_quota_left }} / {{ app_quota_limit }}</span>
       <span class="channel-opt-points">扫码免配 · 音频/定位保活 · 无线推送升级</span>
-      <span class="channel-opt-full" id="channelAFull" hidden>名额已满</span>
+      <span class="channel-opt-full" id="channelAFull"{% if app_available %} hidden{% endif %}>
+        {{ '名额已满' if agc_configured else '未配置 AGC 自动签发，请使用通道 B' }}
+      </span>
     </button>
     <button class="channel-option" type="button" role="tab" id="channelB" data-channel-tab="frp"
             aria-controls="channelBPanel">

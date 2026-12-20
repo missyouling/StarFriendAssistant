@@ -100,7 +100,6 @@
       if (!d.ok) {
         badge.textContent = '失败';
         badge.className = 'badge danger';
-        $('redetect-note').textContent = '识别失败：' + (d.msg || '未知错误');
         return;
       }
       (d.pages || []).forEach(function (p) {
@@ -115,9 +114,34 @@
     });
   }
 
+  /* Gate 12A：「重新检测地块」迁入本页底部「定位校准与样本」；失败自动转入四角手动校准 */
+  function redetectGarden() {
+    var note = $('cal-note');
+    if (note) { note.textContent = '正在重新检测地块…'; }
+    api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
+      if (r.body && r.body.ok) {
+        var g = (r.body.report || {}).garden || {};
+        if (g.found) {
+          if (note) { note.textContent = '自动检测完成，地块位置已更新。'; }
+          return;
+        }
+        if (note) { note.textContent = '自动检测未确认地块，转入手动标记四角。'; }
+      } else {
+        var msg = (r.body && (r.body.msg || r.body.error)) || '未知';
+        if (note) { note.textContent = '自动检测未成功：' + msg + '，转入手动标记四角。'; }
+      }
+      if (window.SfaCalibrate) { window.SfaCalibrate.corners(); }
+    }).catch(function () {
+      if (note) { note.textContent = '网络异常，检测未启动'; }
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     $('btn-refresh-icons').addEventListener('click', loadIcons);
     $('btn-redetect-pages').addEventListener('click', redetectPages);
+    if ($('btn-redetect')) {
+      $('btn-redetect').addEventListener('click', redetectGarden);
+    }
     $('btn-corners').addEventListener('click', function () {
       if (window.SfaCalibrate) { window.SfaCalibrate.corners(); }
     });

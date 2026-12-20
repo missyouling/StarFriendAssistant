@@ -228,7 +228,7 @@ def test_farm_action_card_is_compact_and_metrics_bound(client, helpers):
     assert 'id="gateHint"' not in body
     assert "自动种植运行中：点击按钮即停止任务" not in body
     assert "正在确认隧道状态" not in body
-    for control in ('id="btn-redetect"', 'id="btn-resume"', 'id="btn-toggle"', 'id="live"'):
+    for control in ('id="btn-toggle"', 'id="live"'):
         assert control in body
     js = _text(ROOT / "sfa_web" / "static" / "farm.js")
     for token in ("pollStatus", "paintLive", "current_action", "task.status", "task.running",

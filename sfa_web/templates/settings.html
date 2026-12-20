@@ -285,11 +285,21 @@
       </div>
     </div>
 
-    {# 卡片 ③ 注册与并发策略 #}
-    <div class="settings-card" id="policyBlock">
-      <div class="settings-card-head">
+    {# 卡片 ③ 注册与并发策略（Gate 12A：默认折叠 + 手风琴互斥展开） #}
+    <div class="settings-card drawer" id="policyBlock" data-drawer="policy">
+      <div class="drawer-head" data-drawer-toggle="policy" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="policyBody">
         <h3>注册与并发策略</h3>
+        <span class="drawer-summary" id="policySummary">读取中…</span>
+        <span class="badge" id="policyBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="policy" aria-expanded="false">
+          <span data-drawer-label="policy">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="policyBody" hidden>
       <div class="settings-rows">
         <label class="setting-row" for="a-reg-enabled">
           <span class="setting-row-text">
@@ -325,6 +335,73 @@
                  spellcheck="false" autocomplete="off">
           <span class="tip">留空则隐藏赞赏入口</span>
         </div>
+      </div>
+      </div>
+    </div>
+
+    {# 卡片 ④ AGC 自动签发配置（Gate 12A：管理员填写后通道 A 立即生效；兼容 .env 回显） #}
+    <div class="settings-card drawer" id="agcBlock" data-drawer="agc">
+      <div class="drawer-head" data-drawer-toggle="agc" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="agcBody">
+        <h3>AGC 自动签发配置</h3>
+        <span class="drawer-summary" id="agcSummary">未配置</span>
+        <span class="badge" id="agcBadge">未配置</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="agc" aria-expanded="false">
+          <span data-drawer-label="agc">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="agcBody" hidden>
+      <p class="settings-card-desc">用于通道 A「星空助手 App」按 UDID 自动登记设备并重签安装包；保存后立即生效，也兼容 <span class="mono">.env</span> 的 AGC_* 变量回显。</p>
+      <div class="settings-grid two">
+        <div class="settings-field">
+          <label for="a-agc-client-id">Client ID</label>
+          <input id="a-agc-client-id" type="text" placeholder="AGC Client ID"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">AGC Connect API 应用客户端 ID</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-agc-client-secret">Client Secret</label>
+          <input id="a-agc-client-secret" type="password" placeholder="留空保持不变"
+                 autocomplete="new-password" spellcheck="false">
+          <span class="tip" id="agcSecretHint">尚未配置 Client Secret</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-agc-app-id">App ID</label>
+          <input id="a-agc-app-id" type="text" placeholder="AGC App ID"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">华为 AppGallery Connect 应用 ID</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-agc-profile-id">Profile ID</label>
+          <input id="a-agc-profile-id" type="text" placeholder="Debug Profile ID"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">调试 Profile 标识</span>
+        </div>
+        <div class="settings-field span2">
+          <label for="a-agc-resign-cmd">重签命令（AGC_RESIGN_CMD）</label>
+          <input id="a-agc-resign-cmd" type="text" placeholder="例如 /opt/sfa/resign.sh"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">服务器上执行重签与版本库校验的固定命令</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-agc-api-base">API Base（可选）</label>
+          <input id="a-agc-api-base" type="url" placeholder="https://connect-api.cloud.huawei.com/api"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">留空使用华为官方地址</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-agc-token-url">Token URL（可选）</label>
+          <input id="a-agc-token-url" type="url" placeholder="https://oauth-login.cloud.huawei.com/oauth2/v3/token"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">留空使用华为官方地址</span>
+        </div>
+      </div>
+      <div class="settings-action-row">
+        <span class="hint" id="agcSaveResult" role="status" aria-live="polite"></span>
+      </div>
       </div>
     </div>
   </section>
@@ -376,11 +453,21 @@
       <p class="invite-result" id="inviteResult" role="status" aria-live="polite"></p>
     </div>
 
-    <div class="settings-card">
-      <div class="settings-card-head">
+    {# Gate 12A：邀请码管理列表卡与人员裂变树卡改为默认折叠 + 手风琴互斥展开 #}
+    <div class="settings-card drawer" id="inviteListCard" data-drawer="invites">
+      <div class="drawer-head" data-drawer-toggle="invites" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="invitesBody">
         <h3>邀请码管理</h3>
+        <span class="drawer-summary" id="inviteListSummary">点击展开邀请码列表</span>
         <span class="badge" id="inviteListBadge">读取中…</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="invites" aria-expanded="false">
+          <span data-drawer-label="invites">展开</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="invitesBody" hidden>
       <div class="invite-table-wrap">
         <table class="data-table invite-table" id="invites-table">
           <thead>
@@ -396,14 +483,25 @@
           <tbody><tr><td colspan="6" class="empty-cell">读取邀请码…</td></tr></tbody>
         </table>
       </div>
+      </div>
     </div>
 
-    <div class="settings-card" id="fissionCard">
-      <div class="settings-card-head">
+    <div class="settings-card drawer" id="fissionCard" data-drawer="fission">
+      <div class="drawer-head" data-drawer-toggle="fission" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="fissionBody">
         <h3>人员裂变树</h3>
+        <span class="drawer-summary" id="fissionSummary">点击展开裂变关系</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="fission" aria-expanded="false">
+          <span data-drawer-label="fission">展开</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="fissionBody" hidden>
       <div class="fission-tree" id="fissionTree">
         <p class="hint">暂无邀请记录</p>
+      </div>
       </div>
     </div>
   </section>

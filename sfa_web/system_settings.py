@@ -50,6 +50,15 @@ DEFAULTS: dict[str, Any] = {
     "smtp_from": "",
     # Gate 10C：纯自愿赞赏入口（赞赏码图片 URL，留空则不展示入口）
     "donate_qr_url": "",
+    # Gate 12A：AGC 自动签发配置（管理员在系统设置填写，保存后通道 A 立即生效；
+    # 也兼容 .env 的 AGC_* 环境变量回显）
+    "agc_client_id": "",
+    "agc_client_secret": "",
+    "agc_app_id": "",
+    "agc_profile_id": "",
+    "agc_resign_cmd": "",
+    "agc_api_base": "",
+    "agc_token_url": "",
 }
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls"}
@@ -59,13 +68,27 @@ INT_RANGES: dict[str, tuple[int, int]] = {
     "max_parallel_tasks": (1, 50),
 }
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
-            "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url"}
-SECRET_KEYS = ("vlm_api_key", "smtp_password")
+            "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url",
+            "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
+            "agc_resign_cmd", "agc_api_base", "agc_token_url"}
+SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret")
 # 环境变量兜底（历史部署/容器 .env 兼容）
 ENV_FALLBACK = {
     "vlm_base_url": "SFA_VLM_BASE_URL",
     "vlm_api_key": "SFA_VLM_API_KEY",
     "vlm_model": "SFA_VLM_MODEL",
+    "smtp_host": "SFA_SMTP_HOST",
+    "smtp_port": "SFA_SMTP_PORT",
+    "smtp_username": "SFA_SMTP_USER",
+    "smtp_password": "SFA_SMTP_PASS",
+    "smtp_from": "SFA_SMTP_FROM",
+    "agc_client_id": "AGC_CLIENT_ID",
+    "agc_client_secret": "AGC_CLIENT_SECRET",
+    "agc_app_id": "AGC_APP_ID",
+    "agc_profile_id": "AGC_PROFILE_ID",
+    "agc_resign_cmd": "AGC_RESIGN_CMD",
+    "agc_api_base": "AGC_API_BASE",
+    "agc_token_url": "AGC_TOKEN_URL",
 }
 
 
@@ -131,15 +154,57 @@ def mask_secret(value: str) -> str:
     return text[:3] + "****" + text[-4:]
 
 
+def _env_fallback(key: str) -> str:
+    """Gate 12A：DB 未配置时回落环境变量（.env 回显）。"""
+    name = ENV_FALLBACK.get(key)
+    if not name:
+        return ""
+    return os.environ.get(name, "").strip()
+
+
+def resolved(key: str) -> str:
+    """Gate 12A：生效值（DB 优先，缺省回落 .env）。"""
+    eff = effective()
+    value = str(eff.get(key) or "").strip()
+    if value:
+        return value
+    return _env_fallback(key)
+
+
 def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
-    """对外安全视图：移除明文密钥，附带 has_* / *_masked / vlm_ready。"""
+    """对外安全视图：移除明文密钥，附带 has_* / *_masked / vlm_ready。
+
+    Gate 12A：视觉模型 API / SMTP / AGC 均支持 .env 配置与回显 ——
+    DB 未写过的键用环境变量值填充，密钥只返回掩码与 has_* 标记。
+    """
     eff = effective() if values is None else values
     safe: dict[str, Any] = {k: v for k, v in eff.items() if k not in SECRET_KEYS}
-    safe["vlm_has_api_key"] = bool(eff.get("vlm_api_key"))
-    safe["vlm_api_key_masked"] = mask_secret(str(eff.get("vlm_api_key") or ""))
-    safe["smtp_has_password"] = bool(eff.get("smtp_password"))
-    safe["smtp_password_masked"] = mask_secret(str(eff.get("smtp_password") or ""))
+    for key in ENV_FALLBACK:
+        if key in SECRET_KEYS:
+            continue
+        if not str(safe.get(key) or "").strip():
+            env_value = _env_fallback(key)
+            if env_value:
+                safe[key] = int(env_value) if key in INT_RANGES and env_value.isdigit() else env_value
+    raw = _load_raw()
+    vlm_key = str(eff.get("vlm_api_key") or "") or _env_fallback("vlm_api_key")
+    smtp_pass = str(eff.get("smtp_password") or "") or _env_fallback("smtp_password")
+    agc_secret = str(eff.get("agc_client_secret") or "") or _env_fallback("agc_client_secret")
+    safe["vlm_has_api_key"] = bool(vlm_key)
+    safe["vlm_api_key_masked"] = mask_secret(vlm_key)
+    safe["vlm_env_fallback"] = not bool(raw.get("vlm_base_url") or raw.get("vlm_model")
+                                         or raw.get("vlm_api_key"))
+    safe["smtp_has_password"] = bool(smtp_pass)
+    safe["smtp_password_masked"] = mask_secret(smtp_pass)
+    safe["smtp_env_fallback"] = not any(key.startswith("smtp_") for key in raw)
+    safe["agc_has_client_secret"] = bool(agc_secret)
+    safe["agc_client_secret_masked"] = mask_secret(agc_secret)
+    safe["agc_env_fallback"] = not any(key.startswith("agc_") for key in raw)
     safe["vlm_ready"] = cloud_model_endpoint() is not None
+    # Gate 12A：AGC 是否已配置（DB 或 .env 五项齐全）
+    from . import agc_signing
+
+    safe["agc_configured"] = agc_signing.configured()
     return safe
 
 
@@ -214,12 +279,11 @@ def registration_policy() -> dict[str, bool]:
 def cloud_model_endpoint() -> dict[str, Any] | None:
     """云端视觉模型端点：DB system_settings 优先，未配置项回退环境变量。
 
-    仅当 vlm_enabled=True 且 Base URL / API Key / Model 均有效时返回配置，
-    否则返回 None（runner 不自动开启本地补定位，propose_box 不会被触发）。
+    Gate 12A：视觉模型 API 支持 .env 直接配置（SFA_VLM_BASE_URL / KEY / MODEL）：
+    即使未在设置页开启开关，只要 .env 三项齐全即视为已启用。
+    否则仅当 vlm_enabled=True 且 Base URL / API Key / Model 均有效时返回配置。
     """
     eff = effective()
-    if not eff.get("vlm_enabled"):
-        return None
     raw = _load_raw()
 
     def resolve(key: str, env_name: str) -> str:
@@ -227,6 +291,12 @@ def cloud_model_endpoint() -> dict[str, Any] | None:
             return str(eff.get(key) or "").strip()
         return os.environ.get(env_name, "").strip()
 
+    env_base = os.environ.get(ENV_FALLBACK["vlm_base_url"], "").strip()
+    env_key = os.environ.get(ENV_FALLBACK["vlm_api_key"], "").strip()
+    env_model = os.environ.get(ENV_FALLBACK["vlm_model"], "").strip()
+    env_ready = bool(env_base and env_key and env_model)
+    if not eff.get("vlm_enabled") and not env_ready:
+        return None
     base = resolve("vlm_base_url", ENV_FALLBACK["vlm_base_url"]).rstrip("/")
     api_key = resolve("vlm_api_key", ENV_FALLBACK["vlm_api_key"])
     model = resolve("vlm_model", ENV_FALLBACK["vlm_model"])
@@ -246,22 +316,42 @@ def cloud_model_endpoint() -> dict[str, Any] | None:
 
 
 def smtp_settings() -> dict[str, Any]:
-    """生效 SMTP 配置：数据库有 smtp_* 记录时用 DB，否则兼容回落环境变量。"""
+    """生效 SMTP 配置：数据库有 smtp_* 记录时用 DB，否则兼容回落环境变量。
+
+    Gate 12A：.env 已配置 SMTP 时，设置页回显环境变量值并允许在线修改覆盖；
+    DB 保存后以 DB 为准（在线修改立即生效）。
+    """
     cfg = config.get()
     raw = _load_raw()
     eff = effective()
     has_db_smtp = any(key.startswith("smtp_") for key in raw)
     if has_db_smtp:
-        enabled = bool(eff.get("smtp_enabled"))
-        host = str(eff.get("smtp_host") or "").strip()
-        port = int(eff.get("smtp_port") or 465)
-        use_tls = bool(eff.get("smtp_use_tls"))
-        username = str(eff.get("smtp_username") or "").strip() or cfg.smtp_user
+        # 逐字段合并：DB 未写的键回落 .env，避免只改一个字段把其余清空
+        def pick(key: str, env_value: Any) -> Any:
+            value = eff.get(key)
+            if key in BOOL_KEYS:
+                if key in raw:
+                    return bool(value)
+                return env_value
+            if key in INT_RANGES:
+                if key in raw:
+                    return int(value or 0)
+                return env_value
+            text = str(value or "").strip()
+            return text or env_value
+
+        env_tls = cfg.smtp_tls if cfg.smtp_tls in {"ssl", "starttls", "none"} else "ssl"
+        enabled = pick("smtp_enabled", cfg.mail_mode == "console" or bool(cfg.smtp_host and cfg.smtp_from))
+        host = pick("smtp_host", cfg.smtp_host)
+        port = int(pick("smtp_port", cfg.smtp_port) or 465)
+        use_tls = pick("smtp_use_tls", env_tls == "ssl")
+        tls_mode = ("ssl" if use_tls else "none") if "smtp_use_tls" in raw else env_tls
+        username = pick("smtp_username", cfg.smtp_user)
         password = str(eff.get("smtp_password") or "") or cfg.smtp_pass
-        from_addr = str(eff.get("smtp_from") or "").strip() or cfg.smtp_from
+        from_addr = pick("smtp_from", cfg.smtp_from)
         return {
-            "enabled": enabled, "host": host, "port": port, "use_tls": use_tls,
-            "tls_mode": "ssl" if use_tls else "none",
+            "enabled": bool(enabled), "host": host, "port": port, "use_tls": bool(use_tls),
+            "tls_mode": tls_mode,
             "username": username, "password": password, "from_addr": from_addr,
             "mode": cfg.mail_mode, "source": "db",
         }

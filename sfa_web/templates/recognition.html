@@ -4,14 +4,12 @@
 {% block content %}
 <div class="subnav">
   <a class="btn ghost sm" href="/app/farm">← 返回自动种植</a>
-  <span class="hint">识别与定位管理为「自动种植」的二级页面</span>
 </div>
 
 {# 1. 11 项共享模板清单 #}
 <section class="panel">
   <div class="panel-head">
     <h2>共享识别模板</h2>
-    <span class="hint">按设备指纹与截图尺寸隔离，阈值与参考区域来自上游 v0.2.53</span>
     <span class="spacer"></span>
     <span class="badge" id="icons-device">检查设备中…</span>
     <button class="btn ghost sm" id="btn-refresh-icons">刷新</button>
@@ -33,7 +31,7 @@
   </div>
 </section>
 
-{# 2. 页面基准与重新识别（Gate 10A：新设备体检已迁至「连接向导」A4 底部通栏） #}
+{# 2. 页面基准与重新识别 #}
 <section class="panel">
   <div class="panel-head">
     <h2>页面基准</h2>
@@ -45,20 +43,19 @@
     <ul class="page-list" id="pages-list">
       <li class="empty-cell">正在读取页面基准…</li>
     </ul>
-    <p class="hint" id="redetect-note">「重新识别页面位置」会截取当前手机画面，与当前有效页面基准逐一比对相似度，只读不点击。新设备体检已移至「连接向导」A4 底部。</p>
   </div>
 </section>
 
-{# 4. 四角手动校准与已保存样本 #}
+{# 4. 四角手动校准与已保存样本（Gate 12A：迁入「重新检测地块」，按钮统一不折行） #}
 <section class="panel">
-  <div class="panel-head">
+  <div class="panel-head recognition-actions">
     <h2>定位校准与样本</h2>
-    <span class="hint">四角校准写入 confirmed_board；样本查看复用上游 saved_previews</span>
     <span class="spacer"></span>
-    <button class="btn ghost sm" id="btn-corners">手动标记四角地块中心</button>
-    <button class="btn ghost sm" id="btn-seed-capture">采集播种图标</button>
-    <button class="btn ghost sm" id="btn-seedbar-clear">清除作物栏缓存</button>
-    <button class="btn ghost sm" id="btn-samples">查看已保存样本与框选</button>
+    <button class="btn ghost sm nowrap" id="btn-redetect">重新检测地块</button>
+    <button class="btn ghost sm nowrap" id="btn-corners">手动标记四角地块中心</button>
+    <button class="btn ghost sm nowrap" id="btn-seed-capture">采集播种图标</button>
+    <button class="btn ghost sm nowrap" id="btn-seedbar-clear">清除作物栏缓存</button>
+    <button class="btn ghost sm nowrap" id="btn-samples">查看已保存样本与框选</button>
   </div>
   <div class="panel-body">
     <div class="notice" id="cal-note">

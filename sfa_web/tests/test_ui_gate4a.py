@@ -128,8 +128,7 @@ def test_farm_page_carries_all_retained_controls(client, helpers):
                     'id="f-custom"', 'id="btn-capture"', 'id="f-order-scroll"',
                     'id="f-order-interval"', 'id="o-order-auto"', 'id="btn-count-orders"',
                     'id="o-device-batch"', 'id="o-auto-open"', 'id="o-auto-recover"',
-                    'id="o-close-star"', 'id="o-slow-mode"', 'id="btn-redetect"',
-                    'id="btn-resume"', 'id="btn-toggle"', 'id="live"'):
+                    'id="o-close-star"', 'id="o-slow-mode"', 'id="btn-toggle"', 'id="live"'):
         assert control in body, f"种植页缺少控件 {control}"
     # Gate 8B：底部「最近日志」已彻底移除；识别与定位管理收为页内二级入口
     assert "最近日志" not in body and 'id="logs"' not in body

@@ -337,9 +337,13 @@ def test_release_js_no_blocking_dialogs_and_has_progress():
 
 
 def test_connect_template_copy_fixed():
+    # Gate 12A：蓝色提示框已删除，重启说明仅保留在页内确认弹窗（release.js）
     html = (ROOT / "sfa_web" / "templates" / "status.html").read_text(encoding="utf-8")
-    assert "星空助手会被重启" in html
     assert "鸿蒙星空会被重启" not in html
+    assert 'id="relNotice"' not in html
+    js = (ROOT / "sfa_web" / "static" / "release.js").read_text(encoding="utf-8")
+    assert "星空助手会被重启" in js
+    assert "鸿蒙星空会被重启" not in js
 
 
 def test_aux_log_channel_visible_without_task_session(env):

@@ -1,0 +1,55 @@
+# 星空助手 · 一键部署（sfa-web + frps 同机编排）
+#
+# 用法：
+#   cp .env.example .env        # 填好 SFA_SECRET_KEY / SFA_PUBLIC_URL / SMTP 等必填项
+#   docker compose up -d --build
+#
+# 为什么两个容器都用 host 网络：
+#   - sfa-web 需要探测 127.0.0.1:<remote_port> 判断隧道是否在线，该端口由 frps 在 frpc 上线后开出；
+#   - frps 的 HTTP 鉴权插件回调 http://127.0.0.1:8100/internal/frp-auth，要求回环可达。
+#   bridge 网络下 loopback 不通，因此统一 host 网络。
+
+services:
+  sfa-web:
+    build:
+      context: .
+      dockerfile: sfa_web/Dockerfile
+    image: sfa-web:latest
+    container_name: sfa-web
+    network_mode: host
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+      # hdc 的 RSA 密钥必须持久化：手机授权是「信任这把公钥」，密钥一换就要重新点允许
+      - ./data/hdc-home:/home/sfa
+      # 可选：宿主机准备好 Linux 版 hdc 后取消注释（推荐挂载而非重构建）
+      # - /opt/sfa/bin/hdc:/usr/local/bin/hdc:ro
+      - /dev/bus/usb:/dev/bus/usb
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,uid=10001,gid=10001
+      - /run/user/10001:mode=0700,uid=10001,gid=10001
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  frps:
+    image: snowdreamtech/frps:0.61.1
+    container_name: sfa-frps
+    network_mode: host
+    volumes:
+      - ./deploy/frps.toml:/etc/frp/frps.toml:ro
+    restart: unless-stopped
+    depends_on:
+      - sfa-web
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

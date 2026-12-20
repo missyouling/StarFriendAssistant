@@ -24,6 +24,17 @@ export class Credential {
   private static authEpoch: number = 0;
   /** 进程内最新凭据镜像，供 ApiClient 二次校验在途请求的 token 是否仍为当前凭证。 */
   private static tokenCache: string = '';
+  /**
+   * Gate 12A：进程内隧道参数镜像（首次从 AssetStore 读入后缓存）。
+   *
+   * 根因回归：v0.2.14 的看门狗每 5 秒 tick 调 healTunnelParams() → hasValidTunnel() →
+   * Credential.tunnel() → AssetStore query；锁屏/后台时反复查询加密存储（DEVICE_FIRST_UNLOCKED）
+   * 会拖慢/阻塞主线程异步任务，叠加看门狗重启路径形成后台保活失效。
+   * 这里把隧道参数缓存到内存，tick / heal 判定全部走内存，不再周期访问 AssetStore。
+   */
+  private static tunnelCache: TunnelParams | null = null;
+  private static tunnelLoaded: boolean = false;
+  private static tokenLoaded: boolean = false;
 
   static currentAuthEpoch(): number {
     return Credential.authEpoch;
@@ -56,6 +67,8 @@ export class Credential {
     Credential.rememberToken(token);
     await Credential.put(ALIAS_TOKEN, token);
     await Credential.put(ALIAS_TUNNEL, JSON.stringify(tunnel));
+    Credential.tunnelCache = TunnelParams.normalize(tunnel);
+    Credential.tunnelLoaded = true;
   }
 
   private static async put(alias: string, value: string): Promise<void> {
@@ -101,21 +114,50 @@ export class Credential {
   }
 
   static async token(): Promise<string | null> {
-    return Credential.get(ALIAS_TOKEN);
+    // Gate 12A：优先走进程内镜像，避免看门狗 tick 每 5 秒查询 AssetStore；
+    // 镜像为空时才回落加密存储（首次启动 / 重绑恢复）。
+    if (Credential.tokenCache.length > 0) {
+      return Credential.tokenCache;
+    }
+    if (Credential.tokenLoaded) {
+      return null;
+    }
+    const value: string | null = await Credential.get(ALIAS_TOKEN);
+    Credential.tokenLoaded = true;
+    if (value !== null && value.length > 0) {
+      Credential.tokenCache = value;
+    }
+    return value;
   }
 
   static async tunnel(): Promise<TunnelParams | null> {
+    // Gate 12A：命中进程内缓存直接返回，避免看门狗 tick / 保活巡检周期性查询 AssetStore
+    if (Credential.tunnelLoaded) {
+      return Credential.tunnelCache;
+    }
     const raw: string | null = await Credential.get(ALIAS_TUNNEL);
     if (raw === null || raw.length === 0) {
+      Credential.tunnelCache = null;
+      Credential.tunnelLoaded = true;
       return null;
     }
     try {
       // 关键（Gate 7C）：旧版 AssetStore 里的 JSON 缺少 tunnel_token/metadatas，
       // 必须经 normalize 补齐默认值，否则 TunnelBridge.start 访问 .length 直接崩溃。
-      return TunnelParams.normalize(JSON.parse(raw) as TunnelParams);
+      const parsed: TunnelParams = TunnelParams.normalize(JSON.parse(raw) as TunnelParams);
+      Credential.tunnelCache = parsed;
+      Credential.tunnelLoaded = true;
+      return parsed;
     } catch (error) {
+      Credential.tunnelCache = null;
+      Credential.tunnelLoaded = true;
       return null;
     }
+  }
+
+  /** Gate 12A：同步读取已缓存的隧道参数（仅内存，绝不触碰 AssetStore）。 */
+  static cachedTunnel(): TunnelParams | null {
+    return Credential.tunnelLoaded ? Credential.tunnelCache : null;
   }
 
   static async paired(): Promise<boolean> {
@@ -142,12 +184,17 @@ export class Credential {
   /** Gate 10H：仅更新隧道参数（保留现有 device_token），用于服务端自愈刷新。 */
   static async saveTunnel(tunnel: TunnelParams): Promise<void> {
     await Credential.put(ALIAS_TUNNEL, JSON.stringify(tunnel));
+    Credential.tunnelCache = TunnelParams.normalize(tunnel);
+    Credential.tunnelLoaded = true;
   }
 
   static async clear(): Promise<void> {
     // 清空前先推进世代：其他在途请求立即变为过期，不会在清理后再次误判/弹窗
     Credential.bumpAuthEpoch();
     Credential.rememberToken('');
+    Credential.tunnelCache = null;
+    Credential.tunnelLoaded = false;
+    Credential.tokenLoaded = false;
     await Credential.remove(ALIAS_TOKEN);
     await Credential.remove(ALIAS_TUNNEL);
   }

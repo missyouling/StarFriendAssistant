@@ -45,11 +45,21 @@ class AgcError(RuntimeError):
 
 
 def _env(name: str) -> str:
-    return (getattr(config.get(), name.lower(), "") or "").strip()
+    """Gate 12A：优先读取系统设置（管理员在设置页保存的 AGC 参数），缺省回落 .env。"""
+    key = name.lower()
+    try:
+        from . import system_settings
+
+        value = str(system_settings.get(key, "") or "").strip()
+        if value:
+            return value
+    except Exception:  # noqa: BLE001 - 设置读取失败时回退环境变量
+        pass
+    return (getattr(config.get(), key, "") or "").strip()
 
 
 def credentials() -> dict[str, str]:
-    """读取全部凭据；只来自配置（即环境变量），绝不带默认值。"""
+    """读取全部凭据：系统设置优先、.env 兜底；绝不带默认值。"""
     return {
         "client_id": _env("AGC_CLIENT_ID"),
         "client_secret": _env("AGC_CLIENT_SECRET"),

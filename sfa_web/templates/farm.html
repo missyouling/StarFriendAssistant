@@ -5,18 +5,16 @@
 {# Gate 10G：以连接向导页为视觉标杆 —— 顶部主控卡合并实时倒计时条；
    种植参数 / 花园订单左右等高；全部布尔项升级为 Toggle Switch；底部识别管理单行紧凑。 #}
 <div class="farm-page">
+  {# Gate 12A：顶栏瘦身成单行 —— 左侧「自动种植 + 状态徽标 + 倒计时/状态条」，右侧仅「开始/停止种植」；
+     恢复续种按钮已移除，地块检测按钮迁至「识别与定位管理」页 #}
   <section class="panel action-bar" id="farmActionBar">
-    <div class="panel-body action-bar-body">
-      <div class="action-main">
-        <div class="action-title-row">
-          <h2>自动种植</h2>
-          <span class="badge" id="task-badge">未运行</span>
-        </div>
+    <div class="panel-body action-bar-body action-bar-single">
+      <div class="action-main action-main-row">
+        <h2 class="action-heading">自动种植</h2>
+        <span class="badge" id="task-badge">未运行</span>
         <div class="live action-live farm-status-strip" id="live">正在读取服务端状态…</div>
       </div>
       <div class="action-controls">
-        <button class="btn ghost" id="btn-redetect">重新检测地块</button>
-        <button class="btn ghost" id="btn-resume">按当前花园状态继续</button>
         <button class="btn start" id="btn-toggle" disabled>开始种植</button>
       </div>
     </div>
@@ -171,7 +169,7 @@
             <span class="toggle-track"></span>
           </span>
         </label>
-        <label class="setting-row" for="o-cloud-vlm">
+        <label class="setting-row" for="o-cloud-vlm" id="cloud-vlm-row" data-vlm-disabled="1">
           <span class="setting-row-text">
             <span class="setting-row-title">云端视觉模型辅助定位<i class="q" data-tip="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用" aria-label="开启且管理员已在系统设置配置云端视觉 API 时生效；仅在原生定位失败时按需调用">?</i></span>
             <span class="setting-row-desc">原生定位失败时按需调用云端视觉 API</span>
@@ -182,7 +180,9 @@
           </span>
         </label>
       </div>
-      <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>尚未在「设置 → 系统设置」配置云端视觉 API，该项开启后暂不会生效。</p>
+      {# Gate 12A：管理员未配置视觉模型时置灰禁用并提示；配置后可选 #}
+      <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>管理员未配置视觉模型</p>
+      {# Gate 12A：反向条件显隐 —— 打开「等待时关闭星空」隐藏提醒条；关闭时才显示 #}
       <p class="hint farm-lock-hint" id="close-star-lock-hint">开启「等待时关闭星空」后将在等待期关闭星空助手并熄屏省电（需手机关闭锁屏密码才能实现自动唤醒）；若手机设有锁屏密码，请取消勾选以保持常亮等待（注意 OLED 长时间常亮存在烧屏风险）。</p>
     </div>
   </section>

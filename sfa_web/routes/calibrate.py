@@ -184,7 +184,15 @@ async def seed_status(request: Request):
 
 @router.get("/previews")
 async def previews(request: Request):
-    """复用 main 的 saved_previews，列出已保存样本与框选。"""
+    """复用 main 的 saved_previews，列出已保存样本与框选。
+
+    Gate 12A 修复：原实现直接把 `saved_previews.render(entry)` 返回的 PIL.Image
+    对象塞进 items，既无法 JSON 序列化（500），也不含前端要的 pixels/title/group
+    字段，导致「查看」永远打不开。现在统一转成 PNG base64 与标题/分组元数据。
+    """
+    import base64
+    import io
+
     user = deps.actor_user(request)
     data = _user_data(user["id"])
     try:
@@ -196,7 +204,24 @@ async def previews(request: Request):
                 rendered = module.render(entry)
             except Exception:  # noqa: BLE001 - 单张坏图不影响整体
                 continue
-            items.append(rendered)
+            if rendered is None:
+                continue
+            pixels = ""
+            mime = "image/png"
+            try:
+                buf = io.BytesIO()
+                rendered.save(buf, format="PNG")
+                pixels = base64.b64encode(buf.getvalue()).decode("ascii")
+            except Exception:  # noqa: BLE001 - 编码失败仍保留元数据条目
+                pixels = ""
+            items.append({
+                "key": str(getattr(entry, "key", "")),
+                "group": str(getattr(entry, "group", "")),
+                "title": str(getattr(entry, "title", "")),
+                "detail": str(getattr(entry, "detail", "")),
+                "mime": mime,
+                "pixels": pixels,
+            })
     except Exception as exc:  # noqa: BLE001
         return fail(f"读取样本失败：{type(exc).__name__}: {exc}", 500)
-    return ok(items=items)
+    return ok(items=items, total=len(items))

@@ -24,6 +24,8 @@ const LOCATION_INTERVAL_SECONDS: number = 30;
 /** 与 module.json5 backgroundModes / 多模式长时任务 bgModes 字符串一致。 */
 const BG_MODE_AUDIO: string = 'audioPlayback';
 const BG_MODE_LOCATION: string = 'location';
+/** Gate 12A：连续写入失败达到该次数 → 判定渲染器失效并重建整条音频保活链路。 */
+const WRITE_FAIL_LIMIT: number = 3;
 
 export enum KeepAliveState {
   OFF = 'OFF',
@@ -83,9 +85,58 @@ export class KeepAlive {
   private static backgroundTaskActive: boolean = false;
   private static audioSessionActive: boolean = false;
   private static interruptedByOther: boolean = false;
+  /** Gate 12A：连续写入失败计数；超过阈值视为渲染器已失效，自动重建保活链路。 */
+  private static writeFailures: number = 0;
 
   static current(): KeepAliveStatus {
     return KeepAlive.status;
+  }
+
+  /**
+   * Gate 12A：保活链路是否真实存活（不是只看状态枚举）。
+   *
+   * 根因回归：v0.2.14 在锁屏/后台时 `apply()` 只要看到状态枚举是 ACTIVE 就直接早退，
+   * 不校验 AVSession / AudioRenderer / 长时任务是否仍被系统持有；一旦系统在后台回收了
+   * 长时任务或打断后未恢复，任何隧道重启路径都无法把音频长任务重新拉起。
+   * 这里把「状态枚举 + 真实句柄 + 长时任务」一起校验，供 apply / ensure / 看门狗巡检使用。
+   */
+  static isAlive(): boolean {
+    if (KeepAlive.status.state !== KeepAliveState.ACTIVE) {
+      return false;
+    }
+    if (!KeepAlive.backgroundTaskActive) {
+      return false;
+    }
+    if (KeepAlive.activeAudio && (KeepAlive.renderer === null || KeepAlive.session === null)) {
+      return false;
+    }
+    if (KeepAlive.activeLocation && !KeepAlive.locationListening) {
+      return false;
+    }
+    return KeepAlive.activeAudio || KeepAlive.activeLocation;
+  }
+
+  /**
+   * Gate 12A：幂等确保保活与期望开关一致（手动启动 / 自愈启动 / 看门狗重连 / 周期巡检共用）。
+   *  - 开关全关：停止并清理；
+   *  - 链路真实存活且模式一致：直接返回（零开销）；
+   *  - 否则重新 apply（重建 AVSession + AUDIO_PLAYBACK 长时任务 + STREAM_USAGE_GAME 渲染器 +
+   *    CONCURRENCY_MIX_WITH_OTHERS 并发混音）。
+   */
+  static async ensure(context: common.UIAbilityContext, audioOn: boolean,
+                      locationOn: boolean): Promise<KeepAliveStatus> {
+    KeepAlive.context = context;
+    if (!audioOn && !locationOn) {
+      if (KeepAlive.status.state !== KeepAliveState.OFF) {
+        await KeepAlive.stop(context);
+      }
+      return KeepAlive.status;
+    }
+    if (KeepAlive.isAlive() && KeepAlive.activeAudio === audioOn
+      && KeepAlive.activeLocation === locationOn) {
+      return KeepAlive.status;
+    }
+    return KeepAlive.apply(context, audioOn, locationOn);
   }
 
   private static modeName(audioOn: boolean, locationOn: boolean): string {
@@ -201,7 +252,8 @@ export class KeepAlive {
       await KeepAlive.stop(context);
       return KeepAlive.status;
     }
-    if (KeepAlive.status.state === KeepAliveState.ACTIVE
+    // Gate 12A：早退必须校验真实存活（句柄 + 长时任务），不能只看状态枚举
+    if (KeepAlive.isAlive()
       && KeepAlive.activeAudio === audioOn && KeepAlive.activeLocation === locationOn) {
       return KeepAlive.status;
     }
@@ -575,6 +627,7 @@ export class KeepAlive {
     if (KeepAlive.writeTimer >= 0) {
       clearInterval(KeepAlive.writeTimer);
     }
+    KeepAlive.writeFailures = 0;
     KeepAlive.writeTimer = setInterval(async () => {
       const renderer: audio.AudioRenderer | null = KeepAlive.renderer;
       if (renderer === null) {
@@ -582,11 +635,37 @@ export class KeepAlive {
       }
       try {
         await renderer.write(KeepAlive.buffer);
+        KeepAlive.writeFailures = 0;
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'write failed: %{public}s',
           KeepAlive.formatError('音频写入', error as Object));
+        // Gate 12A：连续写入失败说明底层渲染器/长时任务已被系统回收或打断未恢复，
+        // 自动重建整条保活链路（AVSession + AUDIO_PLAYBACK + STREAM_USAGE_GAME + 并发混音）。
+        KeepAlive.writeFailures += 1;
+        if (KeepAlive.writeFailures >= WRITE_FAIL_LIMIT && KeepAlive.activeAudio) {
+          KeepAlive.writeFailures = 0;
+          await KeepAlive.rebuildAudio();
+        }
       }
     }, BUFFER_SECONDS * 1000 - 200);
+  }
+
+  /** Gate 12A：音频保活链路失效时重建（保留定位保活，不打断独立开启的定位长任务）。 */
+  private static async rebuildAudio(): Promise<void> {
+    const ctx: common.UIAbilityContext | null = KeepAlive.context;
+    if (ctx === null) {
+      return;
+    }
+    hilog.warn(DOMAIN, TAG, 'audio keepalive unhealthy, rebuilding');
+    await KeepAlive.stopRendererOnly();
+    await KeepAlive.destroySessionOnly();
+    try {
+      // backgroundTaskActive 保持原值，交给 apply 内部的 stop() 正常释放旧长时任务后重建
+      await KeepAlive.apply(ctx, true, KeepAlive.activeLocation);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'rebuild audio failed: %{public}s',
+        KeepAlive.formatError('音频保活重建', error as Object));
+    }
   }
 
   private static async recoverAfterInterrupt(): Promise<void> {

@@ -1,0 +1,23 @@
+# frps 精简模板（纯 HTTP 插件鉴权）：与 docker-compose.yml 的 frps 服务配套使用。
+# 关键约束：
+#   1. 两端都不写静态认证 token（与客户端保持空，避免 token mismatch）；
+#   2. Login / NewProxy 的判定权交给 sfa-web 的 POST /internal/frp-auth；
+#   3. 端口池必须与 .env 的 SFA_FRP_PORT_START / SFA_FRP_PORT_END 完全一致。
+
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+
+allowPorts = [{ start = 10002, end = 10100 }]
+
+log.to = "/var/log/frps.log"
+log.level = "info"
+log.maxDays = 7
+
+transport.tls.force = true
+
+# HTTP 鉴权插件：Login 校验每设备 tunnel_token，NewProxy 强制 tcp + 端口归属
+[[httpPlugins]]
+name = "sfa-auth"
+addr = "http://127.0.0.1:8100"
+path = "/internal/frp-auth"
+ops = ["Login", "NewProxy"]

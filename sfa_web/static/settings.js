@@ -315,6 +315,9 @@
       hint.textContent = s.vlm_has_api_key
         ? ('已配置 API Key：' + (s.vlm_api_key_masked || '****') + '（留空保持不变）')
         : '尚未配置 API Key';
+      if (s.vlm_env_fallback && s.vlm_has_api_key) {
+        hint.textContent += ' · 来自 .env';
+      }
     }
     var badge = $('vlmReadyBadge');
     if (badge) {
@@ -352,6 +355,9 @@
       hint.textContent = s.smtp_has_password
         ? ('已配置密码：' + (s.smtp_password_masked || '****') + '（留空保持不变）')
         : '尚未配置密码（可兼容 .env 的 SFA_SMTP_PASS）';
+      if (s.smtp_env_fallback && s.smtp_has_password) {
+        hint.textContent += ' · 来自 .env';
+      }
     }
     var badge = $('smtpBadge');
     if (badge) {
@@ -367,12 +373,59 @@
     if ($('a-invite-required')) { $('a-invite-required').checked = s.invite_required !== false; }
     if ($('a-max-parallel')) { $('a-max-parallel').value = s.max_parallel_tasks || 20; }
     if ($('a-donate-url')) { $('a-donate-url').value = s.donate_qr_url || ''; }
+    // Gate 12A：收起态一行摘要 + 徽标
+    var summary = $('policySummary');
+    if (summary) {
+      var reg = s.registration_enabled !== false;
+      var inv = s.invite_required !== false;
+      summary.textContent = (reg ? '开放注册' : '关闭注册') + ' · ' + (inv ? '需邀请码' : '无需邀请码')
+        + ' · 并发 ' + (s.max_parallel_tasks || 20);
+      summary.className = 'drawer-summary';
+    }
+    var badge = $('policyBadge');
+    if (badge) {
+      var open = s.registration_enabled !== false;
+      badge.textContent = open ? '开放' : '关闭';
+      badge.className = 'badge ' + (open ? 'ok' : '');
+    }
+  }
+
+  /* Gate 12A：AGC 自动签发配置卡片（兼容 .env 回显；保存后通道 A 立即生效） */
+  function paintAgc(s) {
+    s = s || {};
+    if ($('a-agc-client-id')) { $('a-agc-client-id').value = s.agc_client_id || ''; }
+    if ($('a-agc-client-secret')) { $('a-agc-client-secret').value = ''; }
+    if ($('a-agc-app-id')) { $('a-agc-app-id').value = s.agc_app_id || ''; }
+    if ($('a-agc-profile-id')) { $('a-agc-profile-id').value = s.agc_profile_id || ''; }
+    if ($('a-agc-resign-cmd')) { $('a-agc-resign-cmd').value = s.agc_resign_cmd || ''; }
+    if ($('a-agc-api-base')) { $('a-agc-api-base').value = s.agc_api_base || ''; }
+    if ($('a-agc-token-url')) { $('a-agc-token-url').value = s.agc_token_url || ''; }
+    var hint = $('agcSecretHint');
+    if (hint) {
+      hint.textContent = s.agc_has_client_secret
+        ? ('已配置 Client Secret：' + (s.agc_client_secret_masked || '****') + '（留空保持不变）')
+        : '尚未配置 Client Secret';
+    }
+    var configured = !!s.agc_configured;
+    var summary = $('agcSummary');
+    if (summary) {
+      summary.textContent = configured
+        ? ('已配置 · 通道 A 可用' + (s.agc_env_fallback ? '（来自 .env）' : ''))
+        : '未配置 · 通道 A 不可用';
+      summary.className = 'drawer-summary' + (configured ? '' : ' muted');
+    }
+    var badge = $('agcBadge');
+    if (badge) {
+      badge.textContent = configured ? '已配置' : '未配置';
+      badge.className = 'badge ' + (configured ? 'ok' : '');
+    }
   }
 
   function paintAdminAll(s) {
     paintVlm(s);
     paintSmtp(s);
     paintPolicy(s);
+    paintAgc(s);
   }
 
   function loadAdmin() {
@@ -488,13 +541,30 @@
       el.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
     var label = document.querySelector('[data-drawer-label="' + name + '"]');
-    if (label) { label.textContent = open ? '收起' : '编辑'; }
+    if (label) {
+      // 邀请码 / 裂变树用「展开 / 收起」，系统设置用「编辑 / 收起」
+      var isInvite = name === 'invites' || name === 'fission';
+      label.textContent = open ? '收起' : (isInvite ? '展开' : '编辑');
+    }
+  }
+
+  /* Gate 12A：手风琴式互斥展开 —— 展开一张自动收起同面板内其他卡片 */
+  function collapseOthers(name, scope) {
+    if (!scope) { return; }
+    Array.prototype.forEach.call(scope.querySelectorAll('[data-drawer]'), function (card) {
+      var other = card.getAttribute('data-drawer');
+      if (other && other !== name) { setDrawer(other, false); }
+    });
   }
 
   function toggleDrawer(name) {
     var card = document.querySelector('[data-drawer="' + name + '"]');
     if (!card) { return; }
-    setDrawer(name, !card.classList.contains('open'));
+    var opening = !card.classList.contains('open');
+    if (opening) {
+      collapseOthers(name, card.parentElement);
+    }
+    setDrawer(name, opening);
   }
 
   function bindDrawers() {
@@ -554,6 +624,14 @@
     bindAutoField('a-invite-required', 'invite_required', 'bool');
     bindAutoField('a-max-parallel', 'max_parallel_tasks', 'int');
     bindAutoField('a-donate-url', 'donate_qr_url', 'text');
+    // Gate 12A：AGC 自动签发配置自动保存（保存后通道 A 立即生效）
+    bindAutoField('a-agc-client-id', 'agc_client_id', 'text');
+    bindAutoField('a-agc-client-secret', 'agc_client_secret', 'secret');
+    bindAutoField('a-agc-app-id', 'agc_app_id', 'text');
+    bindAutoField('a-agc-profile-id', 'agc_profile_id', 'text');
+    bindAutoField('a-agc-resign-cmd', 'agc_resign_cmd', 'text');
+    bindAutoField('a-agc-api-base', 'agc_api_base', 'text');
+    bindAutoField('a-agc-token-url', 'agc_token_url', 'text');
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
     if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }
@@ -678,6 +756,8 @@
       var active = items.filter(function (it) { return it.status === 'active'; }).length;
       badge.textContent = '可用 ' + active + ' / 共 ' + items.length;
       badge.className = 'badge ' + (active ? 'ok' : '');
+      var summary = $('inviteListSummary');
+      if (summary) { summary.textContent = '可用 ' + active + ' / 共 ' + items.length; }
     }
   }
 

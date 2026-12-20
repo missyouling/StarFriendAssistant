@@ -142,6 +142,18 @@ a:hover { text-decoration: underline; }
   padding: 0;
 }
 .topbar .spacer { flex: 1; }
+/* Gate 12A：左上角页面标题（与右侧主题/设置/退出图标同一行，简洁醒目） */
+.topbar-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .topbar-form { margin: 0; display: inline-flex; }
 /* Gate 9A：右上角 3 个等高纯图标按钮（主题切换 / 设置 / 退出），无文字 */
 .topbar-actions {
@@ -600,6 +612,21 @@ input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled { opa
 }
 #relStatus { white-space: nowrap; }
 .release-row { margin-top: var(--s3); }
+/* Gate 12A：推送客户端按钮与「解除绑定」完全一致的通栏全宽、等高风格 */
+.release-btn {
+  display: block;
+  width: 100%;
+  min-height: 38px;
+  text-align: center;
+}
+.release-btn.is-muted,
+.release-btn:disabled {
+  background: var(--surface-sunken);
+  color: var(--label-tertiary);
+  border-color: var(--hairline);
+  opacity: 1;
+}
+.release-btn.is-muted:disabled { cursor: not-allowed; }
 
 /* 状态徽章：兼容旧类名 .online / .waiting */
 .badge.online { background: var(--ok-soft); color: var(--ok); }
@@ -889,12 +916,49 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   gap: var(--s3) var(--s4);
   flex-wrap: wrap;
 }
+/* Gate 12A：自动种植顶栏瘦身为单行 —— 标题 + 徽标 + 倒计时条 + 开始/停止按钮绝不换行 */
+.action-bar-body.action-bar-single {
+  flex-wrap: nowrap;
+  gap: var(--s3);
+}
 .action-main {
   flex: 1 1 320px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.action-main.action-main-row {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.action-heading {
+  margin: 0;
+  flex: none;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--label);
+  white-space: nowrap;
+}
+.action-main-row .badge { flex: none; white-space: nowrap; }
+.action-main-row .action-live {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.action-main-row .action-live.warn,
+.action-main-row .action-live.err {
+  white-space: nowrap;
+}
+.action-bar-single .action-controls {
+  flex: none;
+  flex-wrap: nowrap;
 }
 .action-title-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .action-title-row h2 {
@@ -920,8 +984,9 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   flex-wrap: wrap;
 }
 @media (max-width: 720px) {
-  .action-controls { width: 100%; }
-  .action-controls .btn { flex: 1 1 auto; }
+  .action-bar-body.action-bar-single { flex-wrap: nowrap; }
+  .action-main-row .action-live { white-space: nowrap; }
+  .action-controls .btn { flex: 0 0 auto; }
 }
 
 /* 识别与定位管理：数据表 */
@@ -1507,6 +1572,17 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   flex-wrap: wrap;
 }
 .subnav { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+/* Gate 12A：识别与定位管理页按钮统一不折行（严禁按钮内文字折成两行） */
+.nowrap, .btn.nowrap, .recognition-actions .btn {
+  white-space: nowrap;
+  flex: none;
+}
+.recognition-actions {
+  flex-wrap: wrap;
+  row-gap: var(--s2);
+}
+.recognition-actions h2 { flex: none; }
+.recognition-actions .spacer { flex: 1 1 auto; }
 
 /* 好友采集 / 添加好友（P2 占位页） */
 .placeholder-panel .panel-body { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
@@ -2579,6 +2655,16 @@ a.btn:hover { text-decoration: none; }
 .link-btn:hover { color: var(--label); }
 
 /* 3 项准备：悬停/聚焦/点击气泡 */
+/* Gate 12A：外层 .panel 默认 overflow:hidden 会裁切气泡 —— 准备条解除裁切并抬升层级，
+   确保「USB 数据线 / 开启无线调试 / 关闭锁屏密码」的操作步骤完整可见、不被下方卡片遮挡 */
+.prep-panel {
+  overflow: visible;
+  position: relative;
+  z-index: 30;
+}
+.onboarding-layout { position: relative; }
+.onboarding-layout > .channel-switch,
+.onboarding-layout > .channel-panel { position: relative; z-index: 1; }
 .prep-chip-wrap { position: relative; display: inline-flex; }
 .prep-chip { cursor: pointer; font-family: inherit; }
 .prep-chip:hover, .prep-chip:focus-visible { color: var(--label); border-color: var(--hairline-strong); }

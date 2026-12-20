@@ -417,9 +417,9 @@ def test_readme_rewritten_for_cloud_architecture():
     for token in ("星空助手", "Web 控制台", "鸿蒙原生", "frp助手", "双通道",
                   "期望状态", "三色并发", "HDC", "白名单", "倒计时", "免熄屏",
                   "Docker", "docker compose", "SFA_SECRET_KEY", "SFA_PUBLIC_URL",
-                  "SFA_FRP_SERVER", "/etc/frp/frps.toml", "httpPlugins",
-                  "/internal/frp-auth", "Cloudflare Tunnel", "反向代理", "防火墙",
-                  "数据卷", "/srv/sfa/data", "weiv123/StarFriendAssistant", "致谢", "免责"):
+                  "SFA_FRP_SERVER", "deploy/frps.toml", "httpPlugins",
+                  "docker-compose.yml", "Cloudflare Tunnel", "反向代理", "防火墙",
+                  "数据持久化", "./data:/data", "weiv123/StarFriendAssistant", "致谢", "免责"):
         assert token in readme, f"README 缺少 {token}"
     # 不再保留原 Windows 桌面版下载与教程描述
     assert "StarFriendAssistant.exe" not in readme

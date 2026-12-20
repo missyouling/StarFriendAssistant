@@ -49,6 +49,11 @@
   Array.prototype.forEach.call(tabs, function (tab) {
     tab.addEventListener('click', function () {
       if (tab.disabled) { return; }
+      // Gate 12A：通道 A 在未配置 AGC / 名额已满时灰态不可选
+      if (tab.getAttribute('data-channel-tab') === 'app' && channelAUnavailable()) {
+        showChannel('frp');
+        return;
+      }
       showChannel(tab.getAttribute('data-channel-tab'));
     });
   });
@@ -56,17 +61,33 @@
   function paintQuota(left, limit) {
     var badge = $('quotaBadge');
     if (badge) { badge.textContent = '剩余 ' + left + ' / ' + limit; }
+    var agc = root ? (root.getAttribute('data-agc-configured') !== '0') : true;
+    var available = agc && left > 0;
     var full = $('channelAFull');
     var tabA = $('channelA');
-    if (full) { full.hidden = left > 0; }
+    if (full) {
+      full.hidden = available;
+      if (!agc) { full.textContent = '未配置 AGC 自动签发，请使用通道 B'; }
+      else if (left <= 0) { full.textContent = '名额已满'; }
+    }
     if (tabA) {
-      tabA.classList.toggle('full', left <= 0);
-      tabA.setAttribute('aria-disabled', left <= 0 ? 'true' : 'false');
+      tabA.classList.toggle('full', !available);
+      tabA.setAttribute('aria-disabled', available ? 'false' : 'true');
     }
     if (root) {
       root.setAttribute('data-quota-left', String(left));
       root.setAttribute('data-quota-limit', String(limit));
+      root.setAttribute('data-app-available', available ? '1' : '0');
     }
+  }
+
+  /* Gate 12A：通道 A 是否可用（AGC 已配置 且 名额未满）；不可用时灰态不可选 */
+  function channelAUnavailable() {
+    if (!root) { return false; }
+    var agc = root.getAttribute('data-agc-configured') !== '0';
+    var left = parseInt(root.getAttribute('data-quota-left'), 10);
+    if (isNaN(left)) { left = 0; }
+    return !agc || left <= 0;
   }
 
   function refreshQuota() {
@@ -413,11 +434,15 @@
     var defaultChannel = root.getAttribute('data-default-channel') || 'app';
     var saved = '';
     try { saved = localStorage.getItem('sfa_channel_tab') || ''; } catch (e) { saved = ''; }
-    var initial = (root.getAttribute('data-quota-left') === '0') ? 'frp' : (saved || defaultChannel);
+    // Gate 12A：通道 A 不可用（未配置 AGC / 名额已满）时默认且仅允许通道 B
+    var initial = channelAUnavailable() ? 'frp' : (saved || defaultChannel);
     showChannel(initial);
-    if (root.getAttribute('data-quota-left') === '0') {
+    if (channelAUnavailable()) {
       var tabA = $('channelA');
-      if (tabA) { tabA.disabled = true; }
+      if (tabA) {
+        tabA.classList.add('full');
+        tabA.setAttribute('aria-disabled', 'true');
+      }
     }
   }
   refreshQuota();

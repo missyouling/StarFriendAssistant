@@ -149,9 +149,10 @@ def test_farm_page_merged_bar_and_toggle_switches(client, helpers):
     bar = body[body.index('id="farmActionBar"'):]
     assert bar.index('id="live"') < bar.index("</section>")
     assert 'id="task-badge"' in bar
-    # 三个按钮保留
-    for keep in ('id="btn-redetect"', 'id="btn-resume"', 'id="btn-toggle" disabled'):
+    # Gate 12A：顶栏仅保留开始/停止按钮（重新检测地块迁至识别页、按当前花园状态继续删除）
+    for keep in ('id="btn-toggle" disabled',):
         assert keep in body
+    assert 'id="btn-redetect"' not in body and 'id="btn-resume"' not in body
     # 两卡左右等高容器
     assert 'class="two-col farm-pair"' in body
     # 7 项 Toggle Switch：1 项订单自动提交 + 6 项运行选项，全部 .toggle 结构

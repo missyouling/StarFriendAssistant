@@ -106,6 +106,8 @@
   </section>
 
   <div class="status-bottom">
+    {# Gate 12A：远程升级卡重构 —— 删除蓝色提示框与按钮右侧绿色完成文案；
+       推送按钮改为与「解除绑定」完全一致的通栏全宽等高风格，文案随升级状态动态联动 #}
     <section class="panel" id="clientReleasePanel" data-bound="{{ '1' if bound else '0' }}" data-channel="{{ channel or '' }}">
       <div class="panel-head">
         <h2>客户端版本与远程升级</h2>
@@ -115,14 +117,10 @@
       <div class="panel-body">
         <div class="meta"><span>服务端最新包</span><span id="relLatest">读取中…</span></div>
         <div class="meta"><span>手机当前版本</span><span id="relDevice">旧版客户端</span></div>
-        <div class="meta"><span>升级进度</span><span id="relStatus">空闲</span></div>
+        <div class="meta"><span>升级进度</span><span id="relStatus">{{ 'frp助手无需无线推送升级' if channel == 'frp' else '空闲' }}</span></div>
         <div class="meta"><span>最近更新</span><span id="relTime">尚无</span></div>
-        <div class="notice" id="relNotice">
-          推送安装期间手机端星空助手会被重启，隧道会短暂断开约 10～30 秒后自动重连。请勿在种植执行中升级。
-        </div>
-        <div class="row release-row">
-          <button class="btn primary-solid" type="button" id="btnPushUpgrade">推送最新客户端到手机</button>
-          <span class="hint" id="relHint">{{ 'frp助手无需无线推送升级' if channel == 'frp' else '' }}</span>
+        <div class="release-row">
+          <button class="btn primary-solid release-btn" type="button" id="btnPushUpgrade">推送客户端</button>
         </div>
       </div>
     </section>

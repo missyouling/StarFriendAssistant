@@ -37,8 +37,21 @@
   </aside>
 
   <main class="main">
-    {# Gate 9A 顶栏：右上角 3 个等高纯图标按钮（主题切换 / 设置 / 退出），无文字、无大标题 #}
+    {# Gate 12A：顶栏左侧统一展示当前页面标题（与右侧主题/设置/退出图标同一行） #}
+    {% set _page_titles = {
+      'onboarding': '连接向导',
+      'status': '服务状态',
+      'farm': '自动种植',
+      'logs': '运行日志',
+      'settings': '设置',
+      'collect': '好友采集',
+      'friends': '添加好友',
+      'download': '客户端下载'
+    } %}
+    {% set _page_title = page_title if page_title is defined and page_title else (_page_titles.get(active, app_name)) %}
     <header class="topbar">
+      <div class="topbar-title" id="pageTitle" role="heading" aria-level="1">{{ _page_title }}</div>
+      <span class="spacer"></span>
       <div class="topbar-actions" role="toolbar" aria-label="界面操作">
         <button class="icon-btn theme-toggle" type="button" id="themeToggle"
                 data-theme-toggle aria-label="切换界面主题" title="切换主题（星穹温室 / 鸿蒙晴昼 / 自动切换）">

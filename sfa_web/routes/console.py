@@ -160,11 +160,17 @@ async def onboarding_page(request: Request):
             ticket_expires = int(ticket.get("expires_at") or 0)
         except Exception:  # noqa: BLE001 - 票据签发异常不阻断向导渲染
             qr_svg = ""
-    default_channel = "frp" if quota["app_quota_left"] <= 0 else (
-        channel if channel in {"app", "frp"} else "app")
-    # Gate 11A：通道 A UDID 签发状态机门禁
+    # Gate 12A：通道 A 按 AGC 配置动态门禁 —— 管理员未配置 AGC（.env 与系统设置都没有）时
+    # 通道 A 置为不可用（灰态不可选，标注「未配置 AGC 自动签发，请使用通道 B」），默认选中通道 B；
+    # 管理员在系统设置保存 AGC 参数后通道 A 立即激活可用。
     from .. import agc_signing
 
+    agc_configured = agc_signing.configured()
+    app_available = agc_configured and quota["app_quota_left"] > 0
+    default_channel = (
+        channel if channel in {"app", "frp"} else "app"
+    ) if app_available else "frp"
+    # Gate 11A：通道 A UDID 签发状态机门禁
     ready, udid_state, udid_message = agc_signing.download_ready(int(user["id"]))
     sign_row = db.q1(
         "SELECT udid, status, message FROM sign_requests WHERE user_id = ?"
@@ -175,7 +181,8 @@ async def onboarding_page(request: Request):
         udid_state=udid_state,
         udid_message=udid_message,
         udid_value=str((sign_row or {}).get("udid") or ""),
-        agc_configured=agc_signing.configured(),
+        agc_configured=agc_configured,
+        app_available=app_available,
         frp_helper_url=helper_url,
         frp_qr_svg=qr.svg(helper_url) if helper_url else "",
         bound=bound,
@@ -250,7 +257,8 @@ async def recognition_page(request: Request):
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return ui.render(request, "recognition.html", user=user, active="farm")
+    return ui.render(request, "recognition.html", user=user, active="farm",
+                     page_title="识别与定位管理")
 
 
 @router.get("/settings")

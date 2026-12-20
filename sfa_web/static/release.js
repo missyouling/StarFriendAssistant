@@ -2,12 +2,18 @@
  * 点击按钮经页内确认弹窗后调用 POST /api/v1/app/upgrade/push。
  * 外置脚本，遵守 CSP script-src 'self'；仅页面可见时轮询。
  *
- * 2026-12-18 热修：
- *   - 弃用浏览器原生阻塞式确认框 / 提示框（部分内置浏览器与 WebView 会静默拦截，
- *     表现为「点击后无反应」），改为页内弹窗 + 内联提示，任何失败都有可见反馈；
- *   - 点击后立刻置按钮「推送中…」禁用态，并按后端阶段实时刷新进度文字
- *     （传包中 → 校验中 → 安装重启中 → 已完成）；
- *   - 修正文案笔误：被重启的客户端名称改为「星空助手」。
+ * Gate 12A 重构：
+ *   - 删除蓝色提示框与按钮右侧绿色「升级完成，手机已重连」文案；
+ *   - 推送按钮与「解除绑定」完全一致的通栏全宽等高风格；
+ *   - 按钮文案随升级状态动态联动：
+ *       有新版本 →「推送客户端」（主色调）
+ *       pushing  →「下发安装包…」
+ *       verifying→「下发安装包…」
+ *       installing→「安装中，等待重连…」
+ *       done     →「客户端已上线」
+ *       已是最新 →「已是最新」（灰色禁用）
+ *   - 通道 B（frp助手）/ 未绑定：不适用 / 未绑定，按钮禁用；
+ *   - 仍保留页内确认弹窗（#relConfirmMask）替代原生 confirm。
  */
 (function () {
   'use strict';
@@ -56,11 +62,20 @@
     failed: '失败'
   };
 
-  function setHint(text, kind) {
-    var hint = $('relHint');
-    if (!hint) { return; }
-    hint.textContent = text || '';
-    hint.className = 'hint' + (kind ? ' ' + kind : '');
+  /* 按钮文案随状态联动（Gate 12A） */
+  var BUTTON_TEXT = {
+    pushing: '下发安装包…',
+    verifying: '下发安装包…',
+    installing: '安装中，等待重连…',
+    done: '客户端已上线'
+  };
+
+  function setButton(text, disabled, tone) {
+    var btn = $('btnPushUpgrade');
+    if (!btn) { return; }
+    btn.textContent = text;
+    btn.disabled = !!disabled;
+    btn.classList.toggle('is-muted', tone === 'muted');
   }
 
   /* Gate 11B：通道 B（frp助手）无需无线推送升级；未绑定时也不残留升级完成文案 */
@@ -84,39 +99,26 @@
     var deviceEl = $('relDevice');
     var statusEl = $('relStatus');
     var timeEl = $('relTime');
-    var btn = $('btnPushUpgrade');
-    var notice = $('relNotice');
     if (badge) {
       badge.textContent = '不适用';
       badge.className = 'badge';
     }
     if (latestEl) { latestEl.textContent = 'frp助手不使用无线推送升级'; }
     if (deviceEl) { deviceEl.textContent = '不适用'; }
-    if (statusEl) { statusEl.textContent = '不适用'; }
+    if (statusEl) { statusEl.textContent = 'frp助手无需无线推送升级'; }
     if (timeEl) { timeEl.textContent = '尚无'; }
-    if (notice) { notice.hidden = true; }
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '推送最新客户端到手机';
-    }
-    setHint('frp助手无需无线推送升级', '');
+    setButton('推送客户端', true, 'muted');
   }
 
   function paintUnbound() {
     var badge = $('relBadge');
-    var btn = $('btnPushUpgrade');
     var statusEl = $('relStatus');
     if (badge) {
       badge.textContent = '未绑定';
       badge.className = 'badge';
     }
-    if (statusEl) { statusEl.textContent = '空闲'; }
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '推送最新客户端到手机';
-    }
-    // 未绑定时绝不显示残留的「升级完成，手机已重连」
-    setHint('绑定设备并启动隧道后可推送升级', '');
+    if (statusEl) { statusEl.textContent = '绑定设备并启动隧道后可推送升级'; }
+    setButton('推送客户端', true, 'muted');
   }
 
   function paint(d) {
@@ -134,9 +136,6 @@
     var deviceEl = $('relDevice');
     var statusEl = $('relStatus');
     var timeEl = $('relTime');
-    var btn = $('btnPushUpgrade');
-    var notice = $('relNotice');
-    if (notice) { notice.hidden = false; }
 
     if (latest.available) {
       if (latestEl) {
@@ -176,35 +175,34 @@
 
     if (busy) {
       // 请求进行中或已触发升级：按钮文案与进度实时刷新，不被旧状态覆盖
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = '推送中…';
-      }
-      if (running) {
-        setHint(STAGE_TEXT[up.status] || '推送中…', '');
-      }
+      setButton('推送中…', true, '');
       return;
     }
 
-    if (btn) {
-      btn.disabled = !d.tunnel_online || !latest.available || running;
-      btn.textContent = running ? (STAGE_TEXT[up.status] || '推送中…') : '推送最新客户端到手机';
-    }
+    // 按钮文案随升级状态动态联动（Gate 12A）
     if (up.status === 'failed') {
-      setHint('升级失败：' + (up.message || '未知原因'), 'err');
-    } else if (up.status === 'done') {
-      setHint('升级完成，手机已重连', 'ok');
-    } else if (!d.tunnel_online) {
-      setHint('隧道不在线，无法推送', 'err');
-    } else if (!latest.available) {
-      setHint('请先上传已签名安装包', '');
-    } else if (running) {
-      setHint(STAGE_TEXT[up.status] || '升级进行中…', '');
-    } else if (d.has_update) {
-      setHint('可推送新版本到手机', '');
-    } else {
-      setHint('手机已是版本库最新版本', '');
+      // 失败后回到「推送客户端」可重试
+      setButton('推送客户端', !d.tunnel_online || !latest.available, '');
+      return;
     }
+    if (running) {
+      setButton(BUTTON_TEXT[up.status] || '下发安装包…', true, '');
+      return;
+    }
+    if (up.status === 'done') {
+      setButton(BUTTON_TEXT.done, true, '');
+      return;
+    }
+    if (!latest.available) {
+      setButton('推送客户端', true, 'muted');
+      return;
+    }
+    if (!d.has_update) {
+      // 版本一致 → 灰色禁用「已是最新」
+      setButton('已是最新', true, 'muted');
+      return;
+    }
+    setButton('推送客户端', !d.tunnel_online, '');
   }
 
   function poll() {
@@ -266,12 +264,7 @@
   /* ---------------------------------------------------------------- 触发推送 */
   function doPush() {
     busy = true;
-    var btn = $('btnPushUpgrade');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '推送中…';
-    }
-    setHint('已提交推送，正在连接手机…', '');
+    setButton('推送中…', true, '');
     fetch('/api/v1/app/upgrade/push', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -285,18 +278,17 @@
       })
       .then(function (res) {
         busy = false;
-        if (res.body && res.body.ok) {
-          var up = res.body.upgrade || {};
-          setHint('已开始推送（' + (STAGE_TEXT[up.status] || '传包中…') + '），请等待手机重连', '');
-        } else {
+        if (!(res.body && res.body.ok)) {
           var msg = (res.body && (res.body.msg || res.body.error || res.body.detail)) || '推送失败';
-          setHint('推送失败：' + msg, 'err');
+          var statusEl = $('relStatus');
+          if (statusEl) { statusEl.textContent = '推送失败：' + msg; }
         }
         poll();
       })
       .catch(function () {
         busy = false;
-        setHint('网络异常，请稍后重试', 'err');
+        var statusEl = $('relStatus');
+        if (statusEl) { statusEl.textContent = '网络异常，请稍后重试'; }
         poll();
       });
   }

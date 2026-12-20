@@ -82,8 +82,9 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
                    'data-drawer-label="smtp"', 'class="drawer-arrow"',
                    'data-drawer-btn="vlm"', 'data-drawer-btn="smtp"'):
         assert marker in html, f"设置页抽屉缺少 {marker}"
-    assert html.count('class="drawer-toggle"') == 2
-    assert "编辑" in html
+    # Gate 12A：系统设置 4 张卡片 + 邀请码 2 张卡片全部手风琴抽屉
+    assert html.count('class="drawer-toggle"') == 6
+    assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",
                   "已就绪 · ", "已启用 · ", "data-drawer-toggle", "data-drawer-btn",
@@ -102,11 +103,11 @@ def test_settings_panels_have_uniform_vertical_gap():
     block = block[:block.index("}")]
     assert "display: flex" in block and "flex-direction: column" in block
     assert "gap: var(--s4)" in block, "面板内卡片必须统一 16px 垂直间距（修复邀请码两张卡片紧贴）"
-    # 两个邀请码卡片仍是 .settings-card，受面板 gap 控制
+    # 邀请码面板：汇总卡 + 生成卡 + 列表卡（drawer）+ 裂变树卡（drawer），统一受 .settings-panel gap 控制
     html = _template("settings.html")
     invites = html[html.index('id="panelInvites"'):]
-    # Gate 10C：邀请码面板含汇总卡 + 生成卡 + 列表卡 + 裂变树卡，统一受 .settings-panel gap 控制
-    assert invites.count('class="settings-card"') >= 2
+    assert invites.count('settings-card') >= 4
+    assert 'data-drawer="invites"' in invites and 'data-drawer="fission"' in invites
 
 
 # ================================================================ 2) 状态页四项精修

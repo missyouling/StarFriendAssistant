@@ -116,6 +116,22 @@
   - 设置页：删除重复「未使用」；通道 B 音频/定位保活置灰禁用并提示；调试连接 `?` 悬停指引；
     全站 `?` 气泡改为即时显示（`site-ui.js` `.q-tip`，零延迟）；
   - 仓库清理：删除原 Windows 桌面版废弃文件/目录；`README.md` 重写为云端架构 + Docker/Compose 部署指南。
+- **Gate 12A · P0 修复 App v0.2.15 长音频保活回归 + Web 全站细节精修与手风琴 + 极简 README 与一键 compose（2026-12-20）**：
+  - P0 根因：`v0.2.14` 看门狗每 5 秒 `tick → healTunnelParams → hasValidTunnel → AssetStore query`；
+    `startTunnelCore` 把 heal 当启动门禁（失败直接 return，跳过 `TunnelBridge.start` 与 `KeepAlive.apply`）；
+    `KeepAlive.apply` 仅凭状态枚举早退，不校验 AVSession / 长时任务 / 渲染器是否存活。
+  - App v0.2.15（1000016）：`KeepAlive.isAlive()/ensure()/rebuildAudio()` 真实存活校验与自动重建；
+    `Credential` 进程内隧道/令牌镜像（`cachedTunnel`）；`TunnelWatchdog.ensureKeepAlive()` 手动 / 自愈 /
+    看门狗重连 / 周期巡检统一幂等拉起；heal 不再阻断启动。
+  - Web：顶栏左上角页面标题；向导准备气泡解除裁切（`prep-panel` overflow visible + z-index）；
+    AGC 未配置时通道 A 灰态不可用默认通道 B、配置后立即激活；状态页升级卡删提示框/绿字、
+    通栏全宽推送按钮且文案随状态联动（推送客户端 / 下发安装包… / 安装中，等待重连… / 客户端已上线 / 已是最新）；
+    种植页单行顶栏（删「按当前花园状态继续」，「重新检测地块」迁识别页）、云端视觉按 `vlm_ready` 禁用、
+    关闭星空提示反向显隐、样本「查看」修复（`/api/v1/calibrate/previews` 返回 PNG base64 与元数据）；
+    识别页删 4 处冗余文案 + 按钮 nowrap；设置页系统 4 卡 + 邀请码 2 卡手风琴互斥展开 + AGC 参数卡 +
+    VLM/SMTP `.env` 回显。
+  - 部署：根目录 `docker-compose.yml` 编排 `sfa-web` + `frps`（配套 `deploy/frps.toml` 精简模板与 `.env.example`），
+    `README.md` 精简重写。
 - **Gate 11A · Web 隧道数据源根治 + 阶段汉化 + UDID 门禁 + 全站二次确认（2026-12-20）**：
   - 根因：`tunnel.online()` 仅 TCP 探测，瞬断即判离线；`session_online_seconds` 误用心跳间隔。
   - 修复：`tunnel.device_online()` 优先探测 + 45s 心跳 / 90s frps 登录兜底，Web 与 App 同源；

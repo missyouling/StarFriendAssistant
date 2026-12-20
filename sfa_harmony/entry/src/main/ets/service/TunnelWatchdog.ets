@@ -62,6 +62,8 @@ export class TunnelWatchdog {
   private static failCount: number = 0;
   private static backoffIndex: number = 0;
   private static nextReconnectAt: number = 0;
+  /** Gate 12A：保活失败后的重试冷却截止时间（避免每 5 秒重复弹失败 toast）。 */
+  private static keepAliveRetryAt: number = 0;
 
   private static api: ApiClient = new ApiClient();
   private static listeners: AuthRevokeListener[] = [];
@@ -334,9 +336,11 @@ export class TunnelWatchdog {
     if (ctx === null) {
       return;
     }
-    // Gate 10H：无有效隧道参数时先自愈拉取，拉取失败才放弃
-    if (!(await TunnelWatchdog.healTunnelParams())) {
-      return;
+    // Gate 12A：自愈拉取只是「参数缺失时的兜底」，绝不能当作启动门禁提前 return。
+    // 旧逻辑 `if (!(await healTunnelParams())) return;` 一旦后台自愈失败就直接跳过
+    // TunnelBridge.start 与其后的 KeepAlive.apply，形成「隧道没起、保活没拉」的回归。
+    if (!(await Credential.hasValidTunnel())) {
+      await TunnelWatchdog.healTunnelParams();
     }
     let tunnel: TunnelParams | null = null;
     try {
@@ -380,19 +384,53 @@ export class TunnelWatchdog {
     }
     runtime.localPhase = snapshot.phase;
     if (snapshot.phase !== TunnelPhase.RUNNING) {
+      // Gate 12A：隧道启动失败时也不熄灭已开启的保活（保活与隧道启停解耦，
+      // 由 ensureActive 幂等托管；隧道重连成功后立即再次确认）。
+      await TunnelWatchdog.ensureKeepAlive(ctx);
       return;
     }
-    if (TunnelWatchdog.keepAliveAudio || TunnelWatchdog.keepAliveLocation) {
-      try {
-        const status: KeepAliveStatus = await KeepAlive.apply(
-          ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation);
-        runtime.keepAlive = status.state;
-        runtime.keepAliveDetail = (status.state === KeepAliveState.ACTIVE
-          && status.failedModes.length === 0) ? '' : status.detail;
-      } catch (error) {
-        runtime.keepAlive = KeepAliveState.FAILED;
-        runtime.keepAliveDetail = '后台保活失败：' + Redactor.clean((error as Error).message);
+    await TunnelWatchdog.ensureKeepAlive(ctx);
+  }
+
+  /**
+   * Gate 12A：幂等拉起保活（手动启动 / 自愈启动 / 看门狗重连 / 周期巡检共用）。
+   * 只要用户开启了音频或定位保活，就确保 AVSession + AUDIO_PLAYBACK +
+   * STREAM_USAGE_GAME + CONCURRENCY_MIX_WITH_OTHERS 真实存活。
+   */
+  private static async ensureKeepAlive(ctx: common.UIAbilityContext): Promise<void> {
+    if (!TunnelWatchdog.keepAliveAudio && !TunnelWatchdog.keepAliveLocation) {
+      return;
+    }
+    const runtime: RuntimeState = RuntimeState.get();
+    // 冷却期内（上次保活失败后 30 秒）不重复尝试，避免每 5 秒巡检反复弹失败 toast
+    const now: number = Date.now();
+    if (now < TunnelWatchdog.keepAliveRetryAt) {
+      return;
+    }
+    try {
+      // Gate 12A：链路真实存活时走 ensure 零开销直返；已失效则走 apply 完整重建
+      const status: KeepAliveStatus = KeepAlive.isAlive()
+        ? await KeepAlive.ensure(ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation)
+        : await KeepAlive.apply(ctx, TunnelWatchdog.keepAliveAudio, TunnelWatchdog.keepAliveLocation);
+      runtime.keepAlive = status.state;
+      runtime.keepAliveDetail = (status.state === KeepAliveState.ACTIVE
+        && status.failedModes.length === 0) ? '' : status.detail;
+      if (status.state === KeepAliveState.FAILED) {
+        TunnelWatchdog.keepAliveRetryAt = now + 30000;
+      } else {
+        TunnelWatchdog.keepAliveRetryAt = 0;
       }
+      if (status.state === KeepAliveState.ACTIVE
+        && (status.audioActive !== TunnelWatchdog.keepAliveAudio
+          || status.locationActive !== TunnelWatchdog.keepAliveLocation)) {
+        // 失败回弹后以真实状态为准，避免看门狗每轮重复尝试已失败的开关
+        TunnelWatchdog.keepAliveAudio = status.audioActive;
+        TunnelWatchdog.keepAliveLocation = status.locationActive;
+      }
+    } catch (error) {
+      TunnelWatchdog.keepAliveRetryAt = now + 30000;
+      runtime.keepAlive = KeepAliveState.FAILED;
+      runtime.keepAliveDetail = '后台保活失败：' + Redactor.clean((error as Error).message);
     }
   }
 
@@ -467,8 +505,17 @@ export class TunnelWatchdog {
       if (token !== null) {
         TunnelWatchdog.api.setToken(token);
       }
-      // Gate 10H：本地隧道参数缺失时先自愈拉取，避免看门狗重启空转
-      await TunnelWatchdog.healTunnelParams();
+      // Gate 12A：这里绝不再周期查询 AssetStore（Credential.hasValidTunnel 已走内存镜像），
+      // 且只在内存镜像缺失/无效时才向服务端自愈拉取，避免后台锁屏时反复访问加密存储。
+      if (!Credential.isValidTunnel(Credential.cachedTunnel())) {
+        await TunnelWatchdog.healTunnelParams();
+      }
+      // Gate 12A：每轮巡检都确认保活链路真实存活（AVSession + 长时任务 + 渲染器），
+      // 系统回收/打断后立即重建，避免息屏掉线。
+      const ctx: common.UIAbilityContext | null = TunnelWatchdog.context;
+      if (ctx !== null) {
+        await TunnelWatchdog.ensureKeepAlive(ctx);
+      }
       let status: LinkStatus | null = null;
       try {
         status = await TunnelWatchdog.api.linkStatus();
