@@ -53,6 +53,24 @@
   var lastTaskMessage = '';
   var lastWakeAt = 0;
 
+  /* Gate 11A：阶段中文化（与 monitor.js 同一份映射，界面不露英文枚举） */
+  var PHASE_ZH = {
+    idle: '空闲', starting: '启动中', preparing: '检查画面', inspecting: '识别地块',
+    inspect: '识别地块', harvesting: '收获中', harvest: '收获中', planting: '播种中',
+    sow: '播种中', sowing: '播种中', ordering: '清点订单', orders: '清点订单',
+    waiting: '等待唤醒', waking: '正在唤醒', recovering: '自愈恢复',
+    stopping: '停止中', stopped: '已停止', failed: '执行失败', running: '运行中'
+  };
+
+  function phaseLabel(phase, fallback) {
+    var text = String(phase || '').trim();
+    if (!text) { return fallback || '空闲'; }
+    var key = text.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(PHASE_ZH, key)) { return PHASE_ZH[key]; }
+    if (/[\u4e00-\u9fff]/.test(text)) { return text; }
+    return fallback || '处理中';
+  }
+
   function paintTaskLive() {
     var el = $('log-live');
     if (!el) { return; }
@@ -69,7 +87,7 @@
       var labels = { idle: '未运行', starting: '启动中', running: '运行中', stopping: '停止中', stopped: '已停止', failed: '已失败' };
       status.textContent = labels[t.status] || t.status || '未运行';
       status.className = 'badge ' + (t.status === 'running' ? 'online' : (t.status === 'failed' ? 'danger' : 'waiting'));
-      $('log-phase').textContent = t.phase || 'idle';
+      $('log-phase').textContent = t.phase_label || phaseLabel(t.phase, '空闲');
       lastTaskMessage = t.message || '';
       lastWakeAt = Number(t.wake_at) || 0;
       paintTaskLive();
@@ -135,8 +153,23 @@
       if (!paused) { paint(); }
     });
     $('btn-log-clear').addEventListener('click', function () {
-      buffer = [];
-      paint();
+      var clearNow = function () {
+        buffer = [];
+        paint();
+        toast('已清空当前页面日志显示', 'ok');
+      };
+      // Gate 11A：清空日志为危险操作，统一页内二次确认
+      if (window.SfaConfirm) {
+        window.SfaConfirm.open({
+          title: '清空日志显示',
+          message: '将清空当前页面已加载的日志显示（不影响服务端记录），确认清空吗？',
+          okText: '确认清空',
+          danger: true,
+          onConfirm: clearNow
+        });
+      } else {
+        clearNow();
+      }
     });
     if ($('btn-log-copy')) { $('btn-log-copy').addEventListener('click', copyAll); }
     pollTask();

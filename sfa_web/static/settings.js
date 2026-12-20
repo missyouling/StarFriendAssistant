@@ -704,20 +704,34 @@
       }
       var revoke = target.getAttribute('data-revoke');
       if (revoke) {
-        target.disabled = true;
-        api('/api/v1/admin/invites/' + encodeURIComponent(revoke), { method: 'DELETE' }).then(function (r) {
-          var d = r.body || {};
-          if (!d.ok) {
+        var doRevoke = function () {
+          target.disabled = true;
+          api('/api/v1/admin/invites/' + encodeURIComponent(revoke), { method: 'DELETE' }).then(function (r) {
+            var d = r.body || {};
+            if (!d.ok) {
+              target.disabled = false;
+              setInviteResult('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+              return;
+            }
+            setInviteResult('已撤销 ' + revoke, 'ok');
+            loadInvites();
+          }).catch(function () {
             target.disabled = false;
-            setInviteResult('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
-            return;
-          }
-          setInviteResult('已撤销 ' + revoke, 'ok');
-          loadInvites();
-        }).catch(function () {
-          target.disabled = false;
-          setInviteResult('网络异常，撤销未完成', 'err');
-        });
+            setInviteResult('网络异常，撤销未完成', 'err');
+          });
+        };
+        // Gate 11A：撤销邀请码为危险操作，统一页内二次确认
+        if (window.SfaConfirm) {
+          window.SfaConfirm.open({
+            title: '撤销邀请码',
+            message: '撤销后该邀请码 ' + revoke + ' 立即失效，无法再用于注册，确认撤销吗？',
+            okText: '确认撤销',
+            danger: true,
+            onConfirm: doRevoke
+          });
+        } else {
+          doRevoke();
+        }
       }
     });
   }

@@ -128,6 +128,8 @@ def test_all_app_pages_render_main_content(client, helpers):
         main = html.split('<main class="main">', 1)[1].split("</main>", 1)[0]
         assert ("<section" in main or 'class="card' in main or 'class="panel' in main), path
         assert 'class="site-foot"' in html and "仅供个人使用" in html
+        # Gate 11A：底部「免责声明」改为页内统一弹窗入口（不再跳转 /disclaimer）
+        assert 'id="btnDisclaimerFooter"' in html and 'id="siteDisclaimerModal"' in html
 
 
 # ================================================================ 2) App 设置页与主题迁移

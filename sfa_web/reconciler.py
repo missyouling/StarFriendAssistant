@@ -116,7 +116,7 @@ def _try_resume(user_id: int, tasks: Any = None, *, reason: str = "timer") -> bo
     device = tunnel.device_for(user_id)
     if not device or not tunnel.is_bound(user_id):
         return False
-    if not tunnel.online(int(device["remote_port"] or 0)):
+    if not tunnel.device_online(device):
         return False
     # 0~3 秒随机抖动：避免多设备同时唤醒打爆 frps/CPU
     jitter = random.uniform(0.0, JITTER_MAX_SECONDS)
@@ -213,7 +213,7 @@ def resume_semantics(user_id: int, task: dict[str, Any] | None,
     except Exception:  # noqa: BLE001
         desired = False
     running = bool((task or {}).get("running"))
-    online = bool(device) and tunnel.online(int((device or {}).get("remote_port") or 0))
+    online = bool(device) and tunnel.device_online(device)
     return {
         "desired_running": desired,
         "resume_waiting": bool(desired and not running and not online),

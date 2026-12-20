@@ -115,16 +115,50 @@
   var udidMessage = $('udidMessage');
   var btnSubmit = $('btnUdidSubmit');
 
+  /* Gate 11A：通道 A 签发状态机 —— 未提交 / 签发中 / 等待管理员签发 / 已就绪。
+     只有「已就绪」（signed 或命中白名单）才开放下载 .hap；其余状态显示明确说明，
+     绝不提供装不上的历史包误导新用户。 */
+  var STATE_TEXT = {
+    none: { badge: '未提交', cls: 'danger', msg: '提交 64 位 UDID 后生成专属安装包' },
+    signing: { badge: '签发中', cls: 'waiting', msg: '正在向 AGC 登记设备并重签，完成后开放下载' },
+    queued: { badge: '签发中', cls: 'waiting', msg: '已排队等待签发，完成后开放下载' },
+    queued_manual: { badge: '等待管理员签发', cls: 'waiting', msg: 'UDID 已登记，等待管理员完成授权签发，完成后此处将开放下载' },
+    signed: { badge: '已就绪', cls: 'online', msg: 'UDID 已签发，可下载专属安装包与一键侧载脚本' },
+    whitelist: { badge: '已就绪', cls: 'online', msg: 'UDID 在白名单内，可下载安装包与一键侧载脚本' }
+  };
+
+  function paintUdidState(state, message) {
+    if (!udidStatus) { return; }
+    var key = STATE_TEXT[state] ? state : 'none';
+    var info = STATE_TEXT[key];
+    var ready = key === 'signed' || key === 'whitelist';
+    udidStatus.hidden = false;
+    udidStatus.setAttribute('data-state', key);
+    udidStatus.className = 'udid-status udid-state-' + key;
+    if (udidBadge) {
+      udidBadge.textContent = info.badge;
+      udidBadge.className = 'badge ' + info.cls;
+    }
+    if (udidMessage) { udidMessage.textContent = message || info.msg; }
+    var row = $('downloadRow');
+    if (row) { row.hidden = !ready; }
+    var gate = $('udidGateNote');
+    // 未提交态的状态行已明确提示「提交 64 位 UDID 后生成专属安装包」，避免重复文案
+    if (gate) { gate.hidden = ready || key === 'none'; }
+    var steps = $('signSteps');
+    if (steps) { steps.hidden = key !== 'signing'; }
+    var hap = $('btnHapDownload');
+    if (hap) {
+      if (ready) { hap.removeAttribute('aria-disabled'); }
+      else { hap.setAttribute('aria-disabled', 'true'); }
+    }
+  }
+
   function paintUdidStatus(data) {
     if (!udidStatus) { return; }
-    udidStatus.hidden = false;
-    var labels = { signed: '已签发', signing: '签发中', queued: '排队中', queued_manual: '待人工处理' };
-    var cls = data.status === 'signed' ? 'online' : 'waiting';
-    if (udidBadge) {
-      udidBadge.textContent = labels[data.status] || data.status || '--';
-      udidBadge.className = 'badge ' + cls;
-    }
-    if (udidMessage) { udidMessage.textContent = data.message || ''; }
+    var state = data.state || data.status || 'none';
+    if (state === 'queued_manual') { state = 'queued_manual'; }
+    paintUdidState(state, data.message || '');
   }
 
   function sendUdid(value, confirmSwitch) {
@@ -140,10 +174,17 @@
             paintQuota(b.app_quota_left, b.app_quota_limit);
           }
         } else if (b.need_confirm) {
-          if (window.confirm('切换通道将使原客户端（frp助手）立即离线，确认切换吗？')) {
-            return sendUdid(value, true);
+          var goSwitch = function () { sendUdid(value, true); };
+          if (window.SfaConfirm) {
+            window.SfaConfirm.open({
+              title: '切换接入通道',
+              message: '切换通道将使原客户端（frp助手）立即离线，需要重新接入，确认切换吗？',
+              okText: '确认切换',
+              danger: true,
+              onConfirm: goSwitch
+            });
           }
-          setHint(udidHint, '已取消切换', '');
+          setHint(udidHint, '已弹出确认，请确认后继续', '');
         } else {
           setHint(udidHint, b.msg || b.error || '提交失败', 'err');
         }
@@ -201,10 +242,17 @@
           if (frpResult) { frpResult.hidden = false; }
           setHint(frpHint, '已生成', 'ok');
         } else if (d.need_confirm) {
-          if (window.confirm('切换通道将使原客户端（星空助手 App）立即离线，确认切换吗？')) {
-            return fetchToml(true);
+          var goToml = function () { fetchToml(true); };
+          if (window.SfaConfirm) {
+            window.SfaConfirm.open({
+              title: '切换接入通道',
+              message: '切换通道将使原客户端（星空助手 App）立即离线并吊销旧凭证，确认切换吗？',
+              okText: '确认切换',
+              danger: true,
+              onConfirm: goToml
+            });
           }
-          setHint(frpHint, '已取消切换', '');
+          setHint(frpHint, '已弹出确认，请确认后继续', '');
         } else {
           setHint(frpHint, d.msg || d.error || '生成失败', 'err');
         }
@@ -237,8 +285,9 @@
   }
 
   function resetToken() {
-    if (btnReset) { btnReset.disabled = true; }
-    postJson('/api/v1/link/reset-token', {})
+    var run = function () {
+      if (btnReset) { btnReset.disabled = true; }
+      postJson('/api/v1/link/reset-token', {})
       .then(function (res) {
         if (res.body && res.body.ok) {
           setHint(frpHint, '凭证已重置，正在重新生成…', 'ok');
@@ -249,6 +298,16 @@
       })
       .catch(function () { setHint(frpHint, '网络异常，请重试', 'err'); })
       .then(function () { if (btnReset) { btnReset.disabled = false; } });
+    };
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '重置隧道凭证',
+        message: '重置后原 TOML 配置立即失效，需要重新复制新配置到 frp助手，确认重置吗？',
+        okText: '确认重置',
+        danger: true,
+        onConfirm: run
+      });
+    }
   }
 
   if (btnToml) { btnToml.addEventListener('click', function () { fetchToml(false); }); }
@@ -272,7 +331,7 @@
           badge.textContent = '通过';
           badge.className = 'badge ok';
           lines.push('体检通过：4 步只读检查全部正常。');
-          if (hint) { hint.textContent = '可前往自动种植'; }
+          if (hint) { hint.textContent = '体检通过，可前往自动种植页开始'; }
         } else {
           badge.textContent = '未通过';
           badge.className = 'badge danger';
@@ -289,7 +348,48 @@
   }
 
   var btnPreflight = $('btn-preflight');
-  if (btnPreflight) { btnPreflight.addEventListener('click', runPreflight); }
+  if (btnPreflight) {
+    btnPreflight.addEventListener('click', function () {
+      var start = function () { runPreflight(); };
+      if (window.SfaConfirm) {
+        window.SfaConfirm.open({
+          title: '开始设备体检',
+          message: '请先在手机上打开「鸿蒙星空」元服务并保持在前台画面，再开始体检。',
+          okText: '开始体检',
+          danger: false,
+          onConfirm: start
+        });
+      } else {
+        start();
+      }
+    });
+  }
+
+  /* Gate 11A：3 项准备胶囊 —— 桌面悬停/聚焦自动显示，移动端点按切换 */
+  var prepChips = document.querySelectorAll('[data-prep-tip]');
+  Array.prototype.forEach.call(prepChips, function (chip) {
+    chip.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var wrap = chip.parentNode;
+      var wasOpen = wrap && wrap.classList.contains('open');
+      Array.prototype.forEach.call(document.querySelectorAll('.prep-chip-wrap.open'), function (el) {
+        el.classList.remove('open');
+      });
+      if (wrap && !wasOpen) { wrap.classList.add('open'); }
+    });
+  });
+  document.addEventListener('click', function (ev) {
+    if (ev.target && ev.target.closest && ev.target.closest('.prep-chip-wrap')) { return; }
+    Array.prototype.forEach.call(document.querySelectorAll('.prep-chip-wrap.open'), function (el) {
+      el.classList.remove('open');
+    });
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') { return; }
+    Array.prototype.forEach.call(document.querySelectorAll('.prep-chip-wrap.open'), function (el) {
+      el.classList.remove('open');
+    });
+  });
 
   /* ---------------------------------------------------------------- 安装包可用性 */
   function refreshReleaseInfo() {
@@ -301,7 +401,10 @@
         if (!d || !d.ok) { return; }
         var rel = d.release || {};
         var btn = $('btnHapDownload');
-        if (btn) { btn.hidden = !rel.available; }
+        if (btn) {
+          // Gate 11A：下载入口由 UDID 状态机控制显隐；包不存在时仅禁用
+          btn.classList.toggle('is-disabled', !rel.available);
+        }
       }).catch(function () {});
   }
 

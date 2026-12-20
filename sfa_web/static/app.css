@@ -2490,3 +2490,140 @@ a.btn:hover { text-decoration: none; }
   gap: var(--s2);
   flex-wrap: wrap;
 }
+
+/* ==========================================================================
+   Gate 11A · 顶栏红色退出、准备气泡、UDID 状态机、免责声明弹窗、确认弹窗
+   ========================================================================== */
+.icon-btn.danger-icon { color: var(--danger); }
+.icon-btn.danger-icon:hover {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--danger);
+}
+.link-btn { background: transparent; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.link-btn:hover { color: var(--label); }
+
+/* 3 项准备：悬停/聚焦/点击气泡 */
+.prep-chip-wrap { position: relative; display: inline-flex; }
+.prep-chip { cursor: pointer; font-family: inherit; }
+.prep-chip:hover, .prep-chip:focus-visible { color: var(--label); border-color: var(--hairline-strong); }
+.prep-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.prep-tip {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  z-index: 40;
+  width: min(320px, 78vw);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--r-field);
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--label-secondary);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition: opacity .16s ease, transform .16s ease, visibility .16s ease;
+  pointer-events: none;
+}
+.prep-tip b { font-size: 12.5px; color: var(--label); font-weight: 600; }
+.prep-chip-wrap:hover .prep-tip,
+.prep-chip-wrap:focus-within .prep-tip,
+.prep-chip-wrap.open .prep-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+@media (max-width: 720px) {
+  .prep-chip-wrap { position: static; }
+  .prep-tip { left: 16px; right: 16px; width: auto; }
+}
+
+/* UDID 签发状态机 */
+.udid-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--r-field);
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+  font-size: 12.5px;
+  color: var(--label-secondary);
+}
+.udid-status[hidden] { display: none; }
+.udid-status .udid-message { line-height: 1.6; min-width: 0; }
+.udid-state-signed, .udid-state-whitelist { border-color: color-mix(in srgb, var(--ok) 32%, transparent); }
+.udid-state-signing { border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
+.sign-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+.sign-steps[hidden] { display: none; }
+.sign-step { display: inline-flex; align-items: center; gap: 6px; }
+.sign-step::before {
+  content: '';
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--label-tertiary);
+}
+.sign-step.done { color: var(--ok); }
+.sign-step.done::before { background: var(--ok); }
+.sign-step.active { color: var(--accent); font-weight: 600; }
+.sign-step.active::before { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.udid-gate-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+.udid-gate-note[hidden] { display: none; }
+#btnHapDownload.is-disabled, #btnHapDownload[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+
+/* 体检提醒 */
+.preflight-remind {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: var(--r-field);
+  background: var(--accent-soft);
+  border: 1px solid var(--divider);
+  color: var(--label);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+/* 底部免责声明统一弹窗（双主题自适应，与注册页同风格） */
+.modal-legal { width: min(560px, 100%); }
+.modal-legal .modal-body {
+  padding: 16px 18px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  margin: 0 10px 12px;
+  color: var(--label-secondary);
+}
+.modal-legal .modal-body::-webkit-scrollbar { width: 6px; }
+.modal-legal .modal-body::-webkit-scrollbar-track { background: transparent; }
+.modal-legal .modal-body::-webkit-scrollbar-thumb { background: var(--hairline-strong); border-radius: 6px; }
+
+/* 统一确认弹窗 */
+.confirm-text {
+  margin: 0 0 var(--s4);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--label-secondary);
+  overflow-wrap: anywhere;
+}

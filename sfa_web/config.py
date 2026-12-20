@@ -99,6 +99,8 @@ class Settings:
     # 可选覆盖 AGC 接口地址（代理/测试环境用），留空走华为官方地址
     agc_api_base: str = ""
     agc_token_url: str = ""
+    # Gate 11A：通道 A 下载白名单（逗号分隔的 UDID；已签发或命中白名单才允许下载 .hap）
+    udid_whitelist: tuple[str, ...] = field(default_factory=tuple)
 
 
 _S: Settings | None = None
@@ -156,6 +158,7 @@ def _build() -> Settings:
         agc_resign_cmd=_str("AGC_RESIGN_CMD", ""),
         agc_api_base=_str("AGC_API_BASE", ""),
         agc_token_url=_str("AGC_TOKEN_URL", ""),
+        udid_whitelist=_csv("SFA_UDID_WHITELIST"),
     )
 
 

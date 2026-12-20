@@ -158,6 +158,17 @@
   }
 
   function openConfirm(onConfirm) {
+    // Gate 11A：优先复用全站统一页内确认弹窗（危险红确认按钮）
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '推送最新客户端到手机',
+        message: '安装期间手机端星空助手会被重启，隧道会短暂断开约 10～30 秒后自动重连。请勿在种植执行中升级。确认推送吗？',
+        okText: '确认推送',
+        danger: true,
+        onConfirm: onConfirm
+      });
+      return;
+    }
     closeConfirm();
     var mask = document.createElement('div');
     mask.className = 'modal-mask';

@@ -21,6 +21,24 @@
   var lastActionText = '';
   var hbHistory = [];
 
+  /* Gate 11A：任务阶段中文化 —— 界面绝不露出 waiting / idle 等英文枚举。 */
+  var PHASE_ZH = {
+    idle: '空闲', starting: '启动中', preparing: '检查画面', inspecting: '识别地块',
+    inspect: '识别地块', harvesting: '收获中', harvest: '收获中', planting: '播种中',
+    sow: '播种中', sowing: '播种中', ordering: '清点订单', orders: '清点订单',
+    waiting: '等待唤醒', waking: '正在唤醒', recovering: '自愈恢复',
+    stopping: '停止中', stopped: '已停止', failed: '执行失败', running: '运行中'
+  };
+
+  function phaseLabel(phase, fallback) {
+    var text = String(phase || '').trim();
+    if (!text) { return fallback || ''; }
+    var key = text.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(PHASE_ZH, key)) { return PHASE_ZH[key]; }
+    if (/[\u4e00-\u9fff]/.test(text)) { return text; }
+    return fallback || '处理中';
+  }
+
   function fmtRatePct(v) {
     var n = Number(v);
     if (!isFinite(n)) { return '--%'; }
@@ -87,8 +105,9 @@
     }
     var phase = $('monPhase');
     if (phase) {
-      var p = d.phase || (d.task && d.task.phase) || '';
-      phase.textContent = '阶段：' + (p || '--');
+      var p = d.phase_label || (d.task && d.task.phase_label) ||
+        phaseLabel(d.phase || (d.task && d.task.phase), '');
+      phase.textContent = '阶段：' + (p || '空闲');
     }
     var action = d.current_action || '空闲';
     if (d.resume_waiting) {

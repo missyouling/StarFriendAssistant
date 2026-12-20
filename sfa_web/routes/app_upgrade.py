@@ -14,7 +14,7 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from .. import app_release, db, security, upgrade
+from .. import agc_signing, app_release, db, security, upgrade
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -41,7 +41,13 @@ async def release_download(request: Request):
 
     文件名为 xingkong-assistant-v<version_name>.hap；未登录 401，无包 404。
     """
-    deps.actor_user(request)
+    user = deps.actor_user(request)
+    # Gate 11A：通道 A 状态机门禁 —— 未提交 UDID / 未签发 / 等待管理员签发一律禁止下载，
+    # 避免新用户下载到装不上的历史包。
+    ready, state, reason = agc_signing.download_ready(int(user["id"]))
+    if not ready:
+        return JSONResponse(
+            {"ok": False, "msg": reason, "udid_state": state}, status_code=409)
     meta = app_release.latest_release()
     hap = app_release.hap_path()
     if not meta.get("available") or not hap.is_file():

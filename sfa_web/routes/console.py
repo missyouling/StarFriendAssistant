@@ -161,8 +161,20 @@ async def onboarding_page(request: Request):
             qr_svg = ""
     default_channel = "frp" if quota["app_quota_left"] <= 0 else (
         channel if channel in {"app", "frp"} else "app")
+    # Gate 11A：通道 A UDID 签发状态机门禁
+    from .. import agc_signing
+
+    ready, udid_state, udid_message = agc_signing.download_ready(int(user["id"]))
+    sign_row = db.q1(
+        "SELECT udid, status, message FROM sign_requests WHERE user_id = ?"
+        " ORDER BY id DESC LIMIT 1", (int(user["id"]),))
     return ui.render(
         request, "onboarding.html", user=user, active="onboarding",
+        udid_ready=ready,
+        udid_state=udid_state,
+        udid_message=udid_message,
+        udid_value=str((sign_row or {}).get("udid") or ""),
+        agc_configured=agc_signing.configured(),
         frp_helper_url=helper_url,
         frp_qr_svg=qr.svg(helper_url) if helper_url else "",
         bound=bound,

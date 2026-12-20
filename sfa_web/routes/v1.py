@@ -25,6 +25,7 @@ from .. import (
     features,
     heartbeat,
     mailer,
+    phases,
     reconciler,
     security,
     store,
@@ -192,6 +193,8 @@ async def link_ping(request: Request, body: LinkPingIn | None = None):
     payload = body or LinkPingIn()
     tunnel.touch(device["id"], online_seconds=payload.online_seconds,
                  down_bytes=payload.down_bytes)
+    # Gate 11A：设备令牌心跳是权威在线存活信号（link/status 探测不计入，避免看门狗自锁）
+    tunnel.mark_heartbeat(device["id"], "api")
     if payload.app_version_code or payload.app_version_name:
         just_done = upgrade.record_device_version(
             device["id"], payload.app_version_code, payload.app_version_name)
@@ -521,6 +524,8 @@ async def metrics(request: Request):
     resume = reconciler.resume_semantics(user["id"], task, device)
     phase = (task or {}).get("phase", "")
     running = bool((task or {}).get("running", False))
+    # Gate 11A：阶段统一中文化（前端绝不露出 waiting/idle 等英文枚举）
+    phase_zh = phases.phase_label(phase, "空闲" if not running else "处理中")
     # 只有真正在控制手机的执行阶段才计为「活动任务」；等待/空闲不计。
     # 注意：FarmRunner 执行期间的 phase 是中文阶段标签（如「检查本批状态」「收获」），
     # 不是英文代码，所以这里按「非等待/非空闲」判定，而不是枚举英文阶段名。
@@ -532,7 +537,12 @@ async def metrics(request: Request):
     monitor.ensure_started()
     sysinfo = monitor.snapshot()
     last_seen = (link.get("device") or {}).get("last_seen_at", 0) or 0
-    session_online = max(0, db.now() - last_seen) if (last_seen and link.get("online")) else 0
+    # Gate 11A：本次在线时长 = now - 会话起点（不再是 now - last_seen 心跳间隔），
+    # 与 App 端共享 tunnel.session_online_seconds 同一计算逻辑。
+    online_flag = bool(link.get("online"))
+    if online_flag and device is not None:
+        tunnel.ensure_session_start(device)
+    session_online = tunnel.session_online_seconds(device, online_flag)
     upgrade_info = upgrade.upgrade_snapshot(user["id"], device, task)
     hb_info = heartbeat.snapshot(int((device or {}).get("id") or 0))
     return ok(
@@ -562,6 +572,7 @@ async def metrics(request: Request):
         farm_revision=(farm.revision if farm else 0),
         task=task,
         phase=phase,
+        phase_label=phase_zh,
         session_online_seconds=session_online,
         # Gate 10A：本次会话下行流量（累计下行 - 会话起点基线），前端不再显示「—」
         session_down_bytes=tunnel.session_down_bytes(device),
@@ -581,7 +592,9 @@ async def metrics(request: Request):
 async def task_state(request: Request):
     user = deps.actor_user(request)
     manager = _tasks(request)
-    return ok(task=manager.status(user["id"]), capacity=manager.capacity())
+    task = manager.status(user["id"])
+    task["phase_label"] = phases.phase_label(task.get("phase"), "空闲" if not task.get("running") else "处理中")
+    return ok(task=task, capacity=manager.capacity())
 
 
 @router.post("/task/start")
@@ -590,7 +603,7 @@ async def task_start(request: Request):
     device = tunnel.device_for(user["id"])
     if device is None:
         return fail("该账号还没有绑定设备，请先在连接页扫码绑定", 409)
-    if not tunnel.online(device["remote_port"]):
+    if not tunnel.device_online(device):
         return fail("手机隧道未在线，请先在客户端点「连接」", 409)
     manager = _tasks(request)
     try:
@@ -649,7 +662,7 @@ async def task_restart(request: Request):
     if stopped["running"]:
         return fail("上一轮任务未能在超时内退出，请稍后重试", 409)
     device = tunnel.device_for(user["id"])
-    if device is None or not tunnel.online(device["remote_port"]):
+    if device is None or not tunnel.device_online(device):
         return fail("手机隧道未在线，无法重启任务", 409)
     session = manager.start(user["id"], store.run_options(user["id"]))
     try:

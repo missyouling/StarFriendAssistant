@@ -10,12 +10,42 @@
      data-quota-left="{{ app_quota_left }}"
      data-quota-limit="{{ app_quota_limit }}">
 
-  {# 顶部准备条：一行紧凑徽标 #}
+  {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡） #}
   <section class="panel" id="onboardingPrep">
     <div class="panel-body prep-bar">
-      <span class="prep-chip"><i class="prep-dot" aria-hidden="true"></i>USB 数据线</span>
-      <span class="prep-chip"><i class="prep-dot" aria-hidden="true"></i>开启无线调试</span>
-      <span class="prep-chip"><i class="prep-dot" aria-hidden="true"></i>关闭锁屏密码</span>
+      <span class="prep-chip-wrap">
+        <button class="prep-chip" type="button" data-prep-tip="usb" aria-describedby="prepTipUsb">
+          <i class="prep-dot" aria-hidden="true"></i>USB 数据线
+        </button>
+        <span class="prep-tip" id="prepTipUsb" role="tooltip">
+          <b>第 1 步 · 连接数据线</b>
+          <span>1. 用支持数据传输的 USB 线连接手机与电脑（非仅充电线）</span>
+          <span>2. 手机弹出「允许 USB 调试」时点「始终允许」</span>
+          <span>3. 电脑端运行 UDID 工具包里的批处理即可读取设备</span>
+        </span>
+      </span>
+      <span class="prep-chip-wrap">
+        <button class="prep-chip" type="button" data-prep-tip="debug" aria-describedby="prepTipDebug">
+          <i class="prep-dot" aria-hidden="true"></i>开启无线调试
+        </button>
+        <span class="prep-tip" id="prepTipDebug" role="tooltip">
+          <b>第 2 步 · 开启无线调试</b>
+          <span>1. 手机「设置 → 关于本机」连点版本号 7 次开启开发者模式</span>
+          <span>2. 进入「设置 → 系统和更新 → 开发人员选项」</span>
+          <span>3. 打开「无线调试」，记录页面上的 IP 地址与端口</span>
+        </span>
+      </span>
+      <span class="prep-chip-wrap">
+        <button class="prep-chip" type="button" data-prep-tip="lock" aria-describedby="prepTipLock">
+          <i class="prep-dot" aria-hidden="true"></i>关闭锁屏密码
+        </button>
+        <span class="prep-tip" id="prepTipLock" role="tooltip">
+          <b>第 3 步 · 关闭锁屏密码</b>
+          <span>1. 手机「设置 → 生物识别和密码」关闭锁屏密码</span>
+          <span>2. 自动种植需在无人值守时亮屏/熄屏，锁屏会导致流程中断</span>
+          <span>3. 若保留密码，请关闭「等待时关闭星空」保持常亮</span>
+        </span>
+      </span>
       <span class="spacer"></span>
       <span class="badge">3 项准备</span>
     </div>
@@ -66,16 +96,26 @@
             <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交</button>
           </div>
           <div class="hint" id="udidHint" hidden></div>
-          <div class="udid-status" id="udidStatus" hidden>
-            <span class="badge" id="udidBadge">--</span>
-            <span id="udidMessage"></span>
+          {# Gate 11A：通道 A UDID 签发状态机（未提交 / 签发中 / 等待管理员签发 / 已就绪） #}
+          <div class="udid-status udid-state-{{ udid_state }}" id="udidStatus" data-state="{{ udid_state }}"
+               data-agc="{{ '1' if agc_configured else '0' }}">
+            <span class="badge {{ 'online' if udid_ready else ('waiting' if udid_state in ('signing', 'queued') else 'danger') }}" id="udidBadge">
+              {{ '已就绪' if udid_ready else ('签发中' if udid_state == 'signing' else ('等待管理员签发' if udid_state == 'queued_manual' else '未提交')) }}
+            </span>
+            <span class="udid-message" id="udidMessage">{{ udid_message }}</span>
           </div>
-          <div class="download-row" id="downloadRow">
-            <a class="btn ghost" href="/api/v1/app/release/download" id="btnHapDownload" download>
+          <ol class="sign-steps" id="signSteps"{% if udid_state != 'signing' %} hidden{% endif %}>
+            <li class="sign-step done">登记设备</li>
+            <li class="sign-step active">更新 Profile</li>
+            <li class="sign-step">重签安装包</li>
+          </ol>
+          <div class="download-row" id="downloadRow"{% if not udid_ready %} hidden{% endif %}>
+            <a class="btn primary-solid" href="/api/v1/app/release/download" id="btnHapDownload" download
+               {% if not udid_ready %}aria-disabled="true"{% endif %}>
               <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
                 <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
               </svg>
-              下载安装包（.hap）
+              下载专属安装包（.hap）
             </a>
             <a class="btn ghost" href="/api/v1/onboarding/install-bat" id="btnBatDownload" download>
               <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
@@ -84,6 +124,7 @@
               下载一键侧载脚本（.bat）
             </a>
           </div>
+          <p class="udid-gate-note" id="udidGateNote"{% if udid_ready or udid_state == 'none' %} hidden{% endif %}>提交 64 位 UDID 后生成专属安装包</p>
         </div>
       </div>
 
@@ -171,9 +212,9 @@
       <button class="btn primary sm" type="button" id="btn-preflight">开始体检</button>
     </div>
     <div class="panel-body">
+      <p class="preflight-remind" id="preflight-remind">请先在手机上打开「鸿蒙星空」元服务并保持在前台画面，再开始体检。</p>
       <pre class="logs preflight-logs" id="preflight-logs">尚未执行体检。</pre>
       <div class="row preflight-actions">
-        <a class="btn ghost" href="/app/farm" id="btnToFarm">前往自动种植</a>
         <span class="hint" id="preflight-hint"></span>
       </div>
     </div>

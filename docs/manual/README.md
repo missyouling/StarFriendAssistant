@@ -101,6 +101,13 @@
     `/app/logs` 工具栏胶囊与复制/清屏图标对齐连接向导。
   - App v0.2.13（1000014）：日志页三个圆形图标按钮移到顶栏右上角（LogCard 纯阅读）；
     设置页返回图标去按钮框（`ic_arrow_left.svg`，40×40 热区）。
+- **Gate 11A · Web 隧道数据源根治 + 阶段汉化 + UDID 门禁 + 全站二次确认（2026-12-20）**：
+  - 根因：`tunnel.online()` 仅 TCP 探测，瞬断即判离线；`session_online_seconds` 误用心跳间隔。
+  - 修复：`tunnel.device_online()` 优先探测 + 45s 心跳 / 90s frps 登录兜底，Web 与 App 同源；
+    本次时长 = now - session_start；阶段中文化 `phase_label`；种植页消除矛盾红字；
+    UDID 状态机门禁（未就绪禁止下载，`SFA_UDID_WHITELIST` 白名单）；
+    3 项准备悬停气泡；体检提醒并删除「前往自动种植」；
+    全站 `SfaConfirm` 二次确认 + 免责声明页内弹窗 + 红色退出图标。
 - **Gate 10H · P0 热修：解绑重扫死锁 + 解绑二次确认 + App v0.2.14（2026-12-19）**：
   - 根因：`POST /api/v1/unbind` 未补建占位设备 → 重新扫码 `claim()` 400「该账号没有可用设备」；
     修复：unbind 后 `allocate_port()`、claim 幂等补建 + 写 `active_channel='app'` + 明文 `tunnel`

@@ -148,8 +148,7 @@ def check_preconditions(*, user_id: int, task: dict[str, Any] | None) -> dict[st
     device = tunnel.device_for(user_id)
     if not device:
         raise UpgradeError("尚未绑定设备，请先在连接页扫码绑定", 409)
-    port = int(device["remote_port"] or 0)
-    if not tunnel.online(port):
+    if not tunnel.device_online(device):
         raise UpgradeError("手机隧道不在线，无法推送升级", 409)
     if task and task.get("running"):
         phase = str(task.get("phase") or "")

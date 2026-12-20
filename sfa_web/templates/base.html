@@ -57,8 +57,8 @@
                   d="M10.33 2h3.34l.42 2.53c.62.2 1.2.47 1.74.8l2.23-1.28 2.36 2.36-1.28 2.23c.33.54.6 1.12.8 1.74L22 10.33v3.34l-2.53.42a7.9 7.9 0 0 1-.8 1.74l1.28 2.23-2.36 2.36-2.23-1.28a7.9 7.9 0 0 1-1.74.8L13.67 22h-3.34l-.42-2.53a7.9 7.9 0 0 1-1.74-.8l-2.23 1.28-2.36-2.36 1.28-2.23a7.9 7.9 0 0 1-.8-1.74L2 13.67v-3.34l2.53-.42c.2-.62.47-1.2.8-1.74L4.05 5.94 6.41 3.58l2.23 1.28c.54-.33 1.12-.6 1.74-.8L10.33 2Zm1.67 7.2a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6Z"/>
           </svg>
         </a>
-        <form method="post" action="/logout" class="topbar-form">
-          <button class="icon-btn" type="submit" id="logoutBtn" aria-label="退出登录" title="退出登录">
+        <form method="post" action="/logout" class="topbar-form" id="logoutForm" data-confirm-logout>
+          <button class="icon-btn danger-icon" type="submit" id="logoutBtn" aria-label="退出登录" title="退出登录">
             <svg class="icon-glyph" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
               <path fill="currentColor" d="M8.6 2.2H4.4A1.7 1.7 0 0 0 2.7 3.9v8.2a1.7 1.7 0 0 0 1.7 1.7h4.2v-1.7H4.4V3.9h4.2V2.2Zm3.9 4.1L11.2 7.6H6.1v1.7h5.1l-1.3 1.3 1.2 1.2 3.2-3.2-1.8-2.3Z"/>
             </svg>
@@ -75,7 +75,7 @@
 {% endif %}
 
 <footer class="site-foot">
-  <a href="/disclaimer">免责声明</a>
+  <button class="link-btn" type="button" id="btnDisclaimerFooter">免责声明</button>
   {% if donate_qr_url %}
   <button class="link-btn" type="button" id="btnDonateOpen">赞赏支持</button>
   {% endif %}
@@ -96,6 +96,36 @@
 </div>
 {% endif %}
 
+{# Gate 11A：底部「免责声明」统一页内弹窗（与注册页同风格，双主题自适应） #}
+<div class="modal-mask" id="siteDisclaimerModal" hidden role="dialog" aria-modal="true" aria-labelledby="siteDisclaimerTitle">
+  <div class="modal-card modal-legal">
+    <div class="modal-head">
+      <h2 id="siteDisclaimerTitle">免责声明</h2>
+      <button class="modal-close" type="button" id="btnSiteDisclaimerClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      {% include "_disclaimer_body.html" %}
+    </div>
+  </div>
+</div>
+
+{# Gate 11A：全局页内确认弹窗（危险操作统一二次确认；替代 window.confirm） #}
+<div class="modal-mask" id="sfaConfirmModal" hidden role="dialog" aria-modal="true" aria-labelledby="sfaConfirmTitle">
+  <div class="modal-card modal-small">
+    <div class="modal-head">
+      <h2 id="sfaConfirmTitle">确认操作</h2>
+      <button class="modal-close" type="button" id="sfaConfirmClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="confirm-text" id="sfaConfirmText"></p>
+      <div class="modal-actions">
+        <button class="btn ghost" type="button" id="sfaConfirmCancel">取消</button>
+        <button class="btn primary-solid" type="button" id="sfaConfirmOk">确认</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {# Gate 10H：解除绑定二次确认弹窗（Web 全部解绑入口共用；零内联脚本，兼容 CSP） #}
 <div class="modal-mask" id="unbindConfirmModal" hidden role="dialog" aria-modal="true" aria-labelledby="unbindConfirmTitle">
   <div class="modal-card modal-small">
@@ -112,6 +142,7 @@
     </div>
   </div>
 </div>
+<script src="/static/site-ui.js?v={{ asset_ver }}"></script>
 <script src="/static/topbar.js?v={{ asset_ver }}"></script>
 <script src="/static/unbind-confirm.js?v={{ asset_ver }}"></script>
 <script src="/static/task-countdown.js?v={{ asset_ver }}"></script>

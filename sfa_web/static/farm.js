@@ -225,18 +225,27 @@
       el.className = 'live action-live farm-status-strip';
       return;
     }
-    if (!tunnelOnline) {
-      el.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植';
-      el.className = 'live action-live farm-status-strip err';
-      return;
-    }
     var d = metrics || lastMetrics || {};
     var task = d.task || {};
+    var isRunning = running || task.running === true || task.status === 'running';
+    // Gate 11A：消除矛盾红字 —— 运行中/等待唤醒且隧道在线时绝不显示「隧道离线」；
+    // 仅当隧道真正离线时才按真实状态提示（运行中断联 → 柔和橙色自动续种提示）。
+    if (!tunnelOnline) {
+      if (isRunning || d.desired_running) {
+        el.textContent = '隧道暂时离线，恢复后将自动续种';
+        el.className = 'live action-live farm-status-strip warn';
+      } else {
+        el.textContent = '隧道离线：请先在「服务状态」页确认在线，在线后才能开启自动种植';
+        el.className = 'live action-live farm-status-strip err';
+      }
+      paintTaskBadge(d);
+      return;
+    }
     var action = d.current_action || '空闲';
-    var statusText = TASK_STATUS[task.status] || task.status || (running ? 'running' : 'idle');
+    var statusText = TASK_STATUS[task.status] || task.status || (isRunning ? '运行中' : '未运行');
     var text = (action && action !== '空闲')
       ? action
-      : ('当前无执行操作 · 任务' + (running ? '运行中' : statusText));
+      : ('当前无执行操作 · 任务' + (isRunning ? '运行中' : statusText));
     // Gate 10B：期望运行但隧道离线/等待恢复 → 明确提示自动续种（停止按钮仍可真正取消）
     if (d.resume_waiting) {
       text = '等待隧道恢复后自动续种…（点击「停止种植」可取消自动续种）';
@@ -248,7 +257,7 @@
     }
     lastLiveText = text;
     el.textContent = text;
-    el.className = 'live action-live farm-status-strip' + (running ? '' : '');
+    el.className = 'live action-live farm-status-strip';
     renderLiveCountdown();
   }
 
@@ -321,15 +330,29 @@
     }
     var wasRunning = running;
     var action = wasRunning ? 'stop' : 'start';
-    api('/api/v1/task/' + action, { method: 'POST', body: {} }).then(function (r) {
-      if (r.body && r.body.ok) {
-        setRunning(!wasRunning, true);
-        toast(wasRunning ? '已请求停止种植' : '已请求开始种植', 'ok');
-        pollStatus();
-      } else {
-        toast((r.body && (r.body.msg || r.body.error)) || '操作失败', 'err');
-      }
-    }).catch(function () { toast('网络异常，操作未提交', 'err'); });
+    var submit = function () {
+      api('/api/v1/task/' + action, { method: 'POST', body: {} }).then(function (r) {
+        if (r.body && r.body.ok) {
+          setRunning(!wasRunning, true);
+          toast(wasRunning ? '已请求停止种植' : '已请求开始种植', 'ok');
+          pollStatus();
+        } else {
+          toast((r.body && (r.body.msg || r.body.error)) || '操作失败', 'err');
+        }
+      }).catch(function () { toast('网络异常，操作未提交', 'err'); });
+    };
+    // Gate 11A：停止种植为危险操作，必须二次确认（提醒将关闭自动续种）
+    if (wasRunning && window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '停止种植',
+        message: '停止后将立即结束当前任务并关闭自动续种（隧道恢复也不会自动重新开始），确认停止吗？',
+        okText: '确认停止',
+        danger: true,
+        onConfirm: submit
+      });
+      return;
+    }
+    submit();
   }
 
   function redetect() {

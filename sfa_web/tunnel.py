@@ -117,10 +117,80 @@ def device_by_token(plain: str) -> dict | None:
 
 # 会话边界判定：超过该秒数没有心跳即视为上一会话结束、下一次心跳开启新会话
 SESSION_GAP_SECONDS = 120
+# Gate 11A：权威在线兜底 —— 设备令牌心跳/插件登录在最近该秒数内到达即视为在线
+# （解决容器内 TCP 探测瞬断导致 Web 显示离线、App 看门狗误判重启 frpc 的抖动）
+HEARTBEAT_ONLINE_SECONDS = 45
+FRP_LOGIN_ONLINE_SECONDS = 90
 
 
 def _session_down_base_key(device_id: int) -> str:
     return f"down_base_{int(device_id)}"
+
+
+def _session_start_key(device_id: int) -> str:
+    return f"session_start_{int(device_id)}"
+
+
+def _hb_seen_key(device_id: int) -> str:
+    return f"hb_seen_{int(device_id)}"
+
+
+def _frp_login_key(device_id: int) -> str:
+    return f"frp_login_{int(device_id)}"
+
+
+def mark_heartbeat(device_id: int, kind: str = "api") -> None:
+    """Gate 11A：记录设备最近一次存活信号（API 心跳 / 插件登录 / frps 建代理）。"""
+    if not device_id:
+        return
+    stamp = str(db.now())
+    key = _hb_seen_key(device_id) if kind != "frp" else _frp_login_key(device_id)
+    try:
+        db.set_setting(key, stamp)
+    except Exception:  # noqa: BLE001 - 存活标记失败不影响主流程
+        pass
+
+
+def _recent(key: str, window: int, now: int) -> bool:
+    raw = db.setting(key, "")
+    try:
+        stamp = int(raw) if raw else 0
+    except (TypeError, ValueError):
+        stamp = 0
+    return stamp > 0 and 0 <= (now - stamp) <= window
+
+
+def session_started_at(device: dict | None) -> int:
+    """Gate 11A：本次会话起点（epoch 秒）；缺失返回 0。"""
+    if not device:
+        return 0
+    raw = db.setting(_session_start_key(device["id"]), "")
+    try:
+        return int(raw) if raw else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def ensure_session_start(device: dict | None) -> int:
+    """Gate 11A：确保会话起点存在；首次在线时懒写入当前时刻。"""
+    if not device:
+        return 0
+    started = session_started_at(device)
+    if started <= 0:
+        started = db.now()
+        db.set_setting(_session_start_key(device["id"]), str(started))
+    return started
+
+
+def session_online_seconds(device: dict | None, online_flag: bool | None = None) -> int:
+    """Gate 11A：本次会话在线时长 = now - 会话起点；离线返回 0。"""
+    if not device:
+        return 0
+    up = device_online(device) if online_flag is None else bool(online_flag)
+    if not up:
+        return 0
+    started = ensure_session_start(device)
+    return max(0, db.now() - started)
 
 
 def session_down_bytes(device: dict | None) -> int:
@@ -157,6 +227,8 @@ def touch(device_id: int, *, online_seconds: int = 0, down_bytes: int = 0) -> No
         if last <= 0 or moment - last > SESSION_GAP_SECONDS:
             db.set_setting(_session_down_base_key(device_id),
                            str(int(row["total_down_bytes"] or 0)))
+            # Gate 11A：新会话开始 → 记录会话起点，供「本次时长」累加
+            db.set_setting(_session_start_key(device_id), str(moment))
     db.ex(
         "UPDATE devices SET last_seen_at = ?,"
         " total_online_seconds = total_online_seconds + ?,"
@@ -341,6 +413,28 @@ def online(remote_port: int) -> bool:
         return False
 
 
+def device_online(device: dict | None) -> bool:
+    """Gate 11A 权威在线判定（Web 与 App 共用同一真相源）。
+
+    1. 优先 TCP 探测 frps 代理端口（最直接）；
+    2. 探测瞬断/容器回环抖动时，回退到设备最近存活信号：
+       - 最近 HEARTBEAT_ONLINE_SECONDS 内到达的设备令牌心跳（/link/ping 或 /link/status）；
+       - 最近 FRP_LOGIN_ONLINE_SECONDS 内通过 frps 插件鉴权的 Login / NewProxy。
+    避免 App 实际在线、Web 却显示「未启动 / 在线人数 0」的分叉。
+    """
+    if not device:
+        return False
+    port = int(device.get("remote_port") or 0)
+    if port and online(port):
+        return True
+    now = db.now()
+    device_id = int(device.get("id") or 0)
+    return bool(device_id) and (
+        _recent(_hb_seen_key(device_id), HEARTBEAT_ONLINE_SECONDS, now)
+        or _recent(_frp_login_key(device_id), FRP_LOGIN_ONLINE_SECONDS, now)
+    )
+
+
 def _active_channel(user_id: int) -> str:
     """Gate 10D：当前生效通道（'' / 'app' / 'frp'），供 App 检测网页切到通道 B。"""
     row = db.q1("SELECT active_channel FROM users WHERE id = ?", (int(user_id),))
@@ -353,7 +447,7 @@ def link_status(user_id: int) -> dict:
     if not device:
         return {"state": "unbound", "online": False, "bound": False,
                 "channel": _active_channel(user_id), "device": None}
-    up = online(device["remote_port"])
+    up = device_online(device)
     return {
         "state": "online" if up else "waiting",
         "online": up,
@@ -482,6 +576,7 @@ def plugin_login(user: str, secret: str, *, token: str = "", ip: str = "") -> tu
     if not _plugin_token_ok(device, secret, token):
         return False, "凭据无效"
     touch(device["id"])
+    mark_heartbeat(device["id"], "frp")
     return True, ""
 
 
@@ -500,4 +595,6 @@ def plugin_new_proxy(user: str, remote_port: int, secret: str = "",
         return False, "端口缺失"
     if port != int(device["remote_port"]):
         return False, "端口不属于该账号"
+    # Gate 11A：NewProxy 成功即隧道代理已建立 → 记为在线存活信号
+    mark_heartbeat(device["id"], "frp")
     return True, ""

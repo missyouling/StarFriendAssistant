@@ -197,7 +197,16 @@ def test_release_download_requires_login_and_serves_latest_hap(env, client, help
     # 未登录 401
     assert client.get("/api/v1/app/release/download").status_code == 401
     _register(client, helpers, "g10a-dl@example.com")
-    # 版本库无包 404
+    # Gate 11A：未提交 UDID 禁止下载（409），不再给新用户下发历史包
+    blocked = client.get("/api/v1/app/release/download")
+    assert blocked.status_code == 409 and blocked.json()["udid_state"] == "none"
+    # 模拟 UDID 已签发 → 版本库无包 404
+    from sfa_web import db as _db
+
+    uid = helpers.user_id("g10a-dl@example.com")
+    _db.ex("INSERT INTO sign_requests(user_id, device_id, udid, status, message, created_at,"
+           " updated_at) VALUES (?,?,?,?,?,?,?)",
+           (uid, 0, "a" * 64, "signed", "ok", _db.now(), _db.now()))
     assert client.get("/api/v1/app/release/download").status_code == 404
     # 写入一个已登记版本包
     from sfa_web import app_release
@@ -247,9 +256,11 @@ def test_onboarding_restructured_and_preflight_migrated(client, helpers):
                   'id="btnHapDownload"', 'href="/api/v1/app/release/download"',
                   'id="btnBatDownload"', 'href="/api/v1/onboarding/install-bat"',
                   'id="panelPreflight"', 'id="btn-preflight"',
-                  'id="preflight-logs"', 'id="preflight-badge"', 'id="btnToFarm"',
-                  'href="/app/farm"'):
+                  'id="preflight-logs"', 'id="preflight-badge"',
+                  'id="preflight-remind"'):
         assert token in html, f"向导页缺少 {token}"
+    # Gate 11A：体检卡片已删除「前往自动种植」按钮
+    assert 'id="btnToFarm"' not in html and "前往自动种植</a>" not in html
     # 二维码迁入向导步骤 3
     assert 'id="bindQrBox"' in html and 'class="qr-plate"' in html
     # 体检已从识别页移除

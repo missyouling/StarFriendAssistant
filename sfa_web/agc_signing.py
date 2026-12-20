@@ -360,3 +360,39 @@ def status_for(user_id: int, udid: str = "") -> dict[str, Any] | None:
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
     }
+
+
+# ---------------------------------------------------------------- Gate 11A：下载门禁
+def whitelist_udids() -> set[str]:
+    """Gate 11A：管理员配置的 UDID 白名单（SFA_UDID_WHITELIST，逗号分隔）。"""
+    raw = getattr(config.get(), "udid_whitelist", ()) or ()
+    if isinstance(raw, str):
+        raw = [item.strip() for item in raw.split(",")]
+    return {str(item).strip() for item in raw if str(item).strip()}
+
+
+def download_ready(user_id: int) -> tuple[bool, str, str]:
+    """Gate 11A：通道 A 下载门禁。
+
+    返回 (是否允许, 状态码, 说明)：
+      - signed：该用户 UDID 已签发完成；
+      - whitelist：该用户 UDID 命中管理员白名单；
+      - signing / queued / queued_manual：已登记但尚未签发，不允许下载历史包；
+      - none：未提交 UDID，不允许下载。
+    """
+    row = db.q1(
+        "SELECT udid, status FROM sign_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        (int(user_id),),
+    )
+    white = whitelist_udids()
+    if row:
+        udid = str(row["udid"] or "")
+        status = str(row["status"] or "")
+        if status == "signed":
+            return True, "signed", "UDID 已签发，可下载专属安装包"
+        if udid and udid in white:
+            return True, "whitelist", "UDID 在白名单内，可下载安装包"
+        if status == "signing":
+            return False, "signing", "正在签发中，完成后开放下载"
+        return False, "queued_manual", "UDID 已登记，等待管理员完成授权签发，完成后此处将开放下载"
+    return False, "none", "提交 64 位 UDID 后生成专属安装包"
