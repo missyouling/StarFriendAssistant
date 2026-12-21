@@ -345,6 +345,13 @@ class TaskManager:
                 name=f"sfa-task-{user_id}", daemon=True,
             )
             session.thread.start()
+        # Gate 13A：任务在线时长持久化 —— 任务启动记会话起点（累计时长跨容器重启不丢失）
+        try:
+            from .. import task_duration
+
+            task_duration.observe(user_id, True)
+        except Exception:  # noqa: BLE001 - 时长统计失败绝不影响任务启动
+            pass
         self._emit(user_id, "task.started")
         return session
 
@@ -374,6 +381,13 @@ class TaskManager:
         if thread is not None and thread.is_alive():
             session.log("工作线程在超时后仍未退出，已标记为 stopping，请稍后重试")
             return {"stopped": False, "reason": "停止超时，稍后再试"}
+        # Gate 13A：任务停止做最终结算（累计时长入库）
+        try:
+            from .. import task_duration
+
+            task_duration.observe(user_id, False)
+        except Exception:  # noqa: BLE001
+            pass
         self._emit(user_id, "task.stopped")
         return {"stopped": True}
 
@@ -830,7 +844,7 @@ class TaskManager:
 
             def service_orders(*, prepare: bool = False, image: Any = None,
                                started: Any = None, recover_foreground: bool = False) -> None:
-                nonlocal orders, orders_error_logged
+                nonlocal orders, orders_error_logged, round_submitted
                 manual = session.order_count_requested.is_set()
                 if manual:
                     session.order_count_requested.clear()
@@ -856,9 +870,21 @@ class TaskManager:
                             started = getattr(runner, "last_capture_started", None)
                         # 否则复用调用方传入的上一帧（对照 origin/main finish_farm_cycle：
                         # 收种刚截过的图直接喂给订单识别，不再额外花一次 5G 截图 ~7.5 秒）。
+                        before_ready = 0
+                        if getattr(orders, "count", None) is not None:
+                            before_ready = int(getattr(orders.count, "ready", 0) or 0)
                         orders.step(
                             image, started, manual=manual,
                             can_submit=lambda: order_auto_submit and not session.stop.is_set())
+                        # Gate 13A：本轮提交订单数 = 提交前可提交数 - 提交后剩余可提交数（至少 0）
+                        try:
+                            after_ready = 0
+                            if getattr(orders, "count", None) is not None:
+                                after_ready = int(getattr(orders.count, "ready", 0) or 0)
+                            if not manual and before_ready > after_ready:
+                                round_submitted += (before_ready - after_ready)
+                        except Exception:  # noqa: BLE001
+                            pass
                         session.log(f"花园订单巡检耗时 {time.monotonic() - order_started:.1f} 秒"
                                     f"（{'重新进园' if reentered else '复用当前帧' if image is not None else '新截图'}）。")
                         return
@@ -1026,6 +1052,8 @@ class TaskManager:
                 if not acquire_slot():
                     break
                 cycle_started = time.monotonic()
+                cycle_wall_started = time.time()
+                round_submitted = 0
                 skip_crop_cycle = False
                 crop_left_now = crop_remaining()
                 # Gate 9D：仅订单到期唤醒且作物还远（>60 秒）→ 完全跳过种地巡检
@@ -1161,6 +1189,7 @@ class TaskManager:
                                     error=str(exc),
                                     backoff_seconds=int(RECOVERY_BACKOFF_SECONDS),
                                     consecutive_failures=int(consecutive_recoveries),
+                                    image=getattr(runner, "last_image", None),
                                 )
                             except Exception:  # noqa: BLE001
                                 pass
@@ -1185,16 +1214,26 @@ class TaskManager:
                 except Exception:  # noqa: BLE001 - 统计失败不影响主循环
                     pass
                 delay = farm.runner_next_check_seconds(runner, planted)
-                # Gate 12B：邮件通知 —— 每轮任务完成后的精炼执行报告（异步发送，绝不阻塞主循环）
+                # Gate 12B/13A：邮件通知 —— 每轮任务完成后的 HTML 执行报告（异步发送，绝不阻塞主循环）
                 try:
                     from .. import notifier
 
-                    order_total = 0
+                    # Gate 13A：本轮实际提交的订单数（由服务订单时的前后计数差判定，不是历史总数）
+                    order_total = int(round_submitted or 0)
+                    order_ready = 0
+                    order_refreshing = 0
+                    next_order_at = 0
                     try:
                         if orders is not None and getattr(orders, "count", None) is not None:
-                            order_total = int(getattr(orders.count, "total", 0) or 0)
+                            order_ready = int(getattr(orders.count, "ready", 0) or 0)
+                            order_refreshing = int(getattr(orders.count, "refreshing", 0) or 0)
+                        remaining_order = order_remaining()
+                        if remaining_order is not None:
+                            next_order_at = int(time.time() + max(0.0, float(remaining_order)))
                     except Exception:  # noqa: BLE001
-                        order_total = 0
+                        pass
+                    today = notifier.record_round_stats(
+                        session.user_id, int(harvested or 0), int(planted or 0))
                     notifier.notify_task_report(
                         session.user_id,
                         crop=str(options.get("crop_name", "") or options.get("crop", "") or ""),
@@ -1203,6 +1242,13 @@ class TaskManager:
                         orders_submitted=order_total,
                         duration_seconds=int(max(0.0, time.monotonic() - cycle_started)),
                         next_wake_at=int(time.time() + max(0.0, float(delay or 0))),
+                        started_at=int(cycle_wall_started),
+                        ended_at=int(time.time()),
+                        today_harvested=today["harvested"],
+                        today_planted=today["planted"],
+                        order_ready=order_ready,
+                        order_refreshing=order_refreshing,
+                        next_order_at=next_order_at,
                     )
                 except Exception:  # noqa: BLE001 - 通知失败绝不影响种植
                     pass
@@ -1420,19 +1466,32 @@ class TaskManager:
             session.log("任务异常：" + session.error)
             for line in traceback.format_exc().splitlines()[-6:]:
                 session.log(line)
-            # Gate 12B：任务异常结束 → 邮件告警（异步 + 冷却防刷屏）
+            # Gate 12B/13A：任务异常结束 → 邮件告警（异步 + 冷却 + 可选内联最近一帧截图）
             try:
                 from .. import notifier
 
+                last_frame = None
+                try:
+                    last_frame = getattr(session.runner, "last_image", None) if session.runner is not None else None
+                except Exception:  # noqa: BLE001
+                    last_frame = None
                 notifier.notify_task_error(
                     session.user_id,
                     error=session.error,
                     backoff_seconds=0,
                     consecutive_failures=1,
+                    image=last_frame,
                 )
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # Gate 13A：任何退出路径（正常停止/异常/自然结束）都做任务时长最终结算
+            try:
+                from .. import task_duration
+
+                task_duration.observe(session.user_id, False)
+            except Exception:  # noqa: BLE001
+                pass
             # Gate 10A：任务结束清空倒计时时间戳，避免前端继续显示旧的唤醒时间
             session.wake_at = 0
             try:

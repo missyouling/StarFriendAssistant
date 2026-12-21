@@ -552,6 +552,14 @@ async def metrics(request: Request):
         pass
     upgrade_info = upgrade.upgrade_snapshot(user["id"], device, task)
     hb_info = heartbeat.snapshot(int((device or {}).get("id") or 0))
+    # Gate 13A：任务在线时长唯一真相源（Web 与 App 共用同源字段，不再各自计时）
+    try:
+        from .. import task_duration
+
+        duration_info = task_duration.observe(int(user["id"]), running)
+    except Exception:  # noqa: BLE001 - 时长统计失败不影响 metrics
+        duration_info = {"task_session_seconds": 0, "task_total_seconds": 0,
+                         "task_session_started_at": 0}
     return ok(
         tunnel_online=bool(link.get("online")),
         # Gate 11B：绑定状态与通道（前端据此隐藏解绑按钮、判断通道 B 升级/保活不适用）
@@ -590,6 +598,10 @@ async def metrics(request: Request):
         wake_at=int((task or {}).get("wake_at") or 0),
         total_online_seconds=int((device or {}).get("total_online_seconds", 0) or 0),
         total_down_bytes=int((device or {}).get("total_down_bytes", 0) or 0),
+        # Gate 13A：任务在线时长（本次 / 累计 / 会话起点，任务未运行时本次为 0）
+        task_session_seconds=int(duration_info.get("task_session_seconds", 0) or 0),
+        task_total_seconds=int(duration_info.get("task_total_seconds", 0) or 0),
+        task_session_started_at=int(duration_info.get("task_session_started_at", 0) or 0),
         **sysinfo,
         **upgrade_info,
         **hb_info,

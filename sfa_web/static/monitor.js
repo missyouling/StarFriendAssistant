@@ -23,6 +23,8 @@
   /* Gate 12E：CF-Server-Monitor 启用时原版双图隐藏；隧道离线仅「本次时长」置空，
      累计时长与 CF 负载/Ping/CPU/网络/负载卡片保持真实数据。 */
   var cfEnabled = false;
+  /* Gate 13A：任务在线时长唯一真相源（后端 task_duration 同源字段），前端仅做 1 秒平滑递增 */
+  var taskDuration = { running: false, sessionBase: 0, totalBase: 0, fetchedAt: 0 };
 
   /* Gate 11A：任务阶段中文化 —— 界面绝不露出 waiting / idle 等英文枚举。 */
   var PHASE_ZH = {
@@ -131,6 +133,7 @@
 
   /* Gate 10A：顶部状态条每秒按绝对时间戳 wake_at 递减刷新倒计时 */
   function paintTaskAction() {
+    paintDuration();
     var actionEl = $('taskAction');
     if (!actionEl) { return; }
     var wakeAt = latest ? Number(latest.wake_at) || 0 : 0;
@@ -140,6 +143,7 @@
 
   function startTick() {
     if (tickTimer !== null) { return; }
+    // Gate 13A：每秒同时刷新任务倒计时与在线时长平滑递增
     tickTimer = setInterval(paintTaskAction, 1000);
   }
 
@@ -148,6 +152,43 @@
       clearInterval(tickTimer);
       tickTimer = null;
     }
+  }
+
+  /* Gate 13A：在线时长 1 秒平滑递增（主值=本次任务时长，副文=累计时长；任务未运行显示 --） */
+  function paintDuration() {
+    var running = !!(taskDuration && taskDuration.running);
+    var sessionEl = $('monSessionValue');
+    var totalEl = $('monTotal');
+    var headEl = $('monSession');
+    var delta = 0;
+    if (running && taskDuration.fetchedAt > 0) {
+      delta = Math.max(0, Math.floor(Date.now() / 1000 - taskDuration.fetchedAt));
+    }
+    if (running) {
+      var sessionSec = Math.max(0, Number(taskDuration.sessionBase || 0) + delta);
+      var totalSec = Math.max(0, Number(taskDuration.totalBase || 0) + delta);
+      if (sessionEl) { sessionEl.textContent = fmtHms(sessionSec); }
+      if (totalEl) { totalEl.textContent = fmtHms(totalSec); }
+      if (headEl) { headEl.textContent = '本次时长 ' + fmtHms(sessionSec); }
+    } else {
+      if (sessionEl) { sessionEl.textContent = '--'; }
+      if (totalEl) { totalEl.textContent = fmtHms(taskDuration.totalBase || 0); }
+      if (headEl) { headEl.textContent = '本次时长 --'; }
+    }
+  }
+
+  /* Gate 13A：CF 未启用时 CPU 卡回退本机采样（节点网络/负载保持 --） */
+  function paintLocalCpu(cpuPct) {
+    if (cfEnabled) { return; }
+    var cpuVal = $('cfCpuValue');
+    var cpuSub = $('cfCpuSub');
+    var cpuBar = $('cfCpuBar');
+    var cpu = Number(cpuPct);
+    if (cpuVal) { cpuVal.textContent = isFinite(cpu) ? cpu.toFixed(1) + '%' : '--'; }
+    if (cpuSub) {
+      cpuSub.textContent = isFinite(cpu) ? ('本机采样' + (latest ? ' · ' + fmtBytes(latest.server_mem_used_mb * 1024 * 1024) : '')) : '--';
+    }
+    if (cpuBar) { cpuBar.style.width = (isFinite(cpu) ? Math.max(0, Math.min(100, cpu)) : 0).toFixed(1) + '%'; }
   }
 
   /* Gate 11B：未连接隧道前的空态 —— 所有实时监测值显示「--」，画布清空不画曲线。
@@ -168,8 +209,6 @@
   function paintOffline() {
     history = [];
     hbHistory = [];
-    var memEl = $('monMem');
-    if (memEl) { memEl.textContent = '--'; }
     var cpuLegend = $('monCpuLegend');
     if (cpuLegend) { cpuLegend.textContent = '--%'; }
     var rttEl = $('hbRtt');
@@ -185,17 +224,19 @@
     if (sessionValue) { sessionValue.textContent = '--'; }
     var total = $('monTotal');
     if (total) {
-      // Gate 12E：CF 监控模式下累计时长为服务器真实统计，隧道离线仍保留数值
-      if (cfEnabled && latest) {
-        total.textContent = fmtHms(latest.total_online_seconds);
-      } else {
-        total.textContent = '--';
-      }
+      // Gate 13A：累计时长取任务时长唯一真相源（离线仍保留真实累计值）
+      var totalSec = Number(taskDuration.totalBase || 0);
+      total.textContent = totalSec > 0 ? fmtHms(totalSec) : (latest && cfEnabled
+        ? fmtHms(latest.total_online_seconds) : '--');
     }
     var sessionDown = $('monSessionDown');
     if (sessionDown) { sessionDown.textContent = '--'; }
     var down = $('monDown');
-    if (down) { down.textContent = '--'; }
+    if (down) {
+      down.textContent = latest && Number(latest.total_down_bytes) > 0
+        ? fmtBytes(latest.total_down_bytes) : '--';
+    }
+    paintLocalCpu(latest ? latest.server_cpu_pct : NaN);
     var winEl = $('hbWindow');
     if (winEl && !cfEnabled) {
       winEl.textContent = '隧道未连接，连接后将展示实时监测数据';
@@ -209,41 +250,46 @@
   function paintMonitor(d) {
     var online = d.tunnel_online === true;
     if (panel) { panel.setAttribute('data-online', online ? '1' : '0'); }
+    // Gate 13A：任务在线时长取后端同源字段（任务未运行 → 本次时长 --）；
+    // 兼容旧字段 session_online_seconds 仅作回退，不再作为展示真相源。
+    var running = !!(d.task && d.task.running) || Number(d.task_session_started_at) > 0;
+    var legacySession = Number(d.session_online_seconds) || 0;
+    taskDuration = {
+      running: running,
+      sessionBase: Math.max(0, Number(d.task_session_seconds) || legacySession),
+      totalBase: Math.max(0, Number(d.task_total_seconds) || 0),
+      fetchedAt: Math.floor(Date.now() / 1000)
+    };
+    paintDuration();
     if (!online) {
       if (cfEnabled) {
-        // Gate 12E：CF 模式离线只置空「本次时长」，累计时长取真实统计
+        // Gate 12E：CF 模式离线只置空「本次时长」，累计时长取任务时长真相源
         var sv = $('monSessionValue');
         if (sv) { sv.textContent = '--'; }
         var ss = $('monSession');
         if (ss) { ss.textContent = '本次时长 --'; }
         var tt = $('monTotal');
-        if (tt) { tt.textContent = fmtHms(d.total_online_seconds); }
+        if (tt) { tt.textContent = fmtHms(taskDuration.totalBase); }
+        var sd0 = $('monSessionDown');
+        if (sd0) { sd0.textContent = '--'; }
+        var dn0 = $('monDown');
+        if (dn0) { dn0.textContent = fmtBytes(d.total_down_bytes); }
         return;
       }
       paintOffline();
       return;
     }
     var cpu = Number(d.server_cpu_pct) || 0;
-    var memUsed = Number(d.server_mem_used_mb) || 0;
-    var memEl = $('monMem');
-    if (memEl) { memEl.textContent = memUsed.toFixed(1) + ' MB'; }
     var cpuLegend = $('monCpuLegend');
     if (cpuLegend) { cpuLegend.textContent = fmtRatePct(cpu); }
+    paintLocalCpu(cpu);
     paintHeartbeats(d);
 
-    var session = $('monSession');
-    if (session) {
-      session.textContent = '本次时长 ' + fmtHms(d.session_online_seconds);
-    }
-    var sessionValue = $('monSessionValue');
-    if (sessionValue) { sessionValue.textContent = fmtHms(d.session_online_seconds); }
-    var total = $('monTotal');
-    if (total) { total.textContent = fmtHms(d.total_online_seconds); }
     var sessionDown = $('monSessionDown');
     if (sessionDown) {
       // Gate 10A：后端始终返回 session_down_bytes（0 也显示 0 B），不再空白显示「—」
       var sbytes = Number(d.session_down_bytes);
-      sessionDown.textContent = fmtBytes(isFinite(sbytes) && sbytes > 0 ? sbytes : 0);
+      sessionDown.textContent = '↓ ' + fmtBytes(isFinite(sbytes) && sbytes > 0 ? sbytes : 0);
     }
     var down = $('monDown');
     if (down) { down.textContent = fmtBytes(d.total_down_bytes); }
@@ -534,8 +580,16 @@
     cfEnabled = next;
     if (cfEnabled) {
       if (latest) { paintMonitor(latest); }
-    } else if (latest && latest.tunnel_online !== true) {
-      paintOffline();
+    } else {
+      // 关闭 CF：CPU 卡回退本机采样，节点网络/负载占位 --
+      ['cfNetValue', 'cfNetSub', 'cfLoadValue'].forEach(function (id) {
+        var el = $(id);
+        if (el) { el.textContent = '--'; }
+      });
+      var loadSubOff = $('cfLoadSub');
+      if (loadSubOff) { loadSubOff.textContent = '1 / 5 / 15 分钟'; }
+      paintLocalCpu(latest ? latest.server_cpu_pct : NaN);
+      if (latest && latest.tunnel_online !== true) { paintOffline(); }
     }
     if (!latest && !cfEnabled) {
       var winNow = $('hbWindow');

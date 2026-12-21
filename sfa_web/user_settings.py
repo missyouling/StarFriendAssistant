@@ -21,14 +21,21 @@ DEFAULTS: dict[str, Any] = {
     "theme": "orbital",          # orbital（星穹温室）/ daylight（鸿蒙晴昼）/ auto（自动日夜）
     # Gate 12B：邮件通知订阅（仅邮件渠道；默认全部关闭避免打扰，用户按需开启）
     "notify_task_report": False,     # 每轮种植/订单任务完成后的精炼执行报告
-    "notify_tunnel_offline": False,  # 隧道意外离线持续 ≥ 2 分钟告警
+    "notify_tunnel_offline": False,  # 隧道意外离线达到阈值告警
     "notify_tunnel_online": False,   # 隧道离线后恢复上线通知
     "notify_task_error": False,      # 任务异常 / 自愈连续失败进入退避告警
+    # Gate 13A：推送频率与离线告警阈值
+    "notify_frequency": "instant",   # instant（每次触发时推送）/ hourly（每小时汇总）/ daily（每日汇总）
+    "notify_daily_time": "21:00",    # 每日汇总发送时间（HH:MM）
+    "notify_offline_seconds": 120,   # 离线告警延迟阈值（秒）：0 立即 / 60 / 120 默认 / 300
 }
 BOOL_KEYS = {
     "keep_alive_audio", "keep_alive_location", "auto_reconnect",
     "notify_task_report", "notify_tunnel_offline", "notify_tunnel_online", "notify_task_error",
 }
+# Gate 13A：推送频率与离线告警阈值白名单
+NOTIFY_FREQUENCIES = {"instant", "hourly", "daily"}
+OFFLINE_THRESHOLD_CHOICES = (0, 60, 120, 300)
 THEMES = {"orbital", "daylight", "auto"}
 # 自动日夜主题的时段：06:00~18:59 浅色（daylight），19:00~05:59 深色（orbital）
 AUTO_DAY_START_HOUR = 6
@@ -85,6 +92,31 @@ def _validate(raw: dict[str, Any]) -> dict[str, Any]:
         if theme not in THEMES:
             raise ValueError("外观主题只能是 orbital、daylight 或 auto")
         cleaned["theme"] = theme
+    if "notify_frequency" in raw and raw["notify_frequency"] is not None:
+        freq = str(raw["notify_frequency"]).strip().lower()
+        if freq not in NOTIFY_FREQUENCIES:
+            raise ValueError("推送频率只能是 instant、hourly 或 daily")
+        cleaned["notify_frequency"] = freq
+    if "notify_daily_time" in raw and raw["notify_daily_time"] is not None:
+        text = str(raw["notify_daily_time"]).strip()
+        parts = text.split(":")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            raise ValueError("每日汇总时间格式应为 HH:MM")
+        hour, minute = int(parts[0]), int(parts[1])
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError("每日汇总时间超出范围（00:00~23:59）")
+        cleaned["notify_daily_time"] = f"{hour:02d}:{minute:02d}"
+    if "notify_offline_seconds" in raw and raw["notify_offline_seconds"] is not None:
+        value = raw["notify_offline_seconds"]
+        if isinstance(value, str) and value.strip() == "":
+            value = DEFAULTS["notify_offline_seconds"]
+        try:
+            seconds = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("离线告警阈值必须是整数秒") from exc
+        if seconds not in OFFLINE_THRESHOLD_CHOICES:
+            raise ValueError("离线告警阈值仅支持 0 / 60 / 120 / 300 秒")
+        cleaned["notify_offline_seconds"] = seconds
     return cleaned
 
 

@@ -146,7 +146,7 @@ def test_metrics_session_down_bytes_never_dash(client, helpers):
     assert body["total_down_bytes"] == 2048
     # 前端：0 也显示 0 B，不再显示「—」
     js = _static("monitor.js")
-    assert "sessionDown.textContent = fmtBytes(" in js
+    assert "sessionDown.textContent = '↓ ' + fmtBytes(" in js
     assert "session_down_bytes" in js
     assert "fmtBytes(isFinite(sbytes) && sbytes > 0 ? sbytes : 0)" in js
 

@@ -171,8 +171,9 @@ def test_web_monitor_has_uptime_bars_and_no_mem_curve():
     # 曲线只画 CPU 与 RTT：不再读取 mem_pct 参与面积图
     assert "mem_pct" not in js
     assert "memMax" not in js
-    # 内存只在 KPI 以占用量 MB 展示（Gate 8D：不再显示百分比）
-    assert "memUsed.toFixed(1) + ' MB'" in js
+    # Gate 13A：内存占用卡已移除；CF 未启用时 CPU 卡副文展示本机内存占用（自适应单位）
+    assert "latest.server_mem_used_mb * 1024 * 1024" in js
+    assert "memUsed.toFixed(1) + ' MB'" not in js
     assert "' MB / '" not in js
 
 

@@ -242,6 +242,26 @@ CREATE TABLE IF NOT EXISTS farm_desired_state (
     config_json    TEXT    NOT NULL DEFAULT '{}',
     updated_at     INTEGER NOT NULL DEFAULT 0
 );
+
+-- Gate 13A：任务在线时长唯一真相源（每用户一行；容器重启后累计不丢失）
+CREATE TABLE IF NOT EXISTS task_duration (
+    user_id            INTEGER PRIMARY KEY,
+    session_started_at INTEGER NOT NULL DEFAULT 0,
+    last_settle_at     INTEGER NOT NULL DEFAULT 0,
+    total_seconds      INTEGER NOT NULL DEFAULT 0,
+    updated_at         INTEGER NOT NULL DEFAULT 0
+);
+
+-- Gate 13A：邮件通知汇总队列（每小时 / 每日汇总模式下暂存触发事件）
+CREATE TABLE IF NOT EXISTS notify_queue (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    kind         TEXT    NOT NULL,
+    payload_json TEXT    NOT NULL DEFAULT '{}',
+    created_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS notify_queue_user ON notify_queue(user_id, id);
 """
 
 

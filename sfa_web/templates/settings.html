@@ -142,6 +142,33 @@
           </span>
         </label>
       </div>
+      {# Gate 13A：推送频率（即时 / 每小时汇总 / 每日汇总）与离线告警延迟阈值 #}
+      <div class="settings-grid two notify-controls">
+        <div class="settings-field">
+          <label for="u-notify-frequency">推送频率</label>
+          <select id="u-notify-frequency" class="mono">
+            <option value="instant">每次触发时推送</option>
+            <option value="hourly">每小时汇总 1 次</option>
+            <option value="daily">每日汇总 1 次</option>
+          </select>
+          <span class="tip" id="notifyFrequencyTip">即时推送：每次触发立即发信；汇总模式会合并为一封结构化汇总邮件</span>
+        </div>
+        <div class="settings-field" id="notifyDailyTimeField" hidden>
+          <label for="u-notify-daily-time">每日汇总时间</label>
+          <input id="u-notify-daily-time" type="time" class="mono" value="21:00">
+          <span class="tip">每日汇总邮件的发送时间（默认 21:00）</span>
+        </div>
+        <div class="settings-field">
+          <label for="u-notify-offline-seconds">离线告警阈值</label>
+          <select id="u-notify-offline-seconds" class="mono">
+            <option value="0">立即</option>
+            <option value="60">1 分钟</option>
+            <option value="120" selected>2 分钟（默认）</option>
+            <option value="300">5 分钟</option>
+          </select>
+          <span class="tip">隧道持续离线达到该时长才发送离线告警；未达阈值恢复时不发上线邮件</span>
+        </div>
+      </div>
       <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
     </div>
     <div class="settings-card">

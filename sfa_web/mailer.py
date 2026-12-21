@@ -11,6 +11,7 @@ import smtplib
 import ssl
 import sys
 from email.header import Header
+from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
@@ -43,8 +44,15 @@ def _console_log(email: str, subject: str, body: str) -> None:
     print(f"[mail:console] to={email} subject={subject}\n{body}", file=sys.stderr, flush=True)
 
 
-def _deliver(smtp: dict, email: str, subject: str, body: str, html: str = "") -> None:
-    """按生效 SMTP 配置投递一封邮件；html 非空时发 multipart/alternative（纯文本 fallback + HTML）。"""
+def _deliver(smtp: dict, email: str, subject: str, body: str, html: str = "",
+             inline_images: list[tuple[str, bytes, str]] | None = None) -> None:
+    """按生效 SMTP 配置投递一封邮件。
+
+    - html 为空：纯文本；
+    - html 非空：multipart/alternative（纯文本 fallback + HTML）；
+    - Gate 13A：inline_images 非空（[(cid, bytes, subtype), ...]）时外层改 multipart/related，
+      HTML 内用 `<img src="cid:xxx">` 内联图片（异常截图等）。
+    """
     cfg = config.get()
     host = str(smtp.get("host") or "").strip()
     from_addr = str(smtp.get("from_addr") or "").strip()
@@ -58,7 +66,21 @@ def _deliver(smtp: dict, email: str, subject: str, body: str, html: str = "") ->
     username = str(smtp.get("username") or "")
     password = str(smtp.get("password") or "")
 
-    if html:
+    if html and inline_images:
+        # Gate 13A：multipart/related 外层承载 CID 内联图片
+        message = MIMEMultipart("related")
+        alternative = MIMEMultipart("alternative")
+        alternative.attach(MIMEText(body, "plain", "utf-8"))
+        alternative.attach(MIMEText(html, "html", "utf-8"))
+        message.attach(alternative)
+        for cid, data, subtype in inline_images:
+            if not data:
+                continue
+            image = MIMEImage(data, _subtype=(subtype or "jpeg"))
+            image.add_header("Content-ID", f"<{cid}>")
+            image.add_header("Content-Disposition", "inline", filename=f"{cid}.jpg")
+            message.attach(image)
+    elif html:
         # multipart/alternative：客户端不支持 HTML 时回落到纯文本 fallback
         message = MIMEMultipart("alternative")
         message.attach(MIMEText(body, "plain", "utf-8"))
@@ -84,7 +106,8 @@ def _deliver(smtp: dict, email: str, subject: str, body: str, html: str = "") ->
         client.sendmail(from_addr, [email], message.as_string())
 
 
-def send(email: str, subject: str, body: str, html: str = "") -> None:
+def send(email: str, subject: str, body: str, html: str = "",
+         inline_images: list[tuple[str, bytes, str]] | None = None) -> None:
     cfg = config.get()
     smtp = _smtp_settings()
     # Gate 9C：登录/注册验证码优先走数据库 system_settings 的 SMTP 配置；
@@ -95,13 +118,23 @@ def send(email: str, subject: str, body: str, html: str = "") -> None:
     if not ready():
         raise RuntimeError("SMTP 未配置，无法发送邮件")
     if html:
-        # 兼容旧测试/调用方 monkeypatch 的 4 参 _deliver：TypeError 时退回纯文本投递
+        # 兼容旧测试/调用方 monkeypatch 的 _deliver（4/5 参）：TypeError 时逐级降级
         try:
-            _deliver(smtp, email, subject, body, html=html)
+            _deliver(smtp, email, subject, body, html=html, inline_images=inline_images)
         except TypeError as exc:
-            if "html" not in str(exc):
-                raise
-            _deliver(smtp, email, subject, body)
+            message = str(exc)
+            if "inline_images" not in message:
+                if "html" in message:
+                    _deliver(smtp, email, subject, body)
+                else:
+                    raise
+                return
+            try:
+                _deliver(smtp, email, subject, body, html=html)
+            except TypeError as exc2:
+                if "html" not in str(exc2):
+                    raise
+                _deliver(smtp, email, subject, body)
     else:
         _deliver(smtp, email, subject, body)
 

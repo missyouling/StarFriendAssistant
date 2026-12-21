@@ -146,14 +146,16 @@ def test_web_status_labels_colors_no_dot_and_memory_only_mb(client, helpers):
     _register_bound(client, helpers, "g8d-web@example.com")
     body = client.get("/app/status").text
     for label in ("绑定状态", "隧道状态", "在线人数", "活动任务", "业务状态",
-                  "本次时长", "累计时长", "下行流量", "累计流量", "内存占用"):
+                  "在线时长", "累计", "隧道流量", "CPU", "节点网络", "负载"):
         assert label in body, f"状态页缺少文案 {label}"
     for gone in ("本次在线时长", "累计在线时长", "本次下行流量", "累计下行流量",
                  "本次下行（服务端→客户端）"):
         assert gone not in body, f"状态页仍含旧文案 {gone}"
     assert 'id="monBusinessDot"' not in body
     assert ">业务<" not in body
-    assert "0.0 MB /" not in body and "%" not in body[body.index('id="monMem"'):body.index('id="monMem"') + 60]
+    # Gate 13A：内存占用卡已移除，CPU 卡进度条初始 width:0%
+    assert 'id="monMem"' not in body
+    assert 'id="cfCpuBar" style="width:0%"' in body
     # 已绑定用户：绑定状态绿；未启动/离线为红
     assert 'class="v ok" id="stateBind"' in body
     assert 'class="v bad" id="stateLocal"' in body
@@ -179,9 +181,10 @@ def test_web_js_unified_status_colors_and_memory_format():
     assert "on ? '运行中' : '已停止'" in monitor
     assert "on ? 'ok' : 'bad'" in monitor
     assert "monBusinessDot" not in monitor
-    assert "memUsed.toFixed(1) + ' MB'" in monitor
+    # Gate 13A：在线时长由 task_duration 同源字段驱动（1 秒平滑递增），不再直接读旧 session_online_seconds
+    assert "taskDuration" in monitor and "paintDuration" in monitor
+    assert "d.task_session_seconds" in monitor and "d.task_total_seconds" in monitor
     assert "memPct" not in monitor
-    assert "session.textContent = '本次时长 ' + fmtHms(d.session_online_seconds)" in monitor
     status = _text(ROOT / "sfa_web" / "templates" / "status.html")
     assert "本次在线" not in status
     connect = _text(ROOT / "sfa_web" / "static" / "connect.js")

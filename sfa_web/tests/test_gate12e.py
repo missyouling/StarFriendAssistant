@@ -306,13 +306,13 @@ def test_status_page_has_cf_charts_cards_and_fallback(client, helpers):
     for label in ("1分", "5分", "15分", "电信", "联通", "移动", "BGP",
                   "10分钟", "30分钟", "1小时", "6小时", "24小时", "1 / 5 / 15 分钟"):
         assert label in html, f"状态页缺少 CF 监控文案 {label}"
-    # 未启用回退：原版 CPU/心跳双图与 3 张旧 KPI 仍在
+    # 未启用回退：原版 CPU/心跳双图仍在（Gate 13A：5 卡固定为 在线时长/隧道流量/CPU/节点网络/负载）
     for legacy in ('id="monCanvas"', 'id="hbCanvas"', 'id="monSessionDown"',
-                   'id="monDown"', 'id="monMem"', 'id="monSessionValue"', 'id="monTotal"'):
+                   'id="monDown"', 'id="monSessionValue"', 'id="monTotal"'):
         assert legacy in html, f"状态页缺少回退结构 {legacy}"
-    # CF 新结构默认隐藏
+    # CF 新图默认隐藏；Gate 13A 起 5 卡始终展示（CPU 卡未启用 CF 时回退本机采样）
     assert 'id="cfMonitorPlots" hidden' in html
-    assert 'id="cfCpuCard" hidden' in html
+    assert 'id="cfCpuCard"' in html and 'id="cfNetCard"' in html and 'id="cfLoadCard"' in html
     # 零内联脚本（严格 CSP）
     import re
 

@@ -163,7 +163,7 @@ def test_status_page_offline_monitor_is_empty_state(client, helpers):
     assert 'id="monitorPanel" data-online="0"' in html
     # 未连隧道：所有监测值为 --，不显示 0.0 MB / 00:00:00 / 100.0%
     for empty in ('id="monSessionValue">--<', 'id="monTotal">--<',
-                  'id="monDown">--<', 'id="monMem">--<', 'id="monCpuLegend">--%<',
+                  'id="monDown">--<', 'id="cfCpuValue">--<', 'id="monCpuLegend">--%<',
                   'id="hbRtt">RTT -- ms<', 'id="hbUptime">在线率 --%<',
                   'id="monSession">本次时长 --<'):
         assert empty in html, f"未连隧道状态页缺少空态 {empty}"

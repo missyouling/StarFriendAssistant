@@ -120,30 +120,32 @@
           </div>
         </div>
       </div>
-      {# Gate 11B：未连接隧道前实时监测全部为空态（-- 与空画布），不展示虚假的 0 / 100% #}
-      <div class="kpi-grid kpi-five">
-        <div class="kpi">
-          <span class="kpi-label">本次时长</span>
+      {# Gate 13A：5 张小卡重组 —— 在线时长 / 隧道流量 / CPU / 节点网络 / 负载（5 列等高对称网格）
+         在线时长：主值本次任务连续在线时长（任务未运行显示 --），副文累计时长；
+         隧道流量：主值本次下行（自适应 B/KB/MB/GB），副文累计下行；
+         CPU / 节点网络 / 负载：CF-Server-Monitor 启用时展示服务器实时指标，未启用时回退本机 CPU 采样。 #}
+      <div class="kpi-grid kpi-five" id="kpiGrid">
+        <div class="kpi kpi-duration" id="kpiDurationCard">
+          <span class="kpi-label kpi-label-icon">
+            <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path fill="currentColor" d="M8 1.4A6.6 6.6 0 1 0 8 14.6 6.6 6.6 0 0 0 8 1.4Zm0 1.5a5.1 5.1 0 1 1 0 10.2A5.1 5.1 0 0 1 8 2.9Zm-.75 2.1h1.5v3.2l2.3 1.4-.75 1.25L7.25 9.1V5Z"/>
+            </svg>
+            在线时长
+          </span>
           <span class="kpi-value mono" id="monSessionValue">{{ '00:00:00' if status.online else '--' }}</span>
+          <span class="kpi-sub mono">累计 <span id="monTotal">{{ '00:00:00' if status.online else '--' }}</span></span>
         </div>
-        <div class="kpi">
-          <span class="kpi-label">累计时长</span>
-          <span class="kpi-value mono" id="monTotal">{{ '00:00:00' if status.online else '--' }}</span>
+        <div class="kpi kpi-tunnel" id="kpiTunnelCard">
+          <span class="kpi-label kpi-label-icon">
+            <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path fill="currentColor" d="M8 1.2 11.4 5H9v4H7V5H4.6L8 1.2Zm-4 10.4h8v1.4H4v-1.4Z"/>
+            </svg>
+            隧道流量
+          </span>
+          <span class="kpi-value mono kpi-value-sm" id="monSessionDown" title="由手机端隧道统计上报">{{ '↓ 0 B' if status.online else '--' }}</span>
+          <span class="kpi-sub mono">累计 <span id="monDown">{{ '0 B' if status.online else '--' }}</span></span>
         </div>
-        <div class="kpi kpi-legacy">
-          <span class="kpi-label">下行流量</span>
-          <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">{{ '0 B' if status.online else '--' }}</span>
-        </div>
-        <div class="kpi kpi-legacy">
-          <span class="kpi-label">累计流量</span>
-          <span class="kpi-value mono" id="monDown">{{ '0 B' if status.online else '--' }}</span>
-        </div>
-        <div class="kpi kpi-legacy">
-          <span class="kpi-label">内存占用</span>
-          <span class="kpi-value mono" id="monMem">{{ '0.0 MB' if status.online else '--' }}</span>
-        </div>
-        {# Gate 12E：CF-Server-Monitor 启用后替换为 CPU / 网络 / 负载 3 卡（默认隐藏） #}
-        <div class="kpi kpi-cf" id="cfCpuCard" hidden>
+        <div class="kpi kpi-cf" id="cfCpuCard">
           <span class="kpi-label kpi-label-icon">
             <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
               <path fill="currentColor" d="M5 1h1.4v2.2H5V1Zm4.6 0H11v2.2H9.6V1ZM1 5h2.2v1.4H1V5Zm0 4.6h2.2V11H1V9.6Zm11.8-4.6H15v1.4h-2.2V5Zm0 4.6H15V11h-2.2V9.6ZM5 12.8h1.4V15H5v-2.2Zm4.6 0H11V15H9.6v-2.2ZM3.4 3.4h9.2v9.2H3.4V3.4Zm1.4 1.4v6.4h6.4V4.8H4.8Z"/>
@@ -154,17 +156,17 @@
           <span class="kpi-sub mono" id="cfCpuSub">--</span>
           <span class="kpi-bar" aria-hidden="true"><i id="cfCpuBar" style="width:0%"></i></span>
         </div>
-        <div class="kpi kpi-cf" id="cfNetCard" hidden>
+        <div class="kpi kpi-cf" id="cfNetCard">
           <span class="kpi-label kpi-label-icon">
             <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
               <path fill="currentColor" d="M8 1.2 11.4 5H9v4H7V5H4.6L8 1.2Zm-4 10.4h8v1.4H4v-1.4Z"/>
             </svg>
-            网络
+            节点网络
           </span>
           <span class="kpi-value mono kpi-value-sm" id="cfNetValue">--</span>
           <span class="kpi-sub mono" id="cfNetSub">--</span>
         </div>
-        <div class="kpi kpi-cf" id="cfLoadCard" hidden>
+        <div class="kpi kpi-cf" id="cfLoadCard">
           <span class="kpi-label kpi-label-icon">
             <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
               <path fill="currentColor" d="M1.4 12.2 4.8 8l2.6 2.4L11 4.6l3.6 5.4v1.4H1.4v-.8Z"/>

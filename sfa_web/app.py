@@ -134,6 +134,12 @@ def create_app(**overrides: Any) -> FastAPI:
     from . import reconciler
 
     reconciler.maybe_start_from_env()
+    # Gate 13A：任务在线时长后台结算 + 邮件汇总调度（pytest 环境默认不启）
+    from . import notifier as _notifier
+    from . import task_duration
+
+    task_duration.maybe_start_from_env()
+    _notifier.maybe_start_scheduler_from_env()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

@@ -90,14 +90,9 @@
     cfPlots.hidden = !active;
     if (legacyPlots) { legacyPlots.hidden = !!active; }
     if (pills) { pills.hidden = !active; }
-    Array.prototype.forEach.call(document.querySelectorAll('.kpi-legacy'), function (el) {
-      el.hidden = !!active;
-    });
-    ['cfCpuCard', 'cfNetCard', 'cfLoadCard'].forEach(function (id) {
-      var el = $(id);
-      if (el) { el.hidden = !active; }
-    });
-    // 通知原版 monitor.js 同步会话/累计时长口径（CF 模式下累计时长离线也保留真实值）
+    // Gate 13A：5 张小卡固定为「在线时长 / 隧道流量 / CPU / 节点网络 / 负载」，
+    // 不再隐藏/显示切换；CF 未启用时 CPU 卡回退本机采样、节点网络与负载保持 --。
+    // 通知原版 monitor.js 同步会话/累计时长口径与 CPU 卡回退
     try {
       document.dispatchEvent(new CustomEvent('sfa-cf-monitor-state', { detail: { enabled: state.enabled } }));
     } catch (e) { /* 忽略 */ }

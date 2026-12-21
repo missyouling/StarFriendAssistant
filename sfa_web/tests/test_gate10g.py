@@ -69,8 +69,8 @@ def test_status_page_unified_overview_card_and_dual_plots(client, helpers):
         assert marker in body, f"监测面板缺少 {marker}"
     assert "服务端 CPU" in body and "延迟心跳 RTT" in body
     assert 'id="hbBars"' not in body and "hb-bar" not in body
-    # 5 格紧凑数据卡（不再有 CPU 占用独立 KPI）
-    for label in ("本次时长", "累计时长", "下行流量", "累计流量", "内存占用"):
+    # 5 格紧凑数据卡（Gate 13A：在线时长 / 隧道流量 / CPU / 节点网络 / 负载）
+    for label in ("在线时长", "累计", "隧道流量", "CPU", "节点网络", "负载"):
         assert label in body
     assert "CPU 占用" not in body
     assert 'class="kpi-grid kpi-five"' in body

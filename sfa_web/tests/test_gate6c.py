@@ -45,12 +45,13 @@ def test_connect_page_has_task_status_and_monitor_panel(client, helpers):
     for marker in ('id="taskStatusPanel"', 'id="monitorPanel"', 'id="monOnline"',
                    'id="monParallel"', 'id="monBusiness"',
                    'id="monCanvas"', 'id="hbCanvas"', 'id="monCpuLegend"',
-                   'id="monMem"', 'id="monTotal"',
+                   'id="monTotal"',
                    'id="monDown"', 'id="monSession"', "/static/monitor.js?v="):
         assert marker in body, f"连接页缺少 {marker}"
     # Gate 10G：CPU 改为图内右上胶囊（monCpuLegend），KPI 行为 5 格
-    for label in ("在线人数", "活动任务", "业务状态", "实时监测", "本次时长", "累计时长",
-                  "下行流量", "累计流量", "内存占用", "服务端 CPU", "延迟心跳 RTT"):
+    # Gate 13A：5 卡重组为 在线时长 / 隧道流量 / CPU / 节点网络 / 负载
+    for label in ("在线人数", "活动任务", "业务状态", "实时监测", "在线时长", "累计",
+                  "隧道流量", "CPU", "节点网络", "负载", "服务端 CPU", "延迟心跳 RTT"):
         assert label in body, f"连接页缺少文案 {label}"
     # 旧的上行/下行网速展示已移除
     assert "上行" not in body and "下行（" not in body

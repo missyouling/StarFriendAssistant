@@ -164,9 +164,10 @@ def test_status_page_matches_app_connect_hierarchy(client, helpers):
     # 统一监测面板：CPU + 延迟心跳并排双图 + 5 项紧凑数据卡
     for marker in ('id="monitorPanel"', 'id="monCanvas"', 'id="hbPanel"', 'id="hbCanvas"',
                    'id="hbRtt"', 'id="hbUptime"', 'id="monSessionValue"', 'id="monTotal"',
-                   'id="monSessionDown"', 'id="monDown"', 'id="monCpuLegend"', 'id="monMem"'):
+                   'id="monSessionDown"', 'id="monDown"', 'id="monCpuLegend"'):
         assert marker in body, f"监测面板缺少 {marker}"
-    for label in ("本次时长", "累计时长", "下行流量", "累计流量", "内存占用",
+    # Gate 13A：5 卡重组（在线时长 / 隧道流量 / CPU / 节点网络 / 负载）
+    for label in ("在线时长", "累计", "隧道流量", "CPU", "节点网络", "负载",
                   "服务端 CPU", "延迟心跳 RTT"):
         assert label in body, f"监测面板缺少文案 {label}"
     assert "服务端 CPU 实时曲线" in body

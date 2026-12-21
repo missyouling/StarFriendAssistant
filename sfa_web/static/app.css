@@ -3086,3 +3086,34 @@ a.btn:hover { text-decoration: none; }
 .profile-item.on { border-color: var(--accent); background: var(--accent-soft); }
 .profile-item-title { font-size: 12px; font-weight: 600; color: var(--label); }
 .profile-item-sub { font-size: 11px; color: var(--label-tertiary); }
+
+/* ==========================================================================
+   Gate 13A · 状态页 5 张小卡重组 + 邮件通知频率/阈值控件
+   ========================================================================== */
+.kpi-duration .kpi-value,
+.kpi-tunnel .kpi-value {
+  font-variant-numeric: tabular-nums;
+}
+.kpi-duration .kpi-sub,
+.kpi-tunnel .kpi-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.kpi-duration .kpi-sub span,
+.kpi-tunnel .kpi-sub span {
+  color: var(--label-secondary);
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  .kpi-duration .kpi-sub,
+  .kpi-tunnel .kpi-sub { white-space: normal; }
+}
+.notify-controls {
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--divider);
+}
+.notify-controls[hidden] { display: none !important; }
+#notifyDailyTimeField[hidden] { display: none !important; }

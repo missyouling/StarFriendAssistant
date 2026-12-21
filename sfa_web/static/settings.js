@@ -95,6 +95,28 @@
   function paintThemeCards(theme) {
     var value = normalizeTheme(theme);
     if ($('u-theme')) { $('u-theme').value = value; }
+    // Gate 13A：推送频率 / 每日汇总时间 / 离线告警阈值自动保存
+    if ($('u-notify-frequency')) {
+      $('u-notify-frequency').addEventListener('change', function () {
+        syncNotifyFrequencyUi();
+        saveUser({ notify_frequency: $('u-notify-frequency').value });
+      });
+    }
+    if ($('u-notify-daily-time')) {
+      $('u-notify-daily-time').addEventListener('change', function () {
+        var value = String($('u-notify-daily-time').value || '21:00').trim();
+        if (!/^\d{1,2}:\d{2}$/.test(value)) {
+          paintStatus('每日汇总时间格式应为 HH:MM', 'danger');
+          return;
+        }
+        saveUser({ notify_daily_time: value });
+      });
+    }
+    if ($('u-notify-offline-seconds')) {
+      $('u-notify-offline-seconds').addEventListener('change', function () {
+        saveUser({ notify_offline_seconds: parseInt($('u-notify-offline-seconds').value, 10) || 0 });
+      });
+    }
     var cards = document.querySelectorAll('[data-theme-card]');
     Array.prototype.forEach.call(cards, function (card) {
       var on = card.getAttribute('data-theme-card') === value;
@@ -102,6 +124,13 @@
       var input = card.querySelector('input[type="radio"]');
       if (input) { input.checked = on; }
     });
+  }
+
+  /* Gate 13A：仅「每日汇总」时显示每日汇总时间选择 */
+  function syncNotifyFrequencyUi() {
+    var field = $('notifyDailyTimeField');
+    var freq = $('u-notify-frequency') ? $('u-notify-frequency').value : 'instant';
+    if (field) { field.hidden = freq !== 'daily'; }
   }
 
   function fillUser(s) {
@@ -116,6 +145,14 @@
     if ($('u-notify-tunnel-offline')) { $('u-notify-tunnel-offline').checked = !!s.notify_tunnel_offline; }
     if ($('u-notify-tunnel-online')) { $('u-notify-tunnel-online').checked = !!s.notify_tunnel_online; }
     if ($('u-notify-task-error')) { $('u-notify-task-error').checked = !!s.notify_task_error; }
+    // Gate 13A：推送频率 / 每日汇总时间 / 离线告警阈值回显
+    if ($('u-notify-frequency')) { $('u-notify-frequency').value = s.notify_frequency || 'instant'; }
+    if ($('u-notify-daily-time')) { $('u-notify-daily-time').value = s.notify_daily_time || '21:00'; }
+    if ($('u-notify-offline-seconds')) {
+      $('u-notify-offline-seconds').value = String(
+        s.notify_offline_seconds === 0 || s.notify_offline_seconds ? s.notify_offline_seconds : 120);
+    }
+    syncNotifyFrequencyUi();
     paintThemeCards(normalizeTheme(s.theme));
   }
 
