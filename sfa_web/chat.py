@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import os
 import threading
 import time
@@ -26,7 +27,7 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
-from . import config, db, moderation, s3_storage, security, system_settings
+from . import avatar, channels, config, db, moderation, s3_storage, security, system_settings
 
 GLOBAL_ROOM = "group:global"
 DM_PREFIX = "dm:"
@@ -149,6 +150,8 @@ def _member_item(row: dict[str, Any], *, is_admin_view: bool = False) -> dict[st
         "is_admin": is_admin,
         "avatar_hue": avatar_hue(name),
         "avatar_initial": name[:1],
+        # Gate 14E：本地确定性扁平卡通 SVG 头像种子
+        "avatar_seed": avatar.seed_for(row),
     }
     if is_admin_view:
         item["email"] = str(row.get("email") or "")
@@ -157,7 +160,7 @@ def _member_item(row: dict[str, Any], *, is_admin_view: bool = False) -> dict[st
 
 
 def room_members(user: dict[str, Any], room_key: str) -> list[dict[str, Any]]:
-    """群成员列表（古诗昵称 + 头像色相；普通用户视角不返回任何邮箱）。"""
+    """群成员列表（古诗昵称 + 头像种子；自动排除已封禁成员；普通用户视角不返回任何邮箱）。"""
     is_admin = str(user.get("role") or "") == "admin"
     kind, target = parse_room(room_key)
     rows: list[dict[str, Any]] = []
@@ -179,7 +182,111 @@ def room_members(user: dict[str, Any], room_key: str) -> list[dict[str, Any]]:
             f"SELECT id, nickname, role, email, banned_until FROM users WHERE id IN ({marks})",
             tuple(sorted(pair)),
         )
+    # Gate 14E：群成员栏自动排除已封禁成员
+    rows = [r for r in rows if not moderation.is_banned(r)]
     return [_member_item(r, is_admin_view=is_admin) for r in rows]
+
+
+# ---------------------------------------------------------------- Gate 14E：页内个人信息卡片
+
+def member_card(viewer: dict[str, Any], target_id: int, room_key: str = "") -> dict[str, Any] | None:
+    """页内「个人信息卡片」：按调用者角色严格隐私分级。
+
+    - 普通用户查看他人：仅返回扁平卡通头像 / 古诗昵称 / 角色徽章 / 客户端类型徽章 / 在线状态 /
+      注册加入天数，绝不返回邮箱、流量、设备端口或封禁细节；
+    - 管理员查看任意成员：额外返回邮箱、本次 / 累计在线时长、累计流量、异常状态标签、
+      封禁状态与用户管理裂变树链接字段。
+    """
+    uid = int(target_id)
+    row = db.q1("SELECT * FROM users WHERE id = ?", (uid,))
+    if not row:
+        return None
+    is_admin_viewer = str(viewer.get("role") or "") == "admin"
+    is_self = int(viewer.get("id") or 0) == uid
+    name = _nickname(row)
+    is_admin = str(row.get("role") or "") == "admin"
+    device = db.q1(
+        "SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0 ORDER BY id DESC LIMIT 1",
+        (uid,),
+    )
+    channel = ""
+    try:
+        from . import user_admin
+
+        channel = user_admin._user_client_channel(row, device)  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        channel = str(row.get("active_channel") or "")
+    badge = channels.client_badge(channel)
+    online = False
+    try:
+        from . import user_admin
+
+        online = user_admin._is_online(device)  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        online = False
+    moment = db.now()
+    created = int(row.get("created_at") or 0)
+    joined_days = max(1, (moment - created) // 86400 + 1) if created else 1
+    kind, _target = parse_room(room_key)
+    can_mention = kind in {"global", "tree"} and not is_self and not moderation.is_banned(row)
+    card: dict[str, Any] = {
+        "user_id": uid,
+        "nickname": name,
+        "avatar_seed": avatar.seed_for(row),
+        "is_admin": is_admin,
+        "role_label": "管理员" if is_admin else "普通用户",
+        "client_channel": channel,
+        "client_label": badge["label"],
+        "client_kind": badge["kind"],
+        "online": bool(online),
+        "registered_at": created,
+        "joined_days": int(joined_days),
+        "is_self": is_self,
+        "viewer_is_admin": is_admin_viewer,
+        "can_mention": bool(can_mention),
+        "can_dm": bool(is_admin_viewer and not is_self),
+        "can_ban": bool(is_admin_viewer and not is_self and not is_admin),
+    }
+    if not is_admin_viewer:
+        # 严格隐私分级：普通用户不返回任何敏感字段
+        return card
+    # 管理员视角：完整字段（邮箱 / 在线时长 / 流量 / 异常标签 / 封禁状态）
+    try:
+        from . import anomaly, user_admin
+
+        duration = user_admin._duration_now(uid)  # noqa: SLF001
+        ban = moderation.ban_info(row, now=moment)
+        metrics = anomaly.gather_metrics(uid, now=moment)
+        tags = anomaly.rule_tags(uid, now=moment, metrics=metrics)
+        cached = anomaly.cached_ai(uid, now=moment) or {}
+        ai_tags = list(cached.get("tags") or [])
+    except Exception:  # noqa: BLE001 - 指标聚合失败不影响名片基础字段
+        duration = {"session_seconds": 0, "total_seconds": 0}
+        ban = moderation.ban_info(row, now=moment)
+        tags, ai_tags = [], []
+    card.update({
+        "email": str(row.get("email") or ""),
+        "session_seconds": int(duration.get("session_seconds") or 0),
+        "total_seconds": int(duration.get("total_seconds") or 0),
+        "total_online_seconds": int((device or {}).get("total_online_seconds") or 0),
+        "total_down_bytes": int((device or {}).get("total_down_bytes") or 0),
+        "session_down_bytes": tunnel_session_down(device) if device else 0,
+        "tags": tags,
+        "ai_tags": ai_tags,
+        "banned": bool(ban.get("banned")),
+        "ban": ban,
+        "users_link": f"/app/users#users-{uid}",
+    })
+    return card
+
+
+def tunnel_session_down(device: dict[str, Any] | None) -> int:
+    try:
+        from . import tunnel
+
+        return int(tunnel.session_down_bytes(device) if device else 0)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 # ---------------------------------------------------------------- 会话列表
@@ -221,6 +328,25 @@ def _preview(msg: dict[str, Any] | None) -> str:
     return text[:60]
 
 
+def has_mention(user_id: int, room_key: str) -> bool:
+    """Gate 14E：该会话未读消息中是否存在 @ 当前用户 的消息（打开已读后自动清除）。"""
+    uid = int(user_id)
+    mark = _read_mark(uid, room_key)
+    rows = db.q(
+        "SELECT mentions_json FROM chat_messages WHERE room_key = ? AND id > ?"
+        " AND sender_id != ? AND deleted = 0 AND mentions_json != '[]' AND mentions_json != ''",
+        (room_key, mark, uid),
+    )
+    for row in rows:
+        try:
+            ids = json.loads(str(row.get("mentions_json") or "[]"))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(ids, list) and uid in [int(x) for x in ids if str(x).lstrip("-").isdigit()]:
+            return True
+    return False
+
+
 def _room_entry(user: dict[str, Any], room_key: str, name: str, kind: str,
                 *, member_count: int, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     last = _last_message(room_key)
@@ -231,8 +357,10 @@ def _room_entry(user: dict[str, Any], room_key: str, name: str, kind: str,
         "name": name,
         "avatar_hue": avatar_hue(name),
         "avatar_initial": name[:1],
+        "avatar_seed": f"room-{kind}-{hashlib.sha256(room_key.encode()).hexdigest()[:10]}",
         "member_count": int(member_count),
         "unread": unread_count(uid, room_key),
+        "has_mention": has_mention(uid, room_key),
         "last_message": _preview(last),
         "last_sender_id": int((last or {}).get("sender_id") or 0),
         "last_at": int((last or {}).get("created_at") or 0),
@@ -269,6 +397,7 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
                 "peer_nickname": _nickname(row),
                 "peer_email": str(row.get("email") or ""),
                 "peer_banned": moderation.is_banned(row),
+                "avatar_seed": avatar.seed_for(row),
             })
             entry["_sort"] = entry["last_at"] or int(row.get("created_at") or 0)
             dm_items.append(entry)
@@ -284,6 +413,7 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
         entries.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2, extra={
             "peer_id": int(admin_row["id"]),
             "peer_nickname": _nickname(admin_row),
+            "avatar_seed": avatar.seed_for(admin_row),
         }))
     else:
         entries.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2))
@@ -319,6 +449,58 @@ def total_unread(user: dict[str, Any]) -> int:
 
 # ---------------------------------------------------------------- 消息读写
 
+def _parse_mentions(raw: Any) -> list[int]:
+    if isinstance(raw, list):
+        items = raw
+    else:
+        try:
+            items = json.loads(str(raw or "[]"))
+        except (TypeError, ValueError):
+            items = []
+    if not isinstance(items, list):
+        return []
+    out: list[int] = []
+    for value in items:
+        try:
+            uid = int(value)
+        except (TypeError, ValueError):
+            continue
+        if uid > 0 and uid not in out:
+            out.append(uid)
+    return out
+
+
+def _quote_summary(row: dict[str, Any]) -> str:
+    if int(row.get("deleted") or 0):
+        return "原消息已撤回"
+    if str(row.get("msg_type") or "") == "image":
+        return "[图片]"
+    text = str(row.get("content") or "").replace("\n", " ").strip()
+    return text[:60] or "（空消息）"
+
+
+def _reply_payload(room_key: str, reply_to: int, viewer: dict[str, Any]) -> dict[str, Any] | None:
+    """引用原消息摘要；原消息已撤回 / 删除时安全返回「原消息已撤回」，绝不泄露正文。"""
+    target = int(reply_to or 0)
+    if target <= 0:
+        return None
+    row = db.q1("SELECT * FROM chat_messages WHERE id = ?", (target,))
+    if not row or str(row.get("room_key") or "") != str(room_key):
+        return None
+    sender = db.q1("SELECT id, nickname, role FROM users WHERE id = ?",
+                   (int(row.get("sender_id") or 0),))
+    deleted = bool(int(row.get("deleted") or 0))
+    return {
+        "id": target,
+        "sender_id": int(row.get("sender_id") or 0),
+        "sender_nickname": _nickname(sender),
+        "sender_avatar_seed": avatar.seed_for(sender),
+        "summary": _quote_summary(row),
+        "deleted": deleted,
+        "is_self": int(row.get("sender_id") or 0) == int(viewer.get("id") or 0),
+    }
+
+
 def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
     uid = int(user["id"])
     sender_id = int(row.get("sender_id") or 0)
@@ -326,6 +508,9 @@ def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
     name = _nickname(sender)
     is_admin = str((sender or {}).get("role") or "") == "admin"
     deleted = bool(int(row.get("deleted") or 0))
+    reply_to = int(row.get("reply_to_msg_id") or 0)
+    reply = _reply_payload(str(row.get("room_key") or ""), reply_to, user) if reply_to else None
+    mentions = [] if deleted else _parse_mentions(row.get("mentions_json"))
     return {
         "id": int(row["id"]),
         "room_key": str(row.get("room_key") or ""),
@@ -334,6 +519,7 @@ def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
         "sender_is_admin": is_admin,
         "sender_avatar_hue": avatar_hue(name),
         "sender_avatar_initial": name[:1],
+        "sender_avatar_seed": avatar.seed_for(sender),
         "is_self": sender_id == uid,
         "msg_type": "text" if deleted else str(row.get("msg_type") or "text"),
         "content": "" if deleted else str(row.get("content") or ""),
@@ -341,8 +527,45 @@ def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
         "media_storage": "" if deleted else str(row.get("media_storage") or "local"),
         "media_mime": "" if deleted else str(row.get("media_mime") or ""),
         "deleted": deleted,
+        "reply_to_msg_id": 0 if (deleted or reply is None) else reply_to,
+        "reply": None if deleted else reply,
+        "mentions": mentions,
         "created_at": int(row.get("created_at") or 0),
     }
+
+
+def resolve_mentions(user: dict[str, Any], room_key: str, text: str,
+                     hints: list[int] | None = None) -> list[int]:
+    """解析并校验消息中的 @ 群成员：仅保留当前房间有效成员（排除封禁与自己）。
+
+    - 群聊（global / tree）按成员古诗昵称匹配正文中的 `@昵称`（最长昵称优先，避免前缀误匹配）；
+    - 私聊（dm）不记录 @ 提及；
+    - 客户端可附带被 @ 的 user_id 提示列表（hints），仍必须通过房间成员校验。
+    """
+    kind, _target = parse_room(room_key)
+    if kind not in {"global", "tree"}:
+        return []
+    members = room_members(user, room_key)
+    me = int(user["id"])
+    valid: dict[int, str] = {}
+    for item in members:
+        uid = int(item["user_id"])
+        if uid == me or item.get("banned"):
+            continue
+        valid[uid] = str(item.get("nickname") or "")
+    found: list[int] = []
+    body = str(text or "")
+    for uid, nick in sorted(valid.items(), key=lambda kv: len(kv[1]), reverse=True):
+        if nick and f"@{nick}" in body and uid not in found:
+            found.append(uid)
+    for hint in (hints or []):
+        try:
+            hid = int(hint)
+        except (TypeError, ValueError):
+            continue
+        if hid in valid and hid not in found:
+            found.append(hid)
+    return found
 
 
 def list_messages(user: dict[str, Any], room_key: str, *, before_id: int = 0,
@@ -367,8 +590,9 @@ def list_messages(user: dict[str, Any], room_key: str, *, before_id: int = 0,
 
 def send_message(user: dict[str, Any], room_key: str, *, msg_type: str = "text",
                  content: str = "", media_key: str = "", media_storage: str = "",
-                 media_mime: str = "") -> dict[str, Any]:
-    """发送消息：权限校验 + 封禁拦截 + 限频（每分钟 ≤ 20 条）+ 落库。"""
+                 media_mime: str = "", reply_to: int = 0,
+                 mentions: list[int] | None = None) -> dict[str, Any]:
+    """发送消息：权限校验 + 封禁拦截 + 限频（每分钟 ≤ 20 条）+ 引用 / @ 校验 + 落库。"""
     if moderation.is_banned(user):
         raise PermissionError("账号已被封禁，无法发送消息")
     if not can_access(user, room_key):
@@ -389,11 +613,21 @@ def send_message(user: dict[str, Any], room_key: str, *, msg_type: str = "text",
     if not security.limiter.allow("chat-send", str(uid), RATE_LIMIT_PER_MINUTE, 60):
         raise RuntimeError("发送过于频繁，请稍后再试（每分钟最多 20 条）")
     stamp = db.now()
+    # Gate 14E：引用回复仅接受同房间有效消息（跨房间 / 不存在一律忽略为 0）
+    reply_id = 0
+    if int(reply_to or 0) > 0:
+        target_row = db.q1(
+            "SELECT id, room_key FROM chat_messages WHERE id = ?", (int(reply_to),))
+        if target_row and str(target_row.get("room_key") or "") == str(room_key):
+            reply_id = int(target_row["id"])
+    mention_ids = resolve_mentions(user, room_key, text, mentions) if kind == "text" else []
     msg_id = db.ex(
         "INSERT INTO chat_messages(room_key, sender_id, msg_type, content, media_key,"
-        " media_storage, media_mime, deleted, created_at) VALUES (?,?,?,?,?,?,?,0,?)",
+        " media_storage, media_mime, deleted, reply_to_msg_id, mentions_json, created_at)"
+        " VALUES (?,?,?,?,?,?,?,0,?,?,?)",
         (room_key, uid, kind, text, str(media_key or "")[:200],
-         str(media_storage or "local"), str(media_mime or "")[:64], stamp),
+         str(media_storage or "local"), str(media_mime or "")[:64],
+         reply_id, json.dumps(mention_ids), stamp),
     )
     row = db.q1("SELECT * FROM chat_messages WHERE id = ?", (int(msg_id),))
     # 发送者自动已读

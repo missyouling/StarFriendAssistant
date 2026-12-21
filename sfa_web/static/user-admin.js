@@ -68,6 +68,22 @@
     return '<span class="badge client-badge ' + kind + '">' + esc(text) + '</span>';
   }
 
+  /* Gate 14E：本地确定性扁平卡通 SVG 头像（与聊天全站统一，零外部 CDN） */
+  function avatarSeed(seed, fallbackName) {
+    var s = String(seed || '').trim();
+    if (/^[A-Za-z0-9_-]{1,64}$/.test(s)) { return s; }
+    var code = 0;
+    var text = String(fallbackName || 'guest');
+    for (var i = 0; i < text.length; i++) { code = (code * 31 + text.charCodeAt(i)) % 999999; }
+    return 'guest-' + code;
+  }
+
+  function avatarImg(seed, fallbackName, cls) {
+    var s = avatarSeed(seed, fallbackName);
+    return '<img class="user-avatar ' + (cls || '') + '" src="/api/v1/avatar/' +
+      encodeURIComponent(s) + '.svg" alt="">';
+  }
+
   var root = $('usersRoot');
   if (!root) { return; }
   var meId = Number(root.getAttribute('data-me-id') || 0);
@@ -154,11 +170,16 @@
     body.innerHTML = items.map(function (it) {
       return '<tr class="user-row' + (it.banned ? ' banned' : '') + '" data-user-id="' + it.id + '">' +
         '<td class="user-cell">' +
-          '<div class="user-ident">' +
-            '<b class="user-nick">' + esc(it.nickname || '未命名') + '</b>' +
-            clientBadge(it.channel, it.client_label) +
+          '<div class="user-cell-main">' +
+            avatarImg(it.avatar_seed, it.nickname || it.email) +
+            '<div class="user-cell-text">' +
+              '<div class="user-ident">' +
+                '<b class="user-nick">' + esc(it.nickname || '未命名') + '</b>' +
+                clientBadge(it.channel, it.client_label) +
+              '</div>' +
+              '<div class="user-mail">' + esc(it.email) + '</div>' +
+            '</div>' +
           '</div>' +
-          '<div class="user-mail">' + esc(it.email) + '</div>' +
         '</td>' +
         '<td class="user-status-cell">' +
           '<div class="user-status-row">' + statusHtml(it) + '</div>' +
@@ -277,6 +298,7 @@
     return '<div class="node-tree-branch" data-depth="' + depth + '">' +
       '<button class="' + cls + '" type="button" data-tree-node="' + node.user_id + '">' +
         dots +
+        avatarImg(node.avatar_seed, node.nickname || node.email) +
         '<span class="node-tree-name">' + esc(node.nickname || '未命名') + '</span>' +
         (node.is_admin ? '<span class="node-admin-mark">管理员</span>' : '') +
         badge +
@@ -333,6 +355,7 @@
     if (!children.length) { return '<p class="hint">暂无下游邀请用户</p>'; }
     return '<div class="ud-downstream">' + children.map(function (child) {
       return '<button class="ud-downstream-item" type="button" data-user-open="' + child.user_id + '">' +
+        avatarImg(child.avatar_seed, child.nickname || child.email) +
         '<span class="ud-down-name">' + esc(child.nickname || '未命名') + '</span>' +
         '<span class="ud-down-mail">' + esc(child.email) + '</span>' +
         clientBadge(child.channel, child.client_label) +
@@ -392,12 +415,15 @@
 
     var html = '';
     html += '<div class="ud-section ud-identity">';
-    html += '<div class="ud-ident-row">' +
-      '<span class="badge ' + (user.is_admin ? 'gold' : '') + '">' + (user.is_admin ? '管理员' : '普通用户') + '</span>' +
-      clientBadge(client.channel, client.label) +
-      (d.online ? '<span class="badge online"><span class="dot"></span>在线</span>' : '<span class="badge">离线</span>') +
-      (ban.banned ? '<span class="badge danger">已封禁' + (ban.permanent ? ' · 永久' : '') + '</span>' : '') +
-      '</div>';
+    html += '<div class="ud-identity-top">' +
+      avatarImg(user.avatar_seed, user.nickname || user.email, 'ud-avatar') +
+      '<div class="ud-ident-row">' +
+        '<span class="badge ' + (user.is_admin ? 'gold' : '') + '">' + (user.is_admin ? '管理员' : '普通用户') + '</span>' +
+        clientBadge(client.channel, client.label) +
+        (d.online ? '<span class="badge online"><span class="dot"></span>在线</span>' : '<span class="badge">离线</span>') +
+        (ban.banned ? '<span class="badge danger">已封禁' + (ban.permanent ? ' · 永久' : '') + '</span>' : '') +
+      '</div>' +
+    '</div>';
     html += '<div class="ud-meta-line"><span>允许通道</span><b>' + esc(user.allowed_channel_label || '通用') + '</b></div>';
     html += '<div class="ud-meta-line"><span>注册时间</span><b>' + esc(fmtDate(user.created_at, true)) + '</b></div>';
     html += '<div class="ud-meta-line"><span>最近登录</span><b>' + esc(fmtDate(user.last_login_at, true)) + '</b></div>';

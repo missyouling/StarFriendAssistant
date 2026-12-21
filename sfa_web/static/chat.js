@@ -1,9 +1,10 @@
-/* Gate 14B · 聊天交流（微信 PC 风双栏实时聊天）
- *  - 左侧会话栏：搜索、头像、最后消息预览、时间与未读红点；
- *  - 右侧消息流：日期分隔、气泡左右对齐、图片灯箱、向上滚动分页加载历史；
- *  - 底部输入栏：常用表情 + 图片上传 + Ctrl+V 粘贴截图 + Enter 发送 / Shift+Enter 换行；
+/* Gate 14B/14D/14E · 聊天交流（微信 PC 风双栏实时聊天）
+ *  - 左侧会话栏：搜索、扁平卡通 SVG 头像、最后消息预览、时间、未读红点与 [有人@我] 提醒；
+ *  - 右侧消息流：日期分隔、气泡左右对齐、图片灯箱、引用块定位高亮、向上滚动分页加载历史；
+ *  - 右侧滑出群成员栏（240px，含搜索成员，隐藏滚动条，自动排除已封禁成员）+ 页内个人信息卡片；
+ *  - 底部输入栏：表情 + 图片上传 + Ctrl+V 粘贴截图 + @群成员候选浮层 + 引用预览条 + Enter 发送；
+ *  - 向上翻历史（距底部 > 80px）时新消息不强行拉底，右下角浮现「↓ N 条新消息」胶囊；
  *  - WebSocket /ws/chat 实时推送新消息与未读红点，断线自动重连；
- *  - 普通用户视角彻底隐藏他人邮箱；管理员可查看成员、跳转用户管理、撤回任意消息；
  *  - 外置脚本，遵守 CSP script-src 'self'；零内联脚本 / 零 onclick / 零 window.confirm。
  */
 (function () {
@@ -40,6 +41,7 @@
 
   var meId = Number(root.getAttribute('data-me-id') || 0);
   var meAdmin = root.getAttribute('data-me-admin') === '1';
+  var NEW_MSG_THRESHOLD = 80;
   var state = {
     rooms: [],
     room: '',
@@ -50,11 +52,17 @@
     emojis: [],
     members: [],
     membersOpen: false,
+    membersQuery: '',
     search: '',
     ws: null,
     retryTimer: null,
     pendingImage: null,
-    sending: false
+    sending: false,
+    replyTo: null,
+    pendingNew: 0,
+    mentionState: { open: false, start: 0, query: '', index: 0, items: [] },
+    card: null,
+    cardLoading: false
   };
 
   /* ---------------------------------------------------------------- 工具 */
@@ -95,11 +103,38 @@
     return (d.getMonth() + 1) + '/' + d.getDate();
   }
 
-  function avatarHtml(name, hue, cls) {
-    var h = Number(hue) || 0;
-    var initial = String(name || '?').slice(0, 1);
-    return '<span class="chat-avatar ' + (cls || '') + '" style="--avatar-hue:' + h + '">' +
-      esc(initial) + '</span>';
+  function fmtDuration(seconds) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0));
+    var days = Math.floor(s / 86400);
+    var h = Math.floor((s % 86400) / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var sec = s % 60;
+    if (days > 0) { return days + ' 天 ' + pad2(h) + ':' + pad2(m) + ':' + pad2(sec); }
+    return pad2(h) + ':' + pad2(m) + ':' + pad2(sec);
+  }
+
+  function fmtBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) { return n.toFixed(0) + ' B'; }
+    if (n < 1024 * 1024) { return (n / 1024).toFixed(1) + ' KB'; }
+    if (n < 1024 * 1024 * 1024) { return (n / 1024 / 1024).toFixed(2) + ' MB'; }
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+
+  /* 扁平卡通 SVG 头像：/api/v1/avatar/<seed>.svg（本地确定性，零外部 CDN） */
+  function avatarSeed(seed, fallbackName) {
+    var s = String(seed || '').trim();
+    if (/^[A-Za-z0-9_-]{1,64}$/.test(s)) { return s; }
+    var code = 0;
+    var text = String(fallbackName || 'guest');
+    for (var i = 0; i < text.length; i++) { code = (code * 31 + text.charCodeAt(i)) % 999999; }
+    return 'guest-' + code;
+  }
+
+  function avatarImg(seed, name, cls) {
+    var s = avatarSeed(seed, name);
+    return '<img class="chat-avatar chat-avatar-img ' + (cls || '') + '" src="/api/v1/avatar/' +
+      encodeURIComponent(s) + '.svg" alt="">';
   }
 
   function isMobile() {
@@ -128,16 +163,18 @@
       var preview = r.last_message || (r.kind === 'global' ? '全员交流群' :
         (r.kind === 'tree' ? '裂变层级群' : '点击开始私聊'));
       var badge = unread > 0 ? '<span class="chat-unread-dot">' + (unread > 99 ? '99+' : unread) + '</span>' : '';
+      var mentionTag = (r.has_mention && unread > 0)
+        ? '<span class="chat-mention-tag">[有人@我]</span>' : '';
       var pin = r.pinned ? '<span class="chat-pin">置顶</span>' : '';
       var nameLine = esc(r.name || '会话');
       return '<button class="chat-room' + (on ? ' on' : '') + '" type="button" role="option" ' +
         'aria-selected="' + (on ? 'true' : 'false') + '" data-room="' + esc(r.room_key) + '">' +
-        avatarHtml(r.avatar_initial || r.name, r.avatar_hue) +
+        avatarImg(r.avatar_seed, r.name || r.avatar_initial) +
         '<span class="chat-room-main">' +
           '<span class="chat-room-top"><span class="chat-room-name">' + nameLine + '</span>' +
             '<span class="chat-room-time">' + esc(fmtRoomTime(r.last_at)) + '</span></span>' +
           '<span class="chat-room-bottom"><span class="chat-room-preview">' + esc(preview) + '</span>' +
-            pin + badge + '</span>' +
+            mentionTag + pin + badge + '</span>' +
         '</span>' +
       '</button>';
     }).join('');
@@ -159,6 +196,13 @@
     badge.textContent = n > 99 ? '99+' : String(n);
   }
 
+  function paintMeAvatar() {
+    var host = $('chatMeAvatar');
+    if (!host) { return; }
+    var seed = host.getAttribute('data-seed') || '';
+    host.innerHTML = avatarImg(seed, host.textContent || '我');
+  }
+
   function loadRooms() {
     return api('/api/v1/chat/rooms').then(function (r) {
       var d = r.body || {};
@@ -167,7 +211,13 @@
       state.emojis = d.emojis || [];
       paintRooms();
       paintRailBadge();
-      if (d.me && $('chatMeName')) { $('chatMeName').textContent = d.me.nickname || '我'; }
+      if (d.me) {
+        if ($('chatMeName')) { $('chatMeName').textContent = d.me.nickname || '我'; }
+        if ($('chatMeAvatar') && d.me.avatar_seed) {
+          $('chatMeAvatar').setAttribute('data-seed', d.me.avatar_seed);
+          paintMeAvatar();
+        }
+      }
       paintEmojiPanel();
     }).catch(function () {});
   }
@@ -180,6 +230,11 @@
     return null;
   }
 
+  function isGroupRoom() {
+    var kind = (state.roomInfo && state.roomInfo.kind) || '';
+    return kind === 'global' || kind === 'tree';
+  }
+
   function openRoom(key) {
     if (!key) { return; }
     state.room = key;
@@ -187,7 +242,13 @@
     state.messages = [];
     state.hasMore = false;
     state.members = [];
-    state.membersOpen = false;
+    state.membersQuery = '';
+    state.pendingNew = 0;
+    clearReply();
+    closeMentionPop();
+    closeMemberCard();
+    setMembersOpen(false, true);
+    hideNewPill();
     var empty = $('chatEmptyState');
     var conv = $('chatConv');
     if (empty) { empty.hidden = true; }
@@ -216,9 +277,9 @@
       membersBtn.setAttribute('aria-expanded', 'false');
       membersBtn.textContent = info.kind === 'dm' ? '群成员' : ('群成员 (' + Number(info.member_count || 0) + ')');
     }
-    if ($('chatMembers')) { $('chatMembers').hidden = true; }
     paintRooms();
     if ($('chatMessages')) { $('chatMessages').innerHTML = '<p class="chat-empty">正在读取消息…</p>'; }
+    if (info.kind === 'global' || info.kind === 'tree') { loadMembers(); }
     loadMessages(key, 0).then(function () {
       markRead();
       if (isMobile()) { document.body.classList.add('chat-conv-open'); }
@@ -234,11 +295,30 @@
     return '/api/v1/chat/media/' + String(msg.media_key || '').split('/').map(encodeURIComponent).join('/');
   }
 
-  /* Gate 14D：微信 PC 端消息气泡
+  /* Gate 14D/14E：微信 PC 端消息气泡
    *  - 自己：头像最右、气泡在头像左侧；对方：头像最左、气泡在头像右侧（群聊气泡上方轻显古诗昵称）；
-   *  - 时间改为居中浅灰时间条（相近 5 分钟内连续消息不重复刷时间戳）；
-   *  - 每条消息不再常驻时间/撤回文字，撤回按钮仅在悬停消息行时于气泡外侧轻显。 */
+   *  - 时间居中浅灰时间条（相近 5 分钟内连续消息不重复刷时间戳）；
+   *  - 悬停消息行显示「引用 / 撤回」操作；引用块内嵌气泡顶部并可点击定位原消息。 */
   var TIME_MERGE_SECONDS = 300;
+
+  function highlightMentions(escaped) {
+    return String(escaped || '').replace(/@([\u4e00-\u9fffA-Za-z0-9_]{2,12})/g,
+      '<span class="chat-at">@$1</span>');
+  }
+
+  function quoteHtml(msg) {
+    var q = msg && msg.reply;
+    if (!q) { return ''; }
+    var deleted = !!q.deleted;
+    var summary = deleted ? '原消息已撤回'
+      : (q.msg_type === 'image' ? '[图片]' : String(q.summary || ''));
+    return '<button class="chat-quote' + (deleted ? ' chat-quote-deleted' : '') +
+      '" type="button" data-quote-target="' + Number(q.id) + '"' +
+      (deleted ? ' disabled' : '') + '>' +
+      '<span class="chat-quote-name">' + esc(q.sender_nickname || '') + '</span>' +
+      '<span class="chat-quote-text">' + esc(summary) + '</span>' +
+      '</button>';
+  }
 
   function messageHtml(msg, prev, roomKind) {
     var out = '';
@@ -255,10 +335,12 @@
     var deleted = !!msg.deleted;
     var adminTag = msg.sender_is_admin ? '<span class="chat-admin-tag">管理员</span>' : '';
     var showName = !self && roomKind !== 'dm';
+    var cardAttrs = ' data-card-user="' + Number(msg.sender_id) + '"';
     var nameHtml = showName
-      ? '<div class="chat-bubble-name"><span class="chat-sender">' + esc(msg.sender_nickname || '') +
-        adminTag + '</span></div>'
+      ? '<div class="chat-bubble-name"><button class="chat-sender" type="button"' + cardAttrs +
+        ' title="查看成员名片">' + esc(msg.sender_nickname || '') + adminTag + '</button></div>'
       : '';
+    var quote = deleted ? '' : quoteHtml(msg);
     var body = '';
     if (deleted) {
       body = '<span class="chat-deleted">该消息已撤回</span>';
@@ -267,21 +349,26 @@
       body = '<button class="chat-img-btn" type="button" data-lightbox="' + esc(url) + '" aria-label="查看图片">' +
         '<img class="chat-img" src="' + esc(url) + '" alt="聊天图片" loading="lazy"></button>';
     } else {
-      body = '<span class="chat-text">' + esc(msg.content || '').replace(/\n/g, '<br>') + '</span>';
+      body = '<span class="chat-text">' + highlightMentions(esc(msg.content || '')).replace(/\n/g, '<br>') + '</span>';
     }
+    var quoteBtn = deleted ? ''
+      : '<button class="chat-reply-btn" type="button" data-reply-msg="' + Number(msg.id) +
+        '" title="引用回复" aria-label="引用回复">引用</button>';
     var delBtn = (meAdmin && !deleted)
       ? '<button class="chat-del-btn" type="button" data-del-msg="' + Number(msg.id) +
         '" title="撤回消息" aria-label="撤回消息">撤回</button>'
       : '';
-    var avatar = avatarHtml(msg.sender_avatar_initial || msg.sender_nickname, msg.sender_avatar_hue);
-    // DOM 顺序：对方 [头像][气泡][撤回]；自己 row-reverse 下 [头像][气泡][撤回] → 头像最右、气泡居中、撤回在气泡左侧
+    var avatar = '<button class="chat-avatar-btn" type="button"' + cardAttrs +
+      ' title="查看成员名片" aria-label="查看成员名片">' +
+      avatarImg(msg.sender_avatar_seed, msg.sender_nickname) + '</button>';
+    // DOM 顺序：对方 [头像][气泡][操作]；自己 row-reverse 下 [头像][气泡][操作] → 头像最右、气泡居中、操作在气泡左侧
     return out + '<div class="chat-msg' + (self ? ' self' : '') + '" data-msg-id="' + Number(msg.id) + '">' +
       avatar +
       '<div class="chat-bubble-wrap">' +
         nameHtml +
-        '<div class="chat-bubble">' + body + '</div>' +
+        '<div class="chat-bubble">' + quote + body + '</div>' +
       '</div>' +
-      delBtn +
+      quoteBtn + delBtn +
     '</div>';
   }
 
@@ -302,9 +389,34 @@
     if (more) { more.hidden = !state.hasMore; }
   }
 
-  function scrollToBottom() {
+  function isNearBottom() {
     var stream = $('chatStream');
-    if (stream) { stream.scrollTop = stream.scrollHeight; }
+    if (!stream) { return true; }
+    return stream.scrollHeight - stream.scrollTop - stream.clientHeight <= NEW_MSG_THRESHOLD;
+  }
+
+  function scrollToBottom(smooth) {
+    var stream = $('chatStream');
+    if (!stream) { return; }
+    if (smooth && stream.scrollTo) {
+      stream.scrollTo({ top: stream.scrollHeight, behavior: 'smooth' });
+    } else {
+      stream.scrollTop = stream.scrollHeight;
+    }
+    hideNewPill();
+  }
+
+  function hideNewPill() {
+    var pill = $('chatNewMsgPill');
+    if (pill) { pill.hidden = true; }
+    state.pendingNew = 0;
+  }
+
+  function showNewPill(count) {
+    var pill = $('chatNewMsgPill');
+    if (!pill) { return; }
+    pill.textContent = '↓ ' + count + ' 条新消息';
+    pill.hidden = false;
   }
 
   function loadMessages(roomKey, beforeId) {
@@ -330,7 +442,7 @@
         state.messages = items;
         state.hasMore = !!d.has_more;
         paintMessages();
-        scrollToBottom();
+        scrollToBottom(false);
       }
     }).catch(function () {});
   }
@@ -342,42 +454,108 @@
     loadMessages(state.room, firstId).then(function () { state.loadingMore = false; });
   }
 
-  function appendMessage(msg) {
+  function appendMessage(msg, opts) {
+    opts = opts || {};
     if (!msg || String(msg.room_key) !== state.room) { return; }
     for (var i = 0; i < state.messages.length; i++) {
       if (Number(state.messages[i].id) === Number(msg.id)) { return; }
     }
+    var stream = $('chatStream');
+    var near = isNearBottom();
+    var prevTop = stream ? stream.scrollTop : 0;
     state.messages.push(msg);
     paintMessages();
-    scrollToBottom();
+    if (msg.is_self || near || opts.forceBottom) {
+      scrollToBottom(false);
+      markRead();
+    } else {
+      if (stream) { stream.scrollTop = prevTop; }
+      state.pendingNew += 1;
+      showNewPill(state.pendingNew);
+    }
   }
 
   function replaceMessage(msg) {
     if (!msg) { return; }
     if (String(msg.room_key) !== state.room) { return; }
+    var stream = $('chatStream');
+    var prevTop = stream ? stream.scrollTop : 0;
+    var changed = false;
     for (var i = 0; i < state.messages.length; i++) {
       if (Number(state.messages[i].id) === Number(msg.id)) {
         state.messages[i] = msg;
-        paintMessages();
-        return;
+        changed = true;
       }
     }
+    if (!changed) { return; }
+    // 引用了被撤回消息的其他消息同步进入「原消息已撤回」安全态
+    if (msg.deleted) {
+      for (var j = 0; j < state.messages.length; j++) {
+        var item = state.messages[j];
+        if (item.reply && Number(item.reply.id) === Number(msg.id)) {
+          item.reply = { id: Number(msg.id), sender_id: 0, sender_nickname: '',
+            sender_avatar_seed: '', summary: '原消息已撤回', deleted: true, is_self: false };
+        }
+      }
+    }
+    paintMessages();
+    if (stream) { stream.scrollTop = prevTop; }
   }
 
   function markRead() {
     if (!state.room || !state.messages.length) { return; }
     var lastId = state.messages[state.messages.length - 1].id;
     var info = findRoom(state.room);
-    if (info && Number(info.unread || 0) === 0) { return; }
+    if (info && Number(info.unread || 0) === 0 && !info.has_mention) { return; }
     api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/read', {
       method: 'POST', body: { last_id: Number(lastId) }
     }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) { return; }
-      if (info) { info.unread = 0; }
+      if (info) { info.unread = 0; info.has_mention = false; }
       paintRooms();
       paintRailBadge();
     }).catch(function () {});
+  }
+
+  /* ---------------------------------------------------------------- 引用回复 */
+  function replyPreview(msg) {
+    if (!msg) { return ''; }
+    var summary = msg.msg_type === 'image' ? '[图片]'
+      : String(msg.content || '').replace(/\n/g, ' ').slice(0, 48);
+    return '回复 ' + (msg.sender_nickname || '') + '：' + (summary || '[图片]');
+  }
+
+  function setReply(msg) {
+    if (!msg || msg.deleted) { return; }
+    state.replyTo = msg;
+    var bar = $('chatReplyBar');
+    var text = $('chatReplyText');
+    if (text) { text.textContent = replyPreview(msg); }
+    if (bar) { bar.hidden = false; }
+    var input = $('chatInput');
+    if (input) { input.focus(); }
+  }
+
+  function clearReply() {
+    state.replyTo = null;
+    var bar = $('chatReplyBar');
+    if (bar) { bar.hidden = true; }
+  }
+
+  function scrollToMessage(msgId) {
+    var host = $('chatMessages');
+    if (!host) { return; }
+    var target = host.querySelector('.chat-msg[data-msg-id="' + Number(msgId) + '"]');
+    if (!target) { return; }
+    try {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch (e) { target.scrollIntoView(); }
+    target.classList.remove('chat-msg-flash');
+    // 触发重排以便重复点击也能重新播放高亮
+    void target.offsetWidth;
+    target.classList.add('chat-msg-flash');
+    window.setTimeout(function () { target.classList.remove('chat-msg-flash'); }, 1500);
   }
 
   /* ---------------------------------------------------------------- 发送 */
@@ -393,14 +571,33 @@
     setComposerHint('');
   }
 
+  function textMentions(text) {
+    // 由正文解析被 @ 的当前群成员（后端仍做房间成员校验）
+    var ids = [];
+    var body = String(text || '');
+    for (var i = 0; i < state.members.length; i++) {
+      var m = state.members[i];
+      if (!m || m.banned || Number(m.user_id) === meId) { continue; }
+      if (m.nickname && body.indexOf('@' + m.nickname) >= 0 && ids.indexOf(Number(m.user_id)) < 0) {
+        ids.push(Number(m.user_id));
+      }
+    }
+    return ids;
+  }
+
   function sendText() {
     var input = $('chatInput');
     if (!input || state.sending || !state.room) { return; }
     var text = input.value.trim();
     if (!text) { return; }
     state.sending = true;
+    var payload = {
+      msg_type: 'text', content: text,
+      reply_to: state.replyTo ? Number(state.replyTo.id) : 0,
+      mentions: textMentions(text)
+    };
     api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/messages', {
-      method: 'POST', body: { msg_type: 'text', content: text }
+      method: 'POST', body: payload
     }).then(function (r) {
       state.sending = false;
       var d = r.body || {};
@@ -411,7 +608,9 @@
       input.value = '';
       autoGrow();
       resetComposerHint();
-      appendMessage(d.message);
+      clearReply();
+      closeMentionPop();
+      appendMessage(d.message, { forceBottom: true });
     }).catch(function () {
       state.sending = false;
       setComposerHint('网络异常，发送未完成', 'err');
@@ -436,7 +635,8 @@
       return api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/messages', {
         method: 'POST',
         body: { msg_type: 'image', content: '', media_key: d.media_key,
-                media_storage: d.media_storage, media_mime: d.media_mime }
+                media_storage: d.media_storage, media_mime: d.media_mime,
+                reply_to: state.replyTo ? Number(state.replyTo.id) : 0 }
       }).then(function (r2) {
         var d2 = r2.body || {};
         if (!d2.ok) {
@@ -444,7 +644,8 @@
           return;
         }
         resetComposerHint();
-        appendMessage(d2.message);
+        clearReply();
+        appendMessage(d2.message, { forceBottom: true });
       });
     }).catch(function () {
       setComposerHint('网络异常，图片未发送', 'err');
@@ -467,6 +668,7 @@
     if (!panel) { return; }
     var open = typeof force === 'boolean' ? force : panel.hidden;
     panel.hidden = !open;
+    if (open) { closeMentionPop(); }
     if ($('btnChatEmoji')) { $('btnChatEmoji').classList.toggle('on', open); }
   }
 
@@ -478,45 +680,348 @@
     autoGrow();
   }
 
-  /* ---------------------------------------------------------------- 群成员 */
+  /* ---------------------------------------------------------------- @群成员候选浮层 */
+  function closeMentionPop() {
+    var pop = $('chatMentionPop');
+    if (pop) { pop.hidden = true; }
+    state.mentionState.open = false;
+    state.mentionState.items = [];
+    state.mentionState.index = 0;
+  }
+
+  function paintMentionPop() {
+    var pop = $('chatMentionPop');
+    if (!pop) { return; }
+    var st = state.mentionState;
+    if (!st.open || !st.items.length) {
+      pop.hidden = true;
+      pop.innerHTML = '';
+      return;
+    }
+    pop.innerHTML = st.items.map(function (m, idx) {
+      return '<button class="chat-mention-item' + (idx === st.index ? ' on' : '') +
+        '" type="button" role="option" data-mention-id="' + Number(m.user_id) +
+        '" data-mention-name="' + esc(m.nickname || '') + '" aria-selected="' +
+        (idx === st.index ? 'true' : 'false') + '">' +
+        avatarImg(m.avatar_seed, m.nickname) +
+        '<span class="chat-mention-name">' + esc(m.nickname || '') + '</span>' +
+        (m.is_admin ? '<span class="chat-admin-tag">管理员</span>' : '') +
+        '</button>';
+    }).join('');
+    pop.hidden = false;
+  }
+
+  function updateMentionPop() {
+    var input = $('chatInput');
+    var pop = $('chatMentionPop');
+    if (!input || !pop) { return; }
+    if (!isGroupRoom()) { closeMentionPop(); return; }
+    var pos = typeof input.selectionStart === 'number' ? input.selectionStart : input.value.length;
+    var before = String(input.value || '').slice(0, pos);
+    var m = /@([^\s@]{0,16})$/.exec(before);
+    if (!m) { closeMentionPop(); return; }
+    var query = m[1] || '';
+    var start = pos - query.length - 1;
+    var kw = query.toLowerCase();
+    var items = state.members.filter(function (mem) {
+      if (!mem || mem.banned) { return false; }
+      if (!kw) { return true; }
+      return String(mem.nickname || '').toLowerCase().indexOf(kw) >= 0;
+    }).slice(0, 8);
+    if (!items.length) { closeMentionPop(); return; }
+    var st = state.mentionState;
+    st.open = true;
+    st.start = start;
+    st.query = query;
+    st.items = items;
+    if (st.index >= items.length) { st.index = 0; }
+    paintMentionPop();
+  }
+
+  function insertMention(member) {
+    if (!member) { return; }
+    var input = $('chatInput');
+    if (!input) { return; }
+    var value = String(input.value || '');
+    var pos = typeof input.selectionStart === 'number' ? input.selectionStart : value.length;
+    var st = state.mentionState;
+    var start = st.open ? st.start : value.lastIndexOf('@', Math.max(0, pos - 1));
+    if (start < 0 || start > pos) { start = pos; }
+    var token = '@' + (member.nickname || '') + ' ';
+    input.value = value.slice(0, start) + token + value.slice(pos);
+    var caret = start + token.length;
+    try { input.setSelectionRange(caret, caret); } catch (e) { /* 忽略 */ }
+    closeMentionPop();
+    input.focus();
+    autoGrow();
+  }
+
+  /* ---------------------------------------------------------------- 群成员栏（右侧滑出） + 名片 */
+  function setMembersOpen(open, silent) {
+    var panel = $('chatMembers');
+    state.membersOpen = !!open;
+    if ($('chatMembersBtn')) {
+      $('chatMembersBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if (!panel) { return; }
+    if (open) {
+      panel.hidden = false;
+      window.requestAnimationFrame(function () { panel.classList.add('open'); });
+    } else {
+      panel.classList.remove('open');
+      if (silent) {
+        panel.hidden = true;
+      } else {
+        window.setTimeout(function () {
+          if (!state.membersOpen) { panel.hidden = true; }
+        }, 220);
+      }
+    }
+  }
+
+  function loadMembers() {
+    if (!state.room) { return Promise.resolve(); }
+    return api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/members').then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) { return; }
+      state.members = d.members || [];
+      if ($('chatMembersCount')) { $('chatMembersCount').textContent = state.members.length + ' 人'; }
+      paintMembers();
+    }).catch(function () {});
+  }
+
   function paintMembers() {
     var host = $('chatMembersList');
     if (!host) { return; }
+    var kw = String(state.membersQuery || '').trim().toLowerCase();
+    var list = state.members.filter(function (m) {
+      if (!m || m.banned) { return false; }
+      if (!kw) { return true; }
+      return String(m.nickname || '').toLowerCase().indexOf(kw) >= 0;
+    });
     if (!state.members.length) {
       host.innerHTML = '<p class="chat-empty">暂无成员信息</p>';
       return;
     }
-    host.innerHTML = state.members.map(function (m) {
+    if (!list.length) {
+      host.innerHTML = '<p class="chat-empty">没有匹配的成员</p>';
+      return;
+    }
+    host.innerHTML = list.map(function (m) {
       var tags = '';
       if (m.is_admin) { tags += '<span class="chat-admin-tag">管理员</span>'; }
-      if (m.banned) { tags += '<span class="chat-banned-tag">已封禁</span>'; }
-      var clickable = meAdmin && !m.is_admin;
-      return '<button class="chat-member' + (clickable ? ' clickable' : '') + '" type="button"' +
-        (clickable ? (' data-member-id="' + Number(m.user_id) + '" data-member-name="' + esc(m.nickname) + '"') : '') +
-        (clickable ? '' : ' disabled') + '>' +
-        avatarHtml(m.avatar_initial || m.nickname, m.avatar_hue) +
+      return '<button class="chat-member" type="button" role="listitem" data-card-user="' +
+        Number(m.user_id) + '" title="查看成员名片">' +
+        avatarImg(m.avatar_seed, m.nickname) +
         '<span class="chat-member-name">' + esc(m.nickname) + '</span>' + tags +
         '</button>';
     }).join('');
   }
 
   function toggleMembers() {
-    var panel = $('chatMembers');
-    if (!panel || !state.room) { return; }
+    if (!state.room || (state.roomInfo && state.roomInfo.kind === 'dm')) { return; }
     var open = !state.membersOpen;
-    state.membersOpen = open;
-    panel.hidden = !open;
-    if ($('chatMembersBtn')) {
-      $('chatMembersBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
+    setMembersOpen(open, false);
     if (open) {
-      api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/members').then(function (r) {
-        var d = r.body || {};
-        if (!d.ok) { return; }
-        state.members = d.members || [];
-        if ($('chatMembersCount')) { $('chatMembersCount').textContent = state.members.length + ' 人'; }
-        paintMembers();
-      }).catch(function () {});
+      loadMembers();
+      var input = $('chatMembersSearch');
+      if (input) { input.value = ''; state.membersQuery = ''; }
+    }
+  }
+
+  /* ---------------------------------------------------------------- 页内个人信息卡片 */
+  function closeMemberCard() {
+    var card = $('chatMemberCard');
+    var mask = $('chatMemberCardMask');
+    if (card) { card.hidden = true; }
+    if (mask) { mask.hidden = true; }
+    state.card = null;
+    state.cardLoading = false;
+  }
+
+  function cardBadges(c) {
+    var parts = [];
+    parts.push('<span class="badge ' + (c.is_admin ? 'gold' : '') + '">' + esc(c.role_label || '') + '</span>');
+    parts.push('<span class="badge client-badge ' + esc(c.client_kind || 'none') + '">' +
+      esc(c.client_label || '未绑定') + '</span>');
+    if (c.online) {
+      parts.push('<span class="badge online"><span class="dot"></span>在线</span>');
+    } else {
+      parts.push('<span class="badge">离线</span>');
+    }
+    return parts.join('');
+  }
+
+  function memberCardHtml(c) {
+    if (!c) { return '<p class="hint">正在读取名片…</p>'; }
+    var html = '';
+    html += '<div class="chat-card-head">' +
+      '<span class="chat-card-avatar">' + avatarImg(c.avatar_seed, c.nickname) + '</span>' +
+      '<div class="chat-card-ident"><b class="chat-card-name">' + esc(c.nickname || '未命名') + '</b>' +
+      '<div class="chat-card-sub">' + cardBadges(c) + '</div></div></div>';
+    html += '<div class="chat-card-meta">' +
+      '<div><span>加入天数</span><b>' + Number(c.joined_days || 1) + ' 天</b></div>' +
+      (c.is_admin_viewer ? '' :
+        '<div><span>当前会话</span><b>' + (isGroupRoom() ? '群聊' : '私聊') + '</b></div>') +
+    '</div>';
+    if (c.viewer_is_admin) {
+      html += '<div class="chat-card-meta">' +
+        '<div class="wide"><span>邮箱</span><b>' + esc(c.email || '—') + '</b></div>' +
+        '<div><span>本次在线</span><b>' + esc(fmtDuration(c.session_seconds)) + '</b></div>' +
+        '<div><span>累计在线</span><b>' + esc(fmtDuration(c.total_seconds)) + '</b></div>' +
+        '<div><span>累计流量</span><b>' + esc(fmtBytes(c.total_down_bytes)) + '</b></div>' +
+        '<div><span>封禁状态</span><b>' + (c.banned ? '封禁中' : '正常') + '</b></div>' +
+      '</div>';
+      var tagHtml = '';
+      (c.tags || []).forEach(function (t) {
+        var cls = t.level === 'danger' ? 'danger' : 'gold';
+        tagHtml += '<span class="badge tag-pill ' + cls + '">' + esc(t.label || t.key || '') + '</span>';
+      });
+      (c.ai_tags || []).forEach(function (label) {
+        tagHtml += '<span class="badge tag-pill ai">AI · ' + esc(label) + '</span>';
+      });
+      html += '<div class="chat-card-tags"><span class="chat-card-label">异常状态标签</span>' +
+        (tagHtml || '<span class="hint">暂无异常标签</span>') + '</div>';
+    }
+    html += '<div class="chat-card-actions">';
+    if (c.can_mention) {
+      html += '<button class="btn primary-solid sm" type="button" data-card-mention="' +
+        Number(c.user_id) + '" data-card-nick="' + esc(c.nickname || '') + '">@TA</button>';
+    }
+    if (c.can_dm) {
+      html += '<button class="btn ghost sm" type="button" data-card-dm="' + Number(c.user_id) + '">发私聊</button>';
+    }
+    if (c.can_ban && !c.banned) {
+      html += '<button class="btn danger sm" type="button" data-card-ban="' + Number(c.user_id) +
+        '" data-card-nick="' + esc(c.nickname || '') + '">封禁</button>';
+    }
+    if (c.banned && c.can_ban) {
+      html += '<button class="btn primary-solid sm" type="button" data-card-unban="' + Number(c.user_id) +
+        '" data-card-nick="' + esc(c.nickname || '') + '">启封</button>';
+    }
+    html += '</div>';
+    if (c.viewer_is_admin && c.users_link) {
+      html += '<a class="chat-card-link" href="' + esc(c.users_link) + '">在用户管理中查看裂变树</a>';
+    }
+    return html;
+  }
+
+  function paintMemberCard() {
+    var body = $('chatMemberCardBody');
+    if (body) { body.innerHTML = memberCardHtml(state.card); }
+  }
+
+  function openMemberCard(userId) {
+    var id = Number(userId) || 0;
+    if (!id) { return; }
+    var card = $('chatMemberCard');
+    var mask = $('chatMemberCardMask');
+    if (!card || !mask) { return; }
+    state.card = null;
+    state.cardLoading = true;
+    if ($('chatMemberCardBody')) {
+      $('chatMemberCardBody').innerHTML = '<p class="hint">正在读取成员名片…</p>';
+    }
+    card.hidden = false;
+    mask.hidden = false;
+    var url = '/api/v1/chat/member-card/' + encodeURIComponent(id);
+    if (state.room) { url += '?room=' + encodeURIComponent(state.room); }
+    api(url).then(function (r) {
+      if (!state.cardLoading) { return; }
+      var d = r.body || {};
+      if (!d.ok) {
+        if ($('chatMemberCardBody')) {
+          $('chatMemberCardBody').innerHTML = '<p class="hint">' +
+            esc(d.msg || d.detail || '读取成员信息失败') + '</p>';
+        }
+        return;
+      }
+      state.cardLoading = false;
+      state.card = d.card || null;
+      paintMemberCard();
+    }).catch(function () {
+      state.cardLoading = false;
+      if ($('chatMemberCardBody')) {
+        $('chatMemberCardBody').innerHTML = '<p class="hint">网络异常，名片未读取</p>';
+      }
+    });
+  }
+
+  function handleCardAction(ev) {
+    var t = ev.target;
+    if (!t || !t.closest) { return; }
+    var mentionBtn = t.closest('[data-card-mention]');
+    if (mentionBtn) {
+      var mid = Number(mentionBtn.getAttribute('data-card-mention') || 0);
+      var nick = mentionBtn.getAttribute('data-card-nick') || '';
+      var member = { user_id: mid, nickname: nick };
+      closeMemberCard();
+      insertMention(member);
+      return;
+    }
+    var dmBtn = t.closest('[data-card-dm]');
+    if (dmBtn) {
+      var target = Number(dmBtn.getAttribute('data-card-dm') || 0);
+      closeMemberCard();
+      var key = 'dm:' + target;
+      if (findRoom(key)) {
+        openRoom(key);
+      } else {
+        loadRooms().then(function () { if (findRoom(key)) { openRoom(key); } });
+      }
+      return;
+    }
+    var banBtn = t.closest('[data-card-ban]');
+    if (banBtn) {
+      var banId = Number(banBtn.getAttribute('data-card-ban') || 0);
+      var banNick = banBtn.getAttribute('data-card-nick') || ('用户 #' + banId);
+      var doBan = function () {
+        api('/api/v1/admin/users/' + encodeURIComponent(banId) + '/ban', {
+          method: 'POST', body: { days: 3, reason: '账号违规共享或滥用' }
+        }).then(function (r) {
+          var d = r.body || {};
+          if (!d.ok) {
+            if (window.SfaToast) { window.SfaToast('封禁失败：' + (d.msg || d.detail || ('HTTP ' + r.status))); }
+            return;
+          }
+          if (window.SfaToast) { window.SfaToast('已封禁该用户'); }
+          loadRooms();
+          loadMembers();
+          openMemberCard(banId);
+        }).catch(function () {});
+      };
+      if (window.SfaConfirm) {
+        window.SfaConfirm.open({
+          title: '封禁用户',
+          message: '确认封禁「' + banNick + '」3 天？原因：账号违规共享或滥用。',
+          okText: '确认封禁', danger: true, onConfirm: doBan
+        });
+      } else { doBan(); }
+      return;
+    }
+    var unbanBtn = t.closest('[data-card-unban]');
+    if (unbanBtn) {
+      var unbanId = Number(unbanBtn.getAttribute('data-card-unban') || 0);
+      var unbanNick = unbanBtn.getAttribute('data-card-nick') || ('用户 #' + unbanId);
+      var doUnban = function () {
+        api('/api/v1/admin/users/' + encodeURIComponent(unbanId) + '/unban', {
+          method: 'POST', body: {}
+        }).then(function (r) {
+          var d = r.body || {};
+          if (!d.ok) { return; }
+          if (window.SfaToast) { window.SfaToast('已启封该用户'); }
+          loadRooms();
+          loadMembers();
+          openMemberCard(unbanId);
+        }).catch(function () {});
+      };
+      if (window.SfaConfirm) {
+        window.SfaConfirm.open({
+          title: '启封用户',
+          message: '确认解除「' + unbanNick + '」的封禁状态？',
+          okText: '确认启封', danger: false, onConfirm: doUnban
+        });
+      } else { doUnban(); }
     }
   }
 
@@ -552,13 +1057,16 @@
       if (!data) { return; }
       if (data.type === 'message') {
         var msg = data.message || {};
+        // 广播消息的 is_self 以当前接收者视角重算（服务端以发送者视角序列化）
+        msg.is_self = Number(msg.sender_id) === meId;
         if (String(msg.room_key) === state.room) {
           appendMessage(msg);
-          markRead();
         }
         loadRooms();
       } else if (data.type === 'message_deleted') {
-        replaceMessage(data.message);
+        var deletedMsg = data.message || {};
+        deletedMsg.is_self = Number(deletedMsg.sender_id) === meId;
+        replaceMessage(deletedMsg);
         loadRooms();
       } else if (data.type === 'unread') {
         loadRooms();
@@ -610,11 +1118,33 @@
     var stream = $('chatStream');
     if (stream) {
       stream.addEventListener('scroll', function () {
+        if (isNearBottom()) {
+          if (state.pendingNew > 0) { hideNewPill(); }
+          markRead();
+        }
         if (stream.scrollTop <= 24) { loadMore(); }
       });
       stream.addEventListener('click', function (ev) {
         var t = ev.target;
         if (!t || !t.closest) { return; }
+        var cardBtn = t.closest('[data-card-user]');
+        if (cardBtn) {
+          openMemberCard(cardBtn.getAttribute('data-card-user'));
+          return;
+        }
+        var replyBtn = t.closest('[data-reply-msg]');
+        if (replyBtn) {
+          var rid = Number(replyBtn.getAttribute('data-reply-msg') || 0);
+          for (var i = 0; i < state.messages.length; i++) {
+            if (Number(state.messages[i].id) === rid) { setReply(state.messages[i]); break; }
+          }
+          return;
+        }
+        var quoteEl = t.closest('[data-quote-target]');
+        if (quoteEl) {
+          if (!quoteEl.disabled) { scrollToMessage(quoteEl.getAttribute('data-quote-target')); }
+          return;
+        }
         var lbBtn = t.closest('[data-lightbox]');
         if (lbBtn) { openLightbox(lbBtn.getAttribute('data-lightbox')); return; }
         var delBtn = t.closest('[data-del-msg]');
@@ -641,6 +1171,22 @@
     if ($('btnChatLoadMore')) { $('btnChatLoadMore').addEventListener('click', loadMore); }
     if ($('chatBackBtn')) { $('chatBackBtn').addEventListener('click', closeRoomMobile); }
     if ($('chatMembersBtn')) { $('chatMembersBtn').addEventListener('click', toggleMembers); }
+    if ($('chatMembersClose')) {
+      $('chatMembersClose').addEventListener('click', function () { setMembersOpen(false, false); });
+    }
+    var membersSearch = $('chatMembersSearch');
+    if (membersSearch) {
+      membersSearch.addEventListener('input', function () {
+        state.membersQuery = membersSearch.value || '';
+        paintMembers();
+      });
+    }
+    if ($('chatNewMsgPill')) {
+      $('chatNewMsgPill').addEventListener('click', function () {
+        scrollToBottom(true);
+        markRead();
+      });
+    }
     if ($('chatPeerAdminBtn')) {
       $('chatPeerAdminBtn').addEventListener('click', function () {
         var peerId = $('chatPeerAdminBtn').getAttribute('data-peer-id');
@@ -650,16 +1196,73 @@
     var membersList = $('chatMembersList');
     if (membersList) {
       membersList.addEventListener('click', function (ev) {
-        var btn = ev.target.closest ? ev.target.closest('[data-member-id]') : null;
+        var btn = ev.target.closest ? ev.target.closest('[data-card-user]') : null;
         if (!btn) { return; }
-        var mid = btn.getAttribute('data-member-id');
-        if (mid) { window.location.href = '/app/users#users-' + encodeURIComponent(mid); }
+        openMemberCard(btn.getAttribute('data-card-user'));
+      });
+    }
+    if ($('chatReplyClose')) {
+      $('chatReplyClose').addEventListener('click', function () {
+        clearReply();
+        if ($('chatInput')) { $('chatInput').focus(); }
+      });
+    }
+    if ($('chatMemberCardMask')) { $('chatMemberCardMask').addEventListener('click', closeMemberCard); }
+    if ($('chatMemberCardClose')) { $('chatMemberCardClose').addEventListener('click', closeMemberCard); }
+    var cardBody = $('chatMemberCardBody');
+    if (cardBody) { cardBody.addEventListener('click', handleCardAction); }
+    var mentionPop = $('chatMentionPop');
+    if (mentionPop) {
+      mentionPop.addEventListener('mousedown', function (ev) {
+        // 防止点击候选时输入框失焦
+        if (ev.target.closest && ev.target.closest('[data-mention-id]')) { ev.preventDefault(); }
+      });
+      mentionPop.addEventListener('click', function (ev) {
+        var btn = ev.target.closest ? ev.target.closest('[data-mention-id]') : null;
+        if (!btn) { return; }
+        insertMention({ user_id: Number(btn.getAttribute('data-mention-id') || 0),
+          nickname: btn.getAttribute('data-mention-name') || '' });
       });
     }
     var input = $('chatInput');
     if (input) {
-      input.addEventListener('input', autoGrow);
+      input.addEventListener('input', function () {
+        autoGrow();
+        updateMentionPop();
+      });
+      input.addEventListener('click', updateMentionPop);
+      input.addEventListener('keyup', function (ev) {
+        if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown' || ev.key === 'Enter' ||
+            ev.key === 'Escape' || ev.key === 'Tab') { return; }
+        updateMentionPop();
+      });
+      // 键盘发送：Enter 发送，Shift+Enter 换行；@候选浮层打开时方向键选择、Enter 插入
       input.addEventListener('keydown', function (ev) {
+        var st = state.mentionState;
+        if (st.open && st.items.length) {
+          if (ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            st.index = (st.index + 1) % st.items.length;
+            paintMentionPop();
+            return;
+          }
+          if (ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            st.index = (st.index - 1 + st.items.length) % st.items.length;
+            paintMentionPop();
+            return;
+          }
+          if (ev.key === 'Enter' || ev.key === 'Tab') {
+            ev.preventDefault();
+            insertMention(st.items[st.index]);
+            return;
+          }
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            closeMentionPop();
+            return;
+          }
+        }
         if (ev.key === 'Enter' && !ev.shiftKey) {
           ev.preventDefault();
           sendText();
@@ -710,6 +1313,8 @@
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
         if ($('chatLightbox') && !$('chatLightbox').hidden) { closeLightbox(); return; }
+        if ($('chatMemberCard') && !$('chatMemberCard').hidden) { closeMemberCard(); return; }
+        if (state.mentionState.open) { closeMentionPop(); return; }
         if ($('chatEmojiPanel') && !$('chatEmojiPanel').hidden) { toggleEmoji(false); }
       }
     });
@@ -718,6 +1323,7 @@
   /* ---------------------------------------------------------------- 启动 */
   bind();
   paintEmojiPanel();
+  paintMeAvatar();
   loadRooms().then(function () {
     connectWs();
     // Gate 14C：支持 /app/chat?dm=<user_id> 直接打开与该用户的私聊会话（用户管理 ⋯ 菜单 / 详情抽屉「聊天」）

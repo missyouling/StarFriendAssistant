@@ -114,6 +114,12 @@ async def status_page(request: Request):
     device_name = str(device_row.get("name") or "").strip() or "我的手机"
     device_port = device_row.get("remote_port")
     channel = channels.channel_of(user["id"])
+    from .. import cf_monitor
+
+    try:
+        cf_enabled = bool(cf_monitor.configured())
+    except Exception:  # noqa: BLE001 - 配置读取异常时按未启用处理，绝不阻断状态页
+        cf_enabled = False
     return ui.render(
         request,
         "status.html",
@@ -129,6 +135,7 @@ async def status_page(request: Request):
         channel=channel,
         channel_label=channels.channel_label_for_device(channel, device_row),
         parallel_limit=_parallel_limit(),
+        cf_enabled=cf_enabled,
         active="status",
     )
 
@@ -324,7 +331,10 @@ async def chat_page(request: Request):
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return ui.render(request, "chat.html", user=user, active="chat")
+    from .. import avatar as _avatar
+
+    return ui.render(request, "chat.html", user=user, active="chat",
+                     me_avatar_seed=_avatar.seed_for(user))
 
 
 @router.get("/logs")

@@ -30,6 +30,7 @@ from .routes import (
     settings,
     v1,
 )
+from .routes import avatar as avatar_routes
 from .routes import cf_monitor as cf_monitor_routes
 from .routes import chat as chat_routes
 
@@ -111,6 +112,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(settings.router)
     app.include_router(cf_monitor_routes.router)
     app.include_router(chat_routes.router)
+    app.include_router(avatar_routes.router)
     app.include_router(plugin_frps.router)
     app.include_router(plugin_frps.internal_router)
     app.include_router(links.router)

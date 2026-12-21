@@ -78,6 +78,12 @@ def _config() -> dict[str, Any]:
     }
 
 
+def configured() -> bool:
+    """当前是否已启用且配置完整（本地判断，不访问上游；供状态页首屏决定骨架/降级视图）。"""
+    cfg = _config()
+    return bool(cfg["enabled"] and cfg["base_url"] and cfg["server_id"])
+
+
 def _fetch_json(url: str, *, password: str = "", user_agent: str = "",
                 timeout: float = UPSTREAM_TIMEOUT) -> Any:
     headers = {

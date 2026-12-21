@@ -129,6 +129,9 @@ class MessageIn(BaseModel):
     media_key: str = Field(default="", max_length=200)
     media_storage: str = Field(default="", max_length=16)
     media_mime: str = Field(default="", max_length=64)
+    # Gate 14E：引用回复原消息 ID 与客户端 @ 提示成员 ID 列表（服务端仍做房间成员校验）
+    reply_to: int = Field(default=0, ge=0)
+    mentions: list[int] = Field(default_factory=list)
 
 
 class ReadIn(BaseModel):
@@ -143,11 +146,14 @@ def _room_key(raw: str) -> str:
 async def chat_rooms(request: Request):
     user = deps.actor_user(request)
     rooms = await asyncio.to_thread(chat.rooms_for, user)
+    from .. import avatar as _avatar
+
     return ok(rooms=rooms, total_unread=sum(int(r.get("unread") or 0) for r in rooms),
               emojis=chat.EMOJI_LIST, me={
                   "id": int(user["id"]),
                   "nickname": str(user.get("nickname") or ""),
                   "is_admin": str(user.get("role") or "") == "admin",
+                  "avatar_seed": _avatar.seed_for(user),
               })
 
 
@@ -178,7 +184,7 @@ async def chat_send(request: Request, room_key: str, body: MessageIn):
         message = await asyncio.to_thread(
             chat.send_message, user, key, msg_type=body.msg_type, content=body.content,
             media_key=body.media_key, media_storage=body.media_storage,
-            media_mime=body.media_mime)
+            media_mime=body.media_mime, reply_to=body.reply_to, mentions=body.mentions)
     except PermissionError as exc:
         return fail(str(exc), 403)
     except ValueError as exc:
@@ -207,6 +213,17 @@ async def chat_members(request: Request, room_key: str):
         return fail("无权访问该会话", 403)
     members = await asyncio.to_thread(chat.room_members, user, key)
     return ok(members=members, total=len(members))
+
+
+@router.get("/api/v1/chat/member-card/{user_id}")
+async def chat_member_card(request: Request, user_id: int, room: str = ""):
+    """Gate 14E：页内个人信息卡片（按调用者角色严格隐私分级）。"""
+    user = deps.actor_user(request)
+    key = _room_key(room)
+    card = await asyncio.to_thread(chat.member_card, user, user_id, key)
+    if card is None:
+        return fail("用户不存在", 404)
+    return ok(card=card)
 
 
 @router.post("/api/v1/chat/upload")

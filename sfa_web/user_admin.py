@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import anomaly, channels, db, moderation, tunnel
+from . import anomaly, avatar, channels, db, moderation, tunnel
 
 STATUS_FILTERS = ("all", "online", "anomaly", "banned", "app", "frp", "unbound")
 
@@ -195,6 +195,7 @@ def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
         item = {
             "id": uid,
             "nickname": str(row.get("nickname") or ""),
+            "avatar_seed": avatar.seed_for(row),
             "email": str(row.get("email") or ""),
             "role": str(row.get("role") or "user"),
             "is_admin": str(row.get("role") or "") == "admin",
@@ -262,6 +263,8 @@ def downstream_overview(user_id: int, limit: int = 20) -> dict[str, Any]:
             "user_id": child_id,
             "email": str(row.get("email") or ""),
             "nickname": str(row.get("nickname") or ""),
+            "avatar_seed": avatar.seed_for({"id": child_id, "role": "user",
+                                            "nickname": row.get("nickname") or ""}),
             "channel": channel,
             "client_label": badge["label"],
             "client_kind": badge["kind"],
@@ -320,6 +323,7 @@ def user_detail(user_id: int, *, now: int | None = None) -> dict[str, Any] | Non
         "user": {
             "id": uid,
             "nickname": str(row.get("nickname") or ""),
+            "avatar_seed": avatar.seed_for(row),
             "email": str(row.get("email") or ""),
             "role": str(row.get("role") or "user"),
             "is_admin": str(row.get("role") or "") == "admin",
@@ -386,6 +390,7 @@ def fission_tree(*, now: int | None = None) -> dict[str, Any]:
         nodes[uid] = {
             "user_id": uid,
             "nickname": str(row.get("nickname") or ""),
+            "avatar_seed": avatar.seed_for(row),
             "email": str(row.get("email") or ""),
             "role": str(row.get("role") or "user"),
             "is_admin": str(row.get("role") or "") == "admin",

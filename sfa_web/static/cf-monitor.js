@@ -12,6 +12,7 @@
   var panel = $('monitorPanel');
   var cfPlots = $('cfMonitorPlots');
   var legacyPlots = $('legacyMonitorPlots');
+  var skeleton = $('monitorSkeleton');
   if (!panel || !cfPlots) { return; }
 
   var loadCanvas = $('cfLoadCanvas');
@@ -22,6 +23,7 @@
 
   var state = {
     enabled: false,
+    loaded: false,
     hours: '0.167',
     payload: null,
     pinned: { load: null, ping: null },
@@ -86,7 +88,10 @@
 
   function setCfActive(active) {
     state.enabled = !!active;
+    state.loaded = true;
     if (panel) { panel.setAttribute('data-cf', active ? '1' : '0'); }
+    // Gate 14E：首次数据返回并决定视图后隐藏骨架屏
+    if (skeleton) { skeleton.hidden = true; }
     cfPlots.hidden = !active;
     if (legacyPlots) { legacyPlots.hidden = !!active; }
     if (pills) { pills.hidden = !active; }
@@ -608,7 +613,8 @@
   }
 
   function applyPayload(payload) {
-    if (!payload || payload.enabled !== true) {
+    // Gate 14E：仅当接口明确返回「未配置 / 未启用」或「CF 数据不可用（无快照）」时降级到旧版图表
+    if (!payload || payload.enabled !== true || !payload.snapshot) {
       var staleOff = $('cfStaleHint');
       if (staleOff) { staleOff.hidden = true; }
       var footOff = $('hbWindow');
@@ -638,8 +644,11 @@
     return fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (!d) { return; }
-        if (d.enabled !== true) {
+        if (!d) {
+          if (!state.loaded) { setCfActive(false); }
+          return;
+        }
+        if (d.enabled !== true || !d.snapshot) {
           setCfActive(false);
           return;
         }
@@ -654,7 +663,10 @@
           applyPayload(d);
         }
       })
-      .catch(function () { /* 网络抖动静默，下轮继续 */ });
+      .catch(function () {
+        // 网络异常且首屏尚未决定视图：降级到旧版图表，避免骨架屏长时间停留
+        if (!state.loaded) { setCfActive(false); }
+      });
   }
 
   function bindPills() {
@@ -700,7 +712,10 @@
   bindChart(loadCanvas, 'load', drawLoad);
   bindChart(pingCanvas, 'ping', drawPing);
   bindPills();
-  setCfActive(false);
+  // Gate 14E：首屏仅显示骨架屏；所有图表容器初始隐藏，绝不在首次数据返回前展示旧版图表
+  cfPlots.hidden = true;
+  if (legacyPlots) { legacyPlots.hidden = true; }
+  if (skeleton) { skeleton.hidden = false; }
   fetchMonitor('', false);
   startPolling();
 })();

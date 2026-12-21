@@ -47,14 +47,14 @@
     </div>
   </section>
 
-  <section class="panel" id="monitorPanel" data-online="{{ '1' if status.online else '0' }}">
+  <section class="panel" id="monitorPanel" data-online="{{ '1' if status.online else '0' }}" data-cf-enabled="{{ '1' if cf_enabled else '0' }}">
     <div class="panel-head">
       <h2>实时监测</h2>
       <span class="spacer"></span>
       <span class="hint mono" id="monPhase">阶段：--</span>
       <span class="hint mono" id="monSession">本次时长 {{ '00:00:00' if status.online else '--' }}</span>
       <span class="cf-stale-hint" id="cfStaleHint" hidden title="上游暂时超时，当前展示最近一次缓存数据">缓存</span>
-      <span class="cf-range-pills" id="cfRangePills" role="group" aria-label="监控时间窗" hidden>
+      <span class="cf-range-pills" id="cfRangePills" role="group" aria-label="监控时间窗"{% if not cf_enabled %} hidden{% endif %}>
         <button type="button" class="cf-range-pill" data-cf-hours="0.167">10分钟</button>
         <button type="button" class="cf-range-pill" data-cf-hours="0.5">30分钟</button>
         <button type="button" class="cf-range-pill" data-cf-hours="1">1小时</button>
@@ -63,7 +63,19 @@
       </span>
     </div>
     <div class="panel-body">
-      {# Gate 12E：CF-Server-Monitor 监控接入后展示「负载 / Ping」双交互图（默认隐藏，JS 按 /api/monitor/cf 切换） #}
+      {# Gate 14E：首屏仅展示与最终图表等高的骨架屏占位；所有图表容器初始均隐藏，
+         禁止先显示旧版降级图表再由 JS 隐藏替换（彻底消除首屏旧图闪现 / CLS）。 #}
+      <div class="monitor-skeleton" id="monitorSkeleton" aria-hidden="true">
+        <div class="monitor-skeleton-card">
+          <span class="monitor-skeleton-line"></span>
+          <span class="monitor-skeleton-chart"></span>
+        </div>
+        <div class="monitor-skeleton-card">
+          <span class="monitor-skeleton-line"></span>
+          <span class="monitor-skeleton-chart"></span>
+        </div>
+      </div>
+      {# Gate 12E：CF-Server-Monitor 监控接入后展示「负载 / Ping」双交互图（初始隐藏，首次数据返回后显示） #}
       <div class="monitor-plots cf-plots" id="cfMonitorPlots" hidden>
         <div class="plot-card" id="cfLoadPanel">
           <div class="plot-head">
@@ -97,7 +109,7 @@
           </div>
         </div>
       </div>
-      <div class="monitor-plots" id="legacyMonitorPlots">
+      <div class="monitor-plots" id="legacyMonitorPlots" hidden>
         <div class="plot-card" id="cpuPanel">
           <div class="plot-head">
             <span class="plot-title">服务端 CPU</span>

@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -293,17 +293,20 @@ CREATE TABLE IF NOT EXISTS ban_logs (
 CREATE INDEX IF NOT EXISTS ban_logs_user ON ban_logs(user_id, id);
 
 -- Gate 14B v12：聊天交流（微信风实时聊天）
+-- Gate 14E v13：引用回复 reply_to_msg_id + @群成员 mentions_json（被 @ 的 user_id 数组 JSON）
 CREATE TABLE IF NOT EXISTS chat_messages (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    room_key      TEXT    NOT NULL,
-    sender_id     INTEGER NOT NULL,
-    msg_type      TEXT    NOT NULL DEFAULT 'text',
-    content       TEXT    NOT NULL DEFAULT '',
-    media_key     TEXT    NOT NULL DEFAULT '',
-    media_storage TEXT    NOT NULL DEFAULT 'local',
-    media_mime    TEXT    NOT NULL DEFAULT '',
-    deleted       INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_key        TEXT    NOT NULL,
+    sender_id       INTEGER NOT NULL,
+    msg_type        TEXT    NOT NULL DEFAULT 'text',
+    content         TEXT    NOT NULL DEFAULT '',
+    media_key       TEXT    NOT NULL DEFAULT '',
+    media_storage   TEXT    NOT NULL DEFAULT 'local',
+    media_mime      TEXT    NOT NULL DEFAULT '',
+    deleted         INTEGER NOT NULL DEFAULT 0,
+    reply_to_msg_id INTEGER NOT NULL DEFAULT 0,
+    mentions_json   TEXT    NOT NULL DEFAULT '[]',
+    created_at      INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS chat_messages_room ON chat_messages(room_key, id);
@@ -551,6 +554,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS invite_codes_owner ON invite_codes(owner_user_id)"
     )
+    # Gate 14E v13：聊天消息引用回复与 @群成员（向后兼容存量消息默认 0 / '[]'）
+    chat_cols = {row[1] for row in conn.execute("PRAGMA table_info(chat_messages)").fetchall()}
+    if "reply_to_msg_id" not in chat_cols:
+        conn.execute(
+            "ALTER TABLE chat_messages ADD COLUMN reply_to_msg_id INTEGER NOT NULL DEFAULT 0"
+        )
+    if "mentions_json" not in chat_cols:
+        conn.execute(
+            "ALTER TABLE chat_messages ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'"
+        )
     # v7：旧 invites 表数据无损迁入 invite_codes（含已用次数/吊销/过期），
     # 之后 Web 管理端、注册核销统一走 invite_codes；重复执行由 UNIQUE(code) + INSERT OR IGNORE 保证幂等。
     try:

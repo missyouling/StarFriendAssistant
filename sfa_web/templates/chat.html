@@ -13,7 +13,7 @@
   <aside class="chat-side" id="chatSide" aria-label="会话列表">
     <div class="chat-side-head">
       <div class="chat-me">
-        <span class="chat-avatar" id="chatMeAvatar" data-hue="0">我</span>
+        <span class="chat-avatar chat-me-avatar" id="chatMeAvatar" data-seed="{{ me_avatar_seed }}"></span>
         <div class="chat-me-text">
           <b id="chatMeName">{{ user.nickname or '我' }}</b>
           <span class="chat-me-role">{{ '星空管理员' if user.role == 'admin' else '星空花园成员' }}</span>
@@ -57,13 +57,21 @@
         <button class="btn ghost sm" type="button" id="chatPeerAdminBtn" hidden>查看用户</button>
       </header>
 
-      <div class="chat-members" id="chatMembers" hidden>
+      <div class="chat-conv-body" id="chatConvBody">
+      {# Gate 14E：右侧滑出独立成员栏（宽 240px，不压扁消息流高度；顶部搜索群成员；隐藏滚动条） #}
+      <aside class="chat-members-drawer" id="chatMembers" aria-label="群成员" hidden>
         <div class="chat-members-head">
           <b>群成员</b>
           <span class="hint" id="chatMembersCount"></span>
+          <span class="spacer"></span>
+          <button class="icon-btn chat-members-close" type="button" id="chatMembersClose" aria-label="收起成员栏" title="收起">×</button>
+        </div>
+        <div class="chat-members-search-wrap">
+          <input id="chatMembersSearch" type="search" maxlength="32" placeholder="搜索群成员"
+                 autocomplete="off" spellcheck="false" aria-label="搜索群成员">
         </div>
         <div class="chat-members-list" id="chatMembersList"></div>
-      </div>
+      </aside>
 
       <div class="chat-stream" id="chatStream" role="log" aria-live="polite">
         <div class="chat-load-more" id="chatLoadMore" hidden>
@@ -71,11 +79,20 @@
         </div>
         <div class="chat-messages" id="chatMessages"></div>
       </div>
+      {# Gate 14E：向上翻历史时新消息不强行拉底，右下角浮现「↓ N 条新消息」胶囊 #}
+      <button class="chat-new-msg-pill" type="button" id="chatNewMsgPill" hidden aria-live="polite"></button>
 
       {# Gate 14D：参考微信 PC 端底部输入区 —— 顶部左侧表情/图片图标，宽敞多行输入区，右下角「发送」按钮；
          删除工具栏右侧冗余提示文字（状态提示仅用于错误/上传反馈） #}
       <footer class="chat-composer" id="chatComposer">
         <div class="chat-emoji-panel" id="chatEmojiPanel" hidden></div>
+        {# Gate 14E：@群成员候选浮层（输入区上方） #}
+        <div class="chat-mention-pop" id="chatMentionPop" hidden role="listbox" aria-label="选择要 @ 的群成员"></div>
+        {# Gate 14E：引用回复预览条（输入框上方紧凑显示，可 × 取消） #}
+        <div class="chat-reply-bar" id="chatReplyBar" hidden>
+          <span class="chat-reply-text" id="chatReplyText"></span>
+          <button class="icon-btn chat-reply-close" type="button" id="chatReplyClose" aria-label="取消引用" title="取消引用">×</button>
+        </div>
         <div class="chat-composer-tools">
           <button class="icon-btn chat-tool" type="button" id="btnChatEmoji" aria-label="表情" title="表情">
             <svg viewBox="0 0 16 16" width="19" height="19" aria-hidden="true">
@@ -98,8 +115,16 @@
           </div>
         </div>
       </footer>
+      </div>
     </div>
   </section>
+
+  {# Gate 14E：页内「个人信息卡片」（不跳离聊天页；按角色隐私分级；点击空白或 Esc 关闭） #}
+  <div class="chat-card-mask" id="chatMemberCardMask" hidden></div>
+  <div class="chat-member-card" id="chatMemberCard" hidden role="dialog" aria-modal="true" aria-label="个人信息卡片">
+    <button class="icon-btn chat-card-close" type="button" id="chatMemberCardClose" aria-label="关闭名片" title="关闭">×</button>
+    <div class="chat-card-body" id="chatMemberCardBody"></div>
+  </div>
 
   {# 图片灯箱 #}
   <div class="chat-lightbox" id="chatLightbox" hidden role="dialog" aria-modal="true" aria-label="查看图片">

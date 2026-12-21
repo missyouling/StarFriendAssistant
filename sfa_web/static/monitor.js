@@ -22,7 +22,8 @@
   var hbHistory = [];
   /* Gate 12E：CF-Server-Monitor 启用时原版双图隐藏；隧道离线仅「本次时长」置空，
      累计时长与 CF 负载/Ping/CPU/网络/负载卡片保持真实数据。 */
-  var cfEnabled = false;
+  /* Gate 14E：由服务端 data-cf-enabled 预置 CF 状态，避免首屏回退旧版图表 / 本机采样闪烁 */
+  var cfEnabled = panel.getAttribute('data-cf-enabled') === '1';
   /* Gate 13A：任务在线时长唯一真相源（后端 task_duration 同源字段），前端仅做 1 秒平滑递增 */
   var taskDuration = { running: false, sessionBase: 0, totalBase: 0, fetchedAt: 0 };
 
@@ -242,8 +243,10 @@
       winEl.textContent = '隧道未连接，连接后将展示实时监测数据';
     }
     if (!cfEnabled) {
-      clearCanvas(canvas, ctx);
-      if (hbCanvas && hbCtx) { clearCanvas(hbCanvas, hbCtx); }
+      if (!legacyHidden()) {
+        clearCanvas(canvas, ctx);
+        if (hbCanvas && hbCtx) { clearCanvas(hbCanvas, hbCtx); }
+      }
     }
   }
 
@@ -500,8 +503,16 @@
     drawHeartbeat();
   }
 
+  /* Gate 14E：图表容器处于隐藏或骨架屏占位阶段时，不绘制旧版 Canvas（杜绝首屏旧图闪现） */
+  function legacyHidden() {
+    var sk = $('monitorSkeleton');
+    if (sk && !sk.hidden) { return true; }
+    var legacy = $('legacyMonitorPlots');
+    return !!(legacy && legacy.hidden);
+  }
+
   function drawHeartbeat() {
-    if (!hbCanvas || !hbCtx) { return; }
+    if (!hbCanvas || !hbCtx || legacyHidden()) { return; }
     var okColor = cssVar('--ok', '#3DD68C');
     var warnColor = cssVar('--gold', '#F5B942');
     var dangerColor = cssVar('--danger', '#F2555A');
@@ -521,7 +532,7 @@
   }
 
   function draw() {
-    if (!ctx) { return; }
+    if (!ctx || legacyHidden()) { return; }
     var accent = cssVar('--accent', '#5B8DEF');
     var series = [];
     for (var i = 0; i < history.length; i++) {
