@@ -101,7 +101,7 @@ def test_brand_renamed_to_xingkong_and_icon_synced(client, helpers):
             ROOT / "sfa_web" / "routes" / "console.py"]:
         assert "星友助手" not in path.read_text(encoding="utf-8"), f"{path.name} 仍含旧品牌名"
     # 登录页标题与侧栏品牌名
-    login = client.get("/").text
+    login = client.get("/login").text
     assert "<title>登录 · 星空助手</title>" in login
     _register(client, helpers, "g9c-brand@example.com", bind=True)
     body = client.get("/app/status").text

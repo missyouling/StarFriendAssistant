@@ -66,6 +66,9 @@ class Settings:
     smtp_tls: str  # ssl | starttls | none
     # ---- 业务 ----
     admin_emails: tuple[str, ...] = field(default_factory=tuple)
+    # Gate 13B：默认管理员账号（首次启动或数据库无管理员密码时初始化；数据库修改后优先于 .env）
+    admin_email: str = ""
+    admin_password: str = ""
     disclaimer_version: str = "v1.0"
     code_ttl: int = 600
     code_cooldown: int = 60
@@ -138,6 +141,8 @@ def _build() -> Settings:
         smtp_from=_str("SFA_SMTP_FROM"),
         smtp_tls=_str("SFA_SMTP_TLS", "ssl").lower(),
         admin_emails=_csv("SFA_ADMIN_EMAILS"),
+        admin_email=_str("ADMIN_EMAIL", "").strip().lower(),
+        admin_password=_str("ADMIN_PASSWORD", ""),
         disclaimer_version=_str("SFA_DISCLAIMER_VERSION", "v1.0"),
         code_ttl=_int("SFA_CODE_TTL", 600),
         code_cooldown=_int("SFA_CODE_COOLDOWN", 60),

@@ -62,12 +62,14 @@
     var badge = $('quotaBadge');
     if (badge) { badge.textContent = '剩余 ' + left + ' / ' + limit; }
     var agc = root ? (root.getAttribute('data-agc-configured') !== '0') : true;
-    var available = agc && left > 0;
+    var allowedFrp = root ? (root.getAttribute('data-allowed-channel') === 'frp') : false;
+    var available = agc && left > 0 && !allowedFrp;
     var full = $('channelAFull');
     var tabA = $('channelA');
     if (full) {
       full.hidden = available;
-      if (!agc) { full.textContent = '未配置 AGC 自动签发，请使用通道 B'; }
+      if (allowedFrp) { full.textContent = '当前账号仅限 FRP 通道，请使用通道 B（frp助手）接入'; }
+      else if (!agc) { full.textContent = '未配置 AGC 自动签发，请使用通道 B'; }
       else if (left <= 0) { full.textContent = '名额已满'; }
     }
     if (tabA) {
@@ -81,9 +83,11 @@
     }
   }
 
-  /* Gate 12A：通道 A 是否可用（AGC 已配置 且 名额未满）；不可用时灰态不可选 */
+  /* Gate 12A：通道 A 是否可用（AGC 已配置 且 名额未满）；不可用时灰态不可选
+     Gate 13B：账号被限定仅 FRP 通道时同样禁用通道 A 并提示 */
   function channelAUnavailable() {
     if (!root) { return false; }
+    if (root.getAttribute('data-allowed-channel') === 'frp') { return true; }
     var agc = root.getAttribute('data-agc-configured') !== '0';
     var left = parseInt(root.getAttribute('data-quota-left'), 10);
     if (isNaN(left)) { left = 0; }

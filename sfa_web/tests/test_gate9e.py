@@ -174,12 +174,15 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
     assert tabs == ["user"], tabs
     assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
-    # 四个分区卡片（Gate 12B 新增邮件通知）
-    for head in ("调试连接", "后台保活与重连", "外观主题", "邮件通知"):
-        assert head in html
-    # 主题双选项卡片
-    assert 'data-theme-card="orbital"' in html and 'data-theme-card="daylight"' in html
-    assert "星穹温室" in html and "鸿蒙晴昼" in html
+    # Gate 13B：用户设置 5 张手风琴折叠抽屉（账号与安全 / 专属邀请码 / 调试连接 / 后台保活与重连 / 邮件通知）
+    for head in ("账号与安全", "我的专属邀请码", "调试连接", "后台保活与重连", "邮件通知"):
+        assert head in html, f"用户设置缺少卡片 {head}"
+    # Gate 13B：删除「外观主题」冗余卡片（主题由右上角图标切换）
+    assert "外观主题" not in html
+    assert 'data-theme-card="orbital"' not in html
+    for name in ("account", "personal", "debug", "keepalive", "notify"):
+        assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
+        assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
     # Gate 12B：7 个水平设置行 Toggle（3 保活/重连 + 4 邮件通知）
     rows = re.findall(r'class="setting-row" for="(u-[a-z0-9-]+)"', html)
     assert rows == [
@@ -243,7 +246,7 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
 def test_settings_js_uses_new_switch_and_theme_card_hooks():
     js = _static("settings.js")
     for token in ("settingsStatus", "flashStatus", "paintStatus",
-                  "data-theme-card", "paintThemeCards", "u-theme",
+                  "paintThemeCards",
                   "saveSystemField", "bindAutoField", "flashSaved",
                   "kind === 'secret' && !text", "data-settings-tab", "data-settings-panel",
                   "inviteResult", "invite-result"):

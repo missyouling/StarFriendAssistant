@@ -3,7 +3,10 @@ from __future__ import annotations
 
 
 def test_login_page_and_guards(client):
-    assert client.get("/").status_code == 200
+    # Gate 13B：未登录访问根路径 / 统一 302 跳转到 /login
+    root = client.get("/", follow_redirects=False)
+    assert root.status_code == 302 and root.headers["location"] == "/login"
+    assert client.get("/login").status_code == 200
     assert client.get("/register").status_code == 200
     assert client.get("/disclaimer").status_code == 200
     assert client.get("/app/connect", follow_redirects=False).status_code == 303

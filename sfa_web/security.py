@@ -36,6 +36,49 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+# Gate 13B：管理员密码哈希（PBKDF2-HMAC-SHA256，加盐，绝不存明文）
+PASSWORD_ITERATIONS = 120_000
+PASSWORD_MIN_LEN = 8
+
+
+def hash_password(password: str) -> str:
+    """生成 `pbkdf2_sha256$<iter>$<salt_hex>$<hash_hex>` 形式的密码哈希。"""
+    text = str(password or "")
+    salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", text.encode("utf-8"), salt, PASSWORD_ITERATIONS)
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt.hex()}${derived.hex()}"
+
+
+def verify_password(stored: str, password: str) -> bool:
+    """校验密码与存储哈希是否匹配（常量时间比较）。"""
+    raw = str(stored or "")
+    parts = raw.split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iterations = int(parts[1])
+        salt = bytes.fromhex(parts[2])
+        expected = parts[3]
+    except (TypeError, ValueError):
+        return False
+    derived = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"), salt, iterations)
+    return hmac.compare_digest(expected, derived.hex())
+
+
+def password_strong(password: str) -> tuple[bool, str]:
+    """Gate 13B：管理员密码强度校验（≥8 位，且至少包含字母与数字）。"""
+    text = str(password or "")
+    if len(text) < PASSWORD_MIN_LEN:
+        return False, f"密码至少需要 {PASSWORD_MIN_LEN} 位"
+    if len(text) > 128:
+        return False, "密码最长 128 位"
+    has_alpha = any(ch.isalpha() for ch in text)
+    has_digit = any(ch.isdigit() for ch in text)
+    if not (has_alpha and has_digit):
+        return False, "密码需同时包含字母与数字"
+    return True, ""
+
+
 def matches(stored_hash: str, plain: str) -> bool:
     if not stored_hash or not plain:
         return False

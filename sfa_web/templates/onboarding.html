@@ -10,7 +10,8 @@
      data-quota-left="{{ app_quota_left }}"
      data-quota-limit="{{ app_quota_limit }}"
      data-agc-configured="{{ '1' if agc_configured else '0' }}"
-     data-app-available="{{ '1' if app_available else '0' }}">
+     data-app-available="{{ '1' if app_available else '0' }}"
+     data-allowed-channel="{{ allowed_channel or 'any' }}">
 
   {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡）
      Gate 12A：外层 panel 不再裁切悬停气泡（overflow visible + 抬升层级） #}
@@ -65,7 +66,7 @@
       <span class="channel-opt-quota" id="quotaBadge">剩余 {{ app_quota_left }} / {{ app_quota_limit }}</span>
       <span class="channel-opt-points">扫码免配 · 音频/定位保活 · 无线推送升级</span>
       <span class="channel-opt-full" id="channelAFull"{% if app_available %} hidden{% endif %}>
-        {{ '名额已满' if agc_configured else '未配置 AGC 自动签发，请使用通道 B' }}
+        {% if allowed_channel == 'frp' %}{{ allowed_message }}{% elif agc_configured %}名额已满{% else %}未配置 AGC 自动签发，请使用通道 B{% endif %}
       </span>
     </button>
     <button class="channel-option" type="button" role="tab" id="channelB" data-channel-tab="frp"

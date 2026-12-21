@@ -59,6 +59,9 @@ DEFAULTS: dict[str, Any] = {
     "agc_resign_cmd": "",
     "agc_api_base": "",
     "agc_token_url": "",
+    # Gate 13B：AGC 凭据验证通过时间戳（查询调试 Profile 成功 / 凭据测试通过时写入；
+    # 修改 AGC 关键凭据时清零，供邀请码通道 A 门控使用）
+    "agc_verified_at": 0,
     # Gate 12E：CF-Server-Monitor 监控接入（默认未配置；管理员在系统设置填写保存，
     # 仓库内绝不硬编码任何私有监控域名或节点 UUID）
     "cf_monitor_enabled": False,
@@ -100,6 +103,11 @@ INT_RANGES: dict[str, tuple[int, int]] = {
     "smtp_port": (1, 65535),
     "max_parallel_tasks": (1, 50),
 }
+# Gate 13B：由服务端自动写入、不接受外部直接提交的字段
+INTERNAL_KEYS = {"agc_verified_at"}
+# 修改这些 AGC 关键凭据时清零 agc_verified_at（需重新测试/查询 Profile 后才可开通道 A 邀请码）
+AGC_CREDENTIAL_KEYS = {"agc_client_id", "agc_client_secret", "agc_app_id", "agc_api_base",
+                       "agc_token_url"}
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
@@ -243,6 +251,13 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     from . import agc_signing
 
     safe["agc_configured"] = agc_signing.configured()
+    # Gate 13B：AGC 验证标记（时间戳 > 0 表示凭据已验证通过）
+    try:
+        verified_at = int(eff.get("agc_verified_at") or 0)
+    except (TypeError, ValueError):
+        verified_at = 0
+    safe["agc_verified_at"] = verified_at
+    safe["agc_verified"] = bool(verified_at > 0 and agc_signing.configured())
     # Gate 12E：CF-Server-Monitor 配置状态（密码只返回掩码与 has_* 标记）
     cf_password = str(eff.get("cf_monitor_app_password") or "")
     safe["cf_monitor_has_app_password"] = bool(cf_password)
@@ -264,7 +279,7 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
         raise ValueError("设置必须是对象")
     cleaned: dict[str, str] = {}
     for key, raw in values.items():
-        if key not in DEFAULTS:
+        if key not in DEFAULTS or key in INTERNAL_KEYS:
             continue
         if key in SECRET_KEYS:
             text = "" if raw is None else str(raw).strip()
@@ -322,6 +337,17 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
     stamp = db.now()
     from . import crypto
 
+    # Gate 13B：修改 AGC 关键凭据（且值确实变化）时清零验证标记
+    invalidate_agc = False
+    if AGC_CREDENTIAL_KEYS & set(cleaned):
+        current = effective()
+        for key in AGC_CREDENTIAL_KEYS & set(cleaned):
+            old_value = str(current.get(key) or "").strip()
+            if old_value != str(cleaned.get(key) or "").strip():
+                invalidate_agc = True
+                break
+    if invalidate_agc:
+        cleaned["agc_verified_at"] = "0"
     with db.tx() as conn:
         for key, value in cleaned.items():
             stored = crypto.encrypt(value) if key in SECRET_KEYS and value else value
@@ -333,6 +359,31 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 (key, stored, str(source)[:32], stamp),
             )
     return effective()
+
+
+def mark_agc_verified(*, verified: bool = True) -> int:
+    """Gate 13B：写入/清零 agc_verified_at（查询调试 Profile 成功或凭据测试通过时调用）。"""
+    stamp = db.now() if verified else 0
+    with db.tx() as conn:
+        conn.execute(
+            "INSERT INTO system_settings(key, value, updated_by, updated_at)"
+            " VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
+            " value = excluded.value, updated_by = excluded.updated_by,"
+            " updated_at = excluded.updated_at",
+            ("agc_verified_at", str(stamp), "system", db.now()),
+        )
+    return stamp
+
+
+def agc_verified() -> bool:
+    """Gate 13B：AGC 是否已完整配置且验证通过（通道 A 邀请码门控）。"""
+    from . import agc_signing
+
+    try:
+        verified_at = int(effective().get("agc_verified_at") or 0)
+    except (TypeError, ValueError):
+        verified_at = 0
+    return bool(verified_at > 0 and agc_signing.configured())
 
 
 def registration_policy() -> dict[str, bool]:

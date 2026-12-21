@@ -274,6 +274,12 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         "SELECT user_id FROM tickets WHERE ticket_hash = ?", (security.digest(plain),)
     )
     if ticket_row is not None:
+        # Gate 13B：账号被限定仅 FRP 通道时，禁止通过通道 A（App 扫码/票据）绑定
+        from . import channels
+
+        allowed = channels.allowed_channel_of(int(ticket_row["user_id"]))
+        if allowed == "frp":
+            raise TunnelError(channels.allowed_gate_message(allowed))
         allocate_port(int(ticket_row["user_id"]))
     moment = db.now()
     with db.tx() as conn:

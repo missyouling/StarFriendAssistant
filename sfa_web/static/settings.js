@@ -154,6 +154,58 @@
     }
     syncNotifyFrequencyUi();
     paintThemeCards(normalizeTheme(s.theme));
+    // Gate 13B：用户设置手风琴收起态摘要 + 徽章
+    paintUserSummaries(s);
+  }
+
+  /* Gate 13B：用户设置各抽屉收起态摘要与徽章（调试连接 / 后台保活与重连 / 邮件通知） */
+  function paintUserSummaries(s) {
+    s = s || {};
+    var host = $('u-adb-host') ? $('u-adb-host').value.trim() : '';
+    var port = $('u-adb-port') ? $('u-adb-port').value.trim() : '';
+    var dbgSummary = $('debugSummary');
+    if (dbgSummary) {
+      dbgSummary.textContent = (host || '127.0.0.1') + ' · 端口 ' + (port || '42555');
+    }
+    var dbgBadge = $('debugBadge');
+    if (dbgBadge) {
+      var custom = (host && host !== '127.0.0.1') || (port && String(port) !== '42555');
+      dbgBadge.textContent = custom ? '已自定义' : '默认';
+      dbgBadge.className = 'badge' + (custom ? ' ok' : '');
+    }
+    var keepOn = 0;
+    ['u-audio', 'u-location', 'u-reconnect'].forEach(function (id) {
+      var el = $(id);
+      if (el && el.checked) { keepOn += 1; }
+    });
+    var keepSummary = $('keepAliveSummary');
+    if (keepSummary) {
+      keepSummary.textContent = '已开启 ' + keepOn + ' / 3 项 · 与鸿蒙 App 设置页双向同步';
+    }
+    var keepBadge = $('keepAliveBadge');
+    if (keepBadge) {
+      keepBadge.textContent = keepOn > 0 ? ('已开启 ' + keepOn) : '已关闭';
+      keepBadge.className = 'badge ' + (keepOn > 0 ? 'ok' : '');
+    }
+    var notifyOn = 0;
+    ['u-notify-task-report', 'u-notify-tunnel-offline', 'u-notify-tunnel-online', 'u-notify-task-error']
+      .forEach(function (id) {
+        var el = $(id);
+        if (el && el.checked) { notifyOn += 1; }
+      });
+    var freq = $('u-notify-frequency') ? $('u-notify-frequency').value : 'instant';
+    var freqLabel = freq === 'hourly' ? '每小时汇总' : (freq === 'daily' ? '每日汇总' : '即时推送');
+    var notifySummary = $('notifySummary');
+    if (notifySummary) {
+      notifySummary.textContent = notifyOn > 0
+        ? ('已开启 ' + notifyOn + ' / 4 项 · ' + freqLabel)
+        : '仅邮件渠道 · 默认全部关闭';
+    }
+    var notifyBadge = $('notifyBadge');
+    if (notifyBadge) {
+      notifyBadge.textContent = notifyOn > 0 ? ('已开启 ' + notifyOn) : '已关闭';
+      notifyBadge.className = 'badge ' + (notifyOn > 0 ? 'ok' : '');
+    }
   }
 
   var personalInviteCode = '';
@@ -166,6 +218,14 @@
     if (badge) {
       badge.textContent = used ? '已使用' : '未使用';
       badge.className = 'badge ' + (used ? '' : 'ok');
+    }
+    var chBadge = $('personalInviteChannel');
+    if (chBadge) { chBadge.textContent = 'FRP助手'; }
+    var summary = $('personalInviteSummary');
+    if (summary) {
+      summary.textContent = personalInviteCode
+        ? ((used ? '已使用 · ' : '可用 · ') + personalInviteCode + ' · 仅限 FRP 通道')
+        : '点击展开专属邀请码';
     }
   }
 
@@ -209,6 +269,17 @@
       userRev = Number(d.revision || 0);
       fillUser(d.settings);
       paintPersonalInvite(d.personal_invite || {});
+      // Gate 13B：账号与安全（当前邮箱 / 角色 / 允许通道）
+      if (d.account) {
+        if ($('u-current-email')) { $('u-current-email').value = d.account.email || ''; }
+        var accSummary = $('accountSummary');
+        if (accSummary) { accSummary.textContent = d.account.email || ''; }
+        var accBadge = $('accountBadge');
+        if (accBadge) {
+          accBadge.textContent = d.account.is_admin ? '管理员' : '普通用户';
+          accBadge.className = 'badge ' + (d.account.is_admin ? 'gold' : '');
+        }
+      }
       // Gate 12B：SMTP 未配置时提示「管理员未配置 SMTP」
       var smtpHint = $('notifySmtpHint');
       if (smtpHint) { smtpHint.hidden = !!d.smtp_ready; }
@@ -292,6 +363,122 @@
       paintThemeCards(normalizeTheme(pref));
     });
     applyChannelAdaptation();
+    bindAccountSecurity();
+    ['u-audio', 'u-location', 'u-reconnect', 'u-notify-task-report',
+     'u-notify-tunnel-offline', 'u-notify-tunnel-online', 'u-notify-task-error'].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.addEventListener('change', function () { paintUserSummaries(); }); }
+    });
+    if ($('u-adb-host')) { $('u-adb-host').addEventListener('change', paintUserSummaries); }
+    if ($('u-adb-port')) { $('u-adb-port').addEventListener('change', paintUserSummaries); }
+    if ($('u-notify-frequency')) { $('u-notify-frequency').addEventListener('change', paintUserSummaries); }
+  }
+
+  /* Gate 13B：账号与安全 —— 修改登录邮箱（验证码）与管理员修改密码 */
+  function bindAccountSecurity() {
+    var codeBtn = $('btn-email-code');
+    var confirmBtn = $('btn-email-confirm');
+    var emailResult = $('emailChangeResult');
+    var emailHint = $('emailChangeHint');
+    if (codeBtn) {
+      var left = 0;
+      var timer = null;
+      var tick = function () {
+        if (left <= 0) {
+          clearInterval(timer);
+          timer = null;
+          codeBtn.disabled = false;
+          codeBtn.textContent = '发送验证码';
+          return;
+        }
+        left -= 1;
+        codeBtn.textContent = left + ' 秒后重试';
+      };
+      codeBtn.addEventListener('click', function () {
+        if (codeBtn.disabled) { return; }
+        var newEmail = $('u-new-email') ? $('u-new-email').value.trim() : '';
+        if (!newEmail) {
+          setHint(emailResult, '请先填写新登录邮箱', 'err');
+          return;
+        }
+        codeBtn.disabled = true;
+        codeBtn.textContent = '发送中…';
+        api('/api/v1/settings/user/email/code', { method: 'POST', body: { new_email: newEmail } }).then(function (r) {
+          var d = r.body || {};
+          if (!d.ok) {
+            codeBtn.disabled = false;
+            codeBtn.textContent = '发送验证码';
+            setHint(emailResult, '发送失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+            return;
+          }
+          left = d.ttl ? Math.min(60, Math.max(30, Math.floor(Number(d.ttl) / 10))) : 60;
+          codeBtn.textContent = left + ' 秒后重试';
+          timer = setInterval(tick, 1000);
+          setHint(emailResult, '验证码已发送至新邮箱，请查收', 'ok');
+          if (emailHint) { emailHint.textContent = '请将新邮箱收到的 6 位验证码填入上方'; }
+        }).catch(function () {
+          codeBtn.disabled = false;
+          codeBtn.textContent = '发送验证码';
+          setHint(emailResult, '网络异常，请稍后再试', 'err');
+        });
+      });
+    }
+    if (confirmBtn) {
+      confirmBtn.addEventListener('click', function () {
+        var newEmail = $('u-new-email') ? $('u-new-email').value.trim() : '';
+        var code = $('u-email-code') ? $('u-email-code').value.trim() : '';
+        if (!newEmail || !code) {
+          setHint(emailResult, '请填写新邮箱与验证码', 'err');
+          return;
+        }
+        confirmBtn.disabled = true;
+        api('/api/v1/settings/user/email/confirm', { method: 'POST', body: { new_email: newEmail, code: code } }).then(function (r) {
+          confirmBtn.disabled = false;
+          var d = r.body || {};
+          if (!d.ok) {
+            setHint(emailResult, '修改失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+            return;
+          }
+          setHint(emailResult, '登录邮箱已更新为 ' + (d.email || newEmail) + '（设备与任务不受影响）', 'ok');
+          if ($('u-current-email')) { $('u-current-email').value = d.email || newEmail; }
+          if ($('accountSummary')) { $('accountSummary').textContent = d.email || newEmail; }
+          if ($('u-new-email')) { $('u-new-email').value = ''; }
+          if ($('u-email-code')) { $('u-email-code').value = ''; }
+          flashStatus('登录邮箱已更新', 'ok');
+        }).catch(function () {
+          confirmBtn.disabled = false;
+          setHint(emailResult, '网络异常，修改未完成', 'err');
+        });
+      });
+    }
+    var pwdBtn = $('btn-password-change');
+    var pwdResult = $('passwordChangeResult');
+    if (pwdBtn) {
+      pwdBtn.addEventListener('click', function () {
+        var oldPwd = $('u-old-password') ? $('u-old-password').value : '';
+        var newPwd = $('u-new-password') ? $('u-new-password').value : '';
+        if (!newPwd) {
+          setHint(pwdResult, '请填写新管理员密码', 'err');
+          return;
+        }
+        pwdBtn.disabled = true;
+        api('/api/v1/settings/user/password', { method: 'POST', body: { old_password: oldPwd, new_password: newPwd } }).then(function (r) {
+          pwdBtn.disabled = false;
+          var d = r.body || {};
+          if (!d.ok) {
+            setHint(pwdResult, '修改失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+            return;
+          }
+          setHint(pwdResult, d.msg || '管理员密码已更新', 'ok');
+          if ($('u-old-password')) { $('u-old-password').value = ''; }
+          if ($('u-new-password')) { $('u-new-password').value = ''; }
+          flashStatus('管理员密码已更新', 'ok');
+        }).catch(function () {
+          pwdBtn.disabled = false;
+          setHint(pwdResult, '网络异常，修改未完成', 'err');
+        });
+      });
+    }
   }
 
   /* ================================================================ 三个独立标签页 */
@@ -315,6 +502,7 @@
     if (name === 'invites' && !invitesLoaded) {
       invitesLoaded = true;
       loadInvites();
+      syncInviteChannelGate();
     }
   }
 
@@ -456,17 +644,46 @@
         : '尚未配置 Client Secret';
     }
     var configured = !!s.agc_configured;
+    var verified = !!s.agc_verified;
     var summary = $('agcSummary');
     if (summary) {
       summary.textContent = configured
-        ? ('已配置 · 通道 A 可用' + (s.agc_env_fallback ? '（来自 .env）' : ''))
+        ? ((verified ? '已验证 · 通道 A 可用' : '已配置 · 待验证（请点「查询调试 Profile」）')
+           + (s.agc_env_fallback ? '（来自 .env）' : ''))
         : '未配置 · 通道 A 不可用';
-      summary.className = 'drawer-summary' + (configured ? '' : ' muted');
+      summary.className = 'drawer-summary' + (verified ? '' : ' muted');
     }
     var badge = $('agcBadge');
     if (badge) {
-      badge.textContent = configured ? '已配置' : '未配置';
-      badge.className = 'badge ' + (configured ? 'ok' : '');
+      badge.textContent = verified ? '已验证' : (configured ? '待验证' : '未配置');
+      badge.className = 'badge ' + (verified ? 'ok' : (configured ? 'gold' : ''));
+    }
+    // Gate 13B：AGC 验证状态同步到邀请码通道门禁
+    if ($('panelInvites')) {
+      $('panelInvites').setAttribute('data-agc-verified', verified ? '1' : '0');
+    }
+    syncInviteChannelGate();
+  }
+
+  /* Gate 13B：AGC 未验证时禁用 app / any 邀请码选项，默认选中 frp 并提示 */
+  function syncInviteChannelGate() {
+    var select = $('inv-channel');
+    var hint = $('invChannelHint');
+    if (!select) { return; }
+    var panel = $('panelInvites');
+    var verified = panel ? panel.getAttribute('data-agc-verified') === '1' : false;
+    Array.prototype.forEach.call(select.options, function (opt) {
+      if (opt.getAttribute('data-need-agc') === '1') {
+        opt.disabled = !verified;
+      }
+    });
+    if (!verified && select.value !== 'frp') {
+      select.value = 'frp';
+    }
+    if (hint) {
+      hint.textContent = verified
+        ? 'AGC 已验证通过：可选择通道 A（星空助手）/ 通用通道'
+        : '请先在系统设置配置 AGC 并测试通过，再生成通道 A / 通用邀请码（当前仅 FRP 助手通道可用）';
     }
   }
 
@@ -733,7 +950,7 @@
     var label = document.querySelector('[data-drawer-label="' + name + '"]');
     if (label) {
       // 邀请码 / 裂变树用「展开 / 收起」，系统设置用「编辑 / 收起」
-      var isInvite = name === 'invites' || name === 'fission';
+      var isInvite = name === 'invites' || name === 'fission' || name === 'personal';
       label.textContent = open ? '收起' : (isInvite ? '展开' : '编辑');
     }
   }
@@ -903,12 +1120,19 @@
       if (ch === 'frp') { return 'frp助手'; }
       return '未选择';
     }
+    // Gate 13B：裂变树节点客户端徽章（星空助手 蓝 / FRP助手 绿 / 未绑定 灰）
+    function clientBadge(ch) {
+      if (ch === 'app') { return '<span class="badge client-badge app">星空助手</span>'; }
+      if (ch === 'frp') { return '<span class="badge client-badge frp">FRP助手</span>'; }
+      return '<span class="badge client-badge none">未绑定</span>';
+    }
     host.innerHTML = tree.map(function (root) {
       var children = (root.invitees || []).map(function (it) {
         var date = fmtDate(it.registered_at);
         return '<div class="fission-node child">' +
           '<span class="fission-email">' + esc(it.email) + '</span>' +
           '<span class="fission-meta">' + esc(date) + ' · ' + esc(channelText(it.channel)) + '</span>' +
+          clientBadge(it.channel) +
           '</div>';
       }).join('');
       return '<div class="fission-root">' +
@@ -932,9 +1156,16 @@
     var badge = $('inviteListBadge');
     if (!body) { return; }
     if (!items || !items.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty-cell">没有符合条件的邀请码</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="empty-cell">没有符合条件的邀请码</td></tr>';
       if (badge) { badge.textContent = '共 0 个'; badge.className = 'badge'; }
       return;
+    }
+    // Gate 13B：邀请码通道徽章（星空助手 / FRP助手 / 通用）
+    function channelBadge(it) {
+      var ch = it.allowed_channel || 'any';
+      var label = it.allowed_channel_label || (ch === 'app' ? '星空助手' : (ch === 'frp' ? 'FRP助手' : '通用'));
+      var cls = ch === 'app' ? 'client-badge app' : (ch === 'frp' ? 'client-badge frp' : 'client-badge any');
+      return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
     }
     body.innerHTML = items.map(function (it) {
       var expiry = it.permanent ? '永久有效' : fmtTime(it.expires_at);
@@ -945,6 +1176,7 @@
       return '<tr>' +
         '<td><span class="invite-code mono">' + esc(it.code) + '</span>' +
           '<button class="btn ghost sm" type="button" data-copy="' + esc(it.code) + '">复制</button></td>' +
+        '<td>' + channelBadge(it) + '</td>' +
         '<td><span class="badge ' + statusClass(it.status) + '">' + esc(it.status_label) + '</span></td>' +
         '<td class="num mono">' + Number(it.used_count || 0) + ' / ' + Number(it.max_uses || 1) + '</td>' +
         '<td class="small mono">' + esc(expiry) + '</td>' +
@@ -973,6 +1205,7 @@
       paintSummary(d.summary || {});
       paintFissionTree(d.tree || []);
       applyInviteFilter();
+      syncInviteChannelGate();
     }).catch(function () {
       var badge = $('inviteListBadge');
       if (badge) { badge.textContent = '网络异常'; badge.className = 'badge danger'; }
@@ -980,11 +1213,13 @@
   }
 
   function createInvites() {
+    var channel = $('inv-channel') ? $('inv-channel').value : 'frp';
     var body = {
       count: parseInt($('inv-count').value, 10) || 1,
       max_uses: parseInt($('inv-uses').value, 10) || 1,
       days: parseInt($('inv-days').value, 10) || 0,
-      note: $('inv-note') ? $('inv-note').value.trim() : ''
+      note: $('inv-note') ? $('inv-note').value.trim() : '',
+      allowed_channel: channel
     };
     if (body.days < 0) { body.days = 0; }
     setInviteResult('正在生成…');
@@ -1152,6 +1387,7 @@
     bindInvites();
     bindPersonalInvite();
     bindSync();
+    syncInviteChannelGate();
     loadUser();
     Array.prototype.forEach.call(document.querySelectorAll('[data-settings-tab]'), function (b) {
       b.addEventListener('click', function () {

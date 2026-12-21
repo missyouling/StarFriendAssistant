@@ -29,7 +29,9 @@ from . import app_release, config, db
 
 # 华为 AGC Connect API 基址（公开接口地址，可用环境变量覆盖便于代理/测试）
 DEFAULT_API_BASE = "https://connect-api.cloud.huawei.com/api"
-DEFAULT_TOKEN_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
+# Gate 13B：华为 Connect API 官方 Token 地址（JSON body）；旧 oauth-login 地址仍兼容表单提交
+DEFAULT_TOKEN_URL = "https://connect-api.cloud.huawei.com/api/oauth2/v1/token"
+LEGACY_TOKEN_URL_MARK = "oauth-login"
 UDID_RE = re.compile(r"^[0-9A-Za-z]{64}$")
 HTTP_TIMEOUT = 30.0
 RESIGN_TIMEOUT = 900.0
@@ -159,28 +161,52 @@ _transport_get_json: Callable[..., dict[str, Any]] = _http_get_json
 
 
 # ---------------------------------------------------------------- AGC 四步
+def token_url_of(creds: dict[str, str]) -> str:
+    """Gate 13B：生效的 Token URL（请求体覆盖 > 系统设置/环境变量 > 官方默认）。"""
+    return (str(creds.get("token_url") or "").strip()
+            or _env("AGC_TOKEN_URL") or DEFAULT_TOKEN_URL)
+
+
 def fetch_token(creds: dict[str, str]) -> str:
-    """1) OAuth2 client_credentials 取 access_token。"""
-    url = (str(creds.get("token_url") or "").strip()
-           or _env("AGC_TOKEN_URL") or DEFAULT_TOKEN_URL)
-    form = urllib.parse.urlencode({
+    """1) OAuth2 client_credentials 取 access_token。
+
+    Gate 13B：Connect API 官方 Token 地址（`/api/oauth2/v1/token`）严格以
+    `Content-Type: application/json` 发送 `{"grant_type": "client_credentials", ...}`，
+    彻底解决此前表单提交导致的 HTTP 502；若显式配置旧 `oauth-login` 地址则兼容表单提交。
+    """
+    url = token_url_of(creds)
+    payload = {
         "grant_type": "client_credentials",
         "client_id": creds["client_id"],
         "client_secret": creds["client_secret"],
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=form, method="POST")
-    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    }
+    if LEGACY_TOKEN_URL_MARK in url:
+        data_bytes = urllib.parse.urlencode(payload).encode("utf-8")
+        content_type = "application/x-www-form-urlencoded"
+    else:
+        data_bytes = json.dumps(payload).encode("utf-8")
+        content_type = "application/json"
+    req = urllib.request.Request(url, data=data_bytes, method="POST")
+    req.add_header("Content-Type", content_type)
+    req.add_header("Accept", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:  # noqa: S310
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        raise AgcError(f"取 token HTTP {exc.code}") from exc
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:160]
+        except Exception:  # noqa: BLE001
+            detail = ""
+        raise AgcError(f"取 token HTTP {exc.code}" + (f": {detail}" if detail else "")) from exc
     except (urllib.error.URLError, OSError) as exc:
         raise AgcError(f"取 token 网络异常：{type(exc).__name__}: {exc}") from exc
     try:
         data = json.loads(body)
     except ValueError as exc:
         raise AgcError("token 响应不是 JSON") from exc
+    if not isinstance(data, dict):
+        raise AgcError("token 响应格式异常")
     token = str(data.get("access_token") or "")
     if not token:
         raise AgcError(f"token 响应缺少 access_token：{body[:120]}")
@@ -313,6 +339,13 @@ def discover_profiles(overrides: dict[str, Any] | None = None) -> list[dict[str,
         rows = (payload.get("data") or {}).get("provisionList") if isinstance(payload.get("data"), dict) else None
     if not isinstance(rows, list):
         rows = []
+    # Gate 13B：查询调试 Profile 成功即代表 AGC 凭据验证通过 → 写入 agc_verified_at
+    try:
+        from . import system_settings
+
+        system_settings.mark_agc_verified(verified=True)
+    except Exception:  # noqa: BLE001 - 标记写入失败不影响查询结果
+        pass
     return [_provision_item(item) for item in rows if isinstance(item, dict)]
 
 

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -25,7 +26,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import (
     admin,
     agc_signing,
+    channels,
     cloud_vlm,
+    codes,
+    config,
     db,
     events,
     mailer,
@@ -72,7 +76,15 @@ async def get_user_settings(request: Request):
               revision=record["revision"], updated_at=record["updated_at"],
               updated_by=record["updated_by"], personal_invite=personal,
               # Gate 12B：邮件通知订阅 —— SMTP 是否已配置（前端据此提示「管理员未配置 SMTP」）
-              smtp_ready=notifier.smtp_ready())
+              smtp_ready=notifier.smtp_ready(),
+              # Gate 13B：账号与安全（当前邮箱 / 角色 / 允许通道 / 管理员是否有密码）
+              account={
+                  "email": str(user["email"] or ""),
+                  "role": str(user["role"] or "user"),
+                  "allowed_channel": channels.allowed_channel_of(int(user["id"])),
+                  "is_admin": str(user["role"] or "") == "admin",
+                  "has_password": bool(str(user.get("password_hash") or "")),
+              })
 
 
 @router.patch("/settings/user")
@@ -193,6 +205,160 @@ async def discover_agc_profiles(request: Request, body: AgcDiscoverIn | None = N
     return ok(profiles=items, total=len(items))
 
 
+class ChangeEmailRequestIn(BaseModel):
+    new_email: str = Field(default="", max_length=254)
+
+
+class ChangeEmailConfirmIn(BaseModel):
+    new_email: str = Field(default="", max_length=254)
+    code: str = Field(default="", max_length=12)
+    new_password: str = Field(default="", max_length=128)
+
+
+class ChangePasswordIn(BaseModel):
+    old_password: str = Field(default="", max_length=128)
+    new_password: str = Field(default="", max_length=128)
+
+
+@router.post("/settings/user/email/code")
+async def request_email_change_code(request: Request, body: ChangeEmailRequestIn):
+    """Gate 13B：向新邮箱发送修改登录邮箱的 6 位验证码（校验格式/未占用/限频）。"""
+    deps.browser_guard(request)
+    user = deps.actor_user(request)
+    new_email = security.normalize_email(body.new_email)
+    if not security.valid_email(new_email):
+        return fail("新邮箱格式不正确", 400)
+    if new_email == security.normalize_email(str(user["email"] or "")):
+        return fail("新邮箱与当前登录邮箱相同", 400)
+    if db.q1("SELECT 1 FROM users WHERE email = ?", (new_email,)):
+        return fail("该邮箱已被占用", 409)
+    ip = security.client_ip(request)
+    if not security.throttle("change-email-code", ip, str(user["email"]), 10, 3600,
+                             actor_id=int(user["id"])):
+        return fail("请求过于频繁，请稍后再试", 429)
+    try:
+        await asyncio.to_thread(codes.issue, new_email, "change_email", ip=ip)
+    except codes.CodeError as exc:
+        text = str(exc)
+        return fail(text, 429 if ("频繁" in text or "上限" in text) else 400)
+    db.audit("account.email_code", actor_type="user", actor_id=user["id"],
+             target=security.mask_email(new_email), ip=ip)
+    return ok(sent=True, ttl=config.get().code_ttl)
+
+
+@router.post("/settings/user/email/confirm")
+async def confirm_email_change(request: Request, body: ChangeEmailConfirmIn):
+    """Gate 13B：校验验证码后更新 users.email（保留设备绑定/隧道端口/运行中任务），旧邮箱收提醒。"""
+    deps.browser_guard(request)
+    user = deps.actor_user(request)
+    new_email = security.normalize_email(body.new_email)
+    code = str(body.code or "").strip()
+    ip = security.client_ip(request)
+    if not security.valid_email(new_email):
+        return fail("新邮箱格式不正确", 400)
+    if new_email == security.normalize_email(str(user["email"] or "")):
+        return fail("新邮箱与当前登录邮箱相同", 400)
+    if db.q1("SELECT 1 FROM users WHERE email = ?", (new_email,)):
+        return fail("该邮箱已被占用", 409)
+    if not security.throttle("change-email-confirm", ip, str(user["email"]), 20, 3600,
+                             actor_id=int(user["id"])):
+        return fail("尝试过于频繁，请稍后再试", 429)
+    old_email = str(user["email"] or "")
+    try:
+        codes.verify(new_email, "change_email", code)
+    except codes.CodeError as exc:
+        return fail(str(exc), 400)
+    # 只更新 users.email；设备绑定、隧道端口、运行中任务完全不动
+    db.ex("UPDATE users SET email = ? WHERE id = ?", (new_email, int(user["id"])))
+    db.audit("account.email_change", actor_type="user", actor_id=user["id"],
+             target=security.mask_email(new_email), detail=f"old={security.mask_email(old_email)}",
+             ip=ip)
+    # 向旧邮箱发送安全变更提醒（异步，失败不影响结果）
+    try:
+        subject = f"{config.get().app_name} · 登录邮箱已变更提醒"
+        body_text = (
+            f"你的账号登录邮箱已由 {old_email} 变更为 {new_email}。\n"
+            "设备绑定、隧道端口与正在运行的种植任务均保持不变。\n"
+            "如非本人操作，请立即登录并联系管理员。"
+        )
+        threading.Thread(
+            target=lambda: _safe_mail(old_email, subject, body_text),
+            name="sfa-email-notice", daemon=True,
+        ).start()
+    except Exception:  # noqa: BLE001
+        pass
+    return ok(email=new_email, msg="登录邮箱已更新")
+
+
+def _safe_mail(to: str, subject: str, body: str) -> None:
+    try:
+        if to:
+            mailer.send(to, subject, body)
+    except Exception:  # noqa: BLE001 - 提醒邮件失败绝不向上抛
+        pass
+
+
+@router.post("/settings/user/password")
+async def change_admin_password(request: Request, body: ChangePasswordIn):
+    """Gate 13B：管理员修改密码（校验旧密码 + 新密码强度，加盐哈希落库）。"""
+    deps.browser_guard(request)
+    user = deps.actor_user(request)
+    if str(user.get("role") or "") != "admin":
+        return fail("仅管理员可修改管理员密码", 403)
+    ip = security.client_ip(request)
+    if not security.throttle("admin-password", ip, str(user["email"]), 10, 3600,
+                             actor_id=int(user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    try:
+        admin.change_password(int(user["id"]), body.old_password, body.new_password)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("account.password_change", actor_type="user", actor_id=user["id"], ip=ip)
+    return ok(changed=True, msg="管理员密码已更新")
+
+
+@router.post("/admin/password/forgot/code")
+async def admin_forgot_password_code(request: Request, body: ChangeEmailRequestIn):
+    """Gate 13B：管理员忘记密码 —— 发送 6 位重置验证码（仅管理员邮箱，限频）。"""
+    deps.browser_guard(request)
+    email = security.normalize_email(body.new_email)
+    ip = security.client_ip(request)
+    if not security.valid_email(email):
+        return fail("邮箱格式不正确", 400)
+    if not security.throttle("admin-forgot", ip, email, 5, 3600):
+        return fail("请求过于频繁，请稍后再试", 429)
+    row = db.q1("SELECT id, role FROM users WHERE email = ?", (email,))
+    # 不泄露账号存在性：非管理员邮箱也走同一流程但不真正发码（仍返回 ok）
+    if row and str(row.get("role") or "") == "admin":
+        try:
+            await asyncio.to_thread(codes.issue, email, "admin_reset", ip=ip)
+        except codes.CodeError as exc:
+            text = str(exc)
+            return fail(text, 429 if ("频繁" in text or "上限" in text) else 400)
+        db.audit("admin.password_code", actor_type="email", target=security.mask_email(email), ip=ip)
+    return ok(sent=True, ttl=config.get().code_ttl,
+              msg="若该邮箱为管理员账号，重置验证码已发送")
+
+
+@router.post("/admin/password/forgot/reset")
+async def admin_forgot_password_reset(request: Request, body: ChangeEmailConfirmIn):
+    """Gate 13B：管理员忘记密码 —— 验证重置码后设置新密码。"""
+    deps.browser_guard(request)
+    email = security.normalize_email(body.new_email)
+    ip = security.client_ip(request)
+    if not security.valid_email(email):
+        return fail("邮箱格式不正确", 400)
+    if not security.throttle("admin-reset", ip, email, 10, 3600):
+        return fail("尝试过于频繁，请稍后再试", 429)
+    try:
+        uid = admin.reset_password_by_code(email, str(body.code or "").strip(), body.new_password)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("admin.password_reset", actor_type="email", actor_id=uid,
+             target=security.mask_email(email), ip=ip)
+    return ok(reset=True, msg="密码已重置，请使用新密码登录")
+
+
 class SmtpTestIn(BaseModel):
     to: str = Field(default="", max_length=254)
     email: str = Field(default="", max_length=254)
@@ -223,6 +389,8 @@ class InviteCreateIn(BaseModel):
     max_uses: int = Field(default=1, ge=1, le=1000)
     days: int = Field(default=7, ge=0, le=3650)  # 0 = 永久有效
     note: str = Field(default="", max_length=120)
+    # Gate 13B：指定通道（app / frp / any）
+    allowed_channel: str = Field(default="frp", max_length=8)
 
 
 @router.get("/admin/invites")
@@ -246,12 +414,18 @@ async def create_invites(request: Request, body: InviteCreateIn):
     if not security.throttle("admin-write", security.client_ip(request),
                              str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
         return fail("操作过于频繁，请稍后再试", 429)
+    allowed = str(body.allowed_channel or "any").strip().lower()
+    if allowed not in channels.ALLOWED_CHANNELS:
+        return fail("指定通道仅支持 app / frp / any", 400)
+    # Gate 13B：AGC 未完整配置且验证通过时，禁止生成 app / any 邀请码（前端禁用 + 后端强制）
+    if allowed in {"app", "any"} and not system_settings.agc_verified():
+        return fail("请先在系统设置配置 AGC 并测试通过，再生成通道 A / 通用邀请码", 400)
     items = admin.create_invites(
         count=body.count, max_uses=body.max_uses, days=body.days,
-        note=body.note, created_by=int(admin_user["id"]),
+        note=body.note, created_by=int(admin_user["id"]), allowed_channel=allowed,
     )
     db.audit("invite.create", actor_type="user", actor_id=admin_user["id"],
-             detail=f"count={len(items)} uses={body.max_uses} days={body.days}",
+             detail=f"count={len(items)} uses={body.max_uses} days={body.days} channel={allowed}",
              ip=security.client_ip(request))
     return ok(items=items, created=len(items))
 

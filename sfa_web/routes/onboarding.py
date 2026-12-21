@@ -15,7 +15,16 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import agc_signing, channels, db, frp_toml, security, tunnel, udid_helper
+from .. import (
+    agc_signing,
+    channels,
+    db,
+    frp_toml,
+    security,
+    system_settings,
+    tunnel,
+    udid_helper,
+)
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -76,6 +85,10 @@ async def onboarding_udid(request: Request, body: UdidIn):
     """
     user = deps.actor_user(request)
     ip = security.client_ip(request)
+    # Gate 13B：账号被限定仅 FRP 通道时，禁止使用通道 A（UDID 登记/切换）
+    allowed = channels.allowed_channel_of(int(user["id"]))
+    if allowed == "frp":
+        return fail(channels.allowed_gate_message(allowed), 403)
     if not security.throttle("udid", ip, str(user["email"]), 20, 3600,
                              actor_id=int(user["id"])):
         return fail("提交过于频繁，请稍后再试", 429)
@@ -119,8 +132,13 @@ async def onboarding_udid(request: Request, body: UdidIn):
 async def onboarding_status(request: Request, udid: str = ""):
     user = deps.actor_user(request)
     record = agc_signing.status_for(int(user["id"]), udid)
+    allowed = channels.allowed_channel_of(int(user["id"]))
+    described = dict(channels.describe(user["id"]))
+    described["allowed_channel"] = allowed
     return ok(request=record, agc_configured=agc_signing.configured(),
-              **channels.app_quota(), **channels.describe(user["id"]))
+              agc_verified=system_settings.agc_verified(),
+              allowed_message=channels.allowed_gate_message(allowed),
+              **channels.app_quota(), **described)
 
 
 @router.get("/link/frp-toml")
@@ -133,6 +151,9 @@ async def link_frp_toml(request: Request, local_port: str = "", confirm_switch: 
     user = deps.actor_user(request)
     if not frp_toml.valid_local_port(local_port):
         return fail("无线调试端口必须是 1024~65535 的整数", 400)
+    allowed = channels.allowed_channel_of(int(user["id"]))
+    if allowed == "app":
+        return fail(channels.allowed_gate_message(allowed), 403)
     if channels.switch_required(user["id"], channels.FRP_CHANNEL):
         if not confirm_switch:
             return JSONResponse({

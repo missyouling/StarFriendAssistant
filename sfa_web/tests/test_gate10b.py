@@ -130,8 +130,8 @@ def test_maybe_reconnect_triggers_on_new_phrases(tmp_path):
 
 # ================================================================ 2) DB v8 期望状态与对账器
 def test_db_v8_expected_state_table_and_helpers(env):
-    assert db.SCHEMA_VERSION == 9
-    assert db.q1("PRAGMA user_version")["user_version"] == 9
+    assert db.SCHEMA_VERSION == 10
+    assert db.q1("PRAGMA user_version")["user_version"] == 10
     tables = {row["name"] for row in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "farm_desired_state" in tables
     assert desired_state.get(1)["desired_running"] is False

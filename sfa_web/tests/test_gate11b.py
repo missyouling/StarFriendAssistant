@@ -337,10 +337,10 @@ def test_topbar_three_state_cycle_and_auto_tick():
 def test_settings_page_three_theme_cards_status_capsule_and_dedupe(client, helpers):
     _register(client, helpers, "g11b-settings@example.com")
     html = client.get("/app/settings").text
-    for card in ('data-theme-card="orbital"', 'data-theme-card="daylight"',
-                 'data-theme-card="auto"', 'id="u-theme-auto"'):
-        assert card in html, f"设置页缺少三态主题卡片 {card}"
-    assert "自动切换" in html and "随日夜自适应" in html
+    # Gate 13B：设置页「外观主题」卡片已删除，三态主题仅保留页面右上角切换图标
+    assert "外观主题" not in html and 'data-theme-card="orbital"' not in html
+    base = _template("base.html")
+    assert 'data-theme-toggle' in base and "切换主题" in base
     # 保存状态胶囊平时隐藏（hidden），保存成功后瞬时提示
     status = re.search(r'<span[^>]*id="settingsStatus"[^>]*>', html).group(0)
     assert "hidden" in status

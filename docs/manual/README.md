@@ -145,7 +145,7 @@
   - Web：`user_settings` 新增 4 个通知偏好（默认全关）+ `notifier.py`（异步发送 + 冷却 + 离线 ≥2 分钟 + 恢复边沿）；
     设置页「邮件通知」卡片与 SMTP 未配置提示；状态页底部双按钮 40px 等高齐底；种植页状态条外置通栏；
     删除清点订单按钮与占位胶囊。
-- **Gate 13A · 状态页 5 卡重组 + 双端统一任务时长落盘 + 邮件通知全面升级（2026-12-21）**：
+- **Gate 13B · AGC Token 修复 + 用户设置手风琴化 + 通道邀请码/裂变树标记 + 改邮箱 + `/login` 与 `/admin` 分流（2026-12-21）**：\n  - AGC Token 默认 `connect-api.cloud.huawei.com/api/oauth2/v1/token` JSON 提交；`agc_verified_at` 验证标记\n    （查询 Profile 成功写入、改凭据清零）；\n  - 用户设置 5 张手风琴折叠抽屉（账号与安全/专属邀请码/调试连接/保活重连/邮件通知），删除外观主题卡片；\n  - DB v10：`invite_codes.allowed_channel` / `users.allowed_channel` / `users.password_hash`；AGC 未验证禁止生成\n    `app`/`any` 邀请码；普通用户专属码锁定 `frp`，受邀用户禁止通道 A；裂变树客户端徽章；\n  - 修改登录邮箱（验证码，不解绑隧道/任务，旧邮箱提醒）；管理员改密；`.env` 默认管理员仅初始化、数据库优先；\n  - `/login` 仅邮箱验证码、`/admin` 管理员账密登录 + 忘记密码重置、`GET /` 未登录 302 → `/login`。\n- **Gate 13A · 状态页 5 卡重组 + 双端统一任务时长落盘 + 邮件通知全面升级（2026-12-21）**：
   - 任务在线时长唯一真相源 `task_duration` 表 + `task_duration.py`：启动记起止、运行每 60 秒结算、
     停止/断连最终结算（封顶 120 秒），`/api/v1/metrics` 统一返回 `task_session_seconds` / `task_total_seconds` /
     `task_session_started_at`，前端 1 秒平滑递增；

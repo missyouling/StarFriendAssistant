@@ -14,7 +14,7 @@ import argparse
 import secrets
 import sys
 
-from . import config, db
+from . import channels, config, db, security
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 去掉 I/O/0/1，避免手抄歧义
 
@@ -42,11 +42,20 @@ def invite_dict(row: dict, now: int | None = None) -> dict:
     out.setdefault("used_by_user_id", 0)
     out.setdefault("used_at", 0)
     out.setdefault("source", "admin")
+    # Gate 13B：邀请码指定通道徽章（星空助手 / FRP助手 / 通用）
+    allowed = str(out.get("allowed_channel") or "any").strip().lower()
+    if allowed not in channels.ALLOWED_CHANNELS:
+        allowed = "any"
+    out["allowed_channel"] = allowed
+    out["allowed_channel_label"] = channels.ALLOWED_LABELS[allowed]
     return out
 
 
 def personal_invite(user_id: int) -> dict:
-    """Gate 10C：每人 1 枚一次性专属邀请码；不存在时懒签发（幂等）。"""
+    """Gate 10C：每人 1 枚一次性专属邀请码；不存在时懒签发（幂等）。
+
+    Gate 13B：普通用户的专属邀请码强制锁定为 `allowed_channel = 'frp'`（仅限 FRP 通道）。
+    """
     uid = int(user_id)
     row = db.q1("SELECT * FROM invite_codes WHERE owner_user_id = ? AND source = 'user_personal'"
                 " ORDER BY id ASC LIMIT 1", (uid,))
@@ -61,14 +70,18 @@ def personal_invite(user_id: int) -> dict:
             if existing is None:
                 conn.execute(
                     "INSERT INTO invite_codes(code, max_uses, used_count, expires_at,"
-                    " created_by, note, created_at, owner_user_id, source)"
-                    " VALUES (?,1,0,0,?,?,?,?,?)",
-                    (code, uid, "专属邀请码", stamp, uid, "user_personal"),
+                    " created_by, note, created_at, owner_user_id, source, allowed_channel)"
+                    " VALUES (?,1,0,0,?,?,?,?,?,?)",
+                    (code, uid, "专属邀请码", stamp, uid, "user_personal", "frp"),
                 )
                 row = conn.execute(
                     "SELECT * FROM invite_codes WHERE code = ?", (code,)).fetchone()
             else:
                 row = existing
+    # 历史存量专属码也统一锁定为 frp
+    if row is not None and str(row["allowed_channel"] or "any") != "frp":
+        db.ex("UPDATE invite_codes SET allowed_channel = 'frp' WHERE id = ?", (int(row["id"]),))
+        row = db.q1("SELECT * FROM invite_codes WHERE id = ?", (int(row["id"]),))
     data = dict(row)
     used_by = int(data.get("used_by_user_id") or 0)
     used_email = ""
@@ -88,11 +101,18 @@ def _new_code() -> str:
 
 
 def create_invites(*, count: int = 1, max_uses: int = 1, days: int = 7,
-                   note: str = "", created_by: int | None = None) -> list[dict]:
-    """生成 invite_codes 记录；days=0 表示永久有效。"""
+                   note: str = "", created_by: int | None = None,
+                   allowed_channel: str = "any") -> list[dict]:
+    """生成 invite_codes 记录；days=0 表示永久有效。
+
+    Gate 13B：allowed_channel 取值 app / frp / any（默认 any）。
+    """
     count = max(1, min(20, int(count)))
     max_uses = max(1, min(1000, int(max_uses)))
     days = max(0, min(3650, int(days)))
+    allowed = str(allowed_channel or "any").strip().lower()
+    if allowed not in channels.ALLOWED_CHANNELS:
+        allowed = "any"
     stamp = db.now()
     expires_at = stamp + days * 86400 if days > 0 else 0
     created: list[dict] = []
@@ -101,14 +121,16 @@ def create_invites(*, count: int = 1, max_uses: int = 1, days: int = 7,
             code = _new_code()
             invite_id = conn.execute(
                 "INSERT INTO invite_codes(code, max_uses, expires_at, created_by, note,"
-                " created_at, source) VALUES (?,?,?,?,?,?,?)",
-                (code, max_uses, expires_at, int(created_by or 0), note[:120], stamp, "admin"),
+                " created_at, source, allowed_channel) VALUES (?,?,?,?,?,?,?,?)",
+                (code, max_uses, expires_at, int(created_by or 0), note[:120], stamp, "admin",
+                 allowed),
             ).lastrowid
             created.append({
                 "id": int(invite_id), "code": code, "max_uses": max_uses, "used_count": 0,
                 "expires_at": expires_at, "created_by": int(created_by or 0),
                 "note": note[:120], "revoked_at": 0, "created_at": stamp,
                 "owner_user_id": 0, "used_by_user_id": 0, "used_at": 0, "source": "admin",
+                "allowed_channel": allowed,
             })
     now = db.now()
     return [invite_dict(item, now) for item in created]
@@ -153,6 +175,8 @@ def invite_tree(limit: int = 200) -> list[dict]:
         " ORDER BY COALESCE(NULLIF(i.used_at, 0), i.created_at) DESC LIMIT ?",
         (max(1, min(500, limit)),),
     )
+    def _badge(channel: str) -> dict[str, str]:
+        return channels.client_badge(channel)
     # 同一邀请人合并成一条根节点，下面挂多个被邀请人
     roots: dict[str, dict] = {}
     for row in rows:
@@ -168,12 +192,17 @@ def invite_tree(limit: int = 200) -> list[dict]:
             "invitee_count": 0,
             "invitees": [],
         })
+        child_channel = str(row.get("used_channel") or "")
+        badge = _badge(child_channel)
         root["invitees"].append({
             "user_id": used_id,
             "email": str(row.get("used_email") or f"用户#{used_id}"),
             "registered_at": int(row.get("used_created_at") or 0),
             "used_at": int(row.get("used_at") or 0),
-            "channel": str(row.get("used_channel") or ""),
+            "channel": child_channel,
+            # Gate 13B：客户端徽章（星空助手 蓝 / FRP助手 绿 / 未绑定 灰）
+            "client_label": badge["label"],
+            "client_kind": badge["kind"],
             "code": str(row.get("code") or ""),
             "source": str(row.get("source") or "admin"),
         })
@@ -229,9 +258,95 @@ def purge_invites() -> dict:
     return {"deleted": len(ids), **counts}
 
 
-def new_invite(*, max_uses: int = 1, days: int = 7, note: str = "", created_by: int | None = None) -> str:
+# ---------------------------------------------------------------- Gate 13B：管理员账号与密码
+
+def set_password(user_id: int, password: str) -> None:
+    """设置/重置用户密码（PBKDF2-SHA256 加盐哈希落库，绝不留明文）。"""
+    db.ex("UPDATE users SET password_hash = ? WHERE id = ?",
+          (security.hash_password(password), int(user_id)))
+
+
+def verify_user_password(user: dict | None, password: str) -> bool:
+    if not user:
+        return False
+    stored = str(user.get("password_hash") or "")
+    if not stored:
+        return False
+    return security.verify_password(stored, password)
+
+
+def change_password(user_id: int, old_password: str, new_password: str) -> None:
+    """管理员修改密码：校验旧密码 + 新密码强度。失败抛 ValueError。
+
+    若账号尚未设置过密码（例如历史管理员），允许旧密码留空直接设置初始密码。
+    """
+    row = db.q1("SELECT * FROM users WHERE id = ?", (int(user_id),))
+    if not row:
+        raise ValueError("账号不存在")
+    has_password = bool(str(row.get("password_hash") or ""))
+    if has_password and not verify_user_password(row, old_password):
+        raise ValueError("当前密码不正确")
+    ok, reason = security.password_strong(new_password)
+    if not ok:
+        raise ValueError(reason)
+    set_password(user_id, new_password)
+
+
+def reset_password_by_code(email: str, code: str, new_password: str) -> int:
+    """管理员「忘记密码」：验证 6 位重置码后设置新密码；返回 user_id。失败抛 ValueError。"""
+    from . import codes
+
+    normalized = security.normalize_email(email)
+    row = db.q1("SELECT * FROM users WHERE email = ?", (normalized,))
+    # 不泄露账号存在性：非管理员/不存在统一报「验证码不正确或已失效」
+    if not row or str(row.get("role") or "") != "admin":
+        raise ValueError("验证码不正确或已失效")
+    codes.verify(normalized, "admin_reset", code)
+    ok, reason = security.password_strong(new_password)
+    if not ok:
+        raise ValueError(reason)
+    set_password(int(row["id"]), new_password)
+    return int(row["id"])
+
+
+def ensure_default_admin() -> bool:
+    """Gate 13B：首次启动或数据库无管理员密码时，用 .env 的 ADMIN_EMAIL / ADMIN_PASSWORD 初始化。
+
+    数据库已有管理员密码时**绝不被 .env 覆盖**（管理员在用户设置改邮箱或密码后数据库优先）。
+    返回是否新建/初始化了管理员。
+    """
+    cfg = config.get()
+    email = security.normalize_email(cfg.admin_email)
+    password = str(cfg.admin_password or "")
+    if not email or not password:
+        return False
+    row = db.q1("SELECT * FROM users WHERE role = 'admin' AND password_hash != '' LIMIT 1")
+    if row:
+        return False
+    existing = db.q1("SELECT * FROM users WHERE email = ?", (email,))
+    stamp = db.now()
+    if existing:
+        if str(existing.get("role") or "") != "admin":
+            db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', password_hash = ?"
+                  " WHERE id = ?", (security.hash_password(password), existing["id"]))
+        else:
+            db.ex("UPDATE users SET password_hash = ? WHERE id = ?",
+                  (security.hash_password(password), existing["id"]))
+        return True
+    db.ex(
+        "INSERT INTO users(email, role, status, disclaimer_version, disclaimer_at,"
+        " disclaimer_accepted_at, active_channel, allowed_channel, password_hash, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (email, "admin", "active", cfg.disclaimer_version, stamp, stamp, "", "any",
+         security.hash_password(password), stamp),
+    )
+    return True
+
+
+def new_invite(*, max_uses: int = 1, days: int = 7, note: str = "", created_by: int | None = None,
+               allowed_channel: str = "any") -> str:
     return create_invites(count=1, max_uses=max_uses, days=days, note=note,
-                          created_by=created_by)[0]["code"]
+                          created_by=created_by, allowed_channel=allowed_channel)[0]["code"]
 
 
 def _cmd_invite(args: argparse.Namespace) -> int:

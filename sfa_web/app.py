@@ -130,6 +130,14 @@ def create_app(**overrides: Any) -> FastAPI:
             uid, {"type": "task", "action": evt, "source": "runner"}),
     )
     _current_tasks = app.state.tasks
+    # Gate 13B：首次启动或数据库无管理员密码时，用 .env 的 ADMIN_EMAIL / ADMIN_PASSWORD 初始化
+    # （数据库已有管理员密码时绝不被 .env 覆盖）
+    try:
+        from . import admin as _admin_module
+
+        _admin_module.ensure_default_admin()
+    except Exception as exc:  # noqa: BLE001 - 初始化失败不阻断启动
+        logging.getLogger("sfa.startup").warning("ensure_default_admin failed: %s", exc)
     # Gate 10B：期望状态对账器（15 秒定时兜底；pytest 环境默认不启动避免跨用例串扰）
     from . import reconciler
 

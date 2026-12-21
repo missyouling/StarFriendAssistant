@@ -432,13 +432,12 @@ def test_logs_scrollbar_hidden_but_scroll_kept(client, helpers):
 def test_settings_notify_card_above_theme_card(client, helpers):
     _register(client, helpers, "g12c-order@example.com")
     html = client.get("/app/settings").text
-    i_notify = html.index('<h3>邮件通知</h3>')
-    i_theme = html.index('<h3>外观主题</h3>')
-    assert i_notify < i_theme, "「邮件通知」卡片必须在「外观主题」卡片之上"
-    # 两张卡片仍各自完整
-    assert 'id="notifyCard"' in html and 'data-theme-card="orbital"' in html
-    assert 'data-theme-card="daylight"' in html and 'data-theme-card="auto"' in html
-    # 顺序：调试连接 → 后台保活与重连 → 邮件通知 → 外观主题
+    # Gate 13B：外观主题卡片已删除；用户设置顺序为 账号与安全 → 专属邀请码 → 调试连接 → 后台保活与重连 → 邮件通知
+    assert "外观主题" not in html
+    i_account = html.index('<h3>账号与安全</h3>')
+    i_personal = html.index('<h3>我的专属邀请码</h3>')
     i_dbg = html.index('<h3>调试连接')
     i_keep = html.index('<h3>后台保活与重连</h3>')
-    assert i_dbg < i_keep < i_notify < i_theme
+    i_notify = html.index('<h3>邮件通知</h3>')
+    assert i_account < i_personal < i_dbg < i_keep < i_notify
+    assert 'id="notifyCard"' in html

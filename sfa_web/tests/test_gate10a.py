@@ -84,7 +84,8 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
         assert marker in html, f"设置页抽屉缺少 {marker}"
     # Gate 12A：系统设置 4 张卡片 + 邀请码 2 张卡片全部手风琴抽屉
     # Gate 12E：系统设置新增 CF-Server-Monitor 折叠卡片（共 7 个抽屉）
-    assert html.count('class="drawer-toggle"') == 7
+    # Gate 13B：用户设置 5 张卡片（账号与安全 / 专属邀请码 / 调试连接 / 保活重连 / 邮件通知）也改为手风琴抽屉
+    assert html.count('class="drawer-toggle"') == 12
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",

@@ -24,13 +24,11 @@ def _landing(user: dict | None) -> str:
 
 @router.get("/")
 async def index(request: Request):
+    """Gate 13B：未登录访问根路径统一 302 跳转到 /login；已登录用户直接进 /app。"""
     user = deps.current_user(request)
     if user:
         return RedirectResponse("/app", status_code=303)
-    policy = system_settings.registration_policy()
-    return ui.render(request, "login.html", auth_mode="login",
-                     registration_enabled=policy["registration_enabled"],
-                     invite_required=policy["invite_required"])
+    return RedirectResponse("/login", status_code=302)
 
 
 @router.get("/login")
@@ -86,7 +84,7 @@ async def login(request: Request):
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
 
     if user["role"] != "admin" and email in config.get().admin_emails:
-        db.ex("UPDATE users SET role = 'admin' WHERE id = ?", (user["id"],))
+        db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any' WHERE id = ?", (user["id"],))
         user = db.q1("SELECT * FROM users WHERE id = ?", (user["id"],))
     db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
     db.audit("user.login", actor_type="user", actor_id=user["id"], target=email, ip=ip)
@@ -183,15 +181,23 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
             invite_id = int(row["id"])
         if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise ValueError("该邮箱已注册，请直接登录")
+        allowed_channel = "any"
         if invite_required:
             conn.execute("UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?",
                          (invite_id,))
+            invite_row = conn.execute(
+                "SELECT allowed_channel FROM invite_codes WHERE id = ?", (invite_id,)).fetchone()
+            invite_allowed = str((invite_row or {})["allowed_channel"] or "any") if invite_row else "any"
+            if invite_allowed in {"app", "frp"}:
+                allowed_channel = invite_allowed
         role = "admin" if email in cfg.admin_emails else "user"
+        if role == "admin":
+            allowed_channel = "any"
         stamp = db.now()
         user_id = conn.execute(
             "INSERT INTO users(email, role, disclaimer_version, disclaimer_at,"
-            " disclaimer_accepted_at, created_at) VALUES (?,?,?,?,?,?)",
-            (email, role, cfg.disclaimer_version, stamp, stamp, stamp),
+            " disclaimer_accepted_at, allowed_channel, created_at) VALUES (?,?,?,?,?,?,?)",
+            (email, role, cfg.disclaimer_version, stamp, stamp, allowed_channel, stamp),
         ).lastrowid
         if invite_id:
             conn.execute(
@@ -243,3 +249,69 @@ async def disclaimer_ack(request: Request):
     db.audit("disclaimer.ack", actor_type="user", actor_id=user["id"],
              detail=config.get().disclaimer_version, ip=security.client_ip(request))
     return RedirectResponse("/app", status_code=303)
+
+# ---------------------------------------------------------------- Gate 13B：/admin 管理员独立登录
+def _admin_render(request: Request, *, error: str = "", email: str = "",
+                  admin_mode: str = "login", status_code: int = 200):
+    return ui.render(request, "admin_login.html", admin_mode=admin_mode,
+                     error=error, email=email, status_code=status_code)
+
+
+@router.get("/admin")
+async def admin_login_page(request: Request):
+    """管理员独立登录页：已登录管理员直接跳转 /app/status。"""
+    user = deps.current_user(request)
+    if user and str(user.get("role") or "") == "admin":
+        return RedirectResponse("/app/status", status_code=303)
+    return _admin_render(request)
+
+
+@router.post("/admin/login")
+async def admin_login(request: Request):
+    """管理员账密登录：仅管理员账号可用，失败统一提示不泄露账号存在性。"""
+    deps.browser_guard(request)
+    form = await request.form()
+    email = security.normalize_email(_field(form, "email"))
+    password = str(form.get("password") or "")
+    ip = security.client_ip(request)
+    if not security.throttle("admin-login", ip, email, 20, 3600):
+        return _admin_render(request, error="尝试过于频繁，请稍后再试", email=email,
+                             status_code=429)
+    # 统一错误文案：非管理员 / 邮箱不存在 / 密码错误 均不泄露账号存在性
+    generic = "邮箱或密码不正确"
+    if not security.valid_email(email) or not password:
+        return _admin_render(request, error=generic, email=email, status_code=400)
+    user = db.q1("SELECT * FROM users WHERE email = ?", (email,))
+    if not user or str(user.get("role") or "") != "admin" or user["status"] != "active":
+        return _admin_render(request, error=generic, email=email, status_code=400)
+    if not admin.verify_user_password(user, password):
+        db.audit("admin.login_failed", actor_type="email", target=security.mask_email(email), ip=ip)
+        return _admin_render(request, error=generic, email=email, status_code=400)
+    db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
+    db.audit("admin.login", actor_type="user", actor_id=int(user["id"]),
+             target=email, ip=ip)
+    target = "/app/status" if user["disclaimer_version"] == config.get().disclaimer_version else "/disclaimer"
+    response = RedirectResponse(target, status_code=303)
+    deps.set_session(response, user)
+    return response
+
+
+@router.post("/admin/password/reset")
+async def admin_password_reset(request: Request):
+    """忘记密码表单回退（无 JS 场景）：校验验证码后重置并跳回 /admin。"""
+    deps.browser_guard(request)
+    form = await request.form()
+    email = security.normalize_email(_field(form, "email"))
+    code = _field(form, "code")
+    new_password = str(form.get("new_password") or "")
+    ip = security.client_ip(request)
+    if not security.throttle("admin-reset", ip, email, 10, 3600):
+        return _admin_render(request, error="尝试过于频繁，请稍后再试", email=email,
+                             admin_mode="forgot", status_code=429)
+    try:
+        admin.reset_password_by_code(email, code, new_password)
+    except ValueError as exc:
+        return _admin_render(request, error=str(exc), email=email,
+                             admin_mode="forgot", status_code=400)
+    db.audit("admin.password_reset", actor_type="email", target=security.mask_email(email), ip=ip)
+    return _admin_render(request, error="", email=email, admin_mode="login")

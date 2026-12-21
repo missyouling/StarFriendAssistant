@@ -164,9 +164,14 @@ async def onboarding_page(request: Request):
     # 通道 A 置为不可用（灰态不可选，标注「未配置 AGC 自动签发，请使用通道 B」），默认选中通道 B；
     # 管理员在系统设置保存 AGC 参数后通道 A 立即激活可用。
     from .. import agc_signing
+    from .. import channels as _channels
 
     agc_configured = agc_signing.configured()
-    app_available = agc_configured and quota["app_quota_left"] > 0
+    # Gate 13B：账号被限定仅 FRP 通道时，通道 A 置灰并提示当前账号仅限 FRP 通道
+    allowed_channel = _channels.allowed_channel_of(int(user["id"]))
+    allowed_message = _channels.allowed_gate_message(allowed_channel)
+    app_available = (agc_configured and quota["app_quota_left"] > 0
+                     and allowed_channel != "frp")
     default_channel = (
         channel if channel in {"app", "frp"} else "app"
     ) if app_available else "frp"
@@ -190,6 +195,8 @@ async def onboarding_page(request: Request):
         channel=channel,
         channel_label=channels.channel_label(channel),
         default_channel=default_channel,
+        allowed_channel=allowed_channel,
+        allowed_message=allowed_message,
         qr_svg=qr_svg,
         ticket_expires=ticket_expires,
         app_quota_used=quota["app_quota_used"],
@@ -268,11 +275,18 @@ async def settings_page(request: Request):
     if redirect:
         return redirect
     record = user_settings.get(user["id"])
+    # Gate 13B：设置页需要账号允许通道与 AGC 验证标记（邀请码通道 A 门禁）
+    from .. import channels, system_settings
+
+    allowed = channels.allowed_channel_of(int(user["id"]))
     return ui.render(
         request, "settings.html", user=user, active="settings",
         is_admin=user["role"] == "admin",
         initial_settings=record["settings"],
         initial_revision=record["revision"],
+        allowed_channel=allowed,
+        allowed_channel_label=channels.ALLOWED_LABELS.get(allowed, "通用"),
+        agc_verified=system_settings.agc_verified(),
     )
 
 

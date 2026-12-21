@@ -12,7 +12,7 @@ import secrets
 
 from . import config, db, mailer, security
 
-PURPOSES = {"register", "login"}
+PURPOSES = {"register", "login", "change_email", "admin_reset"}
 MAX_TRIES = 5
 HOURLY_LIMIT = 5
 DAILY_LIMIT = 10

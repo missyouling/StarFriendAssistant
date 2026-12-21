@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS users (
     disclaimer_accepted_at INTEGER NOT NULL DEFAULT 0,
     -- Gate 10C v9：当前生效接入通道（app / frp / ''），双通道严格互斥
     active_channel     TEXT    NOT NULL DEFAULT '',
+    -- Gate 13B v10：账号允许使用的通道（app / frp / any，历史存量默认 any，管理员固定 any）
+    allowed_channel    TEXT    NOT NULL DEFAULT 'any',
+    -- Gate 13B v10：管理员密码哈希（PBKDF2-SHA256；普通用户为空）
+    password_hash      TEXT    NOT NULL DEFAULT '',
     created_at         INTEGER NOT NULL,
     last_login_at      INTEGER NOT NULL DEFAULT 0
 );
@@ -232,6 +236,8 @@ CREATE TABLE IF NOT EXISTS invite_codes (
     used_by_user_id INTEGER NOT NULL DEFAULT 0,
     used_at         INTEGER NOT NULL DEFAULT 0,
     source          TEXT    NOT NULL DEFAULT 'admin',
+    -- Gate 13B v10：邀请码指定通道（app / frp / any）
+    allowed_channel TEXT    NOT NULL DEFAULT 'any',
     created_at INTEGER NOT NULL
 );
 
@@ -472,9 +478,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("used_by_user_id", "INTEGER NOT NULL DEFAULT 0"),
         ("used_at", "INTEGER NOT NULL DEFAULT 0"),
         ("source", "TEXT NOT NULL DEFAULT 'admin'"),
+        # Gate 13B v10：邀请码指定通道
+        ("allowed_channel", "TEXT NOT NULL DEFAULT 'any'"),
     ):
         if column not in invite_cols:
             conn.execute(f"ALTER TABLE invite_codes ADD COLUMN {column} {ddl}")
+    # Gate 13B v10：users.allowed_channel / password_hash（历史存量默认 any / 空密码）
+    if "allowed_channel" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN allowed_channel TEXT NOT NULL DEFAULT 'any'")
+    if "password_hash" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS invite_codes_owner ON invite_codes(owner_user_id)"
     )

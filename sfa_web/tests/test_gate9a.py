@@ -61,9 +61,9 @@ def _make_admin(email: str) -> None:
 
 # ================================================================ 1) DB v7 迁移
 def test_db_v7_tables_and_legacy_invites_migration(env):
-    assert db.SCHEMA_VERSION == 9
+    assert db.SCHEMA_VERSION == 10
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 9
+    assert db.q1("PRAGMA user_version")["user_version"] == 10
     tables = {row["name"] for row in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     for name in ("user_settings", "system_settings", "invite_codes"):
         assert name in tables, f"缺少 v7 表 {name}"
@@ -115,7 +115,7 @@ def test_db_v7_upgrade_from_v6_preserves_legacy_invites(tmp_path, monkeypatch):
 
     config.configure()
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 9
+    assert db.q1("PRAGMA user_version")["user_version"] == 10
     row = db.q1("SELECT * FROM invite_codes WHERE code = 'OLD1-OLD2-OLD3'")
     assert row is not None and row["used_count"] == 1 and row["note"] == "v6 永久码"
 
@@ -433,7 +433,7 @@ def test_registration_disabled_rejects_register(client, helpers):
     page = client.get("/register").text
     assert "当前已关闭新用户注册" in page
     assert 'name="invite"' not in page
-    login = client.get("/").text
+    login = client.get("/login").text
     assert "新用户注册已关闭" in login
 
     # 验证码接口也应直接拒绝 register 用途
@@ -784,7 +784,9 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     page = client.get("/app/settings")
     assert page.status_code == 200
     html = page.text
-    assert 'id="panelUser"' in html and 'id="u-adb-host"' in html and 'id="u-theme"' in html
+    assert 'id="panelUser"' in html and 'id="u-adb-host"' in html
+    # Gate 13B：设置页外观主题卡片已删除，主题仅由顶栏图标切换
+    assert 'id="u-theme"' not in html and "外观主题" not in html
     assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
     assert "/static/settings.js?v=" in html
     assert 'id="settingsLink"' in html and 'class="icon-btn on"' in html

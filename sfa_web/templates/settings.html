@@ -20,23 +20,114 @@
     <span class="settings-status" id="settingsStatus" role="status" aria-live="polite" hidden></span>
   </div>
 
-  {# ---------------------------------------------------------------- 用户设置 #}
+  {# ---------------------------------------------------------------- 用户设置（Gate 13B：全部手风琴折叠抽屉，默认全折叠，互斥展开） #}
   <section class="settings-panel" id="panelUser" data-settings-panel="user" data-channel="{{ user_channel or '' }}">
-    <div class="settings-card" id="personalInviteCard">
-      <div class="settings-card-head">
-        <h3>我的专属邀请码</h3>
-        <span class="badge" id="personalInviteBadge">读取中…</span>
+    {# 抽屉 ① 账号与安全：修改登录邮箱（管理员另可修改密码） #}
+    <div class="settings-card drawer" id="accountCard" data-drawer="account">
+      <div class="drawer-head" data-drawer-toggle="account" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="accountBody">
+        <h3>账号与安全</h3>
+        <span class="drawer-summary" id="accountSummary">{{ user.email }}</span>
+        <span class="badge" id="accountBadge">{{ '管理员' if is_admin else '普通用户' }}</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="account" aria-expanded="false">
+          <span data-drawer-label="account">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
-      <div class="personal-invite-row">
-        <code class="personal-invite-code mono" id="personalInviteCode">—</code>
-        <button class="btn ghost sm" type="button" id="btnCopyPersonalInvite">复制</button>
+      <div class="drawer-body" id="accountBody" hidden>
+        <p class="settings-card-desc">修改登录邮箱不会解绑设备、不会改变隧道端口，正在运行的种植任务也不会中断。</p>
+        <div class="settings-grid two">
+          <div class="settings-field span2">
+            <label for="u-current-email">当前登录邮箱</label>
+            <input id="u-current-email" type="email" class="mono" value="{{ user.email }}" readonly>
+            <span class="tip">当前账号：{{ user.email }}（{{ '管理员' if is_admin else '普通用户' }} · 允许通道：{{ allowed_channel_label }}）</span>
+          </div>
+          <div class="settings-field">
+            <label for="u-new-email">新登录邮箱</label>
+            <input id="u-new-email" type="email" maxlength="254" placeholder="new@example.com"
+                   autocomplete="off" spellcheck="false">
+            <span class="tip">将向该邮箱发送 6 位验证码</span>
+          </div>
+          <div class="settings-field">
+            <label for="u-email-code">新邮箱验证码</label>
+            <div class="settings-code-row">
+              <input id="u-email-code" type="text" inputmode="numeric" maxlength="6"
+                     placeholder="6 位数字" class="mono" autocomplete="one-time-code">
+              <button class="btn ghost" type="button" id="btn-email-code">发送验证码</button>
+            </div>
+            <span class="tip" id="emailChangeHint">验证通过后立即生效，旧邮箱将收到安全变更提醒</span>
+          </div>
+        </div>
+        <div class="settings-action-row">
+          <button class="btn primary" type="button" id="btn-email-confirm">确认修改邮箱</button>
+          <span class="hint" id="emailChangeResult" role="status" aria-live="polite"></span>
+        </div>
+        {% if is_admin %}
+        <div class="account-divider"></div>
+        <p class="settings-card-desc">管理员密码用于 <span class="mono">/admin</span> 独立登录页；普通用户仍使用邮箱验证码登录。</p>
+        <div class="settings-grid two">
+          <div class="settings-field">
+            <label for="u-old-password">当前管理员密码</label>
+            <input id="u-old-password" type="password" maxlength="128" placeholder="输入当前密码"
+                   autocomplete="current-password" spellcheck="false">
+            <span class="tip">首次设置密码时可留空</span>
+          </div>
+          <div class="settings-field">
+            <label for="u-new-password">新管理员密码</label>
+            <input id="u-new-password" type="password" maxlength="128" placeholder="至少 8 位，含字母与数字"
+                   autocomplete="new-password" spellcheck="false">
+            <span class="tip">修改后立即生效，重启容器不会被 .env 覆盖</span>
+          </div>
+        </div>
+        <div class="settings-action-row">
+          <button class="btn ghost" type="button" id="btn-password-change">修改管理员密码</button>
+          <span class="hint" id="passwordChangeResult" role="status" aria-live="polite"></span>
+        </div>
+        {% endif %}
       </div>
     </div>
 
-    <div class="settings-card">
-      <div class="settings-card-head">
-        <h3>调试连接<i class="q" data-tip="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。" aria-label="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。">?</i></h3>
+    {# 抽屉 ② 我的专属邀请码（普通用户强制锁定 FRP 通道） #}
+    <div class="settings-card drawer" id="personalInviteCard" data-drawer="personal">
+      <div class="drawer-head" data-drawer-toggle="personal" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="personalBody">
+        <h3>我的专属邀请码</h3>
+        <span class="drawer-summary" id="personalInviteSummary">点击展开专属邀请码</span>
+        <span class="badge" id="personalInviteBadge">读取中…</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="personal" aria-expanded="false">
+          <span data-drawer-label="personal">展开</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="personalBody" hidden>
+        <p class="settings-card-desc">每人 1 枚一次性专属邀请码；通过该邀请码注册的新账号仅限使用 <b>FRP 助手通道（通道 B）</b>。</p>
+        <div class="personal-invite-row">
+          <code class="personal-invite-code mono" id="personalInviteCode">—</code>
+          <span class="badge" id="personalInviteChannel">FRP助手</span>
+          <button class="btn ghost sm" type="button" id="btnCopyPersonalInvite">复制</button>
+        </div>
+      </div>
+    </div>
+
+    {# 抽屉 ③ 调试连接 #}
+    <div class="settings-card drawer" id="debugCard" data-drawer="debug">
+      <div class="drawer-head" data-drawer-toggle="debug" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="debugBody">
+        <h3>调试连接<i class="q" data-tip="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。" aria-label="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。">?</i></h3>
+        <span class="drawer-summary" id="debugSummary">127.0.0.1 · 端口 42555</span>
+        <span class="badge" id="debugBadge">默认</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="debug" aria-expanded="false">
+          <span data-drawer-label="debug">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="debugBody" hidden>
       <div class="settings-grid two">
         <div class="settings-field">
           <label for="u-adb-host">调试地址</label>
@@ -51,13 +142,24 @@
           <span class="tip">1024~65535</span>
         </div>
       </div>
+      </div>
     </div>
 
-    <div class="settings-card" id="keepAliveCard" data-channel="{{ user_channel or '' }}">
-      <div class="settings-card-head">
+    {# 抽屉 ④ 后台保活与重连 #}
+    <div class="settings-card drawer" id="keepAliveCard" data-channel="{{ user_channel or '' }}" data-drawer="keepalive">
+      <div class="drawer-head" data-drawer-toggle="keepalive" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="keepaliveBody">
         <h3>后台保活与重连</h3>
-        <span class="hint">与鸿蒙 App 设置页双向同步</span>
+        <span class="drawer-summary" id="keepAliveSummary">与鸿蒙 App 设置页双向同步</span>
+        <span class="badge" id="keepAliveBadge">默认开启</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="keepalive" aria-expanded="false">
+          <span data-drawer-label="keepalive">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="keepaliveBody" hidden>
       <div class="settings-rows">
         <label class="setting-row" for="u-audio" data-frp-disabled="1">
           <span class="setting-row-text">
@@ -92,14 +194,24 @@
       </div>
       {# Gate 11B：通道 B（frp助手）不适用 App 内保活开关，提示用户在手机端 frp助手内开启 #}
       <p class="hint frp-keepalive-hint" id="frpKeepAliveHint"{% if (user_channel or '') != 'frp' %} hidden{% endif %}>当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关</p>
+      </div>
     </div>
 
-    {# Gate 12B：邮件通知订阅（仅邮件渠道，默认全部关闭；SMTP 未配置时提示管理员未配置） #}
-    <div class="settings-card" id="notifyCard">
-      <div class="settings-card-head">
+    {# 抽屉 ⑤ 邮件通知（Gate 12B 新增；Gate 13A 推送频率与离线阈值） #}
+    <div class="settings-card drawer" id="notifyCard" data-drawer="notify">
+      <div class="drawer-head" data-drawer-toggle="notify" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="notifyBody">
         <h3>邮件通知</h3>
-        <span class="hint">仅邮件渠道 · 异步发送 · 默认全部关闭</span>
+        <span class="drawer-summary" id="notifySummary">仅邮件渠道 · 默认全部关闭</span>
+        <span class="badge" id="notifyBadge">已关闭</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="notify" aria-expanded="false">
+          <span data-drawer-label="notify">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
       </div>
+      <div class="drawer-body" id="notifyBody" hidden>
       <div class="settings-rows">
         <label class="setting-row" for="u-notify-task-report">
           <span class="setting-row-text">
@@ -170,42 +282,7 @@
         </div>
       </div>
       <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
-    </div>
-    <div class="settings-card">
-      <div class="settings-card-head">
-        <h3>外观主题</h3>
       </div>
-      <div class="theme-cards" role="radiogroup" aria-label="外观主题">
-        <label class="theme-card" data-theme-card="orbital">
-          <input type="radio" name="u-theme-radio" id="u-theme-orbital" value="orbital">
-          <span class="theme-swatch orbital" aria-hidden="true"></span>
-          <span class="theme-card-text">
-            <span class="theme-card-name">星穹温室</span>
-            <span class="theme-card-desc">暗色 · 深空磨砂玻璃</span>
-          </span>
-          <span class="theme-card-check" aria-hidden="true">✓</span>
-        </label>
-        <label class="theme-card" data-theme-card="daylight">
-          <input type="radio" name="u-theme-radio" id="u-theme-daylight" value="daylight">
-          <span class="theme-swatch daylight" aria-hidden="true"></span>
-          <span class="theme-card-text">
-            <span class="theme-card-name">鸿蒙晴昼</span>
-            <span class="theme-card-desc">浅色 · 清透日光玻璃</span>
-          </span>
-          <span class="theme-card-check" aria-hidden="true">✓</span>
-        </label>
-        {# Gate 11B：第三态自动切换（随日夜自适应），与顶栏图标双向联动 #}
-        <label class="theme-card" data-theme-card="auto">
-          <input type="radio" name="u-theme-radio" id="u-theme-auto" value="auto">
-          <span class="theme-swatch auto" aria-hidden="true"></span>
-          <span class="theme-card-text">
-            <span class="theme-card-name">自动切换</span>
-            <span class="theme-card-desc">随日夜自适应 · 白天浅色 / 夜间深色</span>
-          </span>
-          <span class="theme-card-check" aria-hidden="true">✓</span>
-        </label>
-      </div>
-      <input type="hidden" id="u-theme" value="orbital">
     </div>
 
   </section>
@@ -472,9 +549,9 @@
         </div>
         <div class="settings-field">
           <label for="a-agc-token-url">Token URL（可选）</label>
-          <input id="a-agc-token-url" type="url" placeholder="https://oauth-login.cloud.huawei.com/oauth2/v3/token"
+          <input id="a-agc-token-url" type="url" placeholder="https://connect-api.cloud.huawei.com/api/oauth2/v1/token"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">留空使用华为官方地址</span>
+          <span class="tip">留空使用华为 Connect API 官方地址（JSON 提交）</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -564,7 +641,7 @@
   </section>
 
   {# ---------------------------------------------------------------- 邀请码管理 #}
-  <section class="settings-panel" id="panelInvites" data-settings-panel="invites" hidden>
+  <section class="settings-panel" id="panelInvites" data-settings-panel="invites" data-agc-verified="{{ '1' if agc_verified else '0' }}" hidden>
     <div class="settings-card" id="inviteSummaryCard">
       <div class="invite-summary" id="inviteSummary">
         <span class="inv-sum"><b class="mono" id="invSumTotal">0</b><span>总计</span></span>
@@ -600,6 +677,15 @@
           <input id="inv-days" type="number" min="0" max="3650" value="7" class="mono">
           <span class="tip">0 = 永久有效</span>
         </div>
+        <div class="settings-field invite-channel-field">
+          <label for="inv-channel">指定通道</label>
+          <select id="inv-channel" class="mono">
+            <option value="frp" selected>FRP 助手通道（通道 B）</option>
+            <option value="app" data-need-agc="1">鸿蒙星空助手通道（通道 A）</option>
+            <option value="any" data-need-agc="1">通用通道（A/B 均可）</option>
+          </select>
+          <span class="tip" id="invChannelHint">仅 FRP 助手通道可用；AGC 配置并测试通过后可选择通道 A / 通用</span>
+        </div>
         <div class="settings-field invite-note-field">
           <label for="inv-note">备注</label>
           <input id="inv-note" type="text" maxlength="120" placeholder="可选">
@@ -632,6 +718,7 @@
           <thead>
             <tr>
               <th>邀请码</th>
+              <th>通道</th>
               <th>状态</th>
               <th class="num">已用 / 上限</th>
               <th>有效期</th>
@@ -639,7 +726,7 @@
               <th></th>
             </tr>
           </thead>
-          <tbody><tr><td colspan="6" class="empty-cell">读取邀请码…</td></tr></tbody>
+          <tbody><tr><td colspan="7" class="empty-cell">读取邀请码…</td></tr></tbody>
         </table>
       </div>
       </div>

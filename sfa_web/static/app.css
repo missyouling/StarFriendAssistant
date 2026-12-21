@@ -3117,3 +3117,63 @@ a.btn:hover { text-decoration: none; }
 }
 .notify-controls[hidden] { display: none !important; }
 #notifyDailyTimeField[hidden] { display: none !important; }
+
+
+/* ==========================================================================
+   Gate 13B · 账号安全输入行 / 邀请码通道徽章 / 裂变树客户端徽章
+   ========================================================================== */
+.settings-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-code-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.settings-code-row .btn { flex: none; height: 38px; }
+.account-divider {
+  height: 1px;
+  margin: var(--s4) 0 var(--s3);
+  background: var(--divider);
+}
+.invite-channel-field { min-width: 190px; }
+.client-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.client-badge.app {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--hairline);
+}
+.client-badge.frp {
+  background: rgba(61, 214, 140, 0.14);
+  color: var(--ok);
+  border-color: rgba(61, 214, 140, 0.32);
+}
+.client-badge.any {
+  background: var(--surface-sunken);
+  color: var(--label-secondary);
+  border-color: var(--divider);
+}
+.client-badge.none {
+  background: var(--surface-sunken);
+  color: var(--label-tertiary);
+  border-color: var(--divider);
+}
+.fission-node.child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fission-node.child .client-badge { margin-left: auto; }
+.personal-invite-row .badge { flex: none; }

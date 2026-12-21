@@ -604,3 +604,40 @@ body.auth-body {
   }
   .auth-panel { animation: none; }
 }
+
+/* ==========================================================================
+   Gate 13B · 管理员独立登录页（/admin）毛玻璃卡与徽章
+   ========================================================================== */
+.admin-auth-card { padding-top: 22px; }
+.admin-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.admin-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(245, 196, 106, 0.92), rgba(232, 160, 60, 0.86));
+  color: #1a1205;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.admin-badge-sub {
+  font-size: 12px;
+  color: rgba(196, 214, 242, 0.72);
+  line-height: 1.4;
+}
+.admin-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+.admin-link-row .auth-foot-link { font-size: 12.5px; }

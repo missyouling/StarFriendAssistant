@@ -16,6 +16,14 @@ APP_CHANNEL = "app"
 FRP_CHANNEL = "frp"
 APP_QUOTA_LIMIT = 100
 CHANNEL_LABELS = {"app": "通道 A · 星空助手", "frp": "通道 B · frp助手", "": "未选择"}
+# Gate 13B：账号/邀请码允许的通道（app / frp / any）
+ALLOWED_CHANNELS = ("app", "frp", "any")
+ALLOWED_LABELS = {"app": "星空助手", "frp": "FRP助手", "any": "通用"}
+ALLOWED_DESCRIPTIONS = {
+    "frp": "FRP 助手通道（通道 B）",
+    "app": "鸿蒙星空助手通道（通道 A）",
+    "any": "通用通道（A/B 均可）",
+}
 
 
 def channel_of(user_id: int) -> str:
@@ -78,4 +86,48 @@ def rotate_for_switch(user_id: int, target: str) -> str:
 
 def describe(user_id: int) -> dict[str, Any]:
     channel = channel_of(user_id)
-    return {"active_channel": channel, "active_channel_label": channel_label(channel)}
+    return {"active_channel": channel, "active_channel_label": channel_label(channel),
+            "allowed_channel": allowed_channel_of(user_id)}
+
+
+def allowed_channel_of(user_id: int) -> str:
+    """Gate 13B：账号允许使用的通道（app / frp / any；缺失回落 any）。"""
+    row = db.q1("SELECT role, allowed_channel FROM users WHERE id = ?", (int(user_id),))
+    if not row:
+        return "any"
+    # 管理员固定 any
+    if str(row.get("role") or "") == "admin":
+        return "any"
+    value = str(row.get("allowed_channel") or "any").strip().lower()
+    return value if value in ALLOWED_CHANNELS else "any"
+
+
+def allowed_label(value: str) -> str:
+    return ALLOWED_LABELS.get(str(value or "any"), "通用")
+
+
+def channel_permitted(user_id: int, target: str) -> bool:
+    """Gate 13B：账号是否允许使用指定通道（app / frp）。"""
+    allowed = allowed_channel_of(user_id)
+    if allowed == "any":
+        return True
+    return str(target) == allowed
+
+
+def allowed_gate_message(allowed: str) -> str:
+    """通道被账号限制时的提示文案。"""
+    if allowed == "frp":
+        return "当前账号仅限 FRP 通道，请使用通道 B（frp助手）接入"
+    if allowed == "app":
+        return "当前账号仅限星空助手通道，请使用通道 A 接入"
+    return ""
+
+
+def client_badge(channel: str) -> dict[str, str]:
+    """Gate 13B：裂变树节点客户端徽章（app 蓝 / frp 绿 / 未绑定 灰）。"""
+    value = str(channel or "").strip().lower()
+    if value == "app":
+        return {"label": "星空助手", "kind": "app"}
+    if value == "frp":
+        return {"label": "FRP助手", "kind": "frp"}
+    return {"label": "未绑定", "kind": "none"}
