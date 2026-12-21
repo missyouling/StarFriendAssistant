@@ -3,8 +3,11 @@ import { promptAction } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { HeartbeatPoint, Metrics, ServerMetricPoint, TunnelParams, TunnelPhase, TunnelSnapshot } from '../model/Models';
-import { ApiClient } from '../service/ApiClient';
+import {
+  CfPayload, CfSample, CfSnapshot, HeartbeatPoint, Metrics, ServerMetricPoint, TunnelParams,
+  TunnelPhase, TunnelSnapshot, cfSamplesOf, cfValue,
+} from '../model/Models';
+import { ApiClient, ApiGuard } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { SettingsStore } from '../service/Storage';
 import { TunnelBridge } from '../service/TunnelBridge';
@@ -40,6 +43,23 @@ import { AppIcon } from './Icons';
  *  - metrics.has_update 为 true 时展示柔和的新版本提醒条，点击弹确认框后调用
  *    POST /api/v1/app/upgrade/push 由服务端两段式推送安装。
  */
+/** Gate 13D：CF 监控时间窗分段（与 Web 端白名单一致）。 */
+class CfHourChip {
+  value: string = '';
+  label: string = '';
+
+  constructor(value: string, label: string) {
+    this.value = value;
+    this.label = label;
+  }
+}
+
+const CF_HOURS: CfHourChip[] = [
+  new CfHourChip('0.167', '10分'), new CfHourChip('0.5', '30分'),
+  new CfHourChip('1', '1小时'), new CfHourChip('6', '6小时'),
+  new CfHourChip('24', '24小时'),
+];
+
 /** Gate 10D：两位补零（倒计时 HH:MM:SS 格式化用）。 */
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');
@@ -150,18 +170,36 @@ export struct ConnectTab {
   private lastPingRtt: number = 0;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private chartCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings);
+  private pingSettings: RenderingContextSettings = new RenderingContextSettings(true);
+  private pingCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.pingSettings);
   private canvasReady: boolean = false;
+  private pingReady: boolean = false;
+
+  // Gate 13D：CF 监控（系统负载 1/5/15 分 + 四网电信/联通/移动/BGP 延迟）交互图表
+  @State private cfLoaded: boolean = false;
+  @State private cfEnabled: boolean = false;
+  @State private cfHours: string = '0.167';
+  @State private cfStale: boolean = false;
+  @State private cfSamples: CfSample[] = [];
+  @State private cfSnap: CfSnapshot = new CfSnapshot();
+  @State private cfHasPing: boolean = false;
+  @State private cfLoadActive: number = -1;
+  @State private cfPingActive: number = -1;
+  private cfTimer: number = -1;
+  private cfLoading: boolean = false;
 
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.startPolling();
       this.startMonitor();
       this.startCountdown();
+      this.startCf();
       this.tick();
     } else {
       this.stopPolling();
       this.stopMonitor();
       this.stopCountdown();
+      this.stopCf();
     }
   };
 
@@ -182,6 +220,7 @@ export struct ConnectTab {
     this.bootstrap();
     this.startMonitor();
     this.startCountdown();
+    this.startCf();
   }
 
   aboutToDisappear(): void {
@@ -189,6 +228,378 @@ export struct ConnectTab {
     this.stopPolling();
     this.stopMonitor();
     this.stopCountdown();
+    this.stopCf();
+  }
+
+  /* ---------------------------------------------------------------- Gate 13D：CF 监控 */
+
+  private stopCf(): void {
+    if (this.cfTimer >= 0) {
+      clearInterval(this.cfTimer);
+      this.cfTimer = -1;
+    }
+  }
+
+  /** 仅在前台 / 连接页运行：30 秒拉一次 CF 监控（服务端 30 秒缓存，不制造请求风暴）。 */
+  private startCf(): void {
+    this.stopCf();
+    this.cfTimer = setInterval(() => {
+      this.refreshCf();
+    }, 30000);
+    this.refreshCf();
+  }
+
+  private async refreshCf(): Promise<void> {
+    if (this.cfLoading) {
+      return;
+    }
+    let token: string | null = null;
+    try {
+      token = await Credential.token();
+    } catch (error) {
+      token = null;
+    }
+    if (token === null || token.length === 0) {
+      this.cfLoaded = true;
+      this.cfEnabled = false;
+      return;
+    }
+    this.api.setToken(token);
+    this.cfLoading = true;
+    try {
+      const payload: CfPayload = await this.api.cfMonitor(this.cfHours);
+      this.cfEnabled = payload.enabled === true;
+      this.cfStale = payload.stale === true;
+      if (this.cfEnabled) {
+        const snap: CfSnapshot | null = payload.snapshot !== undefined ? payload.snapshot : null;
+        if (snap !== null && snap !== undefined) {
+          this.cfSnap = snap;
+        }
+        this.cfSamples = cfSamplesOf(payload.history);
+        this.cfHasPing = this.hasPingSeries(this.cfSamples);
+        this.cfLoaded = true;
+        this.drawLoadChart();
+        this.drawPingChart();
+      } else {
+        this.cfSamples = [];
+        this.cfHasPing = false;
+        this.cfLoaded = true;
+      }
+    } catch (error) {
+      const text: string = (error as Error).message;
+      this.cfLoaded = true;
+      // 维护 / 封禁由 Index 门禁卡片统一接管；其余失败保留「未启用/降级」文案
+      if (ApiGuard.isGate(text)) {
+        this.cfEnabled = false;
+      }
+    }
+    this.cfLoading = false;
+  }
+
+  private hasPingSeries(list: CfSample[]): boolean {
+    for (let i = 0; i < list.length; i++) {
+      const s: CfSample = list[i];
+      if (s.ct >= 0 || s.cu >= 0 || s.cm >= 0 || s.bd >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private selectCfHours(value: string): void {
+    if (this.cfHours === value) {
+      return;
+    }
+    this.cfHours = value;
+    this.cfLoadActive = -1;
+    this.cfPingActive = -1;
+    this.refreshCf();
+  }
+
+  /** 当前负载/四网主值（供 5 卡片展示）。 */
+  private loadSnapValue(index: number): number {
+    const load: number[] = this.cfSnap.load === undefined ? [] : this.cfSnap.load;
+    if (index >= load.length) {
+      return -1;
+    }
+    return cfValue(load[index]);
+  }
+
+  private cfBestPingText(): string {
+    const ping = this.cfSnap.ping;
+    let best: number = -1;
+    if (ping !== undefined && ping !== null) {
+      const values: number[] = [cfValue(ping.ct), cfValue(ping.cu), cfValue(ping.cm), cfValue(ping.bd)];
+      for (let i = 0; i < values.length; i++) {
+        if (values[i] >= 0 && (best < 0 || values[i] < best)) {
+          best = values[i];
+        }
+      }
+    }
+    if (best < 0) {
+      return '--';
+    }
+    return Math.round(best).toString() + ' ms';
+  }
+
+  private cfLoadText1(): string {
+    const v: number = this.loadSnapValue(0);
+    return v < 0 ? '--' : v.toFixed(2);
+  }
+
+  private cfLoadText5(): string {
+    const v: number = this.loadSnapValue(1);
+    return v < 0 ? '--' : v.toFixed(2);
+  }
+
+  private cfLoadText15(): string {
+    const v: number = this.loadSnapValue(2);
+    return v < 0 ? '--' : v.toFixed(2);
+  }
+
+  /** 负载曲线配色（浅深双主题，语义同 Web --cf-load1/5/15）。 */
+  private loadColor(which: number): string {
+    const light: boolean = this.themeKey === 'daylight';
+    if (which === 0) {
+      return light ? '#0D9488' : '#2DD4BF';
+    }
+    if (which === 1) {
+      return light ? '#DB2777' : '#F472B6';
+    }
+    return light ? '#7C3AED' : '#A78BFA';
+  }
+
+  /** 四网测速配色（语义同 Web --cf-ct/cu/cm/bd）。 */
+  private pingColor(which: number): string {
+    const light: boolean = this.themeKey === 'daylight';
+    if (which === 0) {
+      return light ? '#E11D48' : '#FB7185';
+    }
+    if (which === 1) {
+      return light ? '#B45309' : '#FBBF24';
+    }
+    if (which === 2) {
+      return light ? '#0284C7' : '#38BDF8';
+    }
+    return light ? '#7C3AED' : '#A78BFA';
+  }
+
+  private sampleValue(s: CfSample, which: number): number {
+    if (which === 0) {
+      return s.ct;
+    }
+    if (which === 1) {
+      return s.cu;
+    }
+    if (which === 2) {
+      return s.cm;
+    }
+    return s.bd;
+  }
+
+  private loadSeriesValue(s: CfSample, which: number): number {
+    if (which === 0) {
+      return s.l1;
+    }
+    if (which === 1) {
+      return s.l5;
+    }
+    return s.l15;
+  }
+
+  private drawGrid(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    ctx.strokeStyle = Color2.gridLine;
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+      const y: number = h * i / 4;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+  }
+
+  /** 绘制一条平滑折线（无效点 <0 断线跳过）。 */
+  private drawTrend(ctx: CanvasRenderingContext2D, list: CfSample[], which: number,
+    useLoad: boolean, max: number, color: string, w: number, h: number): void {
+    const n: number = list.length;
+    if (n < 2 || max <= 0) {
+      return;
+    }
+    const padX: number = 4;
+    const padT: number = 8;
+    const padB: number = 8;
+    const plotW: number = Math.max(1, w - padX * 2);
+    const plotH: number = Math.max(1, h - padT - padB);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    let started: boolean = false;
+    let px: number = 0;
+    let py: number = 0;
+    for (let i = 0; i < n; i++) {
+      const raw: number = useLoad ? this.loadSeriesValue(list[i], which)
+        : this.sampleValue(list[i], which);
+      if (raw < 0) {
+        started = false;
+        continue;
+      }
+      const x: number = padX + plotW * (i / (n - 1));
+      const y: number = h - padB - (Math.min(raw, max) / max) * plotH;
+      if (!started) {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        const mx: number = (px + x) / 2;
+        ctx.quadraticCurveTo(px, py, mx, (py + y) / 2);
+        ctx.lineTo(x, y);
+      }
+      px = x;
+      py = y;
+    }
+    if (started) {
+      ctx.stroke();
+    }
+  }
+
+  private drawLoadChart(): void {
+    if (!this.canvasReady) {
+      return;
+    }
+    const ctx: CanvasRenderingContext2D = this.chartCtx;
+    const w: number = ctx.width;
+    const h: number = ctx.height;
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    if (!this.cfEnabled || this.cfSamples.length < 2) {
+      return;
+    }
+    this.drawGrid(ctx, w, h);
+    let max: number = 1;
+    for (let i = 0; i < this.cfSamples.length; i++) {
+      const s: CfSample = this.cfSamples[i];
+      const vals: number[] = [s.l1, s.l5, s.l15];
+      for (let k = 0; k < vals.length; k++) {
+        if (vals[k] > max) {
+          max = vals[k];
+        }
+      }
+    }
+    max = max * 1.15;
+    for (let k = 0; k < 3; k++) {
+      this.drawTrend(ctx, this.cfSamples, k, true, max, this.loadColor(k), w, h);
+    }
+  }
+
+  private drawPingChart(): void {
+    if (!this.pingReady) {
+      return;
+    }
+    const ctx: CanvasRenderingContext2D = this.pingCtx;
+    const w: number = ctx.width;
+    const h: number = ctx.height;
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    if (!this.cfEnabled || this.cfSamples.length < 2 || !this.cfHasPing) {
+      return;
+    }
+    this.drawGrid(ctx, w, h);
+    let max: number = 50;
+    for (let i = 0; i < this.cfSamples.length; i++) {
+      for (let k = 0; k < 4; k++) {
+        const v: number = this.sampleValue(this.cfSamples[i], k);
+        if (v > max) {
+          max = v;
+        }
+      }
+    }
+    max = max * 1.15;
+    for (let k = 0; k < 4; k++) {
+      this.drawTrend(ctx, this.cfSamples, k, false, max, this.pingColor(k), w, h);
+    }
+  }
+
+  /** 触摸/点击图表：换算最近采样点并展示浮层（无效点不切换）。 */
+  private pickIndex(x: number, totalWidth: number): number {
+    const n: number = this.cfSamples.length;
+    if (n < 2 || totalWidth <= 0) {
+      return -1;
+    }
+    const ratio: number = Math.max(0, Math.min(1, (x - 4) / Math.max(1, totalWidth - 8)));
+    return Math.round(ratio * (n - 1));
+  }
+
+  private onLoadTouch(event: TouchEvent): void {
+    if (!this.cfEnabled || this.cfSamples.length < 2) {
+      return;
+    }
+    const touches: TouchObject[] = event.touches.length > 0 ? event.touches : event.changedTouches;
+    if (touches.length === 0) {
+      return;
+    }
+    const x: number = touches[0].x;
+    this.cfLoadActive = this.pickIndex(x, this.chartCtx.width);
+  }
+
+  private onPingTouch(event: TouchEvent): void {
+    if (!this.cfEnabled || this.cfSamples.length < 2) {
+      return;
+    }
+    const touches: TouchObject[] = event.touches.length > 0 ? event.touches : event.changedTouches;
+    if (touches.length === 0) {
+      return;
+    }
+    const x: number = touches[0].x;
+    this.cfPingActive = this.pickIndex(x, this.pingCtx.width);
+  }
+
+  private activeSample(index: number): CfSample | null {
+    if (index < 0 || index >= this.cfSamples.length) {
+      return null;
+    }
+    return this.cfSamples[index];
+  }
+
+  private loadTipTime(): string {
+    const sm: CfSample | null = this.activeSample(this.cfLoadActive);
+    return sm === null ? '' : this.sampleTimeText(sm.ts);
+  }
+
+  private loadTipBody(): string {
+    const sm: CfSample | null = this.activeSample(this.cfLoadActive);
+    return sm === null ? '' : this.loadTipText(sm);
+  }
+
+  private pingTipTime(): string {
+    const sm: CfSample | null = this.activeSample(this.cfPingActive);
+    return sm === null ? '' : this.sampleTimeText(sm.ts);
+  }
+
+  private pingTipBody(): string {
+    const sm: CfSample | null = this.activeSample(this.cfPingActive);
+    return sm === null ? '' : this.pingTipText(sm);
+  }
+
+  private sampleTimeText(ts: number): string {
+    if (ts <= 0) {
+      return '--';
+    }
+    const d: Date = new Date(ts * 1000);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  private loadTipText(s: CfSample): string {
+    const f = (v: number): string => v < 0 ? '--' : v.toFixed(2);
+    return '1分 ' + f(s.l1) + ' · 5分 ' + f(s.l5) + ' · 15分 ' + f(s.l15);
+  }
+
+  private pingTipText(s: CfSample): string {
+    const f = (v: number): string => v < 0 ? '--' : Math.round(v).toString() + ' ms';
+    return '电信 ' + f(s.ct) + ' · 联通 ' + f(s.cu) + ' · 移动 ' + f(s.cm) + ' · BGP ' + f(s.bd);
   }
 
   /** Gate 10D：顶部任务状态条每秒刷新（与 Web task-countdown.js 同口径）。 */
@@ -376,70 +787,10 @@ export struct ConnectTab {
     this.upgrading = false;
   }
 
-  /** 绘制服务端 CPU 平滑曲线（Gate 7C：内存不再画曲线，只在下方 KPI 以数字展示）。 */
+  /** 兼容旧调用点（采样 / 指标刷新）：统一重绘负载与四网趋势图。 */
   private drawChart(): void {
-    if (!this.canvasReady) {
-      return;
-    }
-    const ctx: CanvasRenderingContext2D = this.chartCtx;
-    const w: number = ctx.width;
-    const h: number = ctx.height;
-    if (w <= 0 || h <= 0) {
-      return;
-    }
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = Color2.gridLine;
-    ctx.lineWidth = 1;
-    for (let i = 1; i <= 2; i++) {
-      const y: number = h * i / 3;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
-    const n: number = this.cpuHist.length;
-    if (n < 2) {
-      return;
-    }
-    let cpuMax: number = 100;
-    for (let i = 0; i < n; i++) {
-      if (this.cpuHist[i] > cpuMax) {
-        cpuMax = this.cpuHist[i];
-      }
-    }
-    cpuMax = Math.min(100, cpuMax * 1.1);
-    if (cpuMax <= 0) {
-      cpuMax = 100;
-    }
-    this.drawSeries(ctx, this.cpuHist, w, h, cpuMax, Color2.accent);
-  }
-
-  private drawSeries(ctx: CanvasRenderingContext2D, data: number[], w: number, h: number,
-    max: number, color: string): void {
-    const n: number = data.length;
-    if (n < 2) {
-      return;
-    }
-    const stepX: number = w / 59;
-    const startX: number = w - stepX * (n - 1);
-    const plotH: number = h - 8;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    let px: number = startX;
-    let py: number = h - 4 - (data[0] / max) * plotH;
-    ctx.moveTo(px, py);
-    for (let i = 1; i < n; i++) {
-      const x: number = startX + stepX * i;
-      const y: number = h - 4 - (data[i] / max) * plotH;
-      const mx: number = (px + x) / 2;
-      const my: number = (py + y) / 2;
-      ctx.quadraticCurveTo(px, py, mx, my);
-      px = x;
-      py = y;
-    }
-    ctx.lineTo(px, py);
-    ctx.stroke();
+    this.drawLoadChart();
+    this.drawPingChart();
   }
 
   private async tick(): Promise<void> {
@@ -460,7 +811,11 @@ export struct ConnectTab {
       }
       this.refreshTick += 1;
     } catch (error) {
-      // 轮询失败不改 UI，等下一轮
+      const text: string = (error as Error).message;
+      if (ApiGuard.isGate(text)) {
+        this.onGateHit();
+      }
+      // 其余轮询失败不改 UI，等下一轮
     }
   }
 
@@ -531,9 +886,24 @@ export struct ConnectTab {
       this.applyServerMetrics(m);
       this.updateTaskStrip();
     } catch (error) {
+      // Gate 13D：系统维护 / 账号封禁 → 停止本页轮询，交由 Index 门禁卡片统一展示
+      const text: string = (error as Error).message;
+      if (ApiGuard.isGate(text)) {
+        this.onGateHit();
+        return;
+      }
       // Gate 7B/10D：被其他设备顶号、设备被解绑或切通道 → 熔断看门狗并提示
       this.handleKickedOut(error);
     }
+  }
+
+  /** Gate 13D：命中维护 / 封禁门禁 —— 停掉本页全部定时器，避免异常重连与请求风暴。 */
+  private onGateHit(): void {
+    this.stopPolling();
+    this.stopMonitor();
+    this.stopCountdown();
+    this.stopCf();
+    this.refreshTick += 1;
   }
 
   /**
@@ -613,6 +983,10 @@ export struct ConnectTab {
       this.runtime.serverOnline = status.online === true;
     } catch (error) {
       const text: string = (error as Error).message;
+      if (ApiGuard.isGate(text)) {
+        this.onGateHit();
+        return;
+      }
       if (TunnelWatchdog.authRevokeCode(text).length > 0) {
         this.handleKickedOut(error);
         return;
@@ -1243,7 +1617,7 @@ export struct ConnectTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 实时监测面板：服务端 CPU 曲线 + 本次/累计时长 + 下行/累计流量 + 6 项 KPI
+          // 实时监测面板（Gate 13D：同步 Web 端 5 卡片 + 系统负载/四网趋势交互图表）
           Column({ space: Space.x3 }) {
             Row() {
               Text('实时监测').fontSize(Type.caption).fontColor(Color2.labelSecondary)
@@ -1255,7 +1629,7 @@ export struct ConnectTab {
             }
             .width('100%')
 
-            // 图例 + 当前值（Gate 7C：只保留服务端 CPU，内存仅下方 KPI 数字展示）
+            // 图例 + 当前值（保留服务端 CPU 实时值）
             Row({ space: Space.x3 }) {
               Row({ space: Space.x2 }) {
                 Rect().width(10).height(3).fill(Color2.accent).radius(2)
@@ -1264,18 +1638,260 @@ export struct ConnectTab {
                   .fontFeature('"tnum" on')
               }
               .alignItems(VerticalAlign.Center)
+              if (this.cfEnabled && this.cfStale) {
+                Text('缓存数据')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.warn)
+                  .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                  .borderRadius(Radius.badge)
+                  .backgroundColor(Color2.raised)
+              }
             }
             .width('100%')
 
-            Canvas(this.chartCtx)
+            // 时间窗分段控件（Apple 分段风格；CF 监控启用后出现）
+            if (this.cfEnabled) {
+              Row({ space: 6 }) {
+                ForEach(CF_HOURS, (item: CfHourChip) => {
+                  Text(item.label)
+                    .fontSize(Type.micro)
+                    .fontWeight(this.cfHours === item.value ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.cfHours === item.value ? Color2.accent : Color2.labelSecondary)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .borderRadius(Radius.badge)
+                    .backgroundColor(this.cfHours === item.value ? Color2.accentSoft : Color2.raised)
+                    .onClick(() => { this.selectCfHours(item.value); })
+                }, (item: CfHourChip) => item.value)
+              }
               .width('100%')
-              .height(76)
-              .onReady(() => {
-                this.canvasReady = true;
-                this.drawChart();
-              })
+            }
 
-            // Uptime Kuma 风格延迟心跳条（Gate 7C）
+            if (!this.cfLoaded) {
+              // 首次加载前：与最终图表等高的骨架占位（156 + 156），避免旧视图闪烁
+              Column({ space: Space.x3 }) {
+                Column()
+                  .width('100%').height(156)
+                  .borderRadius(Radius.field)
+                  .backgroundColor(Color2.raised)
+                Column()
+                  .width('100%').height(156)
+                  .borderRadius(Radius.field)
+                  .backgroundColor(Color2.raised)
+              }
+              .width('100%')
+            } else if (!this.cfEnabled) {
+              Text('未启用 CF 监控 · 降级展示基础指标（在线时长 / 流量 / CPU）')
+                .fontSize(Type.micro)
+                .fontColor(Color2.labelTertiary)
+                .width('100%')
+                .padding(Space.x3)
+                .borderRadius(Radius.field)
+                .backgroundColor(Color2.raised)
+            } else {
+              // ① 系统负载趋势（1 分 / 5 分 / 15 分）
+              Row({ space: Space.x2 }) {
+                Text('系统负载趋势').fontSize(Type.micro).fontColor(Color2.labelSecondary)
+                Blank()
+                Row({ space: 3 }) {
+                  Circle().width(6).height(6).fill(this.loadColor(0))
+                  Text('1分').fontSize(10).fontColor(Color2.labelTertiary)
+                  Circle().width(6).height(6).fill(this.loadColor(1)).margin({ left: 4 })
+                  Text('5分').fontSize(10).fontColor(Color2.labelTertiary)
+                  Circle().width(6).height(6).fill(this.loadColor(2)).margin({ left: 4 })
+                  Text('15分').fontSize(10).fontColor(Color2.labelTertiary)
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Canvas(this.chartCtx)
+                  .width('100%')
+                  .height(140)
+                  .onReady(() => {
+                    this.canvasReady = true;
+                    this.drawLoadChart();
+                  })
+                  .onTouch((event: TouchEvent) => { this.onLoadTouch(event); })
+                if (this.cfLoadActive >= 0) {
+                  Column({ space: 2 }) {
+                    Text(this.loadTipTime())
+                      .fontSize(10).fontColor(Color2.labelTertiary)
+                      .fontFeature('"tnum" on')
+                    Text(this.loadTipBody())
+                      .fontSize(10).fontColor(Color2.label)
+                      .fontFeature('"tnum" on')
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                  .borderRadius(Radius.field)
+                  .backgroundColor(Color2.surface)
+                  .border({ width: 1, color: Color2.hairline })
+                  .margin({ top: 2, right: 2 })
+                }
+              }
+              .width('100%')
+              .height(140)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .clip(true)
+
+              // ② 四网测速趋势（电信 / 联通 / 移动 / BGP）
+              Row({ space: Space.x2 }) {
+                Text('四网测速（延迟 ms）').fontSize(Type.micro).fontColor(Color2.labelSecondary)
+                Blank()
+                Row({ space: 3 }) {
+                  Circle().width(6).height(6).fill(this.pingColor(0))
+                  Text('电信').fontSize(10).fontColor(Color2.labelTertiary)
+                  Circle().width(6).height(6).fill(this.pingColor(1)).margin({ left: 4 })
+                  Text('联通').fontSize(10).fontColor(Color2.labelTertiary)
+                  Circle().width(6).height(6).fill(this.pingColor(2)).margin({ left: 4 })
+                  Text('移动').fontSize(10).fontColor(Color2.labelTertiary)
+                  Circle().width(6).height(6).fill(this.pingColor(3)).margin({ left: 4 })
+                  Text('BGP').fontSize(10).fontColor(Color2.labelTertiary)
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Canvas(this.pingCtx)
+                  .width('100%')
+                  .height(140)
+                  .onReady(() => {
+                    this.pingReady = true;
+                    this.drawPingChart();
+                  })
+                  .onTouch((event: TouchEvent) => { this.onPingTouch(event); })
+                if (this.cfPingActive >= 0) {
+                  Column({ space: 2 }) {
+                    Text(this.pingTipTime())
+                      .fontSize(10).fontColor(Color2.labelTertiary)
+                      .fontFeature('"tnum" on')
+                    Text(this.pingTipBody())
+                      .fontSize(10).fontColor(Color2.label)
+                      .fontFeature('"tnum" on')
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                  .borderRadius(Radius.field)
+                  .backgroundColor(Color2.surface)
+                  .border({ width: 1, color: Color2.hairline })
+                  .margin({ top: 2, right: 2 })
+                }
+              }
+              .width('100%')
+              .height(140)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .clip(true)
+
+              if (!this.cfHasPing && this.cfSamples.length > 0) {
+                Text('四网测速未上报 Ping 数据（仅展示系统负载趋势）')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+                  .width('100%')
+              }
+            }
+
+            Divider().color(Color2.separator)
+
+            // Gate 13D：5 张对齐 Web 端的核心卡片（第一行 3 张 / 第二行 2 张，对称等宽）
+            Row({ space: Space.x2 }) {
+              Column({ space: 2 }) {
+                Text('在线时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.sessionDurationText())
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+                Text('累计时长').fontSize(10).fontColor(Color2.labelTertiary)
+                Text(this.totalDurationText())
+                  .fontSize(10).fontColor(Color2.labelSecondary)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding(Space.x2)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .border({ width: 1, color: Color2.hairline })
+
+              Column({ space: 2 }) {
+                Row({ space: 4 }) {
+                  Text('隧道流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                  Text('下行流量').fontSize(10).fontColor(Color2.labelTertiary)
+                }
+                .width('100%')
+                Text(this.sessionDownText())
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+                Text('累计流量').fontSize(10).fontColor(Color2.labelTertiary)
+                Text(this.bytesText(this.totalDownBytes))
+                  .fontSize(10).fontColor(Color2.labelSecondary)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding(Space.x2)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .border({ width: 1, color: Color2.hairline })
+
+              Column({ space: 2 }) {
+                Text('CPU 占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.serverCpuPct.toFixed(1) + ' %')
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+                Text('内存占用').fontSize(10).fontColor(Color2.labelTertiary)
+                Text(this.serverMemUsedMb.toFixed(1) + ' MB')
+                  .fontSize(10).fontColor(Color2.labelSecondary)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding(Space.x2)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .border({ width: 1, color: Color2.hairline })
+            }
+            .width('100%')
+
+            Row({ space: Space.x2 }) {
+              Column({ space: 2 }) {
+                Text('节点网络').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.cfBestPingText())
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+                Text(this.cfEnabled ? '电信 / 联通 / 移动 / BGP' : '未启用 CF 监控')
+                  .fontSize(10).fontColor(Color2.labelTertiary)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding(Space.x2)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .border({ width: 1, color: Color2.hairline })
+
+              Column({ space: 2 }) {
+                Text('系统负载').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Text(this.cfLoadText1())
+                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontFeature('"tnum" on')
+                Text('5分 ' + this.cfLoadText5() + ' · 15分 ' + this.cfLoadText15())
+                  .fontSize(10).fontColor(Color2.labelTertiary)
+                  .fontFeature('"tnum" on')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .padding(Space.x2)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .border({ width: 1, color: Color2.hairline })
+            }
+            .width('100%')
+
+            Divider().color(Color2.separator)
+
+            // Uptime Kuma 风格延迟心跳条（Gate 7C 保留）
             Row() {
               Text('延迟心跳').fontSize(Type.micro).fontColor(Color2.labelTertiary)
               Blank()
@@ -1309,78 +1925,6 @@ export struct ConnectTab {
             .padding({ left: 6, right: 6, top: 4, bottom: 4 })
             .borderRadius(Radius.field)
             .backgroundColor(Color2.raised)
-
-            Divider().color(Color2.separator)
-
-            // 累计时长 + 下行流量
-            Row({ space: Space.x3 }) {
-              Column({ space: 3 }) {
-                Text('累计时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.totalDurationText())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Column({ space: 3 }) {
-                // Gate 10E：在线时长（本次时长），与 Web 端 session_uptime / total_uptime 1:1
-                Text('在线时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.sessionDurationText())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Column({ space: 3 }) {
-                Text('下行流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                // Gate 10D：对齐 Web 状态页，展示服务端 session_down_bytes（0 显示 0 B）
-                Text(this.sessionDownText())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-            }
-            .width('100%')
-
-            // 底部 4 项 KPI
-            Row({ space: Space.x3 }) {
-              Column({ space: 3 }) {
-                Text('累计流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.bytesText(this.totalDownBytes))
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Column({ space: 3 }) {
-                Text('CPU 占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.serverCpuPct.toFixed(1) + ' %')
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Column({ space: 3 }) {
-                Text('内存占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.serverMemUsedMb.toFixed(1) + ' MB')
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-            }
-            .width('100%')
           }
           .width('100%')
           .padding(Space.x4)

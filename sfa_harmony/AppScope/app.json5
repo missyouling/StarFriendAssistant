@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.mozuiapp.sfa",
     "vendor": "mozui",
-    "versionCode": 1000018,
-    "versionName": "0.2.17",
+    "versionCode": 1000019,
+    "versionName": "0.2.18",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

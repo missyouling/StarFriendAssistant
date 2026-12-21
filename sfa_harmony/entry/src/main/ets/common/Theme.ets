@@ -105,26 +105,36 @@ class Palette {
   dangerSoft: string = '';
   okSoft: string = '';
   gridLine: string = '';
+  accentFill: string = '';
 }
 
+/**
+ * Gate 13D：双色调色板升级为 Web 端 Gate 14F 的 Apple 设计语言权威 Token
+ *  浅色 daylight：画布 #F5F5F7 / 卡片 #FFFFFF / 墨色 #1D1D1F · #424245 · #6E6E73 / 品牌蓝 #0071E3
+ *  深色 orbital ：画布 #0B0B0D / 卡片 #1D1D1F / 抬升 #2C2C2E / 主字 #F5F5F7 / 链接与次级强调 #2997FF
+ * 语义徽章与 Web 同源：绿 #248A3D/#EAF7EE · 橙 #B25000/#FFF4E5 · 红 #D70015/#FFF0F0（深色 #30D158/#FF9F0A/#FF453A）
+ * 所有圆角 / 间距 / 字号规则保持不变。
+ */
 const ORBITAL: Palette = {
-  canvas: '#070B18', canvasDeep: '#0A1020', surface: '#101828', raised: '#18233A',
+  canvas: '#0B0B0D', canvasDeep: '#141416', surface: '#1D1D1F', raised: '#2C2C2E',
   hairline: '#1AFFFFFF', separator: '#14FFFFFF',
-  label: '#F2F5FC', labelSecondary: '#8E9BB5', labelTertiary: '#5C6880',
-  accent: '#5B8DEF', accentPressed: '#4A78D6', accentSoft: '#265B8DEF',
-  ok: '#3DD68C', warn: '#F5A524', danger: '#F2555A',
-  scrim: '#CC05080F', bar: '#F20A1020',
-  dangerSoft: '#1AF2555A', okSoft: '#263DD68C', gridLine: '#14FFFFFF',
+  label: '#F5F5F7', labelSecondary: '#D2D2D7', labelTertiary: '#98989D',
+  accent: '#2997FF', accentPressed: '#0077ED', accentSoft: '#2939A7FF',
+  ok: '#30D158', warn: '#FF9F0A', danger: '#FF453A',
+  scrim: '#B3000000', bar: '#F21D1D1F',
+  dangerSoft: '#29FF453A', okSoft: '#2930D158', gridLine: '#1AFFFFFF',
+  accentFill: '#0071E3',
 };
 
 const DAYLIGHT: Palette = {
-  canvas: '#F2F5FA', canvasDeep: '#FFFFFF', surface: '#FFFFFF', raised: '#EEF2F9',
-  hairline: '#1A0F1E3C', separator: '#120F1E3C',
-  label: '#0F172A', labelSecondary: '#4A5670', labelTertiary: '#7A8699',
-  accent: '#2563EB', accentPressed: '#1D4ED8', accentSoft: '#262563EB',
-  ok: '#16A34A', warn: '#D97706', danger: '#DC2626',
-  scrim: '#990F172A', bar: '#F5FFFFFF',
-  dangerSoft: '#1ADC2626', okSoft: '#1616A34A', gridLine: '#140F1E3C',
+  canvas: '#F5F5F7', canvasDeep: '#F5F5F7', surface: '#FFFFFF', raised: '#F5F5F7',
+  hairline: '#0F000000', separator: '#FFE8E8ED',
+  label: '#1D1D1F', labelSecondary: '#424245', labelTertiary: '#6E6E73',
+  accent: '#0071E3', accentPressed: '#0066CC', accentSoft: '#1A0071E3',
+  ok: '#248A3D', warn: '#B25000', danger: '#D70015',
+  scrim: '#99000000', bar: '#F2FFFFFF',
+  dangerSoft: '#FFF0F0', okSoft: '#EAF7EE', gridLine: '#FFE5E5EA',
+  accentFill: '#0071E3',
 };
 
 export class Color2 {
@@ -172,6 +182,8 @@ export class Color2 {
   static get okSoft(): string { return Color2.palette().okSoft; }
   /** 图表网格线。 */
   static get gridLine(): string { return Color2.palette().gridLine; }
+  /** Gate 13D：Apple 蓝实心主按钮填充色（浅深双主题均为 #0071E3）。 */
+  static get accentFill(): string { return Color2.palette().accentFill; }
 
   /** 兼容旧引用：全部映射到新 Token，避免遗漏。 */
   static get void(): string { return Color2.palette().canvas; }

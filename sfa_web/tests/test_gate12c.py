@@ -142,11 +142,12 @@ def test_cold_start_window_icon_transparent_and_bg_aligned():
     # 启动窗底色与首屏 canvas 一致
     colors = json.loads(_text(HARMONY / "entry" / "src" / "main" / "resources" / "base" / "element" / "color.json"))
     start_bg = next(c["value"] for c in colors["color"] if c["name"] == "start_window_background")
-    assert start_bg.upper() == "#070B18"
+    # Gate 13D：深色画布升级为 Apple 纯黑基底 #0B0B0D（启动窗底色同步）
+    assert start_bg.upper() == "#0B0B0D"
     theme = _text(ETS / "common" / "Theme.ets")
-    assert "canvas: '#070B18'" in theme
+    assert "canvas: '#0B0B0D'" in theme
     ability = _text(ETS / "entryability" / "EntryAbility.ets")
-    assert "const START_WINDOW_BG: string = '#070B18';" in ability
+    assert "const START_WINDOW_BG: string = '#0B0B0D';" in ability
     assert "setWindowBackgroundColor(START_WINDOW_BG)" in ability
     assert "windowStage.loadContent('pages/Index'" in ability
     # onWindowStageCreate 内不得有同步阻塞操作（await / 循环 / 大量逻辑）
@@ -157,8 +158,9 @@ def test_cold_start_window_icon_transparent_and_bg_aligned():
 def test_version_0_2_17_and_zero_regression_baselines():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    assert app["app"]["versionCode"] == 1000018
-    assert app["app"]["versionName"] == "0.2.17"
+    # Gate 13D：版本号随发版递增（当前 0.2.18 / 1000019）
+    assert app["app"]["versionCode"] == 1000019
+    assert app["app"]["versionName"] == "0.2.18"
     assert app["app"]["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest

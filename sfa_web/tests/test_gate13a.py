@@ -483,10 +483,15 @@ def test_frequency_daily_respects_configured_time(env, monkeypatch):
     db.ex("DELETE FROM notify_queue")
     db.set_setting(f"notify_summary_daily_{uid}", "")
     sent = _capture_mail(monkeypatch)
-    # 构造本地时间 10:00（未到 21:00）→ 不入发；到 21:30 → 发
+    # 构造本地时间 10:00（未到 21:00）→ 不入发；到 21:30 → 发。
+    # 入队瞬间的 flush_due 走真实时钟：若当前本地时间已过 21:00 会立刻发信导致误报，
+    # 这里临时屏蔽入队时的自动 flush，随后的显式 flush_due(now=...) 仍使用真实实现。
     base_day = time.mktime((2026, 12, 21, 10, 0, 0, 0, 0, -1))
+    real_flush_due = notifier.flush_due
+    monkeypatch.setattr(notifier, "flush_due", lambda *args, **kwargs: False)
     assert notifier.notify_task_report(uid, crop="向日葵", harvested=2, planted=3,
                                        orders_submitted=0, duration_seconds=30) is True
+    monkeypatch.setattr(notifier, "flush_due", real_flush_due)
     _wait(sent, 1, 0.2)
     assert sent == []
     assert notifier.flush_due(uid, now=base_day + 600) is False  # 10:10 未到 21:00

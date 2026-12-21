@@ -191,11 +191,11 @@ def test_connect_tab_topbar_sun_moon_left_of_settings_and_online_duration():
     assert i_scan < i_theme < i_settings < i_power
     assert "onToggleTheme: () => void = () => {};" in src
     assert "@Prop themeKey: string;" in src
-    # 在线时长统计格位于累计时长之后
-    i_total = src.index("Text('累计时长')")
+    # Gate 13D：5 卡片重排后「在线时长」卡片在「累计时长」副文之前，隧道流量卡片随后
     i_online = src.index("Text('在线时长')")
+    i_total = src.index("Text('累计时长')")
     i_down = src.index("Text('下行流量')")
-    assert i_total < i_online < i_down
+    assert i_online < i_total < i_down
     assert "Text(this.sessionDurationText())" in src
     # 实时刷新：倒计时与监控定时器驱动，无截断布局约束
     assert "startCountdown()" in src and "startMonitor()" in src

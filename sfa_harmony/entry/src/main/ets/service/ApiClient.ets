@@ -3,15 +3,77 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import { Credential } from './Credential';
 import {
-  ClaimResult, EventPollResponse, FarmConfig, FarmSchema, LinkStatus, LogsResponse, Metrics,
-  ModuleConfig, ModuleConfigResponse, PingBody, ResetTokenResponse, TaskResponse, TunnelParams,
-  UpgradePushResponse,
+  CfPayload, ClaimResult, EventPollResponse, FarmConfig, FarmSchema, LinkStatus, LogsResponse,
+  Metrics, ModuleConfig, ModuleConfigResponse, PingBody, ResetTokenResponse, TaskResponse,
+  TunnelParams, UpgradePushResponse, UserSettingsView,
 } from '../model/Models';
 
 const TAG: string = 'SfaApi';
 const DOMAIN: number = 0x0001;
 const DEFAULT_BASE: string = 'https://sky.mozuiapp.com';
 const TIMEOUT_MS: number = 15000;
+
+/** Gate 13D：系统维护（503 maintenance）与封禁（403 BANNED）错误码前缀。 */
+export const ERR_MAINTENANCE: string = 'MAINTENANCE|';
+export const ERR_BANNED: string = 'BANNED|';
+
+/** 维护态响应体（503 {ok:false, error:"maintenance", message, resume_at, resume_ts}）。 */
+interface MaintenanceBody {
+  error?: string;
+  message?: string;
+  resume_at?: string;
+  resume_ts?: number;
+}
+
+/** Gate 13D：错误分类工具（页面据此展示维护卡片 / 封禁卡片，不弹 Toast、不重连风暴）。 */
+export class ApiGuard {
+  static isMaintenance(message: string): boolean {
+    return message.indexOf(ERR_MAINTENANCE) === 0;
+  }
+
+  static isBanned(message: string): boolean {
+    return message.indexOf(ERR_BANNED) === 0;
+  }
+
+  /** 是否为需要展示「门禁卡片」的错误（维护 / 封禁）。 */
+  static isGate(message: string): boolean {
+    return ApiGuard.isMaintenance(message) || ApiGuard.isBanned(message);
+  }
+
+  /** 解析维护错误：`MAINTENANCE|<resumeTs>|<message>`。 */
+  static maintenanceResumeTs(message: string): number {
+    if (!ApiGuard.isMaintenance(message)) {
+      return 0;
+    }
+    const parts: string[] = message.split('|');
+    if (parts.length < 2) {
+      return 0;
+    }
+    const value: number = Number.parseInt(parts[1], 10);
+    return Number.isNaN(value) ? 0 : value;
+  }
+
+  static maintenanceMessage(message: string): string {
+    if (!ApiGuard.isMaintenance(message)) {
+      return '';
+    }
+    const first: number = message.indexOf('|');
+    const second: number = first >= 0 ? message.indexOf('|', first + 1) : -1;
+    if (second < 0) {
+      return '系统正在进行维护，请稍后重试。';
+    }
+    const text: string = message.slice(second + 1);
+    return text.length > 0 ? text : '系统正在进行维护，请稍后重试。';
+  }
+
+  static bannedMessage(message: string): string {
+    if (!ApiGuard.isBanned(message)) {
+      return '';
+    }
+    const text: string = message.slice(ERR_BANNED.length);
+    return text.length > 0 ? text : '当前账号已被限制使用，请联系管理员核实。';
+  }
+}
 
 /** HTTP 头。ArkTS 不接受 Record 字面量，显式建模。 */
 class RequestHeaders {
@@ -55,6 +117,27 @@ export class ApiClient {
     }
   }
 
+  /** 解析 503 维护响应体；非维护响应返回 null。 */
+  private static parseMaintenance(text: string): string | null {
+    if (text.indexOf('"maintenance"') < 0) {
+      return null;
+    }
+    let message: string = '系统正在进行例行升级与维护，预计完成后自动恢复服务。';
+    let resumeTs: number = 0;
+    try {
+      const body: MaintenanceBody = JSON.parse(text) as MaintenanceBody;
+      if (body.message !== undefined && body.message !== null && body.message.length > 0) {
+        message = body.message;
+      }
+      if (body.resume_ts !== undefined && body.resume_ts !== null) {
+        resumeTs = Number(body.resume_ts);
+      }
+    } catch (error) {
+      // 非 JSON 响应沿用默认文案
+    }
+    return ERR_MAINTENANCE + resumeTs.toString() + '|' + message;
+  }
+
   private async request(
     path: string,
     method: http.RequestMethod,
@@ -90,6 +173,17 @@ export class ApiClient {
       if (response.responseCode < 200 || response.responseCode >= 300) {
         // Gate 7B：被其他设备顶号时服务端返回 401 + KICKED_OUT，抛出可识别错误码。
         // Gate 8C 热修（0.2.5）：必须先校验世代与 token，避免旧在途请求把刚重绑的新凭证自踢清空。
+        // Gate 13D：普通用户维护态 503 → 抛出可识别的维护错误（页面展示维护卡片）
+        if (response.responseCode === 503) {
+          const maint: string | null = ApiClient.parseMaintenance(text);
+          if (maint !== null) {
+            throw new Error(maint);
+          }
+        }
+        // Gate 13D：账号被封禁 403 → 抛出可识别的封禁错误（页面展示受限卡片）
+        if (response.responseCode === 403 && text.indexOf('BANNED') >= 0) {
+          throw new Error(ERR_BANNED + '当前账号已被封禁或限制使用，请查看邮件通知或联系管理员核实。');
+        }
         if (response.responseCode === 401 && text.indexOf('KICKED_OUT') >= 0) {
           const epochStale: boolean = reqEpoch !== Credential.currentAuthEpoch();
           const tokenStale: boolean = reqToken.length === 0
@@ -136,6 +230,55 @@ export class ApiClient {
   async patchUserTheme(theme: string): Promise<void> {
     const body: string = JSON.stringify({ theme: theme, source: 'app' });
     await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：拉取用户设置（邮件通知订阅 / 界面偏好 / 主题等）。 */
+  async userSettings(): Promise<UserSettingsView> {
+    const text: string = await this.request('/api/v1/settings/user', http.RequestMethod.GET);
+    return UserSettingsView.normalize(JSON.parse(text) as UserSettingsView);
+  }
+
+  /** Gate 13D：保存「系统维护通知」（Web 端同名字段 notify_maintenance，默认开启）。 */
+  async patchNotifyMaintenance(value: boolean): Promise<void> {
+    const body: string = JSON.stringify({ notify_maintenance: value, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：保存任务完成报告订阅。 */
+  async patchNotifyTaskReport(value: boolean): Promise<void> {
+    const body: string = JSON.stringify({ notify_task_report: value, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：保存隧道离线告警订阅。 */
+  async patchNotifyTunnelOffline(value: boolean): Promise<void> {
+    const body: string = JSON.stringify({ notify_tunnel_offline: value, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：保存隧道恢复上线订阅。 */
+  async patchNotifyTunnelOnline(value: boolean): Promise<void> {
+    const body: string = JSON.stringify({ notify_tunnel_online: value, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：保存任务异常告警订阅。 */
+  async patchNotifyTaskError(value: boolean): Promise<void> {
+    const body: string = JSON.stringify({ notify_task_error: value, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：保存「Web 侧边栏显示连接向导」开关（仅影响 Web 端侧边栏）。 */
+  async patchShowOnboardingNav(value: boolean): Promise<void> {
+    const body: string = JSON.stringify({ show_onboarding_nav: value, source: 'app' });
+    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 13D：只读 CF 监控快照与历史序列（未启用时服务端返回 enabled=false）。 */
+  async cfMonitor(hours: string): Promise<CfPayload> {
+    const text: string = await this.request('/api/monitor/cf?hours=' + hours,
+      http.RequestMethod.GET);
+    return JSON.parse(text) as CfPayload;
   }
 
   async linkStatus(): Promise<LinkStatus> {

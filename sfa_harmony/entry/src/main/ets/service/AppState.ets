@@ -22,6 +22,13 @@ export const KEY_DESIRED_RUNNING: string = 'sfa_desired_running';
 export const KEY_RESUME_WAITING: string = 'sfa_resume_waiting';
 export const KEY_METRICS_REV: string = 'sfa_metrics_rev';
 export const KEY_METRICS_JSON: string = 'sfa_metrics_json';
+/** Gate 13D：门禁态（none / maintenance / banned）与维护文案、预计恢复时间戳。 */
+export const KEY_GATE_KIND: string = 'sfa_gate_kind';
+export const KEY_GATE_MESSAGE: string = 'sfa_gate_message';
+export const KEY_GATE_RESUME_TS: string = 'sfa_gate_resume_ts';
+export const GATE_NONE: string = 'none';
+export const GATE_MAINTENANCE: string = 'maintenance';
+export const GATE_BANNED: string = 'banned';
 
 export class AppState {
   /** 初始化默认值（仅首次启动调用，避免切页时覆盖已有值）。 */
@@ -44,6 +51,48 @@ export class AppState {
     if (AppStorage.has(KEY_METRICS_JSON) === false) {
       AppStorage.setOrCreate(KEY_METRICS_JSON, '');
     }
+    if (AppStorage.has(KEY_GATE_KIND) === false) {
+      AppStorage.setOrCreate(KEY_GATE_KIND, GATE_NONE);
+    }
+    if (AppStorage.has(KEY_GATE_MESSAGE) === false) {
+      AppStorage.setOrCreate(KEY_GATE_MESSAGE, '');
+    }
+    if (AppStorage.has(KEY_GATE_RESUME_TS) === false) {
+      AppStorage.setOrCreate(KEY_GATE_RESUME_TS, 0);
+    }
+  }
+
+  /** Gate 13D：写入门禁态（维护中 / 已封禁）；返回是否发生变化。 */
+  static setGate(kind: string, message: string, resumeTs: number): boolean {
+    AppState.ensureDefaults();
+    const prev: string = AppStorage.get<string>(KEY_GATE_KIND) ?? GATE_NONE;
+    AppStorage.setOrCreate(KEY_GATE_KIND, kind);
+    AppStorage.setOrCreate(KEY_GATE_MESSAGE, message);
+    AppStorage.setOrCreate(KEY_GATE_RESUME_TS, Math.max(0, Math.floor(resumeTs)));
+    const changed: boolean = prev !== kind;
+    if (changed) {
+      // 维护态下停止把旧指标当权威展示：保留快照但不再继续派发新值
+      AppStorage.setOrCreate(KEY_METRICS_REV, (AppStorage.get<number>(KEY_METRICS_REV) ?? 0) + 1);
+    }
+    return changed;
+  }
+
+  /** Gate 13D：清除门禁态（接口恢复正常）；返回是否由「有门禁」恢复为正常。 */
+  static clearGate(): boolean {
+    AppState.ensureDefaults();
+    const prev: string = AppStorage.get<string>(KEY_GATE_KIND) ?? GATE_NONE;
+    if (prev === GATE_NONE) {
+      return false;
+    }
+    AppStorage.setOrCreate(KEY_GATE_KIND, GATE_NONE);
+    AppStorage.setOrCreate(KEY_GATE_MESSAGE, '');
+    AppStorage.setOrCreate(KEY_GATE_RESUME_TS, 0);
+    AppStorage.setOrCreate(KEY_METRICS_REV, (AppStorage.get<number>(KEY_METRICS_REV) ?? 0) + 1);
+    return true;
+  }
+
+  static gateKind(): string {
+    return AppStorage.get<string>(KEY_GATE_KIND) ?? GATE_NONE;
   }
 
   /** 由唯一轮询者写入最新 metrics，并同步派生布尔态。 */

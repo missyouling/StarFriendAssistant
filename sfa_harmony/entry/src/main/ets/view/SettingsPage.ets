@@ -1,5 +1,8 @@
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { AppIcon } from './Icons';
+import { ApiClient, ApiGuard } from '../service/ApiClient';
+import { Credential } from '../service/Credential';
+import { UserSettings, UserSettingsView } from '../model/Models';
 
 /**
  * 设置页（Gate 8E 精修 + Gate 10D 解绑 + Gate 10E 精简）：
@@ -17,6 +20,102 @@ export struct SettingsPage {
   @Link keepAliveLocation: boolean;
   @Link autoReconnect: boolean;
   @Prop bound: boolean;
+
+  /** Gate 13D：邮件通知订阅（与 Web user_settings 双向同步；仅系统维护通知默认开启）。 */
+  @State private notifyMaintenance: boolean = true;
+  @State private notifyTaskReport: boolean = false;
+  @State private notifyTunnelOffline: boolean = false;
+  @State private notifyTunnelOnline: boolean = false;
+  @State private notifyTaskError: boolean = false;
+  /** Gate 13D：界面偏好 —— Web 侧边栏是否显示「连接向导」（仅影响 Web 端）。 */
+  @State private showOnboardingNav: boolean = true;
+  @State private smtpReady: boolean = true;
+  @State private syncNote: string = '';
+  private settingsApi: ApiClient = new ApiClient();
+  private settingsLoading: boolean = false;
+
+  aboutToAppear(): void {
+    this.loadRemoteSettings();
+  }
+
+  /** 读取云端用户设置（失败保持默认，不阻断设置页使用）。 */
+  private async loadRemoteSettings(): Promise<void> {
+    if (this.settingsLoading) {
+      return;
+    }
+    this.settingsLoading = true;
+    try {
+      const token: string | null = await Credential.token();
+      if (token === null || token.length === 0) {
+        this.syncNote = '';
+        this.settingsLoading = false;
+        return;
+      }
+      this.settingsApi.setToken(token);
+      const view: UserSettingsView = await this.settingsApi.userSettings();
+      if (view.ok) {
+        const s: UserSettings = view.settings;
+        this.notifyMaintenance = s.notify_maintenance;
+        this.notifyTaskReport = s.notify_task_report;
+        this.notifyTunnelOffline = s.notify_tunnel_offline;
+        this.notifyTunnelOnline = s.notify_tunnel_online;
+        this.notifyTaskError = s.notify_task_error;
+        this.showOnboardingNav = s.show_onboarding_nav;
+        this.smtpReady = view.smtp_ready;
+        this.syncNote = '';
+      }
+    } catch (error) {
+      const text: string = (error as Error).message;
+      if (ApiGuard.isMaintenance(text)) {
+        this.syncNote = '系统维护中，暂时无法读取云端偏好';
+      } else if (ApiGuard.isBanned(text)) {
+        this.syncNote = '账号受限，暂时无法读取云端偏好';
+      } else {
+        this.syncNote = '离线：稍后重试即可同步云端偏好';
+      }
+    }
+    this.settingsLoading = false;
+  }
+
+  /** 保存单个开关到云端（失败给出轻提示，绝不弹错误 Toast）。 */
+  private async saveFlag(field: string, value: boolean): Promise<void> {
+    let token: string | null = null;
+    try {
+      token = await Credential.token();
+    } catch (error) {
+      token = null;
+    }
+    if (token === null || token.length === 0) {
+      this.syncNote = '未绑定设备：更改暂未同步到云端';
+      return;
+    }
+    this.settingsApi.setToken(token);
+    try {
+      if (field === 'notify_maintenance') {
+        await this.settingsApi.patchNotifyMaintenance(value);
+      } else if (field === 'notify_task_report') {
+        await this.settingsApi.patchNotifyTaskReport(value);
+      } else if (field === 'notify_tunnel_offline') {
+        await this.settingsApi.patchNotifyTunnelOffline(value);
+      } else if (field === 'notify_tunnel_online') {
+        await this.settingsApi.patchNotifyTunnelOnline(value);
+      } else if (field === 'notify_task_error') {
+        await this.settingsApi.patchNotifyTaskError(value);
+      } else if (field === 'show_onboarding_nav') {
+        await this.settingsApi.patchShowOnboardingNav(value);
+      }
+      this.syncNote = '已同步到云端';
+    } catch (error) {
+      const text: string = (error as Error).message;
+      if (ApiGuard.isMaintenance(text)) {
+        this.syncNote = '系统维护中，稍后会自动重试保存';
+      } else if (ApiGuard.isBanned(text)) {
+        this.syncNote = '账号受限，暂时无法保存';
+      } else {
+        this.syncNote = '保存失败，请稍后重试';
+      }
+    }
+  }
 
   onBack: () => void = () => {};
   onKeepAliveChange: (audio: boolean, location: boolean) => void = () => {};
@@ -137,6 +236,80 @@ export struct SettingsPage {
             .border({ width: 1, color: Color2.hairline })
           }
           .width('100%')
+
+          // 分组 3（Gate 13D）：邮件通知 —— 与 Web「设置 → 邮件通知」100% 同源
+          Column({ space: Space.x2 }) {
+            this.GroupLabel('邮件通知')
+            Column() {
+              this.ToggleRow('系统维护通知', '系统开启或结束维护时通知（默认开启）',
+                this.notifyMaintenance, (value: boolean) => {
+                  this.notifyMaintenance = value;
+                  this.saveFlag('notify_maintenance', value);
+                })
+              Divider().color(Color2.separator).margin({ left: Space.x4 })
+              this.ToggleRow('任务完成报告', '每轮种植/订单任务完成后的执行报告',
+                this.notifyTaskReport, (value: boolean) => {
+                  this.notifyTaskReport = value;
+                  this.saveFlag('notify_task_report', value);
+                })
+              Divider().color(Color2.separator).margin({ left: Space.x4 })
+              this.ToggleRow('隧道离线告警', '隧道意外离线持续达到阈值时告警',
+                this.notifyTunnelOffline, (value: boolean) => {
+                  this.notifyTunnelOffline = value;
+                  this.saveFlag('notify_tunnel_offline', value);
+                })
+              Divider().color(Color2.separator).margin({ left: Space.x4 })
+              this.ToggleRow('隧道恢复上线', '离线后恢复上线时通知',
+                this.notifyTunnelOnline, (value: boolean) => {
+                  this.notifyTunnelOnline = value;
+                  this.saveFlag('notify_tunnel_online', value);
+                })
+              Divider().color(Color2.separator).margin({ left: Space.x4 })
+              this.ToggleRow('任务异常告警', '任务异常或自愈进入退避时告警',
+                this.notifyTaskError, (value: boolean) => {
+                  this.notifyTaskError = value;
+                  this.saveFlag('notify_task_error', value);
+                })
+            }
+            .width('100%')
+            .borderRadius(Radius.card)
+            .backgroundColor(Color2.surface)
+            .border({ width: 1, color: Color2.hairline })
+
+            if (!this.smtpReady) {
+              Text('管理员未配置 SMTP，开启后暂时无法收到通知邮件')
+                .fontSize(Type.micro)
+                .fontColor(Color2.warn)
+                .width('100%')
+                .padding({ left: Space.x1 })
+            }
+          }
+          .width('100%')
+
+          // 分组 4（Gate 13D）：界面偏好 —— 仅控制 Web 端侧边栏
+          Column({ space: Space.x2 }) {
+            this.GroupLabel('界面偏好')
+            Column() {
+              this.ToggleRow('Web 侧边栏显示连接向导', '仅控制网页端侧边栏菜单；不影响 App 任何功能',
+                this.showOnboardingNav, (value: boolean) => {
+                  this.showOnboardingNav = value;
+                  this.saveFlag('show_onboarding_nav', value);
+                })
+            }
+            .width('100%')
+            .borderRadius(Radius.card)
+            .backgroundColor(Color2.surface)
+            .border({ width: 1, color: Color2.hairline })
+          }
+          .width('100%')
+
+          if (this.syncNote.length > 0) {
+            Text(this.syncNote)
+              .fontSize(Type.micro)
+              .fontColor(Color2.labelTertiary)
+              .width('100%')
+              .padding({ left: Space.x1 })
+          }
 
           Blank().height(Space.x2)
         }

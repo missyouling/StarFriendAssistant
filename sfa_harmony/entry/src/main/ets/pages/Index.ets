@@ -8,9 +8,9 @@ import { Credential } from '../service/Credential';
 import { TunnelBridge } from '../service/TunnelBridge';
 import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive';
 import { RuntimeState } from '../service/RuntimeState';
-import { ApiClient } from '../service/ApiClient';
+import { ApiClient, ApiGuard } from '../service/ApiClient';
 import { TunnelWatchdog } from '../service/TunnelWatchdog';
-import { AppState } from '../service/AppState';
+import { AppState, GATE_BANNED, GATE_MAINTENANCE, GATE_NONE, KEY_GATE_KIND, KEY_GATE_MESSAGE, KEY_GATE_RESUME_TS } from '../service/AppState';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { Metrics, TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
@@ -61,6 +61,11 @@ struct Index {
   private stateTimer: number = -1;
   private stateApi: ApiClient = new ApiClient();
   private statePolling: boolean = false;
+  /** Gate 13D：门禁态（系统维护 / 账号封禁）—— 与 AppState 同步，用于全页替换为主卡片。 */
+  @StorageProp(KEY_GATE_KIND) private gateKind: string = GATE_NONE;
+  @StorageProp(KEY_GATE_MESSAGE) private gateMessage: string = '';
+  @StorageProp(KEY_GATE_RESUME_TS) private gateResumeTs: number = 0;
+  @State private gateBusy: boolean = false;
 
   private authRevokedListener: (code: string, message: string) => void =
     (code: string, message: string) => {
@@ -143,11 +148,43 @@ struct Index {
       this.stateApi.setToken(token);
       const metrics: Metrics = await this.stateApi.metrics();
       AppState.publishMetrics(metrics);
+      // Gate 13D：接口恢复正常 → 清除门禁态并触发子树重建（恢复计时器与轮询）
+      if (AppState.clearGate()) {
+        this.reloadKey += 1;
+      }
     } catch (error) {
-      // 轮询失败保留上次快照，不打断界面
+      // 轮询失败保留上次快照，不打断界面；维护 / 封禁按门禁卡片展示，不再弹错误提示
+      const text: string = (error as Error).message;
+      if (ApiGuard.isMaintenance(text)) {
+        AppState.setGate(GATE_MAINTENANCE, ApiGuard.maintenanceMessage(text),
+          ApiGuard.maintenanceResumeTs(text));
+      } else if (ApiGuard.isBanned(text)) {
+        AppState.setGate(GATE_BANNED, ApiGuard.bannedMessage(text), 0);
+      }
     } finally {
       this.statePolling = false;
     }
+  }
+
+  /** Gate 13D：门禁卡片「重新检查」——立即拉一次共享状态，恢复后自动回到正常页面。 */
+  private async retryGate(): Promise<void> {
+    if (this.gateBusy) {
+      return;
+    }
+    this.gateBusy = true;
+    await this.pollSharedState();
+    this.gateBusy = false;
+  }
+
+  /** 把预计恢复时间戳格式化为北京时间 `YYYY-MM-DD HH:MM`。 */
+  private gateResumeText(): string {
+    if (this.gateResumeTs <= 0) {
+      return '以维护完成时间为准';
+    }
+    const d: Date = new Date(this.gateResumeTs * 1000);
+    const pad = (n: number): string => n.toString().padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
 
   /** 系统返回键：设置页优先返回连接页；其他情况交给系统默认处理。 */
@@ -457,7 +494,12 @@ struct Index {
           colors: [[Color2.canvas, 0.0], [Color2.canvasDeep, 1.0]],
         })
 
-      if (this.showSettings) {
+      // Gate 13D：维护模式 / 账号封禁门禁卡片（全页替换，不弹 Toast、不触发异常重连风暴）
+      if (this.gateKind === GATE_MAINTENANCE) {
+        this.GateCard('maintenance')
+      } else if (this.gateKind === GATE_BANNED) {
+        this.GateCard('banned')
+      } else if (this.showSettings) {
         SettingsPage({
           hostIp: this.hostIp,
           port: this.port,
@@ -529,6 +571,93 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** Gate 13D：维护 / 封禁门禁卡片（Apple 令牌；浅深双主题自适应）。 */
+  @Builder
+  GateCard(kind: string) {
+    Column() {
+      Column({ space: Space.x4 }) {
+        Row({ space: Space.x2 }) {
+          Circle()
+            .width(8)
+            .height(8)
+            .fill(kind === 'maintenance' ? Color2.accentFill : Color2.danger)
+          Text(kind === 'maintenance' ? '系统维护中' : '账号受限')
+            .fontSize(Type.caption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(kind === 'maintenance' ? Color2.accent : Color2.danger)
+        }
+        .width('100%')
+
+        Text(kind === 'maintenance' ? '系统维护中' : '当前账号无法继续使用')
+          .fontSize(Type.title)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color2.label)
+          .width('100%')
+
+        Text(this.gateMessage.length > 0
+          ? this.gateMessage
+          : (kind === 'maintenance'
+            ? '系统正在进行升级与维护，完成后将自动恢复服务。'
+            : '当前账号已被限制使用，请查看邮件通知或联系管理员核实。'))
+          .fontSize(Type.body)
+          .fontColor(Color2.labelSecondary)
+          .lineHeight(22)
+          .width('100%')
+
+        if (kind === 'maintenance') {
+          Column({ space: 4 }) {
+            Text('预计恢复时间')
+              .fontSize(Type.micro)
+              .fontColor(Color2.labelTertiary)
+              .width('100%')
+            Text(this.gateResumeText())
+              .fontSize(Type.body)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color2.label)
+              .fontFeature('"tnum" on')
+              .width('100%')
+          }
+          .width('100%')
+          .padding(Space.x3)
+          .borderRadius(Radius.field)
+          .backgroundColor(Color2.raised)
+          .border({ width: 1, color: Color2.hairline })
+        }
+
+        Text(kind === 'maintenance'
+          ? '维护结束后隧道与种植任务会自动恢复，无需手动重新开启；期间不会反复提示错误。'
+          : '如有异议请联系管理员；解封后可点击下方按钮重新检查。')
+          .fontSize(Type.micro)
+          .fontColor(Color2.labelTertiary)
+          .lineHeight(18)
+          .width('100%')
+
+        Button({ type: ButtonType.Capsule }) {
+          Text(this.gateBusy ? '正在检查…' : '重新检查')
+            .fontSize(Type.body)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+        }
+        .width('100%')
+        .height(44)
+        .backgroundColor(Color2.accentFill)
+        .enabled(!this.gateBusy)
+        .accessibilityText('重新检查服务状态')
+        .onClick(() => { this.retryGate(); })
+      }
+      .width('100%')
+      .padding(Space.x6)
+      .borderRadius(Radius.card)
+      .backgroundColor(Color2.surface)
+      .border({ width: 1, color: Color2.hairline })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: Space.x4, right: Space.x4 })
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(Color2.canvas)
   }
 
   @Builder

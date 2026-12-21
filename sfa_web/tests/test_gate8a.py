@@ -115,9 +115,11 @@ def test_farm_tab_toggle_guards_offline():
 def test_settings_page_removed_diag_and_unbind():
     src = _text(ETS / "view" / "SettingsPage.ets")
     # Gate 10D：设置页仅保留带二次确认的「解除绑定」入口（onUnbind 由 Index 注入）
+    # Gate 13D：设置页新增云端偏好双向同步（邮件通知 / Web 侧边栏开关），允许使用 ApiClient 与 Credential；
+    # 其余诊断 / 隧道依赖仍不得出现在设置页。
     for gone in ("连接诊断", "诊断工具", "测试本机调试端口", "隧道诊断日志",
                  "解绑设备", "确认解绑", "doUnbind", "ProbeResult",
-                 "PortProbe", "TunnelBridge", "ApiClient", "Credential"):
+                 "PortProbe", "TunnelBridge"):
         assert gone not in src, f"设置页仍含已删除项 {gone}"
     assert "解除隧道绑定" in src and "private confirmUnbind(): void" in src
     assert "AlertDialog.show" in src

@@ -538,3 +538,133 @@ export class ResetTokenResponse {
   tunnel_token: string = '';
   device_id: number = 0;
 }
+
+/** Gate 13D：用户设置（与 Web 端 user_settings 字段 100% 对齐的子集）。 */
+export class UserSettings {
+  theme: string = 'orbital';
+  notify_maintenance: boolean = true;
+  notify_task_report: boolean = false;
+  notify_tunnel_offline: boolean = false;
+  notify_tunnel_online: boolean = false;
+  notify_task_error: boolean = false;
+  show_onboarding_nav: boolean = true;
+
+  static normalize(raw: UserSettings | undefined | null): UserSettings {
+    const out: UserSettings = new UserSettings();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.theme = asString(raw.theme) || 'orbital';
+    // 默认值与 Web 端一致：仅系统维护通知默认开启，其余四项默认关闭
+    out.notify_maintenance = raw.notify_maintenance === undefined
+      ? true : asBool(raw.notify_maintenance);
+    out.notify_task_report = asBool(raw.notify_task_report);
+    out.notify_tunnel_offline = asBool(raw.notify_tunnel_offline);
+    out.notify_tunnel_online = asBool(raw.notify_tunnel_online);
+    out.notify_task_error = asBool(raw.notify_task_error);
+    out.show_onboarding_nav = raw.show_onboarding_nav === undefined
+      ? true : asBool(raw.show_onboarding_nav);
+    return out;
+  }
+}
+
+/** GET /api/v1/settings/user 响应。 */
+export class UserSettingsView {
+  ok: boolean = false;
+  settings: UserSettings = new UserSettings();
+  smtp_ready: boolean = false;
+
+  static normalize(raw: UserSettingsView | undefined | null): UserSettingsView {
+    const out: UserSettingsView = new UserSettingsView();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.ok = asBool(raw.ok);
+    out.settings = UserSettings.normalize(raw.settings);
+    out.smtp_ready = asBool(raw.smtp_ready);
+    return out;
+  }
+}
+
+/** Gate 13D：CF 监控原始四网值（ct 电信 / cu 联通 / cm 移动 / bd BGP；<0 表示缺失或未启用）。 */
+export class CfPingRaw {
+  ct: number = -1;
+  cu: number = -1;
+  cm: number = -1;
+  bd: number = -1;
+}
+
+/** 历史负载与四网单点采样（已归一化，缺失为 -1）。 */
+export class CfSample {
+  ts: number = 0;
+  l1: number = -1;
+  l5: number = -1;
+  l15: number = -1;
+  ct: number = -1;
+  cu: number = -1;
+  cm: number = -1;
+  bd: number = -1;
+}
+
+export class CfRawPoint {
+  ts: number = 0;
+  load: number[] = [];
+  ping: CfPingRaw = new CfPingRaw();
+}
+
+export class CfRawHistory {
+  points: CfRawPoint[] = [];
+}
+
+export class CfSnapshot {
+  name: string = '';
+  cpu_pct: number = 0;
+  load: number[] = [];
+  ping: CfPingRaw = new CfPingRaw();
+  loss: CfPingRaw = new CfPingRaw();
+}
+
+/** GET /api/monitor/cf 响应（enabled=false 表示未启用 CF 监控）。 */
+export class CfPayload {
+  enabled: boolean = false;
+  hours: string = '';
+  hours_label: string = '';
+  stale: boolean = false;
+  error: string = '';
+  snapshot: CfSnapshot | null = null;
+  history: CfRawHistory = new CfRawHistory();
+}
+
+/** 把 ping 值归一化为绘图值：null/缺失 → -1，数字原样（0 也保留）。 */
+export function cfValue(raw: number | null | undefined): number {
+  if (raw === undefined || raw === null) {
+    return -1;
+  }
+  const n: number = asNumber(raw, -1);
+  return n < 0 ? -1 : n;
+}
+
+/** 把 CF 原始响应归一化为扁平采样序列。 */
+export function cfSamplesOf(history: CfRawHistory | undefined | null): CfSample[] {
+  const out: CfSample[] = [];
+  if (history === undefined || history === null) {
+    return out;
+  }
+  const points: CfRawPoint[] = asArray<CfRawPoint>(history.points);
+  for (let i = 0; i < points.length; i++) {
+    const p: CfRawPoint = points[i];
+    const s: CfSample = new CfSample();
+    s.ts = asNumber(p.ts, 0);
+    const load: number[] = asArray<number>(p.load);
+    s.l1 = load.length > 0 ? cfValue(load[0]) : -1;
+    s.l5 = load.length > 1 ? cfValue(load[1]) : -1;
+    s.l15 = load.length > 2 ? cfValue(load[2]) : -1;
+    const ping: CfPingRaw = p.ping === undefined || p.ping === null ? new CfPingRaw() : p.ping;
+    s.ct = cfValue(ping.ct);
+    s.cu = cfValue(ping.cu);
+    s.cm = cfValue(ping.cm);
+    s.bd = cfValue(ping.bd);
+    out.push(s);
+  }
+  return out;
+}
