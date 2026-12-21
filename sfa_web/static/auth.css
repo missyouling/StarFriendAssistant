@@ -11,9 +11,11 @@
   --cosmos-ice: #8CC3FF;
   --cosmos-starlight: #EAF3FF;
   --cosmos-gold: #F5C46A;
-  --cosmos-font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
-                 system-ui, -apple-system, "Segoe UI", sans-serif;
-  --cosmos-mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Consolas, monospace;
+  /* Gate 14F：与全站统一的无衬线字体栈（Apple 设计语言） */
+  --cosmos-font: "SF Pro SC", "SF Pro Text", "PingFang SC", "Segoe UI",
+                 "Microsoft YaHei UI", "Microsoft YaHei", -apple-system,
+                 BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --cosmos-mono: "SF Mono", ui-monospace, Menlo, Consolas, "Cascadia Mono", monospace;
   --cosmos-r-card: 20px;
   --cosmos-r-field: 12px;
 }
@@ -156,7 +158,7 @@ body.auth-body {
   gap: 4px;
   padding: 4px;
   margin-bottom: 20px;
-  border-radius: 12px;
+  border-radius: 980px;
   background: rgba(4, 9, 22, 0.5);
   border: 1px solid rgba(140, 195, 255, 0.12);
 }
@@ -167,21 +169,22 @@ body.auth-body {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 9px;
+  border-radius: 980px;
   font-size: 13.5px;
   font-weight: 500;
-  letter-spacing: 0.04em;
-  color: rgba(234, 243, 255, 0.62);
+  letter-spacing: 0.02em;
+  color: #C7D6EE;
   text-decoration: none;
-  transition: color 0.18s ease, background 0.18s ease;
+  transition: color 0.18s ease, background-color 0.18s ease;
 }
 
-.auth-tab:hover { color: var(--cosmos-starlight); }
+.auth-tab:hover { color: #FFFFFF; }
 
 .auth-tab.on {
   color: #FFFFFF;
-  background: linear-gradient(135deg, rgba(63, 123, 240, 0.55), rgba(111, 177, 255, 0.32));
-  box-shadow: 0 4px 14px rgba(40, 90, 200, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  background: #0071E3;
+  box-shadow: 0 2px 10px rgba(0, 113, 227, 0.36);
+  -webkit-font-smoothing: antialiased;
 }
 
 /* Gate 11B：同页面板切换（登录 / 注册共用一套外壳，切面板不重载背景与画布） */
@@ -206,9 +209,9 @@ body.auth-body {
 }
 
 .auth-label {
-  font-size: 12px;
-  letter-spacing: 0.05em;
-  color: rgba(154, 178, 214, 0.9);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  color: #C7D6EE;
 }
 
 .auth-input {
@@ -216,8 +219,8 @@ body.auth-body {
   height: 46px;
   padding: 0 14px;
   border-radius: var(--cosmos-r-field);
-  border: 1px solid rgba(140, 195, 255, 0.16);
-  background: rgba(6, 12, 28, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(6, 12, 28, 0.58);
   color: var(--cosmos-starlight);
   font-family: var(--cosmos-font);
   font-size: 14.5px;
@@ -225,12 +228,12 @@ body.auth-body {
   transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
 }
 
-.auth-input::placeholder { color: rgba(120, 140, 175, 0.72); }
+.auth-input::placeholder { color: #8FA6C4; }
 
 .auth-input:focus {
-  border-color: rgba(140, 195, 255, 0.62);
-  background: rgba(8, 16, 36, 0.72);
-  box-shadow: 0 0 0 3px rgba(91, 141, 239, 0.2), 0 0 22px rgba(91, 141, 239, 0.18);
+  border-color: #2997FF;
+  background: rgba(8, 16, 36, 0.74);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.24);
 }
 
 .auth-input:-webkit-autofill,
@@ -258,9 +261,9 @@ body.auth-body {
   width: 100px;
   padding: 0;
   border: 0;
-  border-radius: 9px;
-  background: rgba(91, 141, 239, 0.16);
-  color: #A9CCFF;
+  border-radius: 980px;
+  background: rgba(0, 113, 227, 0.22);
+  color: #CFE6FF;
   font-family: var(--cosmos-font);
   font-size: 12.5px;
   font-weight: 500;
@@ -271,7 +274,7 @@ body.auth-body {
 }
 
 .auth-code-btn:hover:not(:disabled) {
-  background: rgba(91, 141, 239, 0.28);
+  background: #0071E3;
   color: #FFFFFF;
 }
 
@@ -281,34 +284,37 @@ body.auth-body {
   background: rgba(140, 195, 255, 0.08);
 }
 
-/* 全宽星光蓝渐变主按钮 */
+/* Gate 14F · 全宽 Apple 蓝胶囊主按钮（实心 #0071E3，无渐变、无重阴影） */
 .auth-submit {
   width: 100%;
   height: 46px;
   margin-top: 4px;
   border: 0;
-  border-radius: var(--cosmos-r-field);
-  background: linear-gradient(135deg, #3F7BF0 0%, #5B9BFF 55%, #7CBBFF 100%);
+  border-radius: 980px;
+  background: #0071E3;
   color: #FFFFFF;
   font-family: var(--cosmos-font);
   font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   cursor: pointer;
-  box-shadow: 0 12px 30px rgba(48, 104, 220, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  transition: transform 0.12s ease, box-shadow 0.18s ease, filter 0.18s ease;
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.32);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
 }
 
-.auth-submit:hover { filter: brightness(1.07); }
-.auth-submit:active { transform: translateY(1px); }
+.auth-submit:hover { background: #0077ED; }
+.auth-submit:active { background: #0066CC; transform: translateY(1px); }
 
 .auth-submit:focus-visible,
 .auth-code-btn:focus-visible,
 .auth-tab:focus-visible,
 .auth-foot-link:focus-visible,
 .auth-modal-close:focus-visible,
-.auth-modal-agree:focus-visible {
-  outline: 2px solid rgba(140, 195, 255, 0.85);
+.auth-modal-agree:focus-visible,
+.auth-link-btn:focus-visible,
+.auth-input:focus-visible {
+  outline: 2px solid #2997FF;
   outline-offset: 2px;
 }
 
@@ -339,7 +345,7 @@ body.auth-body {
   gap: 9px;
   font-size: 12.5px;
   line-height: 1.65;
-  color: rgba(196, 214, 242, 0.88);
+  color: #C7D6EE;
   cursor: pointer;
   user-select: none;
 }
@@ -377,14 +383,14 @@ body.auth-body {
   padding-top: 12px;
   border-top: 1px solid rgba(140, 195, 255, 0.1);
   font-size: 12px;
-  color: rgba(140, 160, 195, 0.78);
+  color: #9FB3D4;
 }
 
 .auth-foot-link {
   padding: 0;
   border: 0;
   background: none;
-  color: rgba(160, 186, 226, 0.82);
+  color: #B7CCE9;
   font-family: inherit;
   font-size: inherit;
   cursor: pointer;
@@ -397,7 +403,7 @@ body.auth-body {
 .auth-closed-note {
   font-size: 13px;
   line-height: 1.7;
-  color: rgba(196, 214, 242, 0.86);
+  color: #C7D6EE;
   margin: 0 0 4px;
 }
 
@@ -471,7 +477,7 @@ body.auth-body {
   overflow-y: auto;
   font-size: 13px;
   line-height: 1.8;
-  color: rgba(196, 214, 242, 0.9);
+  color: #C7D6EE;
   scrollbar-width: thin;
   scrollbar-color: rgba(140, 195, 255, 0.32) transparent;
 }
@@ -495,18 +501,20 @@ body.auth-body {
   height: 38px;
   padding: 0 22px;
   border: 0;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #3F7BF0 0%, #6FB1FF 100%);
+  border-radius: 980px;
+  background: #0071E3;
   color: #FFFFFF;
   font-family: var(--cosmos-font);
   font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   cursor: pointer;
-  box-shadow: 0 8px 22px rgba(48, 104, 220, 0.4);
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.3);
+  -webkit-font-smoothing: antialiased;
 }
 
-.auth-modal-agree:hover { filter: brightness(1.07); }
+.auth-modal-agree:hover { background: #0077ED; }
+.auth-modal-agree:active { background: #0066CC; }
 
 /* 弹窗内免责声明列表（覆盖 _disclaimer_body.html 的排版，深空主题） */
 .auth-modal .disclaimer-version {
@@ -630,7 +638,7 @@ body.auth-body {
 }
 .admin-badge-sub {
   font-size: 12px;
-  color: rgba(196, 214, 242, 0.72);
+  color: #A9BEDD;
   line-height: 1.4;
 }
 .admin-link-row {
@@ -730,7 +738,7 @@ body.banned-body { overflow: hidden; }
   margin: 0 0 18px;
   font-size: 13px;
   line-height: 1.75;
-  color: rgba(196, 214, 242, 0.8);
+  color: #C7D6EE;
 }
 .banned-grid {
   margin: 0 0 16px;
@@ -751,7 +759,7 @@ body.banned-body { overflow: hidden; }
 .banned-row dt {
   flex: none;
   font-size: 12.5px;
-  color: rgba(154, 176, 210, 0.86);
+  color: #B7C7E0;
   padding-top: 1px;
 }
 .banned-row dd {
@@ -782,7 +790,7 @@ body.banned-body { overflow: hidden; }
   margin: 0 0 18px;
   font-size: 12px;
   line-height: 1.7;
-  color: rgba(154, 176, 210, 0.78);
+  color: #9FB3D4;
 }
 .banned-actions { margin: 0; }
 .banned-logout { width: 100%; }

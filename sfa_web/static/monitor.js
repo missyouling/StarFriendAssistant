@@ -354,7 +354,8 @@
     var ratio = prepared.ratio;
     c.clearRect(0, 0, w, h);
 
-    var grid = cssVar('--divider', 'rgba(255,255,255,0.08)');
+    // Gate 14F：网格线读取最新主题 Token
+    var grid = cssVar('--chart-grid', cssVar('--divider', 'rgba(255,255,255,0.08)'));
     c.strokeStyle = grid;
     c.lineWidth = 1 * ratio;
     for (var g = 1; g <= 3; g++) {

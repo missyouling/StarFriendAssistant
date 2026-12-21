@@ -189,10 +189,11 @@
 
   function drawGrid(p, layout, maxVal, unit) {
     var c = p.ctx;
-    var grid = cssVar('--divider', 'rgba(255,255,255,0.08)');
-    var labelColor = cssVar('--label-tertiary', '#7A8699');
+    // Gate 14F：网格 / 坐标轴文字读取最新浅深主题 Token（清晰锐利）
+    var grid = cssVar('--chart-grid', cssVar('--divider', 'rgba(255,255,255,0.08)'));
+    var labelColor = cssVar('--chart-axis', '#6E6E73');
     c.save();
-    c.font = (10 * p.ratio) + 'px ' + cssVar('--font-mono', 'monospace');
+    c.font = (10 * p.ratio) + 'px ' + cssVar('--font-sans', 'sans-serif');
     c.textAlign = 'right';
     c.textBaseline = 'middle';
     for (var g = 0; g <= 3; g++) {
@@ -216,9 +217,9 @@
   function drawTimeAxis(p, layout, points) {
     var c = p.ctx;
     if (!points.length) { return; }
-    var labelColor = cssVar('--label-tertiary', '#7A8699');
+    var labelColor = cssVar('--chart-axis', '#6E6E73');
     c.save();
-    c.font = (10 * p.ratio) + 'px ' + cssVar('--font-mono', 'monospace');
+    c.font = (10 * p.ratio) + 'px ' + cssVar('--font-sans', 'sans-serif');
     c.fillStyle = labelColor;
     c.textBaseline = 'top';
     var ticks = Math.min(4, Math.max(2, points.length - 1));
@@ -315,7 +316,7 @@
     var c = p.ctx;
     c.clearRect(0, 0, p.w, p.h);
     c.save();
-    c.fillStyle = cssVar('--label-tertiary', '#7A8699');
+    c.fillStyle = cssVar('--chart-axis', '#6E6E73');
     c.font = (11 * p.ratio) + 'px ' + cssVar('--font-sans', 'sans-serif');
     c.textAlign = 'center';
     c.textBaseline = 'middle';
