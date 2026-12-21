@@ -451,8 +451,13 @@
         </div>
       </div>
       <div class="settings-action-row">
+        {# Gate 12F：一键查询该 App ID 下的调试 Profile 并回填 Profile ID #}
+        <button class="btn ghost" type="button" id="btn-discover-profiles">查询调试 Profile</button>
+        <span class="hint" id="agcDiscoverResult" role="status" aria-live="polite"></span>
+        <span class="spacer"></span>
         <span class="hint" id="agcSaveResult" role="status" aria-live="polite"></span>
       </div>
+      <div class="profile-list" id="agcProfileList" hidden></div>
       </div>
     </div>
 

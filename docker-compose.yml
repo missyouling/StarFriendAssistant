@@ -26,6 +26,10 @@ services:
       # 可选：宿主机准备好 Linux 版 hdc 后取消注释（推荐挂载而非重构建）
       # - /opt/sfa/bin/hdc:/usr/local/bin/hdc:ro
       - /dev/bus/usb:/dev/bus/usb
+      # Gate 12F：AGC 自动重签材料只放宿主机 /srv/sfa/signing（700/600，不入仓）；
+      # 容器只读挂载用于执行 AGC_RESIGN_CMD=/srv/sfa/signing/resign.sh
+      - /srv/sfa/signing:/srv/sfa/signing:ro
+      - /srv/sfa/signing/hap-sign-tool.jar:/opt/sfa/signing/hap-sign-tool.jar:ro
     read_only: true
     tmpfs:
       - /tmp:mode=1777,uid=10001,gid=10001

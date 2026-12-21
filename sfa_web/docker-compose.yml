@@ -27,6 +27,9 @@ services:
       #   "libusb_init failed ctxUSB is nullptr" → "clsUSBClt Initial failed"
       # 所以即使只用 TCP 隧道，也必须让 USB 总线可见。
       - /dev/bus/usb:/dev/bus/usb
+      # Gate 12F：AGC 自动重签材料只放宿主机 /srv/sfa/signing（700/600，不入仓）
+      - /srv/sfa/signing:/srv/sfa/signing:ro
+      - /srv/sfa/signing/hap-sign-tool.jar:/opt/sfa/signing/hap-sign-tool.jar:ro
     read_only: true
     # tmpfs 默认属主是 root，而容器用户是 10001；hdc 要写 HOME 与 TMPDIR，
     # 必须显式指定 uid/gid，否则 hdc server 起不来（Connect server failed）。

@@ -6,6 +6,7 @@
   PATCH /api/v1/admin/settings      管理员：保存 VLM / SMTP / 注册策略（空密钥不覆盖）
   POST  /api/v1/admin/settings/vlm/test   最小请求测试云端视觉模型连通性
   POST  /api/v1/admin/settings/smtp/test  发送测试邮件
+  POST  /api/v1/admin/settings/agc/discover-profiles  Gate 12F：查询 AGC 调试 Profile 列表
   GET   /api/v1/admin/invites       邀请码列表（状态徽标）
   POST  /api/v1/admin/invites       批量生成邀请码（1~20）
   DELETE /api/v1/admin/invites/{code} 撤销邀请码
@@ -21,7 +22,18 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import admin, cloud_vlm, db, events, mailer, notifier, security, system_settings, user_settings
+from .. import (
+    admin,
+    agc_signing,
+    cloud_vlm,
+    db,
+    events,
+    mailer,
+    notifier,
+    security,
+    system_settings,
+    user_settings,
+)
 from . import deps
 
 router = APIRouter(prefix="/api/v1")
@@ -140,6 +152,45 @@ async def test_vlm(request: Request):
                          "latency_ms": int(result.get("latency_ms") or 0),
                          "model": result.get("model", ""),
                          "msg": result.get("msg", "连接成功" if result.get("ok") else "连接失败")})
+
+
+class AgcDiscoverIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    client_id: str = Field(default="", max_length=128)
+    client_secret: str = Field(default="", max_length=512)
+    app_id: str = Field(default="", max_length=64)
+    api_base: str = Field(default="", max_length=256)
+    token_url: str = Field(default="", max_length=256)
+    api_base_url: str = Field(default="", max_length=256)
+    tokenUrl: str = Field(default="", max_length=256)
+    apiBase: str = Field(default="", max_length=256)
+
+
+@router.post("/admin/settings/agc/discover-profiles")
+async def discover_agc_profiles(request: Request, body: AgcDiscoverIn | None = None):
+    """Gate 12F：管理员用已保存（或请求体传入）的 AGC 凭据查询 Profile 列表。
+
+    返回精简列表 [{id, name, cert_name, type, device_count, expire_time}]；
+    失败给出可读原因，绝不泄露 Client Secret / Token。
+    """
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    overrides = body.model_dump(exclude_unset=True) if body is not None else {}
+    try:
+        items = await asyncio.to_thread(agc_signing.discover_profiles, overrides)
+    except agc_signing.AgcError as exc:
+        db.audit("system_settings.agc_discover", actor_type="user", actor_id=admin_user["id"],
+                 detail=f"ok=False {str(exc)[:120]}", ip=security.client_ip(request))
+        return fail(str(exc), 400)
+    except Exception as exc:  # noqa: BLE001 - 未知异常同样脱敏
+        return fail(agc_signing._sanitize_error(f"{type(exc).__name__}: {exc}"), 400)
+    db.audit("system_settings.agc_discover", actor_type="user", actor_id=admin_user["id"],
+             detail=f"ok=True count={len(items)}", ip=security.client_ip(request))
+    return ok(profiles=items, total=len(items))
 
 
 class SmtpTestIn(BaseModel):

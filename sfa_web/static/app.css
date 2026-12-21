@@ -3058,3 +3058,31 @@ a.btn:hover { text-decoration: none; }
   white-space: nowrap;
 }
 .cf-stale-hint[hidden] { display: none !important; }
+
+/* Gate 12F：AGC 调试 Profile 查询结果列表（点击回填 Profile ID） */
+.profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--s2);
+}
+.profile-list[hidden] { display: none !important; }
+.profile-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--divider);
+  background: var(--surface-sunken);
+  color: var(--label);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.profile-item:hover { border-color: var(--hairline-strong); }
+.profile-item.on { border-color: var(--accent); background: var(--accent-soft); }
+.profile-item-title { font-size: 12px; font-weight: 600; color: var(--label); }
+.profile-item-sub { font-size: 11px; color: var(--label-tertiary); }

@@ -197,11 +197,8 @@
     var down = $('monDown');
     if (down) { down.textContent = '--'; }
     var winEl = $('hbWindow');
-    if (winEl) {
-      // Gate 12E：CF 监控启用时服务器指标独立于手机隧道，提示文案需区分
-      winEl.textContent = cfEnabled
-        ? '手机隧道未连接（服务器监控来自 CF-Server-Monitor，独立于隧道）'
-        : '隧道未连接，连接后将展示实时监测数据';
+    if (winEl && !cfEnabled) {
+      winEl.textContent = '隧道未连接，连接后将展示实时监测数据';
     }
     if (!cfEnabled) {
       clearCanvas(canvas, ctx);
@@ -448,7 +445,7 @@
       uptimeEl.textContent = '在线率 ' + (isFinite(pct) ? pct.toFixed(1) : '--') + '%';
     }
     var winEl = $('hbWindow');
-    if (winEl) {
+    if (winEl && !cfEnabled) {
       var lastTime = list.length > 0 ? fmtHbTime(list[list.length - 1].at) : '';
       winEl.textContent = '最近 ' + (list.length || 0) + ' 次心跳' +
         (lastTime ? ' · 最新 ' + lastTime : '') +
@@ -540,13 +537,9 @@
     } else if (latest && latest.tunnel_online !== true) {
       paintOffline();
     }
-    if (!latest) {
+    if (!latest && !cfEnabled) {
       var winNow = $('hbWindow');
-      if (winNow) {
-        winNow.textContent = cfEnabled
-          ? '手机隧道未连接（服务器监控来自 CF-Server-Monitor，独立于隧道）'
-          : '隧道未连接，连接后将展示实时监测数据';
-      }
+      if (winNow) { winNow.textContent = '隧道未连接，连接后将展示实时监测数据'; }
     }
   });
 

@@ -126,15 +126,43 @@ def _http_get_bytes(url: str, headers: dict[str, str] | None = None,
         raise AgcError(f"网络异常：{type(exc).__name__}: {exc}") from exc
 
 
-# 默认传输函数：测试用 monkeypatch 替换这两个即可离线验证全链路
+def _http_get_json(url: str, headers: dict[str, str] | None = None,
+                   timeout: float = HTTP_TIMEOUT) -> dict[str, Any]:
+    """GET JSON（Gate 12F：查询 Profile 列表）；非 2xx 或非 JSON 抛 AgcError。"""
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Accept", "application/json")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - 固定 https 常量
+            body = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+        except Exception:  # noqa: BLE001
+            detail = ""
+        raise AgcError(f"HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise AgcError(f"网络异常：{type(exc).__name__}: {exc}") from exc
+    try:
+        parsed = json.loads(body)
+    except ValueError as exc:
+        raise AgcError(f"响应不是合法 JSON：{body[:120]}") from exc
+    return parsed if isinstance(parsed, dict) else {"data": parsed}
+
+
+# 默认传输函数：测试用 monkeypatch 替换这些即可离线验证全链路
 _transport_post: Callable[..., dict[str, Any]] = _http_post_json
 _transport_get_bytes: Callable[..., bytes] = _http_get_bytes
+_transport_get_json: Callable[..., dict[str, Any]] = _http_get_json
 
 
 # ---------------------------------------------------------------- AGC 四步
 def fetch_token(creds: dict[str, str]) -> str:
     """1) OAuth2 client_credentials 取 access_token。"""
-    url = _env("AGC_TOKEN_URL") or DEFAULT_TOKEN_URL
+    url = (str(creds.get("token_url") or "").strip()
+           or _env("AGC_TOKEN_URL") or DEFAULT_TOKEN_URL)
     form = urllib.parse.urlencode({
         "grant_type": "client_credentials",
         "client_id": creds["client_id"],
@@ -159,8 +187,8 @@ def fetch_token(creds: dict[str, str]) -> str:
     return token
 
 
-def api_base() -> str:
-    return (_env("AGC_API_BASE") or DEFAULT_API_BASE).rstrip("/")
+def api_base(override: str = "") -> str:
+    return ((override or "").strip() or _env("AGC_API_BASE") or DEFAULT_API_BASE).rstrip("/")
 
 
 def register_device(creds: dict[str, str], token: str, udid: str) -> dict[str, Any]:
@@ -190,6 +218,102 @@ def download_profile(creds: dict[str, str], token: str) -> bytes:
     url = (f"{api_base()}/connect/v1/provisioning/profiles/"
            f"{urllib.parse.quote(creds['profile_id'])}/download")
     return _transport_get_bytes(url, {"Authorization": f"Bearer {token}"})
+
+
+# ---------------------------------------------------------------- Gate 12F：查询调试 Profile
+PROVISION_TYPE_LABELS = {1: "debug", 2: "release", 3: "debug"}
+
+
+def _sanitize_error(text: str, *secrets: str) -> str:
+    """错误文案脱敏：绝不让 Client Secret / access_token 泄露到响应或日志。"""
+    cleaned = str(text or "")
+    for secret in secrets:
+        value = str(secret or "")
+        if len(value) >= 4 and value in cleaned:
+            cleaned = cleaned.replace(value, "***")
+    return cleaned[:240]
+
+
+def _provision_item(row: dict[str, Any]) -> dict[str, Any]:
+    """把 AGC provisionList 条目精简成前端展示结构（兼容字段命名差异）。"""
+    devices = row.get("deviceList") or row.get("devices") or []
+    if not isinstance(devices, list):
+        devices = []
+    expire_raw = row.get("expireTime") or row.get("expire_time") or 0
+    try:
+        expire_ms = int(expire_raw)
+    except (TypeError, ValueError):
+        expire_ms = 0
+    ptype = row.get("provisionType")
+    if ptype is None:
+        ptype = row.get("type")
+    try:
+        type_label = PROVISION_TYPE_LABELS.get(int(ptype), str(ptype))
+    except (TypeError, ValueError):
+        type_label = str(ptype or "")
+    return {
+        "id": str(row.get("id") or row.get("provisionId") or ""),
+        "name": str(row.get("provisionName") or row.get("name") or ""),
+        "cert_name": str(row.get("certName") or row.get("cert_name") or ""),
+        "type": type_label,
+        "device_count": len(devices),
+        "expire_time": expire_ms,
+    }
+
+
+def discover_profiles(overrides: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Gate 12F：用已保存（或请求体传入）的 AGC 凭据查询该 App ID 下的 Profile 列表。
+
+    失败抛 AgcError（文案已脱敏，不含 secret / token）。
+    """
+    saved = credentials()
+    extra = overrides or {}
+    creds = dict(saved)
+    for key in ("client_id", "client_secret", "app_id", "api_base", "token_url"):
+        value = str(extra.get(key) or "").strip()
+        if value:
+            creds[key] = value
+    # 前端可能用 api_base_url / token_url 命名，兼容两种键名
+    if extra.get("api_base_url"):
+        creds["api_base"] = str(extra["api_base_url"]).strip()
+    if extra.get("apiBase"):
+        creds["api_base"] = str(extra["apiBase"]).strip()
+    if extra.get("tokenUrl"):
+        creds["token_url"] = str(extra["tokenUrl"]).strip()
+    missing = [name for name, key in (("Client ID", "client_id"),
+                                      ("Client Secret", "client_secret"),
+                                      ("App ID", "app_id")) if not creds.get(key)]
+    if missing:
+        raise AgcError("缺少 AGC 凭据：" + "、".join(missing))
+    secret = str(creds.get("client_secret") or "")
+    token = ""
+    try:
+        token = fetch_token(creds)
+        base = api_base(creds.get("api_base") or "")
+        url = f"{base}/publish/v3/provision/list?fromRecCount=1&maxReqCount=100"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "client_id": str(creds.get("client_id") or ""),
+            "appId": str(creds.get("app_id") or ""),
+            "Content-Type": "application/json",
+        }
+        payload = _transport_get_json(url, headers)
+    except AgcError as exc:
+        raise AgcError(_sanitize_error(str(exc), secret, token)) from None
+    except Exception as exc:  # noqa: BLE001 - 统一脱敏后抛出
+        raise AgcError(_sanitize_error(f"{type(exc).__name__}: {exc}", secret, token)) from None
+    ret = payload.get("ret") if isinstance(payload, dict) else None
+    if isinstance(ret, dict):
+        code = ret.get("code")
+        if code not in (0, "0", None):
+            message = str(ret.get("msg") or ret.get("message") or "AGC 返回错误")
+            raise AgcError(_sanitize_error(f"AGC 接口错误（code={code}）：{message}", secret, token))
+    rows = payload.get("provisionList") if isinstance(payload, dict) else None
+    if rows is None and isinstance(payload, dict):
+        rows = (payload.get("data") or {}).get("provisionList") if isinstance(payload.get("data"), dict) else None
+    if not isinstance(rows, list):
+        rows = []
+    return [_provision_item(item) for item in rows if isinstance(item, dict)]
 
 
 def resign_release(creds: dict[str, str]) -> dict[str, Any]:
@@ -269,6 +393,16 @@ def _sign_sync(user_id: int, device_id: int, udid: str,
     profile = download_profile(creds, token)
     if not profile:
         raise AgcError("下载到的 Debug Profile 为空")
+    # Gate 12F：把刚拉取的新 .p7b 落盘给重签脚本（AGC_RESIGN_CMD）使用
+    try:
+        profile_dir = config.get().data_dir / "signing"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        profile_file = profile_dir / "latest-profile.p7b"
+        temp_file = profile_file.with_suffix(".tmp")
+        temp_file.write_bytes(profile)
+        temp_file.replace(profile_file)
+    except OSError as exc:  # noqa: BLE001 - 落盘失败交给重签脚本回落静态 p7b
+        note(f"新 Profile 落盘失败（重签将回落静态 p7b）：{type(exc).__name__}: {exc}")
     _save(user_id, device_id, udid, "signing", "已更新 Debug Profile，正在重签")
     result = resign_release(creds)
     if not result["ok"]:

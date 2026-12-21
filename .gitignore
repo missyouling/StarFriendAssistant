@@ -27,3 +27,14 @@ dist/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Gate 12F：签名材料与证书绝不入仓（只允许存放在 VPS /srv/sfa/signing/，700/600）
+*.p12
+*.p7b
+*.cer
+*.jks
+*.keystore
+signing.env
+pass.txt
+sfa-signing/
+sfa_web/.env.bak*

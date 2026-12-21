@@ -488,6 +488,91 @@
     });
   }
 
+  /* Gate 12F：查询 AGC 调试 Profile 列表并回填 Profile ID */
+  function paintProfileList(items) {
+    var host = $('agcProfileList');
+    if (!host) { return; }
+    host.innerHTML = '';
+    if (!items || !items.length) {
+      host.hidden = true;
+      return;
+    }
+    items.forEach(function (item) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'profile-item';
+      btn.setAttribute('data-profile-id', item.id || '');
+      var title = document.createElement('span');
+      title.className = 'profile-item-title';
+      title.textContent = (item.name || '未命名 Profile') + ' · ID: ' + (item.id || '');
+      var sub = document.createElement('span');
+      sub.className = 'profile-item-sub';
+      var parts = [];
+      if (item.cert_name) { parts.push('证书: ' + item.cert_name); }
+      if (item.type) { parts.push(String(item.type).toUpperCase()); }
+      parts.push('设备 ' + Number(item.device_count || 0) + ' 台');
+      if (item.expire_time) {
+        try {
+          parts.push('到期 ' + new Date(item.expire_time).toLocaleDateString('zh-CN'));
+        } catch (e) { /* 忽略 */ }
+      }
+      sub.textContent = parts.join(' · ');
+      btn.appendChild(title);
+      btn.appendChild(sub);
+      btn.addEventListener('click', function () {
+        var pid = item.id || '';
+        if (!pid) { return; }
+        if ($('a-agc-profile-id')) { $('a-agc-profile-id').value = pid; }
+        saveSystemField({ agc_profile_id: pid });
+        setHint($('agcDiscoverResult'), '已回填 Profile ID：' + pid, 'ok');
+        Array.prototype.forEach.call(host.querySelectorAll('.profile-item'), function (el) {
+          el.classList.toggle('on', el === btn);
+        });
+      });
+      host.appendChild(btn);
+    });
+    host.hidden = false;
+  }
+
+  function discoverProfiles() {
+    var result = $('agcDiscoverResult');
+    setHint(result, '正在向华为 AGC 查询 Profile 列表…');
+    var payload = {};
+    if ($('a-agc-client-id') && $('a-agc-client-id').value.trim()) {
+      payload.client_id = $('a-agc-client-id').value.trim();
+    }
+    if ($('a-agc-client-secret') && $('a-agc-client-secret').value.trim()) {
+      payload.client_secret = $('a-agc-client-secret').value.trim();
+    }
+    if ($('a-agc-app-id') && $('a-agc-app-id').value.trim()) {
+      payload.app_id = $('a-agc-app-id').value.trim();
+    }
+    if ($('a-agc-api-base') && $('a-agc-api-base').value.trim()) {
+      payload.api_base = $('a-agc-api-base').value.trim();
+    }
+    if ($('a-agc-token-url') && $('a-agc-token-url').value.trim()) {
+      payload.token_url = $('a-agc-token-url').value.trim();
+    }
+    api('/api/v1/admin/settings/agc/discover-profiles', { method: 'POST', body: payload }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        paintProfileList([]);
+        setHint(result, '查询失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        return;
+      }
+      var items = d.profiles || [];
+      paintProfileList(items);
+      if (!items.length) {
+        setHint(result, '未查询到 Profile（请确认 App ID 与 AGC 账号一致）', 'err');
+        return;
+      }
+      setHint(result, '已查询到 ' + items.length + ' 个 Profile，点击任意一项回填 Profile ID', 'ok');
+    }).catch(function () {
+      paintProfileList([]);
+      setHint(result, '网络异常，查询未完成', 'err');
+    });
+  }
+
   function paintAdminAll(s) {
     paintVlm(s);
     paintSmtp(s);
@@ -708,6 +793,7 @@
     bindAutoField('a-cf-user-agent', 'cf_monitor_user_agent', 'secret');
     bindAutoField('a-cf-default-hours', 'cf_monitor_default_hours', 'text');
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
+    if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
     if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }

@@ -16,10 +16,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 # tesseract 与中文包是 main 分支 OCR 链路的硬依赖；
 # libusb 是 hdc 的动态依赖（即便只用 TCP，加载阶段也会解析该符号）。
+# Gate 12F：headless JRE 供 AGC 自动重签脚本（hap-sign-tool.jar）在容器内执行；
+# Debian trixie 基础镜像中 openjdk-17-jre-headless 不可用，使用 default-jre-headless（21）。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
       libusb-1.0-0 curl ca-certificates tini tzdata \
+      default-jre-headless \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 

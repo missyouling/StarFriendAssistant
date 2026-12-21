@@ -601,10 +601,23 @@
     });
   }
 
+  /* Gate 12F：CF 启用时把 5 卡下方旧心跳提示切换为数据源说明（stale 附带「缓存兜底」） */
+  function paintFooter(payload) {
+    var el = $('hbWindow');
+    if (!el) { return; }
+    var snap = (payload && payload.snapshot) || {};
+    var updatedMs = Number(snap.updated_ms || 0) || Number(payload && payload.fetched_at ? payload.fetched_at * 1000 : 0);
+    var clock = fmtClock(updatedMs);
+    el.textContent = '数据来源：CF-Server-Monitor · 更新于 ' + clock + '（30 秒缓存）'
+      + (payload && payload.stale === true ? ' · 缓存兜底' : '');
+  }
+
   function applyPayload(payload) {
     if (!payload || payload.enabled !== true) {
       var staleOff = $('cfStaleHint');
       if (staleOff) { staleOff.hidden = true; }
+      var footOff = $('hbWindow');
+      if (footOff && state.enabled) { footOff.textContent = '最近 0 次心跳'; }
       setCfActive(false);
       return;
     }
@@ -612,6 +625,7 @@
     state.hours = payload.hours || state.hours || '0.167';
     setCfActive(true);
     setActivePill(state.hours);
+    paintFooter(payload);
     // 上游偶发超时时后端降级返回旧缓存（stale: true）→ 顶部轻提示，不误导为实时值
     var staleHint = $('cfStaleHint');
     if (staleHint) { staleHint.hidden = payload.stale !== true; }
@@ -638,6 +652,7 @@
           state.payload = d;
           var staleHint2 = $('cfStaleHint');
           if (staleHint2) { staleHint2.hidden = d.stale !== true; }
+          paintFooter(d);
           paintCards(d);
           redrawAll();
         } else {
