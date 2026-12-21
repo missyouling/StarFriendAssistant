@@ -483,6 +483,7 @@
 
   /* ================================================================ 三个独立标签页 */
   var adminLoaded = false;
+  var usersLoaded = false;
   var invitesLoaded = false;
 
   function switchTab(name) {
@@ -499,17 +500,23 @@
       adminLoaded = true;
       loadAdmin();
     }
+    // Gate 14B：用户管理与邀请码管理拆分为两个独立 Tab
+    if (name === 'users' && !usersLoaded) {
+      usersLoaded = true;
+      if (window.SfaUserAdmin) { window.SfaUserAdmin.load(); }
+    }
     if (name === 'invites' && !invitesLoaded) {
       invitesLoaded = true;
       loadInvites();
       syncInviteChannelGate();
-      // Gate 14A：用户管理 Tab 首次进入时加载用户详情（列表 + 裂变树）
-      if (window.SfaUserAdmin) { window.SfaUserAdmin.load(); }
     }
   }
 
   /* ================================================================ 系统设置 */
   var presets = [];
+  // Gate 14B：S3 供应商预设（由 /api/v1/admin/settings 的 s3_presets 下发）
+  var s3Presets = {};
+  var s3PresetKeys = ['bitiful', 'qiniu', 'cos', 'oss', 'r2', 'custom'];
 
   function paintVlmSummary(s) {
     s = s || {};
@@ -829,12 +836,121 @@
     });
   }
 
+  /* Gate 14B：S3 对象存储与聊天清理配置卡片（密钥只回显掩码） */
+  function s3ProviderInfo(key) {
+    var info = s3Presets[key] || null;
+    return info || null;
+  }
+
+  function applyS3Preset(key, opts) {
+    opts = opts || {};
+    var info = s3ProviderInfo(key);
+    var note = $('s3ProviderNote');
+    if (note) {
+      note.textContent = info && info.note ? info.note
+        : '切换供应商自动回填 Endpoint 占位与推荐 Path-Style';
+    }
+    var ep = $('a-s3-endpoint');
+    if (ep && info) {
+      ep.setAttribute('placeholder', info.endpoint || 'https://s3.example.com');
+      if (opts.fillEndpoint) { ep.value = info.endpoint || ''; }
+    }
+    var region = $('a-s3-region');
+    if (region && info) {
+      region.setAttribute('placeholder', info.region || 'us-east-1');
+      if (opts.fillRegion) { region.value = info.region || ''; }
+    }
+    if (opts.applyPathStyle && info && $('a-s3-path-style')) {
+      $('a-s3-path-style').checked = info.path_style !== false;
+    }
+  }
+
+  function paintS3(s) {
+    s = s || {};
+    if ($('a-s3-enabled')) { $('a-s3-enabled').checked = !!s.s3_enabled; }
+    if ($('a-s3-path-style')) { $('a-s3-path-style').checked = s.s3_path_style !== false; }
+    if ($('a-s3-provider')) { $('a-s3-provider').value = s.s3_provider || 'bitiful'; }
+    if ($('a-s3-endpoint')) { $('a-s3-endpoint').value = s.s3_endpoint || ''; }
+    if ($('a-s3-region')) { $('a-s3-region').value = s.s3_region || ''; }
+    if ($('a-s3-bucket')) { $('a-s3-bucket').value = s.s3_bucket || ''; }
+    if ($('a-s3-access-key-id')) { $('a-s3-access-key-id').value = s.s3_access_key_id || ''; }
+    if ($('a-s3-secret-access-key')) { $('a-s3-secret-access-key').value = ''; }
+    if ($('a-s3-public-base-url')) { $('a-s3-public-base-url').value = s.s3_public_base_url || ''; }
+    if ($('a-chat-retention-days')) { $('a-chat-retention-days').value = String(s.chat_retention_days || 3); }
+    if ($('a-chat-cleanup-interval-days')) {
+      $('a-chat-cleanup-interval-days').value = String(s.chat_cleanup_interval_days || 3);
+    }
+    var hint = $('s3SecretHint');
+    if (hint) {
+      hint.textContent = s.s3_has_secret_access_key
+        ? ('已配置 Secret Access Key：' + (s.s3_secret_access_key_masked || '****') + '（留空保持不变）')
+        : '尚未配置 Secret Access Key';
+    }
+    applyS3Preset(s.s3_provider || 'bitiful', {});
+    var configured = !!s.s3_configured;
+    var enabled = !!s.s3_enabled;
+    var summary = $('s3Summary');
+    if (summary) {
+      summary.textContent = configured
+        ? ('已启用 · ' + (s.s3_provider || 'custom') + ' · ' + (s.s3_bucket || ''))
+        : (enabled ? '已启用但未填完整配置 · 本地兜底' : '未启用 · 本地 /data/chat_media/');
+      summary.className = 'drawer-summary' + (configured ? '' : ' muted');
+    }
+    var badge = $('s3Badge');
+    if (badge) {
+      badge.textContent = configured ? '已启用' : (enabled ? '待完善' : '本地存储');
+      badge.className = 'badge ' + (configured ? 'ok' : (enabled ? 'gold' : ''));
+    }
+  }
+
+  function testS3() {
+    var result = $('s3TestResult');
+    setHint(result, '正在上传 / 读取 / 删除探针对象…');
+    var payload = {};
+    ['s3_provider', 's3_endpoint', 's3_region', 's3_bucket', 's3_access_key_id',
+     's3_secret_access_key'].forEach(function (key) {
+      var id = 'a-' + key.replace(/_/g, '-');
+      if ($(id) && $(id).value.trim()) { payload[key] = $(id).value.trim(); }
+    });
+    if ($('a-s3-path-style')) { payload.s3_path_style = !!$('a-s3-path-style').checked; }
+    api('/api/v1/admin/settings/s3/test', { method: 'POST', body: payload }).then(function (r) {
+      var d = r.body || {};
+      if (d.ok) {
+        setHint(result, (d.msg || '连接成功') + ' · ' + (d.latency_ms || 0) + ' ms', 'ok');
+      } else {
+        setHint(result, '连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+      }
+    }).catch(function () {
+      setHint(result, '网络异常，测试未完成', 'err');
+    });
+  }
+
+  function runChatCleanup() {
+    var result = $('chatCleanupResult');
+    var btn = $('btn-chat-cleanup');
+    if (btn) { btn.disabled = true; }
+    setHint(result, '正在清理过期聊天记录与媒体文件…');
+    api('/api/v1/admin/chat/cleanup', { method: 'POST', body: {} }).then(function (r) {
+      if (btn) { btn.disabled = false; }
+      var d = r.body || {};
+      if (d.ok) {
+        setHint(result, d.msg || '清理完成', 'ok');
+      } else {
+        setHint(result, '清理失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+      }
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      setHint(result, '网络异常，清理未完成', 'err');
+    });
+  }
+
   function paintAdminAll(s) {
     paintVlm(s);
     paintSmtp(s);
     paintPolicy(s);
     paintAgc(s);
     paintCf(s);
+    paintS3(s);
   }
 
   function loadAdmin() {
@@ -845,6 +961,7 @@
         return;
       }
       presets = d.presets || [];
+      s3Presets = d.s3_presets || {};
       paintAdminAll(d.settings || {});
       paintStatus('已读取系统设置', '');
     }).catch(function () {
@@ -1048,6 +1165,35 @@
     bindAutoField('a-cf-app-password', 'cf_monitor_app_password', 'secret');
     bindAutoField('a-cf-user-agent', 'cf_monitor_user_agent', 'secret');
     bindAutoField('a-cf-default-hours', 'cf_monitor_default_hours', 'text');
+    // Gate 14B：S3 对象存储与聊天清理自动保存
+    bindAutoField('a-s3-enabled', 's3_enabled', 'bool');
+    bindAutoField('a-s3-path-style', 's3_path_style', 'bool');
+    bindAutoField('a-s3-provider', 's3_provider', 'text');
+    bindAutoField('a-s3-endpoint', 's3_endpoint', 'text');
+    bindAutoField('a-s3-region', 's3_region', 'text');
+    bindAutoField('a-s3-bucket', 's3_bucket', 'text');
+    bindAutoField('a-s3-access-key-id', 's3_access_key_id', 'text');
+    bindAutoField('a-s3-secret-access-key', 's3_secret_access_key', 'secret');
+    bindAutoField('a-s3-public-base-url', 's3_public_base_url', 'text');
+    bindAutoField('a-chat-retention-days', 'chat_retention_days', 'text');
+    bindAutoField('a-chat-cleanup-interval-days', 'chat_cleanup_interval_days', 'text');
+    var s3Provider = $('a-s3-provider');
+    if (s3Provider) {
+      s3Provider.addEventListener('change', function () {
+        var key = s3Provider.value || 'custom';
+        applyS3Preset(key, { fillEndpoint: true, fillRegion: true, applyPathStyle: true });
+        var info = s3ProviderInfo(key);
+        var patch = { s3_provider: key };
+        if (info) {
+          if ($('a-s3-endpoint')) { patch.s3_endpoint = $('a-s3-endpoint').value.trim(); }
+          if ($('a-s3-region')) { patch.s3_region = $('a-s3-region').value.trim(); }
+          if ($('a-s3-path-style')) { patch.s3_path_style = !!$('a-s3-path-style').checked; }
+        }
+        saveSystemField(patch);
+      });
+    }
+    if ($('btn-test-s3')) { $('btn-test-s3').addEventListener('click', testS3); }
+    if ($('btn-chat-cleanup')) { $('btn-chat-cleanup').addEventListener('click', runChatCleanup); }
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }

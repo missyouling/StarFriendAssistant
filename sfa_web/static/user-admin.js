@@ -232,7 +232,7 @@
   function loadUsers() {
     var query = '/api/v1/admin/users?status=' + encodeURIComponent(state.filter) +
       '&q=' + encodeURIComponent(state.q || '');
-    api(query).then(function (r) {
+    return api(query).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
         var body = document.querySelector('#usersTable tbody');
@@ -694,10 +694,21 @@
     });
   }
 
+  function pendingHashUser() {
+    var hash = String(window.location.hash || '');
+    if (hash.indexOf('#users-') !== 0) { return 0; }
+    var id = parseInt(hash.slice(7), 10);
+    return isNaN(id) ? 0 : id;
+  }
+
   window.SfaUserAdmin = {
     load: function () {
-      if (!$('panelInvites')) { return; }
-      loadUsers();
+      if (!$('panelUsers')) { return; }
+      loadUsers().then(function () {
+        // Gate 14B：从聊天页成员/用户管理锚点跳转（#users-<id>）自动打开详情抽屉
+        var target = pendingHashUser();
+        if (target) { openDrawer(target); }
+      });
     },
     refresh: loadUsers,
     open: openDrawer,
@@ -706,7 +717,12 @@
   };
 
   document.addEventListener('DOMContentLoaded', function () {
-    if (!$('panelInvites')) { return; }
+    if (!$('panelUsers')) { return; }
     bind();
+    // Gate 14B：聊天页「查看用户 / 成员」跳转 #users-<id> → 自动切到用户管理 Tab 并打开抽屉
+    if (pendingHashUser()) {
+      var tab = document.querySelector('[data-settings-tab="users"]');
+      if (tab) { tab.click(); }
+    }
   });
 })();

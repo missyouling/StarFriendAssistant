@@ -124,6 +124,19 @@ ERROR_HINTS: dict[str, tuple[str, str]] = {
         "手机通道未就绪",
         "请检查手机端星空助手是否在线、隧道是否连通，隧道恢复后会自动续种。",
     ),
+    # Gate 14B：HDC 调试通道短暂断开（hdc 命令失败 / need connect-key / Device not founded）
+    "hdc 命令失败": (
+        "HDC 调试通道短暂断开",
+        "请确认手机端星空助手在线且无线调试未关闭；系统会自动重连隧道与 hdc 通道，持续失败请到服务状态页检查隧道。",
+    ),
+    "need connect-key": (
+        "HDC 调试通道短暂断开",
+        "HDC 需要重新鉴权（need connect-key）：请确认手机已信任当前调试密钥，等待系统自动重连或重新连接一次无线调试。",
+    ),
+    "Device not founded": (
+        "HDC 调试通道短暂断开",
+        "HDC 暂时找不到目标设备（Device not founded）：通常是手机熄屏/隧道瞬断导致，恢复在线后系统会自动重连并继续任务。",
+    ),
     "FarmStopped": (
         "种植任务已停止",
         "若为手动停止可忽略；否则请查看运行日志确认停止原因。",

@@ -31,6 +31,7 @@ from .routes import (
     v1,
 )
 from .routes import cf_monitor as cf_monitor_routes
+from .routes import chat as chat_routes
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -109,6 +110,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(recognition.router)
     app.include_router(settings.router)
     app.include_router(cf_monitor_routes.router)
+    app.include_router(chat_routes.router)
     app.include_router(plugin_frps.router)
     app.include_router(plugin_frps.internal_router)
     app.include_router(links.router)
@@ -146,6 +148,13 @@ def create_app(**overrides: Any) -> FastAPI:
             logging.getLogger("sfa.startup").info("unban expiry loop started")
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("sfa.startup").warning("unban loop failed: %s", exc)
+    # Gate 14B：聊天过期记录与媒体文件定时清理（默认每 3 天；pytest 环境不启动）
+    try:
+        from . import chat as _chat
+
+        _chat.maybe_start_cleanup_from_env()
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("sfa.startup").warning("chat cleanup loop failed: %s", exc)
     # Gate 10B：期望状态对账器（15 秒定时兜底；pytest 环境默认不启动避免跨用例串扰）
     from . import reconciler
 

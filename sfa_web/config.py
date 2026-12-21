@@ -88,8 +88,6 @@ class Settings:
     frp_tls_force: bool = False
     plugin_allow_any: bool = False
     allowed_origins: tuple[str, ...] = ()
-    dev_fixed_code_emails: tuple[str, ...] = ()
-    dev_fixed_code: str = ""
     # ---- 新手向导 / 备用接入 / AGC 自动签发（Gate 7C）----
     # frp 助手应用市场下载地址（可配置二维码内容）；留空时页面只展示文字指引
     frp_helper_url: str = ""
@@ -131,8 +129,6 @@ def _build() -> Settings:
         frp_tls_force=_bool("SFA_FRP_TLS_FORCE", "0"),
         plugin_allow_any=_bool("SFA_PLUGIN_ALLOW_ANY", "0"),
         allowed_origins=_csv("SFA_ALLOWED_ORIGINS"),
-        dev_fixed_code_emails=_csv("SFA_DEV_FIXED_CODE_EMAILS"),
-        dev_fixed_code=_str("SFA_DEV_FIXED_CODE"),
         mail_mode=_str("SFA_MAIL_MODE", "smtp").lower(),
         smtp_host=_str("SFA_SMTP_HOST"),
         smtp_port=_int("SFA_SMTP_PORT", 465),

@@ -11,7 +11,9 @@
      data-quota-limit="{{ app_quota_limit }}"
      data-agc-configured="{{ '1' if agc_configured else '0' }}"
      data-app-available="{{ '1' if app_available else '0' }}"
-     data-allowed-channel="{{ allowed_channel or 'any' }}">
+     data-allowed-channel="{{ allowed_channel or 'any' }}"
+     data-show-channel-a="{{ '1' if show_channel_a else '0' }}"
+     data-show-channel-b="{{ '1' if show_channel_b else '0' }}">
 
   {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡）
      Gate 12A：外层 panel 不再裁切悬停气泡（overflow visible + 抬升层级） #}
@@ -55,8 +57,17 @@
     </div>
   </section>
 
-  {# 双通道二选一对比切换卡（Gate 12A：AGC 未配置时通道 A 灰态不可选） #}
-  <div class="channel-switch" role="tablist" aria-label="接入通道">
+  {# 双通道二选一对比切换卡（Gate 12A：AGC 未配置时通道 A 灰态不可选）
+     Gate 14B：按邀请码通道精准裁剪 —— frp 仅渲染通道 B，app 仅渲染通道 A，any 双通道均显示 #}
+  {% set single_channel = (not show_channel_a) or (not show_channel_b) %}
+  {% if allowed_channel == 'frp' %}
+  <p class="channel-crop-note" id="channelCropNote">当前账号仅限 FRP 通道，已为你直接展示通道 B（frp助手）接入流程。</p>
+  {% elif allowed_channel == 'app' %}
+  <p class="channel-crop-note" id="channelCropNote">当前账号仅限星空助手通道，已为你直接展示通道 A（星空助手 App）接入流程。</p>
+  {% endif %}
+  <div class="channel-switch{% if single_channel %} channel-switch-single{% endif %}" role="tablist" aria-label="接入通道"
+       data-single="{{ '1' if single_channel else '0' }}">
+    {% if show_channel_a %}
     <button class="channel-option{% if not app_available %} full{% endif %}" type="button" role="tab" id="channelA" data-channel-tab="app"
             aria-controls="channelAPanel"{% if not app_available %} aria-disabled="true"{% endif %}>
       <span class="channel-opt-head">
@@ -69,6 +80,8 @@
         {% if allowed_channel == 'frp' %}{{ allowed_message }}{% elif agc_configured %}名额已满{% else %}未配置 AGC 自动签发，请使用通道 B{% endif %}
       </span>
     </button>
+    {% endif %}
+    {% if show_channel_b %}
     <button class="channel-option" type="button" role="tab" id="channelB" data-channel-tab="frp"
             aria-controls="channelBPanel">
       <span class="channel-opt-head">
@@ -78,9 +91,11 @@
       <span class="channel-opt-quota muted">无需登记 UDID</span>
       <span class="channel-opt-points">应用市场直装 · 粘贴 TOML 接入 · 无设备上限</span>
     </button>
+    {% endif %}
   </div>
 
   {# ---------------------------------------------------------------- 通道 A 主流程 #}
+  {% if show_channel_a %}
   <section class="panel channel-panel" id="channelAPanel" data-channel-panel="app">
     <div class="panel-body">
       <div class="flow-step">
@@ -163,9 +178,11 @@
       </div>
     </div>
   </section>
+  {% endif %}
 
   {# ---------------------------------------------------------------- 通道 B 主流程 #}
-  <section class="panel channel-panel" id="channelBPanel" data-channel-panel="frp" hidden>
+  {% if show_channel_b %}
+  <section class="panel channel-panel" id="channelBPanel" data-channel-panel="frp"{% if show_channel_a %} hidden{% endif %}>
     <div class="panel-body">
       <div class="flow-step">
         <span class="flow-no">1</span>
@@ -208,6 +225,7 @@
       </div>
     </div>
   </section>
+  {% endif %}
 
   {# ---------------------------------------------------------------- 底部通栏：紧凑设备体检 #}
   <section class="panel" id="panelPreflight">

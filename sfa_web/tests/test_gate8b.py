@@ -42,14 +42,16 @@ def test_sidebar_has_exactly_six_menu_items():
     # Gate 14A：管理员专属「系统状态」菜单由 Jinja 条件块包裹，普通用户不可见；
     # 先剔除该条件块再校验普通用户严格 6 项
     nav = re.sub(r"\{% if user\.role == 'admin' %\}.*?\{% endif %\}", "", nav, flags=re.S)
+    nav = re.sub(r"\{#.*?#\}", "", nav, flags=re.S)
     anchors = re.findall(r'<a href="(/app[^"]*)"[^>]*>(.*?)</a>', nav, re.S)
+    # Gate 14B：新增「聊天交流」菜单（位于自动种植之后），普通用户共 7 项
     assert [href for href, _ in anchors] == [
-        "/app/onboarding", "/app/status", "/app/farm",
+        "/app/onboarding", "/app/status", "/app/farm", "/app/chat",
         "/app/collect", "/app/friends", "/app/logs",
-    ], f"侧边栏必须严格为 6 项：{anchors}"
-    cleaned = [re.sub(r'<span class="tag">.*?</span>', "", html) for _, html in anchors]
+    ], f"侧边栏菜单顺序不正确：{anchors}"
+    cleaned = [re.sub(r'<span class="(?:tag|chat-unread)"[^>]*>.*?</span>', "", html) for _, html in anchors]
     labels = [re.sub(r"<[^>]+>", "", html).strip() for html in cleaned]
-    assert labels == ["连接向导", "服务状态", "自动种植", "好友采集", "添加好友", "运行日志"]
+    assert labels == ["连接向导", "服务状态", "自动种植", "聊天交流", "好友采集", "添加好友", "运行日志"]
     assert "识别与定位管理" not in nav
     assert "/app/recognition" not in nav
 

@@ -176,9 +176,18 @@ async def onboarding_page(request: Request):
     allowed_message = _channels.allowed_gate_message(allowed_channel)
     app_available = (agc_configured and quota["app_quota_left"] > 0
                      and allowed_channel != "frp")
-    default_channel = (
-        channel if channel in {"app", "frp"} else "app"
-    ) if app_available else "frp"
+    # Gate 14B：连接向导按邀请码通道精准裁剪显示
+    #   frp  → 仅渲染通道 B；app → 仅渲染通道 A；any（含管理员）→ 双通道均显示
+    show_channel_a = allowed_channel != "frp"
+    show_channel_b = allowed_channel != "app"
+    if allowed_channel == "frp":
+        default_channel = "frp"
+    elif allowed_channel == "app":
+        default_channel = "app" if app_available else "app"
+    else:
+        default_channel = (
+            channel if channel in {"app", "frp"} else "app"
+        ) if app_available else "frp"
     # Gate 11A：通道 A UDID 签发状态机门禁
     ready, udid_state, udid_message = agc_signing.download_ready(int(user["id"]))
     sign_row = db.q1(
@@ -201,6 +210,8 @@ async def onboarding_page(request: Request):
         default_channel=default_channel,
         allowed_channel=allowed_channel,
         allowed_message=allowed_message,
+        show_channel_a=show_channel_a,
+        show_channel_b=show_channel_b,
         qr_svg=qr_svg,
         ticket_expires=ticket_expires,
         app_quota_used=quota["app_quota_used"],
@@ -305,6 +316,15 @@ async def sys_status_page(request: Request):
                          page_title="无权访问")
     return ui.render(request, "sys_status.html", user=user, active="sys_status",
                      page_title="系统状态")
+
+
+@router.get("/chat")
+async def chat_page(request: Request):
+    """Gate 14B：聊天交流（微信风双栏实时聊天；封禁由 _guard 统一拦截）。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    return ui.render(request, "chat.html", user=user, active="chat")
 
 
 @router.get("/logs")

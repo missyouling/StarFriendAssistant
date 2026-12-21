@@ -21,6 +21,11 @@ Gate 14A 新增（仅管理员）：
   POST  /api/v1/admin/users/{uid}/unban    手动启封
   POST  /api/v1/admin/users/{uid}/ai-diagnose  AI 异常诊断（缓存落库）
   GET   /api/v1/admin/system-status        系统状态运维看板聚合（30 秒缓存）
+
+Gate 14B 新增（仅管理员）：
+  POST  /api/v1/admin/settings/s3/test     S3 探针上传/读取/删除测试
+  POST  /api/v1/admin/chat/cleanup         立即清理过期聊天记录与媒体文件
+  GET   /api/v1/admin/chat/retention        读取当前聊天保留天数与自动清理周期
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ from .. import (
     anomaly,
     cf_monitor,
     channels,
+    chat,
     cloud_vlm,
     codes,
     config,
@@ -46,6 +52,7 @@ from .. import (
     mailer,
     moderation,
     notifier,
+    s3_storage,
     security,
     sys_status,
     system_settings,
@@ -141,7 +148,10 @@ class AdminSettingsPatch(BaseModel):
 @router.get("/admin/settings")
 async def get_admin_settings(request: Request):
     deps.require_admin(request)
-    return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS)
+    return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS,
+              s3_presets=s3_storage.PROVIDER_PRESETS,
+              chat_retention_choices=list(system_settings.CHAT_RETENTION_CHOICES),
+              chat_cleanup_interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
 
 
 @router.patch("/admin/settings")
@@ -159,7 +169,68 @@ async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
     changed = [key for key in values if key in system_settings.DEFAULTS]
     db.audit("system_settings.save", actor_type="user", actor_id=admin_user["id"],
              detail=",".join(sorted(changed)), ip=security.client_ip(request))
-    return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS)
+    return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS,
+              s3_presets=s3_storage.PROVIDER_PRESETS,
+              chat_retention_choices=list(system_settings.CHAT_RETENTION_CHOICES),
+              chat_cleanup_interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
+
+
+@router.post("/admin/settings/s3/test")
+async def test_s3(request: Request, body: dict[str, Any] | None = None):
+    """Gate 14B：S3 连接测试（实际 PUT/GET/DELETE 探针对象）；请求体可覆盖未保存字段。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    cfg = s3_storage.config()
+    overrides = body if isinstance(body, dict) else {}
+    for key, field in (("endpoint", "s3_endpoint"), ("region", "s3_region"),
+                       ("bucket", "s3_bucket"), ("access_key_id", "s3_access_key_id"),
+                       ("secret_access_key", "s3_secret_access_key"),
+                       ("provider", "s3_provider")):
+        value = overrides.get(field, overrides.get(key))
+        if isinstance(value, str) and value.strip():
+            cfg[key] = value.strip()
+    if "s3_path_style" in overrides or "path_style" in overrides:
+        cfg["path_style"] = bool(overrides.get("s3_path_style", overrides.get("path_style")))
+    result = await asyncio.to_thread(s3_storage.test_connection, cfg)
+    db.audit("system_settings.s3_test", actor_type="user", actor_id=int(admin_user["id"]),
+             detail=f"ok={bool(result.get('ok'))} provider={cfg.get('provider', '')}"[:200],
+             ip=security.client_ip(request))
+    if not result.get("ok"):
+        return fail(str(result.get("msg") or "S3 连接失败"), 400, **{k: v for k, v in result.items() if k not in {"ok", "msg"}})
+    return ok(**{k: v for k, v in result.items() if k != "ok"})
+
+
+@router.post("/admin/chat/cleanup")
+async def admin_chat_cleanup(request: Request):
+    """Gate 14B：立即清理过期聊天记录（按保留天数）并同步删除 S3 对象 / 本地图片。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    result = await asyncio.to_thread(chat.cleanup_expired)
+    db.audit("chat.cleanup.manual", actor_type="user", actor_id=int(admin_user["id"]),
+             detail=f"messages={result['deleted_messages']} media={result['deleted_media']}",
+             ip=security.client_ip(request))
+    return ok(**result, msg=(f"已清理 {result['deleted_messages']} 条过期消息、"
+                             f"{result['deleted_media']} 个媒体文件"
+                             if result["deleted_messages"] or result["deleted_media"]
+                             else "没有需要清理的过期聊天记录"))
+
+
+@router.get("/admin/chat/retention")
+async def admin_chat_retention(request: Request):
+    """Gate 14B：读取聊天清理规则（保留天数 / 自动清理周期 / 上次清理时间）。"""
+    deps.require_admin(request)
+    eff = system_settings.effective()
+    return ok(retention_days=int(eff.get("chat_retention_days") or 3),
+              cleanup_interval_days=int(eff.get("chat_cleanup_interval_days") or 3),
+              last_cleanup_at=int(db.setting("chat_last_cleanup_at", "0") or 0),
+              choices=list(system_settings.CHAT_RETENTION_CHOICES),
+              interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
 
 
 @router.post("/admin/settings/vlm/test")

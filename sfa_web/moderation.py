@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 from typing import Any
@@ -144,6 +145,20 @@ def _stop_user_activity(user_id: int) -> dict[str, Any]:
         from . import events
 
         events.publish(int(user_id), {"type": "account", "action": "banned", "source": "admin"})
+    except Exception:  # noqa: BLE001
+        pass
+    # Gate 14B：封禁后立即推送聊天未读清零并断开该用户聊天 WebSocket
+    try:
+        from . import chat as _chat
+
+        _chat.sync_user_unread(int(user_id))
+        hub = getattr(__import__("sfa_web.routes.chat", fromlist=["hub"]), "hub", None)
+        if hub is not None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(hub.disconnect_user(int(user_id), reason="banned"))
+            except RuntimeError:
+                pass
     except Exception:  # noqa: BLE001
         pass
     return {"task_stopped": stopped}

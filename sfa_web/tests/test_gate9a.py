@@ -61,9 +61,9 @@ def _make_admin(email: str) -> None:
 
 # ================================================================ 1) DB v7 迁移
 def test_db_v7_tables_and_legacy_invites_migration(env):
-    assert db.SCHEMA_VERSION == 11
+    assert db.SCHEMA_VERSION == 12
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 11
+    assert db.q1("PRAGMA user_version")["user_version"] == 12
     tables = {row["name"] for row in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     for name in ("user_settings", "system_settings", "invite_codes"):
         assert name in tables, f"缺少 v7 表 {name}"
@@ -115,7 +115,7 @@ def test_db_v7_upgrade_from_v6_preserves_legacy_invites(tmp_path, monkeypatch):
 
     config.configure()
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 11
+    assert db.q1("PRAGMA user_version")["user_version"] == 12
     row = db.q1("SELECT * FROM invite_codes WHERE code = 'OLD1-OLD2-OLD3'")
     assert row is not None and row["used_count"] == 1 and row["note"] == "v6 永久码"
 
@@ -778,7 +778,8 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     assert ">退出<" not in topbar and ">设置<" not in topbar
     # 左侧导航仍严格 6 项，不新增「设置」
     rail = body[body.index('<aside class="rail"'):body.index("</aside>")]
-    assert rail.count('<a href="/app/') == 6 and "/app/settings" not in rail
+    # Gate 14B：侧边栏新增「聊天交流」后为 7 项（仍不含 /app/settings）
+    assert rail.count('<a href="/app/') == 7 and "/app/settings" not in rail
 
     # 普通用户设置页：仅用户设置分段，无系统设置
     page = client.get("/app/settings")
@@ -796,7 +797,7 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     # 管理员设置页：包含系统设置与邀请码管理
     _make_admin("g9a-ui@example.com")
     admin_html = client.get("/app/settings").text
-    for marker in ('id="panelAdmin"', 'id="panelInvites"', 'id="a-vlm-enabled"',
+    for marker in ('id="panelAdmin"', 'id="panelUsers"', 'id="panelInvites"', 'id="a-vlm-enabled"',
                    'id="a-vlm-timeout"', 'id="a-vlm-base"', 'id="a-vlm-model"',
                    'id="a-vlm-key"', 'id="btn-test-vlm"',
                    'data-vlm-preset="zhipu"',

@@ -1,0 +1,691 @@
+"""Gate 14B：聊天交流（微信风实时聊天）数据层、裂变群成员递归、媒体存储与定时清理。
+
+会话模型
+--------
+- `dm:<user_id>`            普通用户 → 管理员 1v1 私聊（管理员左侧按最新消息倒序展示所有私聊）；
+- `group:global`            星空交流总群（全员，管理员为群主）；
+- `group:tree:<owner_id>`   裂变层级群：群成员由 SQLite `WITH RECURSIVE` 递归邀请关系实时判定
+                            （owner 自己 + 全部逐级下游用户），越顶端群人数越多。
+
+媒体存储
+--------
+- 图片上传经 Pillow 校验（PNG/JPG/WEBP/GIF ≤ 5MB）、剥离 EXIF 并压缩；
+- S3 已启用且配置完整 → 写入 S3 对象存储（`media_storage='s3'`）；
+- 否则自动降级本地 `<data_dir>/chat_media/`（`media_storage='local'`），本地读取走鉴权接口防盗链。
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import os
+import threading
+import time
+import uuid
+from typing import Any
+
+from PIL import Image, ImageOps
+
+from . import config, db, moderation, s3_storage, security, system_settings
+
+GLOBAL_ROOM = "group:global"
+DM_PREFIX = "dm:"
+TREE_PREFIX = "group:tree:"
+MAX_TEXT_LEN = 2000
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_EDGE = 1600
+ALLOWED_MIME = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+RATE_LIMIT_PER_MINUTE = 20
+EMOJI_LIST = ["😀", "😄", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘", "😎", "🤔", "😅",
+              "😭", "😡", "👍", "👏", "🙏", "🎉", "🌻", "🌙", "⭐", "✨", "❤️", "🔥"]
+
+
+# ---------------------------------------------------------------- 房间与成员
+
+def global_room() -> str:
+    return GLOBAL_ROOM
+
+
+def dm_room(user_id: int) -> str:
+    return f"{DM_PREFIX}{int(user_id)}"
+
+
+def tree_room(owner_id: int) -> str:
+    return f"{TREE_PREFIX}{int(owner_id)}"
+
+
+def parse_room(room_key: str) -> tuple[str, int]:
+    """解析 room_key → (kind, target_id)；非法返回 ('', 0)。"""
+    key = str(room_key or "").strip()
+    if key == GLOBAL_ROOM:
+        return "global", 0
+    if key.startswith(DM_PREFIX) and key[len(DM_PREFIX):].isdigit():
+        return "dm", int(key[len(DM_PREFIX):])
+    if key.startswith(TREE_PREFIX) and key[len(TREE_PREFIX):].isdigit():
+        return "tree", int(key[len(TREE_PREFIX):])
+    return "", 0
+
+
+def tree_members(owner_id: int) -> list[int]:
+    """裂变群成员：owner 自己 + 通过 invite_codes 递归的全部逐级下游用户。"""
+    owner = int(owner_id)
+    rows = db.q(
+        "WITH RECURSIVE tree(uid) AS ("
+        "  SELECT ?"
+        "  UNION"
+        "  SELECT i.used_by_user_id FROM invite_codes i"
+        "  JOIN tree t ON i.owner_user_id = t.uid"
+        "  WHERE i.used_by_user_id > 0"
+        ") SELECT uid FROM tree ORDER BY uid",
+        (owner,),
+    )
+    return [int(r["uid"]) for r in rows]
+
+
+def downstream_count(owner_id: int) -> int:
+    """直邀人数（用于判断是否解锁「我的星空群」）。"""
+    row = db.q1(
+        "SELECT COUNT(DISTINCT used_by_user_id) AS n FROM invite_codes"
+        " WHERE owner_user_id = ? AND used_by_user_id > 0",
+        (int(owner_id),),
+    )
+    return int((row or {}).get("n") or 0)
+
+
+def ancestor_owners(user_id: int) -> list[int]:
+    """沿邀请关系向上追溯的全部上级（最近优先，去重，最多 12 层）。"""
+    cursor = int(user_id)
+    seen = {cursor}
+    out: list[int] = []
+    for _ in range(12):
+        row = db.q1(
+            "SELECT owner_user_id FROM invite_codes WHERE used_by_user_id = ?"
+            " AND owner_user_id > 0 ORDER BY id ASC LIMIT 1", (cursor,),
+        )
+        owner = int((row or {}).get("owner_user_id") or 0)
+        if not owner or owner in seen:
+            break
+        seen.add(owner)
+        out.append(owner)
+        cursor = owner
+    return out
+
+
+def can_access(user: dict[str, Any], room_key: str) -> bool:
+    """当前用户是否有权进入该房间。"""
+    if not user or moderation.is_banned(user):
+        return False
+    uid = int(user["id"])
+    kind, target = parse_room(room_key)
+    if kind == "global":
+        return True
+    if kind == "dm":
+        return uid == target or str(user.get("role") or "") == "admin"
+    if kind == "tree":
+        if str(user.get("role") or "") == "admin":
+            return True
+        return uid in tree_members(target)
+    return False
+
+
+def _nickname(row: dict[str, Any] | None) -> str:
+    if not row:
+        return "未知用户"
+    name = str(row.get("nickname") or "").strip()
+    return name or "未命名"
+
+
+def avatar_hue(nickname: str) -> int:
+    digest = hashlib.sha256(str(nickname or "").encode("utf-8")).digest()
+    return int.from_bytes(digest[:2], "big") % 360
+
+
+def _member_item(row: dict[str, Any], *, is_admin_view: bool = False) -> dict[str, Any]:
+    name = _nickname(row)
+    is_admin = str(row.get("role") or "") == "admin"
+    item = {
+        "user_id": int(row["id"]),
+        "nickname": name,
+        "is_admin": is_admin,
+        "avatar_hue": avatar_hue(name),
+        "avatar_initial": name[:1],
+    }
+    if is_admin_view:
+        item["email"] = str(row.get("email") or "")
+        item["banned"] = moderation.is_banned(row)
+    return item
+
+
+def room_members(user: dict[str, Any], room_key: str) -> list[dict[str, Any]]:
+    """群成员列表（古诗昵称 + 头像色相；普通用户视角不返回任何邮箱）。"""
+    is_admin = str(user.get("role") or "") == "admin"
+    kind, target = parse_room(room_key)
+    rows: list[dict[str, Any]] = []
+    if kind == "global":
+        rows = db.q("SELECT id, nickname, role, email, banned_until FROM users ORDER BY id")
+        rows.sort(key=lambda r: (0 if str(r.get("role") or "") == "admin" else 1, int(r["id"])))
+    elif kind == "tree":
+        ids = tree_members(target)
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            rows = db.q(
+                f"SELECT id, nickname, role, email, banned_until FROM users WHERE id IN ({marks})"
+                " ORDER BY id", tuple(ids),
+            )
+    elif kind == "dm":
+        pair = {int(user["id"]), target}
+        marks = ",".join("?" for _ in pair)
+        rows = db.q(
+            f"SELECT id, nickname, role, email, banned_until FROM users WHERE id IN ({marks})",
+            tuple(sorted(pair)),
+        )
+    return [_member_item(r, is_admin_view=is_admin) for r in rows]
+
+
+# ---------------------------------------------------------------- 会话列表
+
+def _last_message(room_key: str) -> dict[str, Any] | None:
+    row = db.q1(
+        "SELECT id, sender_id, msg_type, content, deleted, created_at FROM chat_messages"
+        " WHERE room_key = ? ORDER BY id DESC LIMIT 1", (room_key,),
+    )
+    return dict(row) if row else None
+
+
+def _read_mark(user_id: int, room_key: str) -> int:
+    row = db.q1(
+        "SELECT last_read_msg_id FROM chat_read_state WHERE user_id = ? AND room_key = ?",
+        (int(user_id), room_key),
+    )
+    return int((row or {}).get("last_read_msg_id") or 0)
+
+
+def unread_count(user_id: int, room_key: str) -> int:
+    mark = _read_mark(user_id, room_key)
+    row = db.q1(
+        "SELECT COUNT(*) AS n FROM chat_messages WHERE room_key = ? AND id > ?"
+        " AND sender_id != ? AND deleted = 0",
+        (room_key, mark, int(user_id)),
+    )
+    return int((row or {}).get("n") or 0)
+
+
+def _preview(msg: dict[str, Any] | None) -> str:
+    if not msg:
+        return ""
+    if int(msg.get("deleted") or 0):
+        return "该消息已撤回"
+    if str(msg.get("msg_type") or "") == "image":
+        return "[图片]"
+    text = str(msg.get("content") or "").replace("\n", " ")
+    return text[:60]
+
+
+def _room_entry(user: dict[str, Any], room_key: str, name: str, kind: str,
+                *, member_count: int, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    last = _last_message(room_key)
+    uid = int(user["id"])
+    entry = {
+        "room_key": room_key,
+        "kind": kind,
+        "name": name,
+        "avatar_hue": avatar_hue(name),
+        "avatar_initial": name[:1],
+        "member_count": int(member_count),
+        "unread": unread_count(uid, room_key),
+        "last_message": _preview(last),
+        "last_sender_id": int((last or {}).get("sender_id") or 0),
+        "last_at": int((last or {}).get("created_at") or 0),
+        "last_id": int((last or {}).get("id") or 0),
+    }
+    if extra:
+        entry.update(extra)
+    return entry
+
+
+def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
+    """会话列表：普通用户固定顺序（联系管理员 → 总群 → 我的星空群 → 上级群）；管理员置顶总群 + 私聊倒序。"""
+    uid = int(user["id"])
+    is_admin = str(user.get("role") or "") == "admin"
+    total_users = int((db.q1("SELECT COUNT(*) AS n FROM users") or {}).get("n") or 0)
+    entries: list[dict[str, Any]] = []
+    if is_admin:
+        entries.append(_room_entry(user, GLOBAL_ROOM, "星空交流总群", "global",
+                                   member_count=total_users, extra={"pinned": True}))
+        # 管理员私聊列表：每个普通用户一条，按最新消息时间倒序（无消息按注册时间兜底）
+        users = db.q(
+            "SELECT id, nickname, email, role, banned_until, created_at FROM users"
+            " WHERE id != ? ORDER BY id", (uid,),
+        )
+        dm_items = []
+        for row in users:
+            target = int(row["id"])
+            room = dm_room(target)
+            entry = _room_entry(user, room, _nickname(row), "dm", member_count=2, extra={
+                "peer_id": target,
+                "peer_nickname": _nickname(row),
+                "peer_email": str(row.get("email") or ""),
+                "peer_banned": moderation.is_banned(row),
+            })
+            entry["_sort"] = entry["last_at"] or int(row.get("created_at") or 0)
+            dm_items.append(entry)
+        dm_items.sort(key=lambda e: (e["last_at"], e["_sort"]), reverse=True)
+        for entry in dm_items:
+            entry.pop("_sort", None)
+        entries.extend(dm_items)
+        return entries
+
+    # 普通用户 ① 联系管理员
+    admin_row = db.q1("SELECT id, nickname, role, email FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    if admin_row:
+        entries.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2, extra={
+            "peer_id": int(admin_row["id"]),
+            "peer_nickname": _nickname(admin_row),
+        }))
+    else:
+        entries.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2))
+    # ② 星空交流总群
+    entries.append(_room_entry(user, GLOBAL_ROOM, "星空交流总群", "global", member_count=total_users))
+    # ③ 我的星空群（有下级才解锁）
+    direct = downstream_count(uid)
+    if direct >= 1:
+        size = len(tree_members(uid))
+        entries.append(_room_entry(user, tree_room(uid), f"我的星空群（{size}人）", "tree",
+                                   member_count=size, extra={"owner_id": uid}))
+    # ④ 所属上级的裂变群（越顶端群人数越多）
+    for owner in ancestor_owners(uid):
+        if downstream_count(owner) < 1:
+            continue
+        owner_row = db.q1("SELECT nickname FROM users WHERE id = ?", (owner,))
+        size = len(tree_members(owner))
+        entries.append(_room_entry(user, tree_room(owner),
+                                   f"{_nickname(owner_row)}的星空群（{size}人）", "tree",
+                                   member_count=size, extra={"owner_id": owner}))
+    return entries
+
+
+def total_unread(user: dict[str, Any]) -> int:
+    """侧边栏红点：当前用户所有可访问会话的未读总数。"""
+    try:
+        return sum(int(entry.get("unread") or 0) for entry in rooms_for(user))
+    except Exception:  # noqa: BLE001 - 红点统计失败不影响页面渲染
+        return 0
+
+
+# ---------------------------------------------------------------- 消息读写
+
+def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+    uid = int(user["id"])
+    sender_id = int(row.get("sender_id") or 0)
+    sender = db.q1("SELECT id, nickname, role, banned_until FROM users WHERE id = ?", (sender_id,))
+    name = _nickname(sender)
+    is_admin = str((sender or {}).get("role") or "") == "admin"
+    deleted = bool(int(row.get("deleted") or 0))
+    return {
+        "id": int(row["id"]),
+        "room_key": str(row.get("room_key") or ""),
+        "sender_id": sender_id,
+        "sender_nickname": name,
+        "sender_is_admin": is_admin,
+        "sender_avatar_hue": avatar_hue(name),
+        "sender_avatar_initial": name[:1],
+        "is_self": sender_id == uid,
+        "msg_type": "text" if deleted else str(row.get("msg_type") or "text"),
+        "content": "" if deleted else str(row.get("content") or ""),
+        "media_key": "" if deleted else str(row.get("media_key") or ""),
+        "media_storage": "" if deleted else str(row.get("media_storage") or "local"),
+        "media_mime": "" if deleted else str(row.get("media_mime") or ""),
+        "deleted": deleted,
+        "created_at": int(row.get("created_at") or 0),
+    }
+
+
+def list_messages(user: dict[str, Any], room_key: str, *, before_id: int = 0,
+                  limit: int = 30) -> dict[str, Any]:
+    """消息历史分页：返回最新 limit 条（时间正序）与 has_more 标记。"""
+    if not can_access(user, room_key):
+        raise PermissionError("无权访问该会话")
+    size = max(1, min(100, int(limit or 30)))
+    params: list[Any] = [room_key]
+    sql = "SELECT * FROM chat_messages WHERE room_key = ?"
+    if int(before_id or 0) > 0:
+        sql += " AND id < ?"
+        params.append(int(before_id))
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(size + 1)
+    rows = db.q(sql, tuple(params))
+    has_more = len(rows) > size
+    rows = rows[:size]
+    items = [_message_dict(row, user) for row in reversed(rows)]
+    return {"items": items, "has_more": has_more, "room_key": room_key}
+
+
+def send_message(user: dict[str, Any], room_key: str, *, msg_type: str = "text",
+                 content: str = "", media_key: str = "", media_storage: str = "",
+                 media_mime: str = "") -> dict[str, Any]:
+    """发送消息：权限校验 + 封禁拦截 + 限频（每分钟 ≤ 20 条）+ 落库。"""
+    if moderation.is_banned(user):
+        raise PermissionError("账号已被封禁，无法发送消息")
+    if not can_access(user, room_key):
+        raise PermissionError("无权访问该会话")
+    kind = "image" if str(msg_type or "") == "image" else "text"
+    text = str(content or "").strip() if kind == "text" else str(content or "").strip()[:300]
+    if kind == "text":
+        if not text:
+            raise ValueError("消息内容不能为空")
+        if len(text) > MAX_TEXT_LEN:
+            raise ValueError(f"消息最长 {MAX_TEXT_LEN} 字")
+    else:
+        if not media_key:
+            raise ValueError("图片消息缺少媒体标识")
+        if media_storage not in {"local", "s3"}:
+            media_storage = "local"
+    uid = int(user["id"])
+    if not security.limiter.allow("chat-send", str(uid), RATE_LIMIT_PER_MINUTE, 60):
+        raise RuntimeError("发送过于频繁，请稍后再试（每分钟最多 20 条）")
+    stamp = db.now()
+    msg_id = db.ex(
+        "INSERT INTO chat_messages(room_key, sender_id, msg_type, content, media_key,"
+        " media_storage, media_mime, deleted, created_at) VALUES (?,?,?,?,?,?,?,0,?)",
+        (room_key, uid, kind, text, str(media_key or "")[:200],
+         str(media_storage or "local"), str(media_mime or "")[:64], stamp),
+    )
+    row = db.q1("SELECT * FROM chat_messages WHERE id = ?", (int(msg_id),))
+    # 发送者自动已读
+    mark_read(user, room_key, int(msg_id))
+    return _message_dict(row or {}, user)
+
+
+def delete_message(admin_user: dict[str, Any], msg_id: int) -> dict[str, Any]:
+    """管理员撤回/删除任意消息（软删除：保留占位，展示为「该消息已撤回」）。"""
+    if str(admin_user.get("role") or "") != "admin":
+        raise PermissionError("仅管理员可撤回消息")
+    row = db.q1("SELECT * FROM chat_messages WHERE id = ?", (int(msg_id),))
+    if not row:
+        raise ValueError("消息不存在")
+    if not int(row.get("deleted") or 0):
+        db.ex("UPDATE chat_messages SET deleted = 1 WHERE id = ?", (int(msg_id),))
+        db.audit("chat.delete", actor_type="user", actor_id=int(admin_user["id"]),
+                 target=str(msg_id), detail=str(row.get("room_key") or "")[:80])
+    updated = db.q1("SELECT * FROM chat_messages WHERE id = ?", (int(msg_id),))
+    return _message_dict(updated or row, admin_user)
+
+
+def mark_read(user: dict[str, Any], room_key: str, last_id: int) -> int:
+    """推进已读游标（只增不减）。"""
+    if not can_access(user, room_key):
+        return 0
+    uid = int(user["id"])
+    mark = max(int(last_id or 0), _read_mark(uid, room_key))
+    if mark <= 0:
+        return 0
+    db.ex(
+        "INSERT INTO chat_read_state(user_id, room_key, last_read_msg_id, updated_at)"
+        " VALUES (?,?,?,?) ON CONFLICT(user_id, room_key) DO UPDATE SET"
+        " last_read_msg_id = excluded.last_read_msg_id, updated_at = excluded.updated_at",
+        (uid, room_key, mark, db.now()),
+    )
+    return mark
+
+
+def sync_user_unread(user_id: int) -> None:
+    """封禁/解封等状态变化后，向该用户在线连接推送最新未读总数（无在线连接则忽略）。"""
+    try:
+        from .routes.chat import hub
+
+        ids = hub.online_ids()
+        if int(user_id) not in ids:
+            return
+        row = db.q1("SELECT * FROM users WHERE id = ?", (int(user_id),))
+        if not row:
+            return
+        total = 0 if moderation.is_banned(row) else total_unread(row)
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(hub.send_user(int(user_id), {"type": "unread", "total": total}))
+        except RuntimeError:
+            pass
+    except Exception:  # noqa: BLE001 - 推送失败不影响主流程
+        pass
+
+
+def latest_id(room_key: str) -> int:
+    row = db.q1("SELECT MAX(id) AS m FROM chat_messages WHERE room_key = ?", (room_key,))
+    return int((row or {}).get("m") or 0)
+
+
+# ---------------------------------------------------------------- 图片上传与媒体读取
+
+def media_dir():
+    folder = config.get().data_dir / "chat_media"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _safe_key(key: str) -> str:
+    raw = str(key or "").strip().lstrip("/")
+    if not raw or ".." in raw or "\\" in raw or len(raw) > 180:
+        raise ValueError("媒体标识不合法")
+    if not all(ch.isalnum() or ch in "-_./" for ch in raw):
+        raise ValueError("媒体标识不合法")
+    return raw
+
+
+def _process_image(data: bytes) -> tuple[bytes, str]:
+    """校验图片（≤5MB）→ 剥离 EXIF 并压缩 → 返回 (bytes, mime)。"""
+    if not data:
+        raise ValueError("图片为空")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError("图片不能超过 5MB")
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt = (img.format or "").upper()
+            if fmt not in {"PNG", "JPEG", "WEBP", "GIF"}:
+                raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片")
+            img.seek(0)
+            frame = img.convert("RGBA" if img.mode in {"RGBA", "LA", "P"} else "RGB")
+            frame = ImageOps.exif_transpose(frame)
+            if max(frame.size) > MAX_IMAGE_EDGE:
+                frame.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
+            # 无透明通道输出 JPEG（体积更小）；有透明通道输出 PNG
+            has_alpha = frame.mode == "RGBA" and frame.getchannel("A").getextrema()[0] < 255
+            out = io.BytesIO()
+            if has_alpha:
+                frame.save(out, format="PNG", optimize=True)
+                mime = "image/png"
+            else:
+                frame.convert("RGB").save(out, format="JPEG", quality=82, optimize=True,
+                                          progressive=True)
+                mime = "image/jpeg"
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - Pillow 解码失败统一提示
+        raise ValueError(f"图片解析失败：{type(exc).__name__}") from exc
+    result = out.getvalue()
+    if len(result) > MAX_UPLOAD_BYTES:
+        raise ValueError("图片压缩后仍超过 5MB，请换一张更小的图片")
+    return result, mime
+
+
+def save_upload(user: dict[str, Any], data: bytes, *, filename: str = "") -> dict[str, Any]:
+    """保存聊天图片：优先 S3，未配置自动降级本地 /data/chat_media/。"""
+    if moderation.is_banned(user):
+        raise PermissionError("账号已被封禁，无法上传图片")
+    payload, mime = _process_image(data)
+    ext = ".png" if mime == "image/png" else ".jpg"
+    key = f"u{int(user['id'])}/{time.strftime('%Y%m%d')}/{uuid.uuid4().hex}{ext}"
+    cfg = s3_storage.config()
+    storage = "local"
+    if s3_storage.ready(cfg):
+        try:
+            s3_storage.put_object(cfg, key, payload, mime)
+            storage = "s3"
+        except Exception:  # noqa: BLE001 - S3 写入失败时自动降级本地，避免聊天不可用
+            storage = "local"
+    if storage == "local":
+        path = media_dir() / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    return {"ok": True, "media_key": key, "media_storage": storage, "media_mime": mime,
+            "size": len(payload)}
+
+
+def read_media(user: dict[str, Any], key: str) -> tuple[bytes, str]:
+    """鉴权读取聊天图片：校验登录用户可访问引用该图片的会话（防越权与盗链）。"""
+    safe = _safe_key(key)
+    row = db.q1(
+        "SELECT room_key, media_storage, media_mime FROM chat_messages"
+        " WHERE media_key = ? ORDER BY id DESC LIMIT 1", (safe,),
+    )
+    if row is None:
+        raise PermissionError("媒体不存在或已过期")
+    if not can_access(user, str(row["room_key"])):
+        raise PermissionError("无权访问该图片")
+    mime = str(row.get("media_mime") or "image/jpeg")
+    if str(row.get("media_storage") or "local") == "s3":
+        cfg = s3_storage.config()
+        if not s3_storage.ready(cfg):
+            raise FileNotFoundError("S3 存储未配置")
+        return s3_storage.get_object(cfg, safe), mime
+    path = media_dir() / safe
+    if not path.is_file():
+        raise FileNotFoundError("图片文件不存在")
+    return path.read_bytes(), mime
+
+
+def _delete_media(media_key: str, media_storage: str) -> bool:
+    key = str(media_key or "").strip()
+    if not key:
+        return False
+    if str(media_storage or "local") == "s3":
+        cfg = s3_storage.config()
+        if s3_storage.ready(cfg):
+            try:
+                s3_storage.delete_object(cfg, key)
+                return True
+            except Exception:  # noqa: BLE001 - 删除失败不阻断数据库清理
+                return False
+        return False
+    try:
+        path = media_dir() / _safe_key(key)
+        if path.is_file():
+            path.unlink()
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+# ---------------------------------------------------------------- 过期清理与定时任务
+
+def cleanup_expired(*, now: int | None = None, retention_days: int | None = None) -> dict[str, Any]:
+    """清理过期聊天记录并同步删除对应 S3 对象 / 本地图片文件（避免孤儿文件占用磁盘）。"""
+    moment = db.now() if now is None else int(now)
+    days = retention_days
+    if days is None:
+        try:
+            days = int(system_settings.effective().get("chat_retention_days") or 3)
+        except (TypeError, ValueError):
+            days = 3
+    days = days if days in system_settings.CHAT_RETENTION_CHOICES else 3
+    cutoff = moment - days * 86400
+    rows = db.q(
+        "SELECT id, media_key, media_storage FROM chat_messages WHERE created_at < ?",
+        (cutoff,),
+    )
+    deleted_messages = 0
+    deleted_media = 0
+    ids: list[int] = []
+    for row in rows:
+        ids.append(int(row["id"]))
+        if str(row.get("media_key") or "") and _delete_media(
+                str(row["media_key"]), str(row.get("media_storage") or "local")):
+            deleted_media += 1
+    if ids:
+        with db.tx() as conn:
+            for msg_id in ids:
+                conn.execute("DELETE FROM chat_messages WHERE id = ?", (msg_id,))
+        deleted_messages = len(ids)
+    # 清理已无对应消息的已读游标（避免历史房间残留）
+    try:
+        db.ex(
+            "DELETE FROM chat_read_state WHERE last_read_msg_id > 0 AND last_read_msg_id NOT IN"
+            " (SELECT id FROM chat_messages)"
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    # 清理本地孤儿文件（无数据库引用的旧文件）
+    orphan_files = 0
+    try:
+        referenced = {
+            str(r["media_key"]) for r in db.q(
+                "SELECT media_key FROM chat_messages WHERE media_key != ''")
+        }
+        folder = media_dir()
+        if folder.is_dir():
+            for path in folder.rglob("*"):
+                if not path.is_file():
+                    continue
+                rel = str(path.relative_to(folder)).replace("\\", "/")
+                if rel not in referenced and path.stat().st_mtime < cutoff:
+                    try:
+                        path.unlink()
+                        orphan_files += 1
+                    except OSError:
+                        pass
+    except Exception:  # noqa: BLE001
+        pass
+    if deleted_messages or deleted_media or orphan_files:
+        db.audit("chat.cleanup", actor_type="system",
+                 detail=f"messages={deleted_messages} media={deleted_media} orphan={orphan_files} days={days}")
+    db.set_setting("chat_last_cleanup_at", str(moment))
+    return {"deleted_messages": deleted_messages, "deleted_media": deleted_media,
+            "deleted_orphans": orphan_files, "retention_days": days}
+
+
+_cleanup_thread: threading.Thread | None = None
+_cleanup_lock = threading.Lock()
+
+
+def cleanup_due(*, now: int | None = None) -> bool:
+    """按设定周期判断是否到点自动清理；到点则执行并返回 True。"""
+    moment = db.now() if now is None else int(now)
+    try:
+        interval_days = int(system_settings.effective().get("chat_cleanup_interval_days") or 3)
+    except (TypeError, ValueError):
+        interval_days = 3
+    interval_days = interval_days if interval_days in system_settings.CHAT_CLEANUP_INTERVAL_CHOICES else 3
+    raw = db.setting("chat_last_cleanup_at", "")
+    try:
+        last = int(raw) if raw else 0
+    except (TypeError, ValueError):
+        last = 0
+    if last > 0 and moment - last < interval_days * 86400:
+        return False
+    cleanup_expired(now=moment)
+    return True
+
+
+def _cleanup_loop() -> None:
+    while True:
+        time.sleep(3600)
+        try:
+            cleanup_due()
+        except Exception:  # noqa: BLE001 - 定时清理失败下轮再试
+            pass
+
+
+def maybe_start_cleanup_from_env() -> bool:
+    """启动聊天过期清理后台线程（每小时检查一次；pytest 环境不启动避免跨用例串扰）。"""
+    global _cleanup_thread
+    if os.environ.get("SFA_CHAT_CLEANUP", "1") == "0":
+        return False
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+    with _cleanup_lock:
+        if _cleanup_thread is not None and _cleanup_thread.is_alive():
+            return False
+        _cleanup_thread = threading.Thread(target=_cleanup_loop, name="sfa-chat-cleanup",
+                                           daemon=True)
+        _cleanup_thread.start()
+        return True

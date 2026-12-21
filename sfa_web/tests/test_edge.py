@@ -157,41 +157,41 @@ def test_origin_ok_honours_extra_allowlist(env, monkeypatch):
     assert security.origin_ok(request) is True
 
 
-def test_fixed_code_only_for_listed_emails(env, monkeypatch, client, helpers):
-    from sfa_web import config
+def test_fixed_code_backdoor_removed(env, monkeypatch, client, helpers):
+    """Gate 14B：固定验证码后门（666666）已彻底移除，任何环境变量组合都不再生效。"""
+    from sfa_web import codes, config
 
     monkeypatch.setenv("SFA_DEV_FIXED_CODE_EMAILS", "vip@example.com")
     monkeypatch.setenv("SFA_DEV_FIXED_CODE", "666666")
     config.configure()
-
-    other = client.post("/api/v1/email-code", json={"email": "plain@example.com",
+    assert not hasattr(config.get(), "dev_fixed_code")
+    assert not hasattr(codes, "_fixed_code_for")
+    other = client.post("/api/v1/email-code", json={"email": "vip@example.com",
                                                     "purpose": "login"})
     assert other.status_code == 200
-
-    from sfa_web import codes
-
-    codes.verify("vip@example.com", "login", "666666")  # 固定码直接放行（不抛异常）
     try:
-        codes.verify("plain@example.com", "login", "666666")
+        codes.verify("vip@example.com", "login", "666666")
     except codes.CodeError:
         pass
     else:  # pragma: no cover
-        raise AssertionError("未列入白名单的邮箱不应接受固定码")
+        raise AssertionError("固定验证码 666666 不应再被接受")
 
 
-def test_admin_email_is_promoted_on_login(client, helpers, monkeypatch):
+def test_admin_login_channel_is_isolated_from_regular_login(client, helpers):
+    """Gate 14B：管理员账号彻底隔离普通 /login 渠道（不再允许无密码登录/自动晋升）。"""
     response, _ = helpers.register(client, "boss@example.com")
     assert response.status_code == 303
-    from sfa_web import config
-
-    monkeypatch.setenv("SFA_ADMIN_EMAILS", "boss@example.com")
-    config.configure()
+    db.ex("UPDATE users SET role = 'admin' WHERE email = ?", ("boss@example.com",))
     client.post("/logout", follow_redirects=False)
-    code = helpers.code(client, "boss@example.com", "login")
-    login = client.post("/login", data={"email": "boss@example.com", "code": code},
+    # 普通 /login 发送登录验证码被拒绝
+    sent = client.post("/api/v1/email-code", json={"email": "boss@example.com", "purpose": "login"})
+    assert sent.status_code == 403
+    assert "管理员账号请通过 /admin 入口登录" in sent.text
+    # 普通 /login 提交也被拒绝并提示走 /admin
+    login = client.post("/login", data={"email": "boss@example.com", "code": "123456"},
                         follow_redirects=False)
-    assert login.status_code == 303
-    assert db.q1("SELECT role FROM users WHERE email = 'boss@example.com'")["role"] == "admin"
+    assert login.status_code == 400
+    assert "管理员账号请通过 /admin 入口登录" in login.text
 
 
 def test_origin_null_falls_back_to_sec_fetch_site(env, monkeypatch):

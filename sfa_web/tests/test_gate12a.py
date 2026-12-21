@@ -342,6 +342,8 @@ def test_settings_accordion_all_cards_default_collapsed(client, helpers):
         assert f'data-drawer="{name}"' in html, f"邀请码面板缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
     assert 'id="userModuleCard"' in html and 'id="fissionTree"' in html
+    # Gate 14B：S3 对象存储与聊天清理抽屉同样默认折叠
+    assert 'data-drawer="s3"' in html and 'id="s3Body" hidden' in html
     # AGC 参数卡片字段齐全
     for fid in ("a-agc-client-id", "a-agc-client-secret", "a-agc-app-id",
                 "a-agc-profile-id", "a-agc-resign-cmd", "a-agc-api-base", "a-agc-token-url"):

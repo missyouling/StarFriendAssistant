@@ -25,16 +25,18 @@ def test_navigation_has_six_entries_only(client, helpers):
     body = client.get("/app/farm").text
     rail = body[body.index('<aside class="rail"'):body.index("</aside>")]
     hrefs = re.findall(r'href="(/app[^"]*)"', rail)
+    # Gate 14B：新增「聊天交流」，侧边栏为品牌 + 7 项
     assert hrefs == [
         "/app",
         "/app/onboarding",
         "/app/status",
         "/app/farm",
+        "/app/chat",
         "/app/collect",
         "/app/friends",
         "/app/logs",
-    ], f"侧边栏菜单应严格为品牌 + 6 项：{hrefs}"
-    for label in ("连接向导", "服务状态", "自动种植", "好友采集", "添加好友", "运行日志"):
+    ], f"侧边栏菜单顺序不正确：{hrefs}"
+    for label in ("连接向导", "服务状态", "自动种植", "聊天交流", "好友采集", "添加好友", "运行日志"):
         assert label in rail, f"导航缺少 {label}"
     # 识别与定位管理不再占一级菜单；弃用项也不得回归
     for gone in ("识别与定位管理", "设备与设置", "通知与推送", "花园订单与提醒", "返回旧版", "支持作者"):

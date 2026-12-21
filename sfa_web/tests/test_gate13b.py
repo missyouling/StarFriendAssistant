@@ -159,8 +159,8 @@ def test_user_settings_accordion_and_theme_card_removed(client, helpers):
 
 # ================================================================ 3) DB v10 与通道邀请码
 def test_db_v10_migration_backward_compatible(env):
-    assert db.SCHEMA_VERSION == 11
-    assert db.q1("PRAGMA user_version")["user_version"] == 11
+    assert db.SCHEMA_VERSION == 12
+    assert db.q1("PRAGMA user_version")["user_version"] == 12
     user_cols = {r["name"] for r in db.q("PRAGMA table_info(users)")}
     assert {"allowed_channel", "password_hash"} <= user_cols
     invite_cols = {r["name"] for r in db.q("PRAGMA table_info(invite_codes)")}
@@ -251,11 +251,9 @@ def test_fission_tree_client_channel_badges(client, helpers):
     client.post("/register", data={"email": child, "code": code, "invite": invite,
                                    "agree": "on"}, follow_redirects=False)
     child_id = helpers.user_id(child)
-    # 注册后会话切到子账号：重新以管理员身份登录
+    # 注册后会话切到子账号：重新以管理员身份登录（Gate 14B：管理员走 /admin，测试直接签发会话）
     client.post("/logout", follow_redirects=False)
-    login_code = helpers.code(client, "g13b-tree@example.com", "login")
-    client.post("/login", data={"email": "g13b-tree@example.com", "code": login_code},
-                follow_redirects=False)
+    helpers.login_as(client, "g13b-tree@example.com")
     # 未绑定 → 未绑定 灰标
     tree = client.get("/api/v1/admin/invites/tree").json()["tree"]
     root = next(item for item in tree if item["owner_id"] == owner_id)

@@ -197,16 +197,16 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     _register(client, helpers, "g9e-admin@example.com")
     _make_admin("g9e-admin@example.com")
     html = client.get("/app/settings").text
+    # Gate 14B：设置页拆分为 4 个独立 Tab：用户设置 | 系统设置 | 用户管理 | 邀请码管理
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "invites"], tabs
+    assert tabs == ["user", "admin", "users", "invites"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "invites"], panels
+    assert panels == ["user", "admin", "users", "invites"], panels
     # 系统设置三张卡片
-    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
+    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelUsers"')]
     for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
-    # Gate 12B：12 个 Toggle Switch 水平设置行：7 用户（3 保活/重连 + 4 邮件通知）+ 5 管理
-    # Gate 12E：系统设置新增 CF-Server-Monitor 启用开关（共 13 个 Toggle Switch）
+    # Gate 12B/12E/14B：7 用户 + 5 管理 + CF 启用 + S3 启用 / Path-Style（共 15 个 Toggle Switch）
     toggle_rows = re.findall(r'class="setting-row" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-audio", "u-location", "u-reconnect",
@@ -214,8 +214,9 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         "u-notify-tunnel-online", "u-notify-task-error",
         "a-vlm-enabled", "a-smtp-enabled", "a-smtp-tls",
         "a-reg-enabled", "a-invite-required", "a-cf-enabled",
+        "a-s3-enabled", "a-s3-path-style",
     ], toggle_rows
-    assert html.count('class="toggle"') == 13
+    assert html.count('class="toggle"') == 15
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

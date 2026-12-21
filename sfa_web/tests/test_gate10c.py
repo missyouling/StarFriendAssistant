@@ -53,8 +53,8 @@ def _bind_token(client, helpers, email: str) -> str:
 
 # ================================================================ 1) DB v9 与状态页/向导结构
 def test_db_v9_migration_columns(env):
-    assert db.SCHEMA_VERSION == 11
-    assert db.q1("PRAGMA user_version")["user_version"] == 11
+    assert db.SCHEMA_VERSION == 12
+    assert db.q1("PRAGMA user_version")["user_version"] == 12
     user_cols = {r["name"] for r in db.q("PRAGMA table_info(users)")}
     assert {"active_channel", "disclaimer_accepted_at"} <= user_cols
     invite_cols = {r["name"] for r in db.q("PRAGMA table_info(invite_codes)")}
@@ -237,11 +237,9 @@ def test_invite_tree_and_summary(client, helpers):
     code = helpers.code(client, email, "register")
     client.post("/register", data={"email": email, "code": code, "invite": invite,
                                    "agree": "on"}, follow_redirects=False)
-    # 登录回管理员查看裂变树
+    # 登录回管理员查看裂变树（Gate 14B：管理员已隔离 /login，测试直接签发会话）
     client.post("/logout", follow_redirects=False)
-    login_code = helpers.code(client, "g10c-tree@example.com", "login")
-    client.post("/login", data={"email": "g10c-tree@example.com", "code": login_code},
-                follow_redirects=False)
+    helpers.login_as(client, "g10c-tree@example.com")
     resp = client.get("/api/v1/admin/invites").json()
     assert resp["ok"] is True
     summary = resp["summary"]

@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -291,6 +291,31 @@ CREATE TABLE IF NOT EXISTS ban_logs (
 );
 
 CREATE INDEX IF NOT EXISTS ban_logs_user ON ban_logs(user_id, id);
+
+-- Gate 14B v12：聊天交流（微信风实时聊天）
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_key      TEXT    NOT NULL,
+    sender_id     INTEGER NOT NULL,
+    msg_type      TEXT    NOT NULL DEFAULT 'text',
+    content       TEXT    NOT NULL DEFAULT '',
+    media_key     TEXT    NOT NULL DEFAULT '',
+    media_storage TEXT    NOT NULL DEFAULT 'local',
+    media_mime    TEXT    NOT NULL DEFAULT '',
+    deleted       INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS chat_messages_room ON chat_messages(room_key, id);
+CREATE INDEX IF NOT EXISTS chat_messages_created ON chat_messages(created_at);
+
+CREATE TABLE IF NOT EXISTS chat_read_state (
+    user_id          INTEGER NOT NULL,
+    room_key         TEXT    NOT NULL,
+    last_read_msg_id INTEGER NOT NULL DEFAULT 0,
+    updated_at       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, room_key)
+);
 """
 
 

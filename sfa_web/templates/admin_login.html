@@ -29,7 +29,6 @@
   <section class="auth-card admin-auth-card" aria-label="管理员登录" id="adminAuthCard" data-admin-mode="{{ admin_mode or 'login' }}">
     <div class="admin-badge-row">
       <span class="admin-badge">管理员入口</span>
-      <span class="admin-badge-sub">仅限管理员账号使用密码登录</span>
     </div>
     <div class="auth-msg{{ ' show' if error else '' }}" role="status" id="adminMsg">{{ error or '' }}</div>
 

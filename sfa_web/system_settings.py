@@ -70,7 +70,23 @@ DEFAULTS: dict[str, Any] = {
     "cf_monitor_app_password": "",
     "cf_monitor_user_agent": "",
     "cf_monitor_default_hours": "0.167",
+    # Gate 14B：S3 对象存储与聊天清理（未启用或未配置时自动降级本地 /data/chat_media/）
+    "s3_enabled": False,
+    "s3_provider": "bitiful",
+    "s3_endpoint": "",
+    "s3_region": "",
+    "s3_bucket": "",
+    "s3_access_key_id": "",
+    "s3_secret_access_key": "",
+    "s3_public_base_url": "",
+    "s3_path_style": True,
+    "chat_retention_days": 3,
+    "chat_cleanup_interval_days": 3,
 }
+
+# Gate 14B：聊天清理保留天数白名单（1 / 3 / 7 / 30 天）
+CHAT_RETENTION_CHOICES = (1, 3, 7, 30)
+CHAT_CLEANUP_INTERVAL_CHOICES = (1, 3, 7)
 
 # Gate 12E：CF-Server-Monitor 允许的时间窗（小时）与显示标签
 CF_HOURS = ("0.167", "0.5", "1", "6", "24")
@@ -97,7 +113,7 @@ def normalize_cf_hours(value: Any) -> str:
     return ""
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
-             "cf_monitor_enabled"}
+             "cf_monitor_enabled", "s3_enabled", "s3_path_style"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
     "smtp_port": (1, 65535),
@@ -105,6 +121,8 @@ INT_RANGES: dict[str, tuple[int, int]] = {
 }
 # Gate 13B：由服务端自动写入、不接受外部直接提交的字段
 INTERNAL_KEYS = {"agc_verified_at"}
+# Gate 14B：S3 供应商预设键（与 s3_storage.PROVIDER_PRESETS 保持一致）
+S3_PROVIDERS = ("bitiful", "qiniu", "cos", "oss", "r2", "custom")
 # 修改这些 AGC 关键凭据时清零 agc_verified_at（需重新测试/查询 Profile 后才可开通道 A 邀请码）
 AGC_CREDENTIAL_KEYS = {"agc_client_id", "agc_client_secret", "agc_app_id", "agc_api_base",
                        "agc_token_url"}
@@ -113,9 +131,11 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
             "agc_resign_cmd", "agc_api_base", "agc_token_url",
             "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_app_password",
-            "cf_monitor_user_agent", "cf_monitor_default_hours"}
+            "cf_monitor_user_agent", "cf_monitor_default_hours",
+            "s3_provider", "s3_endpoint", "s3_region", "s3_bucket", "s3_access_key_id",
+            "s3_public_base_url"}
 SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret",
-               "cf_monitor_app_password", "cf_monitor_user_agent")
+               "cf_monitor_app_password", "cf_monitor_user_agent", "s3_secret_access_key")
 # Gate 12E.1：个别密钥字段的独立长度上限（默认 512）
 SECRET_MAX_LEN = {"cf_monitor_user_agent": 128}
 # 环境变量兜底（历史部署/容器 .env 兼容）
@@ -270,6 +290,19 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
         eff.get("cf_monitor_enabled")
         and str(eff.get("cf_monitor_base_url") or "").strip()
         and str(eff.get("cf_monitor_server_id") or "").strip())
+    # Gate 14B：S3 配置状态（Secret Access Key 只返回掩码与 has_* 标记）
+    s3_secret = str(eff.get("s3_secret_access_key") or "")
+    safe["s3_has_secret_access_key"] = bool(s3_secret)
+    safe["s3_secret_access_key_masked"] = mask_secret(s3_secret)
+    safe["s3_configured"] = bool(
+        eff.get("s3_enabled")
+        and str(eff.get("s3_endpoint") or "").strip()
+        and str(eff.get("s3_bucket") or "").strip()
+        and str(eff.get("s3_access_key_id") or "").strip()
+        and s3_secret)
+    safe["s3_provider"] = str(eff.get("s3_provider") or "bitiful")
+    safe["chat_retention_days"] = int(eff.get("chat_retention_days") or 3)
+    safe["chat_cleanup_interval_days"] = int(eff.get("chat_cleanup_interval_days") or 3)
     return safe
 
 
@@ -305,6 +338,24 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 raise ValueError(f"{key} 必须在 {low}~{high} 之间")
             cleaned[key] = str(number)
             continue
+        if key == "chat_retention_days":
+            try:
+                number = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("聊天保留天数必须是整数") from exc
+            if number not in CHAT_RETENTION_CHOICES:
+                raise ValueError("聊天保留天数仅支持 1 / 3 / 7 / 30 天")
+            cleaned[key] = str(number)
+            continue
+        if key == "chat_cleanup_interval_days":
+            try:
+                number = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("自动清理周期必须是整数") from exc
+            if number not in CHAT_CLEANUP_INTERVAL_CHOICES:
+                raise ValueError("自动清理周期仅支持 1 / 3 / 7 天")
+            cleaned[key] = str(number)
+            continue
         if key in STR_KEYS:
             text = "" if raw is None else str(raw).strip()
             if len(text) > 512:
@@ -333,6 +384,16 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 if not normalized:
                     raise ValueError("默认时间窗仅支持 0.167 / 0.5 / 1 / 6 / 24")
                 text = normalized
+            if key == "s3_endpoint":
+                if text and not text.startswith(("http://", "https://")):
+                    raise ValueError("S3 Endpoint 必须以 http:// 或 https:// 开头")
+                text = text.rstrip("/")
+            if key == "s3_public_base_url":
+                if text and not text.startswith(("http://", "https://")):
+                    raise ValueError("自定义访问域名必须以 http:// 或 https:// 开头")
+                text = text.rstrip("/")
+            if key == "s3_provider" and text and text not in S3_PROVIDERS:
+                raise ValueError("S3 供应商预设仅支持内置列表")
             cleaned[key] = text
     stamp = db.now()
     from . import crypto

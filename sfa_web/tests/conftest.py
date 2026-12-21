@@ -100,4 +100,14 @@ def helpers(env):
 
             return tunnel.issue_ticket(cls.user_id(email))["ticket"]
 
+        @classmethod
+        def login_as(cls, client: TestClient, email: str) -> None:
+            """Gate 14B：管理员账号已隔离普通 /login 渠道，测试直接签发登录会话 Cookie。"""
+            from sfa_web import db, security
+            from sfa_web.routes.deps import SESSION_COOKIE
+
+            row = db.q1("SELECT id, session_ver FROM users WHERE email = ?", (email,))
+            assert row, f"用户 {email} 不存在"
+            client.cookies.set(SESSION_COOKIE, security.issue_session(int(row["id"]), int(row["session_ver"])))
+
     return Helpers()

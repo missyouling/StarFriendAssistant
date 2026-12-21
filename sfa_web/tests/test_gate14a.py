@@ -99,7 +99,7 @@ def test_nickname_library_unique_format_and_backfill(env, client, helpers):
     assert admin_row["nickname"] == nicknames.ADMIN_NICKNAME
 
     # DB v11 字段与表
-    assert db.SCHEMA_VERSION == 11
+    assert db.SCHEMA_VERSION == 12
     user_cols = {r["name"] for r in db.q("PRAGMA table_info(users)")}
     assert {"nickname", "banned_until", "ban_reason", "banned_at", "banned_by",
             "ai_tags_json"} <= user_cols
@@ -144,7 +144,7 @@ def test_legacy_v10_users_backfilled_with_nicknames(tmp_path, monkeypatch):
 
     config.configure()
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 11
+    assert db.q1("PRAGMA user_version")["user_version"] == 12
     rows = db.q("SELECT email, role, nickname, banned_until FROM users ORDER BY id")
     assert len(rows) == 3
     assert rows[0]["nickname"] == nicknames.ADMIN_NICKNAME
@@ -237,11 +237,9 @@ def test_ban_durations_permanent_and_expiry_auto_unban(env, client, helpers, mon
     _make_admin("g14a-dur-admin@example.com")
     _register(client, helpers, "g14a-dur-user@example.com")
     uid = helpers.user_id("g14a-dur-user@example.com")
-    # 注册会切换当前会话为子账号：重新以管理员登录
+    # 注册会切换当前会话为子账号：重新以管理员登录（Gate 14B：管理员走 /admin，测试直接签发会话）
     client.post("/logout", follow_redirects=False)
-    admin_code = helpers.code(client, "g14a-dur-admin@example.com", "login")
-    client.post("/login", data={"email": "g14a-dur-admin@example.com", "code": admin_code},
-                follow_redirects=False)
+    helpers.login_as(client, "g14a-dur-admin@example.com")
 
     class _NoTasks:
         def stop(self, user_id, wait=15.0):
@@ -386,15 +384,14 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     client.post("/register", data={"email": child, "code": code, "invite": invite,
                                    "agree": "on"}, follow_redirects=False)
     child_id = helpers.user_id(child)
-    # 注册后会话切到子账号：重新以管理员登录
+    # 注册后会话切到子账号：重新以管理员登录（Gate 14B：管理员走 /admin，测试直接签发会话）
     client.post("/logout", follow_redirects=False)
-    login_code = helpers.code(client, "g14a-um-admin@example.com", "login")
-    client.post("/login", data={"email": "g14a-um-admin@example.com", "code": login_code},
-                follow_redirects=False)
+    helpers.login_as(client, "g14a-um-admin@example.com")
 
-    # 管理员设置页：「邀请码管理」Tab 更名为「用户管理」，含模块 1 用户详情 + 模块 2 邀请码管理
+    # Gate 14B：设置页拆分为 4 个独立 Tab（用户设置 | 系统设置 | 用户管理 | 邀请码管理）
     html = client.get("/app/settings").text
-    assert 'data-settings-tab="invites">用户管理</button>' in html
+    assert 'data-settings-tab="users">用户管理</button>' in html
+    assert 'data-settings-tab="invites">邀请码管理</button>' in html
     assert "邀请码管理" in html and "用户详情" in html
     for marker in ('id="userModuleCard"', 'id="userSumTotal"', 'id="userSumOnline"',
                    'id="userSumAnomaly"', 'id="userSumBanned"', 'id="btnUserViewList"',
@@ -414,6 +411,7 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     ncode = helpers.code(client, child, "login")
     normal.post("/login", data={"email": child, "code": ncode}, follow_redirects=False)
     n_html = normal.get("/app/settings").text
+    assert 'data-settings-tab="users"' not in n_html and 'id="panelUsers"' not in n_html
     assert 'data-settings-tab="invites"' not in n_html and 'id="panelInvites"' not in n_html
     assert "用户详情" not in n_html
 
@@ -492,6 +490,8 @@ def test_system_status_page_and_api_admin_only(client, helpers):
     rail = admin_html[admin_html.index('<aside class="rail"'):admin_html.index("</aside>")]
     assert 'href="/app/sys-status"' in rail
     assert rail.index('href="/app/status"') < rail.index('href="/app/sys-status"') < rail.index('href="/app/farm"')
+    # Gate 14B：聊天交流菜单位于自动种植之后（普通用户 7 项 + 管理员系统状态 = 8 项）
+    assert rail.index('href="/app/farm"') < rail.index('href="/app/chat"') < rail.index('href="/app/collect"')
     assert "系统状态" in rail
     page2 = client.get("/app/sys-status")
     assert page2.status_code == 200

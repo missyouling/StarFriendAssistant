@@ -33,8 +33,17 @@
   var tabs = document.querySelectorAll('[data-channel-tab]');
   var panels = document.querySelectorAll('[data-channel-panel]');
 
+  function channelShown(name) {
+    return document.querySelector('[data-channel-panel="' + name + '"]') !== null;
+  }
+
   function showChannel(name) {
     var target = name === 'frp' ? 'frp' : 'app';
+    // Gate 14B：连接向导按邀请码通道裁剪后可能只渲染单一通道，缺失目标时回落实际存在的通道
+    if (!channelShown(target)) {
+      target = target === 'frp' ? 'app' : 'frp';
+    }
+    if (!channelShown(target)) { return; }
     Array.prototype.forEach.call(tabs, function (tab) {
       var on = tab.getAttribute('data-channel-tab') === target;
       tab.classList.toggle('on', on);
@@ -62,7 +71,8 @@
     var badge = $('quotaBadge');
     if (badge) { badge.textContent = '剩余 ' + left + ' / ' + limit; }
     var agc = root ? (root.getAttribute('data-agc-configured') !== '0') : true;
-    var allowedFrp = root ? (root.getAttribute('data-allowed-channel') === 'frp') : false;
+    var allowedFrp = root ? (root.getAttribute('data-allowed-channel') === 'frp'
+      || root.getAttribute('data-show-channel-a') === '0') : false;
     var available = agc && left > 0 && !allowedFrp;
     var full = $('channelAFull');
     var tabA = $('channelA');
@@ -87,6 +97,8 @@
      Gate 13B：账号被限定仅 FRP 通道时同样禁用通道 A 并提示 */
   function channelAUnavailable() {
     if (!root) { return false; }
+    // Gate 14B：账号被裁剪为仅通道 A / 仅通道 B 时直接按渲染结果判定
+    if (root.getAttribute('data-show-channel-a') === '0') { return true; }
     if (root.getAttribute('data-allowed-channel') === 'frp') { return true; }
     var agc = root.getAttribute('data-agc-configured') !== '0';
     var left = parseInt(root.getAttribute('data-quota-left'), 10);
@@ -438,8 +450,14 @@
     var defaultChannel = root.getAttribute('data-default-channel') || 'app';
     var saved = '';
     try { saved = localStorage.getItem('sfa_channel_tab') || ''; } catch (e) { saved = ''; }
+    var onlyA = root.getAttribute('data-show-channel-a') === '1'
+      && root.getAttribute('data-show-channel-b') === '0';
+    var onlyB = root.getAttribute('data-show-channel-a') === '0'
+      && root.getAttribute('data-show-channel-b') === '1';
     // Gate 12A：通道 A 不可用（未配置 AGC / 名额已满）时默认且仅允许通道 B
-    var initial = channelAUnavailable() ? 'frp' : (saved || defaultChannel);
+    // Gate 14B：单通道裁剪时直接展示唯一通道
+    var initial = onlyA ? 'app' : (onlyB ? 'frp'
+      : (channelAUnavailable() ? 'frp' : (saved || defaultChannel)));
     showChannel(initial);
     if (channelAUnavailable()) {
       var tabA = $('channelA');

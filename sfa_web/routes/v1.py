@@ -100,6 +100,12 @@ async def email_code(request: Request, body: EmailCodeIn):
     ip = security.client_ip(request)
     if not security.throttle("email-code", ip, body.email, 10, 600):
         return fail("请求过于频繁，请稍后再试", 429)
+    # Gate 14B：管理员账号不允许走普通用户验证码登录渠道，统一引导至 /admin
+    if body.purpose == "login":
+        email = security.normalize_email(body.email)
+        existing = db.q1("SELECT role FROM users WHERE email = ?", (email,))
+        if existing and str(existing.get("role") or "") == "admin":
+            return fail("管理员账号请通过 /admin 入口登录", 403)
     try:
         codes.issue(body.email, body.purpose, ip=ip)
     except codes.CodeError as exc:

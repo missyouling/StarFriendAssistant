@@ -85,8 +85,9 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     # Gate 12A：系统设置 4 张卡片 + 邀请码列表卡片全部手风琴抽屉
     # Gate 12E：系统设置新增 CF-Server-Monitor 折叠卡片
     # Gate 13B：用户设置 5 张卡片（账号与安全 / 专属邀请码 / 调试连接 / 保活重连 / 邮件通知）也改为手风琴抽屉
-    # Gate 14A：人员裂变树迁入「用户详情」模块 1 的裂变树视图，不再单独占抽屉（共 11 个抽屉）
-    assert html.count('class="drawer-toggle"') == 11
+    # Gate 14A：人员裂变树迁入「用户详情」模块 1 的裂变树视图，不再单独占抽屉
+    # Gate 14B：系统设置新增 S3 对象存储与聊天清理抽屉（共 12 个抽屉）
+    assert html.count('class="drawer-toggle"') == 12
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",
@@ -106,13 +107,13 @@ def test_settings_panels_have_uniform_vertical_gap():
     block = block[:block.index("}")]
     assert "display: flex" in block and "flex-direction: column" in block
     assert "gap: var(--s4)" in block, "面板内卡片必须统一 16px 垂直间距（修复邀请码两张卡片紧贴）"
-    # 邀请码面板：汇总卡 + 生成卡 + 列表卡（drawer）+ 裂变树卡（drawer），统一受 .settings-panel gap 控制
+    # Gate 14B：用户管理（panelUsers）与邀请码管理（panelInvites）拆分为两个独立面板，统一受 .settings-panel gap 控制
     html = _template("settings.html")
+    users_panel = html[html.index('id="panelUsers"'):html.index('id="panelInvites"')]
+    assert 'id="userModuleCard"' in users_panel and 'id="fissionTree"' in users_panel
     invites = html[html.index('id="panelInvites"'):]
-    assert invites.count('settings-card') >= 4
+    assert invites.count('settings-card') >= 3
     assert 'data-drawer="invites"' in invites
-    # Gate 14A：用户详情模块（置顶）+ 裂变树视图（不再单独抽屉）
-    assert 'id="userModuleCard"' in invites and 'id="fissionTree"' in invites
 
 
 # ================================================================ 2) 状态页四项精修

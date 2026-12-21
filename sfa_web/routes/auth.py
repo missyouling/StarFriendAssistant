@@ -12,6 +12,8 @@ from . import deps
 
 router = APIRouter()
 
+ADMIN_LOGIN_HINT = "管理员账号请通过 /admin 入口登录"
+
 
 def _field(form, key: str) -> str:
     value = form.get(key)
@@ -67,6 +69,10 @@ async def login(request: Request):
     try:
         if not security.valid_email(email):
             raise ValueError("邮箱格式不正确")
+        # Gate 14B：管理员账号彻底隔离普通用户登录渠道（只能走 /admin 账密登录）
+        existing = db.q1("SELECT id, role FROM users WHERE email = ?", (email,))
+        if existing and str(existing.get("role") or "") == "admin":
+            raise ValueError(ADMIN_LOGIN_HINT)
         codes.verify(email, "login", code)
     except (ValueError, codes.CodeError) as exc:
         return ui.render(request, "login.html", auth_mode="login", email=email, error=str(exc),
@@ -91,10 +97,6 @@ async def login(request: Request):
         deps.set_session(response, user)
         return response
 
-    if user["role"] != "admin" and email in config.get().admin_emails:
-        db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', nickname = ? WHERE id = ?",
-              (nicknames.ADMIN_NICKNAME, user["id"]))
-        user = db.q1("SELECT * FROM users WHERE id = ?", (user["id"],))
     db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
     db.audit("user.login", actor_type="user", actor_id=user["id"], target=email, ip=ip)
 
