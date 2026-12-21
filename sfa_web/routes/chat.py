@@ -112,6 +112,31 @@ class ChatHub:
             except Exception:  # noqa: BLE001
                 pass
 
+    async def disconnect_non_exempt(self, reason: str = "maintenance") -> int:
+        """Gate 13C：维护开启时断开全部非豁免用户的 WebSocket，返回关闭数量。"""
+        from .. import maintenance
+
+        pairs: list[tuple[int, list[WebSocket]]] = []
+        async with self._lock:
+            for uid in list(self._conns.keys()):
+                try:
+                    blocked = maintenance.blocked_user_id(uid)
+                except Exception:  # noqa: BLE001
+                    blocked = False
+                if blocked:
+                    pairs.append((uid, list(self._conns.pop(uid, set()))))
+        closed = 0
+        for _uid, conns in pairs:
+            for ws in conns:
+                try:
+                    await ws.send_text(json.dumps({"type": "kicked", "reason": reason},
+                                                  ensure_ascii=False))
+                    await ws.close(code=1013)
+                    closed += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        return closed
+
 
 hub = ChatHub()
 
@@ -305,6 +330,12 @@ async def ws_chat(websocket: WebSocket):
         # 握手阶段拒绝：101 前 close 让浏览器收到 403/关闭
         await websocket.close(code=4403, reason=reason[:100])
         return
+    # Gate 13C：维护模式期间拒绝普通用户建立 WebSocket（管理员豁免）
+    from .. import maintenance as _maintenance
+
+    if _maintenance.blocked_user(user):
+        await websocket.close(code=1013, reason="系统维护中")
+        return
     await websocket.accept()
     uid = int(user["id"])
     await hub.add(uid, websocket)
@@ -320,6 +351,10 @@ async def ws_chat(websocket: WebSocket):
             if not fresh or moderation.is_banned(fresh):
                 await websocket.send_text(json.dumps({"type": "kicked", "reason": "banned"}))
                 await websocket.close(code=4403)
+                break
+            if _maintenance.blocked_user(fresh):
+                await websocket.send_text(json.dumps({"type": "kicked", "reason": "maintenance"}))
+                await websocket.close(code=1013)
                 break
             try:
                 frame = json.loads(raw)

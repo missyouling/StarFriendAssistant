@@ -183,15 +183,16 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     for name in ("account", "personal", "debug", "keepalive", "notify"):
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
-    # Gate 12B：7 个水平设置行 Toggle（3 保活/重连 + 4 邮件通知）
+    # Gate 12B/13C：8 个水平设置行 Toggle（3 保活/重连 + 系统维护通知 + 4 邮件通知 + 界面显示）
     rows = re.findall(r'class="setting-row" for="(u-[a-z0-9-]+)"', html)
     assert rows == [
         "u-audio", "u-location", "u-reconnect",
+        "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
         "u-show-onboarding",
     ], rows
-    assert html.count('class="toggle"') == 8
+    assert html.count('class="toggle"') == 9
 
 
 def test_settings_page_admin_tabs_and_cards(client, helpers):
@@ -207,18 +208,21 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
     for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
-    # Gate 12B/12E/14B/14D：8 用户（含界面显示开关）+ 5 管理 + CF 启用 + S3 启用 / Path-Style（共 16 个 Toggle Switch）
+    # Gate 12B/12E/14B/14D/13C：9 用户（含维护通知与界面显示）+ 5 管理 + CF 启用 + S3 启用 / Path-Style
+    # + 系统维护模式开关 / 豁免管理员设备（共 19 个 Toggle Switch）
     toggle_rows = re.findall(r'class="setting-row" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-audio", "u-location", "u-reconnect",
+        "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
         "u-show-onboarding",
         "a-vlm-enabled", "a-smtp-enabled", "a-smtp-tls",
         "a-reg-enabled", "a-invite-required", "a-cf-enabled",
         "a-s3-enabled", "a-s3-path-style",
+        "a-maint-enabled", "a-maint-exempt",
     ], toggle_rows
-    assert html.count('class="toggle"') == 16
+    assert html.count('class="toggle"') == 19
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

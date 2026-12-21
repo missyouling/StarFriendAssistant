@@ -20,11 +20,13 @@ DEFAULTS: dict[str, Any] = {
     "keep_alive_location": False,
     "auto_reconnect": True,
     "theme": "orbital",          # orbital（星穹温室）/ daylight（鸿蒙晴昼）/ auto（自动日夜）
-    # Gate 12B：邮件通知订阅（仅邮件渠道；默认全部关闭避免打扰，用户按需开启）
+    # Gate 12B：邮件通知订阅（仅邮件渠道；任务类通知默认全部关闭，用户按需开启）
     "notify_task_report": False,     # 每轮种植/订单任务完成后的精炼执行报告
     "notify_tunnel_offline": False,  # 隧道意外离线达到阈值告警
     "notify_tunnel_online": False,   # 隧道离线后恢复上线通知
     "notify_task_error": False,      # 任务异常 / 自愈连续失败进入退避告警
+    # Gate 13C：系统维护通知（默认开启；仅此一项默认勾选，其余邮件通知默认保持关闭）
+    "notify_maintenance": True,
     # Gate 13A：推送频率与离线告警阈值
     "notify_frequency": "instant",   # instant（每次触发时推送）/ hourly（每小时汇总）/ daily（每日汇总）
     "notify_daily_time": "21:00",    # 每日汇总发送时间（HH:MM）
@@ -35,7 +37,7 @@ DEFAULTS: dict[str, Any] = {
 BOOL_KEYS = {
     "keep_alive_audio", "keep_alive_location", "auto_reconnect",
     "notify_task_report", "notify_tunnel_offline", "notify_tunnel_online", "notify_task_error",
-    "show_onboarding_nav",
+    "notify_maintenance", "show_onboarding_nav",
 }
 # Gate 13A：推送频率与离线告警阈值白名单
 NOTIFY_FREQUENCIES = {"instant", "hourly", "daily"}

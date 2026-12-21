@@ -16,6 +16,16 @@
   {% block head %}{% endblock %}
 </head>
 <body>
+{% if user is defined and user and user.role == 'admin' and maintenance is defined and maintenance and maintenance.enabled %}
+{# Gate 13C：维护模式管理员豁免 —— 顶部固定温和琥珀色横幅 + 一键结束维护胶囊按钮 #}
+<div class="maint-banner" id="maintenanceBanner" role="status" aria-live="polite"
+     data-resume-text="{{ maintenance.resume_text }}" data-maint-message="{{ maintenance.message }}">
+  <span class="maint-banner-dot" aria-hidden="true"></span>
+  <span class="maint-banner-text">系统当前处于维护模式{% if maintenance.resume_text %} · 预计恢复：{{ maintenance.resume_text }}{% endif %}</span>
+  <span class="spacer"></span>
+  <button class="btn primary-solid maint-banner-btn" type="button" id="btnEndMaintenance">结束维护</button>
+</div>
+{% endif %}
 {% if user %}
 <div class="shell">
   {# 左侧导航严格 6 项：连接向导 / 服务状态 / 自动种植 / 好友采集 / 添加好友 / 运行日志 #}
@@ -107,6 +117,8 @@
 {% endif %}
 
 <footer class="site-foot">
+  {# Gate 13C：公开图解使用手册（免登录可达） #}
+  <a class="link-btn" href="/manual" id="siteManualLink">使用手册</a>
   <button class="link-btn" type="button" id="btnDisclaimerFooter">免责声明</button>
   {% if donate_qr_url %}
   <button class="link-btn" type="button" id="btnDonateOpen">赞赏支持</button>
@@ -176,6 +188,7 @@
 </div>
 <script src="/static/site-ui.js?v={{ asset_ver }}"></script>
 <script src="/static/topbar.js?v={{ asset_ver }}"></script>
+<script src="/static/maintenance-admin.js?v={{ asset_ver }}"></script>
 {% if user %}<script src="/static/chat-badge.js?v={{ asset_ver }}"></script>{% endif %}
 <script src="/static/unbind-confirm.js?v={{ asset_ver }}"></script>
 <script src="/static/task-countdown.js?v={{ asset_ver }}"></script>

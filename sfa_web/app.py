@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import adapter, config, db, events
@@ -33,6 +33,7 @@ from .routes import (
 from .routes import avatar as avatar_routes
 from .routes import cf_monitor as cf_monitor_routes
 from .routes import chat as chat_routes
+from .routes import maintenance as maintenance_routes
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -113,6 +114,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(cf_monitor_routes.router)
     app.include_router(chat_routes.router)
     app.include_router(avatar_routes.router)
+    app.include_router(maintenance_routes.router)
     app.include_router(plugin_frps.router)
     app.include_router(plugin_frps.internal_router)
     app.include_router(links.router)
@@ -189,6 +191,31 @@ def create_app(**overrides: Any) -> FastAPI:
             if not _security.throttle(scope, ip, "", 300, 60):
                 return JSONResponse({"ok": False, "msg": "操作过于频繁，请稍后再试"},
                                     status_code=429)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def maintenance_guard(request: Request, call_next):
+        """Gate 13C：维护模式拦截（管理员豁免 / 普通用户页面跳维护页 + API 503）。"""
+        path = request.url.path
+        try:
+            from . import maintenance as _maintenance
+            if not _maintenance.is_enabled():
+                return await call_next(request)
+            if _maintenance.path_allowed(path):
+                return await call_next(request)
+            ident = _maintenance.request_identity(request)
+            if not _maintenance.blocked_identity(ident):
+                return await call_next(request)
+        except Exception:  # noqa: BLE001 - 判定异常绝不阻断正常请求
+            return await call_next(request)
+        if path.startswith("/app"):
+            return RedirectResponse("/maintenance", status_code=303)
+        if path.startswith("/api/"):
+            snapshot = _maintenance.state()
+            return JSONResponse(
+                {"ok": False, "error": "maintenance", "message": snapshot["message"],
+                 "resume_at": snapshot["resume_at"], "resume_ts": snapshot["resume_ts"]},
+                status_code=503)
         return await call_next(request)
 
     @app.get("/healthz")

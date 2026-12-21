@@ -49,6 +49,7 @@ from .. import (
     db,
     events,
     mailer,
+    maintenance,
     moderation,
     notifier,
     s3_storage,
@@ -152,6 +153,24 @@ async def get_admin_settings(request: Request):
               chat_cleanup_interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
 
 
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def _disconnect_chat_non_exempt() -> int:
+    """维护开启时断开非豁免用户的聊天 WebSocket（静默失败不影响状态切换）。"""
+    try:
+        from . import chat as chat_routes
+
+        return await chat_routes.hub.disconnect_non_exempt()
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 @router.patch("/admin/settings")
 async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
     admin_user = deps.require_admin(request)
@@ -160,17 +179,92 @@ async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
                              str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
         return fail("操作过于频繁，请稍后再试", 429)
     values = body.model_dump(exclude_unset=True)
+    # Gate 13C：维护模式开关走状态机（落库 + 断隧道 + 暂停任务 + 通知），不直接裸写字段
+    maintenance_keys = {"maintenance_enabled", "maintenance_resume_at", "maintenance_message",
+                        "maintenance_exempt_admin_device", "maintenance_notify"}
+    maint_patch = {k: values.pop(k) for k in list(values) if k in maintenance_keys}
     try:
-        system_settings.update(values, actor_id=int(admin_user["id"]), source="admin")
+        if maint_patch:
+            current = maintenance.state()
+            resume_at = maint_patch.get("maintenance_resume_at", current["resume_at"])
+            message = maint_patch.get("maintenance_message", current["message"])
+            exempt = _truthy(maint_patch.get("maintenance_exempt_admin_device", current["exempt_admin_device"]))
+            notify = _truthy(maint_patch.get("maintenance_notify", False))
+            enabled_now = _truthy(maint_patch.get("maintenance_enabled", current["enabled"]))
+            if enabled_now:
+                maintenance.enable(int(admin_user["id"]), resume_at=str(
+                    resume_at or ""), message=str(message or ""),
+                    exempt_admin_device=exempt, notify=notify)
+                await _disconnect_chat_non_exempt()
+            elif current["enabled"]:
+                maintenance.disable(int(admin_user["id"]), notify=notify)
+            else:
+                # 未开启维护时只保存说明 / 恢复时间 / 豁免开关
+                system_settings.update(
+                    {"maintenance_resume_at": resume_at, "maintenance_message": message,
+                     "maintenance_exempt_admin_device": exempt},
+                    actor_id=int(admin_user["id"]), source="admin")
+        if values:
+            system_settings.update(values, actor_id=int(admin_user["id"]), source="admin")
     except ValueError as exc:
         return fail(str(exc), 400)
-    changed = [key for key in values if key in system_settings.DEFAULTS]
+    changed = [key for key in (*values, *maint_patch) if key in system_settings.DEFAULTS]
     db.audit("system_settings.save", actor_type="user", actor_id=admin_user["id"],
              detail=",".join(sorted(changed)), ip=security.client_ip(request))
     return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS,
               s3_presets=s3_storage.PROVIDER_PRESETS,
               chat_retention_choices=list(system_settings.CHAT_RETENTION_CHOICES),
               chat_cleanup_interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
+
+
+# ---------------------------------------------------------------- Gate 13C：系统维护模式
+
+
+class MaintenanceStartIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    resume_at: str = Field(default="", max_length=32)
+    message: str = Field(default="", max_length=300)
+    exempt_admin_device: bool = True
+    notify: bool = True
+
+
+class MaintenanceStopIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    notify: bool = True
+
+
+@router.post("/admin/maintenance/start")
+async def admin_maintenance_start(request: Request, body: MaintenanceStartIn):
+    """开启维护模式（仅管理员）：断隧道 + 暂停任务（保留期望状态）+ 可选异步群发通知。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    try:
+        snapshot = await asyncio.to_thread(
+            maintenance.enable, int(admin_user["id"]), resume_at=body.resume_at,
+            message=body.message, exempt_admin_device=body.exempt_admin_device,
+            notify=body.notify)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    closed = await _disconnect_chat_non_exempt()
+    return ok(state=snapshot, chat_closed=closed, settings=system_settings.public_safe())
+
+
+@router.post("/admin/maintenance/stop")
+async def admin_maintenance_stop(request: Request, body: MaintenanceStopIn | None = None):
+    """结束维护模式（仅管理员）：恢复隧道接入与任务对账，可选发送恢复通知。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    notify = True if body is None else bool(body.notify)
+    snapshot = await asyncio.to_thread(maintenance.disable, int(admin_user["id"]), notify=notify)
+    return ok(state=snapshot, settings=system_settings.public_safe())
 
 
 @router.post("/admin/settings/s3/test")

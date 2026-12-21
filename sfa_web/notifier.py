@@ -38,6 +38,8 @@ COOLDOWN_SECONDS: dict[str, int] = {
     "tunnel_online": 60,
     "task_error": 300,
     "summary": 30,
+    "maintenance_start": 0,
+    "maintenance_resume": 0,
 }
 # 隧道离线告警默认阈值：持续离线达到该秒数才发告警（防 5G 瞬断误报）
 TUNNEL_OFFLINE_THRESHOLD_SECONDS = 120
@@ -64,6 +66,9 @@ PREF_FOR_KIND: dict[str, str] = {
     "tunnel_offline": "notify_tunnel_offline",
     "tunnel_online": "notify_tunnel_online",
     "task_error": "notify_task_error",
+    # Gate 13C：系统维护通知（默认开启，群发不受用户冷却与推送频率限制）
+    "maintenance_start": "notify_maintenance",
+    "maintenance_resume": "notify_maintenance",
 }
 
 # Gate 13A：常见异常的中文名称与排查建议
@@ -1047,13 +1052,207 @@ def observe_tunnel_state(user_id: int, online: bool, *, now: float | None = None
                 _offline_started_wall.pop(uid, None)
 
 
+# ---------------------------------------------------------------- Gate 13C：系统维护通知
+
+
+def _fmt_resume_text(resume_at: Any) -> str:
+    """预计恢复时间展示文本：`2026-12-22 02:00`；未设定返回「以维护完成时间为准」。"""
+    raw = "" if resume_at is None else str(resume_at).strip()
+    if not raw:
+        return "以维护完成时间为准（恢复后将自动放行）"
+    return raw.replace("T", " ")
+
+
+def _maintenance_shell(title: str, badge: str, badge_bg: str, badge_fg: str,
+                       content_html: str, cta_label: str = "前往控制台") -> str:
+    """Gate 13C：维护通知卡片外壳（与现有邮件同一套卡片风格，Apple 蓝 #0071E3 主按钮）。"""
+    cfg = config.get()
+    disclaimer_url = (cfg.public_url or "").rstrip("/") + "/disclaimer"
+    button_url = _console_url()
+    cta = (
+        '<table role="presentation" cellspacing="0" cellpadding="0" border="0" '
+        'style="margin:22px 0 4px;"><tr>'
+        '<td style="border-radius:980px;background:#0071E3;">'
+        f'<a href="{_esc(button_url)}" target="_blank" style="display:inline-block;'
+        'padding:11px 24px;font-size:14px;font-weight:500;color:#FFFFFF;'
+        f'text-decoration:none;border-radius:980px;">{_esc(cta_label)}</a>'
+        '</td></tr></table>'
+    )
+    return (
+        '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
+        f'<title>{_esc(title)}</title></head>'
+        '<body style="margin:0;padding:24px 12px;background:#F5F5F7;'
+        "font-family:'SF Pro SC','PingFang SC','Segoe UI','Microsoft YaHei',"
+        '-apple-system,BlinkMacSystemFont,sans-serif;">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="560" cellspacing="0" cellpadding="0" border="0" '
+        'style="max-width:560px;width:100%;background:#FFFFFF;border-radius:18px;'
+        'border:1px solid rgba(0,0,0,0.06);overflow:hidden;">'
+        '<tr><td style="padding:22px 26px;background:#FFFFFF;border-bottom:1px solid #E8E8ED;">'
+        f'<div style="font-size:13px;letter-spacing:.02em;color:#6E6E73;">{_esc(cfg.app_name)} · 系统通知</div>'
+        '<div style="margin-top:8px;">'
+        f'<span style="font-size:21px;font-weight:600;letter-spacing:-0.02em;color:#1D1D1F;">{_esc(title)}</span>'
+        f'<span style="display:inline-block;margin-left:10px;padding:3px 10px;border-radius:980px;'
+        f'background:{badge_bg};color:{badge_fg};font-size:12px;font-weight:600;'
+        f'vertical-align:middle;">{_esc(badge)}</span>'
+        '</div></td></tr>'
+        f'<tr><td style="padding:22px 26px 8px;">{content_html}{cta}</td></tr>'
+        '<tr><td style="padding:16px 26px 20px;border-top:1px solid #E8E8ED;'
+        'font-size:12px;line-height:1.7;color:#6E6E73;">'
+        f'本邮件由你订阅的{_esc(cfg.app_name)}「系统维护通知」自动发送，可在「设置 → 邮件通知」中关闭。'
+        f'<a href="{_esc(disclaimer_url)}" style="color:#0066CC;text-decoration:none;">查看免责声明</a>'
+        '</td></tr>'
+        '</table></td></tr></table></body></html>'
+    )
+
+
+def build_maintenance_email(kind: str, *, resume_at: str = "", message: str = "",
+                            now: float | None = None) -> tuple[str, str, str]:
+    """渲染维护通知邮件：返回 (subject, text_body, html_body)。
+
+    kind = "start"（维护开始通知）/ "resume"（服务已恢复）。
+    """
+    cfg = config.get()
+    stamp = time.time() if now is None else float(now)
+    when_text = _fmt_ts(stamp, with_date=True)
+    if str(kind) == "resume":
+        title = "服务已恢复"
+        subject = f"{cfg.app_name} · 服务已恢复"
+        rows = [
+            ("恢复时间", when_text),
+            ("当前状态", "维护已完成，服务已恢复正常访问"),
+        ]
+        content = _kv_rows(rows) + (
+            '<div style="margin-top:14px;padding:12px 14px;border-radius:10px;background:#EAF7EE;'
+            'border-left:3px solid #248A3D;color:#248A3D;font-size:13px;line-height:1.7;">'
+            '隧道接入与种植任务已自动恢复，无需手动操作；如之前已开启自动种植，系统会按期望状态为你继续运行。'
+            '</div>'
+        )
+        html_body = _maintenance_shell(title, "已恢复", "#EAF7EE", "#248A3D", content,
+                                       cta_label="前往控制台")
+        text_body = _plain(title, rows, "维护已完成，服务已恢复正常访问。")
+        return subject, text_body, html_body
+
+    title = "系统维护通知"
+    subject = f"{cfg.app_name} · 系统维护通知"
+    message_text = str(message or "").strip() or "系统正在进行例行升级与维护，预计完成后自动恢复服务。"
+    resume_text = _fmt_resume_text(resume_at)
+    content = (
+        '<div style="padding:14px 16px;border-radius:12px;background:#FFF4E5;'
+        'border-left:3px solid #B25000;color:#424245;font-size:14px;line-height:1.75;'
+        f'margin-bottom:14px;">{_esc(message_text)}</div>'
+        + _kv_rows([
+            ("开始时间", when_text),
+            ("预计恢复", resume_text),
+        ])
+        + (
+            '<div style="margin-top:14px;padding:12px 14px;border-radius:10px;background:#F5F5F7;'
+            'border:1px solid #E8E8ED;color:#424245;font-size:13px;line-height:1.7;">'
+            '温馨提示：维护结束后服务将自动恢复，无需手动重新开启任务；期间控制台暂时无法访问，给你带来不便敬请谅解。'
+            '</div>'
+        )
+    )
+    html_body = _maintenance_shell(title, "维护中", "#FFF4E5", "#B25000", content,
+                                   cta_label="查看服务状态")
+    rows = [("维护说明", message_text), ("开始时间", when_text), ("预计恢复", resume_text)]
+    text_body = _plain(title, rows, "维护结束后将自动恢复，无需手动重新开启任务。")
+    return subject, text_body, html_body
+
+
+def maintenance_recipients() -> list[tuple[int, str]]:
+    """维护通知收件人：订阅 notify_maintenance 且未封禁、状态正常的用户。"""
+    try:
+        rows = db.q("SELECT * FROM users ORDER BY id")
+    except Exception:  # noqa: BLE001
+        return []
+    from . import moderation
+
+    out: list[tuple[int, str]] = []
+    for row in rows:
+        try:
+            if str(row.get("status") or "active") != "active":
+                continue
+            if moderation.is_banned(row):
+                continue
+            settings = user_settings.get(int(row["id"]))["settings"]
+            if not bool(settings.get("notify_maintenance", True)):
+                continue
+            email = str(row.get("email") or "").strip()
+            if not email:
+                continue
+            out.append((int(row["id"]), email))
+        except Exception:  # noqa: BLE001 - 单个用户解析失败跳过
+            continue
+    return out
+
+
+def send_maintenance_broadcast(kind: str, *, resume_at: str = "", message: str = "",
+                               now: float | None = None, sleep_seconds: float = 0.0,
+                               batch_size: int = 20) -> dict[str, Any]:
+    """同步分批群发维护通知（由 queue_maintenance_broadcast 在后台线程调用）。
+
+    单个收件人失败只记录审计日志，不影响其余收件人与维护状态切换。
+    """
+    subject, text_body, html_body = build_maintenance_email(
+        kind, resume_at=resume_at, message=message, now=now)
+    recipients = maintenance_recipients()
+    sent = failed = 0
+    for index, (uid, email) in enumerate(recipients):
+        try:
+            mailer.send(email, subject, text_body, html=html_body)
+            sent += 1
+            try:
+                db.audit("notify.sent", actor_type="system", actor_id=uid,
+                         target=email, detail=f"maintenance_{kind}")
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception as exc:  # noqa: BLE001 - 发送失败不影响后续收件人
+            failed += 1
+            try:
+                db.audit("notify.failed", actor_type="system", target=email,
+                         detail=f"maintenance_{kind}:{type(exc).__name__}")
+            except Exception:  # noqa: BLE001
+                pass
+        if (sleep_seconds > 0 and batch_size > 0 and (index + 1) % batch_size == 0
+                and (index + 1) < len(recipients)):
+            time.sleep(sleep_seconds)
+    return {"kind": kind, "total": len(recipients), "sent": sent, "failed": failed}
+
+
+# 分批节流：每批 20 封之间停顿（秒），可通过环境变量覆盖以便测试 / 大批量调优
+MAINTENANCE_BROADCAST_BATCH = 20
+
+
+def maintenance_broadcast_delay() -> float:
+    try:
+        return max(0.0, float(os.environ.get("SFA_MAINTENANCE_MAIL_DELAY", "0.2")))
+    except (TypeError, ValueError):
+        return 0.2
+
+
+def queue_maintenance_broadcast(kind: str, *, resume_at: str = "", message: str = "",
+                                now: float | None = None) -> None:
+    """异步分批群发入口：后台 daemon 线程执行，绝不阻塞管理员请求。"""
+    def _run() -> None:
+        try:
+            send_maintenance_broadcast(
+                kind, resume_at=resume_at, message=message, now=now,
+                sleep_seconds=maintenance_broadcast_delay(),
+                batch_size=MAINTENANCE_BROADCAST_BATCH)
+        except Exception:  # noqa: BLE001 - 通知线程静默失败
+            pass
+
+    threading.Thread(target=_run, name="sfa-maintenance-mail", daemon=True).start()
+
+
 def smtp_status_for_settings() -> dict[str, Any]:
     """给用户设置接口返回的 SMTP 就绪状态（前端据此提示「管理员未配置 SMTP」）。"""
     return {"smtp_ready": smtp_ready()}
 
 
 def notification_defaults() -> dict[str, bool]:
-    """四个通知开关的默认值（全部关闭）。"""
+    """全部邮件通知开关的默认值（Gate 13C 起仅系统维护通知默认开启，其余关闭）。"""
     return {key: bool(user_settings.DEFAULTS.get(key, False)) for key in PREF_FOR_KIND.values()}
 
 

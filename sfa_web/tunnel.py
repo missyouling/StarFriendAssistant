@@ -437,6 +437,14 @@ def device_online(device: dict | None) -> bool:
     """
     if not device:
         return False
+    # Gate 13C：维护模式期间非豁免设备一律视为离线（隧道已被要求断开且拒绝重连）
+    try:
+        from . import maintenance
+
+        if maintenance.blocked_device(device):
+            return False
+    except Exception:  # noqa: BLE001 - 判定异常不误杀正常在线状态
+        pass
     port = int(device.get("remote_port") or 0)
     if port and online(port):
         return True
@@ -591,6 +599,9 @@ def plugin_login(user: str, secret: str, *, token: str = "", ip: str = "") -> tu
     # Gate 14A：被封禁账号拒绝 frps 登录（封禁即时切断隧道）
     if _owner_banned(device):
         return False, "账号已被封禁"
+    # Gate 13C：维护模式拒绝非豁免设备的隧道登录（管理员设备可豁免）
+    if _owner_maintenance_blocked(device):
+        return False, "系统维护中，请稍后再试"
     touch(device["id"])
     mark_heartbeat(device["id"], "frp")
     return True, ""
@@ -610,6 +621,18 @@ def _owner_banned(device: dict | None) -> bool:
         return False
 
 
+def _owner_maintenance_blocked(device: dict | None) -> bool:
+    """Gate 13C：设备所属账号在维护期间是否被拦截（管理员豁免）。"""
+    if not device:
+        return False
+    try:
+        from . import maintenance
+
+        return bool(maintenance.blocked_device(device))
+    except Exception:  # noqa: BLE001 - 判定异常不误拦正常接入
+        return False
+
+
 def plugin_new_proxy(user: str, remote_port: int, secret: str = "",
                      token: str = "", proxy_type: str = "tcp") -> tuple[bool, str]:
     device = _plugin_device(user, secret, token)
@@ -620,6 +643,9 @@ def plugin_new_proxy(user: str, remote_port: int, secret: str = "",
     # Gate 14A：被封禁账号拒绝建立新代理
     if _owner_banned(device):
         return False, "账号已被封禁"
+    # Gate 13C：维护模式拒绝非豁免设备建立新代理
+    if _owner_maintenance_blocked(device):
+        return False, "系统维护中，请稍后再试"
     if proxy_type and str(proxy_type).lower() != "tcp":
         return False, "只允许 TCP 代理"
     try:

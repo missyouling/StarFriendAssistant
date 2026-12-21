@@ -143,6 +143,23 @@ async def _handle_auth(request: Request):
                  detail=f"rejected:{reason}")
         return reject(reason)
 
+    # Gate 13C：维护期间拒绝非豁免设备的其余算子（CloseProxy 等带身份字段的算子；
+    # Ping / NewWorkConn 不带用户身份，由 frps 在客户端下次重连 Login 时统一拒绝）。
+    try:
+        from .. import maintenance
+
+        if maintenance.is_enabled():
+            metas = _metas(content)
+            user = _user_name(content.get("user")) or metas.get("user", "")
+            if user or metas.get("secret") or metas.get("token"):
+                device = tunnel._plugin_device(user, metas.get("secret", ""),
+                                               token=metas.get("token", ""))
+                if device is not None and maintenance.blocked_device(device):
+                    db.audit("frp.ops", actor_type="device", target=user or "-",
+                             detail=f"rejected:maintenance:{op or 'unknown'}")
+                    return reject("系统维护中，请稍后再试")
+    except Exception:  # noqa: BLE001 - 判定异常不误拦 frps 内部算子
+        pass
     # 其他算子（Ping/NewWorkConn 等）不拦，交给 frps 自身逻辑。
     return JSONResponse(ALLOW)
 

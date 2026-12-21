@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}使用手册 · {{ app_name }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/manual.css?v={{ asset_ver }}">
+{% endblock %}
+{% block body %}{% include "_manual_body.html" %}{% endblock %}
+{% block content %}{% include "_manual_body.html" %}{% endblock %}
+{% block script %}
+<script src="/static/manual.js?v={{ asset_ver }}"></script>
+{% endblock %}

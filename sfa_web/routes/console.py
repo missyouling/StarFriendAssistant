@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import channels, config, db, features, moderation, qr, store, tunnel, ui, user_settings
+from .. import channels, config, db, features, maintenance, moderation, qr, store, tunnel, ui, user_settings
 from . import deps
 from .links import apk_info
 
@@ -51,6 +51,9 @@ def _guard(request: Request):
         return None, RedirectResponse("/", status_code=303)
     if user["disclaimer_version"] != config.get().disclaimer_version:
         return None, RedirectResponse("/disclaimer", status_code=303)
+    # Gate 13C：维护模式拦截普通用户（管理员豁免）；中间件已统一拦截，这里做双保险
+    if maintenance.blocked_user(user):
+        return None, RedirectResponse("/maintenance", status_code=303)
     return user, None
 
 

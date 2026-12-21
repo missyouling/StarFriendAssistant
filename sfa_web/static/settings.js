@@ -140,7 +140,10 @@
     if ($('u-audio')) { $('u-audio').checked = !!s.keep_alive_audio; }
     if ($('u-location')) { $('u-location').checked = !!s.keep_alive_location; }
     if ($('u-reconnect')) { $('u-reconnect').checked = !!s.auto_reconnect; }
-    // Gate 12B：邮件通知订阅回显（默认全部关闭）
+    // Gate 12B：邮件通知订阅回显（Gate 13C：仅系统维护通知默认开启，其余默认关闭）
+    if ($('u-notify-maintenance')) {
+      $('u-notify-maintenance').checked = s.notify_maintenance !== false;
+    }
     if ($('u-notify-task-report')) { $('u-notify-task-report').checked = !!s.notify_task_report; }
     if ($('u-notify-tunnel-offline')) { $('u-notify-tunnel-offline').checked = !!s.notify_tunnel_offline; }
     if ($('u-notify-tunnel-online')) { $('u-notify-tunnel-online').checked = !!s.notify_tunnel_online; }
@@ -190,7 +193,8 @@
       keepBadge.className = 'badge ' + (keepOn > 0 ? 'ok' : '');
     }
     var notifyOn = 0;
-    ['u-notify-task-report', 'u-notify-tunnel-offline', 'u-notify-tunnel-online', 'u-notify-task-error']
+    ['u-notify-maintenance', 'u-notify-task-report', 'u-notify-tunnel-offline',
+     'u-notify-tunnel-online', 'u-notify-task-error']
       .forEach(function (id) {
         var el = $(id);
         if (el && el.checked) { notifyOn += 1; }
@@ -199,9 +203,12 @@
     var freqLabel = freq === 'hourly' ? '每小时汇总' : (freq === 'daily' ? '每日汇总' : '即时推送');
     var notifySummary = $('notifySummary');
     if (notifySummary) {
-      notifySummary.textContent = notifyOn > 0
-        ? ('已开启 ' + notifyOn + ' / 4 项 · ' + freqLabel)
-        : '仅邮件渠道 · 默认全部关闭';
+      // Gate 13C：摘要同步显示系统维护通知状态（仅维护通知默认开启）
+      var maintOn = !$('u-notify-maintenance') || $('u-notify-maintenance').checked;
+      var baseText = notifyOn > 0
+        ? ('已开启 ' + notifyOn + ' / 5 项 · ' + freqLabel)
+        : '仅邮件渠道 · 全部关闭';
+      notifySummary.textContent = baseText + (maintOn ? ' · 维护通知已开' : '');
     }
     var notifyBadge = $('notifyBadge');
     if (notifyBadge) {
@@ -360,6 +367,7 @@
     });
     var map = { 'u-audio': 'keep_alive_audio', 'u-location': 'keep_alive_location',
                 'u-reconnect': 'auto_reconnect',
+                'u-notify-maintenance': 'notify_maintenance',
                 'u-notify-task-report': 'notify_task_report',
                 'u-notify-tunnel-offline': 'notify_tunnel_offline',
                 'u-notify-tunnel-online': 'notify_tunnel_online',
@@ -397,9 +405,9 @@
     });
     applyChannelAdaptation();
     bindAccountSecurity();
-    ['u-audio', 'u-location', 'u-reconnect', 'u-notify-task-report',
-     'u-notify-tunnel-offline', 'u-notify-tunnel-online', 'u-notify-task-error',
-     'u-show-onboarding'].forEach(function (id) {
+    ['u-audio', 'u-location', 'u-reconnect', 'u-notify-maintenance',
+     'u-notify-task-report', 'u-notify-tunnel-offline', 'u-notify-tunnel-online',
+     'u-notify-task-error', 'u-show-onboarding'].forEach(function (id) {
       var el = $(id);
       if (el) { el.addEventListener('change', function () { paintUserSummaries(); }); }
     });
@@ -980,6 +988,166 @@
     paintAgc(s);
     paintCf(s);
     paintS3(s);
+    paintMaint(s);
+  }
+
+  /* ================================================================ Gate 13C：系统维护模式 */
+  function paintMaint(s) {
+    var on = !!s.maintenance_enabled;
+    if ($('a-maint-enabled')) { $('a-maint-enabled').checked = on; }
+    if ($('a-maint-exempt')) {
+      $('a-maint-exempt').checked = s.maintenance_exempt_admin_device !== false;
+    }
+    if ($('a-maint-resume-at')) {
+      $('a-maint-resume-at').value = s.maintenance_resume_at ? String(s.maintenance_resume_at) : '';
+    }
+    if ($('a-maint-message')) {
+      $('a-maint-message').value = s.maintenance_message ? String(s.maintenance_message) : '';
+    }
+    var summary = $('maintSummary');
+    if (summary) {
+      if (on) {
+        summary.textContent = s.maintenance_resume_text || s.maintenance_resume_at
+          ? ('维护中 · 预计恢复 ' + String(s.maintenance_resume_at || '').replace('T', ' '))
+          : '维护中 · 完成后自动恢复';
+        summary.className = 'drawer-summary';
+      } else {
+        summary.textContent = '未开启';
+        summary.className = 'drawer-summary muted';
+      }
+    }
+    var badge = $('maintBadge');
+    if (badge) {
+      badge.textContent = on ? '维护中' : '未开启';
+      badge.className = 'badge ' + (on ? 'gold' : '');
+    }
+    if ($('btn-maint-start')) {
+      $('btn-maint-start').hidden = on;
+      $('btn-maint-start').disabled = on;
+    }
+    if ($('btn-maint-stop')) {
+      $('btn-maint-stop').hidden = !on;
+      $('btn-maint-stop').disabled = !on;
+    }
+  }
+
+  function openMaintModal(id) {
+    var modal = $(id);
+    if (!modal) { return; }
+    modal.hidden = false;
+  }
+
+  function closeMaintModal(id) {
+    var modal = $(id);
+    if (modal) { modal.hidden = true; }
+  }
+
+  function setMaintResult(text, kind) {
+    var el = $('maintResult');
+    if (!el) { return; }
+    el.textContent = text || '';
+    el.className = 'hint maint-result' + (kind ? ' ' + kind : '');
+  }
+
+  function startMaintenance() {
+    var notify = $('maintStartNotify') ? !!$('maintStartNotify').checked : true;
+    var body = {
+      resume_at: $('a-maint-resume-at') ? String($('a-maint-resume-at').value || '').trim() : '',
+      message: $('a-maint-message') ? String($('a-maint-message').value || '').trim() : '',
+      exempt_admin_device: $('a-maint-exempt') ? !!$('a-maint-exempt').checked : true,
+      notify: notify
+    };
+    var btn = $('maintStartConfirm');
+    if (btn) { btn.disabled = true; }
+    setMaintResult('正在开启维护模式…');
+    api('/api/v1/admin/maintenance/start', { method: 'POST', body: body }).then(function (r) {
+      if (btn) { btn.disabled = false; }
+      var d = r.body || {};
+      if (!d.ok) {
+        setMaintResult('开启失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        return;
+      }
+      closeMaintModal('maintStartModal');
+      flashStatus('系统维护模式已开启', 'ok');
+      window.location.reload();
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      setMaintResult('网络异常，开启失败', 'err');
+    });
+  }
+
+  function stopMaintenance() {
+    var notify = $('maintStopNotify') ? !!$('maintStopNotify').checked : true;
+    var btn = $('maintStopConfirm');
+    if (btn) { btn.disabled = true; }
+    setMaintResult('正在结束维护模式…');
+    api('/api/v1/admin/maintenance/stop', { method: 'POST', body: { notify: notify } }).then(function (r) {
+      if (btn) { btn.disabled = false; }
+      var d = r.body || {};
+      if (!d.ok) {
+        setMaintResult('结束失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        return;
+      }
+      closeMaintModal('maintStopModal');
+      flashStatus('系统维护模式已结束', 'ok');
+      window.location.reload();
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      setMaintResult('网络异常，结束失败', 'err');
+    });
+  }
+
+  function bindMaintenance() {
+    if ($('a-maint-enabled')) {
+      $('a-maint-enabled').addEventListener('change', function () {
+        var el = $('a-maint-enabled');
+        if (el.checked) {
+          // 勾选开启：回退勾选并弹出确认弹窗（默认勾选群发维护通知）
+          el.checked = false;
+          if ($('maintStartNotify')) { $('maintStartNotify').checked = true; }
+          openMaintModal('maintStartModal');
+        }
+      });
+    }
+    if ($('btn-maint-start')) {
+      $('btn-maint-start').addEventListener('click', function () {
+        if ($('maintStartNotify')) { $('maintStartNotify').checked = true; }
+        openMaintModal('maintStartModal');
+      });
+    }
+    if ($('btn-maint-stop')) {
+      $('btn-maint-stop').addEventListener('click', function () {
+        if ($('maintStopNotify')) { $('maintStopNotify').checked = true; }
+        openMaintModal('maintStopModal');
+      });
+    }
+    [['maintStartClose', 'maintStartModal'], ['maintStartCancel', 'maintStartModal'],
+     ['maintStopClose', 'maintStopModal'], ['maintStopCancel', 'maintStopModal']].forEach(function (pair) {
+      var b = $(pair[0]);
+      if (b) {
+        b.addEventListener('click', function () {
+          closeMaintModal(pair[1]);
+          if (pair[1] === 'maintStartModal' && $('a-maint-enabled')) {
+            $('a-maint-enabled').checked = false;
+          }
+        });
+      }
+    });
+    ['maintStartModal', 'maintStopModal'].forEach(function (id) {
+      var modal = $(id);
+      if (modal) {
+        modal.addEventListener('click', function (ev) {
+          if (ev.target === modal) {
+            closeMaintModal(id);
+            if (id === 'maintStartModal' && $('a-maint-enabled')) {
+              $('a-maint-enabled').checked = false;
+            }
+          }
+        });
+      }
+    });
+    if ($('maintStartConfirm')) { $('maintStartConfirm').addEventListener('click', startMaintenance); }
+    if ($('maintStopConfirm')) { $('maintStopConfirm').addEventListener('click', stopMaintenance); }
   }
 
   function loadAdmin() {
@@ -1222,6 +1390,8 @@
       });
     }
     if ($('btn-test-s3')) { $('btn-test-s3').addEventListener('click', testS3); }
+    // Gate 13C：系统维护模式抽屉与确认弹窗
+    bindMaintenance();
     if ($('btn-chat-cleanup')) { $('btn-chat-cleanup').addEventListener('click', runChatCleanup); }
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }

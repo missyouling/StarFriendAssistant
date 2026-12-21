@@ -5034,3 +5034,253 @@ select:focus-visible, textarea:focus-visible {
   .settings-tabs::-webkit-scrollbar, .cf-range-pills::-webkit-scrollbar { display: none; }
   .btn, .btn.primary, .btn.primary-solid, button.primary { padding: 9px 16px; }
 }
+
+/* ==========================================================================
+   Gate 13C · 系统维护模式（管理员横幅 / 独立维护页 / 设置页抽屉 / 页脚手册入口）
+   严格沿用 Gate 14F Apple Design Tokens；维护页与封禁页语义区分：蓝色星轨而非红色警示
+   ========================================================================== */
+
+/* 管理员顶部固定琥珀色维护横幅 */
+.maint-banner {
+  position: sticky;
+  top: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 20px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  border-bottom: 1px solid color-mix(in srgb, var(--gold) 26%, transparent);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.maint-banner-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 24%, transparent);
+}
+.maint-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.maint-banner .spacer { flex: 1 1 auto; }
+.maint-banner-btn {
+  flex: none;
+  height: 30px;
+  padding: 0 16px;
+  font-size: 13px;
+  border-radius: 980px;
+}
+.maint-banner.is-error { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--danger) 60%, transparent); }
+@media (max-width: 640px) {
+  .maint-banner { padding: 8px 12px; font-size: 12.5px; }
+  .maint-banner-btn { padding: 0 12px; }
+}
+
+/* 页脚手册入口与轻量链接（对齐 Apple 极简页脚，不继承胶囊按钮内边距） */
+.site-foot { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; }
+.site-foot .link-btn {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-size: 12px;
+  color: var(--label-secondary);
+  text-decoration: none;
+  cursor: pointer;
+}
+.site-foot .link-btn:hover { color: var(--label); text-decoration: underline; text-underline-offset: 2px; }
+a.site-foot-link { color: var(--label-secondary); text-decoration: none; }
+a.site-foot-link:hover { color: var(--label); text-decoration: underline; }
+
+/* 设置页「系统维护」抽屉 */
+.maint-confirm-text { margin: 0 0 10px; font-size: 13.5px; line-height: 1.7; color: var(--label-secondary); }
+.maint-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-nested);
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--label);
+  cursor: pointer;
+  user-select: none;
+}
+.maint-confirm-check input[type="checkbox"] { margin-top: 2px; accent-color: var(--accent-fill); flex: none; }
+#maintenanceBody textarea { width: 100%; min-height: 76px; resize: vertical; line-height: 1.6; padding: 9px 10px; }
+#maintenanceBody input[type="datetime-local"] { min-width: 0; }
+.maint-result { font-size: 12.5px; }
+/* 全局 a.btn / button.btn 的 inline-flex 会盖过 hidden 属性：维护抽屉按钮显式隐藏 */
+#maintenanceBody .btn[hidden] { display: none !important; }
+
+/* ---------------------------------------------------------------- 独立维护页 /maintenance */
+body.maint-body {
+  min-height: 100vh;
+  overflow-x: hidden;
+  background: var(--canvas);
+  color: var(--label);
+}
+.maint-stage {
+  position: relative;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 72px 16px 40px;
+  overflow: hidden;
+  isolation: isolate;
+}
+.maint-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+.maint-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(60% 52% at 50% 46%, transparent 0%, color-mix(in srgb, var(--canvas) 62%, transparent) 100%);
+}
+.maint-brand {
+  position: absolute;
+  top: 22px;
+  left: 26px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--label);
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.maint-brand:hover { text-decoration: none; color: var(--label); }
+.maint-brand-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: block;
+  object-fit: cover;
+  box-shadow: var(--card-shadow);
+}
+.maint-card {
+  position: relative;
+  z-index: 5;
+  width: min(540px, calc(100vw - 32px));
+  padding: 30px 30px 24px;
+  border-radius: 22px;
+  background: var(--surface-card);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.10), var(--card-shadow);
+  color: var(--label);
+}
+.maint-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 980px;
+  background: var(--accent-soft);
+  color: var(--accent-fill);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.maint-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-fill);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-fill) 20%, transparent);
+  animation: maint-badge-pulse 2.4s ease-in-out infinite;
+}
+@keyframes maint-badge-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.86); }
+}
+.maint-title {
+  margin: 14px 0 10px;
+  font-size: clamp(24px, 3vw, 29px);
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--label);
+}
+.maint-message {
+  margin: 0 0 18px;
+  font-size: 14.5px;
+  line-height: 1.75;
+  color: var(--label-secondary);
+}
+.maint-meta {
+  margin: 0 0 14px;
+  padding: 4px 14px;
+  border-radius: 14px;
+  background: var(--surface-nested);
+  border: 1px solid var(--hairline);
+}
+.maint-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--divider);
+}
+.maint-meta-row:last-child { border-bottom: 0; }
+.maint-meta dt { flex: none; font-size: 12.5px; color: var(--label-tertiary); }
+.maint-meta dd {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  word-break: break-word;
+}
+.maint-count { color: var(--accent-fill) !important; font-weight: 600 !important; }
+.maint-hint {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-size: 13px;
+  font-weight: 500;
+}
+.maint-hint[hidden] { display: none; }
+.maint-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+.maint-actions .btn { min-width: 116px; justify-content: center; }
+.maint-logout-form { margin: 0; display: inline-flex; }
+.maint-foot-note {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--label-tertiary);
+}
+@media (max-width: 560px) {
+  .maint-stage { padding: 68px 12px 28px; }
+  .maint-card { padding: 22px 18px 18px; border-radius: 18px; }
+  .maint-brand { left: 16px; top: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .maint-badge-dot { animation: none; }
+}

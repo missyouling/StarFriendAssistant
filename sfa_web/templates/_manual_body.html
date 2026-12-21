@@ -1,0 +1,263 @@
+{# Gate 13C：公开双栏图解使用手册正文（/login、/register 与登录态共用；无敏感信息 / 零外链） #}
+<div class="manual-page" id="manualRoot">
+  <header class="manual-hero">
+    <span class="manual-eyebrow">使用手册</span>
+    <h1 class="manual-heading">星空助手 · 图解使用手册</h1>
+    <p class="manual-lead">按步骤照做即可：从注册登录、手机准备，到两条接入通道与自动种植。</p>
+    <div class="manual-hero-actions">
+      {% if user %}
+      <a class="btn primary-solid" href="/app">进入控制台</a>
+      {% else %}
+      <a class="btn primary-solid" href="/login">登录 / 注册</a>
+      {% endif %}
+      <a class="btn" href="/manual#sec-faq">查看常见问题</a>
+    </div>
+    <div class="manual-hero-art" aria-hidden="true">
+      <svg viewBox="0 0 420 120" width="420" height="120" role="presentation">
+        <rect x="12" y="18" width="150" height="92" rx="12" fill="none" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/>
+        <rect x="30" y="34" width="114" height="52" rx="6" fill="none" stroke="currentColor" stroke-opacity=".16" stroke-width="2"/>
+        <path d="M56 100h62" stroke="currentColor" stroke-opacity=".22" stroke-width="3" stroke-linecap="round"/>
+        <rect x="232" y="8" width="58" height="104" rx="12" fill="none" stroke="currentColor" stroke-opacity=".26" stroke-width="2"/>
+        <circle cx="261" cy="24" r="3" fill="currentColor" fill-opacity=".3"/>
+        <path d="M170 64h54" stroke="currentColor" stroke-opacity=".28" stroke-width="2" stroke-dasharray="5 6" stroke-linecap="round"/>
+        <circle cx="197" cy="64" r="5" fill="var(--accent-fill)" fill-opacity=".85"/>
+        <circle cx="345" cy="60" r="20" fill="none" stroke="var(--accent-fill)" stroke-opacity=".55" stroke-width="2"/>
+        <circle cx="345" cy="60" r="9" fill="var(--accent-fill)" fill-opacity=".28"/>
+        <path d="M298 60h26" stroke="currentColor" stroke-opacity=".28" stroke-width="2" stroke-dasharray="5 6" stroke-linecap="round"/>
+      </svg>
+    </div>
+  </header>
+
+  <div class="manual-layout">
+    <aside class="manual-toc" aria-label="章节目录">
+      <div class="manual-toc-title">目录</div>
+      <nav class="manual-toc-links" id="manualToc">
+        <a href="#sec-register" data-toc="sec-register" class="on">1 · 注册与登录</a>
+        <a href="#sec-prepare" data-toc="sec-prepare">2 · 手机端 3 项准备</a>
+        <a href="#sec-channel-a" data-toc="sec-channel-a">3 · 通道 A · 星空助手 App</a>
+        <a href="#sec-channel-b" data-toc="sec-channel-b">4 · 通道 B · frp 助手接入</a>
+        <a href="#sec-farm" data-toc="sec-farm">5 · 自动种植与自定义作物</a>
+        <a href="#sec-faq" data-toc="sec-faq">6 · 常见问题（FAQ）</a>
+      </nav>
+    </aside>
+
+    <div class="manual-body" id="manualBody">
+
+      {# ---------------------------------------------------------------- 1. 注册与登录 #}
+      <section class="manual-section" id="sec-register">
+        <h2><span class="manual-num">1</span>注册与登录</h2>
+        <p class="manual-intro">控制台使用邮箱验证码登录，无需记密码；管理员账号请走独立入口。</p>
+        <div class="manual-steps">
+          <div class="manual-step">
+            <span class="manual-step-no">1</span>
+            <div class="manual-step-main">
+              <b>准备邀请码</b>
+              <p>注册需要邀请码（一码一用）。向管理员或已注册的伙伴获取一枚邀请码，并确认它尚未用完、未过期。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">2</span>
+            <div class="manual-step-main">
+              <b>填写邮箱并获取验证码</b>
+              <p>打开注册页，输入邀请码与常用邮箱，勾选同意免责声明后点击「获取验证码」，查收邮箱里的 6 位数字验证码。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">3</span>
+            <div class="manual-step-main">
+              <b>完成注册</b>
+              <p>填入验证码点击「注册并进入」，自动登录控制台并跳转到连接向导。之后每次登录直接用邮箱 + 验证码即可。</p>
+            </div>
+          </div>
+        </div>
+        <div class="manual-callout">
+          <b>提示</b>：登录后默认进入「连接向导」；完成绑定后默认主页为「服务状态」。右上角可切换浅色 / 深色主题。
+        </div>
+      </section>
+
+      {# ---------------------------------------------------------------- 2. 手机端 3 项准备 #}
+      <section class="manual-section" id="sec-prepare">
+        <h2><span class="manual-num">2</span>手机端 3 项准备</h2>
+        <p class="manual-intro">无论走哪条通道，开始前先在手机上完成这 3 件事。</p>
+        <div class="manual-cards three">
+          <div class="manual-card">
+            <div class="manual-card-ico" aria-hidden="true">
+              <svg viewBox="0 0 48 48" width="40" height="40"><rect x="14" y="6" width="20" height="36" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M24 38h0" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M6 30c4 4 4 8 0 12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" opacity=".5"/></svg>
+            </div>
+            <b>① USB 数据线</b>
+            <p>准备一根支持<strong>数据传输</strong>的 USB 线（仅充电线不行）。首次连接电脑时，在手机弹出框选择「传输文件」，并允许电脑调试授权。</p>
+          </div>
+          <div class="manual-card">
+            <div class="manual-card-ico" aria-hidden="true">
+              <svg viewBox="0 0 48 48" width="40" height="40"><path d="M16 6a10 10 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M20 12a5 5 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="24" cy="19" r="3" fill="currentColor"/><rect x="14" y="24" width="20" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M24 30v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </div>
+            <b>② 开启无线调试</b>
+            <p>进入系统<strong>设置 → 开发者选项 → 无线调试</strong>并打开；保持手机与电脑（或路由器）在同一 Wi-Fi 下，记下页面显示的<strong>端口号</strong>。</p>
+          </div>
+          <div class="manual-card">
+            <div class="manual-card-ico" aria-hidden="true">
+              <svg viewBox="0 0 48 48" width="40" height="40"><rect x="11" y="18" width="26" height="21" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 18v-5a7 7 0 0 1 14 0v5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="24" cy="29" r="3.5" fill="currentColor"/></svg>
+            </div>
+            <b>③ 关闭锁屏密码</b>
+            <p>自动种植需要手机屏幕保持点亮并停留在目标页面。请在系统设置中<strong>临时关闭锁屏密码</strong>，并把屏幕自动熄灭时间调长，避免任务被锁屏打断。</p>
+          </div>
+        </div>
+        <div class="manual-callout warn">
+          <b>注意</b>：这 3 项缺一不可；调试完成后建议保留无线调试开启状态，否则自动种植与重连会失败。
+        </div>
+      </section>
+
+      {# ---------------------------------------------------------------- 3. 通道 A · 星空助手 App #}
+      <section class="manual-section" id="sec-channel-a">
+        <h2><span class="manual-num">3</span>通道 A · 星空助手 App 安装与绑定</h2>
+        <p class="manual-intro">通过控制台自动重签安装「星空助手」App，再扫码绑定到你的账号。</p>
+        <div class="manual-flow" aria-hidden="true">
+          <span class="manual-flow-node"><i>1</i>获取 UDID</span>
+          <span class="manual-flow-arrow"></span>
+          <span class="manual-flow-node"><i>2</i>提交自动重签</span>
+          <span class="manual-flow-arrow"></span>
+          <span class="manual-flow-node"><i>3</i>电脑侧载安装</span>
+          <span class="manual-flow-arrow"></span>
+          <span class="manual-flow-node"><i>4</i>扫码绑定</span>
+        </div>
+        <div class="manual-steps">
+          <div class="manual-step">
+            <span class="manual-step-no">1</span>
+            <div class="manual-step-main">
+              <b>获取设备 UDID</b>
+              <p>手机连接电脑并信任后，在电脑终端执行一次设备信息查询命令（控制台连接向导里提供了一键复制命令）。把输出里的 UDID 复制下来，或用页面上的「识别 UDID」自动填入。</p>
+              <p class="manual-step-tip">连接向导 → 通道 A → 步骤 1：输入 UDID 或点击识别。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">2</span>
+            <div class="manual-step-main">
+              <b>提交自动重签</b>
+              <p>提交 UDID 后，系统把它登记到管理员配置好的签名服务，生成只属于这台设备的安装包；页面会显示重签进度，耐心等待几分钟即可。</p>
+              <p class="manual-step-tip">状态变为「可下载」后，点击「下载工具包」把安装包保存到电脑。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">3</span>
+            <div class="manual-step-main">
+              <b>电脑侧载安装</b>
+              <p>用 USB 线连接手机，在电脑上按工具包里的说明完成侧载；手机上出现「星空助手」图标即安装成功。</p>
+              <p class="manual-step-tip">首次打开若提示信任描述文件，请到系统设置里手动信任后再启动。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">4</span>
+            <div class="manual-step-main">
+              <b>扫码绑定</b>
+              <p>回到控制台连接向导，页面会显示绑定二维码；用手机上的星空助手扫描该二维码，即可完成账号与设备的绑定。绑定成功后服务状态页会显示你的隧道信息。</p>
+              <p class="manual-step-tip">未绑定前刷新页面会重新生成二维码，旧码作废。</p>
+            </div>
+          </div>
+        </div>
+        <div class="manual-callout">
+          <b>说明</b>：通道 A 需要管理员已配置签名服务且当前账号有权使用；若向导中通道 A 为灰态，请改用通道 B 或联系管理员。
+        </div>
+      </section>
+
+      {# ---------------------------------------------------------------- 4. 通道 B · frp 助手 #}
+      <section class="manual-section" id="sec-channel-b">
+        <h2><span class="manual-num">4</span>通道 B · 应用市场 frp 助手接入</h2>
+        <p class="manual-intro">不需要电脑签名，直接在手机上装「frp 助手」应用完成接入。</p>
+        <div class="manual-steps">
+          <div class="manual-step">
+            <span class="manual-step-no">1</span>
+            <div class="manual-step-main">
+              <b>安装 frp 助手</b>
+              <p>在手机自带应用市场搜索并安装 frp 助手（或使用管理员提供的安装入口链接）。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">2</span>
+            <div class="manual-step-main">
+              <b>获取专属配置</b>
+              <p>在控制台连接向导切换到通道 B，按页面提示生成属于你的隧道配置（或直接扫描页面上的配置二维码），一键导入 frp 助手。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">3</span>
+            <div class="manual-step-main">
+              <b>启动连接并确认在线</b>
+              <p>在 frp 助手中启动隧道；回到控制台「服务状态」页，看到隧道显示<strong>在线</strong>即接入成功。之后就可以开启自动种植了。</p>
+            </div>
+          </div>
+        </div>
+        <div class="manual-callout">
+          <b>提示</b>：frp 助手自带保活选项（长音频 / 虚拟定位），建议在应用内开启以降低隧道被系统回收的概率。
+        </div>
+      </section>
+
+      {# ---------------------------------------------------------------- 5. 自动种植与自定义作物 #}
+      <section class="manual-section" id="sec-farm">
+        <h2><span class="manual-num">5</span>自动种植与自定义作物说明</h2>
+        <p class="manual-intro">隧道在线后，进入「自动种植」即可开始；任务可以随时手动停止，也可以自动恢复。</p>
+        <div class="manual-steps">
+          <div class="manual-step">
+            <span class="manual-step-no">1</span>
+            <div class="manual-step-main">
+              <b>首次体检与标定</b>
+              <p>在「自动种植」页点击开始体检；若提示需要识别 / 标定，进入「识别与定位管理」按引导完成后花园地块与位置的识别。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">2</span>
+            <div class="manual-step-main">
+              <b>选择作物并开始种植</b>
+              <p>选择作物（收获 / 播种开关按需勾选），点击「开始种植」。运行中切换作物会热生效，无需先停止。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">3</span>
+            <div class="manual-step-main">
+              <b>自定义作物</b>
+              <p>内置作物不够用时，可在作物列表里自定义名称与识别模板；保存后立即出现在可选列表里，与内置作物一样可热切换。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-step-no">4</span>
+            <div class="manual-step-main">
+              <b>期望运行与自动恢复</b>
+              <p>点击「开始种植」后系统会记住你的<strong>期望运行状态</strong>：即便隧道短暂离线、服务升级或手机重连，恢复后都会自动继续任务；只有你主动点击「停止种植」或解除绑定才会取消。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {# ---------------------------------------------------------------- 6. FAQ #}
+      <section class="manual-section" id="sec-faq">
+        <h2><span class="manual-num">6</span>常见问题（FAQ）</h2>
+        <div class="manual-faqs">
+          <details class="manual-faq">
+            <summary>收不到邮箱验证码怎么办？</summary>
+            <p>先检查垃圾邮件 / 订阅邮件箱；确认邮箱拼写正确后等待 60 秒再点一次「获取验证码」。若多次尝试仍失败，可能是发信服务未配置或频率受限，请把报错提示截图发给管理员。</p>
+          </details>
+          <details class="manual-faq">
+            <summary>隧道一直显示「等待上线」？</summary>
+            <p>按顺序确认：手机端助手 / frp 助手是否在前台运行；无线调试是否开启；手机与网络是否正常；服务状态页是否提示凭据失效（失效请重新扫码绑定或重新生成配置）。</p>
+          </details>
+          <details class="manual-faq">
+            <summary>自动种植为什么停了？</summary>
+            <p>查看「运行日志」里的最后几条记录：锁屏、隧道离线、无线调试关闭都会导致暂停。把手机保持在花园页面并关闭锁屏后点击「开始种植」即可；只要期望运行状态还在，恢复在线后系统也会自动续跑。</p>
+          </details>
+          <details class="manual-faq">
+            <summary>页面提示「系统维护中」是什么？</summary>
+            <p>管理员正在进行例行升级或维护：期间普通用户会被引导到维护页并显示预计恢复时间。维护结束后服务会自动恢复，无需任何手动操作。</p>
+          </details>
+          <details class="manual-faq">
+            <summary>如何切换浅色 / 深色主题？</summary>
+            <p>点击页面右上角的主题图标可在「深色 / 浅色 / 自动」之间循环切换；偏好会跟随账号同步到其他设备。</p>
+          </details>
+          <details class="manual-faq">
+            <summary>忘记管理员登录入口？</summary>
+            <p>管理员使用独立入口登录（页面底部或在地址后加 <span class="mono">/admin</span>），普通用户仍通过邮箱验证码登录。</p>
+          </details>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>

@@ -86,8 +86,8 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     # Gate 12E：系统设置新增 CF-Server-Monitor 折叠卡片
     # Gate 13B：用户设置 5 张卡片（账号与安全 / 专属邀请码 / 调试连接 / 保活重连 / 邮件通知）也改为手风琴抽屉
     # Gate 14A：人员裂变树迁入「用户详情」模块 1 的裂变树视图，不再单独占抽屉
-    # Gate 14B：系统设置新增 S3 对象存储与聊天清理抽屉（共 12 个抽屉）
-    assert html.count('class="drawer-toggle"') == 12
+    # Gate 14B/13C：新增 S3 对象存储与聊天清理抽屉 + 系统维护抽屉（共 13 个抽屉）
+    assert html.count('class="drawer-toggle"') == 13
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",

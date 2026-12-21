@@ -34,6 +34,8 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
     payload.setdefault("donate_qr_url", _donate_qr_url())
+    # Gate 13C：维护模式状态（管理员顶部琥珀色横幅 / 设置页系统维护抽屉使用）
+    payload.setdefault("maintenance", _maintenance_state())
     # Gate 14A：封禁页倒计时校准用服务端当前时间
     import time as _time
 
@@ -123,6 +125,17 @@ def _donate_qr_url() -> str:
         return str(system_settings.get("donate_qr_url", "") or "").strip()
     except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
         return ""
+
+
+def _maintenance_state() -> dict[str, Any]:
+    """当前维护状态摘要；读取失败按未开启处理，绝不阻断页面渲染。"""
+    try:
+        from . import maintenance
+
+        return maintenance.state()
+    except Exception:  # noqa: BLE001
+        return {"enabled": False, "message": "", "resume_at": "", "resume_ts": 0,
+                "resume_text": "", "exempt_admin_device": True}
 
 
 def _tunnel_online(request: Request) -> bool:

@@ -202,7 +202,7 @@
       <div class="drawer-head" data-drawer-toggle="notify" role="button" tabindex="0"
            aria-expanded="false" aria-controls="notifyBody">
         <h3>邮件通知</h3>
-        <span class="drawer-summary" id="notifySummary">仅邮件渠道 · 默认全部关闭</span>
+        <span class="drawer-summary" id="notifySummary">仅邮件渠道 · 默认开启系统维护通知</span>
         <span class="badge" id="notifyBadge">已关闭</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="notify" aria-expanded="false">
           <span data-drawer-label="notify">编辑</span>
@@ -213,6 +213,17 @@
       </div>
       <div class="drawer-body" id="notifyBody" hidden>
       <div class="settings-rows">
+        {# Gate 13C：系统维护通知（唯一默认开启；其余任务类通知保持默认关闭） #}
+        <label class="setting-row" for="u-notify-maintenance">
+          <span class="setting-row-text">
+            <span class="setting-row-title">系统维护通知<i class="q" data-tip="管理员开启或结束系统维护时发送通知邮件（含维护说明与预计恢复时间）" aria-label="管理员开启或结束系统维护时发送通知邮件">?</i></span>
+            <span class="setting-row-desc">系统开启或结束维护时通知（默认开启）</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="u-notify-maintenance" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
         <label class="setting-row" for="u-notify-task-report">
           <span class="setting-row-text">
             <span class="setting-row-title">任务完成报告<i class="q" data-tip="每轮种植/订单任务完成后发送精炼执行报告（作物、收获/播种数、订单提交数、耗时、下次唤醒时间）" aria-label="每轮种植/订单任务完成后发送精炼执行报告">?</i></span>
@@ -783,6 +794,65 @@
       </div>
       </div>
     </div>
+
+    {# Gate 13C：系统维护模式（开启后普通用户跳转独立维护页 / API 503 / 隧道与任务暂停；管理员豁免） #}
+    <div class="settings-card drawer" id="maintBlock" data-drawer="maintenance">
+      <div class="drawer-head" data-drawer-toggle="maintenance" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="maintenanceBody">
+        <h3>系统维护</h3>
+        <span class="drawer-summary" id="maintSummary">未开启</span>
+        <span class="badge" id="maintBadge">未开启</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="maintenance" aria-expanded="false">
+          <span data-drawer-label="maintenance">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="maintenanceBody" hidden>
+      <p class="settings-card-desc">开启后普通用户访问控制台将被引导至独立维护页、业务接口返回 503、隧道暂停接入并优雅暂停种植任务（保留期望状态，结束后自动恢复）；管理员账号可正常访问。</p>
+      <div class="settings-rows">
+        <label class="setting-row" for="a-maint-enabled">
+          <span class="setting-row-text">
+            <span class="setting-row-title">启用系统维护模式</span>
+            <span class="setting-row-desc">开启后普通用户将被拦截到 /maintenance</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="a-maint-enabled">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+        <label class="setting-row" for="a-maint-exempt">
+          <span class="setting-row-text">
+            <span class="setting-row-title">豁免管理员本人设备</span>
+            <span class="setting-row-desc">维护期间管理员账号与其隧道、任务不受影响</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="a-maint-exempt" checked>
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+      </div>
+      <div class="settings-grid two">
+        <div class="settings-field">
+          <label for="a-maint-resume-at">预计恢复时间（可选）</label>
+          <input id="a-maint-resume-at" type="datetime-local">
+          <span class="tip">留空表示不显示预计恢复时间</span>
+        </div>
+        <div class="settings-field span2">
+          <label for="a-maint-message">维护说明</label>
+          <textarea id="a-maint-message" rows="3" maxlength="300"
+                    placeholder="系统正在进行例行升级与维护，预计完成后自动恢复服务。"></textarea>
+          <span class="tip">展示在独立维护页与维护通知邮件中（留空使用默认文案）</span>
+        </div>
+      </div>
+      <div class="settings-action-row">
+        <button class="btn primary-solid" type="button" id="btn-maint-start">开启维护模式</button>
+        <button class="btn danger" type="button" id="btn-maint-stop" hidden>结束维护模式</button>
+        <span class="hint" id="maintResult" role="status" aria-live="polite"></span>
+      </div>
+      </div>
+    </div>
   </section>
 
   {# ---------------------------------------------------------------- 邀请码管理（Gate 14D：对齐用户管理风格重构） #}
@@ -920,6 +990,47 @@
     </div>
   </section>
 
+    {# Gate 13C：开启维护模式确认弹窗（默认勾选群发维护通知） #}
+    <div class="modal-mask" id="maintStartModal" hidden role="dialog" aria-modal="true" aria-labelledby="maintStartTitle">
+      <div class="modal-card modal-small">
+        <div class="modal-head">
+          <h2 id="maintStartTitle">开启系统维护模式</h2>
+          <button class="modal-close" type="button" id="maintStartClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="maint-confirm-text">开启后普通用户将无法访问控制台，隧道接入暂停、运行中的种植任务被优雅暂停（<b>保留期望状态</b>，维护结束后自动恢复）。管理员账号仍可正常访问。</p>
+          <label class="maint-confirm-check" for="maintStartNotify">
+            <input type="checkbox" id="maintStartNotify" checked>
+            <span>同时向订阅维护通知的用户发送邮件通知</span>
+          </label>
+          <div class="modal-actions">
+            <button class="btn ghost" type="button" id="maintStartCancel">取消</button>
+            <button class="btn primary-solid" type="button" id="maintStartConfirm">确认开启维护</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {# Gate 13C：结束维护模式确认弹窗（默认勾选发送恢复通知） #}
+    <div class="modal-mask" id="maintStopModal" hidden role="dialog" aria-modal="true" aria-labelledby="maintStopTitle">
+      <div class="modal-card modal-small">
+        <div class="modal-head">
+          <h2 id="maintStopTitle">结束系统维护模式</h2>
+          <button class="modal-close" type="button" id="maintStopClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="maint-confirm-text">结束后普通用户恢复访问，隧道重新放行接入，期望运行的种植任务将由对账器自动恢复。</p>
+          <label class="maint-confirm-check" for="maintStopNotify">
+            <input type="checkbox" id="maintStopNotify" checked>
+            <span>发送维护已恢复邮件通知</span>
+          </label>
+          <div class="modal-actions">
+            <button class="btn ghost" type="button" id="maintStopCancel">取消</button>
+            <button class="btn primary-solid" type="button" id="maintStopConfirm">确认结束维护</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
   {% endif %}
 </div>

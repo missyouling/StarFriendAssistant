@@ -82,6 +82,11 @@ DEFAULTS: dict[str, Any] = {
     "s3_path_style": True,
     "chat_retention_days": 3,
     "chat_cleanup_interval_days": 3,
+    # Gate 13C：系统维护模式（沿用 system_settings 持久化，不新增数据库迁移）
+    "maintenance_enabled": False,
+    "maintenance_resume_at": "",
+    "maintenance_message": "",
+    "maintenance_exempt_admin_device": True,
 }
 
 # Gate 14B：聊天清理保留天数白名单（1 / 3 / 7 / 30 天）
@@ -113,7 +118,8 @@ def normalize_cf_hours(value: Any) -> str:
     return ""
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
-             "cf_monitor_enabled", "s3_enabled", "s3_path_style"}
+             "cf_monitor_enabled", "s3_enabled", "s3_path_style",
+             "maintenance_enabled", "maintenance_exempt_admin_device"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
     "smtp_port": (1, 65535),
@@ -133,7 +139,7 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_app_password",
             "cf_monitor_user_agent", "cf_monitor_default_hours",
             "s3_provider", "s3_endpoint", "s3_region", "s3_bucket", "s3_access_key_id",
-            "s3_public_base_url"}
+            "s3_public_base_url", "maintenance_resume_at", "maintenance_message"}
 SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret",
                "cf_monitor_app_password", "cf_monitor_user_agent", "s3_secret_access_key")
 # Gate 12E.1：个别密钥字段的独立长度上限（默认 512）
@@ -156,6 +162,26 @@ ENV_FALLBACK = {
     "agc_api_base": "AGC_API_BASE",
     "agc_token_url": "AGC_TOKEN_URL",
 }
+
+
+# Gate 13C：维护预计恢复时间格式（接受 datetime-local / 空格分隔 / 带秒，统一为 YYYY-MM-DDTHH:MM）
+MAINTENANCE_RESUME_FORMATS = ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S",
+                              "%Y-%m-%d %H:%M:%S")
+
+
+def normalize_resume_at(value: Any) -> str:
+    """把预计恢复时间规范化为 `YYYY-MM-DDTHH:MM`；空串表示不设定；非法抛 ValueError。"""
+    from datetime import datetime
+
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return ""
+    for fmt in MAINTENANCE_RESUME_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%dT%H:%M")
+        except ValueError:
+            continue
+    raise ValueError("预计恢复时间格式应为 YYYY-MM-DDTHH:MM")
 
 
 def _to_bool(value: Any) -> bool:
@@ -303,6 +329,14 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     safe["s3_provider"] = str(eff.get("s3_provider") or "bitiful")
     safe["chat_retention_days"] = int(eff.get("chat_retention_days") or 3)
     safe["chat_cleanup_interval_days"] = int(eff.get("chat_cleanup_interval_days") or 3)
+    # Gate 13C：系统维护模式状态（estimated resume 同时返回 epoch 秒便于前端倒计时）
+    safe["maintenance_enabled"] = bool(eff.get("maintenance_enabled"))
+    safe["maintenance_resume_at"] = normalize_resume_at(eff.get("maintenance_resume_at") or "")
+    from . import maintenance as _maintenance
+
+    safe["maintenance_resume_ts"] = _maintenance.resume_ts(str(eff.get("maintenance_resume_at") or ""))
+    safe["maintenance_message"] = str(eff.get("maintenance_message") or "")
+    safe["maintenance_exempt_admin_device"] = bool(eff.get("maintenance_exempt_admin_device"))
     return safe
 
 
@@ -394,6 +428,10 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 text = text.rstrip("/")
             if key == "s3_provider" and text and text not in S3_PROVIDERS:
                 raise ValueError("S3 供应商预设仅支持内置列表")
+            if key == "maintenance_resume_at":
+                text = normalize_resume_at(text)
+            if key == "maintenance_message" and len(text) > 300:
+                raise ValueError("维护说明过长（最多 300 字）")
             cleaned[key] = text
     stamp = db.now()
     from . import crypto

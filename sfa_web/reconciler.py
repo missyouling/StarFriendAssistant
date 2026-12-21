@@ -107,6 +107,14 @@ def _try_resume(user_id: int, tasks: Any = None, *, reason: str = "timer") -> bo
     manager = _manager(tasks)
     if manager is None:
         return False
+    # Gate 13C：维护模式期间不对被拦截的账号自动拉起任务（保留 farm_desired_state，结束后自动恢复）
+    try:
+        from . import maintenance
+
+        if maintenance.blocked_user_id(int(user_id)):
+            return False
+    except Exception:  # noqa: BLE001
+        pass
     status = manager.status(user_id)
     if status.get("running"):
         record_success(user_id)
