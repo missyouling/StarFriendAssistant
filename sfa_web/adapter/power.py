@@ -31,6 +31,8 @@ class PowerManager:
         self.awake = awake
         self.asleep = False
         self.last_wake = 0.0
+        # Gate 12D：最近一次唤醒的元服务拉起结果（None=未尝试，True=成功，False=失败）
+        self.star_launch_ok: bool | None = None
 
     # ------------------------------------------------------------------ 基础动作
     def wake(self) -> bool:
@@ -76,9 +78,29 @@ class PowerManager:
             return False
 
     # ------------------------------------------------------------------ 组合动作
+    def _ensure_connection(self) -> bool:
+        """Gate 12D：唤醒前确保 tconn 会话就绪，避免首条命令撞上 Device not founded。"""
+        ensure = getattr(self.device, "ensure_connected", None)
+        if not callable(ensure):
+            return True
+        try:
+            ok = bool(ensure())
+        except Exception as exc:  # noqa: BLE001 - 连接确认失败仍继续尝试唤醒并告警
+            self.log(f"唤醒前 tconn 连接确认异常：{type(exc).__name__}: {exc}")
+            return False
+        if not ok:
+            self.log("唤醒前 tconn 连接确认未成功，将继续尝试唤醒并逐条记录结果。")
+        return ok
+
     def wake_and_unlock(self, *, star_bundle: str = "") -> bool:
         """亮屏 → 等一会 → 上滑 → 确认离开锁屏 → 可选拉起星空。"""
-        self.wake()
+        self.star_launch_ok = None
+        self._ensure_connection()
+        woke = self.wake()
+        if not woke:
+            # Gate 12D：首条 wakeup 遇到断连错误时先确保 tconn 再重跑一次唤醒
+            self._ensure_connection()
+            woke = self.wake()
         time.sleep(1.2)
         if self.is_locked():
             self.log("检测到锁屏，执行上滑解锁")
@@ -94,11 +116,18 @@ class PowerManager:
             time.sleep(1.0)
         if star_bundle:
             try:
-                self.device.command("shell", "aa", "start", "-b", star_bundle,
-                                    "-a", "EntryAbility", timeout=20)
+                output = self.device.command("shell", "aa", "start", "-b", star_bundle,
+                                             "-a", "EntryAbility", timeout=20)
+                text = str(output or "")
+                if "[fail]" in text.lower():
+                    self.star_launch_ok = False
+                    self.log(f"拉起星空未确认成功（输出含 [Fail]）：{text[:200]}")
+                else:
+                    self.star_launch_ok = True
             except Exception as exc:  # noqa: BLE001
+                self.star_launch_ok = False
                 self.log(f"拉起星空失败：{type(exc).__name__}: {exc}")
-        return not self.is_locked()
+        return (not self.is_locked()) and woke
 
     def emergency_sleep(self, *, close_star: bool = False, star_bundle: str = "",
                         timeout: float = 5.0) -> None:
@@ -154,7 +183,14 @@ class PowerManager:
         self._resume_awake()
         self.log("等待结束，开始唤醒手机")
         ok = self.wake_and_unlock(star_bundle=star_bundle)
-        self.log("唤醒完成" if ok else "唤醒后仍疑似锁屏，继续尝试")
+        if not ok:
+            self.log("唤醒未完成：仍疑似锁屏或亮屏命令未成功，后续流程将复核界面。")
+        elif star_bundle and self.star_launch_ok is False:
+            # Gate 12D：aa start 非 0 / 输出含 [Fail] 时绝不静默打「唤醒完成」
+            self.log("唤醒完成，但鸿蒙星空元服务未确认拉起（aa start 失败或输出含 [Fail]），"
+                     "后续进园将再次尝试拉起。")
+        else:
+            self.log("唤醒完成")
 
     # ------------------------------------------------------------------ 保活开关
     def _pause_awake(self) -> None:

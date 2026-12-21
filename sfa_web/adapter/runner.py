@@ -807,8 +807,29 @@ class TaskManager:
                 session.order_state = status
                 session.log(status)
 
+            def _is_order_view_unavailable(exc: BaseException) -> bool:
+                """Gate 12D：订单视图不可读（含未确认花园/气泡/入口）判定。"""
+                return any(base.__name__ in ("OrderViewUnavailable", "OrderEntryUnavailable")
+                           for base in type(exc).__mro__)
+
+            def ensure_star_foreground_for_orders() -> Any:
+                """Gate 12D：仅订单快路径 —— 复用常规进园方法确认/拉起鸿蒙星空前台。
+
+                与常规路径调用同一方法（prepare_order_garden → prepare_garden），
+                元服务已在前台时不会重复拉起；返回可用于订单识别的帧，失败返回 None。
+                """
+                prepare = getattr(runner, "prepare_order_garden", None)
+                if not callable(prepare):
+                    return None
+                session.log("仅订单快路径：复用常规进园流程确认鸿蒙星空前台（不在前台则拉起元服务）。")
+                try:
+                    return prepare()
+                except Exception as exc:  # noqa: BLE001 - 拉起失败交给后续按节拍重试
+                    session.log(f"仅订单快路径拉起鸿蒙星空失败：{type(exc).__name__}: {exc}")
+                    return None
+
             def service_orders(*, prepare: bool = False, image: Any = None,
-                               started: Any = None) -> None:
+                               started: Any = None, recover_foreground: bool = False) -> None:
                 nonlocal orders, orders_error_logged
                 manual = session.order_count_requested.is_set()
                 if manual:
@@ -825,24 +846,43 @@ class TaskManager:
                 if not manual and time.monotonic() < due:
                     return
                 order_started = time.monotonic()
-                try:
-                    if (manual or prepare) and hasattr(runner, "prepare_order_garden"):
-                        # 手动清点或等待期临时唤醒后：先重新进园确认，再用该帧做订单识别
-                        image = runner.prepare_order_garden()
-                        started = getattr(runner, "last_capture_started", None)
-                    # 否则复用调用方传入的上一帧（对照 origin/main finish_farm_cycle：
-                    # 收种刚截过的图直接喂给订单识别，不再额外花一次 5G 截图 ~7.5 秒）。
-                    orders.step(
-                        image, started, manual=manual,
-                        can_submit=lambda: order_auto_submit and not session.stop.is_set())
-                    session.log(f"花园订单巡检耗时 {time.monotonic() - order_started:.1f} 秒"
-                                f"（{'重新进园' if (manual or prepare) else '复用当前帧' if image is not None else '新截图'}）。")
-                except Exception as exc:  # noqa: BLE001 - 订单失败按节拍重试
-                    session.log(f"花园订单：{type(exc).__name__}: {exc}")
+                attempts = 2 if recover_foreground else 1
+                for attempt in range(attempts):
+                    reentered = manual or prepare
                     try:
-                        orders.due = time.monotonic() + max(10.0, ORDER_POLL_SECONDS)
-                    except Exception:  # noqa: BLE001
-                        pass
+                        if reentered and hasattr(runner, "prepare_order_garden"):
+                            # 手动清点或等待期临时唤醒后：先重新进园确认，再用该帧做订单识别
+                            image = runner.prepare_order_garden()
+                            started = getattr(runner, "last_capture_started", None)
+                        # 否则复用调用方传入的上一帧（对照 origin/main finish_farm_cycle：
+                        # 收种刚截过的图直接喂给订单识别，不再额外花一次 5G 截图 ~7.5 秒）。
+                        orders.step(
+                            image, started, manual=manual,
+                            can_submit=lambda: order_auto_submit and not session.stop.is_set())
+                        session.log(f"花园订单巡检耗时 {time.monotonic() - order_started:.1f} 秒"
+                                    f"（{'重新进园' if reentered else '复用当前帧' if image is not None else '新截图'}）。")
+                        return
+                    except Exception as exc:  # noqa: BLE001 - 订单失败按节拍重试
+                        # Gate 12D：仅订单快路径下首次遇到 OrderViewUnavailable（星空不在前台/被遮挡），
+                        # 复用常规进园方法拉起元服务后立即重试一次，避免 10 秒复查死循环。
+                        if (recover_foreground and attempt + 1 < attempts
+                                and _is_order_view_unavailable(exc)):
+                            session.log(f"花园订单：{type(exc).__name__}: {exc}；"
+                                        f"鸿蒙星空可能不在前台，拉起元服务后重试一次。")
+                            recovered = ensure_star_foreground_for_orders()
+                            if recovered is not None:
+                                image = recovered
+                                started = getattr(runner, "last_capture_started", None)
+                                continue
+                            # 拉起失败：不再二次重试同一帧，按节拍等下次复查
+                            session.log("仅订单快路径拉起鸿蒙星空未确认成功，按节拍等待下次复查。")
+                        else:
+                            session.log(f"花园订单：{type(exc).__name__}: {exc}")
+                        try:
+                            orders.due = time.monotonic() + max(10.0, ORDER_POLL_SECONDS)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return
 
             # Gate 9D 第二层：仅「用户手动停止 / 隧道彻底断联 / 致命配置错误」不可自愈；
             # 其余页面/识别/批次/操作异常在 auto_recover=True 时统一重启元服务 + 清 pending 兜底。
@@ -999,8 +1039,29 @@ class TaskManager:
                     left_text = "未知" if crop_left_now is None else f"{crop_left_now:.0f} 秒"
                     session.log(f"本次仅订单到期（作物剩余 {left_text} > {ORDER_ONLY_SKIP_CROP_SECONDS:.0f} 秒），"
                                 "跳过地块检测/抽查/倒计时全盘巡检，只执行订单提交与倒计时刷新。")
+                    # Gate 12D：仅订单快路径进入订单巡检前确认鸿蒙星空在前台；
+                    # 不在前台才复用常规进园方法拉起元服务（已在前台保持零额外操作）。
+                    order_prepare = woke_star_closed
+                    order_image = None
+                    order_started = None
+                    star_ready = True
+                    foreground_query = getattr(device, "foreground_bundles", None)
+                    if callable(foreground_query):
+                        try:
+                            star_ready = star_bundle in foreground_query()
+                        except Exception as exc:  # noqa: BLE001 - 前台确认失败按不在前台处理
+                            session.log(f"仅订单快路径前台确认未成功：{type(exc).__name__}: {exc}；"
+                                        "将复用常规进园流程确认并拉起鸿蒙星空。")
+                            star_ready = False
+                    if not star_ready:
+                        session.log("仅订单快路径：鸿蒙星空不在前台，自动拉起元服务后再执行订单巡检。")
+                        order_image = ensure_star_foreground_for_orders()
+                        if order_image is not None:
+                            order_started = getattr(runner, "last_capture_started", None)
+                            order_prepare = False
                     try:
-                        service_orders(prepare=woke_star_closed)
+                        service_orders(prepare=order_prepare, image=order_image,
+                                       started=order_started, recover_foreground=True)
                     except Exception as exc:  # noqa: BLE001
                         session.log(f"本轮订单检查异常：{type(exc).__name__}: {exc}")
                     harvested, planted = 0, 0

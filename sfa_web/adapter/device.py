@@ -161,7 +161,14 @@ class Device:
     # 以及 rc=0 但 stdout 含 `[Fail]` 的情形。
     _RECONNECT_HINTS = ("need connect-key", "device not founded", "device not found",
                         "connect failed", "offline", "device not founded or connected",
-                        "please confirm a device", "target not found", "[fail]")
+                        "not connected", "please confirm a device", "target not found",
+                        "[fail]")
+
+    @classmethod
+    def _is_connection_loss(cls, text: str) -> bool:
+        """Gate 12D：统一断连特征判定（忽略大小写，覆盖 device not founded/found/not connected）。"""
+        low = (text or "").lower()
+        return any(hint in low for hint in cls._RECONNECT_HINTS)
 
     def _port_listening(self) -> bool:
         """当前隧道端口是否在监听：只有隧道在线才值得重连。"""
@@ -176,7 +183,7 @@ class Device:
             probe.settimeout(1.0)
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
-    def _reconnect_locked(self) -> bool:
+    def _reconnect_locked(self, note: str = "") -> bool:
         """受锁保护的一次透明重连：tconn + 通道探针（connect(verify_screenshot=False)）。
 
         同一 Device 实例的并发命令（主线程 / ScreenAwake 线程）通过 RLock 串行；
@@ -200,7 +207,7 @@ class Device:
         guard.active = True
         try:
             with lock:
-                self._note(f"检测到连接失效，自动重连 {self.address}")
+                self._note(note or f"检测到连接失效，自动重连 {self.address}")
                 self.connect(verify_screenshot=False)
                 return True
         except Exception as exc:  # noqa: BLE001 - 重连失败交给上层按原错误处理
@@ -220,10 +227,18 @@ class Device:
         """检测到连接失效且隧道端口在监听时，补一次受锁保护的 tconn + 通道探针。"""
         if not self.address:
             return False
-        low = (output or "").lower()
-        if not any(hint in low for hint in self._RECONNECT_HINTS):
+        if not self._is_connection_loss(output):
             return False
         return self._reconnect_locked()
+
+    def ensure_connected(self) -> bool:
+        """Gate 12D：唤醒等关键流程前置调用——确保 hdc 会话表里已有当前目标（tconn + 探针）。
+
+        tconn 幂等；失败返回 False 交给调用方记录明确告警，绝不静默当作已连通。
+        """
+        if not self.address:
+            return False
+        return self._reconnect_locked(f"唤醒/关键流程前确认 tconn 连接 {self.address}")
 
     def command(self, *args, timeout: float = 25, check_output: bool = True,
                 executable: str | None = None, _retry: bool = True) -> str:
@@ -260,9 +275,12 @@ class Device:
         if re.search(r"\bConnect server failed\b", output, re.I):
             raise HdcServerUnavailable(detail)
         # Gate 10B：rc=0 但 stdout 含 `[Fail]` 也判为失败（并触发一次透明重连重试）
+        # Gate 12D：即使不带 `[Fail]` 前缀，命中 device not founded / not connected 也立即重连重试。
         stdout_fail = "[fail]" in (stdout_text or "").lower()
+        connection_lost = self._is_connection_loss(output)
         failed = (bool(proc.returncode)
                   or stdout_fail
+                  or connection_lost
                   or bool(check_output and ERROR_WORDS.search(
                       re.sub("No Error", "", output, flags=re.I)))
                   or _channel_pending(output))
