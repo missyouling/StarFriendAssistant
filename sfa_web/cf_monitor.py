@@ -35,13 +35,20 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-# 四条线路：字段名 → 默认显示名（/api/config 的 custom_*_name 可覆盖，但本代理不额外请求 config）
-PING_CHANNELS: tuple[tuple[str, str, str], ...] = (
-    ("ct", "电信", "ping_ct"),
-    ("cu", "联通", "ping_cu"),
-    ("cm", "移动", "ping_cm"),
-    ("bd", "BGP", "ping_bd"),
+# 四条线路：key → 默认显示名 → 候选字段（Gate 12E.1：BGP 兼容 ping_bd 与 ping_bgp）
+PING_CHANNELS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("ct", "电信", ("ping_ct",)),
+    ("cu", "联通", ("ping_cu",)),
+    ("cm", "移动", ("ping_cm",)),
+    ("bd", "BGP", ("ping_bd", "ping_bgp")),
 )
+# 丢包字段别名（与 Ping 对齐：BGP 兼容 loss_bd / loss_bgp）
+LOSS_CHANNELS: dict[str, tuple[str, ...]] = {
+    "ct": ("loss_ct",),
+    "cu": ("loss_cu",),
+    "cm": ("loss_cm",),
+    "bd": ("loss_bd", "loss_bgp"),
+}
 
 _cache: dict[tuple[str, str, str], dict[str, Any]] = {}
 _cache_lock = threading.Lock()
@@ -58,6 +65,7 @@ def _config() -> dict[str, Any]:
     base = str(eff.get("cf_monitor_base_url") or "").strip().rstrip("/")
     server_id = str(eff.get("cf_monitor_server_id") or "").strip()
     password = str(eff.get("cf_monitor_app_password") or "")
+    user_agent = str(eff.get("cf_monitor_user_agent") or "").strip()
     enabled = bool(eff.get("cf_monitor_enabled"))
     default_hours = system_settings.normalize_cf_hours(eff.get("cf_monitor_default_hours")) or "0.167"
     return {
@@ -65,14 +73,16 @@ def _config() -> dict[str, Any]:
         "base_url": base,
         "server_id": server_id,
         "password": password,
+        "user_agent": user_agent,
         "default_hours": default_hours,
     }
 
 
-def _fetch_json(url: str, *, password: str = "", timeout: float = UPSTREAM_TIMEOUT) -> Any:
+def _fetch_json(url: str, *, password: str = "", user_agent: str = "",
+                timeout: float = UPSTREAM_TIMEOUT) -> Any:
     headers = {
         "Accept": "application/json",
-        "User-Agent": USER_AGENT,
+        "User-Agent": (user_agent or "").strip() or USER_AGENT,
     }
     if password:
         headers["X-App-Password"] = password
@@ -84,6 +94,21 @@ def _fetch_json(url: str, *, password: str = "", timeout: float = UPSTREAM_TIMEO
         # Cloudflare 挑战页 / HTML 错误页：不是合法 JSON
         raise ValueError("上游返回了 HTML 页面（可能被 Cloudflare 挑战拦截或需要 App 访问密码）")
     return json.loads(text)
+
+
+def _friendly_error(exc: BaseException) -> str:
+    """Gate 12E.1：统一错误文案（单一「连接失败：」前缀，403 给出 Cloudflare 安全规则提示）。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        if code == 403:
+            return "连接失败：HTTP 403（若上游开启了 Cloudflare 安全规则，请填写后台的「自定义 UA」）"
+        reason = str(getattr(exc, "reason", "") or "").strip()
+        detail = f" {reason}" if reason else ""
+        return f"连接失败：HTTP {code}{detail}"[:200]
+    text = str(exc)
+    if text.startswith("连接失败："):
+        return text[:200]
+    return f"连接失败：{type(exc).__name__}: {text[:160]}"
 
 
 def _as_number(value: Any) -> float | None:
@@ -113,30 +138,62 @@ def _parse_load(value: Any) -> list[float | None]:
     return [None, None, None]
 
 
-def _parse_ping(row: dict[str, Any], key: str) -> dict[str, Any]:
+def _pick_field(row: dict[str, Any], fields: tuple[str, ...]) -> tuple[bool, Any]:
+    """Gate 12E.1：从候选字段中优先取非缺失项（数字 / 0 / null）；false 与缺失视为未开启。
+
+    返回 (found, raw)：found=False 表示该通道未开启/无字段。
+    优先顺序：有效数字（含 0）> null（超时）> false/缺失。
+    """
+    timeout_seen = False
+    for field in fields:
+        if field not in row:
+            continue
+        raw = row.get(field)
+        if raw is False:
+            continue
+        if raw is None:
+            timeout_seen = True
+            continue
+        if isinstance(raw, str) and raw.strip().lower() in ("false", ""):
+            continue
+        if isinstance(raw, str) and raw.strip().lower() == "null":
+            timeout_seen = True
+            continue
+        if _as_number(raw) is not None:
+            return True, raw
+    if timeout_seen:
+        return True, None
+    return False, None
+
+
+def _parse_ping(row: dict[str, Any], fields: tuple[str, ...] | str) -> dict[str, Any]:
     """三态解析：false/缺失 → enabled=False；null → value=None,enabled=True；数字（含 0）→ value=float。"""
-    if key not in row:
-        return {"enabled": False, "value": None}
-    raw = row.get(key)
-    if raw is False:
+    names = (fields,) if isinstance(fields, str) else tuple(fields)
+    found, raw = _pick_field(row, names)
+    if not found:
         return {"enabled": False, "value": None}
     if raw is None:
         return {"enabled": True, "value": None}
-    if isinstance(raw, str) and raw.strip().lower() in ("false", ""):
-        return {"enabled": False, "value": None}
-    if isinstance(raw, str) and raw.strip().lower() == "null":
-        return {"enabled": True, "value": None}
     number = _as_number(raw)
     if number is None:
-        return {"enabled": False, "value": None}
+        return {"enabled": True, "value": None}
     return {"enabled": True, "value": number}
 
 
 def _normalize_ping_fields(row: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for key, label, field in PING_CHANNELS:
-        parsed = _parse_ping(row, field)
+    for key, label, fields in PING_CHANNELS:
+        parsed = _parse_ping(row, fields)
         out[key] = {"label": label, "enabled": parsed["enabled"], "value": parsed["value"]}
+    return out
+
+
+def _normalize_loss_fields(row: dict[str, Any]) -> dict[str, float | None]:
+    """Gate 12E.1：丢包字段（BGP 兼容 loss_bd / loss_bgp），未开启返回 None。"""
+    out: dict[str, float | None] = {}
+    for key, fields in LOSS_CHANNELS.items():
+        parsed = _parse_ping(row, fields)
+        out[key] = parsed["value"] if parsed["enabled"] else None
     return out
 
 
@@ -145,6 +202,7 @@ def _normalize_snapshot(server: dict[str, Any]) -> dict[str, Any]:
     last_updated = server.get("last_updated") or server.get("timestamp") or 0
     updated_ms = int(_as_number(last_updated) or 0)
     ping = _normalize_ping_fields(server)
+    loss = _normalize_loss_fields(server)
     return {
         "name": str(server.get("name") or ""),
         "cpu_pct": _as_number(server.get("cpu")),
@@ -157,6 +215,7 @@ def _normalize_snapshot(server: dict[str, Any]) -> dict[str, Any]:
         "net_rx": _as_number(server.get("net_rx")) or 0.0,
         "net_tx": _as_number(server.get("net_tx")) or 0.0,
         "ping": ping,
+        "loss": loss,
         "updated_at": updated_ms // 1000 if updated_ms > 10**12 else updated_ms,
         "updated_ms": updated_ms,
     }
@@ -165,7 +224,7 @@ def _normalize_snapshot(server: dict[str, Any]) -> dict[str, Any]:
 def _normalize_history(rows: Any) -> dict[str, Any]:
     """历史序列归一化：时间戳 + 负载 1/5/15 + 四网 Ping（三态）。"""
     items: list[dict[str, Any]] = []
-    ping_enabled = {key: False for key, _, _ in PING_CHANNELS}
+    ping_enabled = {key: False for key, _, _fields in PING_CHANNELS}
     if isinstance(rows, dict):
         # 兼容旧文档 {columns, rows} 包装
         raw_rows = rows.get("rows") or []
@@ -187,11 +246,12 @@ def _normalize_history(rows: Any) -> dict[str, Any]:
             "ts": ts,
             "load": load,
             "ping": {key: ping[key]["value"] for key in ping_enabled},
+            "loss": _normalize_loss_fields(row),
         })
     items.sort(key=lambda item: item["ts"])
     legend = [
         {"key": key, "label": label, "enabled": ping_enabled[key]}
-        for key, label, _ in PING_CHANNELS
+        for key, label, _fields in PING_CHANNELS
     ]
     return {"points": items, "ping_legend": legend}
 
@@ -228,8 +288,10 @@ def fetch_payload(hours: str = "", *, now: float | None = None) -> dict[str, Any
 
     server_url, history_url = _upstream_urls(cfg, requested)
     try:
-        server_raw = _fetch_json(server_url, password=cfg["password"])
-        history_raw = _fetch_json(history_url, password=cfg["password"])
+        server_raw = _fetch_json(server_url, password=cfg["password"],
+                                 user_agent=cfg["user_agent"])
+        history_raw = _fetch_json(history_url, password=cfg["password"],
+                                  user_agent=cfg["user_agent"])
         if not isinstance(server_raw, dict):
             raise ValueError("上游 /api/server 返回格式异常")
         snapshot = _normalize_snapshot(server_raw)
@@ -258,7 +320,7 @@ def fetch_payload(hours: str = "", *, now: float | None = None) -> dict[str, Any
             "hours": requested,
             "hours_label": system_settings.CF_HOURS_LABELS.get(requested, requested),
             "stale": False,
-            "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+            "error": _friendly_error(exc),
             "snapshot": None,
             "history": {"points": [], "ping_legend": []},
         }
@@ -275,14 +337,16 @@ def test_connection(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     server_url, history_url = _upstream_urls(cfg, cfg["default_hours"])
     started = time.monotonic()
     try:
-        server_raw = _fetch_json(server_url, password=cfg["password"])
+        server_raw = _fetch_json(server_url, password=cfg["password"],
+                                 user_agent=cfg["user_agent"])
         if not isinstance(server_raw, dict):
             raise ValueError("/api/server 返回格式异常")
-        history_raw = _fetch_json(history_url, password=cfg["password"])
+        history_raw = _fetch_json(history_url, password=cfg["password"],
+                                  user_agent=cfg["user_agent"])
         if not isinstance(history_raw, list | dict):
             raise ValueError("/api/history/all 返回格式异常")
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "msg": f"连接失败：{type(exc).__name__}: {str(exc)[:200]}"}
+        return {"ok": False, "msg": _friendly_error(exc)}
     latency_ms = int((time.monotonic() - started) * 1000)
     points = history_raw.get("rows") if isinstance(history_raw, dict) else history_raw
     return {

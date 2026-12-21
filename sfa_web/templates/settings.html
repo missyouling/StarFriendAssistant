@@ -504,6 +504,12 @@
           <span class="tip" id="cfPasswordHint">未配置访问密码（非空时以 X-App-Password 请求头发送）</span>
         </div>
         <div class="settings-field">
+          <label for="a-cf-user-agent">自定义 UA（可选，用于通过 Cloudflare 安全规则）</label>
+          <input id="a-cf-user-agent" type="password" placeholder="留空沿用默认浏览器 UA"
+                 autocomplete="new-password" spellcheck="false" maxlength="128">
+          <span class="tip" id="cfUserAgentHint">未配置自定义 UA（将使用默认浏览器 UA）</span>
+        </div>
+        <div class="settings-field">
           <label for="a-cf-default-hours">默认时间窗</label>
           <select id="a-cf-default-hours" class="mono">
             <option value="0.167">10分钟</option>

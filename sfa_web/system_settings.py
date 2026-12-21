@@ -65,6 +65,7 @@ DEFAULTS: dict[str, Any] = {
     "cf_monitor_base_url": "",
     "cf_monitor_server_id": "",
     "cf_monitor_app_password": "",
+    "cf_monitor_user_agent": "",
     "cf_monitor_default_hours": "0.167",
 }
 
@@ -104,8 +105,11 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
             "agc_resign_cmd", "agc_api_base", "agc_token_url",
             "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_app_password",
-            "cf_monitor_default_hours"}
-SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret", "cf_monitor_app_password")
+            "cf_monitor_user_agent", "cf_monitor_default_hours"}
+SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret",
+               "cf_monitor_app_password", "cf_monitor_user_agent")
+# Gate 12E.1：个别密钥字段的独立长度上限（默认 512）
+SECRET_MAX_LEN = {"cf_monitor_user_agent": 128}
 # 环境变量兜底（历史部署/容器 .env 兼容）
 ENV_FALLBACK = {
     "vlm_base_url": "SFA_VLM_BASE_URL",
@@ -243,6 +247,9 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     cf_password = str(eff.get("cf_monitor_app_password") or "")
     safe["cf_monitor_has_app_password"] = bool(cf_password)
     safe["cf_monitor_app_password_masked"] = mask_secret(cf_password)
+    cf_user_agent = str(eff.get("cf_monitor_user_agent") or "")
+    safe["cf_monitor_has_user_agent"] = bool(cf_user_agent)
+    safe["cf_monitor_user_agent_masked"] = mask_secret(cf_user_agent)
     safe["cf_monitor_default_hours"] = normalize_cf_hours(eff.get("cf_monitor_default_hours")) or "0.167"
     safe["cf_monitor_configured"] = bool(
         eff.get("cf_monitor_enabled")
@@ -263,8 +270,11 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
             text = "" if raw is None else str(raw).strip()
             if not text:
                 continue  # 留空提交不覆盖原密钥
-            if len(text) > 512:
-                raise ValueError(f"{key} 过长")
+            max_len = SECRET_MAX_LEN.get(key, 512)
+            if len(text) > max_len:
+                raise ValueError(f"{key} 过长（最长 {max_len} 位）")
+            if key == "cf_monitor_user_agent" and any(ch in text for ch in ("\r", "\n")):
+                raise ValueError("自定义 UA 不能包含换行符")
             cleaned[key] = text
             continue
         if key in BOOL_KEYS:

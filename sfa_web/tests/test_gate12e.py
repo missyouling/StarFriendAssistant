@@ -369,3 +369,171 @@ def test_repo_has_no_hardcoded_private_monitor_domain_or_node_uuid():
                 if needle in text:
                     hits.append(f"{path.relative_to(ROOT)}: {needle}")
     assert hits == [], f"仓库出现硬编码的私有监控配置：{hits}"
+
+
+# ================================================================ Gate 12E.1：自定义 UA / 403 文案 / BGP 字段兼容
+def test_cf_user_agent_encrypted_masked_and_blank_keeps_old(client, helpers):
+    _register(client, helpers, "g12e-ua@example.com")
+    _make_admin("g12e-ua@example.com")
+    cf_monitor.clear_cache()
+    ua = "Mozilla/5.0 (X11; Linux x86_64) MonitorProbe/1.0"
+    saved = client.patch("/api/v1/admin/settings", json={
+        "cf_monitor_enabled": True,
+        "cf_monitor_base_url": TEST_BASE,
+        "cf_monitor_server_id": TEST_NODE,
+        "cf_monitor_user_agent": ua,
+    }).json()
+    assert saved["ok"] is True, saved
+    settings = saved["settings"]
+    # 不回显明文：掩码 + has_* 标记
+    assert "cf_monitor_user_agent" not in settings
+    assert settings["cf_monitor_has_user_agent"] is True
+    assert settings["cf_monitor_user_agent_masked"] == "Moz****/1.0"
+    assert ua not in json.dumps(saved, ensure_ascii=False)
+    assert settings["cf_monitor_configured"] is True
+    # 数据库里是 enc:v1: 密文
+    row = db.q1("SELECT value FROM system_settings WHERE key = 'cf_monitor_user_agent'")
+    assert row["value"].startswith(crypto.PREFIX)
+    assert crypto.decrypt(row["value"]) == ua
+    # 留空提交不覆盖已有值
+    client.patch("/api/v1/admin/settings", json={"cf_monitor_user_agent": ""})
+    row2 = db.q1("SELECT value FROM system_settings WHERE key = 'cf_monitor_user_agent'")
+    assert crypto.decrypt(row2["value"]) == ua
+    # 超过 128 位被拒
+    too_long = client.patch("/api/v1/admin/settings", json={"cf_monitor_user_agent": "A" * 129})
+    assert too_long.status_code == 400
+    # 含换行被拒
+    newline = client.patch("/api/v1/admin/settings", json={"cf_monitor_user_agent": "UA\nX-Evil: 1"})
+    assert newline.status_code == 400
+
+
+def test_cf_user_agent_sent_to_upstream_and_default_fallback(client, helpers, monkeypatch):
+    _register(client, helpers, "g12e-ua-send@example.com", bind=True)
+    cf_monitor.clear_cache()
+    _configure()
+    custom_ua = "CustomProbe/9.9 (+https://example.test)"
+    seen: list[dict] = []
+    captured: dict[str, dict] = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured[request.full_url] = dict(request.header_items())
+        seen.append(dict(request.header_items()))
+
+        class _Resp:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *a):
+                return False
+
+            def read(self_inner):
+                return json.dumps(SERVER_SAMPLE if "/api/server" in request.full_url
+                                  else HISTORY_SAMPLE).encode()
+
+        return _Resp()
+
+    monkeypatch.setattr(cf_monitor.urllib.request, "urlopen", fake_urlopen)
+    # 未配置自定义 UA → 默认 UA
+    body = cf_monitor.fetch_payload("")
+    assert body["enabled"] is True
+    assert all(h.get("User-agent") == cf_monitor.USER_AGENT for h in seen), seen
+    # 配置自定义 UA → 两个接口都携带该 UA
+    seen.clear()
+    captured.clear()
+    cf_monitor.clear_cache()
+    system_settings.update({"cf_monitor_user_agent": custom_ua})
+    body2 = cf_monitor.fetch_payload("")
+    assert body2["enabled"] is True
+    assert len(seen) == 2 and all(h.get("User-agent") == custom_ua for h in seen), seen
+    assert sum("/api/server" in u for u in captured) == 1
+    assert sum("/api/history/all" in u for u in captured) == 1
+
+
+def test_cf_ping_bgp_alias_parsed_both_field_names(client, helpers, monkeypatch):
+    _register(client, helpers, "g12e-bgp@example.com", bind=True)
+    cf_monitor.clear_cache()
+    _configure()
+    # 1) 新版字段 ping_bgp / loss_bgp
+    server_bgp = dict(SERVER_SAMPLE)
+    server_bgp.pop("ping_bd", None)
+    server_bgp["ping_bgp"] = 57
+    server_bgp["loss_bgp"] = 0
+    history_bgp = [
+        {"timestamp": 1737638400000, "cpu": 20.0, "load_avg": "0.5 0.4 0.3",
+         "ping_ct": 100, "ping_cu": 90, "ping_cm": 80, "ping_bgp": 57, "loss_bgp": 0},
+        {"timestamp": 1737638460000, "cpu": 21.0, "load_avg": "0.6 0.5 0.4",
+         "ping_ct": 101, "ping_cu": 91, "ping_cm": 81, "ping_bgp": None, "loss_bgp": 100},
+    ]
+    monkeypatch.setattr(cf_monitor, "_fetch_json", lambda url, **kw: (
+        server_bgp if "/api/server" in url else history_bgp))
+    body = client.get("/api/monitor/cf").json()
+    snap = body["snapshot"]
+    assert snap["ping"]["bd"]["enabled"] is True and snap["ping"]["bd"]["value"] == 57.0
+    assert snap["ping"]["bd"]["label"] == "BGP"
+    assert snap["loss"]["bd"] == 0.0
+    legend = {item["key"]: item for item in body["history"]["ping_legend"]}
+    assert legend["bd"]["enabled"] is True
+    pts = body["history"]["points"]
+    assert pts[0]["ping"]["bd"] == 57.0 and pts[1]["ping"]["bd"] is None
+    assert pts[1]["loss"]["bd"] == 100.0
+
+    # 2) 旧字段 ping_bd 仍然可用
+    cf_monitor.clear_cache()
+    monkeypatch.setattr(cf_monitor, "_fetch_json", lambda url, **kw: (
+        SERVER_SAMPLE if "/api/server" in url else HISTORY_SAMPLE))
+    body_old = client.get("/api/monitor/cf").json()
+    assert body_old["snapshot"]["ping"]["bd"]["enabled"] is False
+    # 3) 两种字段同时存在：优先非缺失项（ping_bgp 有值优先于 ping_bd=false）
+    both = dict(SERVER_SAMPLE)
+    both["ping_bgp"] = 66
+    cf_monitor.clear_cache()
+    monkeypatch.setattr(cf_monitor, "_fetch_json", lambda url, **kw: (
+        both if "/api/server" in url else HISTORY_SAMPLE))
+    body_both = client.get("/api/monitor/cf").json()
+    assert body_both["snapshot"]["ping"]["bd"]["value"] == 66.0
+
+
+def test_cf_403_error_message_single_prefix_and_friendly_hint(client, helpers, monkeypatch):
+    _register(client, helpers, "g12e-403@example.com")
+    _make_admin("g12e-403@example.com")
+    cf_monitor.clear_cache()
+    _configure()
+
+    def raise_403(*args, **kwargs):
+        raise cf_monitor.urllib.error.HTTPError(
+            TEST_BASE + "/api/server?id=x", 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(cf_monitor, "_fetch_json", raise_403)
+    # 测试连接：单一「连接失败：」前缀 + 403 友好提示
+    result = client.post("/api/v1/admin/settings/cf/test", json={}).json()
+    assert result["ok"] is False
+    msg = result["msg"]
+    assert msg.count("连接失败") == 1, msg
+    assert "HTTP 403" in msg and "自定义 UA" in msg, msg
+    assert "连接失败：连接失败" not in msg
+    # 代理无缓存时 error 字段同样只有单一前缀
+    body = client.get("/api/monitor/cf").json()
+    assert body["enabled"] is True and body["snapshot"] is None
+    assert body["error"].count("连接失败") == 1 and "自定义 UA" in body["error"]
+    # 其他 HTTP 错误保留状态码且不重复前缀
+    def raise_500(*args, **kwargs):
+        raise cf_monitor.urllib.error.HTTPError(
+            TEST_BASE + "/api/server?id=x", 500, "Internal Server Error", {}, None)
+
+    cf_monitor.clear_cache()
+    monkeypatch.setattr(cf_monitor, "_fetch_json", raise_500)
+    res500 = client.post("/api/v1/admin/settings/cf/test", json={}).json()
+    assert res500["msg"].count("连接失败") == 1 and "HTTP 500" in res500["msg"], res500["msg"]
+
+
+def test_settings_page_has_cf_user_agent_field(client, helpers):
+    _register(client, helpers, "g12e-ua-set@example.com")
+    _make_admin("g12e-ua-set@example.com")
+    html = client.get("/app/settings").text
+    assert 'id="a-cf-user-agent"' in html
+    assert "自定义 UA" in html and "Cloudflare 安全规则" in html
+    assert 'id="cfUserAgentHint"' in html
+    js = _static("settings.js")
+    for token in ("a-cf-user-agent", "cf_monitor_user_agent", "cf_monitor_has_user_agent",
+                  "cf_monitor_user_agent_masked", "cfUserAgentHint"):
+        assert token in js, f"settings.js 缺少自定义 UA 逻辑 {token}"

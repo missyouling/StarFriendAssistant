@@ -440,6 +440,7 @@
     if ($('a-cf-base-url')) { $('a-cf-base-url').value = s.cf_monitor_base_url || ''; }
     if ($('a-cf-server-id')) { $('a-cf-server-id').value = s.cf_monitor_server_id || ''; }
     if ($('a-cf-app-password')) { $('a-cf-app-password').value = ''; }
+    if ($('a-cf-user-agent')) { $('a-cf-user-agent').value = ''; }
     if ($('a-cf-default-hours')) {
       $('a-cf-default-hours').value = s.cf_monitor_default_hours || '0.167';
     }
@@ -448,6 +449,12 @@
       hint.textContent = s.cf_monitor_has_app_password
         ? ('已配置访问密码：' + (s.cf_monitor_app_password_masked || '****') + '（留空保持不变）')
         : '未配置访问密码（非空时以 X-App-Password 请求头发送）';
+    }
+    var uaHint = $('cfUserAgentHint');
+    if (uaHint) {
+      uaHint.textContent = s.cf_monitor_has_user_agent
+        ? ('已配置自定义 UA：' + (s.cf_monitor_user_agent_masked || '****') + '（留空保持不变）')
+        : '未配置自定义 UA（将使用默认浏览器 UA）';
     }
     var configured = !!s.cf_monitor_configured;
     var enabled = !!s.cf_monitor_enabled;
@@ -698,6 +705,7 @@
     bindAutoField('a-cf-base-url', 'cf_monitor_base_url', 'text');
     bindAutoField('a-cf-server-id', 'cf_monitor_server_id', 'text');
     bindAutoField('a-cf-app-password', 'cf_monitor_app_password', 'secret');
+    bindAutoField('a-cf-user-agent', 'cf_monitor_user_agent', 'secret');
     bindAutoField('a-cf-default-hours', 'cf_monitor_default_hours', 'text');
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
