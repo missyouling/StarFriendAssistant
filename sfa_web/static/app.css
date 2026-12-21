@@ -2857,3 +2857,204 @@ a.btn:hover { text-decoration: none; }
   color: var(--label-secondary);
   overflow-wrap: anywhere;
 }
+
+/* ==========================================================================
+   Gate 12E · CF-Server-Monitor 监控接入（负载 / Ping 双交互图 + CPU/网络/负载 3 卡）
+   配色：1分 青绿 / 5分 粉红 / 15分 紫罗兰；电信 珊瑚红 / 联通 琥珀黄 / 移动 天蓝 / BGP 紫罗兰
+   三主题自适应：曲线色为固定语义色，网格/坐标轴/浮层全部走主题变量。
+   ========================================================================== */
+:root {
+  --cf-load1: #2DD4BF;
+  --cf-load5: #F472B6;
+  --cf-load15: #A78BFA;
+  --cf-ct: #FB7185;
+  --cf-cu: #FBBF24;
+  --cf-cm: #38BDF8;
+  --cf-bd: #A78BFA;
+}
+[data-theme="daylight"] {
+  --cf-load1: #0D9488;
+  --cf-load5: #DB2777;
+  --cf-load15: #7C3AED;
+  --cf-ct: #E11D48;
+  --cf-cu: #B45309;
+  --cf-cm: #0284C7;
+  --cf-bd: #7C3AED;
+}
+
+.cf-plots[hidden], #legacyMonitorPlots[hidden] { display: none !important; }
+.kpi-cf[hidden], .kpi-legacy[hidden] { display: none !important; }
+
+.cf-range-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+}
+.cf-range-pills[hidden] { display: none !important; }
+.cf-range-pill {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--label-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .15s ease, color .15s ease;
+}
+.cf-range-pill:hover { color: var(--label); }
+.cf-range-pill.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  .cf-range-pills { flex-wrap: wrap; }
+}
+
+.plot-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--label-secondary);
+}
+.plot-legend[hidden] { display: none; }
+.legend-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.legend-dot[hidden] { display: none !important; }
+.legend-dot i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.dot-load1 { background: var(--cf-load1); }
+.dot-load5 { background: var(--cf-load5); }
+.dot-load15 { background: var(--cf-load15); }
+.dot-ct { background: var(--cf-ct); }
+.dot-cu { background: var(--cf-cu); }
+.dot-cm { background: var(--cf-cm); }
+.dot-bd { background: var(--cf-bd); }
+
+.chart-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.chart-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 160px;
+  touch-action: pan-y;
+}
+.chart-tip {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  z-index: 4;
+  min-width: 108px;
+  max-width: 200px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow);
+  color: var(--label);
+  font-size: 11px;
+  line-height: 1.55;
+  pointer-events: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: var(--blur);
+}
+.chart-tip[hidden] { display: none !important; }
+.chart-tip .tip-time {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--label-tertiary);
+  font-size: 10.5px;
+}
+.chart-tip .tip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.chart-tip .tip-row i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.chart-tip .tip-row b {
+  margin-left: auto;
+  padding-left: 8px;
+  font-weight: 600;
+}
+.chart-tip .tip-row.muted { color: var(--label-tertiary); }
+
+/* 3 张新指标卡：图标 + 标题 + 主值 + 副文 +（CPU 进度条） */
+.kpi-label-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kpi-ico { flex: none; opacity: .85; }
+.kpi-sub {
+  font-size: 10.5px;
+  color: var(--label-tertiary);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpi-value.kpi-value-sm { font-size: 12px; letter-spacing: -.01em; }
+.kpi-bar {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 2px;
+  border-radius: var(--r-pill);
+  background: var(--divider);
+  overflow: hidden;
+}
+.kpi-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--ok), var(--gold) 70%, var(--danger));
+  background-size: 300% 100%;
+  background-position: left center;
+  transition: width .35s ease;
+}
+.kpi-cf { justify-content: space-between; }
+.kpi-cf .kpi-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 720px) {
+  .kpi-cf .kpi-value.kpi-value-sm { white-space: normal; }
+}
+
+.cf-stale-hint {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cf-stale-hint[hidden] { display: none !important; }

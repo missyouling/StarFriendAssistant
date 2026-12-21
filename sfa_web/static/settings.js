@@ -433,11 +433,60 @@
     }
   }
 
+  /* Gate 12E：CF-Server-Monitor 监控接入配置卡片（密码只回显掩码） */
+  function paintCf(s) {
+    s = s || {};
+    if ($('a-cf-enabled')) { $('a-cf-enabled').checked = !!s.cf_monitor_enabled; }
+    if ($('a-cf-base-url')) { $('a-cf-base-url').value = s.cf_monitor_base_url || ''; }
+    if ($('a-cf-server-id')) { $('a-cf-server-id').value = s.cf_monitor_server_id || ''; }
+    if ($('a-cf-app-password')) { $('a-cf-app-password').value = ''; }
+    if ($('a-cf-default-hours')) {
+      $('a-cf-default-hours').value = s.cf_monitor_default_hours || '0.167';
+    }
+    var hint = $('cfPasswordHint');
+    if (hint) {
+      hint.textContent = s.cf_monitor_has_app_password
+        ? ('已配置访问密码：' + (s.cf_monitor_app_password_masked || '****') + '（留空保持不变）')
+        : '未配置访问密码（非空时以 X-App-Password 请求头发送）';
+    }
+    var configured = !!s.cf_monitor_configured;
+    var enabled = !!s.cf_monitor_enabled;
+    var summary = $('cfMonitorSummary');
+    if (summary) {
+      summary.textContent = configured
+        ? ('已启用 · ' + (s.cf_monitor_base_url || '') + (s.cf_monitor_server_id ? ' · 节点 ' + String(s.cf_monitor_server_id).slice(0, 8) + '…' : ''))
+        : (enabled ? '已启用但未填完整地址 / 节点' : '未配置');
+      summary.className = 'drawer-summary' + (configured ? '' : ' muted');
+    }
+    var badge = $('cfMonitorBadge');
+    if (badge) {
+      badge.textContent = configured ? '已启用' : (enabled ? '待完善' : '未配置');
+      badge.className = 'badge ' + (configured ? 'ok' : '');
+    }
+  }
+
+  function testCf() {
+    var result = $('cfTestResult');
+    setHint(result, '正在请求已保存的监控配置…');
+    api('/api/v1/admin/settings/cf/test', { method: 'POST', body: {} }).then(function (r) {
+      var d = r.body || {};
+      if (d.ok) {
+        setHint(result, '连接成功 · ' + (d.server_name || '未命名节点') + ' · ' + (d.latency_ms || 0) + ' ms'
+          + (d.history_points ? ' · 历史 ' + d.history_points + ' 点' : ''), 'ok');
+      } else {
+        setHint(result, '连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+      }
+    }).catch(function () {
+      setHint(result, '网络异常，测试未完成', 'err');
+    });
+  }
+
   function paintAdminAll(s) {
     paintVlm(s);
     paintSmtp(s);
     paintPolicy(s);
     paintAgc(s);
+    paintCf(s);
   }
 
   function loadAdmin() {
@@ -644,6 +693,13 @@
     bindAutoField('a-agc-resign-cmd', 'agc_resign_cmd', 'text');
     bindAutoField('a-agc-api-base', 'agc_api_base', 'text');
     bindAutoField('a-agc-token-url', 'agc_token_url', 'text');
+    // Gate 12E：CF-Server-Monitor 监控接入自动保存
+    bindAutoField('a-cf-enabled', 'cf_monitor_enabled', 'bool');
+    bindAutoField('a-cf-base-url', 'cf_monitor_base_url', 'text');
+    bindAutoField('a-cf-server-id', 'cf_monitor_server_id', 'text');
+    bindAutoField('a-cf-app-password', 'cf_monitor_app_password', 'secret');
+    bindAutoField('a-cf-default-hours', 'cf_monitor_default_hours', 'text');
+    if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
     if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }

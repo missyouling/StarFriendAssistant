@@ -53,9 +53,51 @@
       <span class="spacer"></span>
       <span class="hint mono" id="monPhase">阶段：--</span>
       <span class="hint mono" id="monSession">本次时长 {{ '00:00:00' if status.online else '--' }}</span>
+      <span class="cf-stale-hint" id="cfStaleHint" hidden title="上游暂时超时，当前展示最近一次缓存数据">缓存</span>
+      <span class="cf-range-pills" id="cfRangePills" role="group" aria-label="监控时间窗" hidden>
+        <button type="button" class="cf-range-pill" data-cf-hours="0.167">10分钟</button>
+        <button type="button" class="cf-range-pill" data-cf-hours="0.5">30分钟</button>
+        <button type="button" class="cf-range-pill" data-cf-hours="1">1小时</button>
+        <button type="button" class="cf-range-pill" data-cf-hours="6">6小时</button>
+        <button type="button" class="cf-range-pill" data-cf-hours="24">24小时</button>
+      </span>
     </div>
     <div class="panel-body">
-      <div class="monitor-plots">
+      {# Gate 12E：CF-Server-Monitor 监控接入后展示「负载 / Ping」双交互图（默认隐藏，JS 按 /api/monitor/cf 切换） #}
+      <div class="monitor-plots cf-plots" id="cfMonitorPlots" hidden>
+        <div class="plot-card" id="cfLoadPanel">
+          <div class="plot-head">
+            <span class="plot-title">负载</span>
+            <span class="spacer"></span>
+            <span class="plot-legend" id="cfLoadLegend">
+              <span class="legend-dot"><i class="dot-load1"></i>1分</span>
+              <span class="legend-dot"><i class="dot-load5"></i>5分</span>
+              <span class="legend-dot"><i class="dot-load15"></i>15分</span>
+            </span>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="cfLoadCanvas" height="160" aria-label="服务器负载 1/5/15 分钟曲线"></canvas>
+            <div class="chart-tip" id="cfLoadTip" hidden></div>
+          </div>
+        </div>
+        <div class="plot-card" id="cfPingPanel">
+          <div class="plot-head">
+            <span class="plot-title">Ping</span>
+            <span class="spacer"></span>
+            <span class="plot-legend" id="cfPingLegend">
+              <span class="legend-dot" data-ping-key="ct"><i class="dot-ct"></i>电信</span>
+              <span class="legend-dot" data-ping-key="cu"><i class="dot-cu"></i>联通</span>
+              <span class="legend-dot" data-ping-key="cm"><i class="dot-cm"></i>移动</span>
+              <span class="legend-dot" data-ping-key="bd"><i class="dot-bd"></i>BGP</span>
+            </span>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="cfPingCanvas" height="160" aria-label="四网 Ping 延时曲线"></canvas>
+            <div class="chart-tip" id="cfPingTip" hidden></div>
+          </div>
+        </div>
+      </div>
+      <div class="monitor-plots" id="legacyMonitorPlots">
         <div class="plot-card" id="cpuPanel">
           <div class="plot-head">
             <span class="plot-title">服务端 CPU</span>
@@ -88,17 +130,49 @@
           <span class="kpi-label">累计时长</span>
           <span class="kpi-value mono" id="monTotal">{{ '00:00:00' if status.online else '--' }}</span>
         </div>
-        <div class="kpi">
+        <div class="kpi kpi-legacy">
           <span class="kpi-label">下行流量</span>
           <span class="kpi-value mono" id="monSessionDown" title="由手机端隧道统计上报">{{ '0 B' if status.online else '--' }}</span>
         </div>
-        <div class="kpi">
+        <div class="kpi kpi-legacy">
           <span class="kpi-label">累计流量</span>
           <span class="kpi-value mono" id="monDown">{{ '0 B' if status.online else '--' }}</span>
         </div>
-        <div class="kpi">
+        <div class="kpi kpi-legacy">
           <span class="kpi-label">内存占用</span>
           <span class="kpi-value mono" id="monMem">{{ '0.0 MB' if status.online else '--' }}</span>
+        </div>
+        {# Gate 12E：CF-Server-Monitor 启用后替换为 CPU / 网络 / 负载 3 卡（默认隐藏） #}
+        <div class="kpi kpi-cf" id="cfCpuCard" hidden>
+          <span class="kpi-label kpi-label-icon">
+            <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path fill="currentColor" d="M5 1h1.4v2.2H5V1Zm4.6 0H11v2.2H9.6V1ZM1 5h2.2v1.4H1V5Zm0 4.6h2.2V11H1V9.6Zm11.8-4.6H15v1.4h-2.2V5Zm0 4.6H15V11h-2.2V9.6ZM5 12.8h1.4V15H5v-2.2Zm4.6 0H11V15H9.6v-2.2ZM3.4 3.4h9.2v9.2H3.4V3.4Zm1.4 1.4v6.4h6.4V4.8H4.8Z"/>
+            </svg>
+            CPU
+          </span>
+          <span class="kpi-value mono" id="cfCpuValue">--</span>
+          <span class="kpi-sub mono" id="cfCpuSub">--</span>
+          <span class="kpi-bar" aria-hidden="true"><i id="cfCpuBar" style="width:0%"></i></span>
+        </div>
+        <div class="kpi kpi-cf" id="cfNetCard" hidden>
+          <span class="kpi-label kpi-label-icon">
+            <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path fill="currentColor" d="M8 1.2 11.4 5H9v4H7V5H4.6L8 1.2Zm-4 10.4h8v1.4H4v-1.4Z"/>
+            </svg>
+            网络
+          </span>
+          <span class="kpi-value mono kpi-value-sm" id="cfNetValue">--</span>
+          <span class="kpi-sub mono" id="cfNetSub">--</span>
+        </div>
+        <div class="kpi kpi-cf" id="cfLoadCard" hidden>
+          <span class="kpi-label kpi-label-icon">
+            <svg class="kpi-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path fill="currentColor" d="M1.4 12.2 4.8 8l2.6 2.4L11 4.6l3.6 5.4v1.4H1.4v-.8Z"/>
+            </svg>
+            负载
+          </span>
+          <span class="kpi-value mono" id="cfLoadValue">--</span>
+          <span class="kpi-sub mono" id="cfLoadSub">1 / 5 / 15 分钟</span>
         </div>
       </div>
       <p class="monitor-note mono" id="hbWindow">{{ '最近 0 次心跳' if status.online else '隧道未连接，连接后将展示实时监测数据' }}</p>
@@ -150,4 +224,5 @@
 {% endblock %}
 {% block script %}<script src="/static/connect.js?v={{ asset_ver }}"></script>
 <script src="/static/monitor.js?v={{ asset_ver }}"></script>
+<script src="/static/cf-monitor.js?v={{ asset_ver }}"></script>
 <script src="/static/release.js?v={{ asset_ver }}"></script>{% endblock %}

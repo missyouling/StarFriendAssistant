@@ -455,6 +455,74 @@
       </div>
       </div>
     </div>
+
+    {# 卡片 ⑤ CF-Server-Monitor 监控接入（Gate 12E：管理员填写保存，仓库默认未配置） #}
+    <div class="settings-card drawer" id="cfMonitorBlock" data-drawer="cfmonitor">
+      <div class="drawer-head" data-drawer-toggle="cfmonitor" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="cfmonitorBody">
+        <h3>CF-Server-Monitor 监控接入</h3>
+        <span class="drawer-summary" id="cfMonitorSummary">未配置</span>
+        <span class="badge" id="cfMonitorBadge">未配置</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="cfmonitor" aria-expanded="false">
+          <span data-drawer-label="cfmonitor">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="cfmonitorBody" hidden>
+      <p class="settings-card-desc">接入 CF-Server-Monitor 后，「服务状态」页实时监测将展示服务器负载 / 四网 Ping 双图与 CPU / 网络 / 负载 3 卡；未启用时无感回退原版界面。所有已登录用户共享只读代理，后端 30 秒缓存。</p>
+      <div class="settings-rows">
+        <label class="setting-row" for="a-cf-enabled">
+          <span class="setting-row-text">
+            <span class="setting-row-title">启用 CF-Server-Monitor 监控</span>
+            <span class="setting-row-desc">开启后所有登录用户的服务状态页展示监控图表</span>
+          </span>
+          <span class="toggle">
+            <input type="checkbox" id="a-cf-enabled">
+            <span class="toggle-track"></span>
+          </span>
+        </label>
+      </div>
+      <div class="settings-grid two">
+        <div class="settings-field span2">
+          <label for="a-cf-base-url">监控站地址（Base URL）</label>
+          <input id="a-cf-base-url" type="url" placeholder="https://monitor.example.com"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">CF-Server-Monitor 部署地址，以 http(s):// 开头</span>
+        </div>
+        <div class="settings-field span2">
+          <label for="a-cf-server-id">节点 UUID（Server ID）</label>
+          <input id="a-cf-server-id" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">目标服务器的节点标识（字母、数字与 . _ : -）</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-cf-app-password">App 访问密码（可选）</label>
+          <input id="a-cf-app-password" type="password" placeholder="留空保持不变"
+                 autocomplete="new-password" spellcheck="false">
+          <span class="tip" id="cfPasswordHint">未配置访问密码（非空时以 X-App-Password 请求头发送）</span>
+        </div>
+        <div class="settings-field">
+          <label for="a-cf-default-hours">默认时间窗</label>
+          <select id="a-cf-default-hours" class="mono">
+            <option value="0.167">10分钟</option>
+            <option value="0.5">30分钟</option>
+            <option value="1">1小时</option>
+            <option value="6">6小时</option>
+            <option value="24">24小时</option>
+          </select>
+          <span class="tip">服务状态页图表默认选中的时间范围</span>
+        </div>
+      </div>
+      <div class="settings-action-row">
+        <button class="btn ghost" type="button" id="btn-test-cf">测试连接</button>
+        <span class="hint" id="cfTestResult" role="status" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <span class="hint" id="cfSaveResult" role="status" aria-live="polite"></span>
+      </div>
+      </div>
+    </div>
   </section>
 
   {# ---------------------------------------------------------------- 邀请码管理 #}

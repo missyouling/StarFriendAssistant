@@ -59,9 +59,41 @@ DEFAULTS: dict[str, Any] = {
     "agc_resign_cmd": "",
     "agc_api_base": "",
     "agc_token_url": "",
+    # Gate 12E：CF-Server-Monitor 监控接入（默认未配置；管理员在系统设置填写保存，
+    # 仓库内绝不硬编码任何私有监控域名或节点 UUID）
+    "cf_monitor_enabled": False,
+    "cf_monitor_base_url": "",
+    "cf_monitor_server_id": "",
+    "cf_monitor_app_password": "",
+    "cf_monitor_default_hours": "0.167",
 }
 
-BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls"}
+# Gate 12E：CF-Server-Monitor 允许的时间窗（小时）与显示标签
+CF_HOURS = ("0.167", "0.5", "1", "6", "24")
+CF_HOURS_LABELS = {"0.167": "10分钟", "0.5": "30分钟", "1": "1小时", "6": "6小时", "24": "24小时"}
+_CF_HOUR_FLOATS = {"0.167": 0.167, "0.5": 0.5, "1": 1.0, "6": 6.0, "24": 24.0}
+
+
+def normalize_cf_hours(value: Any) -> str:
+    """Gate 12E：把时间窗规范化为白名单字符串；非法返回空串。"""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    if text in CF_HOURS:
+        return text
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return ""
+    for key, candidate in _CF_HOUR_FLOATS.items():
+        if abs(number - candidate) < 1e-9:
+            return key
+    return ""
+
+BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
+             "cf_monitor_enabled"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
     "smtp_port": (1, 65535),
@@ -70,8 +102,10 @@ INT_RANGES: dict[str, tuple[int, int]] = {
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
-            "agc_resign_cmd", "agc_api_base", "agc_token_url"}
-SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret")
+            "agc_resign_cmd", "agc_api_base", "agc_token_url",
+            "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_app_password",
+            "cf_monitor_default_hours"}
+SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret", "cf_monitor_app_password")
 # 环境变量兜底（历史部署/容器 .env 兼容）
 ENV_FALLBACK = {
     "vlm_base_url": "SFA_VLM_BASE_URL",
@@ -205,6 +239,15 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     from . import agc_signing
 
     safe["agc_configured"] = agc_signing.configured()
+    # Gate 12E：CF-Server-Monitor 配置状态（密码只返回掩码与 has_* 标记）
+    cf_password = str(eff.get("cf_monitor_app_password") or "")
+    safe["cf_monitor_has_app_password"] = bool(cf_password)
+    safe["cf_monitor_app_password_masked"] = mask_secret(cf_password)
+    safe["cf_monitor_default_hours"] = normalize_cf_hours(eff.get("cf_monitor_default_hours")) or "0.167"
+    safe["cf_monitor_configured"] = bool(
+        eff.get("cf_monitor_enabled")
+        and str(eff.get("cf_monitor_base_url") or "").strip()
+        and str(eff.get("cf_monitor_server_id") or "").strip())
     return safe
 
 
@@ -251,6 +294,20 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 raise ValueError("SMTP 服务器地址不能包含空格")
             if key == "donate_qr_url" and text and not text.startswith(("http://", "https://", "/static/")):
                 raise ValueError("赞赏码地址必须以 http(s):// 或 /static/ 开头")
+            if key == "cf_monitor_base_url":
+                if text and not text.startswith(("http://", "https://")):
+                    raise ValueError("监控站地址必须以 http:// 或 https:// 开头")
+                text = text.rstrip("/")
+            if key == "cf_monitor_server_id" and text:
+                import re as _re
+
+                if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", text):
+                    raise ValueError("节点 UUID 仅允许字母、数字与 . _ : -（最长 64 位）")
+            if key == "cf_monitor_default_hours":
+                normalized = normalize_cf_hours(text)
+                if not normalized:
+                    raise ValueError("默认时间窗仅支持 0.167 / 0.5 / 1 / 6 / 24")
+                text = normalized
             cleaned[key] = text
     stamp = db.now()
     from . import crypto

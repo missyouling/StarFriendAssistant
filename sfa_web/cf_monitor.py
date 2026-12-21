@@ -1,0 +1,294 @@
+"""Gate 12E：CF-Server-Monitor 只读代理 + 归一化 + 30 秒进程内 TTL 缓存。
+
+数据源（真实字段，已与 CF-Server-Monitor 官方 API 文档核对）：
+  GET <base_url>/api/server?id=<server_id>
+      → 扁平 Server 对象：cpu(%), cpu_cores, arch, load_avg("0.10 0.20 0.30"),
+        net_in_speed/net_out_speed(B/s), net_rx/net_tx(字节), ping_ct/cu/cm/bd(ms),
+        loss_ct/cu/cm/bd(%), name, last_updated(ms) …
+  GET <base_url>/api/history/all?id=<server_id>&hours=<hours>
+      → HistoryRow[] 数组（每行 timestamp(ms) + cpu / ping_* / load_avg 等子集字段）
+
+Ping 三态语义（严格遵循 CF-Server-Monitor 约定）：
+  false / 字段缺失 → 未开启 / 隐藏（返回 None 并标记 enabled=False，前端不画）
+  null             → 超时断线（返回 None，前端断线不连）
+  0 或正数         → 有效 0 ms / 有效延迟（正常绘制）
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from . import system_settings
+
+# 30 秒进程内 TTL 缓存：防止多用户/多标签页把 Cloudflare D1 免费读额度打爆
+CACHE_TTL_SECONDS = 30.0
+# 上游请求超时（<= 6 秒）
+UPSTREAM_TIMEOUT = 5.5
+# 常规 User-Agent（避免被上游当成脚本流量）
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# 四条线路：字段名 → 默认显示名（/api/config 的 custom_*_name 可覆盖，但本代理不额外请求 config）
+PING_CHANNELS: tuple[tuple[str, str, str], ...] = (
+    ("ct", "电信", "ping_ct"),
+    ("cu", "联通", "ping_cu"),
+    ("cm", "移动", "ping_cm"),
+    ("bd", "BGP", "ping_bd"),
+)
+
+_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
+_cache_lock = threading.Lock()
+
+
+def clear_cache() -> None:
+    """测试/配置变更时清空缓存。"""
+    with _cache_lock:
+        _cache.clear()
+
+
+def _config() -> dict[str, Any]:
+    eff = system_settings.effective()
+    base = str(eff.get("cf_monitor_base_url") or "").strip().rstrip("/")
+    server_id = str(eff.get("cf_monitor_server_id") or "").strip()
+    password = str(eff.get("cf_monitor_app_password") or "")
+    enabled = bool(eff.get("cf_monitor_enabled"))
+    default_hours = system_settings.normalize_cf_hours(eff.get("cf_monitor_default_hours")) or "0.167"
+    return {
+        "enabled": enabled,
+        "base_url": base,
+        "server_id": server_id,
+        "password": password,
+        "default_hours": default_hours,
+    }
+
+
+def _fetch_json(url: str, *, password: str = "", timeout: float = UPSTREAM_TIMEOUT) -> Any:
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+    if password:
+        headers["X-App-Password"] = password
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - 管理员配置的地址
+        body = response.read()
+    text = body.decode("utf-8", "replace")
+    if text.lstrip().startswith("<"):
+        # Cloudflare 挑战页 / HTML 错误页：不是合法 JSON
+        raise ValueError("上游返回了 HTML 页面（可能被 Cloudflare 挑战拦截或需要 App 访问密码）")
+    return json.loads(text)
+
+
+def _as_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_load(value: Any) -> list[float | None]:
+    """解析 load_avg（"0.10 0.20 0.30"）或 1/5/15 独立字段。"""
+    if isinstance(value, str):
+        parts = value.replace(",", " ").split()
+        out = [_as_number(part) for part in parts[:3]]
+        while len(out) < 3:
+            out.append(None)
+        return out
+    if isinstance(value, list | tuple):
+        out = [_as_number(part) for part in list(value)[:3]]
+        while len(out) < 3:
+            out.append(None)
+        return out
+    return [None, None, None]
+
+
+def _parse_ping(row: dict[str, Any], key: str) -> dict[str, Any]:
+    """三态解析：false/缺失 → enabled=False；null → value=None,enabled=True；数字（含 0）→ value=float。"""
+    if key not in row:
+        return {"enabled": False, "value": None}
+    raw = row.get(key)
+    if raw is False:
+        return {"enabled": False, "value": None}
+    if raw is None:
+        return {"enabled": True, "value": None}
+    if isinstance(raw, str) and raw.strip().lower() in ("false", ""):
+        return {"enabled": False, "value": None}
+    if isinstance(raw, str) and raw.strip().lower() == "null":
+        return {"enabled": True, "value": None}
+    number = _as_number(raw)
+    if number is None:
+        return {"enabled": False, "value": None}
+    return {"enabled": True, "value": number}
+
+
+def _normalize_ping_fields(row: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, label, field in PING_CHANNELS:
+        parsed = _parse_ping(row, field)
+        out[key] = {"label": label, "enabled": parsed["enabled"], "value": parsed["value"]}
+    return out
+
+
+def _normalize_snapshot(server: dict[str, Any]) -> dict[str, Any]:
+    load = _parse_load(server.get("load_avg"))
+    last_updated = server.get("last_updated") or server.get("timestamp") or 0
+    updated_ms = int(_as_number(last_updated) or 0)
+    ping = _normalize_ping_fields(server)
+    return {
+        "name": str(server.get("name") or ""),
+        "cpu_pct": _as_number(server.get("cpu")),
+        "cpu_cores": _as_number(server.get("cpu_cores")),
+        "arch": str(server.get("arch") or ""),
+        "os": str(server.get("os") or ""),
+        "load": load,
+        "net_in_speed": _as_number(server.get("net_in_speed")) or 0.0,
+        "net_out_speed": _as_number(server.get("net_out_speed")) or 0.0,
+        "net_rx": _as_number(server.get("net_rx")) or 0.0,
+        "net_tx": _as_number(server.get("net_tx")) or 0.0,
+        "ping": ping,
+        "updated_at": updated_ms // 1000 if updated_ms > 10**12 else updated_ms,
+        "updated_ms": updated_ms,
+    }
+
+
+def _normalize_history(rows: Any) -> dict[str, Any]:
+    """历史序列归一化：时间戳 + 负载 1/5/15 + 四网 Ping（三态）。"""
+    items: list[dict[str, Any]] = []
+    ping_enabled = {key: False for key, _, _ in PING_CHANNELS}
+    if isinstance(rows, dict):
+        # 兼容旧文档 {columns, rows} 包装
+        raw_rows = rows.get("rows") or []
+    elif isinstance(rows, list):
+        raw_rows = rows
+    else:
+        raw_rows = []
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        ts = int(_as_number(row.get("timestamp")) or 0)
+        load = _parse_load(row.get("load_avg") if "load_avg" in row else [
+            row.get("load1"), row.get("load5"), row.get("load15")])
+        ping = _normalize_ping_fields(row)
+        for key in ping_enabled:
+            if ping[key]["enabled"]:
+                ping_enabled[key] = True
+        items.append({
+            "ts": ts,
+            "load": load,
+            "ping": {key: ping[key]["value"] for key in ping_enabled},
+        })
+    items.sort(key=lambda item: item["ts"])
+    legend = [
+        {"key": key, "label": label, "enabled": ping_enabled[key]}
+        for key, label, _ in PING_CHANNELS
+    ]
+    return {"points": items, "ping_legend": legend}
+
+
+def _upstream_urls(cfg: dict[str, Any], hours: str) -> tuple[str, str]:
+    base = cfg["base_url"]
+    sid = urllib.parse.quote(cfg["server_id"], safe="")
+    server_url = f"{base}/api/server?id={sid}"
+    history_url = f"{base}/api/history/all?id={sid}&hours={urllib.parse.quote(hours, safe='')}"
+    return server_url, history_url
+
+
+def fetch_payload(hours: str = "", *, now: float | None = None) -> dict[str, Any]:
+    """聚合实时快照 + 历史序列；带 30 秒 TTL 缓存与 stale 降级。
+
+    返回：
+      - 未启用/未配置：{"enabled": False}
+      - 启用：{"enabled": True, "hours": "...", "hours_label": "...", "stale": bool, ...}
+    """
+    cfg = _config()
+    if not cfg["enabled"] or not cfg["base_url"] or not cfg["server_id"]:
+        return {"enabled": False}
+    requested = system_settings.normalize_cf_hours(hours) or cfg["default_hours"]
+    key = (cfg["base_url"], cfg["server_id"], requested)
+    clock = time.monotonic() if now is None else float(now)
+
+    with _cache_lock:
+        cached = _cache.get(key)
+        if cached is not None and clock - cached["at"] < CACHE_TTL_SECONDS:
+            payload = dict(cached["payload"])
+            payload["stale"] = False
+            payload["cached"] = True
+            return payload
+
+    server_url, history_url = _upstream_urls(cfg, requested)
+    try:
+        server_raw = _fetch_json(server_url, password=cfg["password"])
+        history_raw = _fetch_json(history_url, password=cfg["password"])
+        if not isinstance(server_raw, dict):
+            raise ValueError("上游 /api/server 返回格式异常")
+        snapshot = _normalize_snapshot(server_raw)
+        history = _normalize_history(history_raw)
+        payload = {
+            "enabled": True,
+            "hours": requested,
+            "hours_label": system_settings.CF_HOURS_LABELS.get(requested, requested),
+            "stale": False,
+            "cached": False,
+            "snapshot": snapshot,
+            "history": history,
+            "fetched_at": int(time.time()),
+        }
+    except Exception as exc:  # noqa: BLE001 - 上游超时/挑战页统一降级
+        with _cache_lock:
+            stale_entry = _cache.get(key)
+        if stale_entry is not None:
+            payload = dict(stale_entry["payload"])
+            payload["stale"] = True
+            payload["cached"] = True
+            payload["stale_reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            return payload
+        return {
+            "enabled": True,
+            "hours": requested,
+            "hours_label": system_settings.CF_HOURS_LABELS.get(requested, requested),
+            "stale": False,
+            "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+            "snapshot": None,
+            "history": {"points": [], "ping_legend": []},
+        }
+    with _cache_lock:
+        _cache[key] = {"at": clock, "payload": payload}
+    return dict(payload)
+
+
+def test_connection(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """管理员「测试连接」：校验 /api/server 与 /api/history/all 连通性并返回节点名称。"""
+    cfg = cfg or _config()
+    if not cfg["base_url"] or not cfg["server_id"]:
+        return {"ok": False, "msg": "请先填写监控站地址与节点 UUID"}
+    server_url, history_url = _upstream_urls(cfg, cfg["default_hours"])
+    started = time.monotonic()
+    try:
+        server_raw = _fetch_json(server_url, password=cfg["password"])
+        if not isinstance(server_raw, dict):
+            raise ValueError("/api/server 返回格式异常")
+        history_raw = _fetch_json(history_url, password=cfg["password"])
+        if not isinstance(history_raw, list | dict):
+            raise ValueError("/api/history/all 返回格式异常")
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "msg": f"连接失败：{type(exc).__name__}: {str(exc)[:200]}"}
+    latency_ms = int((time.monotonic() - started) * 1000)
+    points = history_raw.get("rows") if isinstance(history_raw, dict) else history_raw
+    return {
+        "ok": True,
+        "msg": "连接成功",
+        "server_name": str(server_raw.get("name") or ""),
+        "latency_ms": latency_ms,
+        "history_points": len(points or []),
+    }

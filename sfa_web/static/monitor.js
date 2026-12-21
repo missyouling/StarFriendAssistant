@@ -20,6 +20,9 @@
   var latest = null;
   var lastActionText = '';
   var hbHistory = [];
+  /* Gate 12E：CF-Server-Monitor 启用时原版双图隐藏；隧道离线仅「本次时长」置空，
+     累计时长与 CF 负载/Ping/CPU/网络/负载卡片保持真实数据。 */
+  var cfEnabled = false;
 
   /* Gate 11A：任务阶段中文化 —— 界面绝不露出 waiting / idle 等英文枚举。 */
   var PHASE_ZH = {
@@ -181,21 +184,45 @@
     var sessionValue = $('monSessionValue');
     if (sessionValue) { sessionValue.textContent = '--'; }
     var total = $('monTotal');
-    if (total) { total.textContent = '--'; }
+    if (total) {
+      // Gate 12E：CF 监控模式下累计时长为服务器真实统计，隧道离线仍保留数值
+      if (cfEnabled && latest) {
+        total.textContent = fmtHms(latest.total_online_seconds);
+      } else {
+        total.textContent = '--';
+      }
+    }
     var sessionDown = $('monSessionDown');
     if (sessionDown) { sessionDown.textContent = '--'; }
     var down = $('monDown');
     if (down) { down.textContent = '--'; }
     var winEl = $('hbWindow');
-    if (winEl) { winEl.textContent = '隧道未连接，连接后将展示实时监测数据'; }
-    clearCanvas(canvas, ctx);
-    if (hbCanvas && hbCtx) { clearCanvas(hbCanvas, hbCtx); }
+    if (winEl) {
+      // Gate 12E：CF 监控启用时服务器指标独立于手机隧道，提示文案需区分
+      winEl.textContent = cfEnabled
+        ? '手机隧道未连接（服务器监控来自 CF-Server-Monitor，独立于隧道）'
+        : '隧道未连接，连接后将展示实时监测数据';
+    }
+    if (!cfEnabled) {
+      clearCanvas(canvas, ctx);
+      if (hbCanvas && hbCtx) { clearCanvas(hbCanvas, hbCtx); }
+    }
   }
 
   function paintMonitor(d) {
     var online = d.tunnel_online === true;
     if (panel) { panel.setAttribute('data-online', online ? '1' : '0'); }
     if (!online) {
+      if (cfEnabled) {
+        // Gate 12E：CF 模式离线只置空「本次时长」，累计时长取真实统计
+        var sv = $('monSessionValue');
+        if (sv) { sv.textContent = '--'; }
+        var ss = $('monSession');
+        if (ss) { ss.textContent = '本次时长 --'; }
+        var tt = $('monTotal');
+        if (tt) { tt.textContent = fmtHms(d.total_online_seconds); }
+        return;
+      }
       paintOffline();
       return;
     }
@@ -499,8 +526,29 @@
     }
   });
   function isOnline() {
+    if (cfEnabled) { return true; }
     return !panel || panel.getAttribute('data-online') !== '0';
   }
+
+  /* Gate 12E：CF 监控启用/关闭状态切换（由 cf-monitor.js 派发） */
+  document.addEventListener('sfa-cf-monitor-state', function (ev) {
+    var next = !!(ev && ev.detail && ev.detail.enabled);
+    if (next === cfEnabled) { return; }
+    cfEnabled = next;
+    if (cfEnabled) {
+      if (latest) { paintMonitor(latest); }
+    } else if (latest && latest.tunnel_online !== true) {
+      paintOffline();
+    }
+    if (!latest) {
+      var winNow = $('hbWindow');
+      if (winNow) {
+        winNow.textContent = cfEnabled
+          ? '手机隧道未连接（服务器监控来自 CF-Server-Monitor，独立于隧道）'
+          : '隧道未连接，连接后将展示实时监测数据';
+      }
+    }
+  });
 
   window.addEventListener('resize', function () {
     if (!isOnline()) { paintOffline(); return; }

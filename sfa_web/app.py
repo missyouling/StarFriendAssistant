@@ -30,6 +30,7 @@ from .routes import (
     settings,
     v1,
 )
+from .routes import cf_monitor as cf_monitor_routes
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -107,6 +108,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(calibrate.router)
     app.include_router(recognition.router)
     app.include_router(settings.router)
+    app.include_router(cf_monitor_routes.router)
     app.include_router(plugin_frps.router)
     app.include_router(plugin_frps.internal_router)
     app.include_router(links.router)

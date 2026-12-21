@@ -203,15 +203,16 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
     # Gate 12B：12 个 Toggle Switch 水平设置行：7 用户（3 保活/重连 + 4 邮件通知）+ 5 管理
+    # Gate 12E：系统设置新增 CF-Server-Monitor 启用开关（共 13 个 Toggle Switch）
     toggle_rows = re.findall(r'class="setting-row" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-audio", "u-location", "u-reconnect",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
         "a-vlm-enabled", "a-smtp-enabled", "a-smtp-tls",
-        "a-reg-enabled", "a-invite-required",
+        "a-reg-enabled", "a-invite-required", "a-cf-enabled",
     ], toggle_rows
-    assert html.count('class="toggle"') == 12
+    assert html.count('class="toggle"') == 13
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊
