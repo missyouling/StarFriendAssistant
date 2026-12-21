@@ -125,8 +125,8 @@ a:hover { text-decoration: underline; }
 .rail-divider {
   display: block;
   height: 1px;
-  margin: var(--s2) var(--s2);
-  background: var(--divider);
+  margin: 7px 10px;
+  background: linear-gradient(90deg, transparent, var(--divider) 18%, var(--divider) 82%, transparent);
 }
 
 /* 主内容 */
@@ -3368,6 +3368,7 @@ a.btn:hover { text-decoration: none; }
 .user-menu-item.danger { color: var(--danger); }
 .user-menu-item.ok { color: var(--ok); }
 .user-menu-item[hidden] { display: none; }
+.user-menu-divider { display: block; height: 1px; margin: 4px 6px; background: var(--divider); }
 
 /* 双栏详情抽屉：左裂变树 + 右用户详情 */
 .user-drawer-mask {
@@ -3693,7 +3694,7 @@ a.btn:hover { text-decoration: none; }
 }
 
 /* ==========================================================================
-   Gate 14B · 聊天交流（微信 PC 风双栏实时聊天）与连接向导单通道裁剪
+   Gate 14B/14D · 聊天交流（微信 PC 风双栏实时聊天）与连接向导单通道裁剪
    ========================================================================== */
 .rail a .chat-unread {
   margin-left: auto;
@@ -3762,14 +3763,22 @@ a.btn:hover { text-decoration: none; }
   user-select: none;
 }
 .chat-search-wrap input { width: 100%; height: 34px; }
+/* Gate 14D：左侧会话栏隐藏原生滚动条，保留平滑滚轮 / 触摸滚动 */
 .chat-rooms {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
 }
+.chat-rooms::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .chat-empty {
   margin: 0;
   padding: 22px 12px;
@@ -3886,7 +3895,10 @@ a.btn:hover { text-decoration: none; }
   padding: 10px 14px;
   border-bottom: 1px solid var(--divider);
   background: var(--surface-sunken);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
+.chat-members::-webkit-scrollbar { display: none; }
 .chat-members[hidden] { display: none; }
 .chat-members-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
 .chat-members-head b { font-size: 12.5px; color: var(--label); }
@@ -3909,51 +3921,64 @@ a.btn:hover { text-decoration: none; }
 .chat-member.clickable:hover { border-color: var(--accent); }
 .chat-member:disabled { opacity: 1; }
 
+/* Gate 14D：右侧消息流隐藏原生滚动条，保留平滑滚轮 / 触摸滚动 */
 .chat-stream {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px;
+  overflow-x: hidden;
+  padding: 14px 18px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   background: var(--surface-sunken);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
 }
+.chat-stream::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .chat-load-more { display: flex; justify-content: center; }
 .chat-load-more[hidden] { display: none; }
-.chat-messages { display: flex; flex-direction: column; gap: 12px; }
-.chat-day-sep { display: flex; justify-content: center; margin: 2px 0; }
-.chat-day-sep span {
+.chat-messages { display: flex; flex-direction: column; gap: 10px; }
+
+/* 居中浅灰时间条（日期 / 5 分钟合并时间） */
+.chat-day-sep, .chat-time-sep { display: flex; justify-content: center; margin: 4px 0 2px; }
+.chat-day-sep span, .chat-time-sep span {
   font-size: 11px;
   color: var(--label-tertiary);
   padding: 2px 10px;
   border-radius: var(--r-pill);
-  background: var(--surface-sunken);
+  background: var(--surface);
   border: 1px solid var(--divider);
+  font-variant-numeric: tabular-nums;
 }
-.chat-msg { display: flex; align-items: flex-start; gap: 9px; max-width: 100%; }
+.chat-time-sep span { background: transparent; border-color: transparent; padding: 1px 8px; }
+
+/* 微信 PC 风消息行：对方 [头像][气泡][撤回]；自己 row-reverse → [头像在最右][气泡][撤回在气泡左侧] */
+.chat-msg {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  max-width: 100%;
+  padding: 2px 0;
+}
 .chat-msg.self { flex-direction: row-reverse; }
-.chat-msg .chat-avatar { width: 34px; height: 34px; border-radius: 10px; font-size: 13.5px; }
-.chat-bubble-wrap { display: flex; flex-direction: column; gap: 3px; max-width: min(72%, 560px); min-width: 0; }
-.chat-msg.self .chat-bubble-wrap { align-items: flex-end; }
-.chat-bubble-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--label-tertiary); }
-.chat-msg.self .chat-bubble-meta { flex-direction: row-reverse; }
-.chat-sender { color: var(--label-secondary); display: inline-flex; align-items: center; gap: 4px; }
-.chat-time { font-variant-numeric: tabular-nums; }
-.chat-del-btn {
-  border: 0;
-  background: transparent;
-  padding: 0 2px;
-  font: inherit;
-  font-size: 11px;
-  color: var(--label-tertiary);
-  cursor: pointer;
+.chat-msg .chat-avatar { width: 36px; height: 36px; border-radius: 10px; font-size: 14px; }
+.chat-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: min(70%, 560px);
+  min-width: 0;
 }
-.chat-del-btn:hover { color: var(--danger); }
+.chat-msg.self .chat-bubble-wrap { align-items: flex-end; }
+.chat-bubble-name { display: flex; align-items: center; gap: 4px; padding: 0 2px; }
+.chat-sender { font-size: 11.5px; color: var(--label-tertiary); display: inline-flex; align-items: center; gap: 4px; }
 .chat-bubble {
-  padding: 8px 12px;
-  border-radius: 14px;
-  border-top-left-radius: 4px;
+  padding: 9px 13px;
+  border-radius: 10px;
   background: var(--surface-raised);
   border: 1px solid var(--divider);
   color: var(--label);
@@ -3961,24 +3986,49 @@ a.btn:hover { text-decoration: none; }
   line-height: 1.65;
   word-break: break-word;
   max-width: 100%;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
 }
 .chat-msg.self .chat-bubble {
-  border-top-left-radius: 14px;
-  border-top-right-radius: 4px;
   background: var(--accent);
   border-color: transparent;
   color: #fff;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent);
 }
+.chat-msg.self .chat-bubble .chat-deleted { color: rgba(255, 255, 255, .78); }
 .chat-text { white-space: pre-wrap; }
 .chat-deleted { font-style: italic; color: var(--label-tertiary); font-size: 12.5px; }
 .chat-img-btn { display: block; padding: 0; border: 0; background: transparent; cursor: zoom-in; border-radius: 10px; overflow: hidden; }
 .chat-img { display: block; max-width: 240px; max-height: 220px; object-fit: cover; border-radius: 10px; }
 
+/* 悬停显现的极简撤回按钮：默认完全隐藏，仅悬停消息行时于气泡外侧轻显 */
+.chat-del-btn {
+  flex: none;
+  align-self: center;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--label-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s ease, color .15s ease, background-color .15s ease;
+}
+.chat-msg:hover .chat-del-btn,
+.chat-msg:focus-within .chat-del-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-del-btn:hover { color: var(--danger); background: var(--danger-soft); }
+
+/* Gate 14D：底部输入区（微信 PC 端风格，宽敞多行 textarea + 顶部工具图标 + 右下角发送） */
 .chat-composer {
   flex: none;
   position: relative;
   border-top: 1px solid var(--divider);
-  padding: 8px 12px 10px;
+  padding: 8px 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -4011,27 +4061,49 @@ a.btn:hover { text-decoration: none; }
 }
 .chat-emoji:hover { background: var(--surface-sunken); }
 .chat-composer-tools { display: flex; align-items: center; gap: 4px; }
+.chat-tool { width: 30px; height: 30px; }
 .chat-tool.on { color: var(--accent); background: var(--accent-soft); }
-.chat-composer-hint { margin-left: auto; font-size: 11px; color: var(--label-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-composer-hint.err { color: var(--danger); }
-.chat-input-row { display: flex; align-items: flex-end; gap: 8px; }
+.chat-input-row { display: flex; align-items: stretch; gap: 10px; }
 .chat-input-row textarea {
   flex: 1 1 auto;
-  min-height: 38px;
-  max-height: 120px;
+  min-height: 104px;
+  height: 104px;
+  max-height: 180px;
   resize: none;
-  padding: 8px 11px;
-  border-radius: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
   background: var(--surface-sunken);
   border: 1px solid var(--divider);
   color: var(--label);
   font: inherit;
   font-size: 13.5px;
-  line-height: 1.55;
+  line-height: 1.65;
   outline: none;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
+.chat-input-row textarea::-webkit-scrollbar { display: none; }
 .chat-input-row textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.chat-send-btn { flex: none; height: 38px; padding: 0 18px; }
+.chat-input-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 84px;
+}
+.chat-composer-hint {
+  font-size: 11px;
+  color: var(--label-tertiary);
+  text-align: right;
+  line-height: 1.45;
+  max-width: 180px;
+  overflow-wrap: anywhere;
+}
+.chat-composer-hint:empty { display: none; }
+.chat-composer-hint.err { color: var(--danger); }
+.chat-send-btn { flex: none; height: 38px; padding: 0 22px; border-radius: 10px; }
 
 .chat-lightbox {
   position: fixed;
@@ -4085,4 +4157,86 @@ a.btn:hover { text-decoration: none; }
   .chat-back { display: inline-flex; }
   .chat-composer-hint { display: none; }
   .chat-bubble-wrap { max-width: 82%; }
+}
+
+/* ==========================================================================
+   Gate 14D · 侧边栏分割线 + 全局字体风格统一 + 邀请码管理新界面
+   ========================================================================== */
+/* 侧边栏柔和分割线（服务状态下方 / 用户管理上方，见基础 .rail-divider 渐变规则） */
+.rail a[hidden] { display: none; }
+
+/* 全局字体风格统一对齐「连接向导」：用户管理 / 邀请码 / 聊天 / 双栏抽屉去掉等宽代码字体，
+   统一项目主无衬线字体 + tabular-nums 保持数字列对齐 */
+.user-table,
+.invite-table,
+.user-drawer,
+.user-drawer-body,
+.user-drawer-head,
+.user-tree-pane,
+.invite-list-foot,
+.users-page .mono,
+.users-page .num,
+.user-drawer .mono,
+.user-drawer .num,
+.invite-table .mono,
+.invite-table .num,
+#panelInvites .mono,
+#panelInvites .num {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+.users-page .mono,
+.user-drawer .mono,
+.invite-table .mono,
+#panelInvites .mono { letter-spacing: 0; }
+.invite-code { font-family: var(--font-sans); font-weight: 600; letter-spacing: .02em; }
+
+/* 邀请码管理（对齐用户管理风格） */
+.invite-toolbar { border-bottom: 1px solid var(--divider); }
+.invite-toolbar .user-search-wrap { max-width: 280px; }
+.invite-toolbar .invite-purge-btn { height: 34px; padding: 0 14px; border-radius: var(--r-field); }
+.invite-toolbar .btn.primary { height: 34px; padding: 0 16px; border-radius: var(--r-field); }
+.invite-list-scroll { max-height: calc(100vh - 380px); }
+.invite-table { min-width: 760px; width: 100%; }
+.invite-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-solid); }
+.invite-table th { padding: 10px 12px; }
+.invite-table td { padding: 10px 12px; }
+.invite-table td:last-child { white-space: nowrap; text-align: right; }
+.invite-row:hover td { background: var(--surface-sunken); }
+.invite-row.inactive td { color: var(--label-secondary); }
+.invite-row.inactive .invite-code { color: var(--label-secondary); }
+.invite-list-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+.invite-list-foot .badge { margin-left: auto; }
+.invite-list-foot .hint { font-size: 12px; color: var(--label-tertiary); }
+
+/* 生成邀请码弹窗 */
+.invite-modal-card { width: min(520px, calc(100vw - 28px)); }
+.invite-modal-body { display: flex; flex-direction: column; gap: var(--s3); }
+.invite-modal-body .invite-note-field { grid-column: span 2; }
+.invite-modal-body .invite-result { min-height: 18px; }
+.invite-modal-body .modal-actions { margin-top: 2px; }
+
+/* 用户管理表格与抽屉字体统一后的数值列对齐 */
+.user-table td.num, .user-table th.num { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+  .invite-toolbar .user-search-wrap { max-width: none; flex: 1 1 100%; }
+  .invite-modal-body .invite-note-field { grid-column: span 1; }
+}
+
+/* 兼容：生成邀请码旧网格类（Gate 14D 起生成表单迁入弹窗，保留网格令牌供设计系统测试） */
+.invite-create {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--s3) var(--s4);
+  align-items: start;
 }

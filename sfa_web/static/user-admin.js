@@ -158,23 +158,23 @@
             '<b class="user-nick">' + esc(it.nickname || '未命名') + '</b>' +
             clientBadge(it.channel, it.client_label) +
           '</div>' +
-          '<div class="user-mail mono">' + esc(it.email) + '</div>' +
+          '<div class="user-mail">' + esc(it.email) + '</div>' +
         '</td>' +
         '<td class="user-status-cell">' +
           '<div class="user-status-row">' + statusHtml(it) + '</div>' +
           '<div class="user-tag-row">' + tagsHtml(it) + '</div>' +
         '</td>' +
-        '<td class="small mono">' + esc(fmtDate(it.created_at)) + '</td>' +
-        '<td class="num mono">' +
+        '<td class="small">' + esc(fmtDate(it.created_at)) + '</td>' +
+        '<td class="num">' +
           (it.downstream_count > 0
             ? '<span class="user-downstream-count">' + it.downstream_count + ' 人</span>'
             : '<span class="muted">0</span>') +
         '</td>' +
-        '<td class="num mono small">' +
+        '<td class="num small">' +
           '<div>' + esc(fmtDuration(it.session_seconds)) + '</div>' +
           '<div class="muted">累计 ' + esc(fmtDuration(it.total_seconds)) + '</div>' +
         '</td>' +
-        '<td class="num mono small">' + esc(fmtBytes(it.total_down_bytes)) + '</td>' +
+        '<td class="num small">' + esc(fmtBytes(it.total_down_bytes)) + '</td>' +
         '<td class="user-ops-col">' +
           '<button class="icon-btn user-more-btn" type="button" data-user-menu="' + it.id +
             '" aria-haspopup="menu" aria-label="更多操作" title="更多操作">⋯</button>' +
@@ -196,12 +196,17 @@
     state.menuTargetId = Number(item.id) || 0;
     var banBtn = menu.querySelector('[data-menu-action="ban"]');
     var unbanBtn = menu.querySelector('[data-menu-action="unban"]');
+    var delBtn = menu.querySelector('[data-menu-action="delete"]');
     var chatLink = $('userMenuChat');
+    var isSelf = Number(item.id) === meId;
     var canBan = !item.banned && !item.is_admin;
     var canUnban = !!item.banned;
-    var canChat = Number(item.id) !== meId;
+    var canChat = !isSelf;
+    // Gate 14D：管理员自身不显示删除项；普通用户（含已封禁）显示「删除用户」危险操作
+    var canDelete = !item.is_admin && !isSelf;
     if (banBtn) { banBtn.hidden = !canBan; }
     if (unbanBtn) { unbanBtn.hidden = !canUnban; }
+    if (delBtn) { delBtn.hidden = !canDelete; }
     if (chatLink) {
       chatLink.hidden = !canChat;
       chatLink.setAttribute('href', '/app/chat?dm=' + encodeURIComponent(item.id));
@@ -301,7 +306,7 @@
   /* ---------------------------------------------------------------- 右栏用户详情 */
   function metricCell(label, value, sub) {
     return '<div class="ud-metric"><span class="ud-metric-label">' + esc(label) + '</span>' +
-      '<b class="ud-metric-value mono">' + value + '</b>' +
+      '<b class="ud-metric-value">' + value + '</b>' +
       (sub ? '<span class="ud-metric-sub">' + sub + '</span>' : '') + '</div>';
   }
 
@@ -315,7 +320,7 @@
       return '<div class="ud-history-item">' +
         '<span class="badge ' + cls + '">' + esc(row.action_label || row.action) + '</span>' +
         '<span class="ud-history-main">' + esc(row.reason || '—') + '</span>' +
-        '<span class="ud-history-meta mono">' + esc(fmtDate(row.created_at, true)) +
+        '<span class="ud-history-meta">' + esc(fmtDate(row.created_at, true)) +
           (until ? ' · ' + esc(until) : '') +
           (row.actor_email ? ' · ' + esc(row.actor_email) : '') + '</span>' +
       '</div>';
@@ -329,7 +334,7 @@
     return '<div class="ud-downstream">' + children.map(function (child) {
       return '<button class="ud-downstream-item" type="button" data-user-open="' + child.user_id + '">' +
         '<span class="ud-down-name">' + esc(child.nickname || '未命名') + '</span>' +
-        '<span class="ud-down-mail mono">' + esc(child.email) + '</span>' +
+        '<span class="ud-down-mail">' + esc(child.email) + '</span>' +
         clientBadge(child.channel, child.client_label) +
         (child.banned ? '<span class="badge danger">封禁</span>' : '') +
       '</button>';
@@ -394,12 +399,12 @@
       (ban.banned ? '<span class="badge danger">已封禁' + (ban.permanent ? ' · 永久' : '') + '</span>' : '') +
       '</div>';
     html += '<div class="ud-meta-line"><span>允许通道</span><b>' + esc(user.allowed_channel_label || '通用') + '</b></div>';
-    html += '<div class="ud-meta-line"><span>注册时间</span><b class="mono">' + esc(fmtDate(user.created_at, true)) + '</b></div>';
-    html += '<div class="ud-meta-line"><span>最近登录</span><b class="mono">' + esc(fmtDate(user.last_login_at, true)) + '</b></div>';
+    html += '<div class="ud-meta-line"><span>注册时间</span><b>' + esc(fmtDate(user.created_at, true)) + '</b></div>';
+    html += '<div class="ud-meta-line"><span>最近登录</span><b>' + esc(fmtDate(user.last_login_at, true)) + '</b></div>';
     if (ban.banned) {
       html += '<div class="ud-ban-banner">' +
         '<b>封禁原因：</b>' + esc(ban.reason || '未填写') +
-        '<br><span class="mono">解封时间：' + (ban.permanent ? '永久封禁' : esc(fmtDate(ban.banned_until, true))) + '</span>' +
+        '<br><span>解封时间：' + (ban.permanent ? '永久封禁' : esc(fmtDate(ban.banned_until, true))) + '</span>' +
         '</div>';
     }
     html += '</div>';
@@ -433,18 +438,18 @@
       html += '<div class="ud-kv">' +
         '<div><span>设备名称</span><b>' + esc(device.name || '—') + '</b></div>' +
         '<div><span>平台</span><b>' + esc(device.platform || '—') + '</b></div>' +
-        '<div><span>穿透端口</span><b class="mono">' + esc(device.remote_port || '—') + '</b></div>' +
-        '<div><span>调试地址</span><b class="mono">' + esc(device.local_ip || '—') + ':' + esc(device.hdc_port || '—') + '</b></div>' +
-        '<div><span>客户端版本</span><b class="mono">' + esc(device.app_version_name || '旧版客户端') +
+        '<div><span>穿透端口</span><b>' + esc(device.remote_port || '—') + '</b></div>' +
+        '<div><span>调试地址</span><b>' + esc(device.local_ip || '—') + ':' + esc(device.hdc_port || '—') + '</b></div>' +
+        '<div><span>客户端版本</span><b>' + esc(device.app_version_name || '旧版客户端') +
           (device.app_version_code ? ' (' + Number(device.app_version_code) + ')' : '') + '</b></div>' +
-        '<div><span>最近心跳</span><b class="mono">' + esc(fmtDate(device.last_seen_at, true)) + '</b></div>' +
+        '<div><span>最近心跳</span><b>' + esc(fmtDate(device.last_seen_at, true)) + '</b></div>' +
         '<div><span>隧道状态</span><b>' + esc(d.tunnel_state || '—') + '</b></div>' +
       '</div>';
     } else {
       html += '<p class="hint">该用户尚未绑定设备</p>';
     }
     if (invite) {
-      html += '<div class="ud-meta-line"><span>专属邀请码</span><b class="mono">' + esc(invite.code || '—') + '</b></div>';
+      html += '<div class="ud-meta-line"><span>专属邀请码</span><b>' + esc(invite.code || '—') + '</b></div>';
     }
     html += '</div>';
 
@@ -656,6 +661,36 @@
     }
   }
 
+  function deleteUser(userId, item) {
+    var name = item ? ((item.nickname || '未命名') + ' · ' + (item.email || '')) : ('用户 #' + userId);
+    var doDelete = function () {
+      return api('/api/v1/admin/users/' + encodeURIComponent(userId), { method: 'DELETE' }).then(function (r) {
+        var d = r.body || {};
+        if (!d.ok) {
+          if (window.SfaToast) { window.SfaToast('删除失败：' + (d.msg || d.detail || ('HTTP ' + r.status))); }
+          return;
+        }
+        if (window.SfaToast) { window.SfaToast('已彻底删除该用户'); }
+        if (Number(state.currentDetailId) === Number(userId)) { closeDrawer(); }
+        return loadUsers();
+      }).catch(function () {
+        if (window.SfaToast) { window.SfaToast('网络异常，删除未完成'); }
+      });
+    };
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '删除用户',
+        message: '确认彻底删除「' + name + '」？删除后该账号及其设备绑定、任务时长、通知、封禁与聊天记录将被清除，'
+          + '该邮箱等同于从未注册，需要凭邀请码重新注册，且不可恢复。',
+        okText: '确认删除',
+        danger: true,
+        onConfirm: doDelete
+      });
+    } else {
+      doDelete();
+    }
+  }
+
   function findItem(userId) {
     var target = Number(userId);
     for (var i = 0; i < state.items.length; i++) {
@@ -758,6 +793,7 @@
         closeActionMenu();
         if (action === 'ban') { openBanModal(item); }
         else if (action === 'unban') { unbanUser(id, item); }
+        else if (action === 'delete') { deleteUser(id, item); }
       });
     }
     document.addEventListener('click', function (ev) {

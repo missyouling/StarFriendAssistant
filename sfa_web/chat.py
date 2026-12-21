@@ -259,6 +259,9 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
         )
         dm_items = []
         for row in users:
+            # Gate 14D：左侧会话栏自动隐藏已封禁用户（不显示带「已封禁」标签的私聊入口）
+            if moderation.is_banned(row):
+                continue
             target = int(row["id"])
             room = dm_room(target)
             entry = _room_entry(user, room, _nickname(row), "dm", member_count=2, extra={
@@ -292,11 +295,13 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
         size = len(tree_members(uid))
         entries.append(_room_entry(user, tree_room(uid), f"我的星空群（{size}人）", "tree",
                                    member_count=size, extra={"owner_id": uid}))
-    # ④ 所属上级的裂变群（越顶端群人数越多）
+    # ④ 所属上级的裂变群（越顶端群人数越多；Gate 14D：上级已封禁时不显示其裂变群入口）
     for owner in ancestor_owners(uid):
         if downstream_count(owner) < 1:
             continue
-        owner_row = db.q1("SELECT nickname FROM users WHERE id = ?", (owner,))
+        owner_row = db.q1("SELECT nickname, banned_until FROM users WHERE id = ?", (owner,))
+        if owner_row and moderation.is_banned(owner_row):
+            continue
         size = len(tree_members(owner))
         entries.append(_room_entry(user, tree_room(owner),
                                    f"{_nickname(owner_row)}的星空群（{size}人）", "tree",

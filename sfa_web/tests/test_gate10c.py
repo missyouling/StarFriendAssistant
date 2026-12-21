@@ -256,7 +256,7 @@ def test_invite_tree_and_summary(client, helpers):
     assert all(item["status"] == "used" for item in used_only)
     # 前端裂变树/汇总/筛选钩子（Gate 14C：节点式裂变树迁至 /app/users 独立页）
     html = client.get("/app/settings").text
-    for token in ('id="inviteSummary"', 'data-inv-filter="active"',
+    for token in ('id="inviteSummary"', 'data-inv-kpi="active"', 'id="inviteKpiGrid"',
                   'id="personalInviteCard"', 'id="btnCopyPersonalInvite"'):
         assert token in html, f"设置页缺少 {token}"
     users_html = client.get("/app/users").text

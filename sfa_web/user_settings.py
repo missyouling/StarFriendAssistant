@@ -1,6 +1,7 @@
 """用户设置（Gate 9A v7）：与 App 设置页字段 100% 对齐，双向实时同步。
 
-字段：adb_host / adb_port / keep_alive_audio / keep_alive_location / auto_reconnect / theme。
+字段：adb_host / adb_port / keep_alive_audio / keep_alive_location / auto_reconnect / theme /
+show_onboarding_nav（Gate 14D：侧边栏是否显示「连接向导」，默认 true）。
 存储：`user_settings(user_id, value_json, revision, updated_by, updated_at)`；
 写入采用字段级合并 + LWW（revision 单调递增，不因旧 expected_revision 拒绝），
 事件广播由调用方通过 EventBus 发出 `user_settings_updated`（带 client_id 防回环）。
@@ -28,10 +29,13 @@ DEFAULTS: dict[str, Any] = {
     "notify_frequency": "instant",   # instant（每次触发时推送）/ hourly（每小时汇总）/ daily（每日汇总）
     "notify_daily_time": "21:00",    # 每日汇总发送时间（HH:MM）
     "notify_offline_seconds": 120,   # 离线告警延迟阈值（秒）：0 立即 / 60 / 120 默认 / 300
+    # Gate 14D：界面显示 —— 侧边栏是否显示「连接向导」（默认显示；关闭后仍可直连 /app/onboarding）
+    "show_onboarding_nav": True,
 }
 BOOL_KEYS = {
     "keep_alive_audio", "keep_alive_location", "auto_reconnect",
     "notify_task_report", "notify_tunnel_offline", "notify_tunnel_online", "notify_task_error",
+    "show_onboarding_nav",
 }
 # Gate 13A：推送频率与离线告警阈值白名单
 NOTIFY_FREQUENCIES = {"instant", "hourly", "daily"}
@@ -218,3 +222,13 @@ def theme_pref(user_id: int | None) -> str:
     except Exception:  # noqa: BLE001
         return "orbital"
     return theme if theme in THEMES else "orbital"
+
+
+def show_onboarding_nav(user_id: int | None) -> bool:
+    """Gate 14D：侧边栏是否显示「连接向导」（默认 True；读取失败按默认显示）。"""
+    if not user_id:
+        return True
+    try:
+        return bool(get(int(user_id))["settings"].get("show_onboarding_nav", True))
+    except Exception:  # noqa: BLE001
+        return True

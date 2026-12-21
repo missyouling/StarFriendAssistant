@@ -337,10 +337,9 @@ def test_settings_accordion_all_cards_default_collapsed(client, helpers):
     for name in ("vlm", "smtp", "policy", "agc"):
         assert f'data-drawer="{name}"' in html, f"系统设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
-    # 邀请码列表卡片默认折叠；Gate 14A 起人员裂变树迁入「用户详情」模块的裂变树视图
-    for name in ("invites",):
-        assert f'data-drawer="{name}"' in html, f"邀请码面板缺少抽屉 {name}"
-        assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
+    # Gate 14D：邀请码列表改为与用户管理一致的常显卡片（KPI + 工具栏 + 隐藏滚动条列表）
+    assert 'id="inviteListCard"' in html and 'id="inviteListScroll"' in html
+    assert 'id="inviteKpiGrid"' in html
     # Gate 14C：用户管理迁至 /app/users 独立页，设置页不再包含用户详情模块
     assert 'id="userModuleCard"' not in html and 'id="panelUsers"' not in html
     # Gate 14B：S3 对象存储与聊天清理抽屉同样默认折叠

@@ -122,11 +122,14 @@ def test_users_page_admin_only_and_sidebar_order(client, helpers):
     anchors = re.findall(r'<a href="(/app[^"]*)"[^>]*>(.*?)</a>', a_rail, re.S)
     hrefs = [h for h, _ in anchors]
     assert "/app/users" in hrefs
-    labels = [re.sub(r"<[^>]+>", "", t).strip() for _, t in anchors]
+    labels = [re.sub(r"<[^>]+>", "", re.sub(r"<span class=\"chat-unread\"[^>]*>.*?</span>", "", t)).strip()
+              for _, t in anchors]
     assert "用户管理" in labels
-    # 用户管理紧邻运行日志之前
-    assert hrefs.index("/app/users") + 1 == hrefs.index("/app/logs"), hrefs
-    assert labels.index("用户管理") + 1 == labels.index("运行日志"), labels
+    # Gate 14D：侧边栏重排 —— 用户管理 / 聊天交流 / 运行日志（聊天交流位于用户管理下方、运行日志正上方）
+    assert hrefs.index("/app/users") + 1 == hrefs.index("/app/chat"), hrefs
+    assert hrefs.index("/app/chat") + 1 == hrefs.index("/app/logs"), hrefs
+    assert labels.index("用户管理") + 1 == labels.index("聊天交流"), labels
+    assert labels.index("聊天交流") + 1 == labels.index("运行日志"), labels
     assert "系统状态" not in labels
     # 页面 200：顶部 KPI / 工具栏 / 列表 / 三点菜单 / 双栏抽屉结构
     page2 = admin.get("/app/users")

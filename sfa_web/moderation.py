@@ -275,3 +275,98 @@ def maybe_start_expiry_from_env() -> bool:
         _expiry_started = True
     threading.Thread(target=_expiry_loop, name="sfa-unban", daemon=True).start()
     return True
+
+
+# ---------------------------------------------------------------- Gate 14D：彻底删除用户
+
+def delete_user(user_id: int, *, actor_id: int = 0, now: int | None = None) -> dict[str, Any]:
+    """管理员彻底删除普通用户及其全部关联数据（事务内级联清理）。
+
+    - 禁止删除管理员账号（含管理员自身）；
+    - 删除前先停止运行中的种植任务、清期望状态、断开聊天 WS 与会话；
+    - 清理 users / devices（含心跳、配置、事件）/ tickets / user_settings / farm_desired_state /
+      task_duration / notify_queue / ban_logs / chat_read_state / chat_messages（该用户发送的）/
+      invite_uses / invite_codes（专属码删除、他人用其码的记录回滚占用、其创建的管理码解除归属）/
+      verify_codes / sign_requests / app_settings 中的心跳键 / kicked_tokens；
+    - 删除后该邮箱等同从未注册，无法登录；旧 Cookie 因用户行不存在立即失效。
+    """
+    uid = int(user_id)
+    row = db.q1("SELECT * FROM users WHERE id = ?", (uid,))
+    if not row:
+        raise ValueError("用户不存在")
+    if str(row.get("role") or "") == "admin":
+        if int(actor_id or 0) == uid:
+            raise ValueError("禁止删除管理员自身")
+        raise ValueError("禁止删除管理员账号")
+    moment = _now(now)
+    linked = _stop_user_activity(uid)
+    email = str(row.get("email") or "").lower()
+    counts: dict[str, int] = {}
+    with db.tx() as conn:
+        # 设备：收集设备 ID 与令牌哈希，级联清理设备相关表
+        devices = conn.execute(
+            "SELECT id, token_hash, tunnel_token_hash FROM devices WHERE user_id = ?", (uid,),
+        ).fetchall()
+        device_ids = [int(d["id"]) for d in devices]
+        token_hashes: list[str] = []
+        for d in devices:
+            for key in ("token_hash", "tunnel_token_hash"):
+                value = str(d[key] or "")
+                if value:
+                    token_hashes.append(value)
+        if device_ids:
+            marks = ",".join("?" for _ in device_ids)
+            for table in ("heartbeats", "device_config", "config_events"):
+                cur = conn.execute(f"DELETE FROM {table} WHERE device_id IN ({marks})", tuple(device_ids))
+                counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            for did in device_ids:
+                for key in (f"hb_seen_{did}", f"frp_login_{did}"):
+                    conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        cur = conn.execute("DELETE FROM devices WHERE user_id = ?", (uid,))
+        counts["devices"] = max(0, cur.rowcount or 0)
+        for token_hash in token_hashes:
+            conn.execute(
+                "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
+                " ON CONFLICT(token_hash) DO UPDATE SET reason = excluded.reason,"
+                " created_at = excluded.created_at",
+                (token_hash, "DELETED", moment),
+            )
+        # 聊天：删除该用户发送的消息与其读状态（他人读状态保留，房间消息中 sender 显示兜底）
+        cur = conn.execute("DELETE FROM chat_messages WHERE sender_id = ?", (uid,))
+        counts["chat_messages"] = max(0, cur.rowcount or 0)
+        conn.execute("DELETE FROM chat_read_state WHERE user_id = ?", (uid,))
+        conn.execute("DELETE FROM chat_read_state WHERE room_key = ?", (dm_room_key(uid),))
+        # 邀请码：删除其专属码；他人用其码注册的记录回滚占用；其创建的管理码解除归属
+        cur = conn.execute("DELETE FROM invite_codes WHERE owner_user_id = ?", (uid,))
+        counts["invite_codes_owner"] = max(0, cur.rowcount or 0)
+        conn.execute(
+            "UPDATE invite_codes SET created_by = 0 WHERE created_by = ?", (uid,),
+        )
+        used_rows = conn.execute(
+            "SELECT id, used_count FROM invite_codes WHERE used_by_user_id = ?", (uid,),
+        ).fetchall()
+        for ur in used_rows:
+            new_count = max(0, int(ur["used_count"] or 0) - 1)
+            conn.execute(
+                "UPDATE invite_codes SET used_by_user_id = 0, used_at = 0, used_count = ? WHERE id = ?",
+                (new_count, int(ur["id"])),
+            )
+        counts["invite_codes_used"] = len(used_rows)
+        conn.execute("DELETE FROM invite_uses WHERE user_id = ?", (uid,))
+        # 其余按 user_id 关联的表
+        for table in ("tickets", "user_settings", "farm_desired_state", "task_duration",
+                      "notify_queue", "ban_logs", "sign_requests"):
+            cur = conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
+            counts[table] = max(0, cur.rowcount or 0)
+        if email:
+            conn.execute("DELETE FROM verify_codes WHERE email = ?", (email,))
+        cur = conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+        counts["users"] = max(0, cur.rowcount or 0)
+    db.audit("user.delete", actor_type="user", actor_id=int(actor_id or 0),
+             target=email or str(uid), detail=f"uid={uid} devices={counts.get('devices', 0)}")
+    return {"deleted": True, "user_id": uid, "email": email, "counts": counts, **linked}
+
+
+def dm_room_key(user_id: int) -> str:
+    """Gate 14D：删除用户时清理其私聊房间的读状态（避免模块循环依赖，内联构造 room_key）。"""
+    return f"dm:{int(user_id)}"

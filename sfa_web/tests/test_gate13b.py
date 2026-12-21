@@ -135,8 +135,8 @@ def test_discover_profiles_marks_agc_verified_and_credential_change_clears(clien
 def test_user_settings_accordion_and_theme_card_removed(client, helpers):
     _register(client, helpers, "g13b-set@example.com")
     html = client.get("/app/settings").text
-    # 5 张手风琴折叠抽屉默认折叠
-    for name in ("account", "personal", "debug", "keepalive", "notify"):
+    # 6 张手风琴折叠抽屉默认折叠（Gate 14D 新增「界面显示」）
+    for name in ("account", "personal", "debug", "keepalive", "notify", "display"):
         assert 'class="settings-card drawer"' in html
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"

@@ -463,5 +463,5 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     for token in ("/api/v1/admin/users", "data-user-menu", "data-drawer-ban",
                   "data-drawer-unban", "data-kpi-filter", "data-tree-node", "userDrawer",
                   "banModal", "ai-diagnose", "openDrawer", "openBanModal",
-                  "window.SfaConfirm.open", "/app/chat?dm="):
+                  "window.SfaConfirm.open", "/app/chat?dm=", "deleteUser", "data-menu-action=\"delete\""):
         assert token in js, f"user-admin.js 缺少 {token}"

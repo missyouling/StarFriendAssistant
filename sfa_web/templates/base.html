@@ -26,18 +26,23 @@
     </a>
 
     <nav class="rail-nav">
-      <a href="/app/onboarding" {% if active == 'onboarding' %}class="on" aria-current="page"{% endif %}>连接向导</a>
+      {# Gate 14D：个人偏好 show_onboarding_nav 关闭时隐藏「连接向导」（仍可直连 /app/onboarding） #}
+      {% if show_onboarding_nav is not defined or show_onboarding_nav %}
+      <a href="/app/onboarding" id="railOnboardingLink" {% if active == 'onboarding' %}class="on" aria-current="page"{% endif %}>连接向导</a>
+      {% endif %}
       <a href="/app/status" {% if active == 'status' %}class="on" aria-current="page"{% endif %}>服务状态</a>
+      {# Gate 14D：「服务状态」下方柔和分割线 #}
+      <span class="rail-divider" role="presentation"></span>
       <a href="/app/farm" {% if active == 'farm' %}class="on" aria-current="page"{% endif %}>自动种植</a>
-      {# Gate 14B：聊天交流（实时未读总数红点） #}
-      <a href="/app/chat" id="railChatLink" {% if active == 'chat' %}class="on" aria-current="page"{% endif %}>聊天交流<span class="chat-unread" id="railChatUnread" hidden>0</span></a>
       <a href="/app/collect" {% if active == 'collect' %}class="on" aria-current="page"{% endif %}>好友采集<span class="tag">P2</span></a>
       <a href="/app/friends" {% if active == 'friends' %}class="on" aria-current="page"{% endif %}>添加好友<span class="tag">P2</span></a>
       <span class="rail-divider" role="presentation"></span>
       {% if user.role == 'admin' %}
-      {# Gate 14C：仅管理员可见的「用户管理」独立页（位于「运行日志」正上方） #}
+      {# Gate 14D：仅管理员可见的「用户管理」；「聊天交流」位于「用户管理」下方、运行日志正上方 #}
       <a href="/app/users" {% if active == 'users' %}class="on" aria-current="page"{% endif %}>用户管理</a>
       {% endif %}
+      {# Gate 14B：聊天交流（实时未读总数红点） #}
+      <a href="/app/chat" id="railChatLink" {% if active == 'chat' %}class="on" aria-current="page"{% endif %}>聊天交流<span class="chat-unread" id="railChatUnread" hidden>0</span></a>
       <a href="/app/logs" {% if active == 'logs' %}class="on" aria-current="page"{% endif %}>运行日志</a>
     </nav>
   </aside>

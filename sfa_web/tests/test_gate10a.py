@@ -107,12 +107,12 @@ def test_settings_panels_have_uniform_vertical_gap():
     block = block[:block.index("}")]
     assert "display: flex" in block and "flex-direction: column" in block
     assert "gap: var(--s4)" in block, "面板内卡片必须统一 16px 垂直间距（修复邀请码两张卡片紧贴）"
-    # Gate 14C：用户管理已迁至 /app/users 独立页；设置页邀请码管理（panelInvites）独立面板受 gap 控制
+    # Gate 14C/14D：用户管理迁至 /app/users；邀请码管理独立面板重构为 KPI + 工具栏 + 常显列表
     html = _template("settings.html")
     assert 'id="panelUsers"' not in html and 'id="userModuleCard"' not in html
     invites = html[html.index('id="panelInvites"'):]
-    assert invites.count('settings-card') >= 3
-    assert 'data-drawer="invites"' in invites
+    assert 'id="inviteKpiGrid"' in invites and 'id="inviteListCard"' in invites
+    assert 'id="inviteModal"' in invites
     users_html = _template("users.html")
     assert 'id="usersRoot"' in users_html and 'id="usersTable"' in users_html
     assert 'id="userTree"' in users_html and 'id="userDrawer"' in users_html

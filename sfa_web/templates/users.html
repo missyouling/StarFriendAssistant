@@ -16,25 +16,25 @@
     <button class="user-kpi" type="button" id="userKpiTotal" data-kpi-filter="all"
             aria-pressed="true">
       <span class="user-kpi-label">总用户数</span>
-      <b class="user-kpi-value mono" id="userSumTotal">0</b>
+      <b class="user-kpi-value" id="userSumTotal">0</b>
       <span class="user-kpi-sub">含管理员账号 · 点击查看全部</span>
     </button>
     <button class="user-kpi ok" type="button" id="userKpiOnline" data-kpi-filter="online"
             aria-pressed="false">
       <span class="user-kpi-label">当前在线</span>
-      <b class="user-kpi-value mono" id="userSumOnline">0</b>
+      <b class="user-kpi-value" id="userSumOnline">0</b>
       <span class="user-kpi-sub">隧道权威在线</span>
     </button>
     <button class="user-kpi gold" type="button" id="userKpiAnomaly" data-kpi-filter="anomaly"
             aria-pressed="false">
       <span class="user-kpi-label">异常待关注</span>
-      <b class="user-kpi-value mono" id="userSumAnomaly">0</b>
+      <b class="user-kpi-value" id="userSumAnomaly">0</b>
       <span class="user-kpi-sub">规则标签或 AI 标记</span>
     </button>
     <button class="user-kpi danger" type="button" id="userKpiBanned" data-kpi-filter="banned"
             aria-pressed="false">
       <span class="user-kpi-label">封禁中</span>
-      <b class="user-kpi-value mono" id="userSumBanned">0</b>
+      <b class="user-kpi-value" id="userSumBanned">0</b>
       <span class="user-kpi-sub">含永久封禁</span>
     </button>
   </section>
@@ -47,7 +47,7 @@
       </div>
       <div class="user-select-wrap">
         <label class="sr-only" for="userFilterSelect">状态筛选</label>
-        <select id="userFilterSelect" class="mono" aria-label="状态筛选">
+        <select id="userFilterSelect" aria-label="状态筛选">
           <option value="all">全部</option>
           <option value="online">在线</option>
           <option value="anomaly">异常标签</option>
@@ -59,7 +59,7 @@
       </div>
       <div class="user-select-wrap">
         <label class="sr-only" for="userSortSelect">排序方式</label>
-        <select id="userSortSelect" class="mono" aria-label="排序方式">
+        <select id="userSortSelect" aria-label="排序方式">
           <option value="created_at">注册日期</option>
           <option value="total_seconds">在线时长</option>
           <option value="total_down_bytes">累计流量</option>
@@ -101,6 +101,8 @@
     <button class="user-menu-item danger" type="button" role="menuitem" data-menu-action="ban">封禁</button>
     <button class="user-menu-item ok" type="button" role="menuitem" data-menu-action="unban">启封</button>
     <a class="user-menu-item" role="menuitem" id="userMenuChat" href="#">聊天</a>
+    <span class="user-menu-divider" role="separator"></span>
+    <button class="user-menu-item danger" type="button" role="menuitem" id="userMenuDelete" data-menu-action="delete">删除用户</button>
   </div>
 
   {# 双栏详情抽屉：左节点式裂变树 + 右用户详情（两栏隐藏滚动条平滑滚动） #}
@@ -109,7 +111,7 @@
     <div class="user-drawer-head">
       <div class="user-drawer-title">
         <b id="userDrawerNickname">用户详情</b>
-        <span class="hint mono" id="userDrawerEmail"></span>
+        <span class="hint" id="userDrawerEmail"></span>
       </div>
       <div class="user-drawer-quick" id="userDrawerQuick"></div>
       <button class="icon-btn" type="button" id="btnUserDrawerClose" aria-label="关闭详情">×</button>

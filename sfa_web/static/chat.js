@@ -112,6 +112,8 @@
     if (!host) { return; }
     var kw = state.search.trim().toLowerCase();
     var rooms = state.rooms.filter(function (r) {
+      // Gate 14D：已封禁用户的私聊入口自动隐藏
+      if (r.peer_banned) { return false; }
       if (!kw) { return true; }
       var hay = (r.name || '') + ' ' + (r.peer_nickname || '') + ' ' + (r.peer_email || '');
       return hay.toLowerCase().indexOf(kw) >= 0;
@@ -128,7 +130,6 @@
       var badge = unread > 0 ? '<span class="chat-unread-dot">' + (unread > 99 ? '99+' : unread) + '</span>' : '';
       var pin = r.pinned ? '<span class="chat-pin">置顶</span>' : '';
       var nameLine = esc(r.name || '会话');
-      if (r.peer_banned) { nameLine += '<span class="chat-banned-tag">已封禁</span>'; }
       return '<button class="chat-room' + (on ? ' on' : '') + '" type="button" role="option" ' +
         'aria-selected="' + (on ? 'true' : 'false') + '" data-room="' + esc(r.room_key) + '">' +
         avatarHtml(r.avatar_initial || r.name, r.avatar_hue) +
@@ -143,7 +144,10 @@
   }
 
   function totalUnread() {
-    return state.rooms.reduce(function (acc, r) { return acc + Number(r.unread || 0); }, 0);
+    return state.rooms.reduce(function (acc, r) {
+      if (r.peer_banned) { return acc; }
+      return acc + Number(r.unread || 0);
+    }, 0);
   }
 
   function paintRailBadge() {
@@ -230,16 +234,31 @@
     return '/api/v1/chat/media/' + String(msg.media_key || '').split('/').map(encodeURIComponent).join('/');
   }
 
-  function messageHtml(msg, prev) {
+  /* Gate 14D：微信 PC 端消息气泡
+   *  - 自己：头像最右、气泡在头像左侧；对方：头像最左、气泡在头像右侧（群聊气泡上方轻显古诗昵称）；
+   *  - 时间改为居中浅灰时间条（相近 5 分钟内连续消息不重复刷时间戳）；
+   *  - 每条消息不再常驻时间/撤回文字，撤回按钮仅在悬停消息行时于气泡外侧轻显。 */
+  var TIME_MERGE_SECONDS = 300;
+
+  function messageHtml(msg, prev, roomKind) {
     var out = '';
     var curDay = fmtDay(msg.created_at);
-    if (!prev || fmtDay(prev.created_at) !== curDay) {
+    var newDay = !prev || fmtDay(prev.created_at) !== curDay;
+    if (newDay) {
       out += '<div class="chat-day-sep"><span>' + esc(curDay) + '</span></div>';
+    }
+    var gap = prev ? (Number(msg.created_at || 0) - Number(prev.created_at || 0)) : 0;
+    if (newDay || gap > TIME_MERGE_SECONDS) {
+      out += '<div class="chat-time-sep"><span>' + esc(fmtTime(msg.created_at, false)) + '</span></div>';
     }
     var self = !!msg.is_self;
     var deleted = !!msg.deleted;
     var adminTag = msg.sender_is_admin ? '<span class="chat-admin-tag">管理员</span>' : '';
-    var nameHtml = '<span class="chat-sender">' + esc(msg.sender_nickname || '') + adminTag + '</span>';
+    var showName = !self && roomKind !== 'dm';
+    var nameHtml = showName
+      ? '<div class="chat-bubble-name"><span class="chat-sender">' + esc(msg.sender_nickname || '') +
+        adminTag + '</span></div>'
+      : '';
     var body = '';
     if (deleted) {
       body = '<span class="chat-deleted">该消息已撤回</span>';
@@ -251,16 +270,18 @@
       body = '<span class="chat-text">' + esc(msg.content || '').replace(/\n/g, '<br>') + '</span>';
     }
     var delBtn = (meAdmin && !deleted)
-      ? '<button class="chat-del-btn" type="button" data-del-msg="' + Number(msg.id) + '" title="撤回消息">撤回</button>'
+      ? '<button class="chat-del-btn" type="button" data-del-msg="' + Number(msg.id) +
+        '" title="撤回消息" aria-label="撤回消息">撤回</button>'
       : '';
-    return '<div class="chat-msg' + (self ? ' self' : '') + '" data-msg-id="' + Number(msg.id) + '">' +
-      (self ? '' : avatarHtml(msg.sender_avatar_initial || msg.sender_nickname, msg.sender_avatar_hue)) +
+    var avatar = avatarHtml(msg.sender_avatar_initial || msg.sender_nickname, msg.sender_avatar_hue);
+    // DOM 顺序：对方 [头像][气泡][撤回]；自己 row-reverse 下 [头像][气泡][撤回] → 头像最右、气泡居中、撤回在气泡左侧
+    return out + '<div class="chat-msg' + (self ? ' self' : '') + '" data-msg-id="' + Number(msg.id) + '">' +
+      avatar +
       '<div class="chat-bubble-wrap">' +
-        '<div class="chat-bubble-meta">' + (self ? '' : nameHtml) +
-          '<span class="chat-time">' + esc(fmtTime(msg.created_at, false)) + '</span>' + delBtn + '</div>' +
+        nameHtml +
         '<div class="chat-bubble">' + body + '</div>' +
       '</div>' +
-      (self ? avatarHtml(msg.sender_avatar_initial || msg.sender_nickname, msg.sender_avatar_hue) : '') +
+      delBtn +
     '</div>';
   }
 
@@ -272,8 +293,9 @@
       return;
     }
     var html = '';
+    var roomKind = (state.roomInfo && state.roomInfo.kind) || '';
     for (var i = 0; i < state.messages.length; i++) {
-      html += messageHtml(state.messages[i], i > 0 ? state.messages[i - 1] : null);
+      html += messageHtml(state.messages[i], i > 0 ? state.messages[i - 1] : null, roomKind);
     }
     host.innerHTML = html;
     var more = $('chatLoadMore');
@@ -367,7 +389,8 @@
   }
 
   function resetComposerHint() {
-    setComposerHint('Enter 发送 · Shift+Enter 换行 · 支持 Ctrl+V 粘贴截图');
+    // Gate 14D：去掉常驻冗余提示文字，仅在发送/上传出错或进度时显示状态
+    setComposerHint('');
   }
 
   function sendText() {
@@ -565,7 +588,7 @@
     var input = $('chatInput');
     if (!input) { return; }
     input.style.height = 'auto';
-    input.style.height = Math.min(120, Math.max(38, input.scrollHeight)) + 'px';
+    input.style.height = Math.min(180, Math.max(104, input.scrollHeight)) + 'px';
   }
 
   /* ---------------------------------------------------------------- 事件绑定 */

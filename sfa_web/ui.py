@@ -28,6 +28,8 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     payload.setdefault("user_theme", _user_theme(request))
     payload.setdefault("theme_pref", _theme_pref(request))
     payload.setdefault("user_channel", _user_channel(request))
+    # Gate 14D：侧边栏「连接向导」显示开关（个人偏好，默认显示）
+    payload.setdefault("show_onboarding_nav", _show_onboarding_nav(request))
     # 静态资源版本号：按文件内容 hash，改了就换 URL，
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
@@ -99,6 +101,18 @@ def _user_channel(request: Request) -> str:
         return channels.channel_of(int(user["id"]))
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _show_onboarding_nav(request: Request) -> bool:
+    try:
+        from . import user_settings
+        from .routes import deps
+        user = deps.current_user(request)
+        if not user:
+            return True
+        return user_settings.show_onboarding_nav(int(user["id"]))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _donate_qr_url() -> str:

@@ -148,13 +148,16 @@ def list_invites(limit: int = 100, *, status: str = "", source: str = "") -> lis
 
 
 def invite_summary() -> dict:
-    """邀请码汇总：总计 / 可用 / 已转化（已用）。"""
+    """邀请码汇总：总计 / 可用 / 已用 / 已过期 / 已撤销（Gate 14D 增加 KPI 卡所需分项）。"""
     rows = db.q("SELECT * FROM invite_codes")
     now = db.now()
     items = [invite_dict(dict(row), now) for row in rows]
     active = sum(1 for it in items if it["status"] == "active")
     used = sum(1 for it in items if it["status"] == "used")
-    return {"total": len(items), "active": active, "used": used}
+    expired = sum(1 for it in items if it["status"] == "expired")
+    revoked = sum(1 for it in items if it["status"] == "revoked")
+    return {"total": len(items), "active": active, "used": used,
+            "expired": expired, "revoked": revoked, "inactive": expired + revoked}
 
 
 def invite_tree(limit: int = 200) -> list[dict]:

@@ -20,6 +20,7 @@ Gate 14A 新增（仅管理员）：
   POST  /api/v1/admin/users/{uid}/ban      封禁（1 天 / 3 天 / 30 天 / 永久）
   POST  /api/v1/admin/users/{uid}/unban    手动启封
   POST  /api/v1/admin/users/{uid}/ai-diagnose  AI 异常诊断（缓存落库）
+  DELETE /api/v1/admin/users/{uid}          Gate 14D：彻底删除用户及全部关联数据
 
 Gate 14B 新增（仅管理员）：
   POST  /api/v1/admin/settings/s3/test     S3 探针上传/读取/删除测试
@@ -577,6 +578,24 @@ async def admin_users(request: Request, q: str = "", status: str = "all",
                                       sort_by=sort_by, order=order)
     tree = await asyncio.to_thread(user_admin.fission_tree)
     return ok(**listing, tree=tree["roots"], tree_total=tree["total"])
+
+
+@router.delete("/admin/users/{user_id}")
+async def admin_delete_user(request: Request, user_id: int):
+    """Gate 14D：彻底删除普通用户及其关联数据（禁止删除管理员自身；删除前停任务/断 WS）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if int(user_id) == int(admin_user["id"]):
+        return fail("禁止删除管理员自身", 400)
+    if not security.throttle("admin-delete-user", security.client_ip(request),
+                             str(admin_user["email"]), 20, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    try:
+        result = await asyncio.to_thread(moderation.delete_user, user_id,
+                                         actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    return ok(**result, msg="已彻底删除该用户")
 
 
 @router.get("/admin/users/tree")

@@ -189,8 +189,9 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
         "u-audio", "u-location", "u-reconnect",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
+        "u-show-onboarding",
     ], rows
-    assert html.count('class="toggle"') == 7
+    assert html.count('class="toggle"') == 8
 
 
 def test_settings_page_admin_tabs_and_cards(client, helpers):
@@ -206,17 +207,18 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
     for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
-    # Gate 12B/12E/14B：7 用户 + 5 管理 + CF 启用 + S3 启用 / Path-Style（共 15 个 Toggle Switch）
+    # Gate 12B/12E/14B/14D：8 用户（含界面显示开关）+ 5 管理 + CF 启用 + S3 启用 / Path-Style（共 16 个 Toggle Switch）
     toggle_rows = re.findall(r'class="setting-row" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-audio", "u-location", "u-reconnect",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
+        "u-show-onboarding",
         "a-vlm-enabled", "a-smtp-enabled", "a-smtp-tls",
         "a-reg-enabled", "a-invite-required", "a-cf-enabled",
         "a-s3-enabled", "a-s3-path-style",
     ], toggle_rows
-    assert html.count('class="toggle"') == 15
+    assert html.count('class="toggle"') == 16
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

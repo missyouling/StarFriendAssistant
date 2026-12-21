@@ -145,6 +145,8 @@
     if ($('u-notify-tunnel-offline')) { $('u-notify-tunnel-offline').checked = !!s.notify_tunnel_offline; }
     if ($('u-notify-tunnel-online')) { $('u-notify-tunnel-online').checked = !!s.notify_tunnel_online; }
     if ($('u-notify-task-error')) { $('u-notify-task-error').checked = !!s.notify_task_error; }
+    // Gate 14D：侧边栏「连接向导」显示开关（默认开启）
+    if ($('u-show-onboarding')) { $('u-show-onboarding').checked = s.show_onboarding_nav !== false; }
     // Gate 13A：推送频率 / 每日汇总时间 / 离线告警阈值回显
     if ($('u-notify-frequency')) { $('u-notify-frequency').value = s.notify_frequency || 'instant'; }
     if ($('u-notify-daily-time')) { $('u-notify-daily-time').value = s.notify_daily_time || '21:00'; }
@@ -205,6 +207,18 @@
     if (notifyBadge) {
       notifyBadge.textContent = notifyOn > 0 ? ('已开启 ' + notifyOn) : '已关闭';
       notifyBadge.className = 'badge ' + (notifyOn > 0 ? 'ok' : '');
+    }
+    // Gate 14D：界面显示摘要（侧边栏「连接向导」显示开关）
+    var showOnb = !$('u-show-onboarding') || $('u-show-onboarding').checked;
+    var displaySummary = $('displaySummary');
+    if (displaySummary) {
+      displaySummary.textContent = showOnb ? '侧边栏显示「连接向导」' : '侧边栏已隐藏「连接向导」';
+      displaySummary.className = 'drawer-summary' + (showOnb ? '' : ' muted');
+    }
+    var displayBadge = $('displayBadge');
+    if (displayBadge) {
+      displayBadge.textContent = showOnb ? '已显示' : '已隐藏';
+      displayBadge.className = 'badge ' + (showOnb ? 'ok' : '');
     }
   }
 
@@ -309,6 +323,22 @@
     });
   }
 
+  /* Gate 14D：侧边栏「连接向导」显示开关立即生效（保留直连 /app/onboarding 可用） */
+  function applySidebarOnboarding(show) {
+    var link = $('railOnboardingLink');
+    if (link) { link.hidden = !show; }
+    var summary = $('displaySummary');
+    if (summary) {
+      summary.textContent = show ? '侧边栏显示「连接向导」' : '侧边栏已隐藏「连接向导」';
+      summary.className = 'drawer-summary' + (show ? '' : ' muted');
+    }
+    var badge = $('displayBadge');
+    if (badge) {
+      badge.textContent = show ? '已显示' : '已隐藏';
+      badge.className = 'badge ' + (show ? 'ok' : '');
+    }
+  }
+
   function bindUser() {
     ['u-adb-host', 'u-adb-port'].forEach(function (id) {
       var el = $(id);
@@ -333,7 +363,8 @@
                 'u-notify-task-report': 'notify_task_report',
                 'u-notify-tunnel-offline': 'notify_tunnel_offline',
                 'u-notify-tunnel-online': 'notify_tunnel_online',
-                'u-notify-task-error': 'notify_task_error' };
+                'u-notify-task-error': 'notify_task_error',
+                'u-show-onboarding': 'show_onboarding_nav' };
     Object.keys(map).forEach(function (id) {
       var el = $(id);
       if (!el) { return; }
@@ -341,6 +372,8 @@
         if (el.disabled) { return; }
         var patch = {};
         patch[map[id]] = !!el.checked;
+        // Gate 14D：侧边栏「连接向导」开关立即生效（无需刷新）
+        if (id === 'u-show-onboarding') { applySidebarOnboarding(!!el.checked); }
         saveUser(patch);
       });
     });
@@ -365,7 +398,8 @@
     applyChannelAdaptation();
     bindAccountSecurity();
     ['u-audio', 'u-location', 'u-reconnect', 'u-notify-task-report',
-     'u-notify-tunnel-offline', 'u-notify-tunnel-online', 'u-notify-task-error'].forEach(function (id) {
+     'u-notify-tunnel-offline', 'u-notify-tunnel-online', 'u-notify-task-error',
+     'u-show-onboarding'].forEach(function (id) {
       var el = $(id);
       if (el) { el.addEventListener('change', function () { paintUserSummaries(); }); }
     });
@@ -1233,22 +1267,69 @@
     el.className = 'invite-result' + (kind ? ' ' + kind : '');
   }
 
+  /* ================================================================ 邀请码管理（Gate 14D 重构） */
   var inviteItems = [];
-  var inviteFilter = '';
+  var inviteFilter = 'all';
+  var inviteChannel = 'all';
+  var inviteQuery = '';
+  var inviteMenuCode = '';
 
   function paintSummary(summary) {
     summary = summary || {};
     if ($('invSumTotal')) { $('invSumTotal').textContent = String(summary.total || 0); }
     if ($('invSumActive')) { $('invSumActive').textContent = String(summary.active || 0); }
     if ($('invSumUsed')) { $('invSumUsed').textContent = String(summary.used || 0); }
+    if ($('invSumInactive')) {
+      $('invSumInactive').textContent = String(Number(summary.expired || 0) + Number(summary.revoked || 0));
+    }
+    var summaryEl = $('inviteSummary');
+    if (summaryEl) {
+      summaryEl.textContent = '总计 ' + Number(summary.total || 0) + ' · 可用 ' + Number(summary.active || 0)
+        + ' · 已用 ' + Number(summary.used || 0);
+    }
+  }
+
+  function syncInviteKpiActive() {
+    var active = 'all';
+    if (inviteFilter === 'active' || inviteFilter === 'used') { active = inviteFilter; }
+    else if (inviteFilter === 'expired' || inviteFilter === 'revoked' || inviteFilter === 'inactive') {
+      active = 'inactive';
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-inv-kpi]'), function (card) {
+      var on = card.getAttribute('data-inv-kpi') === active;
+      card.classList.toggle('on', on);
+      card.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if ($('inviteStatusSelect') && $('inviteStatusSelect').value !== inviteFilter) {
+      $('inviteStatusSelect').value = inviteFilter;
+    }
   }
 
   function applyInviteFilter() {
-    var list = inviteItems;
-    if (inviteFilter) {
-      list = inviteItems.filter(function (it) { return it.status === inviteFilter; });
-    }
+    var kw = inviteQuery.trim().toLowerCase();
+    var list = inviteItems.filter(function (it) {
+      if (inviteFilter === 'active' || inviteFilter === 'used' || inviteFilter === 'expired'
+          || inviteFilter === 'revoked') {
+        if (it.status !== inviteFilter) { return false; }
+      } else if (inviteFilter === 'inactive') {
+        if (it.status !== 'expired' && it.status !== 'revoked') { return false; }
+      }
+      if (inviteChannel !== 'all' && String(it.allowed_channel || 'any') !== inviteChannel) { return false; }
+      if (kw) {
+        var hay = String(it.code || '') + ' ' + String(it.note || '');
+        if (hay.toLowerCase().indexOf(kw) < 0) { return false; }
+      }
+      return true;
+    });
     paintInvites(list);
+    syncInviteKpiActive();
+  }
+
+  function inviteChannelBadge(it) {
+    var ch = it.allowed_channel || 'any';
+    var label = it.allowed_channel_label || (ch === 'app' ? '星空助手' : (ch === 'frp' ? 'FRP助手' : '通用'));
+    var cls = ch === 'app' ? 'client-badge app' : (ch === 'frp' ? 'client-badge frp' : 'client-badge any');
+    return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
   }
 
   function paintInvites(items) {
@@ -1258,30 +1339,24 @@
     if (!items || !items.length) {
       body.innerHTML = '<tr><td colspan="7" class="empty-cell">没有符合条件的邀请码</td></tr>';
       if (badge) { badge.textContent = '共 0 个'; badge.className = 'badge'; }
+      var summaryEmpty = $('inviteListSummary');
+      if (summaryEmpty) { summaryEmpty.textContent = '共 0 个'; }
       return;
-    }
-    // Gate 13B：邀请码通道徽章（星空助手 / FRP助手 / 通用）
-    function channelBadge(it) {
-      var ch = it.allowed_channel || 'any';
-      var label = it.allowed_channel_label || (ch === 'app' ? '星空助手' : (ch === 'frp' ? 'FRP助手' : '通用'));
-      var cls = ch === 'app' ? 'client-badge app' : (ch === 'frp' ? 'client-badge frp' : 'client-badge any');
-      return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
     }
     body.innerHTML = items.map(function (it) {
       var expiry = it.permanent ? '永久有效' : fmtTime(it.expires_at);
-      // Gate 12C：可用 → 撤销；已过期/已撤销/已用完 → 删除（统一页内二次确认）
-      var action = it.status === 'active'
-        ? '<button class="btn danger sm" type="button" data-revoke="' + esc(it.code) + '">撤销</button>'
-        : '<button class="btn ghost sm" type="button" data-delete-invite="' + esc(it.code) + '">删除</button>';
-      return '<tr>' +
-        '<td><span class="invite-code mono">' + esc(it.code) + '</span>' +
-          '<button class="btn ghost sm" type="button" data-copy="' + esc(it.code) + '">复制</button></td>' +
-        '<td>' + channelBadge(it) + '</td>' +
+      return '<tr class="invite-row' + (it.status === 'revoked' || it.status === 'expired' ? ' inactive' : '') +
+        '" data-invite-code="' + esc(it.code) + '">' +
+        '<td><span class="invite-code">' + esc(it.code) + '</span></td>' +
+        '<td>' + inviteChannelBadge(it) + '</td>' +
         '<td><span class="badge ' + statusClass(it.status) + '">' + esc(it.status_label) + '</span></td>' +
         '<td class="num mono">' + Number(it.used_count || 0) + ' / ' + Number(it.max_uses || 1) + '</td>' +
-        '<td class="small mono">' + esc(expiry) + '</td>' +
+        '<td class="small">' + esc(expiry) + '</td>' +
         '<td class="small">' + esc(it.note || '—') + '</td>' +
-        '<td>' + action + '</td>' +
+        '<td class="user-ops-col">' +
+          '<button class="icon-btn user-more-btn" type="button" data-inv-menu="' + esc(it.code) +
+            '" aria-haspopup="menu" aria-label="更多操作" title="更多操作">⋯</button>' +
+        '</td>' +
         '</tr>';
     }).join('');
     if (badge) {
@@ -1303,13 +1378,64 @@
       }
       inviteItems = d.items || [];
       paintSummary(d.summary || {});
-      // Gate 14C：人员裂变树迁至 /app/users 独立页（节点式裂变树由 user-admin.js 渲染）
       applyInviteFilter();
       syncInviteChannelGate();
     }).catch(function () {
       var badge = $('inviteListBadge');
       if (badge) { badge.textContent = '网络异常'; badge.className = 'badge danger'; }
     });
+  }
+
+  /* 邀请码 ⋯ 三点操作菜单 */
+  function closeInviteMenu() {
+    var menu = $('inviteActionMenu');
+    if (menu) { menu.hidden = true; }
+    inviteMenuCode = '';
+  }
+
+  function findInvite(code) {
+    for (var i = 0; i < inviteItems.length; i++) {
+      if (String(inviteItems[i].code) === String(code)) { return inviteItems[i]; }
+    }
+    return null;
+  }
+
+  function openInviteMenu(btn, code) {
+    var menu = $('inviteActionMenu');
+    if (!menu) { return; }
+    var item = findInvite(code) || { code: code, status: 'active' };
+    inviteMenuCode = String(code);
+    var revokeBtn = menu.querySelector('[data-inv-action="revoke"]');
+    var delBtn = menu.querySelector('[data-inv-action="delete"]');
+    var copyBtn = menu.querySelector('[data-inv-action="copy"]');
+    // 可用 → 撤销；失效（已过期/已撤销/已用完）→ 删除；复制始终可用
+    if (revokeBtn) { revokeBtn.hidden = item.status !== 'active'; }
+    if (delBtn) { delBtn.hidden = item.status === 'active'; }
+    if (copyBtn) { copyBtn.hidden = false; }
+    menu.hidden = false;
+    var rect = btn.getBoundingClientRect();
+    var menuW = menu.offsetWidth || 136;
+    var menuH = menu.offsetHeight || 120;
+    var left = rect.right - menuW;
+    if (left < 8) { left = 8; }
+    var top = rect.bottom + 6;
+    if (top + menuH > window.innerHeight - 8) { top = Math.max(8, rect.top - menuH - 6); }
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+  }
+
+  function openInviteModal() {
+    var modal = $('inviteModal');
+    if (!modal) { return; }
+    setInviteResult('');
+    modal.hidden = false;
+    syncInviteChannelGate();
+    if ($('inv-count')) { $('inv-count').focus(); }
+  }
+
+  function closeInviteModal() {
+    var modal = $('inviteModal');
+    if (modal) { modal.hidden = true; }
   }
 
   function createInvites() {
@@ -1331,97 +1457,156 @@
       }
       var codes = (d.items || []).map(function (it) { return it.code; });
       setInviteResult('已生成 ' + codes.length + ' 个：' + codes.join('  '), 'ok');
+      flashStatus('已生成 ' + codes.length + ' 个邀请码', 'ok');
       loadInvites();
     }).catch(function () {
       setInviteResult('网络异常，生成未完成', 'err');
     });
   }
 
+  function doRevokeInvite(code) {
+    var doRevoke = function () {
+      return api('/api/v1/admin/invites/' + encodeURIComponent(code), { method: 'DELETE' }).then(function (r) {
+        var d = r.body || {};
+        if (!d.ok) {
+          flashStatus('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
+          return;
+        }
+        flashStatus('已撤销 ' + code, 'ok');
+        return loadInvites();
+      }).catch(function () {
+        flashStatus('网络异常，撤销未完成', 'danger');
+      });
+    };
+    // Gate 11A：撤销邀请码为危险操作，统一页内二次确认
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '撤销邀请码',
+        message: '撤销后该邀请码 ' + code + ' 立即失效，无法再用于注册，确认撤销吗？',
+        okText: '确认撤销',
+        danger: true,
+        onConfirm: doRevoke
+      });
+    } else {
+      doRevoke();
+    }
+  }
+
+  function doDeleteInvite(code) {
+    var doDelete = function () {
+      return api('/api/v1/admin/invites/' + encodeURIComponent(code) + '/purge', { method: 'DELETE' }).then(function (r) {
+        var d = r.body || {};
+        if (!d.ok) {
+          flashStatus('删除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
+          return;
+        }
+        flashStatus('已删除 ' + code, 'ok');
+        return loadInvites();
+      }).catch(function () {
+        flashStatus('网络异常，删除未完成', 'danger');
+      });
+    };
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '删除邀请码',
+        message: '删除后该记录 ' + code + ' 将从列表永久移除，无法恢复，确认删除吗？',
+        okText: '确认删除',
+        danger: true,
+        onConfirm: doDelete
+      });
+    } else {
+      doDelete();
+    }
+  }
+
+  function setInviteFilter(next, fromKpi) {
+    next = String(next || 'all');
+    // 点击当前已激活的 KPI 卡或「总邀请码」→ 切回全部
+    if (fromKpi && next === inviteFilter && next !== 'all') { next = 'all'; }
+    inviteFilter = next;
+    applyInviteFilter();
+  }
+
   function bindInvites() {
-    Array.prototype.forEach.call(document.querySelectorAll('[data-inv-filter]'), function (btn) {
-      btn.addEventListener('click', function () {
-        inviteFilter = btn.getAttribute('data-inv-filter') || '';
-        Array.prototype.forEach.call(document.querySelectorAll('[data-inv-filter]'), function (b) {
-          b.classList.toggle('on', b === btn);
-        });
-        applyInviteFilter();
+    // KPI 筛选卡
+    Array.prototype.forEach.call(document.querySelectorAll('[data-inv-kpi]'), function (card) {
+      card.addEventListener('click', function () {
+        setInviteFilter(card.getAttribute('data-inv-kpi') || 'all', true);
       });
     });
+    if ($('inviteStatusSelect')) {
+      $('inviteStatusSelect').addEventListener('change', function () {
+        setInviteFilter($('inviteStatusSelect').value || 'all', false);
+      });
+    }
+    if ($('inviteChannelSelect')) {
+      $('inviteChannelSelect').addEventListener('change', function () {
+        inviteChannel = $('inviteChannelSelect').value || 'all';
+        applyInviteFilter();
+      });
+    }
+    if ($('inviteSearch')) {
+      $('inviteSearch').addEventListener('input', function () {
+        inviteQuery = $('inviteSearch').value || '';
+        applyInviteFilter();
+      });
+    }
     var table = $('invites-table');
-    if (!table) { return; }
-    table.addEventListener('click', function (ev) {
-      var target = ev.target;
-      if (!target || !target.getAttribute) { return; }
-      var copy = target.getAttribute('data-copy');
-      if (copy) {
-        copyText(copy, function (ok) {
-          setInviteResult(ok ? ('已复制 ' + copy) : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
-        });
-        return;
-      }
-      var revoke = target.getAttribute('data-revoke');
-      if (revoke) {
-        var doRevoke = function () {
-          target.disabled = true;
-          api('/api/v1/admin/invites/' + encodeURIComponent(revoke), { method: 'DELETE' }).then(function (r) {
-            var d = r.body || {};
-            if (!d.ok) {
-              target.disabled = false;
-              setInviteResult('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
-              return;
-            }
-            setInviteResult('已撤销 ' + revoke, 'ok');
-            loadInvites();
-          }).catch(function () {
-            target.disabled = false;
-            setInviteResult('网络异常，撤销未完成', 'err');
-          });
-        };
-        // Gate 11A：撤销邀请码为危险操作，统一页内二次确认
-        if (window.SfaConfirm) {
-          window.SfaConfirm.open({
-            title: '撤销邀请码',
-            message: '撤销后该邀请码 ' + revoke + ' 立即失效，无法再用于注册，确认撤销吗？',
-            okText: '确认撤销',
-            danger: true,
-            onConfirm: doRevoke
-          });
-        } else {
-          doRevoke();
+    if (table) {
+      table.addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (!t || !t.closest) { return; }
+        var btn = t.closest('[data-inv-menu]');
+        if (!btn) { return; }
+        ev.stopPropagation();
+        var code = btn.getAttribute('data-inv-menu');
+        if (inviteMenuCode && String(inviteMenuCode) === String(code)) {
+          closeInviteMenu();
+          return;
         }
-      }
-      // Gate 12C：单条删除已过期/已撤销/已用完的邀请码（统一页内二次确认）
-      var delCode = target.getAttribute('data-delete-invite');
-      if (delCode) {
-        var doDelete = function () {
-          target.disabled = true;
-          api('/api/v1/admin/invites/' + encodeURIComponent(delCode) + '/purge', { method: 'DELETE' }).then(function (r) {
-            var d = r.body || {};
-            if (!d.ok) {
-              target.disabled = false;
-              setInviteResult('删除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
-              return;
-            }
-            setInviteResult('已删除 ' + delCode, 'ok');
-            loadInvites();
-          }).catch(function () {
-            target.disabled = false;
-            setInviteResult('网络异常，删除未完成', 'err');
+        openInviteMenu(btn, code);
+      });
+    }
+    var menu = $('inviteActionMenu');
+    if (menu) {
+      menu.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-inv-action]') : null;
+        if (!btn) { return; }
+        var action = btn.getAttribute('data-inv-action');
+        var code = inviteMenuCode;
+        closeInviteMenu();
+        if (!code) { return; }
+        if (action === 'copy') {
+          copyText(code, function (ok) {
+            flashStatus(ok ? ('已复制 ' + code) : '复制失败，请手动选中复制', ok ? 'ok' : 'danger');
           });
-        };
-        if (window.SfaConfirm) {
-          window.SfaConfirm.open({
-            title: '删除邀请码',
-            message: '删除后该记录 ' + delCode + ' 将从列表永久移除，无法恢复，确认删除吗？',
-            okText: '确认删除',
-            danger: true,
-            onConfirm: doDelete
-          });
-        } else {
-          doDelete();
+        } else if (action === 'revoke') {
+          doRevokeInvite(code);
+        } else if (action === 'delete') {
+          doDeleteInvite(code);
         }
-      }
+      });
+    }
+    document.addEventListener('click', function (ev) {
+      if (!inviteMenuCode) { return; }
+      var t = ev.target;
+      if (t && t.closest && (t.closest('#inviteActionMenu') || t.closest('[data-inv-menu]'))) { return; }
+      closeInviteMenu();
     });
+    var listScroll = $('inviteListScroll');
+    if (listScroll) { listScroll.addEventListener('scroll', closeInviteMenu); }
+    window.addEventListener('resize', closeInviteMenu);
+    // 生成邀请码弹窗
+    if ($('btn-open-invite-modal')) { $('btn-open-invite-modal').addEventListener('click', openInviteModal); }
+    if ($('inviteModalClose')) { $('inviteModalClose').addEventListener('click', closeInviteModal); }
+    if ($('inviteCancelBtn')) { $('inviteCancelBtn').addEventListener('click', closeInviteModal); }
+    if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }
+    var modal = $('inviteModal');
+    if (modal) {
+      modal.addEventListener('click', function (ev) {
+        if (ev.target === modal) { closeInviteModal(); }
+      });
+    }
     // Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码（统一页内二次确认）
     var purgeBtn = $('btn-purge-invites');
     if (purgeBtn) {
@@ -1431,7 +1616,7 @@
         var used = inviteItems.filter(function (it) { return it.status === 'used'; }).length;
         var total = expired + revoked + used;
         if (!total) {
-          setInviteResult('没有可清除的失效邀请码（已过期/已撤销/已用完）', 'ok');
+          flashStatus('没有可清除的失效邀请码（已过期/已撤销/已用完）', 'ok');
           return;
         }
         var doPurge = function () {
@@ -1440,14 +1625,14 @@
             purgeBtn.disabled = false;
             var d = r.body || {};
             if (!d.ok) {
-              setInviteResult('清除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+              flashStatus('清除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
               return;
             }
-            setInviteResult(d.msg || ('已清除 ' + Number(d.deleted || 0) + ' 个失效邀请码'), 'ok');
+            flashStatus(d.msg || ('已清除 ' + Number(d.deleted || 0) + ' 个失效邀请码'), 'ok');
             loadInvites();
           }).catch(function () {
             purgeBtn.disabled = false;
-            setInviteResult('网络异常，清除未完成', 'err');
+            flashStatus('网络异常，清除未完成', 'danger');
           });
         };
         var message = '将永久删除 ' + total + ' 个失效邀请码（已过期 ' + expired + ' / 已撤销 ' + revoked

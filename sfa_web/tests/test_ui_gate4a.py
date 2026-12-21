@@ -25,15 +25,15 @@ def test_navigation_has_six_entries_only(client, helpers):
     body = client.get("/app/farm").text
     rail = body[body.index('<aside class="rail"'):body.index("</aside>")]
     hrefs = re.findall(r'href="(/app[^"]*)"', rail)
-    # Gate 14B：新增「聊天交流」，侧边栏为品牌 + 7 项
+    # Gate 14D：侧边栏重排（聊天交流移至用户管理下方 / 运行日志正上方）
     assert hrefs == [
         "/app",
         "/app/onboarding",
         "/app/status",
         "/app/farm",
-        "/app/chat",
         "/app/collect",
         "/app/friends",
+        "/app/chat",
         "/app/logs",
     ], f"侧边栏菜单顺序不正确：{hrefs}"
     for label in ("连接向导", "服务状态", "自动种植", "聊天交流", "好友采集", "添加好友", "运行日志"):

@@ -821,7 +821,7 @@ def test_settings_js_and_css_wiring():
     for token in ("/api/v1/settings/user", "/api/v1/admin/settings",
                   "/api/v1/admin/settings/vlm/test", "/api/v1/admin/settings/smtp/test",
                   "/api/v1/admin/invites", "data-settings-tab", "data-vlm-preset",
-                  "data-revoke", "data-copy", "sfa-user-settings", "sfa-theme-change",
+                  "data-inv-action=\"revoke\"", "data-inv-action=\"copy\"", "sfa-user-settings", "sfa-theme-change",
                   "client_id"):
         assert token in js, f"settings.js 缺少 {token}"
     # 主题切换同步保存到用户设置

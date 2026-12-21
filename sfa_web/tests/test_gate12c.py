@@ -404,15 +404,17 @@ def test_settings_invite_purge_button_and_delete_actions(client, helpers):
     _make_admin("g12c-inv-ui@example.com")
     html = client.get("/app/settings").text
     assert 'id="btn-purge-invites"' in html and "清除已过期" in html
-    # 按钮位于邀请码列表卡片顶栏内（drawer-head）
-    head = html[html.index('id="inviteListCard"'):html.index('id="invitesBody"')]
+    # Gate 14D：按钮位于邀请码列表卡片工具栏内
+    head = html[html.index('id="inviteListCard"'):html.index('id="inviteListScroll"')]
     assert 'id="btn-purge-invites"' in head
     js = _static("settings.js")
-    for token in ("data-delete-invite", "/purge", "'/api/v1/admin/invites/purge'",
-                  "btn-purge-invites", "清除已过期邀请码", "删除邀请码", "window.SfaConfirm.open"):
+    for token in ("/purge", "'/api/v1/admin/invites/purge'",
+                  "btn-purge-invites", "清除已过期邀请码", "删除邀请码", "window.SfaConfirm.open",
+                  "data-inv-action", "data-inv-menu", "inviteActionMenu"):
         assert token in js, f"settings.js 缺少邀请码删除/清除逻辑 {token}"
-    # 可用项保留撤销，失效项显示删除
-    assert "it.status === 'active'" in js and "data-revoke=" in js and "data-delete-invite=" in js
+    # Gate 14D：可用项保留撤销，失效项显示删除（⋯ 三点菜单）
+    assert "item.status !== 'active'" in js and "data-inv-action=\"revoke\"" in js
+    assert "data-inv-action=\"delete\"" in js
 
 
 # ================================================================ 4) 日志隐藏滚动条 + 设置页卡片顺序
