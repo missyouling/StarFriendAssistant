@@ -182,15 +182,15 @@ def test_settings_three_tabs_no_deepseek_no_save_button(client, helpers):
     _make_admin("g9c-set@example.com")
     html = client.get("/app/settings").text
     # 三个独立标签页
-    # Gate 14B：四个独立标签页（用户设置 / 系统设置 / 用户管理 / 邀请码管理）
+    # Gate 14C：三个独立标签页（用户设置 / 系统设置 / 邀请码管理；用户管理迁至 /app/users）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "users", "invites"], tabs
+    assert tabs == ["user", "admin", "invites"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "users", "invites"], panels
+    assert panels == ["user", "admin", "invites"], panels
     # 邀请码管理独立面板（不再是系统设置底部的 ④）
     invites = html[html.index('id="panelInvites"'):]
     assert "邀请码管理" in invites and "④" not in html
-    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelUsers"')]
+    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
     assert "invites-table" not in admin_panel
     # 仅 2 个预设：智谱 + OpenAI 兼容
     presets = re.findall(r'data-vlm-preset="([a-z]+)"', html)

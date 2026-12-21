@@ -197,13 +197,13 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     _register(client, helpers, "g9e-admin@example.com")
     _make_admin("g9e-admin@example.com")
     html = client.get("/app/settings").text
-    # Gate 14B：设置页拆分为 4 个独立 Tab：用户设置 | 系统设置 | 用户管理 | 邀请码管理
+    # Gate 14C：设置页回归 3 个 Tab：用户设置 | 系统设置 | 邀请码管理（用户管理迁至 /app/users）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "users", "invites"], tabs
+    assert tabs == ["user", "admin", "invites"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "users", "invites"], panels
+    assert panels == ["user", "admin", "invites"], panels
     # 系统设置三张卡片
-    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelUsers"')]
+    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
     for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
     # Gate 12B/12E/14B：7 用户 + 5 管理 + CF 启用 + S3 启用 / Path-Style（共 15 个 Toggle Switch）

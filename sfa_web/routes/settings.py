@@ -20,7 +20,6 @@ Gate 14A 新增（仅管理员）：
   POST  /api/v1/admin/users/{uid}/ban      封禁（1 天 / 3 天 / 30 天 / 永久）
   POST  /api/v1/admin/users/{uid}/unban    手动启封
   POST  /api/v1/admin/users/{uid}/ai-diagnose  AI 异常诊断（缓存落库）
-  GET   /api/v1/admin/system-status        系统状态运维看板聚合（30 秒缓存）
 
 Gate 14B 新增（仅管理员）：
   POST  /api/v1/admin/settings/s3/test     S3 探针上传/读取/删除测试
@@ -41,7 +40,6 @@ from .. import (
     admin,
     agc_signing,
     anomaly,
-    cf_monitor,
     channels,
     chat,
     cloud_vlm,
@@ -54,7 +52,6 @@ from .. import (
     notifier,
     s3_storage,
     security,
-    sys_status,
     system_settings,
     user_admin,
     user_settings,
@@ -569,10 +566,15 @@ class BanUserIn(BaseModel):
 
 
 @router.get("/admin/users")
-async def admin_users(request: Request, q: str = "", status: str = "all"):
-    """用户管理列表：古诗昵称/邮箱/客户端徽章/在线封禁/异常标签/裂变人数/时长/流量 + 汇总 KPI + 裂变树。"""
+async def admin_users(request: Request, q: str = "", status: str = "all",
+                      sort_by: str = "created_at", order: str = "desc"):
+    """用户管理列表：古诗昵称/邮箱/客户端徽章/在线封禁/异常标签/裂变人数/时长/流量 + 汇总 KPI + 裂变树。
+
+    Gate 14C：支持 status 筛选（含 unbound 未绑定）与 sort_by / order 排序。
+    """
     deps.require_admin(request)
-    listing = await asyncio.to_thread(user_admin.list_users, q=q, status=status)
+    listing = await asyncio.to_thread(user_admin.list_users, q=q, status=status,
+                                      sort_by=sort_by, order=order)
     tree = await asyncio.to_thread(user_admin.fission_tree)
     return ok(**listing, tree=tree["roots"], tree_total=tree["total"])
 
@@ -649,16 +651,4 @@ async def admin_ai_diagnose(request: Request, user_id: int, force: bool = False)
     if not result.get("ok"):
         return fail(str(result.get("msg") or "AI 诊断失败"), 400,
                     **{k: v for k, v in payload.items() if k != "msg"})
-    return ok(**payload)
-
-
-@router.get("/admin/system-status")
-async def admin_system_status(request: Request, hours: str = "", refresh: int = 0):
-    """系统状态运维看板聚合接口（30 秒缓存保护 D1；refresh=1 强制刷新）。"""
-    deps.require_admin(request)
-    if refresh:
-        # 手动刷新：同时清空聚合缓存与 CF 上游 30 秒缓存，拿到最新快照
-        sys_status.clear_cache()
-        cf_monitor.clear_cache()
-    payload = await asyncio.to_thread(sys_status.build_payload, hours=hours)
     return ok(**payload)

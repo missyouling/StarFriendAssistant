@@ -483,7 +483,6 @@
 
   /* ================================================================ 三个独立标签页 */
   var adminLoaded = false;
-  var usersLoaded = false;
   var invitesLoaded = false;
 
   function switchTab(name) {
@@ -500,11 +499,7 @@
       adminLoaded = true;
       loadAdmin();
     }
-    // Gate 14B：用户管理与邀请码管理拆分为两个独立 Tab
-    if (name === 'users' && !usersLoaded) {
-      usersLoaded = true;
-      if (window.SfaUserAdmin) { window.SfaUserAdmin.load(); }
-    }
+    // Gate 14B：邀请码管理为独立 Tab；Gate 14C：用户管理迁至 /app/users 独立页
     if (name === 'invites' && !invitesLoaded) {
       invitesLoaded = true;
       loadInvites();
@@ -1248,49 +1243,6 @@
     if ($('invSumUsed')) { $('invSumUsed').textContent = String(summary.used || 0); }
   }
 
-  function paintFissionTree(tree) {
-    var host = $('fissionTree');
-    if (!host) { return; }
-    if (!tree || !tree.length) {
-      host.innerHTML = '<p class="hint">暂无邀请记录</p>';
-      return;
-    }
-    function fmtDate(ts) {
-      var n = Number(ts) || 0;
-      if (!n) { return ''; }
-      var d = new Date(n * 1000);
-      if (isNaN(d.getTime())) { return ''; }
-      function pad(v) { return v < 10 ? '0' + v : '' + v; }
-      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-    }
-    function channelText(ch) {
-      if (ch === 'app') { return 'App'; }
-      if (ch === 'frp') { return 'frp助手'; }
-      return '未选择';
-    }
-    // Gate 13B：裂变树节点客户端徽章（星空助手 蓝 / FRP助手 绿 / 未绑定 灰）
-    function clientBadge(ch) {
-      if (ch === 'app') { return '<span class="badge client-badge app">星空助手</span>'; }
-      if (ch === 'frp') { return '<span class="badge client-badge frp">FRP助手</span>'; }
-      return '<span class="badge client-badge none">未绑定</span>';
-    }
-    host.innerHTML = tree.map(function (root) {
-      var children = (root.invitees || []).map(function (it) {
-        var date = fmtDate(it.registered_at);
-        return '<div class="fission-node child">' +
-          '<span class="fission-email">' + esc(it.email) + '</span>' +
-          '<span class="fission-meta">' + esc(date) + ' · ' + esc(channelText(it.channel)) + '</span>' +
-          clientBadge(it.channel) +
-          '</div>';
-      }).join('');
-      return '<div class="fission-root">' +
-        '<div class="fission-node parent">' +
-        '<span class="fission-email">' + esc(root.owner_email) + '</span>' +
-        '<span class="fission-meta">邀请 ' + Number(root.invitee_count || 0) + ' 人</span>' +
-        '</div>' + children + '</div>';
-    }).join('');
-  }
-
   function applyInviteFilter() {
     var list = inviteItems;
     if (inviteFilter) {
@@ -1351,8 +1303,7 @@
       }
       inviteItems = d.items || [];
       paintSummary(d.summary || {});
-      // Gate 14A：人员裂变树已迁入模块 1「用户详情」的裂变树视图（由 user-admin.js 渲染）
-      if (!window.SfaUserAdmin) { paintFissionTree(d.tree || []); }
+      // Gate 14C：人员裂变树迁至 /app/users 独立页（节点式裂变树由 user-admin.js 渲染）
       applyInviteFilter();
       syncInviteChannelGate();
     }).catch(function () {

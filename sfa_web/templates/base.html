@@ -28,16 +28,16 @@
     <nav class="rail-nav">
       <a href="/app/onboarding" {% if active == 'onboarding' %}class="on" aria-current="page"{% endif %}>连接向导</a>
       <a href="/app/status" {% if active == 'status' %}class="on" aria-current="page"{% endif %}>服务状态</a>
-      {% if user.role == 'admin' %}
-      {# Gate 14A：仅管理员可见的「系统状态」运维看板（位于「服务状态」下方） #}
-      <a href="/app/sys-status" {% if active == 'sys_status' %}class="on" aria-current="page"{% endif %}>系统状态</a>
-      {% endif %}
       <a href="/app/farm" {% if active == 'farm' %}class="on" aria-current="page"{% endif %}>自动种植</a>
       {# Gate 14B：聊天交流（实时未读总数红点） #}
       <a href="/app/chat" id="railChatLink" {% if active == 'chat' %}class="on" aria-current="page"{% endif %}>聊天交流<span class="chat-unread" id="railChatUnread" hidden>0</span></a>
       <a href="/app/collect" {% if active == 'collect' %}class="on" aria-current="page"{% endif %}>好友采集<span class="tag">P2</span></a>
       <a href="/app/friends" {% if active == 'friends' %}class="on" aria-current="page"{% endif %}>添加好友<span class="tag">P2</span></a>
       <span class="rail-divider" role="presentation"></span>
+      {% if user.role == 'admin' %}
+      {# Gate 14C：仅管理员可见的「用户管理」独立页（位于「运行日志」正上方） #}
+      <a href="/app/users" {% if active == 'users' %}class="on" aria-current="page"{% endif %}>用户管理</a>
+      {% endif %}
       <a href="/app/logs" {% if active == 'logs' %}class="on" aria-current="page"{% endif %}>运行日志</a>
     </nav>
   </aside>
@@ -47,7 +47,7 @@
     {% set _page_titles = {
       'onboarding': '连接向导',
       'status': '服务状态',
-      'sys_status': '系统状态',
+      'users': '用户管理',
       'farm': '自动种植',
       'chat': '聊天交流',
       'logs': '运行日志',

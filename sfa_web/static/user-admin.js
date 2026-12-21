@@ -1,5 +1,8 @@
-/* Gate 14A · 用户管理（管理员设置页「用户管理」Tab）
- *  - 模块 1 用户详情：4 张汇总 KPI + 列表视图 / 裂变树视图切换 + 右侧滑出详情抽屉；
+/* Gate 14C · 用户管理独立页（/app/users，仅管理员）
+ *  - 顶部 4 张可交互 KPI 筛选卡（点击直接筛选列表，与筛选下拉框联动）；
+ *  - 紧凑单行工具栏：搜索框 + 筛选下拉 + 排序下拉 + 升/降序切换；
+ *  - 干净列表（隐藏滚动条）+ 每行 ⋯ 三点操作菜单（封禁 / 启封 / 聊天）；
+ *  - 点击用户行打开双栏详情抽屉（左节点式裂变树 + 右用户详情，点击左栏节点右栏异步刷新）；
  *  - 封禁弹窗（1 天 / 3 天 / 30 天 / 永久 + 原因快捷标签 + 自定义补充）与启封；
  *  - 一级规则异常标签 + 二级 AI 异常诊断（结果落库缓存）；
  *  - 外置脚本遵守 CSP script-src 'self'，零内联脚本 / 零 onclick / 零 window.confirm。
@@ -65,20 +68,25 @@
     return '<span class="badge client-badge ' + kind + '">' + esc(text) + '</span>';
   }
 
+  var root = $('usersRoot');
+  if (!root) { return; }
+  var meId = Number(root.getAttribute('data-me-id') || 0);
+
   var state = {
-    loaded: false,
-    view: 'list',
     filter: 'all',
     q: '',
+    sortBy: 'created_at',
+    order: 'desc',
     items: [],
     tree: [],
     summary: { total: 0, online: 0, anomaly: 0, banned: 0 },
     currentDetailId: 0,
     banTarget: null,
+    menuTargetId: 0,
     searchTimer: null
   };
 
-  /* ---------------------------------------------------------------- 汇总 KPI */
+  /* ---------------------------------------------------------------- 汇总 KPI 筛选卡 */
   function paintSummary(summary) {
     summary = summary || {};
     if ($('userSumTotal')) { $('userSumTotal').textContent = String(summary.total || 0); }
@@ -86,9 +94,22 @@
     if ($('userSumAnomaly')) { $('userSumAnomaly').textContent = String(summary.anomaly || 0); }
     if ($('userSumBanned')) { $('userSumBanned').textContent = String(summary.banned || 0); }
     var badge = $('userModuleBadge');
-    if (badge) {
-      badge.textContent = '共 ' + Number(summary.total || 0) + ' 人';
-      badge.className = 'badge';
+    if (badge) { badge.textContent = '共 ' + Number(summary.total || 0) + ' 人'; }
+  }
+
+  function syncKpiActive() {
+    // 筛选下拉为 online / anomaly / banned 时对应 KPI 卡高亮；其余（all/app/frp/unbound）高亮「总用户数」
+    var active = 'all';
+    if (state.filter === 'online' || state.filter === 'anomaly' || state.filter === 'banned') {
+      active = state.filter;
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-kpi-filter]'), function (card) {
+      var on = card.getAttribute('data-kpi-filter') === active;
+      card.classList.toggle('on', on);
+      card.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if ($('userFilterSelect') && $('userFilterSelect').value !== state.filter) {
+      $('userFilterSelect').value = state.filter;
     }
   }
 
@@ -122,7 +143,7 @@
     return parts.join('');
   }
 
-  /* ---------------------------------------------------------------- 列表视图 */
+  /* ---------------------------------------------------------------- 列表 */
   function paintUsers(items) {
     var body = document.querySelector('#usersTable tbody');
     if (!body) { return; }
@@ -131,10 +152,6 @@
       return;
     }
     body.innerHTML = items.map(function (it) {
-      var action = it.banned
-        ? '<button class="btn ghost sm" type="button" data-user-unban="' + it.id + '">启封</button>'
-        : (it.is_admin ? '' : '<button class="btn danger sm" type="button" data-user-ban="' + it.id + '">封禁</button>');
-      var channelCls = it.client_kind === 'app' ? 'app' : (it.client_kind === 'frp' ? 'frp' : 'none');
       return '<tr class="user-row' + (it.banned ? ' banned' : '') + '" data-user-id="' + it.id + '">' +
         '<td class="user-cell">' +
           '<div class="user-ident">' +
@@ -150,8 +167,7 @@
         '<td class="small mono">' + esc(fmtDate(it.created_at)) + '</td>' +
         '<td class="num mono">' +
           (it.downstream_count > 0
-            ? '<button class="link-btn user-downstream-link" type="button" data-user-locate="' + it.id +
-              '" title="定位裂变子树">' + it.downstream_count + ' 人</button>'
+            ? '<span class="user-downstream-count">' + it.downstream_count + ' 人</span>'
             : '<span class="muted">0</span>') +
         '</td>' +
         '<td class="num mono small">' +
@@ -159,79 +175,56 @@
           '<div class="muted">累计 ' + esc(fmtDuration(it.total_seconds)) + '</div>' +
         '</td>' +
         '<td class="num mono small">' + esc(fmtBytes(it.total_down_bytes)) + '</td>' +
-        '<td class="user-actions-cell">' +
-          '<button class="btn ghost sm" type="button" data-user-detail="' + it.id + '">详情</button>' +
-          action +
+        '<td class="user-ops-col">' +
+          '<button class="icon-btn user-more-btn" type="button" data-user-menu="' + it.id +
+            '" aria-haspopup="menu" aria-label="更多操作" title="更多操作">⋯</button>' +
         '</td>' +
       '</tr>';
     }).join('');
   }
 
-  /* ---------------------------------------------------------------- 裂变树视图 */
-  function treeNodeHtml(node, depth, highlightId) {
-    var children = (node.children || []).map(function (child) {
-      return treeNodeHtml(child, depth + 1, highlightId);
-    }).join('');
-    var cls = 'fission-node user-tree-node' + (depth > 0 ? ' child' : ' parent') +
-      (node.banned ? ' banned' : '') +
-      (Number(node.user_id) === Number(highlightId) ? ' locate' : '');
-    var badge = '<span class="badge client-badge ' +
-      (node.client_kind === 'app' ? 'app' : (node.client_kind === 'frp' ? 'frp' : 'none')) + '">' +
-      esc(node.client_label || '未绑定') + '</span>';
-    var banMark = node.banned ? '<span class="badge danger tree-ban-mark">封禁</span>' : '';
-    var onlineMark = node.online ? '<span class="badge online"><span class="dot"></span>在线</span>' : '';
-    var inviteMeta = node.invitee_count > 0
-      ? '<span class="fission-meta">直邀 ' + Number(node.invitee_count) + ' 人' +
-        (node.downstream_total > node.invitee_count ? ' · 下游 ' + Number(node.downstream_total) + ' 人' : '') +
-        '</span>'
-      : '';
-    return '<div class="user-tree-branch" data-depth="' + depth + '">' +
-      '<div class="' + cls + '" data-user-id="' + node.user_id + '" role="button" tabindex="0">' +
-        '<span class="fission-email">' + esc(node.nickname || '未命名') +
-          ' <span class="tree-mail mono">' + esc(node.email) + '</span></span>' +
-        inviteMeta + onlineMark + banMark + badge +
-      '</div>' +
-      (children ? '<div class="user-tree-children">' + children + '</div>' : '') +
-    '</div>';
+  /* ---------------------------------------------------------------- 三点操作菜单 */
+  function closeActionMenu() {
+    var menu = $('userActionMenu');
+    if (menu) { menu.hidden = true; }
+    state.menuTargetId = 0;
   }
 
-  function paintTree(tree, highlightId) {
-    var host = $('fissionTree');
-    if (!host) { return; }
-    if (!tree || !tree.length) {
-      host.innerHTML = '<p class="hint">暂无用户</p>';
-      return;
+  function openActionMenu(btn, item) {
+    var menu = $('userActionMenu');
+    if (!menu || !item) { return; }
+    state.menuTargetId = Number(item.id) || 0;
+    var banBtn = menu.querySelector('[data-menu-action="ban"]');
+    var unbanBtn = menu.querySelector('[data-menu-action="unban"]');
+    var chatLink = $('userMenuChat');
+    var canBan = !item.banned && !item.is_admin;
+    var canUnban = !!item.banned;
+    var canChat = Number(item.id) !== meId;
+    if (banBtn) { banBtn.hidden = !canBan; }
+    if (unbanBtn) { unbanBtn.hidden = !canUnban; }
+    if (chatLink) {
+      chatLink.hidden = !canChat;
+      chatLink.setAttribute('href', '/app/chat?dm=' + encodeURIComponent(item.id));
     }
-    host.innerHTML = tree.map(function (root) {
-      return '<div class="fission-root user-tree-root">' + treeNodeHtml(root, 0, highlightId) + '</div>';
-    }).join('');
-    if (highlightId) {
-      var node = host.querySelector('.user-tree-node.locate');
-      if (node && node.scrollIntoView) {
-        try { node.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
-      }
-    }
-  }
-
-  /* ---------------------------------------------------------------- 视图切换 */
-  function setView(view, highlightId) {
-    state.view = view === 'tree' ? 'tree' : 'list';
-    var listPane = $('userListView');
-    var treePane = $('userTreeView');
-    if (listPane) { listPane.hidden = state.view !== 'list'; }
-    if (treePane) { treePane.hidden = state.view !== 'tree'; }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-user-view]'), function (btn) {
-      var on = btn.getAttribute('data-user-view') === state.view;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-selected', on ? 'true' : 'false');
-    });
-    if (state.view === 'tree') { paintTree(state.tree, highlightId); }
+    menu.hidden = false;
+    // 定位到按钮下方（空间不足时贴视口右缘，不溢出）
+    var rect = btn.getBoundingClientRect();
+    var menuW = menu.offsetWidth || 132;
+    var menuH = menu.offsetHeight || 120;
+    var left = rect.right - menuW;
+    if (left < 8) { left = 8; }
+    var top = rect.bottom + 6;
+    if (top + menuH > window.innerHeight - 8) { top = Math.max(8, rect.top - menuH - 6); }
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
   }
 
   /* ---------------------------------------------------------------- 数据加载 */
   function loadUsers() {
     var query = '/api/v1/admin/users?status=' + encodeURIComponent(state.filter) +
-      '&q=' + encodeURIComponent(state.q || '');
+      '&q=' + encodeURIComponent(state.q || '') +
+      '&sort_by=' + encodeURIComponent(state.sortBy) +
+      '&order=' + encodeURIComponent(state.order);
     return api(query).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
@@ -243,13 +236,13 @@
         }
         return;
       }
-      state.loaded = true;
       state.items = d.items || [];
       state.tree = d.tree || [];
       state.summary = d.summary || {};
       paintSummary(state.summary);
+      syncKpiActive();
       paintUsers(state.items);
-      paintTree(state.tree, 0);
+      paintTree(state.tree, state.currentDetailId);
       var badge = $('userModuleBadge');
       if (badge && d.filtered !== undefined) {
         badge.textContent = '共 ' + Number(state.summary.total || 0) + ' 人' +
@@ -261,7 +254,51 @@
     });
   }
 
-  /* ---------------------------------------------------------------- 详情抽屉 */
+  /* ---------------------------------------------------------------- 左栏节点式裂变树 */
+  function treeNodeHtml(node, depth, highlightId) {
+    var children = (node.children || []).map(function (child) {
+      return treeNodeHtml(child, depth + 1, highlightId);
+    }).join('');
+    var active = Number(node.user_id) === Number(highlightId);
+    var cls = 'node-tree-item' + (depth > 0 ? ' child' : ' root') +
+      (node.banned ? ' banned' : '') + (active ? ' active' : '');
+    var badge = clientBadge(node.channel, node.client_label);
+    var dots = '';
+    if (node.banned) {
+      dots += '<span class="node-ban-mark" title="已封禁" aria-label="已封禁"></span>';
+    } else if (node.online) {
+      dots += '<span class="node-online-dot" title="在线" aria-label="在线"></span>';
+    }
+    return '<div class="node-tree-branch" data-depth="' + depth + '">' +
+      '<button class="' + cls + '" type="button" data-tree-node="' + node.user_id + '">' +
+        dots +
+        '<span class="node-tree-name">' + esc(node.nickname || '未命名') + '</span>' +
+        (node.is_admin ? '<span class="node-admin-mark">管理员</span>' : '') +
+        badge +
+      '</button>' +
+      (children ? '<div class="node-tree-children">' + children + '</div>' : '') +
+    '</div>';
+  }
+
+  function paintTree(tree, highlightId) {
+    var host = $('userTree');
+    if (!host) { return; }
+    if (!tree || !tree.length) {
+      host.innerHTML = '<p class="hint">暂无用户</p>';
+      return;
+    }
+    host.innerHTML = tree.map(function (rootNode) {
+      return treeNodeHtml(rootNode, 0, highlightId);
+    }).join('');
+    if (highlightId) {
+      var active = host.querySelector('.node-tree-item.active');
+      if (active && active.scrollIntoView) {
+        try { active.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------------- 右栏用户详情 */
   function metricCell(label, value, sub) {
     return '<div class="ud-metric"><span class="ud-metric-label">' + esc(label) + '</span>' +
       '<b class="ud-metric-value mono">' + value + '</b>' +
@@ -299,7 +336,7 @@
     }).join('') + '</div>';
   }
 
-  function aiHtml(ai, ruleTags) {
+  function aiHtml(ai) {
     var parts = [];
     if (ai && ai.tags && ai.tags.length) {
       parts.push('<div class="ud-ai-result">');
@@ -316,6 +353,25 @@
     return parts.join('');
   }
 
+  function paintQuickActions(d) {
+    var host = $('userDrawerQuick');
+    if (!host) { return; }
+    var user = (d && d.user) || {};
+    var ban = (d && d.ban) || {};
+    var parts = [];
+    if (Number(user.id) !== meId) {
+      parts.push('<a class="btn ghost sm" href="/app/chat?dm=' + encodeURIComponent(user.id) + '">发起聊天</a>');
+    }
+    if (user.is_admin) {
+      parts.push('<span class="hint">管理员账号不可封禁</span>');
+    } else if (ban.banned) {
+      parts.push('<button class="btn primary-solid sm" type="button" data-drawer-unban="' + user.id + '">启封</button>');
+    } else {
+      parts.push('<button class="btn danger sm" type="button" data-drawer-ban="' + user.id + '">封禁</button>');
+    }
+    host.innerHTML = parts.join('');
+  }
+
   function paintDetail(d) {
     var body = $('userDrawerBody');
     if (!body) { return; }
@@ -327,6 +383,7 @@
     var client = d.client || {};
     if ($('userDrawerNickname')) { $('userDrawerNickname').textContent = user.nickname || '未命名'; }
     if ($('userDrawerEmail')) { $('userDrawerEmail').textContent = user.email || ''; }
+    paintQuickActions(d);
 
     var html = '';
     html += '<div class="ud-section ud-identity">';
@@ -347,7 +404,7 @@
     }
     html += '</div>';
 
-    // 指标
+    // 完整指标
     html += '<div class="ud-section"><h4>完整指标</h4><div class="ud-metrics">' +
       metricCell('本次在线时长', esc(fmtDuration(metrics.session_seconds))) +
       metricCell('累计在线时长', esc(fmtDuration(metrics.total_seconds))) +
@@ -363,7 +420,7 @@
     // 规则标签 + AI 诊断
     html += '<div class="ud-section"><h4>异常状态标签</h4>';
     html += '<div class="ud-tags">' + (tagsHtml({ tags: d.tags || [], ai_tags: [] }) || '<span class="hint">一级规则未命中异常标签</span>') + '</div>';
-    html += '<div class="ud-ai-box" id="udAiBox">' + aiHtml(d.ai, d.tags) + '</div>';
+    html += '<div class="ud-ai-box" id="udAiBox">' + aiHtml(d.ai) + '</div>';
     html += '<div class="settings-action-row ud-ai-actions">' +
       '<button class="btn ghost sm" type="button" id="btnUserAiDiagnose">AI 异常诊断</button>' +
       '<span class="hint" id="udAiHint" role="status" aria-live="polite"></span>' +
@@ -400,51 +457,57 @@
     // 历史封禁记录
     html += '<div class="ud-section"><h4>历史封禁记录</h4>' + banHistoryHtml(d.ban_history || []) + '</div>';
 
-    // 底部操作
-    html += '<div class="ud-footer-actions">';
-    if (user.is_admin) {
-      html += '<span class="hint">管理员账号不可封禁</span>';
-    } else if (ban.banned) {
-      html += '<button class="btn primary-solid" type="button" id="btnDrawerUnban" data-user-unban="' + user.id + '">启封该用户</button>';
-    } else {
-      html += '<button class="btn danger" type="button" id="btnDrawerBan" data-user-ban="' + user.id + '">封禁该用户</button>';
-    }
-    html += '</div>';
-
     body.innerHTML = html;
     var aiBtn = $('btnUserAiDiagnose');
     if (aiBtn) {
       aiBtn.addEventListener('click', function () { runAiDiagnose(user.id, aiBtn); });
     }
+    body.scrollTop = 0;
   }
 
-  function openDrawer(userId) {
-    state.currentDetailId = Number(userId) || 0;
-    var drawer = $('userDrawer');
-    var mask = $('userDrawerMask');
-    if (!drawer || !mask) { return; }
-    drawer.hidden = false;
-    mask.hidden = false;
-    // 下一帧加 open 类触发滑入过渡
-    window.requestAnimationFrame(function () {
-      drawer.classList.add('open');
-      mask.classList.add('open');
+  function selectDetail(userId) {
+    var id = Number(userId) || 0;
+    if (!id) { return; }
+    state.currentDetailId = id;
+    // 左栏高亮当前节点
+    Array.prototype.forEach.call(document.querySelectorAll('#userTree .node-tree-item'), function (node) {
+      node.classList.toggle('active', Number(node.getAttribute('data-tree-node')) === id);
     });
-    drawer.setAttribute('aria-hidden', 'false');
-    if ($('userDrawerBody')) { $('userDrawerBody').innerHTML = '<p class="hint">正在读取用户详情…</p>'; }
-    api('/api/v1/admin/users/' + encodeURIComponent(userId)).then(function (r) {
+    var active = document.querySelector('#userTree .node-tree-item.active');
+    if (active && active.scrollIntoView) {
+      try { active.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
+    }
+    var body = $('userDrawerBody');
+    if (body) { body.innerHTML = '<p class="hint">正在读取用户详情…</p>'; }
+    if ($('userDrawerQuick')) { $('userDrawerQuick').innerHTML = ''; }
+    return api('/api/v1/admin/users/' + encodeURIComponent(id)).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        if ($('userDrawerBody')) {
-          $('userDrawerBody').innerHTML = '<p class="hint">读取失败：' +
+        if (body) {
+          body.innerHTML = '<p class="hint">读取失败：' +
             esc(d.msg || d.detail || ('HTTP ' + r.status)) + '</p>';
         }
         return;
       }
       paintDetail(d);
     }).catch(function () {
-      if ($('userDrawerBody')) { $('userDrawerBody').innerHTML = '<p class="hint">网络异常，详情未读取</p>'; }
+      if (body) { body.innerHTML = '<p class="hint">网络异常，详情未读取</p>'; }
     });
+  }
+
+  function openDrawer(userId) {
+    var drawer = $('userDrawer');
+    var mask = $('userDrawerMask');
+    if (!drawer || !mask) { return; }
+    drawer.hidden = false;
+    mask.hidden = false;
+    window.requestAnimationFrame(function () {
+      drawer.classList.add('open');
+      mask.classList.add('open');
+    });
+    drawer.setAttribute('aria-hidden', 'false');
+    paintTree(state.tree, userId);
+    selectDetail(userId);
   }
 
   function closeDrawer() {
@@ -460,14 +523,17 @@
         mask.hidden = true;
       }
     }, 220);
+    state.currentDetailId = 0;
   }
 
   function refreshAfterMutation(userId) {
-    loadUsers();
-    if (state.currentDetailId && Number(state.currentDetailId) === Number(userId) &&
-        $('userDrawer') && !$('userDrawer').hidden) {
-      openDrawer(userId);
-    }
+    return loadUsers().then(function () {
+      if (userId && state.currentDetailId && Number(state.currentDetailId) === Number(userId) &&
+          $('userDrawer') && !$('userDrawer').hidden) {
+        return selectDetail(userId);
+      }
+      return null;
+    });
   }
 
   /* ---------------------------------------------------------------- AI 诊断 */
@@ -494,7 +560,7 @@
       }
       if (box) {
         box.innerHTML = aiHtml({ tags: d.tags || [], advice: d.advice || '', at: d.at || 0,
-          model: d.model || '' }, []);
+          model: d.model || '' });
       }
       loadUsers();
     }).catch(function () {
@@ -598,49 +664,56 @@
     return null;
   }
 
+  /* ---------------------------------------------------------------- 排序与筛选 */
+  function setFilter(next, fromKpi) {
+    next = String(next || 'all');
+    // 点击当前已激活的 KPI 卡或「总用户数」→ 切回全部
+    if (fromKpi && next === state.filter && next !== 'all') { next = 'all'; }
+    state.filter = next;
+    syncKpiActive();
+    loadUsers();
+  }
+
+  function setSort(sortBy, order) {
+    state.sortBy = sortBy || state.sortBy;
+    state.order = order === 'asc' ? 'asc' : 'desc';
+    var dirBtn = $('btnUserSortDir');
+    if (dirBtn) {
+      dirBtn.setAttribute('data-order', state.order);
+      dirBtn.classList.toggle('asc', state.order === 'asc');
+    }
+    if ($('userSortDirLabel')) { $('userSortDirLabel').textContent = state.order === 'asc' ? '升序' : '降序'; }
+    if ($('userSortSelect') && $('userSortSelect').value !== state.sortBy) {
+      $('userSortSelect').value = state.sortBy;
+    }
+    loadUsers();
+  }
+
   /* ---------------------------------------------------------------- 事件绑定 */
   function bind() {
-    var table = $('usersTable');
-    if (table) {
-      table.addEventListener('click', function (ev) {
-        var target = ev.target;
-        if (!target || !target.getAttribute) { return; }
-        var detailId = target.getAttribute('data-user-detail');
-        if (detailId) { ev.stopPropagation(); openDrawer(detailId); return; }
-        var banId = target.getAttribute('data-user-ban');
-        if (banId) { ev.stopPropagation(); openBanModal(findItem(banId) || { id: Number(banId) }); return; }
-        var unbanId = target.getAttribute('data-user-unban');
-        if (unbanId) { ev.stopPropagation(); unbanUser(unbanId, findItem(unbanId)); return; }
-        var locateId = target.getAttribute('data-user-locate');
-        if (locateId) { ev.stopPropagation(); setView('tree', Number(locateId)); return; }
-        var row = target.closest ? target.closest('tr[data-user-id]') : null;
-        if (row) { openDrawer(row.getAttribute('data-user-id')); }
-      });
-    }
-    var tree = $('fissionTree');
-    if (tree) {
-      tree.addEventListener('click', function (ev) {
-        var node = ev.target && ev.target.closest ? ev.target.closest('.user-tree-node') : null;
-        if (node) { openDrawer(node.getAttribute('data-user-id')); }
-      });
-      tree.addEventListener('keydown', function (ev) {
-        if (ev.key !== 'Enter' && ev.key !== ' ') { return; }
-        var node = ev.target && ev.target.closest ? ev.target.closest('.user-tree-node') : null;
-        if (node) { ev.preventDefault(); openDrawer(node.getAttribute('data-user-id')); }
-      });
-    }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-user-view]'), function (btn) {
-      btn.addEventListener('click', function () { setView(btn.getAttribute('data-user-view'), 0); });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-user-filter]'), function (btn) {
-      btn.addEventListener('click', function () {
-        state.filter = btn.getAttribute('data-user-filter') || 'all';
-        Array.prototype.forEach.call(document.querySelectorAll('[data-user-filter]'), function (b) {
-          b.classList.toggle('on', b === btn);
-        });
-        loadUsers();
+    // KPI 筛选卡
+    Array.prototype.forEach.call(document.querySelectorAll('[data-kpi-filter]'), function (card) {
+      card.addEventListener('click', function () {
+        setFilter(card.getAttribute('data-kpi-filter') || 'all', true);
       });
     });
+    var filterSelect = $('userFilterSelect');
+    if (filterSelect) {
+      filterSelect.addEventListener('change', function () {
+        setFilter(filterSelect.value || 'all', false);
+      });
+    }
+    var sortSelect = $('userSortSelect');
+    if (sortSelect) {
+      sortSelect.addEventListener('change', function () {
+        setSort(sortSelect.value || 'created_at', state.order);
+      });
+    }
+    if ($('btnUserSortDir')) {
+      $('btnUserSortDir').addEventListener('click', function () {
+        setSort(state.sortBy, state.order === 'desc' ? 'asc' : 'desc');
+      });
+    }
     var search = $('userSearch');
     if (search) {
       search.addEventListener('input', function () {
@@ -649,29 +722,92 @@
         state.searchTimer = setTimeout(loadUsers, 220);
       });
     }
+    // 列表行点击 / 三点菜单
+    var table = $('usersTable');
+    if (table) {
+      table.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || !target.closest) { return; }
+        var menuBtn = target.closest('[data-user-menu]');
+        if (menuBtn) {
+          ev.stopPropagation();
+          var mid = menuBtn.getAttribute('data-user-menu');
+          if (state.menuTargetId && Number(state.menuTargetId) === Number(mid)) {
+            closeActionMenu();
+            return;
+          }
+          openActionMenu(menuBtn, findItem(mid) || { id: Number(mid) });
+          return;
+        }
+        var row = target.closest('tr[data-user-id]');
+        if (row) {
+          closeActionMenu();
+          openDrawer(row.getAttribute('data-user-id'));
+        }
+      });
+    }
+    // 三点菜单项
+    var menu = $('userActionMenu');
+    if (menu) {
+      menu.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-menu-action]') : null;
+        if (!btn) { return; }
+        var id = state.menuTargetId;
+        var action = btn.getAttribute('data-menu-action');
+        var item = findItem(id) || { id: id };
+        closeActionMenu();
+        if (action === 'ban') { openBanModal(item); }
+        else if (action === 'unban') { unbanUser(id, item); }
+      });
+    }
+    document.addEventListener('click', function (ev) {
+      if (!state.menuTargetId) { return; }
+      var t = ev.target;
+      if (t && t.closest && (t.closest('#userActionMenu') || t.closest('[data-user-menu]'))) { return; }
+      closeActionMenu();
+    });
+    var listScroll = $('userListScroll');
+    if (listScroll) { listScroll.addEventListener('scroll', closeActionMenu); }
+    window.addEventListener('resize', closeActionMenu);
+    // 左栏裂变树节点点击 → 右栏异步刷新
+    var treeHost = $('userTree');
+    if (treeHost) {
+      treeHost.addEventListener('click', function (ev) {
+        var node = ev.target && ev.target.closest ? ev.target.closest('[data-tree-node]') : null;
+        if (node) { selectDetail(node.getAttribute('data-tree-node')); }
+      });
+    }
     var mask = $('userDrawerMask');
     if (mask) { mask.addEventListener('click', closeDrawer); }
     if ($('btnUserDrawerClose')) { $('btnUserDrawerClose').addEventListener('click', closeDrawer); }
+    // 抽屉顶部快捷操作
+    var quick = $('userDrawerQuick');
+    if (quick) {
+      quick.addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (!t || !t.closest) { return; }
+        var banBtn = t.closest('[data-drawer-ban]');
+        if (banBtn) { openBanModal(findItem(banBtn.getAttribute('data-drawer-ban')) || { id: Number(banBtn.getAttribute('data-drawer-ban')) }); return; }
+        var unbanBtn = t.closest('[data-drawer-unban]');
+        if (unbanBtn) { unbanUser(unbanBtn.getAttribute('data-drawer-unban'), findItem(unbanBtn.getAttribute('data-drawer-unban'))); }
+      });
+    }
     var drawerBody = $('userDrawerBody');
     if (drawerBody) {
       drawerBody.addEventListener('click', function (ev) {
         var target = ev.target;
-        if (!target || !target.getAttribute) { return; }
-        var openId = target.getAttribute('data-user-open');
-        if (openId) { openDrawer(openId); return; }
-        var banId = target.getAttribute('data-user-ban');
-        if (banId) { openBanModal(findItem(banId) || { id: Number(banId) }); return; }
-        var unbanId = target.getAttribute('data-user-unban');
-        if (unbanId) { unbanUser(unbanId, findItem(unbanId)); }
+        if (!target || !target.closest) { return; }
+        var openBtn = target.closest('[data-user-open]');
+        if (openBtn) { selectDetail(openBtn.getAttribute('data-user-open')); }
       });
     }
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') {
-        var modal = $('banModal');
-        if (modal && !modal.hidden) { closeBanModal(); return; }
-        var drawer = $('userDrawer');
-        if (drawer && !drawer.hidden) { closeDrawer(); }
-      }
+      if (ev.key !== 'Escape') { return; }
+      var modal = $('banModal');
+      if (modal && !modal.hidden) { closeBanModal(); return; }
+      if (state.menuTargetId) { closeActionMenu(); return; }
+      var drawer = $('userDrawer');
+      if (drawer && !drawer.hidden) { closeDrawer(); }
     });
     // 封禁弹窗
     if ($('banModalClose')) { $('banModalClose').addEventListener('click', closeBanModal); }
@@ -702,27 +838,17 @@
   }
 
   window.SfaUserAdmin = {
-    load: function () {
-      if (!$('panelUsers')) { return; }
-      loadUsers().then(function () {
-        // Gate 14B：从聊天页成员/用户管理锚点跳转（#users-<id>）自动打开详情抽屉
-        var target = pendingHashUser();
-        if (target) { openDrawer(target); }
-      });
-    },
+    load: loadUsers,
     refresh: loadUsers,
     open: openDrawer,
-    close: closeDrawer,
-    setView: setView
+    close: closeDrawer
   };
 
   document.addEventListener('DOMContentLoaded', function () {
-    if (!$('panelUsers')) { return; }
     bind();
-    // Gate 14B：聊天页「查看用户 / 成员」跳转 #users-<id> → 自动切到用户管理 Tab 并打开抽屉
-    if (pendingHashUser()) {
-      var tab = document.querySelector('[data-settings-tab="users"]');
-      if (tab) { tab.click(); }
-    }
+    loadUsers().then(function () {
+      var target = pendingHashUser();
+      if (target) { openDrawer(target); }
+    });
   });
 })();

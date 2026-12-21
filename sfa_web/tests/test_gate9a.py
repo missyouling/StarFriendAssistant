@@ -797,7 +797,7 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     # 管理员设置页：包含系统设置与邀请码管理
     _make_admin("g9a-ui@example.com")
     admin_html = client.get("/app/settings").text
-    for marker in ('id="panelAdmin"', 'id="panelUsers"', 'id="panelInvites"', 'id="a-vlm-enabled"',
+    for marker in ('id="panelAdmin"', 'id="panelInvites"', 'id="a-vlm-enabled"',
                    'id="a-vlm-timeout"', 'id="a-vlm-base"', 'id="a-vlm-model"',
                    'id="a-vlm-key"', 'id="btn-test-vlm"',
                    'data-vlm-preset="zhipu"',

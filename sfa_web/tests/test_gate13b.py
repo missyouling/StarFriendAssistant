@@ -149,10 +149,13 @@ def test_user_settings_accordion_and_theme_card_removed(client, helpers):
     base = _template("base.html")
     assert "data-theme-toggle" in base
     js = _static("settings.js")
+    # Gate 14C：人员裂变树迁至 /app/users，客户端徽章渲染由 user-admin.js 承担
     for token in ("paintUserSummaries", "accountSummary", "bindAccountSecurity",
-                  "syncInviteChannelGate", "clientBadge", "u-current-email",
+                  "syncInviteChannelGate", "u-current-email",
                   "btn-email-code", "btn-email-confirm", "btn-password-change"):
         assert token in js, f"settings.js 缺少 Gate 13B 逻辑 {token}"
+    admin_js = _static("user-admin.js")
+    assert "clientBadge" in admin_js and "client-badge" in admin_js
     # 手风琴互斥展开逻辑仍在
     assert "collapseOthers(name, card.parentElement)" in js
 
@@ -269,10 +272,12 @@ def test_fission_tree_client_channel_badges(client, helpers):
     tree = client.get("/api/v1/admin/invites/tree").json()["tree"]
     node = next(item for item in tree if item["owner_id"] == owner_id)["invitees"][0]
     assert node["client_label"] == "星空助手" and node["client_kind"] == "app"
-    js = _static("settings.js")
-    for token in ("clientBadge", "client-badge app", "client-badge frp", "client-badge none",
-                  "星空助手", "FRP助手", "未绑定"):
-        assert token in js
+    # Gate 14C：裂变树节点客户端徽章改由 /app/users 的 user-admin.js 渲染
+    admin_js = _static("user-admin.js")
+    for token in ("clientBadge", "client-badge", "星空助手", "FRP助手", "未绑定"):
+        assert token in admin_js
+    users_html = client.get("/app/users").text
+    assert 'id="userTree"' in users_html and "/static/user-admin.js?v=" in users_html
 
 
 # ================================================================ 4) 修改登录邮箱（不解绑隧道）

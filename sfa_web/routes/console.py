@@ -305,17 +305,17 @@ async def settings_page(request: Request):
     )
 
 
-@router.get("/sys-status")
-async def sys_status_page(request: Request):
-    """Gate 14A：管理员专属「系统状态」运维看板（普通用户 403，不渲染任何数据）。"""
+@router.get("/users")
+async def users_page(request: Request):
+    """Gate 14C：管理员专属「用户管理」独立页（普通用户 403，不渲染任何数据）。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect
     if str(user.get("role") or "") != "admin":
         return ui.render(request, "forbidden.html", user=user, status_code=403,
                          page_title="无权访问")
-    return ui.render(request, "sys_status.html", user=user, active="sys_status",
-                     page_title="系统状态")
+    return ui.render(request, "users.html", user=user, active="users",
+                     page_title="用户管理")
 
 
 @router.get("/chat")

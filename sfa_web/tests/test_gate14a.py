@@ -1,12 +1,11 @@
-"""Gate 14A：用户管理工作台（用户详情 + 邀请码 + 封禁动态页 + AI 异常标签）+ 管理员系统状态看板。
+"""Gate 14A：用户管理工作台（用户详情 + 邀请码 + 封禁动态页 + AI 异常标签）。
 
 覆盖：
   1. 离线古诗文匿名昵称生成唯一性与格式；存量用户迁移自动补齐（管理员默认「星空管理员」）；
   2. 封禁（1 天 / 3 天 / 30 天 / 永久）即时停止任务、清除期望状态、封禁用户访问 /app/* 展示
      封禁动态页且业务 API 返回 403、过期自动解封、管理员手动启封、禁止封禁管理员自身；
   3. 一级规则异常标签计算 + 二级 AI 异常诊断 mock 落库与缓存（未配置大模型优雅提示）；
-  4. 「用户管理」Tab 权限保护与列表 / 裂变树数据返回；
-  5. 「系统状态」看板仅管理员可见（普通用户 403）、资源异常阈值判定与降级行为。
+  4. 「用户管理」（Gate 14C 起迁至 /app/users 独立页）权限保护与列表 / 裂变树数据返回。
 """
 from __future__ import annotations
 
@@ -20,14 +19,12 @@ from fastapi.testclient import TestClient
 from sfa_web import (
     admin,
     anomaly,
-    cf_monitor,
     cloud_vlm,
     db,
     desired_state,
     moderation,
     nicknames,
     security,
-    sys_status,
     system_settings,
     user_admin,
 )
@@ -388,24 +385,24 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     client.post("/logout", follow_redirects=False)
     helpers.login_as(client, "g14a-um-admin@example.com")
 
-    # Gate 14B：设置页拆分为 4 个独立 Tab（用户设置 | 系统设置 | 用户管理 | 邀请码管理）
+    # Gate 14C：用户管理迁至 /app/users 独立页；设置页回归 3 个 Tab（用户设置 | 系统设置 | 邀请码管理）
     html = client.get("/app/settings").text
-    assert 'data-settings-tab="users">用户管理</button>' in html
+    assert 'data-settings-tab="users"' not in html
     assert 'data-settings-tab="invites">邀请码管理</button>' in html
-    assert "邀请码管理" in html and "用户详情" in html
-    for marker in ('id="userModuleCard"', 'id="userSumTotal"', 'id="userSumOnline"',
-                   'id="userSumAnomaly"', 'id="userSumBanned"', 'id="btnUserViewList"',
-                   'id="btnUserViewTree"', 'id="usersTable"', 'id="fissionTree"',
-                   'id="userDrawer"', 'id="banModal"', 'id="banReasonTags"',
-                   'data-user-filter="online"', 'data-user-filter="anomaly"',
-                   'data-user-filter="banned"', 'data-user-filter="app"',
-                   'data-user-filter="frp"', '/static/user-admin.js?v='):
-        assert marker in html, f"用户管理页面缺少 {marker}"
-    for label in ("列表视图", "裂变树视图", "总用户数", "当前在线", "异常待关注", "封禁中",
+    assert "邀请码管理" in html
+    users_html = client.get("/app/users").text
+    assert 'id="usersRoot"' in users_html
+    for marker in ('id="userSumTotal"', 'id="userSumOnline"',
+                   'id="userSumAnomaly"', 'id="userSumBanned"', 'id="usersTable"',
+                   'id="userTree"', 'id="userDrawer"', 'id="banModal"', 'id="banReasonTags"',
+                   'id="userFilterSelect"', 'id="userSortSelect"', 'id="btnUserSortDir"',
+                   'id="userActionMenu"', '/static/user-admin.js?v='):
+        assert marker in users_html, f"用户管理页面缺少 {marker}"
+    for label in ("总用户数", "当前在线", "异常待关注", "封禁中",
                   "1 天", "3 天", "1 个月（30 天）", "永久", "流量用量异常过大",
                   "账号违规共享或滥用", "频繁异常触发风控", "违反免责声明条款"):
-        assert label in html, f"用户管理页面缺少文案 {label}"
-    # 普通用户设置页无用户管理 Tab
+        assert label in users_html, f"用户管理页面缺少文案 {label}"
+    # 普通用户设置页无用户管理 Tab，访问 /app/users 返回 403
     normal = TestClient(client.app)
     normal.cookies.clear()
     ncode = helpers.code(client, child, "login")
@@ -414,6 +411,7 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     assert 'data-settings-tab="users"' not in n_html and 'id="panelUsers"' not in n_html
     assert 'data-settings-tab="invites"' not in n_html and 'id="panelInvites"' not in n_html
     assert "用户详情" not in n_html
+    assert normal.get("/app/users").status_code == 403
 
     # 列表接口：KPI 汇总 + 用户字段 + 搜索 / 状态筛选
     listing = client.get("/api/v1/admin/users").json()
@@ -462,175 +460,8 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     assert user_admin.user_detail(999999) is None
     # 前端脚本关键钩子
     js = _static("user-admin.js")
-    for token in ("/api/v1/admin/users", "data-user-detail", "data-user-ban",
-                  "data-user-unban", "data-user-view", "setView", "userDrawer", "banModal",
-                  "ai-diagnose", "openDrawer", "openBanModal", "window.SfaConfirm.open"):
+    for token in ("/api/v1/admin/users", "data-user-menu", "data-drawer-ban",
+                  "data-drawer-unban", "data-kpi-filter", "data-tree-node", "userDrawer",
+                  "banModal", "ai-diagnose", "openDrawer", "openBanModal",
+                  "window.SfaConfirm.open", "/app/chat?dm="):
         assert token in js, f"user-admin.js 缺少 {token}"
-
-
-# ================================================================ 5) 系统状态看板
-def test_system_status_page_and_api_admin_only(client, helpers):
-    _register(client, helpers, "g14a-sys-normal@example.com")
-    # 普通用户：页面 403（不渲染看板），接口 403，侧边栏无「系统状态」
-    page = client.get("/app/sys-status")
-    assert page.status_code == 403
-    assert "sysStatusRoot" not in page.text
-    assert "无权访问" in page.text
-    assert client.get("/api/v1/admin/system-status").status_code == 403
-    normal_html = client.get("/app/status").text
-    assert 'href="/app/sys-status"' not in normal_html
-    # 未登录 401
-    client.cookies.clear()
-    assert client.get("/api/v1/admin/system-status").status_code == 401
-
-    # 管理员：侧边栏「服务状态」下方出现「系统状态」，页面 200，接口返回聚合数据
-    _register(client, helpers, "g14a-sys-admin@example.com")
-    _make_admin("g14a-sys-admin@example.com")
-    admin_html = client.get("/app/status").text
-    rail = admin_html[admin_html.index('<aside class="rail"'):admin_html.index("</aside>")]
-    assert 'href="/app/sys-status"' in rail
-    assert rail.index('href="/app/status"') < rail.index('href="/app/sys-status"') < rail.index('href="/app/farm"')
-    # Gate 14B：聊天交流菜单位于自动种植之后（普通用户 7 项 + 管理员系统状态 = 8 项）
-    assert rail.index('href="/app/farm"') < rail.index('href="/app/chat"') < rail.index('href="/app/collect"')
-    assert "系统状态" in rail
-    page2 = client.get("/app/sys-status")
-    assert page2.status_code == 200
-    body = page2.text
-    for marker in ('id="sysStatusRoot"', 'id="healthBanner"', 'id="sysCpuCard"',
-                   'id="sysMemCard"', 'id="sysDiskCard"', 'id="sysTrafficCard"',
-                   'id="sysLoadCard"', 'id="sysNetCard"', 'id="sysCpuMemCanvas"',
-                   'id="sysNetCanvas"', 'id="sysLoadCanvas"', 'id="sysPingCanvas"',
-                   'id="btnSysRefresh"', '/static/sys-status.js?v='):
-        assert marker in body, f"系统状态页缺少 {marker}"
-    assert body.count('<div class="topbar-title"') == 1
-    assert re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", body) == []
-
-    sys_status.clear_cache()
-    cf_monitor.clear_cache()
-    resp = client.get("/api/v1/admin/system-status").json()
-    assert resp["ok"] is True
-    assert resp["source"] == "local" and resp["cf_configured"] is False
-    assert resp["snapshot"]["cpu_cores"] >= 1
-    assert resp["storage"]["data_total_bytes"] >= 0
-    assert resp["storage"]["sqlite_bytes"] > 0
-    assert "queue" in resp and "health" in resp
-    assert resp["health"]["level"] in ("ok", "warn", "danger")
-    # 未配置 CF 时降级提示
-    js = _static("sys-status.js")
-    for token in ("/api/v1/admin/system-status", "healthBanner", "paintCards",
-                  "drawGeneric", "drawPing", "data-sys-hours", "sfa-theme-change",
-                  "mousemove", "click", "refresh=1"):
-        assert token in js, f"sys-status.js 缺少 {token}"
-
-
-def test_system_status_health_thresholds_and_degrade(env, client, helpers, monkeypatch):
-    _register(client, helpers, "g14a-sys-th@example.com")
-    _make_admin("g14a-sys-th@example.com")
-    # 阈值引擎：磁盘 ≥90、流量 ≥95、负载比 ≥1.0、Swap 高、丢包 ≥10、延迟飙升、WAL、队列
-    payload = {
-        "resources": {
-            "cpu_pct": 88.0, "cpu_cores": 2, "load": [3.2, 2.1, 1.0],
-            "mem_used": 1950 * 1048576, "mem_total": 2048 * 1048576,
-            "swap_used": 900 * 1048576, "swap_total": 1024 * 1048576,
-            "disk_used": 92, "disk_total": 100,
-            "traffic_used": 960, "traffic_limit": 1000, "traffic_reset": 1,
-            "loss": {"ct": 12.5, "cu": 0, "cm": None, "bd": 2},
-            "ping": {"ct": {"enabled": True, "value": 480}, "cu": {"enabled": True, "value": 60}},
-        },
-        "storage": {"sqlite_wal_bytes": 80 * 1024 * 1024},
-        "queue": {"max": 4, "running": 4, "queued": 6},
-    }
-    health = sys_status.evaluate_health(payload)
-    assert health["level"] == "danger"
-    keys = {i["key"] for i in health["issues"]}
-    assert {"disk", "traffic", "load", "swap", "loss_ct", "ping_ct", "sqlite_wal",
-            "task_queue", "memory"} <= keys
-    labels = " ".join(i["label"] for i in health["issues"])
-    for label in ("磁盘预警", "流量超限预警", "服务器阻塞 / 过载预警", "网络质量异常预警",
-                  "I/O 状态提示", "任务队列拥堵"):
-        assert label in labels, f"体检结果缺少 {label}"
-    # 关注级（80%~90%）→ warn，而非 danger
-    warn_payload = {
-        "resources": {"cpu_cores": 2, "load": [0.5, 0.4, 0.3],
-                      "disk_used": 82, "disk_total": 100,
-                      "traffic_used": 85, "traffic_limit": 100,
-                      "mem_used": 500, "mem_total": 2048},
-        "storage": {}, "queue": {"max": 4, "running": 0, "queued": 0},
-    }
-    health_warn = sys_status.evaluate_health(warn_payload)
-    assert health_warn["level"] == "warn"
-    assert {i["key"] for i in health_warn["issues"]} == {"disk", "traffic"}
-    # 全绿
-    ok_health = sys_status.evaluate_health({
-        "resources": {"cpu_cores": 2, "load": [0.2, 0.2, 0.2], "disk_used": 30,
-                      "disk_total": 100, "traffic_used": 10, "traffic_limit": 1000},
-        "storage": {}, "queue": {"max": 4, "running": 0, "queued": 0},
-    })
-    assert ok_health["level"] == "ok" and ok_health["issues"] == []
-
-    # CF 已配置：聚合 CF 扩展字段（内存 / 磁盘 / 流量 / 进程 / 连接数）并命中 30 秒缓存
-    sys_status.clear_cache()
-    cf_monitor.clear_cache()
-    system_settings.update({
-        "cf_monitor_enabled": True, "cf_monitor_base_url": "https://monitor.example.test",
-        "cf_monitor_server_id": "node-1", "cf_monitor_default_hours": "0.5",
-    })
-    server_raw = {
-        "name": "Edge-1", "cpu": 41.0, "cpu_cores": 2, "arch": "arm64",
-        "load_avg": "0.80 0.60 0.50", "net_in_speed": 2048, "net_out_speed": 1024,
-        "net_rx": 1000000, "net_tx": 500000, "ping_ct": 60, "ping_cu": 70,
-        "ping_cm": 80, "ping_bd": 90, "loss_ct": 0, "loss_cu": 1, "loss_cm": 0,
-        "loss_bd": 0, "last_updated": 1737638400000,
-        "mem_total": 2048 * 1048576, "mem_used": 1024 * 1048576,
-        "swap_total": 1024 * 1048576, "swap_used": 128 * 1048576,
-        "disk_total": 40 * 1024 ** 3, "disk_used": 30 * 1024 ** 3,
-        "traffic_limit": 1024 * 1024 ** 3, "traffic_used": 512 * 1024 ** 3,
-        "traffic_reset": 1, "processes": 188, "tcp_connections": 42, "udp_connections": 7,
-    }
-    history_raw = [
-        {"timestamp": 1737638400000, "cpu": 40.0, "mem_pct": 50.0,
-         "net_in_speed": 2048, "net_out_speed": 1024, "load_avg": "0.80 0.60 0.50",
-         "ping_ct": 60, "ping_cu": 70, "ping_cm": 80, "ping_bd": 90},
-        {"timestamp": 1737638460000, "cpu": 42.0, "mem_pct": 52.0,
-         "net_in_speed": 4096, "net_out_speed": 2048, "load_avg": "0.90 0.62 0.51",
-         "ping_ct": 61, "ping_cu": 71, "ping_cm": 81, "ping_bd": 91},
-    ]
-    calls = {"n": 0}
-
-    def fake_fetch(url, **kwargs):
-        calls["n"] += 1
-        return server_raw if "/api/server" in url else history_raw
-
-    monkeypatch.setattr(cf_monitor, "_fetch_json", fake_fetch)
-    first = client.get("/api/v1/admin/system-status").json()
-    assert first["ok"] is True and first["source"] == "cf" and first["cf_configured"] is True
-    assert first["hours"] == "0.5"
-    snap = first["resources"]
-    assert snap["name"] == "Edge-1" and snap["cpu_cores"] == 2
-    assert snap["disk_used"] == 30 * 1024 ** 3 and snap["disk_total"] == 40 * 1024 ** 3
-    assert snap["traffic_limit"] == 1024 * 1024 ** 3 and snap["traffic_reset"] == 1
-    assert snap["processes"] == 188 and snap["tcp_connections"] == 42
-    assert snap["udp_connections"] == 7 and snap["mem_total"] == 2048 * 1048576
-    assert len(first["history"]["points"]) == 2
-    assert first["cached"] is False
-    # 第二次请求命中 30 秒缓存，不再请求上游
-    before = calls["n"]
-    second = client.get("/api/v1/admin/system-status").json()
-    assert second["cached"] is True and calls["n"] == before
-    # refresh=1 强制刷新
-    third = client.get("/api/v1/admin/system-status?refresh=1").json()
-    assert third["cached"] is False and calls["n"] > before
-
-    # CF 上游失败且无缓存：降级为本机指标并给出可读提示
-    sys_status.clear_cache()
-    cf_monitor.clear_cache()
-
-    def broken_fetch(url, **kwargs):
-        raise TimeoutError("upstream timeout")
-
-    monkeypatch.setattr(cf_monitor, "_fetch_json", broken_fetch)
-    degraded = client.get("/api/v1/admin/system-status").json()
-    assert degraded["ok"] is True and degraded["source"] == "local"
-    assert degraded["cf_configured"] is True
-    assert degraded["snapshot"]["cpu_cores"] >= 1
-    assert "降级" in degraded["error"] or "连接失败" in degraded["error"]

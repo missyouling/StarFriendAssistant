@@ -11,7 +11,19 @@ from typing import Any
 
 from . import anomaly, channels, db, moderation, tunnel
 
-STATUS_FILTERS = ("all", "online", "anomaly", "banned", "app", "frp")
+STATUS_FILTERS = ("all", "online", "anomaly", "banned", "app", "frp", "unbound")
+
+# Gate 14C：用户管理列表排序字段（前端下拉值 → 列表项字段）
+SORT_FIELDS = {
+    "created_at": "created_at",
+    "total_seconds": "total_seconds",
+    "online_seconds": "total_seconds",
+    "total_down_bytes": "total_down_bytes",
+    "traffic": "total_down_bytes",
+    "downstream_count": "downstream_count",
+    "downstream": "downstream_count",
+}
+SORT_DEFAULT = "created_at"
 
 
 def _user_client_channel(row: dict[str, Any], device: dict[str, Any] | None) -> str:
@@ -144,14 +156,17 @@ def _batch_metrics(now: int) -> dict[int, dict[str, Any]]:
     return out
 
 
-def list_users(*, q: str = "", status: str = "all", now: int | None = None) -> dict[str, Any]:
-    """用户管理列表 + 顶部 4 张汇总 KPI 卡数据。"""
+def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
+               order: str = "desc", now: int | None = None) -> dict[str, Any]:
+    """用户管理列表 + 顶部 4 张汇总 KPI 卡数据（Gate 14C：支持筛选与排序）。"""
     moment = db.now() if now is None else int(now)
     moderation.expire_due(now=moment)
     query = str(q or "").strip().lower()
     status = str(status or "all").strip().lower()
     if status not in STATUS_FILTERS:
         status = "all"
+    sort_key = SORT_FIELDS.get(str(sort_by or "").strip().lower(), SORT_DEFAULT)
+    order = "asc" if str(order or "").strip().lower() == "asc" else "desc"
     rows = db.q("SELECT * FROM users ORDER BY id ASC")
     devices: dict[int, dict[str, Any]] = {}
     for row in db.q("SELECT * FROM devices WHERE revoked_at = 0 ORDER BY id DESC"):
@@ -217,8 +232,13 @@ def list_users(*, q: str = "", status: str = "all", now: int | None = None) -> d
         items = [it for it in items if it["banned"]]
     elif status in {"app", "frp"}:
         items = [it for it in items if it["channel"] == status]
+    elif status == "unbound":
+        items = [it for it in items if it["channel"] not in ("app", "frp")]
+    # Gate 14C：稳定排序（数值相同按用户 ID 兜底，升/降序均确定）
+    items.sort(key=lambda it: (int(it.get(sort_key) or 0), int(it["id"])),
+               reverse=(order == "desc"))
     return {"items": items, "summary": summary, "filtered": len(items),
-            "status": status, "q": query}
+            "status": status, "q": query, "sort_by": sort_key, "order": order}
 
 
 def downstream_overview(user_id: int, limit: int = 20) -> dict[str, Any]:

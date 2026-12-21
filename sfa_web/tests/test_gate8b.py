@@ -39,8 +39,8 @@ def test_sidebar_has_exactly_six_menu_items():
     base = _text(ROOT / "sfa_web" / "templates" / "base.html")
     rail = base[base.index('<aside class="rail"'):base.index("</aside>")]
     nav = rail[rail.index('<nav class="rail-nav">'):rail.index("</nav>")]
-    # Gate 14A：管理员专属「系统状态」菜单由 Jinja 条件块包裹，普通用户不可见；
-    # 先剔除该条件块再校验普通用户严格 6 项
+    # Gate 14C：管理员专属「用户管理」菜单由 Jinja 条件块包裹，普通用户不可见；
+    # 先剔除该条件块再校验普通用户菜单
     nav = re.sub(r"\{% if user\.role == 'admin' %\}.*?\{% endif %\}", "", nav, flags=re.S)
     nav = re.sub(r"\{#.*?#\}", "", nav, flags=re.S)
     anchors = re.findall(r'<a href="(/app[^"]*)"[^>]*>(.*?)</a>', nav, re.S)

@@ -254,15 +254,19 @@ def test_invite_tree_and_summary(client, helpers):
     # 状态筛选
     used_only = client.get("/api/v1/admin/invites?status=used").json()["items"]
     assert all(item["status"] == "used" for item in used_only)
-    # 前端裂变树/汇总/筛选钩子
+    # 前端裂变树/汇总/筛选钩子（Gate 14C：节点式裂变树迁至 /app/users 独立页）
     html = client.get("/app/settings").text
-    for token in ('id="inviteSummary"', 'id="fissionTree"', 'data-inv-filter="active"',
+    for token in ('id="inviteSummary"', 'data-inv-filter="active"',
                   'id="personalInviteCard"', 'id="btnCopyPersonalInvite"'):
         assert token in html, f"设置页缺少 {token}"
+    users_html = client.get("/app/users").text
+    for token in ('id="userTree"', 'id="usersTable"', 'id="userDrawer"'):
+        assert token in users_html, f"用户管理独立页缺少 {token}"
     js = _static("settings.js")
-    for token in ("paintFissionTree", "paintSummary", "applyInviteFilter",
+    for token in ("paintSummary", "applyInviteFilter",
                   "paintPersonalInvite", "personalInviteCode"):
         assert token in js, f"settings.js 缺少 {token}"
+    assert "paintFissionTree" not in js
 
 
 # ================================================================ 5) 注册强同意与赞赏

@@ -194,23 +194,21 @@ def test_notifier_classifies_hdc_disconnect_errors():
     assert label == "未分类任务异常"
 
 
-# ================================================================ 4) 设置页四 Tab + S3 抽屉
+# ================================================================ 4) 设置页三 Tab + S3 抽屉
 def test_settings_four_tabs_and_s3_drawer(client, helpers):
     _register(client, helpers, "g14b-set@example.com")
     _make_admin("g14b-set@example.com")
     html = client.get("/app/settings").text
+    # Gate 14C：用户管理迁至 /app/users，设置页回归 3 个 Tab
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "users", "invites"], tabs
+    assert tabs == ["user", "admin", "invites"], tabs
     labels = re.findall(r'data-settings-tab="[a-z]+">([^<]+)</button>', html)
-    assert labels == ["用户设置", "系统设置", "用户管理", "邀请码管理"], labels
+    assert labels == ["用户设置", "系统设置", "邀请码管理"], labels
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "users", "invites"], panels
-    # 用户管理与邀请码管理彻底分离
-    users_panel = html[html.index('id="panelUsers"'):html.index('id="panelInvites"')]
-    assert 'id="userModuleCard"' in users_panel and "invites-table" not in users_panel
+    assert panels == ["user", "admin", "invites"], panels
     invites_panel = html[html.index('id="panelInvites"'):]
     assert 'id="invites-table"' in invites_panel and 'id="btn-create-invites"' in invites_panel
-    assert 'id="userModuleCard"' not in invites_panel
+    assert 'id="userModuleCard"' not in html
     # S3 抽屉：字段 / 预设 / 清理规则 / 按钮齐全且默认折叠
     assert 'class="settings-card drawer" id="s3Block" data-drawer="s3"' in html
     assert 'id="s3Body" hidden' in html
@@ -235,7 +233,7 @@ def test_settings_four_tabs_and_s3_drawer(client, helpers):
     js = _static("settings.js")
     for token in ("paintS3", "testS3", "runChatCleanup", "/api/v1/admin/settings/s3/test",
                   "/api/v1/admin/chat/cleanup", "applyS3Preset", "s3_presets",
-                  "usersLoaded", "s3_secret_access_key", "s3_configured"):
+                  "invitesLoaded", "s3_secret_access_key", "s3_configured"):
         assert token in js, f"settings.js 缺少 S3/四 Tab 逻辑 {token}"
 
 

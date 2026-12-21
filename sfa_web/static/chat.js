@@ -621,7 +621,7 @@
     if ($('chatPeerAdminBtn')) {
       $('chatPeerAdminBtn').addEventListener('click', function () {
         var peerId = $('chatPeerAdminBtn').getAttribute('data-peer-id');
-        if (peerId) { window.location.href = '/app/settings#users-' + encodeURIComponent(peerId); }
+        if (peerId) { window.location.href = '/app/users#users-' + encodeURIComponent(peerId); }
       });
     }
     var membersList = $('chatMembersList');
@@ -630,7 +630,7 @@
         var btn = ev.target.closest ? ev.target.closest('[data-member-id]') : null;
         if (!btn) { return; }
         var mid = btn.getAttribute('data-member-id');
-        if (mid) { window.location.href = '/app/settings#users-' + encodeURIComponent(mid); }
+        if (mid) { window.location.href = '/app/users#users-' + encodeURIComponent(mid); }
       });
     }
     var input = $('chatInput');
@@ -697,8 +697,16 @@
   paintEmojiPanel();
   loadRooms().then(function () {
     connectWs();
+    // Gate 14C：支持 /app/chat?dm=<user_id> 直接打开与该用户的私聊会话（用户管理 ⋯ 菜单 / 详情抽屉「聊天」）
+    var dmId = '';
+    try {
+      dmId = String(new URLSearchParams(window.location.search || '').get('dm') || '').trim();
+    } catch (e) { dmId = ''; }
+    var dmKey = dmId ? ('dm:' + dmId) : '';
     var hash = String(window.location.hash || '').replace('#', '');
-    if (hash && hash.indexOf('room=') === 0) {
+    if (dmKey && findRoom(dmKey)) {
+      openRoom(dmKey);
+    } else if (hash && hash.indexOf('room=') === 0) {
       var wanted = decodeURIComponent(hash.slice(5));
       if (findRoom(wanted)) { openRoom(wanted); }
     } else if (!isMobile() && state.rooms.length) {
