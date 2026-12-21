@@ -641,3 +641,157 @@ body.auth-body {
   margin-top: 14px;
 }
 .admin-link-row .auth-foot-link { font-size: 12.5px; }
+
+/* ==========================================================================
+   Gate 14A · 封禁态动态空白星空页（独立于业务外壳，零侧栏 / 零业务模块）
+   ========================================================================== */
+body.banned-body { overflow: hidden; }
+.banned-stage { background: radial-gradient(1200px 760px at 50% 42%, #12224a 0%, #0a1530 46%, #040915 100%); }
+.banned-nebula {
+  position: absolute;
+  inset: -20%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(46% 38% at 28% 32%, rgba(91, 141, 239, 0.24) 0%, rgba(91, 141, 239, 0) 70%),
+    radial-gradient(38% 34% at 74% 62%, rgba(245, 185, 66, 0.14) 0%, rgba(245, 185, 66, 0) 72%),
+    radial-gradient(30% 30% at 56% 18%, rgba(140, 195, 255, 0.16) 0%, rgba(140, 195, 255, 0) 70%);
+  filter: blur(6px);
+  animation: banned-drift 26s ease-in-out infinite alternate;
+}
+@keyframes banned-drift {
+  from { transform: translate3d(-1.5%, -1%, 0) scale(1); }
+  to   { transform: translate3d(1.5%, 1.2%, 0) scale(1.05); }
+}
+.banned-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    radial-gradient(62% 52% at 50% 50%, rgba(4, 9, 20, 0) 0%, rgba(4, 9, 20, 0.42) 100%);
+}
+.banned-card {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(520px, calc(100vw - 32px));
+  padding: 28px 30px 24px;
+  border-radius: 22px;
+  background: rgba(8, 16, 36, 0.58);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  backdrop-filter: blur(24px) saturate(135%);
+  border: 1px solid rgba(140, 195, 255, 0.22);
+  box-shadow:
+    0 30px 90px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(5, 10, 24, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  color: var(--cosmos-starlight);
+}
+.banned-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.banned-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(242, 85, 90, 0.92), rgba(214, 64, 74, 0.9));
+  color: #fff5f5;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.banned-sub {
+  font-size: 12px;
+  color: rgba(196, 214, 242, 0.72);
+  font-family: var(--cosmos-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.banned-title {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #F4F9FF;
+  line-height: 1.35;
+}
+.banned-lead {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.75;
+  color: rgba(196, 214, 242, 0.8);
+}
+.banned-grid {
+  margin: 0 0 16px;
+  padding: 6px 14px;
+  border-radius: 14px;
+  background: rgba(6, 12, 28, 0.52);
+  border: 1px solid rgba(140, 195, 255, 0.14);
+}
+.banned-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(140, 195, 255, 0.1);
+}
+.banned-row:last-child { border-bottom: 0; }
+.banned-row dt {
+  flex: none;
+  font-size: 12.5px;
+  color: rgba(154, 176, 210, 0.86);
+  padding-top: 1px;
+}
+.banned-row dd {
+  margin: 0;
+  text-align: right;
+  font-size: 13px;
+  color: #EEF5FF;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.banned-row dd.mono { font-family: var(--cosmos-mono); font-variant-numeric: tabular-nums; }
+.banned-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #FF8A8E;
+  font-weight: 600;
+}
+.banned-state::before {
+  content: "";
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: #FF6B70;
+  box-shadow: 0 0 10px rgba(255, 107, 112, 0.85);
+}
+#bannedCountdown { color: #FFD489; font-weight: 600; }
+.banned-note {
+  margin: 0 0 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: rgba(154, 176, 210, 0.78);
+}
+.banned-actions { margin: 0; }
+.banned-logout { width: 100%; }
+
+@media (max-width: 560px) {
+  .banned-card { padding: 22px 18px 18px; border-radius: 18px; }
+  .banned-title { font-size: 19px; }
+  .banned-row { gap: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .banned-nebula { animation: none; }
+}

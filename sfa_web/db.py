@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS users (
     allowed_channel    TEXT    NOT NULL DEFAULT 'any',
     -- Gate 13B v10：管理员密码哈希（PBKDF2-SHA256；普通用户为空）
     password_hash      TEXT    NOT NULL DEFAULT '',
+    -- Gate 14A v11：离线古诗文匿名昵称（用户管理 / 后续聊天共用）
+    nickname           TEXT    NOT NULL DEFAULT '',
+    -- Gate 14A v11：封禁状态（0=未封禁；-1=永久封禁；>0=到期时间戳）
+    banned_until       INTEGER NOT NULL DEFAULT 0,
+    ban_reason         TEXT    NOT NULL DEFAULT '',
+    banned_at          INTEGER NOT NULL DEFAULT 0,
+    banned_by          INTEGER NOT NULL DEFAULT 0,
+    -- Gate 14A v11：AI 异常诊断缓存（JSON：tags / advice / model / at）
+    ai_tags_json       TEXT    NOT NULL DEFAULT '',
     created_at         INTEGER NOT NULL,
     last_login_at      INTEGER NOT NULL DEFAULT 0
 );
@@ -268,6 +277,20 @@ CREATE TABLE IF NOT EXISTS notify_queue (
 );
 
 CREATE INDEX IF NOT EXISTS notify_queue_user ON notify_queue(user_id, id);
+
+-- Gate 14A v11：封禁 / 启封审计记录（历史追溯）
+CREATE TABLE IF NOT EXISTS ban_logs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    action       TEXT    NOT NULL DEFAULT 'ban',
+    reason       TEXT    NOT NULL DEFAULT '',
+    days         INTEGER NOT NULL DEFAULT 0,
+    banned_until INTEGER NOT NULL DEFAULT 0,
+    actor_id     INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ban_logs_user ON ban_logs(user_id, id);
 """
 
 
@@ -488,6 +511,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN allowed_channel TEXT NOT NULL DEFAULT 'any'")
     if "password_hash" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
+    # Gate 14A v11：古诗昵称 / 封禁字段 / AI 异常诊断缓存（向后兼容存量数据）
+    for column, ddl in (
+        ("nickname", "TEXT NOT NULL DEFAULT ''"),
+        ("banned_until", "INTEGER NOT NULL DEFAULT 0"),
+        ("ban_reason", "TEXT NOT NULL DEFAULT ''"),
+        ("banned_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("banned_by", "INTEGER NOT NULL DEFAULT 0"),
+        ("ai_tags_json", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in user_cols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
+    _backfill_nicknames(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS invite_codes_owner ON invite_codes(owner_user_id)"
     )
@@ -508,6 +543,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
             (row[0], row[1], row[2], row[3], row[4], row[5] or "", row[6] or 0,
              row[7] or 0, row[8]),
         )
+
+
+def _backfill_nicknames(conn: sqlite3.Connection) -> None:
+    """Gate 14A v11：为存量用户补齐唯一古诗文昵称（管理员默认「星空管理员」）。"""
+    from . import nicknames
+
+    rows = conn.execute("SELECT id, email, role, nickname FROM users ORDER BY id").fetchall()
+    used = {str(row["nickname"]) for row in rows if str(row["nickname"] or "").strip()}
+    for row in rows:
+        if str(row["nickname"] or "").strip():
+            continue
+        uid = int(row["id"])
+        if str(row["role"] or "") == "admin":
+            name = nicknames.ADMIN_NICKNAME
+        else:
+            name = nicknames.pick_nickname(f"u{uid}:{row['email'] or ''}", used)
+        used.add(name)
+        conn.execute("UPDATE users SET nickname = ? WHERE id = ?", (name, uid))
 
 
 def setting(key: str, default: str = "") -> str:

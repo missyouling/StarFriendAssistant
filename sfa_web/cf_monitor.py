@@ -197,6 +197,65 @@ def _normalize_loss_fields(row: dict[str, Any]) -> dict[str, float | None]:
     return out
 
 
+def _first_number(row: dict[str, Any], *keys: str) -> float | None:
+    """Gate 14A：取第一个存在且为数字（非 bool）的字段值。"""
+    for key in keys:
+        if key not in row:
+            continue
+        raw = row.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        number = _as_number(raw)
+        if number is not None:
+            return number
+    return None
+
+
+def _normalize_capacity(server: dict[str, Any]) -> dict[str, Any]:
+    """Gate 14A：解析 CF-Server-Monitor 扩展容量字段（内存/Swap/磁盘/月流量/进程/连接数）。
+
+    上游字段命名因 fork 版本略有差异，这里做多别名兼容；缺失返回 None（前端显示 --）。
+    """
+    mem_total = _first_number(server, "mem_total", "mem_total_bytes", "memory_total", "ram_total")
+    mem_used = _first_number(server, "mem_used", "mem_used_bytes", "memory_used", "ram_used")
+    swap_total = _first_number(server, "swap_total", "swap_total_bytes")
+    swap_used = _first_number(server, "swap_used", "swap_used_bytes")
+    disk_total = _first_number(server, "disk_total", "disk_total_bytes")
+    disk_used = _first_number(server, "disk_used", "disk_used_bytes")
+    traffic_limit = _first_number(
+        server, "traffic_limit", "traffic_quota", "monthly_traffic", "monthly_traffic_limit",
+        "traffic_total", "month_traffic_limit", "transfer_enable",
+    )
+    traffic_used = _first_number(
+        server, "traffic_used", "monthly_traffic_used", "month_traffic_used", "transfer_used",
+    )
+    if traffic_used is None:
+        t_in = _first_number(server, "traffic_in", "traffic_rx", "month_rx")
+        t_out = _first_number(server, "traffic_out", "traffic_tx", "month_tx")
+        if t_in is not None or t_out is not None:
+            traffic_used = float(t_in or 0) + float(t_out or 0)
+    traffic_reset = _first_number(
+        server, "traffic_reset", "traffic_reset_day", "traffic_reset_at", "reset_day",
+    )
+    processes = _first_number(server, "processes", "process_count", "procs")
+    tcp_conns = _first_number(server, "tcp_conn", "tcp_connections", "tcp")
+    udp_conns = _first_number(server, "udp_conn", "udp_connections", "udp")
+    return {
+        "mem_used": mem_used,
+        "mem_total": mem_total,
+        "swap_used": swap_used,
+        "swap_total": swap_total,
+        "disk_used": disk_used,
+        "disk_total": disk_total,
+        "traffic_used": traffic_used,
+        "traffic_limit": traffic_limit,
+        "traffic_reset": int(traffic_reset) if traffic_reset else 0,
+        "processes": int(processes) if processes is not None else None,
+        "tcp_connections": int(tcp_conns) if tcp_conns is not None else None,
+        "udp_connections": int(udp_conns) if udp_conns is not None else None,
+    }
+
+
 def _normalize_snapshot(server: dict[str, Any]) -> dict[str, Any]:
     load = _parse_load(server.get("load_avg"))
     last_updated = server.get("last_updated") or server.get("timestamp") or 0
@@ -216,6 +275,8 @@ def _normalize_snapshot(server: dict[str, Any]) -> dict[str, Any]:
         "net_tx": _as_number(server.get("net_tx")) or 0.0,
         "ping": ping,
         "loss": loss,
+        # Gate 14A：容量扩展字段（未上报时全为 None，不影响既有调用方）
+        **_normalize_capacity(server),
         "updated_at": updated_ms // 1000 if updated_ms > 10**12 else updated_ms,
         "updated_ms": updated_ms,
     }
@@ -247,6 +308,13 @@ def _normalize_history(rows: Any) -> dict[str, Any]:
             "load": load,
             "ping": {key: ping[key]["value"] for key in ping_enabled},
             "loss": _normalize_loss_fields(row),
+            # Gate 14A：历史序列附带 CPU / 内存 / 网络速率（上游有则带回，无则为 None）
+            "cpu": _as_number(row.get("cpu") if "cpu" in row else row.get("cpu_pct")),
+            "mem_pct": _as_number(row.get("mem_pct") if "mem_pct" in row else row.get("mem")),
+            "net_in_speed": _as_number(
+                row.get("net_in_speed") if "net_in_speed" in row else row.get("net_rx_speed")),
+            "net_out_speed": _as_number(
+                row.get("net_out_speed") if "net_out_speed" in row else row.get("net_tx_speed")),
         })
     items.sort(key=lambda item: item["ts"])
     legend = [

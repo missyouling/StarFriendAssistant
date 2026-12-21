@@ -13,7 +13,7 @@
       <button class="settings-tab" type="button" role="tab" aria-selected="false"
               data-settings-tab="admin">系统设置</button>
       <button class="settings-tab" type="button" role="tab" aria-selected="false"
-              data-settings-tab="invites">邀请码管理</button>
+              data-settings-tab="invites">用户管理</button>
       {% endif %}
     </div>
     {# Gate 11B：保存状态胶囊平时隐藏，仅在修改并保存成功后显示，约 2.5 秒后平滑淡出 #}
@@ -640,8 +640,89 @@
     </div>
   </section>
 
-  {# ---------------------------------------------------------------- 邀请码管理 #}
+  {# ---------------------------------------------------------------- 用户管理（Gate 14A：模块 1 用户详情 + 模块 2 邀请码管理） #}
   <section class="settings-panel" id="panelInvites" data-settings-panel="invites" data-agc-verified="{{ '1' if agc_verified else '0' }}" hidden>
+    {# 模块 1：用户详情（置顶） #}
+    <div class="settings-card user-module" id="userModuleCard">
+      <div class="settings-card-head user-module-head">
+        <h3>用户详情</h3>
+        <span class="badge" id="userModuleBadge">读取中…</span>
+        <span class="spacer"></span>
+        <div class="user-view-toggle" role="tablist" aria-label="用户视图切换">
+          <button class="user-view-pill on" type="button" role="tab" aria-selected="true"
+                  id="btnUserViewList" data-user-view="list">列表视图</button>
+          <button class="user-view-pill" type="button" role="tab" aria-selected="false"
+                  id="btnUserViewTree" data-user-view="tree">裂变树视图</button>
+        </div>
+      </div>
+      <div class="user-kpi-grid" id="userKpiGrid">
+        <div class="user-kpi" id="userKpiTotal">
+          <span class="user-kpi-label">总用户数</span>
+          <b class="user-kpi-value mono" id="userSumTotal">0</b>
+          <span class="user-kpi-sub">含管理员账号</span>
+        </div>
+        <div class="user-kpi ok" id="userKpiOnline">
+          <span class="user-kpi-label">当前在线</span>
+          <b class="user-kpi-value mono" id="userSumOnline">0</b>
+          <span class="user-kpi-sub">隧道权威在线</span>
+        </div>
+        <div class="user-kpi gold" id="userKpiAnomaly">
+          <span class="user-kpi-label">异常待关注</span>
+          <b class="user-kpi-value mono" id="userSumAnomaly">0</b>
+          <span class="user-kpi-sub">规则标签或 AI 标记</span>
+        </div>
+        <div class="user-kpi danger" id="userKpiBanned">
+          <span class="user-kpi-label">封禁中</span>
+          <b class="user-kpi-value mono" id="userSumBanned">0</b>
+          <span class="user-kpi-sub">含永久封禁</span>
+        </div>
+      </div>
+      <div class="user-toolbar">
+        <div class="user-search-wrap">
+          <input id="userSearch" type="search" maxlength="64" placeholder="搜索邮箱 / 古诗昵称 / 用户 ID"
+                 autocomplete="off" spellcheck="false">
+        </div>
+        <div class="user-filters" role="group" aria-label="用户状态筛选">
+          <button class="invite-filter on" type="button" data-user-filter="all">全部</button>
+          <button class="invite-filter" type="button" data-user-filter="online">在线</button>
+          <button class="invite-filter" type="button" data-user-filter="anomaly">异常标签</button>
+          <button class="invite-filter" type="button" data-user-filter="banned">已封禁</button>
+          <button class="invite-filter" type="button" data-user-filter="app">星空助手</button>
+          <button class="invite-filter" type="button" data-user-filter="frp">FRP助手</button>
+        </div>
+      </div>
+      {# 列表视图 #}
+      <div class="user-view-pane" id="userListView">
+        <div class="invite-table-wrap">
+          <table class="data-table user-table" id="usersTable">
+            <thead>
+              <tr>
+                <th>用户</th>
+                <th>状态 / 标签</th>
+                <th>注册日期</th>
+                <th class="num">下游裂变</th>
+                <th class="num">在线时长</th>
+                <th class="num">累计流量</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody><tr><td colspan="7" class="empty-cell">读取用户列表…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      {# 裂变树视图 #}
+      <div class="user-view-pane" id="userTreeView" hidden>
+        <div class="fission-tree user-tree" id="fissionTree">
+          <p class="hint">读取裂变树…</p>
+        </div>
+      </div>
+    </div>
+
+    {# 模块 2：邀请码管理 #}
+    <div class="module-heading-row" id="inviteModuleHeading">
+      <h3>邀请码管理</h3>
+      <span class="hint">生成邀请码 · 通道指定 · 邀请码列表</span>
+    </div>
     <div class="settings-card" id="inviteSummaryCard">
       <div class="invite-summary" id="inviteSummary">
         <span class="inv-sum"><b class="mono" id="invSumTotal">0</b><span>总计</span></span>
@@ -732,29 +813,63 @@
       </div>
     </div>
 
-    <div class="settings-card drawer" id="fissionCard" data-drawer="fission">
-      <div class="drawer-head" data-drawer-toggle="fission" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="fissionBody">
-        <h3>人员裂变树</h3>
-        <span class="drawer-summary" id="fissionSummary">点击展开裂变关系</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="fission" aria-expanded="false">
-          <span data-drawer-label="fission">展开</span>
-          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
-          </svg>
-        </button>
+    {# Gate 14A：右侧滑出用户详情抽屉（点击列表行 / 裂变树节点打开） #}
+    <div class="user-drawer-mask" id="userDrawerMask" hidden></div>
+    <aside class="user-drawer" id="userDrawer" aria-label="用户详情" aria-hidden="true" hidden>
+      <div class="user-drawer-head">
+        <div class="user-drawer-title">
+          <b id="userDrawerNickname">用户详情</b>
+          <span class="hint mono" id="userDrawerEmail"></span>
+        </div>
+        <button class="icon-btn" type="button" id="btnUserDrawerClose" aria-label="关闭详情">×</button>
       </div>
-      <div class="drawer-body" id="fissionBody" hidden>
-      <div class="fission-tree" id="fissionTree">
-        <p class="hint">暂无邀请记录</p>
+      <div class="user-drawer-body" id="userDrawerBody">
+        <p class="hint">请选择一位用户查看详情</p>
       </div>
+    </aside>
+  </section>
+
+  {# Gate 14A：封禁弹窗（时长四选一 + 原因快捷标签 + 自定义补充） #}
+  <div class="modal-mask" id="banModal" hidden role="dialog" aria-modal="true" aria-labelledby="banModalTitle">
+    <div class="modal-card modal-small ban-card">
+      <div class="modal-head">
+        <h2 id="banModalTitle">封禁用户</h2>
+        <button class="modal-close" type="button" id="banModalClose" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body ban-body">
+        <p class="ban-target">目标账号：<b id="banTargetName">—</b></p>
+        <div class="ban-field">
+          <span class="ban-label">封禁时长</span>
+          <div class="ban-durations" role="radiogroup" aria-label="封禁时长">
+            <label class="ban-duration"><input type="radio" name="ban-days" value="1" checked><span>1 天</span></label>
+            <label class="ban-duration"><input type="radio" name="ban-days" value="3"><span>3 天</span></label>
+            <label class="ban-duration"><input type="radio" name="ban-days" value="30"><span>1 个月（30 天）</span></label>
+            <label class="ban-duration"><input type="radio" name="ban-days" value="0"><span>永久</span></label>
+          </div>
+        </div>
+        <div class="ban-field">
+          <span class="ban-label">封禁原因</span>
+          <div class="ban-reason-tags" id="banReasonTags" role="group" aria-label="快捷原因">
+            <button class="ban-reason-tag" type="button" data-ban-reason="流量用量异常过大">流量用量异常过大</button>
+            <button class="ban-reason-tag" type="button" data-ban-reason="账号违规共享或滥用">账号违规共享或滥用</button>
+            <button class="ban-reason-tag" type="button" data-ban-reason="频繁异常触发风控">频繁异常触发风控</button>
+            <button class="ban-reason-tag" type="button" data-ban-reason="违反免责声明条款">违反免责声明条款</button>
+          </div>
+          <input id="banReasonInput" type="text" maxlength="200" placeholder="选择上方快捷标签，或补充自定义原因">
+        </div>
+        <p class="hint ban-hint" id="banHint">封禁将立即停止该用户的种植任务、清除期望运行状态并拦截会话与设备令牌访问。</p>
+        <div class="modal-actions">
+          <button class="btn ghost" type="button" id="banCancelBtn">取消</button>
+          <button class="btn danger" type="button" id="banConfirmBtn">确认封禁</button>
+        </div>
       </div>
     </div>
-  </section>
+  </div>
   {% endif %}
 </div>
 {% endblock %}
 
 {% block script %}
+{% if is_admin %}<script src="/static/user-admin.js?v={{ asset_ver }}"></script>{% endif %}
 <script src="/static/settings.js?v={{ asset_ver }}"></script>
 {% endblock %}

@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import admin, codes, config, db, security, system_settings, tunnel, ui
+from .. import admin, codes, config, db, moderation, nicknames, security, system_settings, tunnel, ui
 from . import deps
 
 router = APIRouter()
@@ -82,9 +82,18 @@ async def login(request: Request):
         return ui.render(request, "login.html", auth_mode="login", email=email, error="账号已被停用，请联系管理员",
                          codes_enabled=True, status_code=403,
                          registration_enabled=system_settings.registration_policy()["registration_enabled"])
+    # Gate 14A：封禁账号登录时签发会话并渲染独立动态星空封禁页（不再进入业务页面）
+    user = moderation.refresh(user)
+    if moderation.is_banned(user):
+        db.audit("user.login_banned", actor_type="user", actor_id=int(user["id"]),
+                 target=email, ip=ip)
+        response = _banned_response(request, user)
+        deps.set_session(response, user)
+        return response
 
     if user["role"] != "admin" and email in config.get().admin_emails:
-        db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any' WHERE id = ?", (user["id"],))
+        db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', nickname = ? WHERE id = ?",
+              (nicknames.ADMIN_NICKNAME, user["id"]))
         user = db.q1("SELECT * FROM users WHERE id = ?", (user["id"],))
     db.ex("UPDATE users SET last_login_at = ? WHERE id = ?", (db.now(), user["id"]))
     db.audit("user.login", actor_type="user", actor_id=user["id"], target=email, ip=ip)
@@ -148,6 +157,12 @@ async def register(request: Request):
     return response
 
 
+def _banned_response(request: Request, user: dict):
+    """Gate 14A：封禁态动态星空空页（不渲染侧边栏与任何业务模块）。"""
+    return ui.render(request, "banned.html", user=user,
+                     ban=moderation.ban_info(user), status_code=403)
+
+
 def _precheck_invite(invite: str) -> None:
     if not invite:
         raise ValueError("请输入邀请码")
@@ -194,10 +209,20 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
         if role == "admin":
             allowed_channel = "any"
         stamp = db.now()
+        # Gate 14A：新用户自动生成唯一古诗文昵称（管理员固定「星空管理员」）
+        taken = {
+            str(r[0]) for r in conn.execute(
+                "SELECT nickname FROM users WHERE nickname != ''").fetchall()
+        }
+        if role == "admin":
+            nickname = nicknames.ADMIN_NICKNAME
+        else:
+            nickname = nicknames.pick_nickname(f"u:{email}:{stamp}", taken)
         user_id = conn.execute(
             "INSERT INTO users(email, role, disclaimer_version, disclaimer_at,"
-            " disclaimer_accepted_at, allowed_channel, created_at) VALUES (?,?,?,?,?,?,?)",
-            (email, role, cfg.disclaimer_version, stamp, stamp, allowed_channel, stamp),
+            " disclaimer_accepted_at, allowed_channel, nickname, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (email, role, cfg.disclaimer_version, stamp, stamp, allowed_channel, nickname, stamp),
         ).lastrowid
         if invite_id:
             conn.execute(

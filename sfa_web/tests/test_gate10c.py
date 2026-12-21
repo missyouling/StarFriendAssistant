@@ -53,8 +53,8 @@ def _bind_token(client, helpers, email: str) -> str:
 
 # ================================================================ 1) DB v9 与状态页/向导结构
 def test_db_v9_migration_columns(env):
-    assert db.SCHEMA_VERSION == 10
-    assert db.q1("PRAGMA user_version")["user_version"] == 10
+    assert db.SCHEMA_VERSION == 11
+    assert db.q1("PRAGMA user_version")["user_version"] == 11
     user_cols = {r["name"] for r in db.q("PRAGMA table_info(users)")}
     assert {"active_channel", "disclaimer_accepted_at"} <= user_cols
     invite_cols = {r["name"] for r in db.q("PRAGMA table_info(invite_codes)")}

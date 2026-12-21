@@ -82,10 +82,11 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
                    'data-drawer-label="smtp"', 'class="drawer-arrow"',
                    'data-drawer-btn="vlm"', 'data-drawer-btn="smtp"'):
         assert marker in html, f"设置页抽屉缺少 {marker}"
-    # Gate 12A：系统设置 4 张卡片 + 邀请码 2 张卡片全部手风琴抽屉
-    # Gate 12E：系统设置新增 CF-Server-Monitor 折叠卡片（共 7 个抽屉）
+    # Gate 12A：系统设置 4 张卡片 + 邀请码列表卡片全部手风琴抽屉
+    # Gate 12E：系统设置新增 CF-Server-Monitor 折叠卡片
     # Gate 13B：用户设置 5 张卡片（账号与安全 / 专属邀请码 / 调试连接 / 保活重连 / 邮件通知）也改为手风琴抽屉
-    assert html.count('class="drawer-toggle"') == 12
+    # Gate 14A：人员裂变树迁入「用户详情」模块 1 的裂变树视图，不再单独占抽屉（共 11 个抽屉）
+    assert html.count('class="drawer-toggle"') == 11
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",
@@ -109,7 +110,9 @@ def test_settings_panels_have_uniform_vertical_gap():
     html = _template("settings.html")
     invites = html[html.index('id="panelInvites"'):]
     assert invites.count('settings-card') >= 4
-    assert 'data-drawer="invites"' in invites and 'data-drawer="fission"' in invites
+    assert 'data-drawer="invites"' in invites
+    # Gate 14A：用户详情模块（置顶）+ 裂变树视图（不再单独抽屉）
+    assert 'id="userModuleCard"' in invites and 'id="fissionTree"' in invites
 
 
 # ================================================================ 2) 状态页四项精修

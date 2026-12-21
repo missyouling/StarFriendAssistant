@@ -123,6 +123,14 @@ def allowed_gate_message(allowed: str) -> str:
     return ""
 
 
+def display_channel(user_id: int) -> str:
+    """Gate 14A：用户管理列表/裂变树的客户端类型（优先 active_channel，其次允许通道/未绑定）。"""
+    channel = channel_of(user_id)
+    if channel:
+        return channel
+    return ""
+
+
 def client_badge(channel: str) -> dict[str, str]:
     """Gate 13B：裂变树节点客户端徽章（app 蓝 / frp 绿 / 未绑定 灰）。"""
     value = str(channel or "").strip().lower()

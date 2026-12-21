@@ -326,19 +326,24 @@ def ensure_default_admin() -> bool:
     existing = db.q1("SELECT * FROM users WHERE email = ?", (email,))
     stamp = db.now()
     if existing:
+        from . import nicknames
+
         if str(existing.get("role") or "") != "admin":
-            db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', password_hash = ?"
-                  " WHERE id = ?", (security.hash_password(password), existing["id"]))
+            db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', password_hash = ?,"
+                  " nickname = ? WHERE id = ?",
+                  (security.hash_password(password), nicknames.ADMIN_NICKNAME, existing["id"]))
         else:
-            db.ex("UPDATE users SET password_hash = ? WHERE id = ?",
-                  (security.hash_password(password), existing["id"]))
+            db.ex("UPDATE users SET password_hash = ?, nickname = ? WHERE id = ?",
+                  (security.hash_password(password), nicknames.ADMIN_NICKNAME, existing["id"]))
         return True
+    from . import nicknames
+
     db.ex(
         "INSERT INTO users(email, role, status, disclaimer_version, disclaimer_at,"
-        " disclaimer_accepted_at, active_channel, allowed_channel, password_hash, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?)",
+        " disclaimer_accepted_at, active_channel, allowed_channel, password_hash, nickname,"
+        " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (email, "admin", "active", cfg.disclaimer_version, stamp, stamp, "", "any",
-         security.hash_password(password), stamp),
+         security.hash_password(password), nicknames.ADMIN_NICKNAME, stamp),
     )
     return True
 
@@ -404,7 +409,10 @@ def _cmd_grant_admin(args: argparse.Namespace) -> int:
     if not row:
         print("用户不存在", file=sys.stderr)
         return 1
-    db.ex("UPDATE users SET role = 'admin' WHERE id = ?", (row["id"],))
+    from . import nicknames
+
+    db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', nickname = ? WHERE id = ?",
+          (nicknames.ADMIN_NICKNAME, row["id"]))
     print(f"{args.email} 已设为管理员")
     return 0
 

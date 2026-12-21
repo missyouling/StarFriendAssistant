@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import channels, config, db, features, qr, store, tunnel, ui, user_settings
+from .. import channels, config, db, features, moderation, qr, store, tunnel, ui, user_settings
 from . import deps
 from .links import apk_info
 
@@ -41,7 +41,11 @@ def _fmt_ts(value) -> str:
 
 
 def _guard(request: Request):
-    """统一前置检查：登录 + 免责声明版本。"""
+    """统一前置检查：登录 + 封禁拦截（独立动态星空页）+ 免责声明版本。"""
+    banned = deps.banned_user(request)
+    if banned:
+        return None, ui.render(request, "banned.html", user=banned,
+                               ban=moderation.ban_info(banned), status_code=403)
     user = deps.current_user(request)
     if not user:
         return None, RedirectResponse("/", status_code=303)
@@ -288,6 +292,19 @@ async def settings_page(request: Request):
         allowed_channel_label=channels.ALLOWED_LABELS.get(allowed, "通用"),
         agc_verified=system_settings.agc_verified(),
     )
+
+
+@router.get("/sys-status")
+async def sys_status_page(request: Request):
+    """Gate 14A：管理员专属「系统状态」运维看板（普通用户 403，不渲染任何数据）。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    if str(user.get("role") or "") != "admin":
+        return ui.render(request, "forbidden.html", user=user, status_code=403,
+                         page_title="无权访问")
+    return ui.render(request, "sys_status.html", user=user, active="sys_status",
+                     page_title="系统状态")
 
 
 @router.get("/logs")

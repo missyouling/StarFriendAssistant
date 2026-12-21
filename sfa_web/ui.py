@@ -32,6 +32,10 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
     payload.setdefault("donate_qr_url", _donate_qr_url())
+    # Gate 14A：封禁页倒计时校准用服务端当前时间
+    import time as _time
+
+    payload.setdefault("server_now", int(_time.time()))
     payload.update(context)
     return templates.TemplateResponse(request, name, payload, status_code=status_code)
 

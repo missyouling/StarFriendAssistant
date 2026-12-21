@@ -337,10 +337,11 @@ def test_settings_accordion_all_cards_default_collapsed(client, helpers):
     for name in ("vlm", "smtp", "policy", "agc"):
         assert f'data-drawer="{name}"' in html, f"系统设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
-    # 邀请码管理 2 张卡片（列表 / 裂变树）同样默认折叠
-    for name in ("invites", "fission"):
+    # 邀请码列表卡片默认折叠；Gate 14A 起人员裂变树迁入「用户详情」模块的裂变树视图
+    for name in ("invites",):
         assert f'data-drawer="{name}"' in html, f"邀请码面板缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
+    assert 'id="userModuleCard"' in html and 'id="fissionTree"' in html
     # AGC 参数卡片字段齐全
     for fid in ("a-agc-client-id", "a-agc-client-secret", "a-agc-app-id",
                 "a-agc-profile-id", "a-agc-resign-cmd", "a-agc-api-base", "a-agc-token-url"):

@@ -12,6 +12,15 @@
   DELETE /api/v1/admin/invites/{code} 撤销邀请码
   DELETE /api/v1/admin/invites/{code}/purge 单条删除（仅已过期/已撤销/已用完）
   POST  /api/v1/admin/invites/purge 一键清除已过期/已撤销/已用完邀请码
+
+Gate 14A 新增（仅管理员）：
+  GET   /api/v1/admin/users                用户管理列表 + 4 张汇总 KPI + 裂变树
+  GET   /api/v1/admin/users/tree           裂变树视图
+  GET   /api/v1/admin/users/{uid}          用户详情抽屉（指标/设备/封禁历史/下游/AI 缓存）
+  POST  /api/v1/admin/users/{uid}/ban      封禁（1 天 / 3 天 / 30 天 / 永久）
+  POST  /api/v1/admin/users/{uid}/unban    手动启封
+  POST  /api/v1/admin/users/{uid}/ai-diagnose  AI 异常诊断（缓存落库）
+  GET   /api/v1/admin/system-status        系统状态运维看板聚合（30 秒缓存）
 """
 from __future__ import annotations
 
@@ -26,6 +35,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import (
     admin,
     agc_signing,
+    anomaly,
+    cf_monitor,
     channels,
     cloud_vlm,
     codes,
@@ -33,9 +44,12 @@ from .. import (
     db,
     events,
     mailer,
+    moderation,
     notifier,
     security,
+    sys_status,
     system_settings,
+    user_admin,
     user_settings,
 )
 from . import deps
@@ -474,3 +488,106 @@ async def delete_invite(request: Request, code: str):
     db.audit("invite.delete", actor_type="user", actor_id=admin_user["id"],
              target=code[:64], detail=f"status={reason}", ip=security.client_ip(request))
     return ok(deleted=True, code=code, status=reason)
+
+
+# ---------------------------------------------------------------- Gate 14A：用户管理（管理员）
+
+class BanUserIn(BaseModel):
+    days: int = Field(default=1)
+    reason: str = Field(default="", max_length=200)
+
+
+@router.get("/admin/users")
+async def admin_users(request: Request, q: str = "", status: str = "all"):
+    """用户管理列表：古诗昵称/邮箱/客户端徽章/在线封禁/异常标签/裂变人数/时长/流量 + 汇总 KPI + 裂变树。"""
+    deps.require_admin(request)
+    listing = await asyncio.to_thread(user_admin.list_users, q=q, status=status)
+    tree = await asyncio.to_thread(user_admin.fission_tree)
+    return ok(**listing, tree=tree["roots"], tree_total=tree["total"])
+
+
+@router.get("/admin/users/tree")
+async def admin_users_tree(request: Request):
+    deps.require_admin(request)
+    tree = await asyncio.to_thread(user_admin.fission_tree)
+    return ok(tree=tree["roots"], total=tree["total"])
+
+
+@router.get("/admin/users/{user_id}")
+async def admin_user_detail(request: Request, user_id: int):
+    deps.require_admin(request)
+    detail = await asyncio.to_thread(user_admin.user_detail, user_id)
+    if detail is None:
+        return fail("用户不存在", 404)
+    return ok(**detail)
+
+
+@router.post("/admin/users/{user_id}/ban")
+async def admin_ban_user(request: Request, user_id: int, body: BanUserIn):
+    """封禁用户：1/3/30 天或永久（days=0），禁止封禁管理员自身；即时停止任务并清期望状态。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if int(user_id) == int(admin_user["id"]):
+        return fail("禁止封禁管理员自身", 400)
+    if not security.throttle("admin-ban", security.client_ip(request),
+                             str(admin_user["email"]), 30, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    reason = str(body.reason or "").strip()
+    if reason in moderation.BAN_REASON_TAGS:
+        pass
+    try:
+        result = await asyncio.to_thread(
+            moderation.ban_user, user_id, days=body.days, reason=reason,
+            actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("user.ban.action", actor_type="user", actor_id=int(admin_user["id"]),
+             target=str(user_id), detail=f"days={body.days} reason={reason[:80]}",
+             ip=security.client_ip(request))
+    return ok(**result, msg="已封禁该用户")
+
+
+@router.post("/admin/users/{user_id}/unban")
+async def admin_unban_user(request: Request, user_id: int):
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    try:
+        result = await asyncio.to_thread(moderation.unban_user, user_id,
+                                         actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    return ok(**result, msg="已启封该用户")
+
+
+@router.post("/admin/users/{user_id}/ai-diagnose")
+async def admin_ai_diagnose(request: Request, user_id: int, force: bool = False):
+    """二级 AI 异常诊断：复用系统设置的大模型 API，结果缓存落库；未配置时优雅提示。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-ai", security.client_ip(request),
+                             str(admin_user["email"]), 20, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    row = db.q1("SELECT id FROM users WHERE id = ?", (int(user_id),))
+    if not row:
+        return fail("用户不存在", 404)
+    result = await asyncio.to_thread(anomaly.ai_diagnose, user_id, force=bool(force))
+    payload = {k: v for k, v in result.items() if k != "ok"}
+    if not result.get("ok") and not result.get("configured"):
+        payload.setdefault("msg", "尚未配置大模型 API")
+        return ok(**payload)
+    if not result.get("ok"):
+        return fail(str(result.get("msg") or "AI 诊断失败"), 400,
+                    **{k: v for k, v in payload.items() if k != "msg"})
+    return ok(**payload)
+
+
+@router.get("/admin/system-status")
+async def admin_system_status(request: Request, hours: str = "", refresh: int = 0):
+    """系统状态运维看板聚合接口（30 秒缓存保护 D1；refresh=1 强制刷新）。"""
+    deps.require_admin(request)
+    if refresh:
+        # 手动刷新：同时清空聚合缓存与 CF 上游 30 秒缓存，拿到最新快照
+        sys_status.clear_cache()
+        cf_monitor.clear_cache()
+    payload = await asyncio.to_thread(sys_status.build_payload, hours=hours)
+    return ok(**payload)

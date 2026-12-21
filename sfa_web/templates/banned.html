@@ -1,0 +1,71 @@
+{# Gate 14A：封禁态动态空白星空页（独立布局，不渲染侧边栏与任何业务模块） #}
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="orbital" data-theme-pref="orbital">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>账号已被封禁 · {{ app_name }}</title>
+  <link rel="icon" type="image/png" href="/static/app_icon.png?v={{ asset_ver }}">
+  <link rel="apple-touch-icon" href="/static/app_icon.png?v={{ asset_ver }}">
+  <link rel="stylesheet" href="/static/auth.css?v={{ asset_ver }}">
+</head>
+<body class="auth-body banned-body">
+<div class="auth-stage banned-stage">
+  <div class="banned-nebula" aria-hidden="true"></div>
+  <canvas class="auth-cosmos" id="bannedCosmos" aria-hidden="true"></canvas>
+  <div class="banned-shade" aria-hidden="true"></div>
+
+  <a class="auth-brand" href="/login" aria-label="{{ app_name }}">
+    <img class="auth-brand-logo" src="/static/app_icon.png?v={{ asset_ver }}" width="36" height="36" alt="">
+    <span class="auth-brand-name">{{ app_name }}</span>
+  </a>
+
+  <section class="banned-card" id="bannedCard" role="alertdialog" aria-labelledby="bannedTitle"
+           data-permanent="{{ '1' if ban.permanent else '0' }}"
+           data-until="{{ ban.banned_until or 0 }}"
+           data-banned-at="{{ ban.banned_at or 0 }}"
+           data-server-now="{{ server_now or 0 }}"
+           data-reason="{{ ban.reason or '' }}"
+           data-email="{{ user.email if user else '' }}">
+    <div class="banned-badge-row">
+      <span class="banned-badge">账号已封禁</span>
+      <span class="banned-sub" id="bannedEmail">{{ user.email if user else '' }}</span>
+    </div>
+    <h1 class="banned-title" id="bannedTitle">当前账号已被暂停使用</h1>
+    <p class="banned-lead">你的账号因触发平台使用规范已被封禁，运行中的任务与隧道连接已立即停止。</p>
+
+    <dl class="banned-grid">
+      <div class="banned-row">
+        <dt>封禁状态</dt>
+        <dd><span class="banned-state">封禁中</span></dd>
+      </div>
+      <div class="banned-row">
+        <dt>封禁原因</dt>
+        <dd id="bannedReason">{{ ban.reason or '未填写原因' }}</dd>
+      </div>
+      <div class="banned-row">
+        <dt>封禁时间</dt>
+        <dd class="mono" id="bannedAt">—</dd>
+      </div>
+      <div class="banned-row">
+        <dt>解封时间</dt>
+        <dd class="mono" id="bannedUntil">{% if ban.permanent %}永久封禁{% else %}—{% endif %}</dd>
+      </div>
+      <div class="banned-row">
+        <dt>剩余时间</dt>
+        <dd class="mono" id="bannedCountdown">{% if ban.permanent %}永久封禁{% else %}计算中…{% endif %}</dd>
+      </div>
+    </dl>
+
+    <p class="banned-note">封禁到期后再次访问将自动解除；如对封禁有异议，请联系管理员核实。</p>
+
+    <form method="post" action="/logout" class="banned-actions" id="bannedLogoutForm">
+      <button class="auth-submit banned-logout" type="submit" id="btnBannedLogout">退出登录</button>
+    </form>
+  </section>
+</div>
+
+<script src="/static/banned.js?v={{ asset_ver }}"></script>
+</body>
+</html>

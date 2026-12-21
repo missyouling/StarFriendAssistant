@@ -503,6 +503,8 @@
       invitesLoaded = true;
       loadInvites();
       syncInviteChannelGate();
+      // Gate 14A：用户管理 Tab 首次进入时加载用户详情（列表 + 裂变树）
+      if (window.SfaUserAdmin) { window.SfaUserAdmin.load(); }
     }
   }
 
@@ -1203,7 +1205,8 @@
       }
       inviteItems = d.items || [];
       paintSummary(d.summary || {});
-      paintFissionTree(d.tree || []);
+      // Gate 14A：人员裂变树已迁入模块 1「用户详情」的裂变树视图（由 user-admin.js 渲染）
+      if (!window.SfaUserAdmin) { paintFissionTree(d.tree || []); }
       applyInviteFilter();
       syncInviteChannelGate();
     }).catch(function () {

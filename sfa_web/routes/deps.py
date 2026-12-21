@@ -10,7 +10,8 @@ from .. import config, db, security
 SESSION_COOKIE = "sfa_session"
 
 
-def current_user(request: Request) -> dict[str, Any] | None:
+def _raw_user(request: Request) -> dict[str, Any] | None:
+    """会话校验通过但可能处于封禁态的用户行（供封禁拦截页读取原因/到期时间）。"""
     data = security.read_session(request.cookies.get(SESSION_COOKIE))
     if not data:
         return None
@@ -20,8 +21,48 @@ def current_user(request: Request) -> dict[str, Any] | None:
     return user
 
 
+def current_user(request: Request) -> dict[str, Any] | None:
+    """正常登录用户；被封禁账号（含到期自动解封判定后仍封禁）返回 None。"""
+    from .. import moderation
+
+    user = _raw_user(request)
+    if not user:
+        return None
+    user = moderation.refresh(user)
+    if not user or moderation.is_banned(user):
+        return None
+    return user
+
+
+def banned_user(request: Request) -> dict[str, Any] | None:
+    """当前会话若命中封禁则返回用户行（封禁页 / 403 提示使用）。"""
+    from .. import moderation
+
+    user = _raw_user(request)
+    if not user:
+        return None
+    user = moderation.refresh(user)
+    if user and moderation.is_banned(user):
+        return user
+    return None
+
+
+def _banned_exception(user: dict[str, Any]) -> HTTPException:
+    from .. import moderation
+
+    info = moderation.ban_info(user)
+    return HTTPException(
+        status_code=403,
+        detail={"code": "BANNED", "msg": "账号已被封禁",
+                "ban": info},
+    )
+
+
 def require_user(request: Request) -> dict[str, Any]:
-    """API 专用：未登录返回 401，不跳转。"""
+    """API 专用：未登录返回 401；被封禁返回 403（code=BANNED），不跳转。"""
+    banned = banned_user(request)
+    if banned:
+        raise _banned_exception(banned)
     user = current_user(request)
     if not user:
         raise HTTPException(status_code=401, detail="未登录或会话已失效")
@@ -81,6 +122,14 @@ def require_device(request: Request) -> dict[str, Any]:
     device = current_device(request)
     if not device:
         raise _device_auth_error(request)
+    # Gate 14A：被封禁账号的设备令牌同样 403（封禁即时生效，手机端不再续跑任务）
+    from .. import moderation
+
+    owner = db.q1("SELECT * FROM users WHERE id = ?", (device["user_id"],))
+    if owner:
+        owner = moderation.refresh(owner)
+        if owner and moderation.is_banned(owner):
+            raise _banned_exception(owner)
     return device
 
 
@@ -89,14 +138,24 @@ def actor_user(request: Request) -> dict[str, Any]:
 
     Web 页面走 Cookie，安卓 App 走设备令牌。两条路径最终都落到 `users` 表的一行，
     所以下游 handler 只需要关心 user，不需要关心调用方是谁。
+    Gate 14A：被封禁账号一律 403（code=BANNED），封禁即时生效、后台不再跑任务。
     """
+    from .. import moderation
+
+    banned = banned_user(request)
+    if banned:
+        raise _banned_exception(banned)
     user = current_user(request)
     if user:
         return user
     device = current_device(request)
     if device:
         owner = db.q1("SELECT * FROM users WHERE id = ?", (device["user_id"],))
+        if owner:
+            owner = moderation.refresh(owner)
         if owner and owner["status"] == "active":
+            if moderation.is_banned(owner):
+                raise _banned_exception(owner)
             return owner
     raise _device_auth_error(request)
 

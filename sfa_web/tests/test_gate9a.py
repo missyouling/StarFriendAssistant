@@ -61,9 +61,9 @@ def _make_admin(email: str) -> None:
 
 # ================================================================ 1) DB v7 迁移
 def test_db_v7_tables_and_legacy_invites_migration(env):
-    assert db.SCHEMA_VERSION == 10
+    assert db.SCHEMA_VERSION == 11
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 10
+    assert db.q1("PRAGMA user_version")["user_version"] == 11
     tables = {row["name"] for row in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     for name in ("user_settings", "system_settings", "invite_codes"):
         assert name in tables, f"缺少 v7 表 {name}"
@@ -115,7 +115,7 @@ def test_db_v7_upgrade_from_v6_preserves_legacy_invites(tmp_path, monkeypatch):
 
     config.configure()
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 10
+    assert db.q1("PRAGMA user_version")["user_version"] == 11
     row = db.q1("SELECT * FROM invite_codes WHERE code = 'OLD1-OLD2-OLD3'")
     assert row is not None and row["used_count"] == 1 and row["note"] == "v6 永久码"
 

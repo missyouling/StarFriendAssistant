@@ -274,6 +274,13 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         "SELECT user_id FROM tickets WHERE ticket_hash = ?", (security.digest(plain),)
     )
     if ticket_row is not None:
+        # Gate 14A：被封禁账号禁止继续绑定 / 重绑设备
+        from . import moderation
+
+        owner = db.q1("SELECT * FROM users WHERE id = ?", (int(ticket_row["user_id"]),))
+        owner = moderation.refresh(owner)
+        if owner and moderation.is_banned(owner):
+            raise TunnelError("账号已被封禁，暂时无法绑定设备")
         # Gate 13B：账号被限定仅 FRP 通道时，禁止通过通道 A（App 扫码/票据）绑定
         from . import channels
 
@@ -581,9 +588,26 @@ def plugin_login(user: str, secret: str, *, token: str = "", ip: str = "") -> tu
         return False, "未知用户"
     if not _plugin_token_ok(device, secret, token):
         return False, "凭据无效"
+    # Gate 14A：被封禁账号拒绝 frps 登录（封禁即时切断隧道）
+    if _owner_banned(device):
+        return False, "账号已被封禁"
     touch(device["id"])
     mark_heartbeat(device["id"], "frp")
     return True, ""
+
+
+def _owner_banned(device: dict | None) -> bool:
+    """Gate 14A：设备所属账号是否处于封禁中（含到期自动解封判定）。"""
+    if not device:
+        return False
+    try:
+        from . import moderation
+
+        owner = db.q1("SELECT * FROM users WHERE id = ?", (int(device["user_id"]),))
+        owner = moderation.refresh(owner)
+        return bool(owner and moderation.is_banned(owner))
+    except Exception:  # noqa: BLE001 - 判定异常不误杀正常登录
+        return False
 
 
 def plugin_new_proxy(user: str, remote_port: int, secret: str = "",
@@ -593,6 +617,9 @@ def plugin_new_proxy(user: str, remote_port: int, secret: str = "",
         return False, "未知用户"
     if (secret or token) and not _plugin_token_ok(device, secret, token):
         return False, "凭据无效"
+    # Gate 14A：被封禁账号拒绝建立新代理
+    if _owner_banned(device):
+        return False, "账号已被封禁"
     if proxy_type and str(proxy_type).lower() != "tcp":
         return False, "只允许 TCP 代理"
     try:
