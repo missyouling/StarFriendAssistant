@@ -51,6 +51,54 @@ def chat_completion(endpoint: dict[str, Any], body: dict[str, Any],
     return data
 
 
+def fallback_endpoint(endpoint: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Gate 14H：取出可用备用端点；未启用或配置不完整返回 None。"""
+    if not isinstance(endpoint, dict):
+        return None
+    fb = endpoint.get("fallback")
+    if not isinstance(fb, dict):
+        return None
+    base = str(fb.get("base_url") or "").strip()
+    key = str(fb.get("api_key") or "").strip()
+    model = str(fb.get("model") or "").strip()
+    if not base.startswith(("http://", "https://")) or not key or not model:
+        return None
+    return fb
+
+
+def complete(endpoint: dict[str, Any], body: dict[str, Any], *, timeout: float | None = None,
+             validate: Any = None, log: Any = None) -> dict[str, Any]:
+    """Gate 14H：主模型优先，失败（超时/网络/HTTP 4xx/5xx/空结果）自动切换备用模型兜底。
+
+    validate(data) 返回 False 时视为主模型结果为空/不可解析，同样触发切换。
+    返回解析后的 JSON（切换成功时带 `_fallback_used = True`）。
+    """
+    fb = fallback_endpoint(endpoint)
+    try:
+        data = chat_completion(endpoint, body, timeout=timeout)
+        if validate is not None and not validate(data):
+            raise CloudVlmError("响应为空或不可解析")
+        return data
+    except CloudVlmError as exc:
+        if fb is None:
+            raise
+        reason = str(exc)[:80] or type(exc).__name__
+        if log is not None:
+            try:
+                log(f"主视觉模型调用失败（{reason}），已切换备用模型兜底：{fb.get('model')}")
+            except Exception:  # noqa: BLE001 - 日志失败不影响兜底
+                pass
+        try:
+            data = chat_completion(fb, body, timeout=timeout)
+        except CloudVlmError as exc2:
+            raise CloudVlmError(f"主备模型均失败：主（{reason}）；备（{str(exc2)[:80]}）") from exc2
+        if validate is not None and not validate(data):
+            raise CloudVlmError("备用模型响应为空或不可解析") from None
+        if isinstance(data, dict):
+            data["_fallback_used"] = True
+        return data
+
+
 def test_connection(endpoint: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
     """最小测试请求：只验证连通性/鉴权/模型可用，返回连通状态与耗时。"""
     started = time.monotonic()

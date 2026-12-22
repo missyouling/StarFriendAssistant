@@ -34,6 +34,8 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
     payload.setdefault("donate_qr_url", _donate_qr_url())
+    # Gate 14H：站点自定义页脚文案（管理员在「系统设置 → 站点页脚」配置；留空展示默认页脚）
+    payload.setdefault("custom_footer_text", _custom_footer_text())
     # Gate 13C：维护模式状态（管理员顶部琥珀色横幅 / 设置页系统维护抽屉使用）
     payload.setdefault("maintenance", _maintenance_state())
     # Gate 14A：封禁页倒计时校准用服务端当前时间
@@ -115,6 +117,16 @@ def _show_onboarding_nav(request: Request) -> bool:
         return user_settings.show_onboarding_nav(int(user["id"]))
     except Exception:  # noqa: BLE001
         return True
+
+
+def _custom_footer_text() -> str:
+    """Gate 14H：自定义页脚文案（纯文本，模板侧自动转义）。"""
+    try:
+        from . import system_settings
+
+        return str(system_settings.get("custom_footer_text", "") or "").strip()
+    except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
+        return ""
 
 
 def _donate_qr_url() -> str:

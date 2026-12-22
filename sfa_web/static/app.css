@@ -5316,3 +5316,86 @@ body.maint-body {
 .setting-row { cursor: default; }
 .setting-row.disabled { cursor: not-allowed; }
 .toggle[draggable="false"] { -webkit-user-drag: none; }
+
+/* ==========================================================================
+   Gate 14H：视觉模型主/备分区、站点自定义页脚、轻量成功 Toast
+   ========================================================================== */
+.vlm-part { display: flex; flex-direction: column; gap: 10px; }
+.vlm-part + .vlm-part {
+  margin-top: 6px;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+}
+.vlm-part-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--label);
+  letter-spacing: -0.01em;
+}
+.vlm-part-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 980px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+#vlmFallbackPart .preset-row { margin-top: 2px; }
+
+.site-foot .site-foot-custom {
+  color: var(--label-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+.site-foot .site-foot-custom[hidden] { display: none; }
+.site-foot .site-foot-default {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.site-foot .site-foot-default[hidden] { display: none; }
+
+.sfa-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 420;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 22px;
+  border-radius: 980px;
+  background: var(--label);
+  color: var(--canvas);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: var(--shadow);
+  transition: opacity .18s ease, transform .18s ease;
+  opacity: 0;
+  pointer-events: none;
+}
+.sfa-toast[hidden] { display: none; }
+.sfa-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Gate 14H：已登录态使用手册顶部「返回控制台」胶囊按钮 */
+.manual-hero-actions .manual-back-btn {
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
+.manual-hero-actions .manual-back-btn:hover {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: #FFFFFF;
+}

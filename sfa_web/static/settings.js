@@ -565,7 +565,14 @@
       return;
     }
     var model = s.vlm_model || '未设置模型';
-    el.textContent = (s.vlm_ready ? '已就绪 · ' : '配置不完整 · ') + model;
+    var label = (s.vlm_ready ? '已就绪 · ' : '配置不完整 · ') + model;
+    // Gate 14H：摘要同步展示备用模型状态（已就绪 · glm-4v-flash · 备 <model>）
+    if (s.vision_fallback_enabled) {
+      label += s.vision_fallback_ready
+        ? (' · 备 ' + (s.vision_fallback_model || '已启用'))
+        : ' · 备配置不完整';
+    }
+    el.textContent = label;
     el.className = 'drawer-summary' + (s.vlm_ready ? '' : ' muted');
   }
 
@@ -609,6 +616,32 @@
       badge.className = 'badge ' + (ready ? 'ok' : (s.vlm_enabled ? 'gold' : ''));
     }
     paintPreset(s.vlm_provider || 'zhipu');
+    // Gate 14H：备用模型字段回显
+    if ($('a-vlm-fb-enabled')) { $('a-vlm-fb-enabled').checked = !!s.vision_fallback_enabled; }
+    if ($('a-vlm-fb-timeout')) { $('a-vlm-fb-timeout').value = s.vision_fallback_timeout || 30; }
+    if ($('a-vlm-fb-provider')) { $('a-vlm-fb-provider').value = s.vision_fallback_provider || 'zhipu'; }
+    if ($('a-vlm-fb-base')) { $('a-vlm-fb-base').value = s.vision_fallback_base_url || ''; }
+    if ($('a-vlm-fb-model')) { $('a-vlm-fb-model').value = s.vision_fallback_model || ''; }
+    if ($('a-vlm-fb-key')) { $('a-vlm-fb-key').value = ''; }
+    var fbHint = $('vlmFbKeyHint');
+    if (fbHint) {
+      fbHint.textContent = s.vision_fallback_has_api_key
+        ? ('已配置 API Key：' + (s.vision_fallback_api_key_masked || '****') + '（留空保持不变）')
+        : '尚未配置 API Key';
+    }
+    paintFbPreset(s.vision_fallback_provider || 'zhipu');
+  }
+
+  function paintFbPreset(key) {
+    var buttons = document.querySelectorAll('[data-vlm-fb-preset]');
+    Array.prototype.forEach.call(buttons, function (b) {
+      b.classList.toggle('on', b.getAttribute('data-vlm-fb-preset') === key);
+    });
+    var note = $('fbPresetNote');
+    if (!note) { return; }
+    var found = null;
+    presets.forEach(function (p) { if (p.key === key) { found = p; } });
+    note.textContent = found && found.note ? found.note : '';
   }
 
   function paintPreset(key) {
@@ -989,6 +1022,7 @@
     paintCf(s);
     paintS3(s);
     paintMaint(s);
+    paintFooter(s);
   }
 
   /* ================================================================ Gate 13C：系统维护模式 */
@@ -1218,10 +1252,11 @@
     el.addEventListener('blur', fire);
   }
 
-  function testVlm() {
-    var result = $('vlmTestResult');
-    setHint(result, '正在请求已保存的模型配置…');
-    api('/api/v1/admin/settings/vlm/test', { method: 'POST', body: {} }).then(function (r) {
+  function testVlm(target) {
+    var role = target === 'fallback' ? 'fallback' : 'primary';
+    var result = $(role === 'fallback' ? 'vlmFbTestResult' : 'vlmTestResult');
+    setHint(result, role === 'fallback' ? '正在探测备用模型…' : '正在探测主模型…');
+    api('/api/v1/admin/settings/vlm/test', { method: 'POST', body: { target: role } }).then(function (r) {
       var d = r.body || {};
       if (d.ok) {
         setHint(result, '连接成功 · ' + (d.model || '') + ' · ' + (d.latency_ms || 0) + ' ms', 'ok');
@@ -1231,6 +1266,65 @@
     }).catch(function () {
       setHint(result, '网络异常，测试未完成', 'err');
     });
+  }
+
+  /* ================================================================ Gate 14H：站点页脚 */
+  function paintFooter(s) {
+    s = s || {};
+    var text = (s.custom_footer_text || '').trim();
+    if ($('a-footer-text')) { $('a-footer-text').value = text; }
+    var summary = $('footerSummary');
+    if (summary) {
+      summary.textContent = text ? ('自定义 · ' + text.slice(0, 18) + (text.length > 18 ? '…' : '')) : '默认页脚';
+      summary.className = 'drawer-summary' + (text ? '' : ' muted');
+    }
+    var badge = $('footerBadge');
+    if (badge) {
+      badge.textContent = text ? '自定义' : '默认';
+      badge.className = 'badge ' + (text ? 'ok' : '');
+    }
+  }
+
+  function saveFooter(text) {
+    var result = $('footerSaveResult');
+    setHint(result, '保存中…');
+    api('/api/v1/admin/settings', { method: 'PATCH', body: { custom_footer_text: text } }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        setHint(result, '保存失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        return;
+      }
+      paintAdminAll(d.settings || {});
+      setHint(result, text ? '页脚已保存，全站即时生效' : '已恢复默认页脚', 'ok');
+      showToast(text ? '页脚文案已保存' : '已恢复默认页脚');
+      // 同步当前页页脚，无需刷新即可看到效果（自定义 span 与默认链接 span 按 hidden 切换）
+      applyFooterDom(String((d.settings || {}).custom_footer_text || '').trim());
+    }).catch(function () {
+      setHint(result, '网络异常，未保存', 'err');
+    });
+  }
+
+  function applyFooterDom(custom) {
+    var customNode = document.getElementById('siteFootCustom');
+    var defaultNode = document.getElementById('siteFootDefault');
+    if (customNode) {
+      customNode.textContent = custom || '';
+      customNode.hidden = !custom;
+    }
+    if (defaultNode) { defaultNode.hidden = !!custom; }
+  }
+
+  function showToast(text) {
+    var node = $('sfaToast');
+    if (!node) { return; }
+    node.textContent = text || '';
+    node.hidden = false;
+    node.classList.add('show');
+    clearTimeout(node._t);
+    node._t = setTimeout(function () {
+      node.classList.remove('show');
+      node.hidden = true;
+    }, 2600);
   }
 
   function testSmtp() {
@@ -1328,12 +1422,50 @@
         saveSystemField({ vlm_provider: key, vlm_base_url: base, vlm_model: model });
       });
     }
-    // VLM 自动保存
+    // Gate 14H：备用模型快捷预设
+    var fbPresetHost = document.querySelector('#vlmFallbackPart .preset-row');
+    if (fbPresetHost) {
+      fbPresetHost.addEventListener('click', function (ev) {
+        var btn = ev.target.closest ? ev.target.closest('[data-vlm-fb-preset]') : null;
+        if (!btn) { return; }
+        var key = btn.getAttribute('data-vlm-fb-preset');
+        var base = btn.getAttribute('data-base-url') || '';
+        var model = btn.getAttribute('data-model') || '';
+        if ($('a-vlm-fb-provider')) { $('a-vlm-fb-provider').value = key; }
+        if ($('a-vlm-fb-base')) { $('a-vlm-fb-base').value = base; }
+        if ($('a-vlm-fb-model')) { $('a-vlm-fb-model').value = model; }
+        paintFbPreset(key);
+        saveSystemField({
+          vision_fallback_provider: key,
+          vision_fallback_base_url: base,
+          vision_fallback_model: model
+        });
+      });
+    }
+    // VLM 主模型自动保存
     bindAutoField('a-vlm-enabled', 'vlm_enabled', 'bool');
     bindAutoField('a-vlm-timeout', 'vlm_timeout', 'int');
     bindAutoField('a-vlm-base', 'vlm_base_url', 'text');
     bindAutoField('a-vlm-model', 'vlm_model', 'text');
     bindAutoField('a-vlm-key', 'vlm_api_key', 'secret');
+    // Gate 14H：备用模型自动保存
+    bindAutoField('a-vlm-fb-enabled', 'vision_fallback_enabled', 'bool');
+    bindAutoField('a-vlm-fb-timeout', 'vision_fallback_timeout', 'int');
+    bindAutoField('a-vlm-fb-base', 'vision_fallback_base_url', 'text');
+    bindAutoField('a-vlm-fb-model', 'vision_fallback_model', 'text');
+    bindAutoField('a-vlm-fb-key', 'vision_fallback_api_key', 'secret');
+    // Gate 14H：站点页脚保存 / 恢复默认
+    if ($('btn-save-footer')) {
+      $('btn-save-footer').addEventListener('click', function () {
+        saveFooter($('a-footer-text') ? $('a-footer-text').value.trim() : '');
+      });
+    }
+    if ($('btn-reset-footer')) {
+      $('btn-reset-footer').addEventListener('click', function () {
+        if ($('a-footer-text')) { $('a-footer-text').value = ''; }
+        saveFooter('');
+      });
+    }
     // SMTP 自动保存
     bindAutoField('a-smtp-enabled', 'smtp_enabled', 'bool');
     bindAutoField('a-smtp-tls', 'smtp_use_tls', 'bool');
@@ -1395,9 +1527,9 @@
     if ($('btn-chat-cleanup')) { $('btn-chat-cleanup').addEventListener('click', runChatCleanup); }
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }
-    if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlm); }
+    if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', function () { testVlm('primary'); }); }
+    if ($('btn-test-vlm-fb')) { $('btn-test-vlm-fb').addEventListener('click', function () { testVlm('fallback'); }); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
-    if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }
   }
 
   /* ================================================================ 邀请码 */
@@ -1627,6 +1759,9 @@
       }
       var codes = (d.items || []).map(function (it) { return it.code; });
       setInviteResult('已生成 ' + codes.length + ' 个：' + codes.join('  '), 'ok');
+      // Gate 14H：生成成功后自动关闭弹窗，立即刷新列表与 KPI，并弹轻量 Toast
+      closeInviteModal();
+      showToast('已生成 ' + codes.length + ' 个邀请码');
       flashStatus('已生成 ' + codes.length + ' 个邀请码', 'ok');
       loadInvites();
     }).catch(function () {

@@ -678,6 +678,8 @@
     input.value = (input.value || '') + emoji;
     input.focus();
     autoGrow();
+    // Gate 14H：选中表情后自动收起表情面板
+    toggleEmoji(false);
   }
 
   /* ---------------------------------------------------------------- @群成员候选浮层 */
@@ -1334,6 +1336,16 @@
         if (ev.target === $('chatLightbox') || ev.target === $('chatLightboxClose')) { closeLightbox(); }
       });
     }
+    // Gate 14H：点击表情面板外部任意区域（失焦）自动收起表情面板
+    document.addEventListener('click', function (ev) {
+      var panel = $('chatEmojiPanel');
+      if (!panel || panel.hidden) { return; }
+      var target = ev.target;
+      if (panel.contains(target)) { return; }
+      var btn = $('btnChatEmoji');
+      if (btn && (target === btn || (btn.contains && btn.contains(target)))) { return; }
+      toggleEmoji(false);
+    });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
         if ($('chatLightbox') && !$('chatLightbox').hidden) { closeLightbox(); return; }

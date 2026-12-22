@@ -29,7 +29,7 @@ _CST = timezone(timedelta(hours=8))
 # 维护期间仍放行的路径（登录 / 管理员入口 / 维护页 / 手册 / 健康检查 / 静态资源 / frps 插件）
 PUBLIC_PATHS = {
     "/", "/login", "/register", "/logout", "/admin", "/admin/login", "/admin/password/reset",
-    "/disclaimer", "/disclaimer/ack", "/healthz", "/maintenance", "/manual",
+    "/disclaimer", "/disclaimer/ack", "/healthz", "/maintenance", "/manual", "/about",
     "/api/v1/email-code",
 }
 PUBLIC_PREFIXES = ("/static/", "/plugin/", "/internal/", "/api/v1/maintenance/", "/manual")

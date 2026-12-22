@@ -1,0 +1,453 @@
+{# Gate 14H：Apple 风公开项目介绍页 /about（免登录可达，维护期间放行）
+   双主题、纯静态、零内联脚本（CSP script-src 'self'）。
+   配图位于 /static/showcase/*.webp（WebP 轻量化，懒加载 + 灯箱放大）。 #}
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="daylight" data-theme-pref="daylight" data-theme-source="local">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="星空助手 · 让鸿蒙星空静静生长 —— 专为鸿蒙生态打造的云端自动化与双端协同控制台，彻底脱离电脑、云服务器免费托管、纯公益免费、不索取账号密码。">
+  <title>星空助手 · 让鸿蒙星空静静生长</title>
+  <link rel="icon" type="image/png" href="/static/app_icon.png?v={{ asset_ver }}">
+  <link rel="apple-touch-icon" href="/static/app_icon.png?v={{ asset_ver }}">
+  <script src="/static/theme-boot.js?v={{ asset_ver }}"></script>
+  <link rel="stylesheet" href="/static/theme.css?v={{ asset_ver }}">
+  <link rel="stylesheet" href="/static/about.css?v={{ asset_ver }}">
+</head>
+<body class="about-body">
+
+{# ---------------------------------------------------------------- 顶部毛玻璃导航栏 #}
+<header class="about-nav" id="aboutNav">
+  <div class="about-nav-inner">
+    <a class="about-brand" href="/about" aria-label="星空助手 项目介绍">
+      <img src="/static/app_icon.png?v={{ asset_ver }}" width="26" height="26" alt="">
+      <span>星空助手</span>
+    </a>
+    <nav class="about-nav-links" aria-label="章节导航">
+      <a href="#free">免费云托管</a>
+      <a href="#experience">核心体验</a>
+      <a href="#channels">双通道</a>
+      <a href="#safety">安全隐私</a>
+      <a href="#roadmap">持续进化</a>
+      <a href="#origin">关于项目</a>
+    </nav>
+    <div class="about-nav-actions">
+      <a class="about-nav-link" href="/manual" id="aboutNavManual">使用手册</a>
+      <button class="about-theme-btn" type="button" id="aboutThemeToggle" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path class="glyph-moon" d="M12.7 9.7A5.3 5.3 0 0 1 6.3 3.3a5.6 5.6 0 1 0 6.4 6.4Z" fill="currentColor"/>
+          <g class="glyph-sun" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+            <circle cx="8" cy="8" r="2.7"/>
+            <path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1 1M11.5 11.5l1 1M12.5 3.5l-1 1M4.5 11.5l-1 1"/>
+          </g>
+        </svg>
+      </button>
+      <a class="abtn primary-solid about-nav-cta" id="aboutNavCta" href="{{ '/app' if user else '/login' }}">{{ '进入控制台' if user else '立即登录' }}</a>
+    </div>
+  </div>
+</header>
+
+<main class="about-main">
+
+  {# ---------------------------------------------------------------- 1. Hero 首屏 #}
+  <section class="about-hero" id="top">
+    <div class="about-hero-inner">
+      <span class="about-eyebrow">鸿蒙星空 · 双端协同控制台</span>
+      <h1 class="about-title">星空助手 · 让鸿蒙星空静静生长</h1>
+      <p class="about-sub">专为鸿蒙生态打造的云端自动化与双端协同控制台——实时监测、智能种植、双向同步，更多功能持续接入，欢迎体验。</p>
+      <p class="about-sub about-sub-deep"><strong>彻底脱离电脑</strong>：告别 24 小时开机挂机，无需自备服务器、不用折腾本地环境；<strong>一次设置，云服务器免费托管</strong>，手机随身携带、熄屏待机，随时随地轻松享受「种花家」的乐趣。</p>
+      <div class="about-cta-row">
+        <a class="abtn primary-solid" href="{{ '/app' if user else '/login' }}" id="aboutHeroLogin">立即登录 / 注册</a>
+        <a class="abtn outline" href="/manual" id="aboutHeroManual">浏览使用手册</a>
+      </div>
+      <ul class="about-chips" aria-label="核心优势">
+        <li>免费云托管</li>
+        <li>纯公益 · 无广告</li>
+        <li>不索取账号密码</li>
+        <li>花友温暖自留地</li>
+      </ul>
+
+      <div class="about-stage" aria-label="双端协同界面预览">
+        <figure class="about-shot about-shot-browser">
+          <div class="about-browser-bar" aria-hidden="true">
+            <span></span><span></span><span></span><em>星空助手 · 服务状态</em>
+          </div>
+          <img src="/static/showcase/web-status.webp" width="1222" height="911" alt="星空助手 Web 控制台 · 服务状态页"
+               data-lightbox="服务状态 · Web 控制台" data-lightbox-cap="服务状态 · Web 控制台">
+        </figure>
+        <figure class="about-shot about-shot-phone about-shot-phone-a">
+          <img src="/static/showcase/app-monitor-dark.webp" width="760" height="1682" alt="鸿蒙专用客户端 · 实时监测（暗色主题）"
+               data-lightbox="实时监测 · 鸿蒙专用客户端" data-lightbox-cap="实时监测 · 鸿蒙专用客户端">
+        </figure>
+        <figure class="about-shot about-shot-phone about-shot-phone-b">
+          <img src="/static/showcase/app-farm-dark.webp" width="760" height="1682" alt="鸿蒙专用客户端 · 自动种植（暗色主题）" loading="lazy"
+               data-lightbox="自动种植 · 鸿蒙专用客户端" data-lightbox-cap="自动种植 · 鸿蒙专用客户端">
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 2. 最大优势：脱离电脑 · 免费云托管 #}
+  <section class="about-section about-free" id="free">
+    <div class="about-section-inner">
+      <div class="about-free-head">
+        <span class="about-ribbon">纯公益 · 免费服务</span>
+        <h2 class="about-h2">彻底脱离电脑 · 云服务器免费托管</h2>
+        <p class="about-lead">不需要为了睡前收个菜而让电脑整夜亮着；也不用准备服务器、安装环境、研究端口转发。注册后一次设置，剩下的交给云服务器。</p>
+      </div>
+      <div class="about-free-grid">
+        <article class="about-free-card">
+          <h3>不再 24 小时开电脑</h3>
+          <p>种植与识别都在云端服务器完成，电脑可以关机、手机可以锁屏，星空照样按你的设置静静生长。</p>
+        </article>
+        <article class="about-free-card">
+          <h3>一次设置，长期托管</h3>
+          <p>连接成功后，期望的种植状态会被服务器记住；服务重启、网络抖动后自动恢复续种，不用每天重新点一遍。</p>
+        </article>
+        <article class="about-free-card">
+          <h3>手机随身，随时看护</h3>
+          <p>打开 Web 控制台或鸿蒙客户端，在线状态、倒计时、实时负载一目了然；排队进度与今日收获都清楚可见。</p>
+        </article>
+        <article class="about-free-note">
+          <span class="about-ribbon about-ribbon-soft">公益承诺</span>
+          <p><strong>不收费、无广告、无套路。</strong>这是一个纯公益的免费服务，只为让广大鸿蒙星空花友有一个省心、稳定的托管与交流平台。若你愿意，也欢迎以赞赏的方式分担一点服务器成本——但它与账号权限、名额和体验完全无关。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 3. 核心体验 Bento 画廊 #}
+  <section class="about-section" id="experience">
+    <div class="about-section-inner">
+      <div class="about-sec-head">
+        <h2 class="about-h2">四大核心体验</h2>
+        <p class="about-lead">Web 控制台与鸿蒙客户端同源同步，随手切换都顺手。点任意截图可放大查看细节。</p>
+      </div>
+      <div class="about-bento">
+        <article class="bento-card bento-wide" id="exp-farm">
+          <div class="bento-copy">
+            <h3>全自动种植与订单</h3>
+            <p>熄屏省电、到点唤醒、作物成熟与订单倒计时双向提醒；支持自定义作物与可视化识别定位，种什么由你决定。</p>
+            <ul class="bento-tags">
+              <li>熄屏省电</li><li>到点唤醒</li><li>自定义作物</li><li>订单清点</li>
+            </ul>
+          </div>
+          <div class="bento-media bento-media-duo">
+            <figure class="about-shot about-shot-browser about-shot-flat">
+              <img src="/static/showcase/web-farm.webp" width="1229" height="911" alt="自动种植 · Web 控制台" loading="lazy"
+                   data-lightbox="自动种植 · Web 控制台" data-lightbox-cap="自动种植 · Web 控制台">
+            </figure>
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-farm-dark.webp" width="760" height="1682" alt="自动种植 · 鸿蒙客户端" loading="lazy"
+                   data-lightbox="自动种植 · 鸿蒙客户端" data-lightbox-cap="自动种植 · 鸿蒙客户端">
+            </figure>
+          </div>
+        </article>
+
+        <article class="bento-card" id="exp-monitor">
+          <div class="bento-copy">
+            <h3>全链路实时监测</h3>
+            <p>四网延迟测速、系统负载、在线时长与流量曲线，Web 与手机端同步查看，隧道是否健康一眼看穿。</p>
+            <ul class="bento-tags">
+              <li>四网测速</li><li>负载曲线</li><li>在线时长</li><li>双端同步</li>
+            </ul>
+          </div>
+          <div class="bento-media bento-media-duo">
+            <figure class="about-shot about-shot-browser about-shot-flat">
+              <img src="/static/showcase/web-status.webp" width="1222" height="911" alt="实时监测 · Web 控制台" loading="lazy"
+                   data-lightbox="实时监测 · Web 控制台" data-lightbox-cap="实时监测 · Web 控制台">
+            </figure>
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-monitor-dark.webp" width="760" height="1682" alt="实时监测 · 鸿蒙客户端" loading="lazy"
+                   data-lightbox="实时监测 · 鸿蒙客户端" data-lightbox-cap="实时监测 · 鸿蒙客户端">
+            </figure>
+          </div>
+        </article>
+
+        <article class="bento-card" id="exp-theme">
+          <div class="bento-copy">
+            <h3>双主题 Apple 质感</h3>
+            <p>晴昼浅色与暗夜深色一键切换，排版清晰锐利、卡片层次干净；系统设置与外观偏好双端同步。</p>
+            <ul class="bento-tags">
+              <li>晴昼 / 暗夜</li><li>自动日夜</li><li>跨端同步</li>
+            </ul>
+          </div>
+          <div class="bento-media bento-media-duo">
+            <figure class="about-shot about-shot-browser about-shot-flat">
+              <img src="/static/showcase/web-theme.webp" width="1240" height="911" alt="明暗主题 · Web 控制台" loading="lazy"
+                   data-lightbox="明暗主题 · Web 控制台" data-lightbox-cap="明暗主题 · Web 控制台">
+            </figure>
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-settings-light.webp" width="760" height="1682" alt="设置页 · 鸿蒙客户端（亮色主题）" loading="lazy"
+                   data-lightbox="设置页 · 鸿蒙客户端（亮色）" data-lightbox-cap="设置页 · 鸿蒙客户端（亮色）">
+            </figure>
+          </div>
+        </article>
+
+        <article class="bento-card bento-wide" id="exp-chat">
+          <div class="bento-copy">
+            <h3>星空交流社区 · 花友的温暖自留地</h3>
+            <p>它不只是工具，更是鸿蒙星空花友的温暖自留地：随机古诗昵称保护真实身份，确定性扁平卡通头像让每个人都好认；总群实时畅谈，好友之间还能解锁专属裂变小群，养花之余舒心畅谈。</p>
+            <ul class="bento-tags">
+              <li>古诗昵称</li><li>扁平卡通头像</li><li>总群</li><li>好友裂变小群</li><li>引用回复 / @成员</li>
+            </ul>
+          </div>
+          <div class="bento-media bento-media-duo">
+            <figure class="about-shot about-shot-browser about-shot-flat">
+              <img src="/static/showcase/web-chat.webp" width="1233" height="911" alt="聊天交流 · Web 控制台" loading="lazy"
+                   data-lightbox="聊天交流 · Web 控制台" data-lightbox-cap="聊天交流 · Web 控制台">
+            </figure>
+            <figure class="about-shot about-shot-browser about-shot-flat">
+              <img src="/static/showcase/web-logs.webp" width="1237" height="744" alt="运行日志 · Web 控制台" loading="lazy"
+                   data-lightbox="运行日志 · Web 控制台" data-lightbox-cap="运行日志 · Web 控制台">
+            </figure>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 4. 双通道接入对比 #}
+  <section class="about-section about-channels" id="channels">
+    <div class="about-section-inner">
+      <div class="about-sec-head">
+        <h2 class="about-h2">两种接入通道，按你的习惯选</h2>
+        <p class="about-lead">同一个账号、同一套云端能力，两条通道体验同样完整。</p>
+      </div>
+      <div class="about-channel-grid">
+        <article class="channel-card" id="channel-b">
+          <header class="channel-head">
+            <span class="channel-tag">通道 B · 推荐先体验</span>
+            <h3>应用市场 FRP 助手</h3>
+            <p class="channel-sub">不限名额 · 零门槛免费体验</p>
+          </header>
+          <ul class="channel-points">
+            <li>应用市场直接安装，无需登记 UDID</li>
+            <li>复制服务端生成的 TOML 配置粘贴即可接入</li>
+            <li>不限名额，适合所有鸿蒙用户快速体验</li>
+            <li>换绑 / 解绑即时生效，旧凭证立即吊销</li>
+          </ul>
+          <div class="channel-media">
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-frp-connect.webp" width="760" height="1682" alt="frp 助手 · 连接页" loading="lazy"
+                   data-lightbox="frp 助手 · 连接页" data-lightbox-cap="frp 助手 · 连接页">
+            </figure>
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-frp-keepalive.webp" width="760" height="1682" alt="frp 助手 · 设置与保活页" loading="lazy"
+                   data-lightbox="frp 助手 · 设置与保活页" data-lightbox-cap="frp 助手 · 设置与保活页">
+            </figure>
+          </div>
+        </article>
+
+        <article class="channel-card channel-card-flag" id="channel-a">
+          <header class="channel-head">
+            <span class="channel-tag channel-tag-flag">通道 A · 名额有限</span>
+            <h3>鸿蒙星空助手专用客户端</h3>
+            <p class="channel-sub">限量旗舰体验</p>
+          </header>
+          <ul class="channel-points">
+            <li>扫码即可绑定，免去手工配置</li>
+            <li>原生音频 / 定位双保活，后台更稳</li>
+            <li>App 内嵌实时趋势图表，负载与延迟随手看</li>
+            <li>设置双向同步，支持无线推送升级</li>
+          </ul>
+          <div class="channel-media">
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-connect-dark.webp" width="760" height="1682" alt="星空助手专用客户端 · 连接页（暗色）" loading="lazy"
+                   data-lightbox="星空助手专用客户端 · 连接页" data-lightbox-cap="星空助手专用客户端 · 连接页">
+            </figure>
+            <figure class="about-shot about-shot-phone about-shot-inline">
+              <img src="/static/showcase/app-settings-light.webp" width="760" height="1682" alt="星空助手专用客户端 · 设置页（亮色）" loading="lazy"
+                   data-lightbox="星空助手专用客户端 · 设置页（亮色）" data-lightbox-cap="星空助手专用客户端 · 设置页（亮色）">
+            </figure>
+          </div>
+        </article>
+      </div>
+
+      <aside class="about-note-card" aria-label="体验申请要求">
+        <span class="about-ribbon about-ribbon-gold">体验申请要求</span>
+        <p>受限于华为调试设备年度 <strong>100 台</strong> 名额，<strong>鸿蒙专用客户端（通道 A）</strong>当前定向开放给 <strong>「鸿蒙星空 · 碎晶山」玩家</strong> 申请体验；名额释放后可在「设置 → 连接向导」中查看并申请。其他花友可先使用通道 B 的 FRP 助手，零门槛即可体验全部云端能力。</p>
+      </aside>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 5. 专属邀请码 · 好友免费共享 #}
+  <section class="about-section" id="invite">
+    <div class="about-section-inner">
+      <div class="about-invite-card">
+        <div class="about-invite-copy">
+          <span class="about-ribbon about-ribbon-soft">注册即享</span>
+          <h2 class="about-h2">专属邀请码 · 把好用的东西分享给花友</h2>
+          <p class="about-lead">每位注册用户都会自动获得一枚属于自己的专属邀请码。把它免费分享给身边的花友，对方即可完成注册加入；邀请关系还会解锁你们的专属裂变小群，一起养花、一起聊天。</p>
+          <ul class="about-invite-points">
+            <li>注册即得，无需额外申请</li>
+            <li>免费分享，不设付费门槛</li>
+            <li>邀请成功自动建立裂变关系，解锁好友小群</li>
+          </ul>
+          <div class="about-cta-row">
+            <a class="abtn primary-solid" href="{{ '/login' if not user else '/app/settings' }}" id="aboutInviteCta">{{ '立即注册，领取邀请码' if not user else '查看我的专属邀请码' }}</a>
+            <a class="abtn outline" href="/manual#sec-register">如何注册</a>
+          </div>
+        </div>
+        <figure class="about-shot about-shot-browser about-shot-flat about-invite-media">
+          <div class="about-browser-bar" aria-hidden="true"><span></span><span></span><span></span><em>登录 · 注册</em></div>
+          <img src="/static/showcase/web-login.webp" width="1600" height="759" alt="星空助手 · 登录与注册页" loading="lazy"
+               data-lightbox="登录 · 注册页" data-lightbox-cap="登录 · 注册页">
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 6. 安全与隐私 #}
+  <section class="about-section about-safety" id="safety">
+    <div class="about-section-inner">
+      <div class="about-sec-head">
+        <span class="about-ribbon about-ribbon-ok">安全与隐私</span>
+        <h2 class="about-h2">放心交给我们，也随时握在自己手里</h2>
+        <p class="about-lead">把账号交给陌生人挂机太冒险。我们从设计上就不需要接触你的任何账号信息。</p>
+      </div>
+      <div class="about-safety-grid">
+        <article class="safety-card">
+          <span class="safety-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3 4.5 6v5.2c0 4.6 3.1 8.3 7.5 9.8 4.4-1.5 7.5-5.2 7.5-9.8V6L12 3Z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m8.8 12.2 2.2 2.2 4.3-4.4"/></svg>
+          </span>
+          <h3>不索取任何账号密码</h3>
+          <p>无需输入华为账号，也不需要游戏密码。全程仅在手机已登录的「鸿蒙星空」界面内操作，服务端只看得到你允许的调试通道。</p>
+        </article>
+        <article class="safety-card">
+          <span class="safety-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M4 12h16M4 17h10"/><circle cx="17.5" cy="17" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+          </span>
+          <h3>端口严格内网隔离</h3>
+          <p>所有用户的调试隧道端口仅在服务器内网回环监听，绝不暴露到公网；外部无法直接扫到或连上你的设备端口。</p>
+        </article>
+        <article class="safety-card">
+          <span class="safety-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v8m0 0 4-4m-4 4L8 7"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M5 14v3.5A3.5 3.5 0 0 0 8.5 21h7a3.5 3.5 0 0 0 3.5-3.5V14"/></svg>
+          </span>
+          <h3>控制权完全在自己手中</h3>
+          <p>手机端随时关闭无线调试，或在控制台一键「解除隧道绑定」，连接会立刻被切断、凭证同步吊销，毫秒级生效。</p>
+        </article>
+        <article class="safety-card">
+          <span class="safety-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/><circle cx="12" cy="15.3" r="1.4" fill="currentColor"/></svg>
+          </span>
+          <h3>隐私数据最小化保护</h3>
+          <p>敏感配置加密落盘；聊天图片自动剥离 EXIF 位置信息，并在 3 天后自动清理；随机古诗昵称帮你隐藏真实身份。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 7. 持续进化 #}
+  <section class="about-section" id="roadmap">
+    <div class="about-section-inner">
+      <div class="about-sec-head">
+        <h2 class="about-h2">持续进化，更多功能正在路上</h2>
+        <p class="about-lead">不堆功能，只把花友日常高频的每一环打磨顺手。</p>
+      </div>
+      <div class="about-roadmap">
+        <div class="roadmap-col">
+          <h3 class="roadmap-title">已上线</h3>
+          <ul class="roadmap-pills">
+            <li class="pill pill-on">自动种植</li>
+            <li class="pill pill-on">实时监测</li>
+            <li class="pill pill-on">聊天交流</li>
+            <li class="pill pill-on">邮件通知</li>
+            <li class="pill pill-on">维护模式</li>
+            <li class="pill pill-on">专属邀请码</li>
+          </ul>
+        </div>
+        <div class="roadmap-arrow" aria-hidden="true">→</div>
+        <div class="roadmap-col">
+          <h3 class="roadmap-title">即将接入</h3>
+          <ul class="roadmap-pills">
+            <li class="pill pill-soon">好友采集</li>
+            <li class="pill pill-soon">添加好友</li>
+            <li class="pill pill-soon">识别提质增效</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 8. 项目诞生背景 & 致敬原项目作者 #}
+  <section class="about-section about-origin" id="origin">
+    <div class="about-section-inner">
+      <div class="about-origin-grid">
+        <div class="origin-copy">
+          <span class="about-ribbon about-ribbon-soft">关于项目</span>
+          <h2 class="about-h2">为什么会有星空助手</h2>
+          <p class="about-lead">鸿蒙 NEXT 生态里，好用的跨平台自动化工具一直缺位：桌面端方案要一直开着电脑，手机端又缺少稳定的后台保活与优雅的多端控制。我们想补齐这块体验拼图——用云端托管代替挂机电脑，用原生客户端解决保活，用同一套 Web 控制台把监测、种植和交流都放在顺手的位置。</p>
+          <p class="about-lead">于是有了现在的星空助手：一个纯公益、免费、持续打磨的花友向服务。</p>
+        </div>
+        <aside class="tribute-card" aria-label="致敬原项目作者">
+          <div class="tribute-head">
+            <span class="tribute-gh" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
+                <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38
+                  0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01
+                  1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95
+                  0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.5 7.5 0 0 1 2-.27c.68 0
+                  1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0
+                  3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01
+                  8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+              </svg>
+            </span>
+            <h3>站在巨人的肩膀上</h3>
+          </div>
+          <p class="tribute-text">我们只是站在巨人的肩膀上，感谢原项目作者的开源奠基。星空助手的种植与识别能力，源自上游开源项目 <strong>StarFriendAssistant</strong>；没有前人的桌面端实现与算法积累，就没有今天这个鸿蒙端的新可能。</p>
+          <a class="tribute-repo" id="tributeRepoLink" href="https://github.com/weiv123/StarFriendAssistant" target="_blank" rel="noopener noreferrer">
+            <span class="tribute-repo-gh" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.5 7.5 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+            </span>
+            <span class="tribute-repo-text">
+              <strong>weiv123 / StarFriendAssistant</strong>
+              <em>github.com/weiv123/StarFriendAssistant</em>
+            </span>
+            <span class="tribute-repo-go" aria-hidden="true">打开仓库 ↗</span>
+          </a>
+          <p class="tribute-foot">本分支在其基础上重构为云端 Web 控制台 + 鸿蒙原生客户端双通道，并继续以开源方式回馈社区。</p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  {# ---------------------------------------------------------------- 底部最终 CTA #}
+  <section class="about-final">
+    <div class="about-final-inner">
+      <h2 class="about-h2">现在就开始，让星空静静生长</h2>
+      <p class="about-lead">用邮箱验证码即可登录，无需记密码。注册后立刻获得自己的专属邀请码。</p>
+      <div class="about-cta-row about-cta-center">
+        <a class="abtn primary-solid" href="{{ '/app' if user else '/login' }}" id="aboutFinalLogin">{{ '进入控制台' if user else '立即登录 / 注册' }}</a>
+        <a class="abtn outline" href="/manual" id="aboutFinalManual">先看使用手册</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="about-foot">
+  {% if custom_footer_text %}
+  <span class="site-foot-custom" id="siteFootCustom">{{ custom_footer_text }}</span>
+  {% else %}
+  <a href="/manual">使用手册</a>
+  <span class="about-foot-sep">·</span>
+  <a href="/login">登录 / 注册</a>
+  <span class="about-foot-sep">·</span>
+  <span>仅供个人使用</span>
+  {% endif %}
+</footer>
+
+{# ---------------------------------------------------------------- 灯箱放大预览 #}
+<div class="about-lightbox" id="aboutLightbox" hidden role="dialog" aria-modal="true" aria-label="配图放大预览">
+  <button class="about-lightbox-close" type="button" id="aboutLightboxClose" aria-label="关闭预览">×</button>
+  <figure class="about-lightbox-figure">
+    <img id="aboutLightboxImg" alt="">
+    <figcaption id="aboutLightboxCap"></figcaption>
+  </figure>
+</div>
+
+<script src="/static/about.js?v={{ asset_ver }}"></script>
+</body>
+</html>

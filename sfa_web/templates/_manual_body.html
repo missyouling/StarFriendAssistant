@@ -6,9 +6,11 @@
     <p class="manual-lead">按步骤照做即可：从注册登录、手机准备，到两条接入通道与自动种植。</p>
     <div class="manual-hero-actions">
       {% if user %}
-      <a class="btn primary-solid" href="/app">进入控制台</a>
+      {# Gate 14H：已登录态顶部清晰的「返回控制台」胶囊按钮 #}
+      <a class="btn primary-solid manual-back-btn" id="manualBackConsole" href="/app">返回控制台</a>
       {% else %}
       <a class="btn primary-solid" href="/login">登录 / 注册</a>
+      <a class="btn outline" href="/about">了解星空助手</a>
       {% endif %}
       <a class="btn" href="/manual#sec-faq">查看常见问题</a>
     </div>

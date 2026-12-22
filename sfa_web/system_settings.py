@@ -40,6 +40,13 @@ DEFAULTS: dict[str, Any] = {
     "vlm_base_url": "",
     "vlm_model": "",
     "vlm_api_key": "",
+    # Gate 14H：视觉模型备用兜底（主模型超时/网络/HTTP 异常/空结果时自动切换；默认关闭）
+    "vision_fallback_enabled": False,
+    "vision_fallback_provider": "zhipu",
+    "vision_fallback_base_url": "",
+    "vision_fallback_model": "",
+    "vision_fallback_api_key": "",
+    "vision_fallback_timeout": 30,
     # ② SMTP 邮件
     "smtp_enabled": False,
     "smtp_host": "",
@@ -87,6 +94,8 @@ DEFAULTS: dict[str, Any] = {
     "maintenance_resume_at": "",
     "maintenance_message": "",
     "maintenance_exempt_admin_device": True,
+    # Gate 14H：站点自定义页脚文案（纯文本，留空使用默认页脚）
+    "custom_footer_text": "",
 }
 
 # Gate 14B：聊天清理保留天数白名单（1 / 3 / 7 / 30 天）
@@ -119,9 +128,11 @@ def normalize_cf_hours(value: Any) -> str:
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
              "cf_monitor_enabled", "s3_enabled", "s3_path_style",
-             "maintenance_enabled", "maintenance_exempt_admin_device"}
+             "maintenance_enabled", "maintenance_exempt_admin_device",
+             "vision_fallback_enabled"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
+    "vision_fallback_timeout": (5, 120),
     "smtp_port": (1, 65535),
     "max_parallel_tasks": (1, 50),
 }
@@ -133,6 +144,8 @@ S3_PROVIDERS = ("bitiful", "qiniu", "cos", "oss", "r2", "custom")
 AGC_CREDENTIAL_KEYS = {"agc_client_id", "agc_client_secret", "agc_app_id", "agc_api_base",
                        "agc_token_url"}
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
+            "vision_fallback_provider", "vision_fallback_base_url",
+            "vision_fallback_model", "vision_fallback_api_key", "custom_footer_text",
             "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
             "agc_resign_cmd", "agc_api_base", "agc_token_url",
@@ -140,7 +153,7 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "cf_monitor_user_agent", "cf_monitor_default_hours",
             "s3_provider", "s3_endpoint", "s3_region", "s3_bucket", "s3_access_key_id",
             "s3_public_base_url", "maintenance_resume_at", "maintenance_message"}
-SECRET_KEYS = ("vlm_api_key", "smtp_password", "agc_client_secret",
+SECRET_KEYS = ("vlm_api_key", "vision_fallback_api_key", "smtp_password", "agc_client_secret",
                "cf_monitor_app_password", "cf_monitor_user_agent", "s3_secret_access_key")
 # Gate 12E.1：个别密钥字段的独立长度上限（默认 512）
 SECRET_MAX_LEN = {"cf_monitor_user_agent": 128}
@@ -293,6 +306,11 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     safe["agc_client_secret_masked"] = mask_secret(agc_secret)
     safe["agc_env_fallback"] = not any(key.startswith("agc_") for key in raw)
     safe["vlm_ready"] = cloud_model_endpoint() is not None
+    # Gate 14H：备用视觉模型（密钥只返回掩码与 has_* 标记）
+    fb_key = str(eff.get("vision_fallback_api_key") or "")
+    safe["vision_fallback_has_api_key"] = bool(fb_key)
+    safe["vision_fallback_api_key_masked"] = mask_secret(fb_key)
+    safe["vision_fallback_ready"] = vision_fallback_endpoint() is not None
     # Gate 12A：AGC 是否已配置（DB 或 .env 五项齐全）
     from . import agc_signing
 
@@ -400,6 +418,17 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 text = text.rstrip("/")
             if key == "vlm_provider" and text and len(text) > 32:
                 raise ValueError("vlm_provider 过长")
+            if key == "vision_fallback_base_url":
+                if text and not text.startswith(("http://", "https://")):
+                    raise ValueError("备用模型 Base URL 必须以 http:// 或 https:// 开头")
+                text = text.rstrip("/")
+            if key == "vision_fallback_provider" and text and len(text) > 32:
+                raise ValueError("vision_fallback_provider 过长")
+            if key == "custom_footer_text":
+                if any(ch in text for ch in ("\r", "\n", "<", ">")):
+                    raise ValueError("页脚文案仅支持单行纯文本，不能包含换行或尖括号")
+                if len(text) > 160:
+                    raise ValueError("页脚文案过长（最多 160 字）")
             if key == "smtp_host" and text and any(ch.isspace() for ch in text):
                 raise ValueError("SMTP 服务器地址不能包含空格")
             if key == "donate_qr_url" and text and not text.startswith(("http://", "https://", "/static/")):
@@ -493,6 +522,29 @@ def registration_policy() -> dict[str, bool]:
     }
 
 
+def vision_fallback_endpoint() -> dict[str, Any] | None:
+    """Gate 14H：备用视觉模型端点；未开启或配置不完整返回 None。"""
+    eff = effective()
+    if not eff.get("vision_fallback_enabled"):
+        return None
+    base = str(eff.get("vision_fallback_base_url") or "").strip().rstrip("/")
+    api_key = str(eff.get("vision_fallback_api_key") or "").strip()
+    model = str(eff.get("vision_fallback_model") or "").strip()
+    if not base or not api_key or not model or not base.startswith(("http://", "https://")):
+        return None
+    try:
+        timeout = int(eff.get("vision_fallback_timeout") or 30)
+    except (TypeError, ValueError):
+        timeout = 30
+    return {
+        "provider": str(eff.get("vision_fallback_provider") or ""),
+        "base_url": base,
+        "api_key": api_key,
+        "model": model,
+        "timeout": max(5, min(120, timeout)),
+    }
+
+
 def cloud_model_endpoint() -> dict[str, Any] | None:
     """云端视觉模型端点：DB system_settings 优先，未配置项回退环境变量。
 
@@ -523,13 +575,18 @@ def cloud_model_endpoint() -> dict[str, Any] | None:
         timeout = int(eff.get("vlm_timeout") or 30)
     except (TypeError, ValueError):
         timeout = 30
-    return {
+    endpoint = {
         "provider": str(eff.get("vlm_provider") or ""),
         "base_url": base,
         "api_key": api_key,
         "model": model,
         "timeout": max(5, min(120, timeout)),
     }
+    # Gate 14H：备用兜底端点（仅启用且配置完整时附加，保持旧调用方字典形状不变）
+    fallback = vision_fallback_endpoint()
+    if fallback is not None:
+        endpoint["fallback"] = fallback
+    return endpoint
 
 
 def smtp_settings() -> dict[str, Any]:

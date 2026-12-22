@@ -346,59 +346,117 @@
         </button>
       </div>
       <div class="drawer-body" id="vlmBody" hidden>
-      <p class="settings-card-desc">仅在原生定位失败时按需调用。</p>
-      <div class="preset-row" role="group" aria-label="云端厂商预设">
-        <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
-                data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-        <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
-                data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
-      </div>
-      <p class="preset-note" id="presetNote"></p>
-      <div class="settings-rows">
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">启用云端视觉 API</span>
-            <span class="setting-row-desc">开启后自动启用作物栏模型补定位</span>
-          </span>
-          <label class="toggle" for="a-vlm-enabled">
-            <input type="checkbox" id="a-vlm-enabled">
-            <span class="toggle-track"></span>
-          </label>
+      <p class="settings-card-desc">主模型用于按需视觉定位与 AI 诊断；备用模型仅在主模型失效时自动兜底重试，原有主模型配置保持不变。</p>
+      <section class="vlm-part" id="vlmPrimaryPart" aria-label="主模型">
+        <h4 class="vlm-part-title">主模型</h4>
+        <div class="preset-row" role="group" aria-label="主模型厂商预设">
+          <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
+                  data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
+          <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
+                  data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
         </div>
-      </div>
-      <input type="hidden" id="a-vlm-provider" value="zhipu">
-      <div class="settings-grid vlm">
-        <div class="settings-field">
-          <label for="a-vlm-base">Base URL</label>
-          <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                 spellcheck="false" autocomplete="off">
-          <span class="tip">OpenAI 兼容接口地址</span>
+        <p class="preset-note" id="presetNote"></p>
+        <div class="settings-rows">
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">启用云端视觉 API</span>
+              <span class="setting-row-desc">开启后自动启用作物栏模型补定位</span>
+            </span>
+            <label class="toggle" for="a-vlm-enabled">
+              <input type="checkbox" id="a-vlm-enabled">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
         </div>
-        <div class="settings-field">
-          <label for="a-vlm-model">Model</label>
-          <input id="a-vlm-model" type="text" placeholder="glm-4v-flash"
-                 spellcheck="false" autocomplete="off">
-          <span class="tip">支持图片输入的模型名</span>
+        <input type="hidden" id="a-vlm-provider" value="zhipu">
+        <div class="settings-grid vlm">
+          <div class="settings-field">
+            <label for="a-vlm-base">Base URL</label>
+            <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                   spellcheck="false" autocomplete="off">
+            <span class="tip">OpenAI 兼容接口地址</span>
+          </div>
+          <div class="settings-field">
+            <label for="a-vlm-model">Model</label>
+            <input id="a-vlm-model" type="text" placeholder="glm-4v-flash"
+                   spellcheck="false" autocomplete="off">
+            <span class="tip">支持图片输入的模型名</span>
+          </div>
+          <div class="settings-field">
+            <label for="a-vlm-key">API Key</label>
+            <input id="a-vlm-key" type="password" placeholder="留空保持不变"
+                   autocomplete="new-password" spellcheck="false">
+            <span class="tip" id="vlmKeyHint">尚未配置 API Key</span>
+          </div>
+          <div class="settings-field">
+            <label for="a-vlm-timeout">超时（秒）</label>
+            <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
+                   class="mono" placeholder="30">
+            <span class="tip">范围 5~120，默认 30</span>
+          </div>
         </div>
-        <div class="settings-field">
-          <label for="a-vlm-key">API Key</label>
-          <input id="a-vlm-key" type="password" placeholder="留空保持不变"
-                 autocomplete="new-password" spellcheck="false">
-          <span class="tip" id="vlmKeyHint">尚未配置 API Key</span>
+        <div class="settings-action-row">
+          <button class="btn ghost" type="button" id="btn-test-vlm">测试连通性</button>
+          <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
+          <span class="spacer"></span>
+          <span class="hint" id="systemSaveResult" role="status" aria-live="polite"></span>
         </div>
-        <div class="settings-field">
-          <label for="a-vlm-timeout">超时（秒）</label>
-          <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
-                 class="mono" placeholder="30">
-          <span class="tip">范围 5~120，默认 30</span>
+      </section>
+
+      {# Gate 14H：备用模型（主模型失效时自动兜底） #}
+      <section class="vlm-part" id="vlmFallbackPart" aria-label="备用模型">
+        <h4 class="vlm-part-title">备用模型<span class="vlm-part-tag">主模型失效时自动兜底</span></h4>
+        <div class="settings-rows">
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">启用备用模型自动兜底</span>
+              <span class="setting-row-desc">主模型超时 / 网络异常 / HTTP 4xx·5xx / 空结果时自动切换重试</span>
+            </span>
+            <label class="toggle" for="a-vlm-fb-enabled">
+              <input type="checkbox" id="a-vlm-fb-enabled">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
         </div>
-      </div>
-      <div class="settings-action-row">
-        <button class="btn ghost" type="button" id="btn-test-vlm">测试连通性</button>
-        <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
-        <span class="spacer"></span>
-        <span class="hint" id="systemSaveResult" role="status" aria-live="polite"></span>
-      </div>
+        <div class="preset-row" role="group" aria-label="备用模型厂商预设">
+          <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="zhipu"
+                  data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
+          <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="openai"
+                  data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
+        </div>
+        <p class="preset-note" id="fbPresetNote"></p>
+        <input type="hidden" id="a-vlm-fb-provider" value="zhipu">
+        <div class="settings-grid vlm">
+          <div class="settings-field">
+            <label for="a-vlm-fb-base">Base URL</label>
+            <input id="a-vlm-fb-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                   spellcheck="false" autocomplete="off">
+            <span class="tip">备用模型 OpenAI 兼容接口地址</span>
+          </div>
+          <div class="settings-field">
+            <label for="a-vlm-fb-model">Model</label>
+            <input id="a-vlm-fb-model" type="text" placeholder="glm-4v-flash"
+                   spellcheck="false" autocomplete="off">
+            <span class="tip">主模型失效时改用的模型名</span>
+          </div>
+          <div class="settings-field">
+            <label for="a-vlm-fb-key">API Key</label>
+            <input id="a-vlm-fb-key" type="password" placeholder="留空保持不变"
+                   autocomplete="new-password" spellcheck="false">
+            <span class="tip" id="vlmFbKeyHint">尚未配置 API Key</span>
+          </div>
+          <div class="settings-field">
+            <label for="a-vlm-fb-timeout">超时（秒）</label>
+            <input id="a-vlm-fb-timeout" type="number" min="5" max="120" step="1"
+                   class="mono" placeholder="30">
+            <span class="tip">范围 5~120，默认 30</span>
+          </div>
+        </div>
+        <div class="settings-action-row">
+          <button class="btn ghost" type="button" id="btn-test-vlm-fb">测试备用模型连通性</button>
+          <span class="hint" id="vlmFbTestResult" role="status" aria-live="polite"></span>
+        </div>
+      </section>
       </div>
     </div>
 
@@ -853,7 +911,41 @@
       </div>
       </div>
     </div>
+
+    {# Gate 14H：站点页脚自定义文案（全站控制台与公开页页脚实时读取） #}
+    <div class="settings-card drawer" id="footerBlock" data-drawer="footer">
+      <div class="drawer-head" data-drawer-toggle="footer" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="footerBody">
+        <h3>站点页脚</h3>
+        <span class="drawer-summary" id="footerSummary">默认页脚</span>
+        <span class="badge" id="footerBadge">默认</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="footer" aria-expanded="false">
+          <span data-drawer-label="footer">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="footerBody" hidden>
+        <p class="settings-card-desc">配置全站控制台页与公开页页脚的补充文案（单行纯文本，自动转义防 XSS）；留空即恢复默认「使用手册 · 免责声明 · 仅供个人使用」。</p>
+        <div class="settings-field">
+          <label for="a-footer-text">自定义页脚文案</label>
+          <input id="a-footer-text" type="text" maxlength="160"
+                 placeholder="例如：星空助手 · 花友共建 · 联系邮箱：help@example.com"
+                 spellcheck="false" autocomplete="off">
+          <span class="tip">最多 160 字，不能包含换行与尖括号</span>
+        </div>
+        <div class="settings-action-row">
+          <button class="btn primary" type="button" id="btn-save-footer">保存页脚</button>
+          <button class="btn ghost" type="button" id="btn-reset-footer">恢复默认</button>
+          <span class="hint" id="footerSaveResult" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+    </div>
   </section>
+
+  {# Gate 14H：轻量成功提示（生成邀请码后自动关闭弹窗并弹 Toast） #}
+  <div class="sfa-toast" id="sfaToast" hidden role="status" aria-live="polite"></div>
 
   {# ---------------------------------------------------------------- 邀请码管理（Gate 14D：对齐用户管理风格重构） #}
   <section class="settings-panel" id="panelInvites" aria-label="邀请码管理" data-settings-panel="invites" data-agc-verified="{{ '1' if agc_verified else '0' }}" hidden>

@@ -326,17 +326,25 @@ async def admin_chat_retention(request: Request):
 
 
 @router.post("/admin/settings/vlm/test")
-async def test_vlm(request: Request):
+async def test_vlm(request: Request, body: dict[str, Any] | None = None):
+    """Gate 14H：按 target=primary|fallback 分别探测主/备视觉模型连通性（互不干扰）。"""
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
-    endpoint = system_settings.cloud_model_endpoint()
+    target = "fallback" if str((body or {}).get("target") or "").strip() == "fallback" else "primary"
+    if target == "fallback":
+        endpoint = system_settings.vision_fallback_endpoint()
+        missing_msg = "备用视觉模型未启用或配置不完整（Base URL / API Key / Model）"
+    else:
+        endpoint = system_settings.cloud_model_endpoint()
+        missing_msg = "云端视觉模型未启用或配置不完整（Base URL / API Key / Model）"
     if endpoint is None:
-        return fail("云端视觉模型未启用或配置不完整（Base URL / API Key / Model）", 400)
+        return fail(missing_msg, 400, target=target)
     result = await asyncio.to_thread(cloud_vlm.test_connection, endpoint)
     db.audit("system_settings.vlm_test", actor_type="user", actor_id=admin_user["id"],
-             detail=f"ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
+             detail=f"target={target} ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
              ip=security.client_ip(request))
     return JSONResponse({"ok": bool(result.get("ok")),
+                         "target": target,
                          "connected": bool(result.get("connected")),
                          "latency_ms": int(result.get("latency_ms") or 0),
                          "model": result.get("model", ""),

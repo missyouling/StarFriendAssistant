@@ -52,7 +52,10 @@
       try { data = JSON.parse(ev.data); } catch (e) { data = null; }
       if (!data) { return; }
       if (data.type === 'unread' || data.type === 'hello') {
-        paint(data.total);
+        // Gate 14H：hello 帧历史上只带 total_unread，曾把红点误清成 0（一闪而逝）；两者都兼容
+        var total = data.total;
+        if (total === undefined || total === null) { total = data.total_unread; }
+        if (total !== undefined && total !== null) { paint(total); }
       } else if (data.type === 'message') {
         fetchUnread();
       } else if (data.type === 'kicked') {

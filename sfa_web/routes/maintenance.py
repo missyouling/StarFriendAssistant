@@ -3,6 +3,7 @@
   GET /maintenance                 独立维护页（免登录可达；未开启维护时回到首页）
   GET /api/v1/maintenance/status    维护状态（公开只读：enabled / message / resume_at / resume_ts）
   GET /manual                      公开双栏图解手册（免登录 200，无敏感信息）
+  GET /about                       Gate 14H：Apple 风公开项目介绍页（免登录 200）
 """
 from __future__ import annotations
 
@@ -49,3 +50,10 @@ async def manual_page(request: Request):
     """公开双栏图解使用手册（免登录 200；登录态走控制台外壳）。"""
     user = deps.current_user(request)
     return ui.render(request, "manual.html", user=user, page_title="使用手册")
+
+
+@router.get("/about")
+async def about_page(request: Request):
+    """Gate 14H：Apple 风公开项目介绍页（免登录 200，维护模式期间同样放行）。"""
+    user = deps.current_user(request)
+    return ui.render(request, "about.html", user=user, page_title="项目介绍")

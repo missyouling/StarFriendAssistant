@@ -217,12 +217,13 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
         "u-show-onboarding",
-        "a-vlm-enabled", "a-smtp-enabled", "a-smtp-tls",
+        "a-vlm-enabled", "a-vlm-fb-enabled", "a-smtp-enabled", "a-smtp-tls",
         "a-reg-enabled", "a-invite-required", "a-cf-enabled",
         "a-s3-enabled", "a-s3-path-style",
         "a-maint-enabled", "a-maint-exempt",
     ], toggle_rows
-    assert html.count('class="toggle"') == 19
+    # Gate 14H：新增备用视觉模型开关（共 20 个）
+    assert html.count('class="toggle"') == 20
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

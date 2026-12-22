@@ -333,8 +333,23 @@ def ai_diagnose(user_id: int, *, force: bool = False,
         "max_tokens": 200,
         "stream": False,
     }
+    def _validate(resp: object) -> bool:
+        if not isinstance(resp, dict):
+            return False
+        choices = resp.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return False
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        return isinstance(msg, dict) and bool(str(msg.get("content") or "").strip())
+
+    def _log(text: str) -> None:
+        try:
+            db.audit("ai.fallback", actor_type="system", actor_id=uid, detail=text[:200])
+        except Exception:  # noqa: BLE001 - 审计写入失败不影响调用
+            pass
+
     try:
-        data = cloud_vlm.chat_completion(endpoint, body)
+        data = cloud_vlm.complete(endpoint, body, validate=_validate, log=_log)
     except cloud_vlm.CloudVlmError as exc:
         return {"ok": False, "configured": True, "cached": False, "msg": f"AI 诊断失败：{exc}",
                 "tags": [], "advice": ""}

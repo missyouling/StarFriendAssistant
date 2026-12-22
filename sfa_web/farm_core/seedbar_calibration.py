@@ -172,7 +172,8 @@ def _cloud_completion(base_url, api_key, model, data_url, prompt, subject, timeo
 
 
 def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
-                base_url=None, api_key=None, model=None, timeout=None):
+                base_url=None, api_key=None, model=None, timeout=None,
+                fallback=None, log=None):
     """返回视觉模型候选框像素坐标；云端（base_url）或本机 llama.cpp 均兼容。
 
     云端：标准 OpenAI 兼容 POST <base_url>/chat/completions，附 json_schema 降级与
@@ -188,8 +189,29 @@ def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
     try:
         if cloud:
             wait = max(1.0, min(180.0, float(timeout or 30)))
-            content = _cloud_completion(base_url, api_key, model, data_url, prompt, subject, wait)
-            box = _parse_model_box(content)
+            fb = (fallback if isinstance(fallback, dict) and fallback.get('base_url')
+                  and fallback.get('api_key') and fallback.get('model') else None)
+
+            def _call(base, key, model_name, wait_seconds):
+                return _parse_model_box(_cloud_completion(
+                    base, key, model_name, data_url, prompt, subject, wait_seconds))
+
+            try:
+                box = _call(base_url, api_key, model, wait)
+                if box == [] and fb is not None:
+                    raise ValueError('云端视觉模型返回空结果')
+            except Exception as exc:  # noqa: BLE001 - Gate 14H：主模型失败尝试备用模型兜底
+                if fb is None:
+                    raise
+                reason = str(exc)[:80] or type(exc).__name__
+                if log is not None:
+                    try:
+                        log(f'主视觉模型调用失败（{reason}），已切换备用模型兜底：{fb.get("model")}')
+                    except Exception:  # noqa: BLE001 - 日志失败不影响兜底
+                        pass
+                wait_fb = max(1.0, min(180.0, float(fb.get('timeout') or wait)))
+                box = _call(str(fb.get('base_url')), str(fb.get('api_key')),
+                            str(fb.get('model')), wait_fb)
         else:
             body = {
                 'messages': [{'role': 'user', 'content': [

@@ -31,6 +31,13 @@
 
   <section class="auth-card" aria-label="{{ '注册' if auth_mode == 'register' else '登录' }}" id="authCard"
            data-auth-mode="{{ auth_mode }}">
+    {# Gate 14H：公开项目介绍入口（未注册用户一眼可见） #}
+    <a class="auth-about-entry" href="/about" id="authAboutLink">
+      <span class="auth-about-dot" aria-hidden="true"></span>
+      <span>了解星空助手 · 项目介绍</span>
+      <span class="auth-about-arrow" aria-hidden="true">→</span>
+    </a>
+
     <nav class="auth-tabs" aria-label="登录或注册">
       <a class="auth-tab{{ ' on' if auth_mode != 'register' else '' }}" href="/login"
          data-auth-tab="login"{% if auth_mode != 'register' %} aria-current="page"{% endif %}>登录</a>

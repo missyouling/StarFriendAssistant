@@ -340,9 +340,12 @@ async def ws_chat(websocket: WebSocket):
     uid = int(user["id"])
     await hub.add(uid, websocket)
     try:
+        unread_total = chat.total_unread(user)
         await websocket.send_text(json.dumps({
             "type": "hello", "user_id": uid,
-            "total_unread": chat.total_unread(user),
+            # Gate 14H：total 与 total_unread 同时下发，避免侧栏红点被 hello 帧误清零
+            "total": unread_total,
+            "total_unread": unread_total,
         }, ensure_ascii=False))
         while True:
             # 客户端心跳/已读通知；封禁账号下一帧立即断开
