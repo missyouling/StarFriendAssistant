@@ -136,6 +136,90 @@
     });
   }
 
+  /* ---------------------------------------------------------------- Gate 14G：自定义作物与播种图标（合并自自动种植） */
+  var farmRevision = 0;
+  var crops = [];
+  var customLabel = '自定义作物';
+  var saveTimer = null;
+
+  function fillCropSelect(list, custom) {
+    crops = list || [];
+    customLabel = custom || '自定义作物';
+    var sel = $('f-crop');
+    if (!sel) { return; }
+    sel.innerHTML = '<option value="">请选择作物</option>';
+    crops.forEach(function (c) {
+      var o = document.createElement('option');
+      o.value = c.name;
+      o.textContent = c.name + '（' + c.minutes + ' 分钟）';
+      sel.appendChild(o);
+    });
+    var co = document.createElement('option');
+    co.value = customLabel;
+    co.textContent = customLabel;
+    sel.appendChild(co);
+  }
+
+  function paintSeedState(crop, customName) {
+    var el = $('seed-state');
+    if (!el) { return; }
+    if (!crop) { el.textContent = '请选择作物'; return; }
+    el.textContent = crop === customLabel ? (customName || customLabel) : crop;
+  }
+
+  function saveFarmFields(fields) {
+    api('/api/v1/config/farm', {
+      method: 'PUT',
+      body: { value: fields, expected_revision: farmRevision, source: 'web' }
+    }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) { return; }
+      if (d.config) { farmRevision = d.config.revision; }
+    }).catch(function () {});
+  }
+
+  function loadFarmConfig() {
+    return api('/api/v1/config/farm').then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) { return; }
+      farmRevision = (d.config && d.config.revision) || 0;
+      var v = (d.config && d.config.value) || {};
+      if (Array.isArray(d.crops) && d.crops.length) { fillCropSelect(d.crops, '自定义作物'); }
+      if ($('f-crop')) { $('f-crop').value = v.crop || ''; }
+      if ($('f-custom')) { $('f-custom').value = v.custom_name || ''; }
+      paintSeedState(v.crop || '', v.custom_name || '');
+    }).catch(function () {});
+  }
+
+  function bindSeedTools() {
+    var sel = $('f-crop');
+    var input = $('f-custom');
+    if (sel) {
+      sel.addEventListener('change', function () {
+        var isCustom = sel.value === customLabel;
+        if (isCustom && input) { input.focus(); }
+        paintSeedState(sel.value, input ? input.value.trim() : '');
+        saveFarmFields({ crop: sel.value });
+      });
+    }
+    if (input) {
+      input.addEventListener('input', function () {
+        var name = input.value.trim();
+        if (sel && name && sel.value !== customLabel) { sel.value = customLabel; }
+        paintSeedState(sel ? sel.value : '', name);
+        if (saveTimer) { clearTimeout(saveTimer); }
+        saveTimer = setTimeout(function () {
+          saveFarmFields({ crop: sel ? sel.value : customLabel, custom_name: name });
+        }, 400);
+      });
+      input.addEventListener('blur', function () {
+        if (saveTimer) { clearTimeout(saveTimer); }
+        saveFarmFields({ crop: sel ? sel.value : customLabel, custom_name: input.value.trim() });
+      });
+    }
+    loadFarmConfig();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     $('btn-refresh-icons').addEventListener('click', loadIcons);
     $('btn-redetect-pages').addEventListener('click', redetectPages);
@@ -167,5 +251,6 @@
     });
     loadIcons();
     loadPages();
+    bindSeedTools();
   });
 })();

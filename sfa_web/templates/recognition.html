@@ -46,6 +46,35 @@
   </div>
 </section>
 
+{# Gate 14G：自定义作物与播种图标（自「自动种植 → 种植参数」合并而来，统一入口） #}
+<section class="panel" id="seedPanel">
+  <div class="panel-head">
+    <h2>自定义作物与播种图标</h2>
+    <span class="spacer"></span>
+    <span class="badge" id="seed-state">读取作物配置中…</span>
+  </div>
+  <div class="panel-body">
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-crop">循环作物</label>
+        <select id="f-crop">
+          <option value="">请选择作物</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="f-custom">自定义作物名称</label>
+        <input type="text" id="f-custom" maxlength="30" placeholder="选择「自定义作物」后可输入名称">
+        <span class="tip" id="custom-tip">先输入名称再采集播种图标</span>
+      </div>
+      <div class="field">
+        <label>播种图标</label>
+        <button class="btn ghost" type="button" id="btn-seed-capture">采集播种图标</button>
+        <span class="tip" id="seed-tip">按当前作物采集图标，用于识别作物栏位置</span>
+      </div>
+    </div>
+  </div>
+</section>
+
 {# 4. 四角手动校准与已保存样本（Gate 12A：迁入「重新检测地块」，按钮统一不折行） #}
 <section class="panel">
   <div class="panel-head recognition-actions">
@@ -53,14 +82,12 @@
     <span class="spacer"></span>
     <button class="btn ghost sm nowrap" id="btn-redetect">重新检测地块</button>
     <button class="btn ghost sm nowrap" id="btn-corners">手动标记四角地块中心</button>
-    <button class="btn ghost sm nowrap" id="btn-seed-capture">采集播种图标</button>
     <button class="btn ghost sm nowrap" id="btn-seedbar-clear">清除作物栏缓存</button>
     <button class="btn ghost sm nowrap" id="btn-samples">查看已保存样本与框选</button>
   </div>
   <div class="panel-body">
     <div class="notice" id="cal-note">
-      游戏更新后地块位置变化、或日志出现 GardenCalibrationRequired 时，使用「手动标记四角地块中心」重新校准。
-      图标样式变化时，用「采集播种图标」在作物栏重新取样。
+      游戏更新后地块位置变化时，用「手动标记四角地块中心」重新校准；图标样式变化时，用上方「采集播种图标」重新取样。
     </div>
   </div>
 </section>

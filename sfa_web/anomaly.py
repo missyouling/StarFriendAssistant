@@ -27,6 +27,8 @@ RECONNECT_24H_THRESHOLD = 8
 ERROR_24H_THRESHOLD = 3
 FISSION_24H_THRESHOLD = 5
 AI_CACHE_TTL_SECONDS = 6 * 3600
+# Gate 14G：管理员删除规则标签后的忽略窗口（与一级规则的 24 小时统计窗一致）
+TAG_WINDOW_SECONDS = 24 * 3600
 
 TAG_META: dict[str, dict[str, str]] = {
     "high_traffic": {"label": "高流量", "level": "warn"},
@@ -105,18 +107,99 @@ def gather_metrics(user_id: int, *, now: int | None = None) -> dict[str, Any]:
     }
 
 
+def active_dismissals(user_id: int, *, now: int | None = None) -> set[str]:
+    """Gate 14G：当前仍在忽略窗口内的规则标签 key 集合。"""
+    moment = db.now() if now is None else int(now)
+    try:
+        rows = db.q(
+            "SELECT tag_key FROM tag_dismissals WHERE user_id = ? AND expires_at > ?",
+            (int(user_id), moment),
+        )
+    except Exception:  # noqa: BLE001 - 旧库尚未建表时按无忽略处理
+        return set()
+    return {str(r.get("tag_key") or "") for r in rows if r.get("tag_key")}
+
+
+def active_dismissals_map(*, now: int | None = None) -> dict[int, set[str]]:
+    """Gate 14G：一次性读取全部用户的生效忽略标签（列表批量查询复用）。"""
+    moment = db.now() if now is None else int(now)
+    out: dict[int, set[str]] = {}
+    try:
+        rows = db.q(
+            "SELECT user_id, tag_key FROM tag_dismissals WHERE expires_at > ?", (moment,),
+        )
+    except Exception:  # noqa: BLE001
+        return out
+    for row in rows:
+        uid = int(row.get("user_id") or 0)
+        key = str(row.get("tag_key") or "")
+        if uid and key:
+            out.setdefault(uid, set()).add(key)
+    return out
+
+
+def dismiss_rule_tag(user_id: int, key: str, *, now: int | None = None) -> bool:
+    """Gate 14G：管理员删除一级规则标签 → 在当前触发窗口内持久忽略该标签。"""
+    tag_key = str(key or "").strip()
+    if tag_key not in TAG_META:
+        return False
+    moment = db.now() if now is None else int(now)
+    expires = moment + TAG_WINDOW_SECONDS
+    exists = db.q1("SELECT 1 AS x FROM tag_dismissals WHERE user_id = ? AND tag_key = ?",
+                   (int(user_id), tag_key))
+    if exists:
+        db.ex("UPDATE tag_dismissals SET dismissed_at = ?, expires_at = ?"
+              " WHERE user_id = ? AND tag_key = ?",
+              (moment, expires, int(user_id), tag_key))
+    else:
+        db.ex("INSERT INTO tag_dismissals(user_id, tag_key, dismissed_at, expires_at)"
+              " VALUES (?,?,?,?)", (int(user_id), tag_key, moment, expires))
+    db.audit("user.tag_remove", actor_type="user", actor_id=0, target=str(int(user_id)),
+             detail=f"rule:{tag_key}")
+    return True
+
+
+def remove_ai_tag(user_id: int, label: str) -> bool:
+    """Gate 14G：管理员删除 AI 标签 → 从 ai_tags_json 中持久移除该标签。"""
+    want = str(label or "").strip()
+    if not want:
+        return False
+    cached = cached_ai(user_id)
+    if not cached:
+        return False
+    tags = [str(t) for t in (cached.get("tags") or [])]
+    if want not in tags:
+        return False
+    remaining = [t for t in tags if t != want]
+    if not remaining:
+        db.ex("UPDATE users SET ai_tags_json = '' WHERE id = ?", (int(user_id),))
+    else:
+        updated = dict(cached)
+        updated.pop("cached", None)
+        updated["tags"] = remaining
+        db.ex("UPDATE users SET ai_tags_json = ? WHERE id = ?",
+              (json.dumps(updated, ensure_ascii=False), int(user_id)))
+    db.audit("user.tag_remove", actor_type="user", actor_id=0, target=str(int(user_id)),
+             detail=f"ai:{want}")
+    return True
+
+
 def rule_tags(user_id: int, *, now: int | None = None,
               metrics: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """一级规则引擎：实时计算硬标签（0 成本，不落库）。"""
+    """一级规则引擎：实时计算硬标签（0 成本，不落库；过滤管理员已删除且在忽略窗口内的标签）。"""
     m = metrics or gather_metrics(user_id, now=now)
-    return rule_tags_from_metrics(m)
+    return rule_tags_from_metrics(m, dismissed=active_dismissals(user_id, now=now))
 
 
-def rule_tags_from_metrics(m: dict[str, Any]) -> list[dict[str, Any]]:
-    """基于已采集指标计算一级规则标签（列表批量查询复用）。"""
+def rule_tags_from_metrics(m: dict[str, Any],
+                           dismissed: set[str] | None = None) -> list[dict[str, Any]]:
+    """基于已采集指标计算一级规则标签（列表批量查询复用；传入 dismissed 过滤已忽略标签）。"""
     tags: list[dict[str, Any]] = []
+    skip = dismissed or set()
 
     def add(key: str, detail: str) -> None:
+        if key in skip:
+            return
         meta = TAG_META[key]
         tags.append({"key": key, "label": meta["label"], "level": meta["level"],
                      "source": "rule", "detail": detail})

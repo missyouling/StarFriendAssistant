@@ -179,9 +179,13 @@ def test_web_monitor_has_uptime_bars_and_no_mem_curve():
 
 def test_harmony_connect_tab_renders_heartbeat_bars_and_cpu_only_chart():
     src = _text(ETS / "view" / "ConnectTab.ets")
-    for token in ("heartbeatBars", "lastRttMs", "heartbeatUptimePct", "barColor(",
-                  "barHeight(", "延迟心跳", "在线率 ", "RTT "):
-        assert token in src, f"ConnectTab 缺少 {token}"
+    # Gate 14G：底部旧版「延迟心跳」条形图组件已彻底移除
+    for gone in ("heartbeatBars", "lastRttMs", "heartbeatUptimePct", "barColor(",
+                 "barHeight(", "延迟心跳", "在线率 ", "RTT "):
+        assert gone not in src, f"ConnectTab 仍残留旧版心跳组件 {gone}"
+    # 交互式双图（系统负载 / 四网测速）保留
+    assert "Canvas(this.chartCtx)" in src and "Canvas(this.pingCtx)" in src
+    assert "private drawLoadChart(): void" in src and "private drawPingChart(): void" in src
     # 内存曲线已移除：只画 CPU
     assert "this.memHist" not in src
     assert "drawSeries(ctx, this.memHist" not in src

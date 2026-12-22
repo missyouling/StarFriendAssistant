@@ -180,7 +180,7 @@ def test_settings_page_unbind_with_confirm_dialog():
                   "this.onUnbind();"):
         assert token in src, f"SettingsPage.ets 缺少 {token}"
     # 解绑入口位于设置页最底部独立通栏（Gate 10E：不在任何卡片内，位于滚动区之后）
-    assert src.index("ToggleRow('自动重连隧道'") < src.index("Text('解除隧道绑定')")
+    assert src.index("label: '自动重连隧道'") < src.index("Text('解除隧道绑定')")
     assert "外观主题" not in src
 
 
@@ -219,7 +219,7 @@ def test_connect_tab_metrics_aligned_with_web():
     # 实时监测面板指标齐全
     for label in ("Text('在线人数')", "Text('活动任务')", "Text('业务状态')",
                   "Text('累计时长')", "Text('下行流量')", "Text('累计流量')",
-                  "Text('CPU 占用')", "Text('内存占用')", "延迟心跳", "RTT "):
+                  "Text('CPU 占用')", "Text('内存占用')"):
         assert label in src, f"监测面板缺少 {label}"
     models = _text(ETS / "model" / "Models.ets")
     for token in ("active_tasks: number = 0;", "max_parallel_tasks: number = 0;",
@@ -314,5 +314,5 @@ def test_manuals_synced_for_gate10d():
 
 def test_db_schema_version_unchanged():
     # Gate 10D 无 DB 迁移
-    assert db.SCHEMA_VERSION == 13
-    assert db.q1("PRAGMA user_version")["user_version"] == 13
+    assert db.SCHEMA_VERSION == 14
+    assert db.q1("PRAGMA user_version")["user_version"] == 14

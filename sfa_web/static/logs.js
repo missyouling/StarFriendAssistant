@@ -156,16 +156,27 @@
       if (!paused) { paint(); }
     });
     $('btn-log-clear').addEventListener('click', function () {
+      // Gate 14G：真正的清空 —— 调用服务端权威接口清空该用户 500 条全局循环日志，
+      // 切页、刷新、Web 与 App 端均真正为空，不再回显旧日志。
       var clearNow = function () {
-        buffer = [];
-        paint();
-        toast('已清空当前页面日志显示', 'ok');
+        api('/api/v1/logs/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+          .then(function (d) {
+            if (!d || !d.ok) {
+              toast('清空失败，请稍后重试', 'err');
+              return;
+            }
+            buffer = [];
+            cursor = Number(d.cursor) || 0;
+            paint();
+            toast('已清空全部运行日志', 'ok');
+          }).catch(function () {
+            toast('网络异常，日志未清空', 'err');
+          });
       };
-      // Gate 11A：清空日志为危险操作，统一页内二次确认
       if (window.SfaConfirm) {
         window.SfaConfirm.open({
-          title: '清空日志显示',
-          message: '将清空当前页面已加载的日志显示（不影响服务端记录），确认清空吗？',
+          title: '清空日志',
+          message: '将清空该账号的全部运行日志（Web 与 App 同步清空，不可恢复），确认清空吗？',
           okText: '确认清空',
           danger: true,
           onConfirm: clearNow

@@ -202,6 +202,30 @@ export struct LogsTab {
     this.lines = merged;
   }
 
+  /** Gate 14G：真正清空日志 —— 调用服务端权威接口，清空后切页 / 刷新 / Web 与 App 均为空。 */
+  private async clearLogs(): Promise<void> {
+    try {
+      const token: string | null = await Credential.token();
+      if (!this.alive) {
+        return;
+      }
+      if (token !== null) {
+        this.api.setToken(token);
+      }
+      const body: LogsResponse = await this.api.clearLogs();
+      if (!this.alive) {
+        return;
+      }
+      this.lines = [];
+      this.cursor = LogsTab.safeCursor(body);
+      promptAction.showToast({ message: '已清空全部运行日志', duration: 1600, bottom: '18vp' });
+    } catch (error) {
+      if (this.alive) {
+        this.note = '清空失败：' + Redactor.clean((error as Error).message);
+      }
+    }
+  }
+
   /** Gate 10G：顶栏圆形图标按钮（与复制完全一致：圆圈内纯 fill SVG）。 */
   @Builder
   CircleTool(kind: string, label: string, active: boolean, onTap: () => void) {
@@ -238,7 +262,7 @@ export struct LogsTab {
             !this.autoScroll,
             () => { this.autoScroll = !this.autoScroll; })
           this.CircleTool('copy', '复制日志', false, () => { this.copyLogs(); })
-          this.CircleTool('trash', '清屏', false, () => { this.lines = []; })
+          this.CircleTool('trash', '清空日志', false, () => { this.clearLogs(); })
         }
       }
       .width('100%')

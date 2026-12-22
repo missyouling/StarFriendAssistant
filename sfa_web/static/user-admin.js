@@ -129,16 +129,24 @@
     }
   }
 
-  /* ---------------------------------------------------------------- 标签渲染 */
-  function tagsHtml(item) {
+  /* ---------------------------------------------------------------- 标签渲染（Gate 14G：管理员可删除 AI / 规则标签） */
+  function tagRemoveBtn(kind, userId, key, label) {
+    return '<button class="tag-x" type="button" data-tag-remove="' + esc(kind) + '"' +
+      ' data-tag-user="' + Number(userId || 0) + '" data-tag-key="' + esc(key || '') + '"' +
+      ' data-tag-label="' + esc(label || '') + '" aria-label="删除标签 ' + esc(label || key || '') +
+      '" title="删除标签">×</button>';
+  }
+
+  function tagsHtml(item, userId) {
     var parts = [];
     (item.tags || []).forEach(function (t) {
       var cls = t.level === 'danger' ? 'danger' : 'gold';
       parts.push('<span class="badge tag-pill ' + cls + '" title="' + esc(t.detail || '') + '">' +
-        esc(t.label || t.key) + '</span>');
+        esc(t.label || t.key) + tagRemoveBtn('rule', userId || item.id, t.key, t.label || t.key) + '</span>');
     });
     (item.ai_tags || []).forEach(function (label) {
-      parts.push('<span class="badge tag-pill ai" title="AI 异常诊断">AI · ' + esc(label) + '</span>');
+      parts.push('<span class="badge tag-pill ai" title="AI 异常诊断">AI · ' + esc(label) +
+        tagRemoveBtn('ai', userId || item.id, label, label) + '</span>');
     });
     return parts.join('');
   }
@@ -183,7 +191,7 @@
         '</td>' +
         '<td class="user-status-cell">' +
           '<div class="user-status-row">' + statusHtml(it) + '</div>' +
-          '<div class="user-tag-row">' + tagsHtml(it) + '</div>' +
+          '<div class="user-tag-row">' + tagsHtml(it, it.id) + '</div>' +
         '</td>' +
         '<td class="small">' + esc(fmtDate(it.created_at)) + '</td>' +
         '<td class="num">' +
@@ -364,12 +372,13 @@
     }).join('') + '</div>';
   }
 
-  function aiHtml(ai) {
+  function aiHtml(ai, userId) {
     var parts = [];
     if (ai && ai.tags && ai.tags.length) {
       parts.push('<div class="ud-ai-result">');
       parts.push('<div class="ud-ai-tags">' + ai.tags.map(function (t) {
-        return '<span class="badge tag-pill ai">AI · ' + esc(t) + '</span>';
+        return '<span class="badge tag-pill ai">AI · ' + esc(t) +
+          tagRemoveBtn('ai', userId || 0, t, t) + '</span>';
       }).join('') + '</div>');
       if (ai.advice) { parts.push('<p class="ud-ai-advice">' + esc(ai.advice) + '</p>'); }
       if (ai.at) {
@@ -450,8 +459,8 @@
 
     // 规则标签 + AI 诊断
     html += '<div class="ud-section"><h4>异常状态标签</h4>';
-    html += '<div class="ud-tags">' + (tagsHtml({ tags: d.tags || [], ai_tags: [] }) || '<span class="hint">一级规则未命中异常标签</span>') + '</div>';
-    html += '<div class="ud-ai-box" id="udAiBox">' + aiHtml(d.ai) + '</div>';
+    html += '<div class="ud-tags">' + (tagsHtml({ tags: d.tags || [], ai_tags: [] }, user.id) || '<span class="hint">一级规则未命中异常标签</span>') + '</div>';
+    html += '<div class="ud-ai-box" id="udAiBox">' + aiHtml(d.ai, user.id) + '</div>';
     html += '<div class="settings-action-row ud-ai-actions">' +
       '<button class="btn ghost sm" type="button" id="btnUserAiDiagnose">AI 异常诊断</button>' +
       '<span class="hint" id="udAiHint" role="status" aria-live="polite"></span>' +
@@ -591,7 +600,7 @@
       }
       if (box) {
         box.innerHTML = aiHtml({ tags: d.tags || [], advice: d.advice || '', at: d.at || 0,
-          model: d.model || '' });
+          model: d.model || '' }, userId);
       }
       loadUsers();
     }).catch(function () {
@@ -717,6 +726,33 @@
     }
   }
 
+  /* Gate 14G：删除单个 AI / 规则异常标签，并即时刷新列表、KPI 与当前详情抽屉 */
+  function removeTag(btn) {
+    if (!btn) { return; }
+    var kind = btn.getAttribute('data-tag-remove') || 'rule';
+    var uid = Number(btn.getAttribute('data-tag-user') || 0);
+    var key = btn.getAttribute('data-tag-key') || '';
+    var label = btn.getAttribute('data-tag-label') || key;
+    if (!uid || (!key && !label)) { return; }
+    btn.disabled = true;
+    api('/api/v1/admin/users/' + encodeURIComponent(uid) + '/tags', {
+      method: 'DELETE',
+      body: { kind: kind, key: key, label: label }
+    }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        btn.disabled = false;
+        if (window.SfaToast) { window.SfaToast('删除标签失败：' + (d.msg || d.detail || ('HTTP ' + r.status))); }
+        return;
+      }
+      if (window.SfaToast) { window.SfaToast(kind === 'ai' ? '已删除 AI 标签' : '已删除异常标签'); }
+      refreshAfterMutation(uid);
+    }).catch(function () {
+      btn.disabled = false;
+      if (window.SfaToast) { window.SfaToast('网络异常，标签未删除'); }
+    });
+  }
+
   function findItem(userId) {
     var target = Number(userId);
     for (var i = 0; i < state.items.length; i++) {
@@ -752,6 +788,14 @@
 
   /* ---------------------------------------------------------------- 事件绑定 */
   function bind() {
+    // Gate 14G：委托处理异常标签 × 删除（阻止冒泡，避免触发行点击打开详情抽屉）
+    document.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-tag-remove]') : null;
+      if (!btn) { return; }
+      ev.stopPropagation();
+      ev.preventDefault();
+      removeTag(btn);
+    }, true);
     // KPI 筛选卡
     Array.prototype.forEach.call(document.querySelectorAll('[data-kpi-filter]'), function (card) {
       card.addEventListener('click', function () {

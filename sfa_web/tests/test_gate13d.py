@@ -1,9 +1,9 @@
-"""Gate 13D：鸿蒙端 v0.2.18 (1000019) 同步 + 仓库 Apple 设计规范落盘。
+"""Gate 13D：鸿蒙端 v0.2.19 (1000020) 同步 + 仓库 Apple 设计规范落盘。
 
 覆盖：
   1. 设计规范文档 docs/DESIGN_SYSTEM.md 固化 Gate 14F Token / 字体红线 / 980px 胶囊按钮 /
      输入框 / 分段控件 / 侧栏 / 图表变量 / 强制复用声明；
-  2. 版本号 0.2.18 / 1000019（包名、签名与权限配置不变）；
+  2. 版本号 0.2.19 / 1000020（包名、签名与权限配置不变）；
   3. 鸿蒙端 Apple 调色板（浅 #F5F5F7/#FFFFFF/#1D1D1F/#424245/#6E6E73/#0071E3；深 #0B0B0D/#1D1D1F/
      #2C2C2E/#F5F5F7/#2997FF），启动窗底色同步 #0B0B0D；
   4. 服务状态页：5 卡片（在线时长 / 隧道流量 / CPU / 节点网络 / 系统负载）+ 系统负载与四网趋势
@@ -66,8 +66,8 @@ def test_design_system_doc_is_authoritative():
 def test_harmony_version_0_2_18():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    assert app["versionName"] == "0.2.18"
-    assert app["versionCode"] == 1000019
+    assert app["versionName"] == "0.2.19"
+    assert app["versionCode"] == 1000020
     assert app["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
@@ -198,13 +198,13 @@ def test_settings_page_syncs_web_prefs():
     page = _text(ETS / "view" / "SettingsPage.ets")
     for token in (
         "@State private notifyMaintenance: boolean = true;",
-        "this.ToggleRow('系统维护通知'", "this.saveFlag('notify_maintenance', value)",
-        "this.ToggleRow('任务完成报告'", "notify_task_report",
-        "this.ToggleRow('隧道离线告警'", "notify_tunnel_offline",
-        "this.ToggleRow('隧道恢复上线'", "notify_tunnel_online",
-        "this.ToggleRow('任务异常告警'", "notify_task_error",
+        "label: '系统维护通知'", "this.saveFlag('notify_maintenance', value)",
+        "label: '任务完成报告'", "notify_task_report",
+        "label: '隧道离线告警'", "notify_tunnel_offline",
+        "label: '隧道恢复上线'", "notify_tunnel_online",
+        "label: '任务异常告警'", "notify_task_error",
         "this.GroupLabel('邮件通知')",
-        "this.ToggleRow('Web 侧边栏显示连接向导'",
+        "label: 'Web 侧边栏显示连接向导'",
         "仅控制网页端侧边栏菜单；不影响 App 任何功能",
         "this.saveFlag('show_onboarding_nav', value)",
         "this.GroupLabel('界面偏好')",
@@ -225,7 +225,7 @@ def test_settings_page_syncs_web_prefs():
                  "this.onKeepAliveChange(this.keepAliveAudio, value);"):
         assert keep in page, f"SettingsPage 既有能力被破坏 {keep}"
     assert page.index("调试地址与端口") < page.index("音频长任务保活")
-    assert page.index("ToggleRow('自动重连隧道'") < page.index("Text('解除隧道绑定')")
+    assert page.index("label: '自动重连隧道'") < page.index("Text('解除隧道绑定')")
     assert "外观主题" not in page
 
     api = _text(ETS / "service" / "ApiClient.ets")
@@ -319,9 +319,9 @@ def test_frozen_core_files_untouched():
     # 冻结目录仍存在且未被改动结构
     assert (ROOT / "sfa_web" / "adapter").is_dir()
     assert (ROOT / "sfa_web" / "farm_core").is_dir()
-    # 手册记录了 v0.2.18 变更
+    # 手册记录了 v0.2.19 变更
     manual = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
-    assert "v0.2.18" in manual or "0.2.18" in manual
+    assert "v0.2.19" in manual or "0.2.19" in manual
 
 
 # ================================================================ 8) 样式与静态守卫

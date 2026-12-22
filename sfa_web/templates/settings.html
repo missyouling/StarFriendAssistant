@@ -117,7 +117,7 @@
     <div class="settings-card drawer" id="debugCard" data-drawer="debug">
       <div class="drawer-head" data-drawer-toggle="debug" role="button" tabindex="0"
            aria-expanded="false" aria-controls="debugBody">
-        <h3>调试连接<i class="q" data-tip="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。" aria-label="在鸿蒙 OS「设置 → 开发者选项 → 无线调试」查看端口号。调试地址默认保持 127.0.0.1 即可；若改为局域网 IP，切到 5G 蜂窝数据时会导致隧道断开，建议保持不变。">?</i></h3>
+        <h3>调试连接</h3>
         <span class="drawer-summary" id="debugSummary">127.0.0.1 · 端口 42555</span>
         <span class="badge" id="debugBadge">默认</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="debug" aria-expanded="false">
@@ -161,36 +161,36 @@
       </div>
       <div class="drawer-body" id="keepaliveBody" hidden>
       <div class="settings-rows">
-        <label class="setting-row" for="u-audio" data-frp-disabled="1">
+        <div class="setting-row" data-frp-disabled="1">
           <span class="setting-row-text">
-            <span class="setting-row-title">音频长任务保活<i class="q" data-tip="播放低音量底噪维持长时任务，保持隧道后台在线" aria-label="播放低音量底噪维持长时任务，保持隧道后台在线">?</i></span>
-            <span class="setting-row-desc">保持隧道后台在线</span>
+            <span class="setting-row-title">音频长任务保活</span>
+            <span class="setting-row-desc">维持后台音频会话，息屏不断连</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-audio">
             <input type="checkbox" id="u-audio">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="u-location" data-frp-disabled="1">
+          </label>
+        </div>
+        <div class="setting-row" data-frp-disabled="1">
           <span class="setting-row-text">
-            <span class="setting-row-title">定位长任务保活<i class="q" data-tip="仅模糊定位维持长时任务，不上报任何坐标" aria-label="仅模糊定位维持长时任务，不上报任何坐标">?</i></span>
+            <span class="setting-row-title">定位长任务保活</span>
             <span class="setting-row-desc">仅模糊定位，不上报坐标</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-location">
             <input type="checkbox" id="u-location">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="u-reconnect">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">自动重连隧道<i class="q" data-tip="断网或切换网络后自动恢复隧道" aria-label="断网或切换网络后自动恢复隧道">?</i></span>
+            <span class="setting-row-title">自动重连隧道</span>
             <span class="setting-row-desc">断网后自动恢复连接</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-reconnect">
             <input type="checkbox" id="u-reconnect">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       {# Gate 11B：通道 B（frp助手）不适用 App 内保活开关，提示用户在手机端 frp助手内开启 #}
       <p class="hint frp-keepalive-hint" id="frpKeepAliveHint"{% if (user_channel or '') != 'frp' %} hidden{% endif %}>当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关</p>
@@ -214,56 +214,56 @@
       <div class="drawer-body" id="notifyBody" hidden>
       <div class="settings-rows">
         {# Gate 13C：系统维护通知（唯一默认开启；其余任务类通知保持默认关闭） #}
-        <label class="setting-row" for="u-notify-maintenance">
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">系统维护通知<i class="q" data-tip="管理员开启或结束系统维护时发送通知邮件（含维护说明与预计恢复时间）" aria-label="管理员开启或结束系统维护时发送通知邮件">?</i></span>
+            <span class="setting-row-title">系统维护通知</span>
             <span class="setting-row-desc">系统开启或结束维护时通知（默认开启）</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-notify-maintenance">
             <input type="checkbox" id="u-notify-maintenance" checked>
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="u-notify-task-report">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">任务完成报告<i class="q" data-tip="每轮种植/订单任务完成后发送精炼执行报告（作物、收获/播种数、订单提交数、耗时、下次唤醒时间）" aria-label="每轮种植/订单任务完成后发送精炼执行报告">?</i></span>
+            <span class="setting-row-title">任务完成报告</span>
             <span class="setting-row-desc">每轮种植/订单任务完成后的执行报告</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-notify-task-report">
             <input type="checkbox" id="u-notify-task-report">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="u-notify-tunnel-offline">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">隧道离线告警<i class="q" data-tip="隧道意外离线持续 ≥ 2 分钟后发送下线告警，避免 5G 瞬断误报，带冷却防刷屏" aria-label="隧道意外离线持续 ≥ 2 分钟后发送下线告警">?</i></span>
+            <span class="setting-row-title">隧道离线告警</span>
             <span class="setting-row-desc">意外离线持续 ≥ 2 分钟时告警</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-notify-tunnel-offline">
             <input type="checkbox" id="u-notify-tunnel-offline">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="u-notify-tunnel-online">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">隧道恢复上线<i class="q" data-tip="隧道离线后恢复上线时发送恢复通知" aria-label="隧道离线后恢复上线时发送恢复通知">?</i></span>
+            <span class="setting-row-title">隧道恢复上线</span>
             <span class="setting-row-desc">离线后恢复上线时通知</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-notify-tunnel-online">
             <input type="checkbox" id="u-notify-tunnel-online">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="u-notify-task-error">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">任务异常告警<i class="q" data-tip="任务异常或自愈连续失败进入退避时发送告警邮件" aria-label="任务异常或自愈连续失败进入退避时发送告警邮件">?</i></span>
+            <span class="setting-row-title">任务异常告警</span>
             <span class="setting-row-desc">任务异常或自愈进入退避时告警</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="u-notify-task-error">
             <input type="checkbox" id="u-notify-task-error">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       {# Gate 13A：推送频率（即时 / 每小时汇总 / 每日汇总）与离线告警延迟阈值 #}
       <div class="settings-grid two notify-controls">
@@ -274,7 +274,7 @@
             <option value="hourly">每小时汇总 1 次</option>
             <option value="daily">每日汇总 1 次</option>
           </select>
-          <span class="tip" id="notifyFrequencyTip">即时推送：每次触发立即发信；汇总模式会合并为一封结构化汇总邮件</span>
+          <span class="tip" id="notifyFrequencyTip">即时发送，或按小时 / 每日汇总为一封邮件</span>
         </div>
         <div class="settings-field" id="notifyDailyTimeField" hidden>
           <label for="u-notify-daily-time">每日汇总时间</label>
@@ -312,16 +312,16 @@
       </div>
       <div class="drawer-body" id="displayBody" hidden>
         <div class="settings-rows">
-          <label class="setting-row" for="u-show-onboarding">
+          <div class="setting-row">
             <span class="setting-row-text">
               <span class="setting-row-title">侧边栏显示「连接向导」</span>
               <span class="setting-row-desc">已完成绑定后可关闭隐藏，需要换机或重绑时随时重新开启</span>
             </span>
-            <span class="toggle">
-              <input type="checkbox" id="u-show-onboarding" checked>
-              <span class="toggle-track"></span>
-            </span>
+            <label class="toggle" for="u-show-onboarding">
+            <input type="checkbox" id="u-show-onboarding" checked>
+            <span class="toggle-track"></span>
           </label>
+        </div>
         </div>
       </div>
     </div>
@@ -355,16 +355,16 @@
       </div>
       <p class="preset-note" id="presetNote"></p>
       <div class="settings-rows">
-        <label class="setting-row" for="a-vlm-enabled">
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用云端视觉 API</span>
             <span class="setting-row-desc">开启后自动启用作物栏模型补定位</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-vlm-enabled">
             <input type="checkbox" id="a-vlm-enabled">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       <input type="hidden" id="a-vlm-provider" value="zhipu">
       <div class="settings-grid vlm">
@@ -419,26 +419,26 @@
       <div class="drawer-body" id="smtpBody" hidden>
       <p class="settings-card-desc">用于验证码与通知发信。</p>
       <div class="settings-rows">
-        <label class="setting-row" for="a-smtp-enabled">
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 SMTP 发信</span>
             <span class="setting-row-desc">开启后走下方配置发信</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-smtp-enabled">
             <input type="checkbox" id="a-smtp-enabled">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="a-smtp-tls">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">使用 SSL/TLS</span>
             <span class="setting-row-desc">默认 465 端口</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-smtp-tls">
             <input type="checkbox" id="a-smtp-tls">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       <div class="settings-grid smtp">
         <div class="settings-field span2">
@@ -497,26 +497,26 @@
       </div>
       <div class="drawer-body" id="policyBody" hidden>
       <div class="settings-rows">
-        <label class="setting-row" for="a-reg-enabled">
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">开放注册<i class="q" data-tip="关闭后注册页提示禁用，后端直接 403 拒绝" aria-label="关闭后注册页提示禁用，后端直接 403 拒绝">?</i></span>
+            <span class="setting-row-title">开放注册</span>
             <span class="setting-row-desc">关闭后禁止新注册</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-reg-enabled">
             <input type="checkbox" id="a-reg-enabled">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="a-invite-required">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
-            <span class="setting-row-title">注册需要邀请码<i class="q" data-tip="开启时必填并在注册事务内原子校验与核销" aria-label="开启时必填并在注册事务内原子校验与核销">?</i></span>
+            <span class="setting-row-title">注册需要邀请码</span>
             <span class="setting-row-desc">注册必须填写有效邀请码</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-invite-required">
             <input type="checkbox" id="a-invite-required">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       <div class="settings-grid two">
         <div class="settings-field">
@@ -623,16 +623,16 @@
       <div class="drawer-body" id="cfmonitorBody" hidden>
       <p class="settings-card-desc">接入 CF-Server-Monitor 后，「服务状态」页实时监测将展示服务器负载 / 四网 Ping 双图与 CPU / 网络 / 负载 3 卡；未启用时无感回退原版界面。所有已登录用户共享只读代理，后端 30 秒缓存。</p>
       <div class="settings-rows">
-        <label class="setting-row" for="a-cf-enabled">
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 CF-Server-Monitor 监控</span>
             <span class="setting-row-desc">开启后所有登录用户的服务状态页展示监控图表</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-cf-enabled">
             <input type="checkbox" id="a-cf-enabled">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       <div class="settings-grid two">
         <div class="settings-field span2">
@@ -697,26 +697,26 @@
       <div class="drawer-body" id="s3Body" hidden>
       <p class="settings-card-desc">聊天图片优先写入 S3 兼容对象存储；未启用或未配置完整时自动降级到本地目录 <span class="mono">/data/chat_media/</span>（读取走鉴权接口防盗链）。密钥使用 <span class="mono">.master.key</span> 加密存储，仅回显掩码。</p>
       <div class="settings-rows">
-        <label class="setting-row" for="a-s3-enabled">
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 S3 对象存储</span>
             <span class="setting-row-desc">开启后聊天图片上传到对象存储，关闭时使用本地目录</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-s3-enabled">
             <input type="checkbox" id="a-s3-enabled">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="a-s3-path-style">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">Path-Style 寻址开关</span>
             <span class="setting-row-desc">开启使用 endpoint/bucket/key；关闭使用 bucket.endpoint/key</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-s3-path-style">
             <input type="checkbox" id="a-s3-path-style">
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       <div class="settings-grid two">
         <div class="settings-field">
@@ -812,26 +812,26 @@
       <div class="drawer-body" id="maintenanceBody" hidden>
       <p class="settings-card-desc">开启后普通用户访问控制台将被引导至独立维护页、业务接口返回 503、隧道暂停接入并优雅暂停种植任务（保留期望状态，结束后自动恢复）；管理员账号可正常访问。</p>
       <div class="settings-rows">
-        <label class="setting-row" for="a-maint-enabled">
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用系统维护模式</span>
             <span class="setting-row-desc">开启后普通用户将被拦截到 /maintenance</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-maint-enabled">
             <input type="checkbox" id="a-maint-enabled">
             <span class="toggle-track"></span>
-          </span>
-        </label>
-        <label class="setting-row" for="a-maint-exempt">
+          </label>
+        </div>
+        <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">豁免管理员本人设备</span>
             <span class="setting-row-desc">维护期间管理员账号与其隧道、任务不受影响</span>
           </span>
-          <span class="toggle">
+          <label class="toggle" for="a-maint-exempt">
             <input type="checkbox" id="a-maint-exempt" checked>
             <span class="toggle-track"></span>
-          </span>
-        </label>
+          </label>
+        </div>
       </div>
       <div class="settings-grid two">
         <div class="settings-field">

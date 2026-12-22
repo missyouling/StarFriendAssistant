@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -311,6 +311,15 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS chat_messages_room ON chat_messages(room_key, id);
 CREATE INDEX IF NOT EXISTS chat_messages_created ON chat_messages(created_at);
+
+-- Gate 14G v14：管理员删除一级规则异常标签后的忽略记录（当前触发窗口内不再重复出现）
+CREATE TABLE IF NOT EXISTS tag_dismissals (
+    user_id      INTEGER NOT NULL,
+    tag_key      TEXT    NOT NULL,
+    dismissed_at INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    PRIMARY KEY (user_id, tag_key)
+);
 
 CREATE TABLE IF NOT EXISTS chat_read_state (
     user_id          INTEGER NOT NULL,

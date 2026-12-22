@@ -156,14 +156,13 @@ def test_settings_page_unbind_is_bottom_fullwidth_standalone():
     assert "AlertDialog.show({" in src and "title: '解除隧道绑定'" in src
     assert "value: '确认解除'" in src and "value: '取消'" in src
     assert "this.onUnbind();" in src
-    # 独立通栏：在 Scroll 之外、最底部、全宽 100%
-    scroll_end = src.index("      // Gate 10E：最底部独立通栏全宽「解除隧道绑定」按钮")
-    assert scroll_end > src.index(".layoutWeight(1)")
-    tail = src[scroll_end:]
-    assert ".width('100%')" in tail and ".height(48)" in tail
-    assert "if (this.bound) {" in tail
-    # 不在任何卡片内：该区块后面不再出现 border-radius 卡片包装（按钮自身 border-radius 允许）
-    assert "borderRadius(Radius.card)" not in tail
+    # Gate 14G：解除隧道绑定移入 Scroll 内容最下方（不再吸底遮挡），全宽 100% 通栏
+    idx = src.index("Text('解除隧道绑定')")
+    assert idx < src.index(".scrollBar(BarState.Off)")
+    seg = src[max(0, idx - 260):idx + 520]
+    assert "if (this.bound) {" in seg
+    assert ".width('100%')" in seg and ".height(48)" in seg
+    assert "borderRadius(Radius.card)" not in seg
 
 
 def test_index_back_returns_immediately_and_toggles_theme():

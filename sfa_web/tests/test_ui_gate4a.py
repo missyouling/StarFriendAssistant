@@ -127,7 +127,7 @@ def test_farm_page_carries_all_retained_controls(client, helpers):
     _login(client, helpers)
     body = client.get("/app/farm").text
     for control in ('id="f-crop"', 'id="f-minutes"', 'id="f-interval"', 'id="f-scroll"',
-                    'id="f-custom"', 'id="btn-capture"', 'id="f-order-scroll"',
+                    'id="f-order-scroll"',
                     'id="f-order-interval"', 'id="o-order-auto"',
                     'id="o-device-batch"', 'id="o-auto-open"', 'id="o-auto-recover"',
                     'id="o-close-star"', 'id="o-slow-mode"', 'id="btn-toggle"', 'id="live"'):

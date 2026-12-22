@@ -745,6 +745,36 @@ async def admin_unban_user(request: Request, user_id: int):
     return ok(**result, msg="已启封该用户")
 
 
+class TagRemoveIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str = Field(default="rule", pattern="^(ai|rule)$")
+    key: str = Field(default="", max_length=64)
+    label: str = Field(default="", max_length=64)
+
+
+@router.delete("/admin/users/{user_id}/tags")
+async def admin_remove_user_tag(request: Request, user_id: int, body: TagRemoveIn):
+    """Gate 14G：管理员删除用户异常标签（AI 标签持久移除 / 规则标签按窗口持久忽略）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    row = db.q1("SELECT id FROM users WHERE id = ?", (int(user_id),))
+    if not row:
+        return fail("用户不存在", 404)
+    if body.kind == "ai":
+        removed = await asyncio.to_thread(anomaly.remove_ai_tag, user_id, body.label or body.key)
+        if not removed:
+            return fail("该 AI 标签不存在或已被移除", 404)
+        return ok(kind="ai", label=body.label or body.key, msg="已删除 AI 标签")
+    removed_rule = await asyncio.to_thread(anomaly.dismiss_rule_tag, user_id, body.key)
+    if not removed_rule:
+        return fail("规则标签不存在", 400)
+    return ok(kind="rule", key=body.key, msg="已删除异常标签")
+
+
 @router.post("/admin/users/{user_id}/ai-diagnose")
 async def admin_ai_diagnose(request: Request, user_id: int, force: bool = False):
     """二级 AI 异常诊断：复用系统设置的大模型 API，结果缓存落库；未配置时优雅提示。"""

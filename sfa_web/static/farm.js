@@ -116,7 +116,7 @@
     }
     var isCustom = opt.value === customLabel;
     syncCustomInput();
-    if (isCustom) { $('f-custom').focus(); }
+    if (isCustom && $('f-custom')) { $('f-custom').focus(); }
     save();
   }
 
@@ -133,7 +133,7 @@
     $('f-order-scroll').value = v.order_scroll_speed || 500;
     $('f-order-interval').value = v.order_interval_ms || 600;
     $('o-order-auto').checked = v.order_auto_submit !== false;
-    $('f-custom').value = v.custom_name || '';
+    if ($('f-custom')) { $('f-custom').value = v.custom_name || ''; }
     syncCustomInput();
     $('o-device-batch').checked = v.device_batch !== false;
     $('o-auto-open').checked = v.auto_open !== false;
@@ -156,7 +156,6 @@
       order_scroll_speed: num('f-order-scroll', 500),
       order_interval_ms: num('f-order-interval', 600),
       order_auto_submit: $('o-order-auto').checked,
-      custom_name: $('f-custom').value.trim(),
       device_batch: $('o-device-batch').checked,
       auto_open: $('o-auto-open').checked,
       auto_recover: $('o-auto-recover').checked,
@@ -467,11 +466,12 @@
   /* ---------------------------------------------------------------- 初始化 */
   document.addEventListener('DOMContentLoaded', function () {
     $('f-crop').addEventListener('change', onCropChange);
-    ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-order-interval',
-     'f-custom'].forEach(function (id) {
-      $(id).addEventListener('change', function () { save(); });
-      // Gate 9C：输入框失焦（blur）即自动静默保存，与 App 设置一致
-      $(id).addEventListener('blur', function () { save(); });
+    // Gate 14G：自定义作物名称已迁至「识别与定位管理」，此处仅保留种植参数输入
+    ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-order-interval'].forEach(function (id) {
+      var el = $(id);
+      if (!el) { return; }
+      el.addEventListener('change', function () { save(); });
+      el.addEventListener('blur', function () { save(); });
     });
     // Gate 11B：在自定义名称框直接输入新品种名时，自动把循环作物切到「自定义作物」
     if ($('f-custom')) {
@@ -504,7 +504,7 @@
     applyVlmGate(false);
 
     $('btn-toggle').addEventListener('click', toggleRun);
-    $('btn-capture').addEventListener('click', captureSeed);
+    if ($('btn-capture')) { $('btn-capture').addEventListener('click', captureSeed); }
     $('btn-view-seed').addEventListener('click', function () {
       if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }
     });

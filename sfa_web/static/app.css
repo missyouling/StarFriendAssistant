@@ -5284,3 +5284,35 @@ body.maint-body {
 @media (prefers-reduced-motion: reduce) {
   .maint-badge-dot { animation: none; }
 }
+
+
+/* ==========================================================================
+   Gate 14G · 标签删除按钮 / 聊天空白收起提示 / Apple Token 复用
+   ========================================================================== */
+.tag-pill { display: inline-flex; align-items: center; gap: 3px; padding-right: 4px; }
+.tag-pill .tag-x {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: .62;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color .14s ease, opacity .14s ease, color .14s ease;
+}
+.tag-pill .tag-x:hover { opacity: 1; background: color-mix(in srgb, currentColor 18%, transparent); }
+.tag-pill .tag-x:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* Gate 14G：开关行不再整行可点，仅右侧 Toggle 本体切换；保留原有排版 */
+.setting-row { cursor: default; }
+.setting-row.disabled { cursor: not-allowed; }
+.toggle[draggable="false"] { -webkit-user-drag: none; }

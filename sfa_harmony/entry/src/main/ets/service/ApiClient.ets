@@ -316,6 +316,12 @@ export class ApiClient {
     return JSON.parse(text) as LogsResponse;
   }
 
+  /** Gate 14G：真正清空服务端 500 条全局循环日志（Web 与 App 共用同一接口）。 */
+  async clearLogs(): Promise<LogsResponse> {
+    const text: string = await this.request('/api/v1/logs/clear', http.RequestMethod.POST, '{}');
+    return JSON.parse(text) as LogsResponse;
+  }
+
   async unbind(): Promise<void> {
     try {
       await this.request('/api/v1/unbind', http.RequestMethod.POST, '{}');

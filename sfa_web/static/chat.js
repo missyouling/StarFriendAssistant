@@ -842,6 +842,8 @@
   function cardBadges(c) {
     var parts = [];
     parts.push('<span class="badge ' + (c.is_admin ? 'gold' : '') + '">' + esc(c.role_label || '') + '</span>');
+    // Gate 14G：普通用户视角卡片仅保留头像 / 昵称 / 角色徽章 / 加入天数
+    if (!c.viewer_is_admin) { return parts.join(''); }
     parts.push('<span class="badge client-badge ' + esc(c.client_kind || 'none') + '">' +
       esc(c.client_label || '未绑定') + '</span>');
     if (c.online) {
@@ -861,8 +863,6 @@
       '<div class="chat-card-sub">' + cardBadges(c) + '</div></div></div>';
     html += '<div class="chat-card-meta">' +
       '<div><span>加入天数</span><b>' + Number(c.joined_days || 1) + ' 天</b></div>' +
-      (c.is_admin_viewer ? '' :
-        '<div><span>当前会话</span><b>' + (isGroupRoom() ? '群聊' : '私聊') + '</b></div>') +
     '</div>';
     if (c.viewer_is_admin) {
       html += '<div class="chat-card-meta">' +
@@ -906,6 +906,21 @@
     return html;
   }
 
+  /** Gate 14G：名片默认居中于聊天主窗口（#chatMain），并在窗口尺寸变化时跟随。 */
+  function positionMemberCard() {
+    var card = $('chatMemberCard');
+    if (!card || card.hidden) { return; }
+    var main = $('chatMain');
+    var rect = main && main.getBoundingClientRect ? main.getBoundingClientRect() : null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      card.style.left = '50%';
+      card.style.top = '50%';
+      return;
+    }
+    card.style.left = Math.round(rect.left + rect.width / 2) + 'px';
+    card.style.top = Math.round(rect.top + rect.height / 2) + 'px';
+  }
+
   function paintMemberCard() {
     var body = $('chatMemberCardBody');
     if (body) { body.innerHTML = memberCardHtml(state.card); }
@@ -924,6 +939,7 @@
     }
     card.hidden = false;
     mask.hidden = false;
+    positionMemberCard();
     var url = '/api/v1/chat/member-card/' + encodeURIComponent(id);
     if (state.room) { url += '?room=' + encodeURIComponent(state.room); }
     api(url).then(function (r) {
@@ -1208,6 +1224,14 @@
       });
     }
     if ($('chatMemberCardMask')) { $('chatMemberCardMask').addEventListener('click', closeMemberCard); }
+    window.addEventListener('resize', positionMemberCard);
+    // Gate 14G：打开群成员抽屉后，点击聊天消息区或抽屉外部任意空白区域自动收起
+    document.addEventListener('click', function (ev) {
+      if (!state.membersOpen) { return; }
+      var t = ev.target;
+      if (t && t.closest && (t.closest('#chatMembers') || t.closest('#chatMembersBtn'))) { return; }
+      setMembersOpen(false, false);
+    });
     if ($('chatMemberCardClose')) { $('chatMemberCardClose').addEventListener('click', closeMemberCard); }
     var cardBody = $('chatMemberCardBody');
     if (cardBody) { cardBody.addEventListener('click', handleCardAction); }

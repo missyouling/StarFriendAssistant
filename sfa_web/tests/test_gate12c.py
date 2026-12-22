@@ -158,9 +158,9 @@ def test_cold_start_window_icon_transparent_and_bg_aligned():
 def test_version_0_2_17_and_zero_regression_baselines():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
-    # Gate 13D：版本号随发版递增（当前 0.2.18 / 1000019）
-    assert app["app"]["versionCode"] == 1000019
-    assert app["app"]["versionName"] == "0.2.18"
+    # Gate 13D：版本号随发版递增（当前 0.2.19 / 1000020）
+    assert app["app"]["versionCode"] == 1000020
+    assert app["app"]["versionName"] == "0.2.19"
     assert app["app"]["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest

@@ -712,6 +712,17 @@ async def logs(request: Request, cursor: int = 0, limit: int = 200):
     return ok(**payload)
 
 
+@router.post("/logs/clear")
+async def logs_clear(request: Request):
+    """Gate 14G：真正清空当前用户的全局运行日志（Web 与 App 共用）。"""
+    deps.browser_guard(request)
+    user = deps.actor_user(request)
+    payload = _tasks(request).clear_logs(user["id"])
+    db.audit("logs.clear", actor_type="user", actor_id=user["id"],
+             ip=security.client_ip(request))
+    return ok(**payload)
+
+
 @router.get("/logs/stream")
 async def logs_stream(request: Request, cursor: int = 0):
     """SSE 日志流。

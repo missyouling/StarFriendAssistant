@@ -173,6 +173,7 @@ def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
         devices.setdefault(int(row["user_id"]), row)
     direct, downstream = _fission_counts()
     metrics_map = _batch_metrics(moment)
+    dismissed_map = anomaly.active_dismissals_map(now=moment)
     items: list[dict[str, Any]] = []
     summary = {"total": len(rows), "online": 0, "anomaly": 0, "banned": 0}
     for row in rows:
@@ -182,7 +183,8 @@ def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
         badge = _client_badge(channel)
         online = _is_online(device)
         ban = moderation.ban_info(row, now=moment)
-        tags = anomaly.rule_tags_from_metrics(metrics_map.get(uid) or {"user_id": uid})
+        tags = anomaly.rule_tags_from_metrics(metrics_map.get(uid) or {"user_id": uid},
+                                               dismissed=dismissed_map.get(uid))
         cached = anomaly.cached_ai(uid, now=moment)
         ai_tags = list((cached or {}).get("tags") or [])
         duration = _duration_now(uid)

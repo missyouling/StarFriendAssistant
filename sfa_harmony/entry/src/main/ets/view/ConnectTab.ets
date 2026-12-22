@@ -4,7 +4,7 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
 import {
-  CfPayload, CfSample, CfSnapshot, HeartbeatPoint, Metrics, ServerMetricPoint, TunnelParams,
+  CfPayload, CfSample, CfSnapshot, Metrics, ServerMetricPoint, TunnelParams,
   TunnelPhase, TunnelSnapshot, cfSamplesOf, cfValue,
 } from '../model/Models';
 import { ApiClient, ApiGuard } from '../service/ApiClient';
@@ -159,10 +159,6 @@ export struct ConnectTab {
   private reportedDown: number = 0;
   private reportedOnlineSec: number = 0;
   private cpuHist: number[] = [];
-  /** 心跳延迟条（Gate 7C）：最近 40 次 {ok, rtt_ms, level}，与 Web 端同源。 */
-  @State private heartbeatBars: HeartbeatPoint[] = [];
-  @State private lastRttMs: number = 0;
-  @State private heartbeatUptimePct: number = 100;
   /** Gate 10D：顶部任务状态条每秒倒计时文案（resume_waiting / wake_at 驱动）。 */
   @State private taskStripText: string = '';
   @State private taskStripWarn: boolean = false;
@@ -325,15 +321,37 @@ export struct ConnectTab {
     return cfValue(load[index]);
   }
 
-  private cfBestPingText(): string {
+  /** 单个运营商当前延迟：优先快照 ping（数值型），否则回退到历史序列最近一个有效采样。 */
+  private cfPingCurrent(which: number): number {
     const ping = this.cfSnap.ping;
-    let best: number = -1;
     if (ping !== undefined && ping !== null) {
-      const values: number[] = [cfValue(ping.ct), cfValue(ping.cu), cfValue(ping.cm), cfValue(ping.bd)];
-      for (let i = 0; i < values.length; i++) {
-        if (values[i] >= 0 && (best < 0 || values[i] < best)) {
-          best = values[i];
-        }
+      let raw: number = -1;
+      if (which === 0) { raw = ping.ct; }
+      else if (which === 1) { raw = ping.cu; }
+      else if (which === 2) { raw = ping.cm; }
+      else { raw = ping.bd; }
+      const fromSnap: number = cfValue(raw);
+      if (fromSnap >= 0) {
+        return fromSnap;
+      }
+    }
+    for (let i = this.cfSamples.length - 1; i >= 0; i--) {
+      const fromHist: number = this.sampleValue(this.cfSamples[i], which);
+      if (fromHist >= 0) {
+        return fromHist;
+      }
+    }
+    return -1;
+  }
+
+  /** Gate 14G：节点网络卡片主值 —— 四网已有数据时展示当前最优延迟汇总。 */
+  private cfBestPingText(): string {
+    const values: number[] = [this.cfPingCurrent(0), this.cfPingCurrent(1),
+      this.cfPingCurrent(2), this.cfPingCurrent(3)];
+    let best: number = -1;
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] >= 0 && (best < 0 || values[i] < best)) {
+        best = values[i];
       }
     }
     if (best < 0) {
@@ -954,16 +972,6 @@ export struct ConnectTab {
     if (cpu.length > 0) {
       this.cpuHist = cpu;
     }
-    // 心跳延迟条（Gate 7C）：服务端 heartbeat_history 与 Web 端完全同源
-    const beats: HeartbeatPoint[] = m.heartbeat_history || [];
-    const safeBeats: HeartbeatPoint[] = [];
-    const beatStart: number = beats.length > 40 ? beats.length - 40 : 0;
-    for (let i = beatStart; i < beats.length; i++) {
-      safeBeats.push(beats[i]);
-    }
-    this.heartbeatBars = safeBeats;
-    this.lastRttMs = m.last_rtt_ms > 0 ? m.last_rtt_ms : this.lastPingRtt;
-    this.heartbeatUptimePct = m.heartbeat_uptime_pct;
     this.recomputeTotals();
     this.drawChart();
   }
@@ -1361,41 +1369,6 @@ export struct ConnectTab {
 
   private tunnelRunning(): boolean {
     return this.phase === TunnelPhase.RUNNING || this.phase === TunnelPhase.STARTING;
-  }
-
-  /** 心跳竖条颜色：绿=正常低延迟，黄=高延迟/抖动，红=超时/断连。 */
-  private barColor(item: HeartbeatPoint): string {
-    if (!item.ok || item.level === 'down') {
-      return Color2.danger;
-    }
-    if (item.level === 'warn') {
-      return Color2.warn;
-    }
-    if (item.rtt_ms > 1200) {
-      return Color2.danger;
-    }
-    if (item.rtt_ms > 350) {
-      return Color2.warn;
-    }
-    return Color2.ok;
-  }
-
-  /** 竖条高度：延迟越高条越矮（Uptime Kuma 风格），最低 6，最高 22。 */
-  private barHeight(item: HeartbeatPoint): number {
-    if (!item.ok || item.level === 'down') {
-      return 8;
-    }
-    const rtt: number = item.rtt_ms;
-    if (rtt <= 0) {
-      return 20;
-    }
-    if (rtt <= 350) {
-      return 22;
-    }
-    if (rtt <= 1200) {
-      return 16;
-    }
-    return 10;
   }
 
   build() {
@@ -1815,16 +1788,17 @@ export struct ConnectTab {
               .backgroundColor(Color2.raised)
               .border({ width: 1, color: Color2.hairline })
 
-              Column({ space: 2 }) {
-                Row({ space: 4 }) {
-                  Text('隧道流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                  Text('下行流量').fontSize(10).fontColor(Color2.labelTertiary)
-                }
-                .width('100%')
+              Column({ space: 3 }) {
+                Text('隧道流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.sessionDownText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
-                Text('累计流量').fontSize(10).fontColor(Color2.labelTertiary)
+                Row({ space: 4 }) {
+                  Text('下行流量').fontSize(10).fontColor(Color2.labelTertiary)
+                  Text('/').fontSize(10).fontColor(Color2.labelTertiary)
+                  Text('累计流量').fontSize(10).fontColor(Color2.labelTertiary)
+                }
+                .width('100%')
                 Text(this.bytesText(this.totalDownBytes))
                   .fontSize(10).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
@@ -1889,42 +1863,6 @@ export struct ConnectTab {
             }
             .width('100%')
 
-            Divider().color(Color2.separator)
-
-            // Uptime Kuma 风格延迟心跳条（Gate 7C 保留）
-            Row() {
-              Text('延迟心跳').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-              Blank()
-              Text(this.lastRttMs > 0 ? ('RTT ' + this.lastRttMs + ' ms') : 'RTT -- ms')
-                .fontSize(Type.micro).fontColor(Color2.labelSecondary)
-                .fontFeature('"tnum" on')
-              Text('  在线率 ' + this.heartbeatUptimePct.toFixed(1) + '%')
-                .fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                .fontFeature('"tnum" on')
-            }
-            .width('100%')
-
-            Row({ space: 2 }) {
-              if (this.heartbeatBars.length === 0) {
-                Text('暂无心跳采样，连接后自动生成')
-                  .fontSize(Type.micro).fontColor(Color2.labelTertiary)
-              } else {
-                ForEach(this.heartbeatBars, (item: HeartbeatPoint, index: number) => {
-                  Column()
-                    .layoutWeight(1)
-                    .height(this.barHeight(item))
-                    .borderRadius(1.5)
-                    .backgroundColor(this.barColor(item))
-                    .opacity(0.92)
-                }, (item: HeartbeatPoint, index: number) => index.toString() + '_' + item.at.toString())
-              }
-            }
-            .width('100%')
-            .height(30)
-            .alignItems(VerticalAlign.Bottom)
-            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-            .borderRadius(Radius.field)
-            .backgroundColor(Color2.raised)
           }
           .width('100%')
           .padding(Space.x4)

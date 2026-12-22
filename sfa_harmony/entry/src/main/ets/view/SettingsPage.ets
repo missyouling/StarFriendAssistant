@@ -12,6 +12,32 @@ import { UserSettings, UserSettingsView } from '../model/Models';
  *  - 最底部独立通栏全宽「解除隧道绑定」按钮（不在任何卡片内，柔和危险色风格 + 二次确认弹窗），
  *    确认后由上层调用服务端解绑、停隧道与保活、置 desired_tunnel_on=false、清除本地凭证。
  */
+/** Gate 14G：独立开关行组件（@Prop 随父 @State 变化刷新，修复异步加载服务端偏好后开关停在默认值）。 */
+@Component
+struct SettingToggleRow {
+  label: string = '';
+  hint: string = '';
+  @Prop checked: boolean = false;
+  onChange: (value: boolean) => void = () => {};
+
+  build() {
+    Row({ space: Space.x3 }) {
+      Column({ space: 2 }) {
+        Text(this.label).fontSize(Type.body).fontColor(Color2.label)
+        Text(this.hint).fontSize(Type.micro).fontColor(Color2.labelTertiary)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Toggle({ type: ToggleType.Switch, isOn: this.checked })
+        .selectedColor(Color2.accent)
+        .onChange((value: boolean) => { this.onChange(value); })
+    }
+    .width('100%')
+    .padding({ left: Space.x4, right: Space.x4, top: Space.x3, bottom: Space.x3 })
+  }
+}
+
 @Component
 export struct SettingsPage {
   @Link hostIp: string;
@@ -196,7 +222,7 @@ export struct SettingsPage {
                   this.port = value.replace(/[^0-9]/g, '').slice(0, 5);
                 })
 
-              Text('鸿蒙「无线调试」显示的是宿主机地址，端口默认 42555，修改后返回自动重启隧道。')
+              Text('无线调试端口默认 42555，修改后返回会自动重启隧道。')
                 .fontSize(Type.micro)
                 .fontColor(Color2.labelTertiary)
                 .width('100%')
@@ -213,22 +239,34 @@ export struct SettingsPage {
           Column({ space: Space.x2 }) {
             this.GroupLabel('后台保活与自动重连')
             Column() {
-              this.ToggleRow('音频长任务保活', 'AVSession + 8kHz 底噪流，息屏不掉线',
-                this.keepAliveAudio, (value: boolean) => {
+              SettingToggleRow({
+              label: '音频长任务保活',
+              hint: '维持后台音频会话，息屏不断连',
+              checked: this.keepAliveAudio,
+              onChange: (value: boolean) => {
                   this.keepAliveAudio = value;
                   this.onKeepAliveChange(value, this.keepAliveLocation);
-                })
+                }
+              })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              this.ToggleRow('定位长任务保活', '不打断视频；仅维持长任务，不读取坐标',
-                this.keepAliveLocation, (value: boolean) => {
+              SettingToggleRow({
+              label: '定位长任务保活',
+              hint: '仅模糊定位维持长任务',
+              checked: this.keepAliveLocation,
+              onChange: (value: boolean) => {
                   this.keepAliveLocation = value;
                   this.onKeepAliveChange(this.keepAliveAudio, value);
-                })
+                }
+              })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              this.ToggleRow('自动重连隧道', '断网或切网后自动恢复',
-                this.autoReconnect, (value: boolean) => {
+              SettingToggleRow({
+              label: '自动重连隧道',
+              hint: '断网或切网后自动恢复',
+              checked: this.autoReconnect,
+              onChange: (value: boolean) => {
                   this.autoReconnect = value;
-                })
+                }
+              })
             }
             .width('100%')
             .borderRadius(Radius.card)
@@ -241,35 +279,55 @@ export struct SettingsPage {
           Column({ space: Space.x2 }) {
             this.GroupLabel('邮件通知')
             Column() {
-              this.ToggleRow('系统维护通知', '系统开启或结束维护时通知（默认开启）',
-                this.notifyMaintenance, (value: boolean) => {
+              SettingToggleRow({
+              label: '系统维护通知',
+              hint: '系统开启或结束维护时通知（默认开启）',
+              checked: this.notifyMaintenance,
+              onChange: (value: boolean) => {
                   this.notifyMaintenance = value;
                   this.saveFlag('notify_maintenance', value);
-                })
+                }
+              })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              this.ToggleRow('任务完成报告', '每轮种植/订单任务完成后的执行报告',
-                this.notifyTaskReport, (value: boolean) => {
+              SettingToggleRow({
+              label: '任务完成报告',
+              hint: '每轮种植/订单任务完成后的执行报告',
+              checked: this.notifyTaskReport,
+              onChange: (value: boolean) => {
                   this.notifyTaskReport = value;
                   this.saveFlag('notify_task_report', value);
-                })
+                }
+              })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              this.ToggleRow('隧道离线告警', '隧道意外离线持续达到阈值时告警',
-                this.notifyTunnelOffline, (value: boolean) => {
+              SettingToggleRow({
+              label: '隧道离线告警',
+              hint: '隧道意外离线持续达到阈值时告警',
+              checked: this.notifyTunnelOffline,
+              onChange: (value: boolean) => {
                   this.notifyTunnelOffline = value;
                   this.saveFlag('notify_tunnel_offline', value);
-                })
+                }
+              })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              this.ToggleRow('隧道恢复上线', '离线后恢复上线时通知',
-                this.notifyTunnelOnline, (value: boolean) => {
+              SettingToggleRow({
+              label: '隧道恢复上线',
+              hint: '离线后恢复上线时通知',
+              checked: this.notifyTunnelOnline,
+              onChange: (value: boolean) => {
                   this.notifyTunnelOnline = value;
                   this.saveFlag('notify_tunnel_online', value);
-                })
+                }
+              })
               Divider().color(Color2.separator).margin({ left: Space.x4 })
-              this.ToggleRow('任务异常告警', '任务异常或自愈进入退避时告警',
-                this.notifyTaskError, (value: boolean) => {
+              SettingToggleRow({
+              label: '任务异常告警',
+              hint: '任务异常或自愈进入退避时告警',
+              checked: this.notifyTaskError,
+              onChange: (value: boolean) => {
                   this.notifyTaskError = value;
                   this.saveFlag('notify_task_error', value);
-                })
+                }
+              })
             }
             .width('100%')
             .borderRadius(Radius.card)
@@ -290,11 +348,15 @@ export struct SettingsPage {
           Column({ space: Space.x2 }) {
             this.GroupLabel('界面偏好')
             Column() {
-              this.ToggleRow('Web 侧边栏显示连接向导', '仅控制网页端侧边栏菜单；不影响 App 任何功能',
-                this.showOnboardingNav, (value: boolean) => {
+              SettingToggleRow({
+              label: 'Web 侧边栏显示连接向导',
+              hint: '仅控制网页端侧边栏菜单；不影响 App 任何功能',
+              checked: this.showOnboardingNav,
+              onChange: (value: boolean) => {
                   this.showOnboardingNav = value;
                   this.saveFlag('show_onboarding_nav', value);
-                })
+                }
+              })
             }
             .width('100%')
             .borderRadius(Radius.card)
@@ -311,31 +373,32 @@ export struct SettingsPage {
               .padding({ left: Space.x1 })
           }
 
-          Blank().height(Space.x2)
+          // Gate 14G：解除隧道绑定移入 Scroll 内容最下方，随页面自然滚动，不再吸底遮挡
+          if (this.bound) {
+            Text('解除隧道绑定')
+              .fontSize(Type.body)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color2.danger)
+              .textAlign(TextAlign.Center)
+              .width('100%')
+              .height(48)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.dangerSoft)
+              .border({ width: 1, color: Color2.hairline })
+              .accessibilityText('解除隧道绑定')
+              .onClick(() => { this.confirmUnbind(); })
+          }
+
+          Blank().height(Space.x4)
         }
         .width('100%')
-        .padding({ bottom: Space.x4 })
+        .padding({ bottom: Space.x8 })
       }
       .layoutWeight(1)
       .width('100%')
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
 
-      // Gate 10E：最底部独立通栏全宽「解除隧道绑定」按钮（不在任何卡片内，柔和危险色 + 二次确认）
-      if (this.bound) {
-        Text('解除隧道绑定')
-          .fontSize(Type.body)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Color2.danger)
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .height(48)
-          .borderRadius(Radius.field)
-          .backgroundColor(Color2.dangerSoft)
-          .border({ width: 1, color: Color2.hairline })
-          .accessibilityText('解除隧道绑定')
-          .onClick(() => { this.confirmUnbind(); })
-      }
     }
     .width('100%')
     .height('100%')
@@ -353,21 +416,5 @@ export struct SettingsPage {
       .padding({ left: Space.x1 })
   }
 
-  @Builder
-  ToggleRow(label: string, hint: string, checked: boolean, onChange: (value: boolean) => void) {
-    Row({ space: Space.x3 }) {
-      Column({ space: 2 }) {
-        Text(label).fontSize(Type.body).fontColor(Color2.label)
-        Text(hint).fontSize(Type.micro).fontColor(Color2.labelTertiary)
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
 
-      Toggle({ type: ToggleType.Switch, isOn: checked })
-        .selectedColor(Color2.accent)
-        .onChange((value: boolean) => { onChange(value); })
-    }
-    .width('100%')
-    .padding({ left: Space.x4, right: Space.x4, top: Space.x3, bottom: Space.x3 })
-  }
 }

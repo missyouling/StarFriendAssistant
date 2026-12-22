@@ -207,7 +207,7 @@ def test_app_logs_tab_circle_tool_buttons_and_card_without_toolbar():
     assert "AppIcon({ kind: kind, iconSize: 15" in tab
     assert "this.CircleTool(\n            this.autoScroll ? 'pause' : 'play'," in tab
     assert "this.CircleTool('copy', '复制日志', false, () => { this.copyLogs(); })" in tab
-    assert "this.CircleTool('trash', '清屏', false, () => { this.lines = []; })" in tab
+    assert "this.CircleTool('trash', '清空日志', false, () => { this.clearLogs(); })" in tab
     # 暂停态切换为继续/播放图标并带轻度高亮
     assert "this.autoScroll ? 'pause' : 'play'" in tab
     assert "active ? Color2.accentSoft : Color2.raised" in tab

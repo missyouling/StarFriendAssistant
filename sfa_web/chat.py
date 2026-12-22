@@ -244,7 +244,8 @@ def member_card(viewer: dict[str, Any], target_id: int, room_key: str = "") -> d
         "is_self": is_self,
         "viewer_is_admin": is_admin_viewer,
         "can_mention": bool(can_mention),
-        "can_dm": bool(is_admin_viewer and not is_self),
+        # Gate 14G：普通用户与管理员均可对未封禁的其他成员发起私聊；封禁 / 裂变树入口仅管理员
+        "can_dm": bool(not is_self and not moderation.is_banned(row)),
         "can_ban": bool(is_admin_viewer and not is_self and not is_admin),
     }
     if not is_admin_viewer:

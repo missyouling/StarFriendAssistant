@@ -184,7 +184,7 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
     # Gate 12B/13C：8 个水平设置行 Toggle（3 保活/重连 + 系统维护通知 + 4 邮件通知 + 界面显示）
-    rows = re.findall(r'class="setting-row" for="(u-[a-z0-9-]+)"', html)
+    rows = re.findall(r'<label class="toggle" for="(u-[a-z0-9-]+)"', html)
     assert rows == [
         "u-audio", "u-location", "u-reconnect",
         "u-notify-maintenance",
@@ -210,7 +210,7 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         assert head in admin_panel, f"系统设置缺少卡片 {head}"
     # Gate 12B/12E/14B/14D/13C：9 用户（含维护通知与界面显示）+ 5 管理 + CF 启用 + S3 启用 / Path-Style
     # + 系统维护模式开关 / 豁免管理员设备（共 19 个 Toggle Switch）
-    toggle_rows = re.findall(r'class="setting-row" for="([a-z0-9-]+)"', html)
+    toggle_rows = re.findall(r'<label class="toggle" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-audio", "u-location", "u-reconnect",
         "u-notify-maintenance",

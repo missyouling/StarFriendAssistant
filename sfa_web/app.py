@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import adapter, config, db, events
+from . import adapter, config, db, events, log_ring
 from .adapter.core import farm_assets
 from .adapter.runner import TaskManager
 from .routes import (
@@ -136,6 +136,8 @@ def create_app(**overrides: Any) -> FastAPI:
             uid, {"type": "task", "action": evt, "source": "runner"}),
     )
     _current_tasks = app.state.tasks
+    # Gate 14G：为任务管理器挂载每用户 500 条全局循环日志（不改冻结 adapter）
+    log_ring.attach_task_manager(app.state.tasks, cfg.data_dir / "users")
     # Gate 13B：首次启动或数据库无管理员密码时，用 .env 的 ADMIN_EMAIL / ADMIN_PASSWORD 初始化
     # （数据库已有管理员密码时绝不被 .env 覆盖）
     try:

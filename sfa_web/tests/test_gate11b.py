@@ -224,20 +224,19 @@ def test_status_page_frp_channel_release_not_applicable(client, helpers):
 # ================================================================ 4) 自动种植自定义作物
 def test_farm_custom_crop_input_editable_and_order_hint(client, helpers):
     _register(client, helpers, "g11b-farm@example.com", bind=True)
-    html = client.get("/app/farm").text
-    # 输入框不再带 disabled，且有明确操作顺序提示
+    # Gate 14G：自定义作物名称与播种图标统一迁入「识别与定位管理」页
+    html = client.get("/app/recognition").text
     tag = re.search(r'<input[^>]*id="f-custom"[^>]*>', html).group(0)
     assert "disabled" not in tag
     assert "先输入名称再采集" in html
-    js = _static("farm.js")
-    # 不再永久置灰：syncCustomInput 强制可编辑
-    assert "syncCustomInput" in js
-    assert "el.disabled = false" in js
-    assert "$('f-custom').disabled = !isCustom" not in js
-    assert "$('f-custom').disabled = (v.crop !== customLabel)" not in js
-    # 输入名称自动切到自定义作物 + 采集前校验名称
-    assert "请先输入自定义作物名称，再采集播种图标" in js
-    assert "sel.value = customLabel" in js
+    js = _static("recognition.js")
+    assert "f-custom" in js and "自定义作物名称" in _template("recognition.html")
+    farm_js = _static("farm.js")
+    assert "syncCustomInput" in farm_js and "el.disabled = false" in farm_js
+    assert "$('f-custom').disabled = !isCustom" not in farm_js
+    assert "$('f-custom').disabled = (v.crop !== customLabel)" not in farm_js
+    # 识别页输入名称自动切到自定义作物并保存
+    assert "sel.value = customLabel" in js and "custom_name: name" in js
     cal = _static("calibrate.js")
     assert "请先输入自定义作物名称，再采集播种图标" in cal
     assert "display = customName" in cal
@@ -373,10 +372,10 @@ def test_settings_frp_keepalive_disabled_and_debug_tooltip(client, helpers):
     for token in ("applyChannelAdaptation", "channel === 'frp'", "el.disabled = isFrp",
                   "u-audio", "u-location"):
         assert token in js, f"settings.js 缺少 frp 保活适配 {token}"
-    # 调试连接标题旁 ? 悬停提示（含无线调试端口与 127.0.0.1 说明）
-    tip = re.search(r'<h3>调试连接<i class="q" data-tip="([^"]+)"', html).group(1)
-    for token in ("设置 → 开发者选项 → 无线调试", "127.0.0.1", "5G 蜂窝数据时会导致隧道断开"):
-        assert token in tip, f"调试连接 ? 气泡缺少 {token}"
+    # Gate 14G：调试连接标题的冗余 ? 提示已移除，说明信息仅保留下方字段副文案
+    assert '<h3>调试连接</h3>' in html
+    assert 'class="q"' not in html
+    assert "127.0.0.1" in html
 
 
 def test_q_tooltip_is_instant_without_native_title_delay():
@@ -384,11 +383,11 @@ def test_q_tooltip_is_instant_without_native_title_delay():
     for token in ("q-tip", "mouseover", "mouseout", "focusin", "focusout",
                   "data-tip", "removeAttribute('title')", "placeTip", "hideTip"):
         assert token in js, f"site-ui.js 缺少即时气泡逻辑 {token}"
-    # 模板中的 ? 图标不再依赖浏览器原生 title（约 1 秒延迟）
+    # Gate 14G：farm / settings 中与副文案重复的 ? 图标与冗余 data-tip 全部移除
     for name in ("farm.html", "settings.html"):
         body = _template(name)
-        assert 'class="q" title=' not in body, f"{name} 仍用原生 title 延迟气泡"
-        assert body.count('class="q" data-tip=') >= 6
+        assert 'class="q"' not in body, f"{name} 仍存在 ? 图标"
+        assert "data-tip" not in body, f"{name} 仍存在冗余 data-tip"
     css = _static("app.css")
     assert ".q-tip" in css and ".q-tip.show" in css
 
