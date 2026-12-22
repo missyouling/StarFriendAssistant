@@ -3854,6 +3854,33 @@ a.btn:hover { text-decoration: none; }
   border: 1px solid var(--divider);
   color: var(--label-tertiary);
 }
+
+/* Gate 15A：会话列表 / 成员栏在线绿点（Apple Token，无硬编码灰阶） */
+.chat-room-avatar-wrap { position: relative; flex: none; display: inline-flex; }
+.chat-room-dot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  box-sizing: content-box;
+  background: var(--line-strong);
+}
+.chat-room-dot.on { background: var(--ok); }
+.chat-room-dot.off { background: var(--line-strong); }
+.chat-room.offline .chat-room-name { color: var(--label-secondary); }
+.chat-member.offline .chat-member-name { color: var(--label-secondary); }
+.chat-member-dot {
+  flex: none;
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.chat-member-dot.on { background: var(--ok); }
 .chat-banned-tag, .chat-admin-tag {
   flex: none;
   font-size: 10px;

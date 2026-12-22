@@ -332,8 +332,8 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
 # ================================================================ 6) 鸿蒙 v0.2.19：状态页 / 设置页 / 日志
 def test_harmony_v0_2_19_status_settings_and_logs():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
-    # Gate 14I：升版 v0.2.20 (1000021)
-    assert app["versionName"] == "0.2.20" and app["versionCode"] == 1000021
+    # Gate 14I：升版 v0.2.21 (1000022)
+    assert app["versionName"] == "0.2.21" and app["versionCode"] == 1000022
     assert app["bundleName"] == "com.mozuiapp.sfa"
 
     connect = _text(ETS / "view" / "ConnectTab.ets")

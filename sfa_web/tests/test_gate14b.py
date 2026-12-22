@@ -413,22 +413,22 @@ def test_chat_rooms_tree_members_and_permissions(client, helpers):
     assert set(chat.tree_members(child_id)) == {child_id, grand_id}
     assert chat.tree_members(grand_id) == [grand_id]
 
-    # 普通用户（child，有下级）会话顺序：联系管理员 → 星空交流总群 → 我的星空群 → 上级群
+    # Gate 15A 统一排序：群聊置顶区（星空交流总群 → 我的星空群 → 上级群）在前，私聊（联系管理员）在后
     child_client = _client_as(client.app, "g14b-chat-child@example.com")
     rooms = child_client.get("/api/v1/chat/rooms").json()
     assert rooms["ok"] is True
     kinds = [(r["kind"], r["room_key"]) for r in rooms["rooms"]]
-    assert kinds[0] == ("dm", chat.dm_room(child_id))
-    assert rooms["rooms"][0]["name"] == "联系管理员"
-    assert kinds[1] == ("global", chat.GLOBAL_ROOM)
-    assert rooms["rooms"][1]["name"] == "星空交流总群"
-    assert kinds[2] == ("tree", chat.tree_room(child_id))
-    assert "我的星空群" in rooms["rooms"][2]["name"]
-    assert rooms["rooms"][2]["member_count"] == 2
+    assert kinds[0] == ("global", chat.GLOBAL_ROOM)
+    assert rooms["rooms"][0]["name"] == "星空交流总群"
+    assert kinds[1] == ("tree", chat.tree_room(child_id))
+    assert "我的星空群" in rooms["rooms"][1]["name"]
+    assert rooms["rooms"][1]["member_count"] == 2
+    assert ("dm", chat.dm_room(child_id)) == kinds[-1]
+    assert rooms["rooms"][-1]["name"] == "联系管理员"
     # 上级群：child 也能进入 owner 的裂变群，越顶端群人数越多
     assert ("tree", chat.tree_room(owner_id)) in kinds
     owner_room = next(r for r in rooms["rooms"] if r["room_key"] == chat.tree_room(owner_id))
-    assert owner_room["member_count"] == 3 and owner_room["member_count"] > rooms["rooms"][2]["member_count"]
+    assert owner_room["member_count"] == 3 and owner_room["member_count"] > rooms["rooms"][1]["member_count"]
     # 普通用户视角不泄露任何邮箱
     raw = json.dumps(rooms, ensure_ascii=False)
     assert "@example.com" not in raw

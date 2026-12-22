@@ -15,10 +15,11 @@ import { AppLifecycle } from '../service/AppLifecycle';
 import { Metrics, TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
-import { CollectTab } from '../view/CollectTab';
+import { ChatTab, KEY_CHAT_ACTIVE_ROOM } from '../view/ChatTab';
 import { LogsTab } from '../view/LogsTab';
 import { SettingsPage } from '../view/SettingsPage';
 import { AppIcon } from '../view/Icons';
+import { ChatService, KEY_CHAT_UNREAD, KEY_CHAT_OPEN_ROOM } from '../service/ChatService';
 
 /**
  * 三段式外壳：顶栏（各页自带） + 内容（layoutWeight 1） + 底部 Tab。
@@ -66,6 +67,10 @@ struct Index {
   @StorageProp(KEY_GATE_MESSAGE) private gateMessage: string = '';
   @StorageProp(KEY_GATE_RESUME_TS) private gateResumeTs: number = 0;
   @State private gateBusy: boolean = false;
+  /** Gate 15A：聊天总未读（底部「聊天」Tab 红点角标，由 ChatService 写入 AppStorage）。 */
+  @StorageProp(KEY_CHAT_UNREAD) private chatUnread: number = 0;
+  /** Gate 15A：点击通知待打开的会话（通知点击 → 切到聊天 Tab 并打开对应会话）。 */
+  @StorageProp(KEY_CHAT_OPEN_ROOM) @Watch('onChatOpenRequested') private chatOpenRoom: string = '';
 
   private authRevokedListener: (code: string, message: string) => void =
     (code: string, message: string) => {
@@ -83,6 +88,10 @@ struct Index {
 
   aboutToAppear(): void {
     AppState.ensureDefaults();
+    // Gate 15A：聊天服务（独立文件，不触碰保活 / 隧道核心）；预先初始化 AppStorage 默认值
+    AppStorage.setOrCreate(KEY_CHAT_ACTIVE_ROOM, AppStorage.get<string>(KEY_CHAT_ACTIVE_ROOM) ?? '');
+    AppStorage.setOrCreate(KEY_CHAT_UNREAD, AppStorage.get<number>(KEY_CHAT_UNREAD) ?? 0);
+    ChatService.attach(getContext(this) as common.UIAbilityContext);
     this.loadSettings();
     TunnelWatchdog.onAuthRevoked(this.authRevokedListener);
     NetworkWatcher.start((available: boolean) => {
@@ -193,6 +202,15 @@ struct Index {
       this.handleSettingsBack();
       return true;
     }
+    // Gate 15A：聊天详情页打开时，系统返回键先回到会话列表
+    if (this.tab === 2) {
+      const active: string = AppStorage.get<string>(KEY_CHAT_ACTIVE_ROOM) ?? '';
+      if (active.length > 0) {
+        ChatService.setActiveRoom('');
+        AppStorage.setOrCreate(KEY_CHAT_ACTIVE_ROOM, '');
+        return true;
+      }
+    }
     return false;
   }
 
@@ -234,6 +252,19 @@ struct Index {
     this.syncWatchdogConfig();
     // Gate 8A/10D：已绑定且期望在线时，自动拉起隧道与已勾选的保活模式
     await this.autoStartTunnel();
+    // Gate 15A：已绑定则启动聊天 WebSocket（后台常驻、断线自动重连；与隧道 / 保活完全独立）
+    if (this.bound) {
+      ChatService.start().catch((error: Object) => {
+        // 未登录或网络异常：静默等待下一次进入聊天 Tab 再试
+      });
+    }
+  }
+
+  /** Gate 15A：通知点击 → 切到「聊天」Tab（会话打开由 ChatTab 消费 sfa_chat_open_room）。 */
+  private onChatOpenRequested(): void {
+    if (this.chatOpenRoom !== undefined && this.chatOpenRoom !== null && this.chatOpenRoom.length > 0) {
+      this.tab = 2;
+    }
   }
 
   private syncWatchdogConfig(): void {
@@ -315,6 +346,9 @@ struct Index {
   /** Gate 10D：凭证失效（401 / TOKEN_REVOKED / KICKED_OUT / 切到通道 B）统一熔断提示。 */
   private onAuthRevoked(code: string, message: string): void {
     this.bound = false;
+    // Gate 15A：凭证失效时干净断开聊天 WebSocket 并清理状态
+    ChatService.stop();
+    AppStorage.setOrCreate(KEY_CHAT_ACTIVE_ROOM, '');
     this.reloadKey += 1;
     const title: string = code === 'KICKED_OUT'
       ? '已在其他设备重新绑定' : '设备已解绑或已切换至其他通道';
@@ -387,6 +421,10 @@ struct Index {
         await api.unbind();
       }
       await TunnelWatchdog.forceStopAndDisable();
+      // Gate 15A：解除绑定 → 干净断开聊天并清理状态
+      ChatService.stop();
+      AppStorage.setOrCreate(KEY_CHAT_ACTIVE_ROOM, '');
+      AppStorage.setOrCreate(KEY_CHAT_OPEN_ROOM, '');
       this.bound = false;
       this.showSettings = false;
       this.reloadKey += 1;
@@ -541,7 +579,7 @@ struct Index {
             } else if (this.tab === 1) {
               FarmTab()
             } else if (this.tab === 2) {
-              CollectTab()
+              ChatTab()
             } else {
               LogsTab()
             }
@@ -554,7 +592,7 @@ struct Index {
           Row() {
             this.TabItem(0, 'link', '连接')
             this.TabItem(1, 'play', '种植')
-            this.TabItem(2, 'collect', '采集')
+            this.TabItem(2, 'chat', '聊天')
             this.TabItem(3, 'logs', '日志')
           }
           .width('100%')
@@ -663,11 +701,29 @@ struct Index {
   @Builder
   TabItem(index: number, kind: string, label: string) {
     Column({ space: 3 }) {
-      AppIcon({
-        kind: kind,
-        iconSize: 21,
-        color: this.tab === index ? Color2.accent : Color2.labelSecondary,
-      })
+      Stack({ alignContent: Alignment.TopEnd }) {
+        AppIcon({
+          kind: kind,
+          iconSize: 21,
+          color: this.tab === index ? Color2.accent : Color2.labelSecondary,
+        })
+        if (index === 2 && this.chatUnread > 0) {
+          Text(this.chatUnread > 99 ? '99+' : this.chatUnread.toString())
+            .fontSize(9)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .textAlign(TextAlign.Center)
+            .constraintSize({ minWidth: 14 })
+            .height(14)
+            .padding({ left: 3, right: 3 })
+            .borderRadius(7)
+            .backgroundColor(Color2.danger)
+            .offset({ x: 9, y: -5 })
+        }
+      }
+      .width(30)
+      .height(22)
+
       Text(label)
         .fontSize(10)
         .fontColor(this.tab === index ? Color2.accent : Color2.labelSecondary)

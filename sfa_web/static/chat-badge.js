@@ -51,8 +51,9 @@
       var data = null;
       try { data = JSON.parse(ev.data); } catch (e) { data = null; }
       if (!data) { return; }
-      if (data.type === 'unread' || data.type === 'hello') {
+      if (data.type === 'unread' || data.type === 'hello' || data.type === 'read') {
         // Gate 14H：hello 帧历史上只带 total_unread，曾把红点误清成 0（一闪而逝）；两者都兼容
+        // Gate 15A：read 帧携带同账号跨端已读后的最新未读总数，红点立即清零
         var total = data.total;
         if (total === undefined || total === null) { total = data.total_unread; }
         if (total !== undefined && total !== null) { paint(total); }

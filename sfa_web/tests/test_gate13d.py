@@ -66,9 +66,9 @@ def test_design_system_doc_is_authoritative():
 def test_harmony_version_0_2_18():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    # Gate 14I：升版 v0.2.20 (1000021)
-    assert app["versionName"] == "0.2.20"
-    assert app["versionCode"] == 1000021
+    # Gate 14I：升版 v0.2.21 (1000022)
+    assert app["versionName"] == "0.2.21"
+    assert app["versionCode"] == 1000022
     assert app["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest

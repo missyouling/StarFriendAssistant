@@ -148,6 +148,37 @@
   }
 
   /* ---------------------------------------------------------------- 会话列表 */
+  // Gate 15A：双端统一排序 —— 群聊置顶区在前（保持服务端固定顺序），私聊/花友在线优先、离线靠后，
+  // 同组按最近消息时间倒序（presence 事件到达后调用 loadRooms 实时重排）。
+  function sortRooms(list) {
+    var groups = [];
+    var dms = [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (item && item.kind === 'dm') { dms.push(item); } else { groups.push(item); }
+    }
+    dms.sort(function (a, b) {
+      var ao = (a.online || a.is_online) ? 0 : 1;
+      var bo = (b.online || b.is_online) ? 0 : 1;
+      if (ao !== bo) { return ao - bo; }
+      return Number(b.last_at || 0) - Number(a.last_at || 0);
+    });
+    return groups.concat(dms);
+  }
+
+  function roomDotHtml(r) {
+    var online = !!(r.online || r.is_online);
+    if (r.kind === 'dm') {
+      return '<span class="chat-room-dot ' + (online ? 'on' : 'off') + '" aria-label="' +
+        (online ? '在线' : '离线') + '"></span>';
+    }
+    // 群聊：有成员在线时显示绿点，全员离线不显示
+    if (Number(r.online_count || 0) > 0 || online) {
+      return '<span class="chat-room-dot on" aria-label="有成员在线"></span>';
+    }
+    return '';
+  }
+
   function paintRooms() {
     var host = $('chatRooms');
     if (!host) { return; }
@@ -163,6 +194,7 @@
       host.innerHTML = '<p class="chat-empty">' + (state.rooms.length ? '没有匹配的会话' : '暂无会话') + '</p>';
       return;
     }
+    rooms = sortRooms(rooms);
     host.innerHTML = rooms.map(function (r) {
       var on = r.room_key === state.room;
       var unread = Number(r.unread || 0);
@@ -173,9 +205,11 @@
         ? '<span class="chat-mention-tag">[有人@我]</span>' : '';
       var pin = r.pinned ? '<span class="chat-pin">置顶</span>' : '';
       var nameLine = esc(r.name || '会话');
-      return '<button class="chat-room' + (on ? ' on' : '') + '" type="button" role="option" ' +
+      return '<button class="chat-room' + (on ? ' on' : '') + (r.kind === 'dm' && !(r.online || r.is_online) ? ' offline' : '') +
+        '" type="button" role="option" ' +
         'aria-selected="' + (on ? 'true' : 'false') + '" data-room="' + esc(r.room_key) + '">' +
-        avatarImg(r.avatar_seed, r.name || r.avatar_initial) +
+        '<span class="chat-room-avatar-wrap">' + avatarImg(r.avatar_seed, r.name || r.avatar_initial) +
+          roomDotHtml(r) + '</span>' +
         '<span class="chat-room-main">' +
           '<span class="chat-room-top"><span class="chat-room-name">' + nameLine + '</span>' +
             '<span class="chat-room-time">' + esc(fmtRoomTime(r.last_at)) + '</span></span>' +
@@ -804,7 +838,16 @@
     return api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/members').then(function (r) {
       var d = r.body || {};
       if (!d.ok) { return; }
-      state.members = d.members || [];
+      // Gate 15A：在线优先、离线靠后（在线组内管理员优先，其余按 user_id 稳定）
+      state.members = (d.members || []).slice().sort(function (a, b) {
+        var ao = (a && (a.online || a.is_online)) ? 0 : 1;
+        var bo = (b && (b.online || b.is_online)) ? 0 : 1;
+        if (ao !== bo) { return ao - bo; }
+        var aa = (a && a.is_admin) ? 0 : 1;
+        var ba = (b && b.is_admin) ? 0 : 1;
+        if (aa !== ba) { return aa - ba; }
+        return Number((a && a.user_id) || 0) - Number((b && b.user_id) || 0);
+      });
       if ($('chatMembersCount')) { $('chatMembersCount').textContent = state.members.length + ' 人'; }
       paintMembers();
     }).catch(function () {});
@@ -830,10 +873,13 @@
     host.innerHTML = list.map(function (m) {
       var tags = '';
       if (m.is_admin) { tags += '<span class="chat-admin-tag">管理员</span>'; }
-      return '<button class="chat-member" type="button" role="listitem" data-card-user="' +
+      var online = !!(m.online || m.is_online);
+      return '<button class="chat-member' + (online ? '' : ' offline') + '" type="button" role="listitem" data-card-user="' +
         Number(m.user_id) + '" title="查看成员名片">' +
         avatarImg(m.avatar_seed, m.nickname) +
         '<span class="chat-member-name">' + esc(m.nickname) + '</span>' + tags +
+        '<span class="chat-member-dot ' + (online ? 'on' : 'off') + '" aria-label="' +
+          (online ? '在线' : '离线') + '"></span>' +
         '</button>';
     }).join('');
   }
@@ -1251,8 +1297,17 @@
         loadRooms();
       } else if (data.type === 'unread') {
         loadRooms();
+      } else if (data.type === 'read') {
+        // Gate 15A：跨端已读同步（另一端的 Web / App 已读后立即刷新红点清零）
+        loadRooms();
+      } else if (data.type === 'presence') {
+        // Gate 15A：用户上线 / 离线 → 在线优先重新排序并刷新绿点；群成员面板同步刷新
+        loadRooms();
+        if (state.membersOpen && isGroupRoom()) { loadMembers(); }
       } else if (data.type === 'hello') {
         if (data.mute !== undefined) { applyMute(data.mute); }
+        // 首屏在线态可能与本地列表快照不同（他人上下线），握手后重新拉一次会话列表
+        loadRooms();
       } else if (data.type === 'muted') {
         // Gate 14I：管理员禁言即时推送 —— 立即展示提示条并禁用输入区
         applyMute(data.mute || { muted: true });

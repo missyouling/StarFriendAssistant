@@ -102,6 +102,15 @@ class ChatHub:
                 continue
             await self.send_user(uid, {"type": "unread", "total": chat.total_unread(row)})
 
+    async def broadcast_presence(self, user_id: int, online: bool) -> None:
+        """Gate 15A：向其他在线用户广播上下线事件（不含本人连接），供双端实时重排与刷新绿点。"""
+        payload = {"type": "presence", "user_id": int(user_id), "online": bool(online),
+                   "online_ids": sorted(chat.online_ids())}
+        async with self._lock:
+            targets = [ws for uid, conns in self._conns.items()
+                       if int(uid) != int(user_id) for ws in conns]
+        await self._send_many(targets, payload)
+
     async def disconnect_user(self, user_id: int, reason: str = "banned") -> None:
         async with self._lock:
             targets = list(self._conns.pop(int(user_id), set()))
@@ -242,7 +251,11 @@ async def chat_read(request: Request, room_key: str, body: ReadIn):
     user = deps.actor_user(request)
     key = _room_key(room_key)
     mark = await asyncio.to_thread(chat.mark_read, user, key, body.last_id)
-    return ok(last_read_msg_id=mark, total_unread=await asyncio.to_thread(chat.total_unread, user))
+    total = await asyncio.to_thread(chat.total_unread, user)
+    # Gate 15A：已读状态跨端同步 —— 同一账号的 Web / App 所有在线连接立即清零该会话红点
+    await hub.send_user(int(user["id"]), {"type": "read", "room_key": key,
+                                          "last_read_msg_id": mark, "total": total})
+    return ok(last_read_msg_id=mark, total_unread=total)
 
 
 @router.get("/api/v1/chat/rooms/{room_key}/members")
@@ -345,21 +358,52 @@ async def chat_delete_message(request: Request, msg_id: int):
 
 # ---------------------------------------------------------------- WebSocket
 
-def _ws_user(websocket: WebSocket) -> tuple[dict[str, Any] | None, str]:
-    """WebSocket 鉴权：复用登录 Cookie；封禁账号立即拒绝并返回原因。"""
-    raw = websocket.cookies.get(deps.SESSION_COOKIE)
-    data = security.read_session(raw)
-    if not data:
-        return None, "未登录或会话已失效"
-    user = db.q1("SELECT * FROM users WHERE id = ?", (data.get("uid"),))
-    if not user or user["status"] != "active" or user["session_ver"] != data.get("ver"):
-        return None, "未登录或会话已失效"
+def _ws_device_user(websocket: WebSocket) -> dict[str, Any] | None:
+    """Gate 15A：鸿蒙 App 端聊天 WebSocket 鉴权（设备令牌 Bearer 或 ?token=）。"""
+    header = str(websocket.headers.get("authorization") or "").strip()
+    token = ""
+    if header.lower().startswith("bearer "):
+        token = header[7:].strip()
+    if not token:
+        token = str(websocket.query_params.get("token") or "").strip()
+    if not token:
+        return None
+    try:
+        from .. import tunnel
+
+        device = tunnel.device_by_token(token)
+    except Exception:  # noqa: BLE001 - 令牌解析失败按未登录处理
+        device = None
+    if not device:
+        return None
+    user = db.q1("SELECT * FROM users WHERE id = ?", (int(device["user_id"]),))
+    if not user or user["status"] != "active":
+        return None
     user = moderation.refresh(user)
     if not user:
-        return None, "未登录或会话已失效"
-    if moderation.is_banned(user):
-        return None, "账号已被封禁"
-    return user, ""
+        return None
+    return user
+
+
+def _ws_user(websocket: WebSocket) -> tuple[dict[str, Any] | None, str]:
+    """WebSocket 鉴权：登录 Cookie（Web）或设备令牌（App）；封禁账号立即拒绝并返回原因。"""
+    raw = websocket.cookies.get(deps.SESSION_COOKIE)
+    data = security.read_session(raw)
+    if data:
+        user = db.q1("SELECT * FROM users WHERE id = ?", (data.get("uid"),))
+        if user and user["status"] == "active" and user["session_ver"] == data.get("ver"):
+            user = moderation.refresh(user)
+            if not user:
+                return None, "未登录或会话已失效"
+            if moderation.is_banned(user):
+                return None, "账号已被封禁"
+            return user, ""
+    device_user = _ws_device_user(websocket)
+    if device_user is not None:
+        if moderation.is_banned(device_user):
+            return None, "账号已被封禁"
+        return device_user, ""
+    return None, "未登录或会话已失效"
 
 
 @router.websocket("/ws/chat")
@@ -378,6 +422,8 @@ async def ws_chat(websocket: WebSocket):
     await websocket.accept()
     uid = int(user["id"])
     await hub.add(uid, websocket)
+    # Gate 15A：登记在线连接；该用户由离线 → 在线时向其他在线用户广播上下线事件
+    became_online = chat.mark_online(uid)
     try:
         unread_total = chat.total_unread(user)
         mute_initial = moderation.mute_info(user)
@@ -390,7 +436,12 @@ async def ws_chat(websocket: WebSocket):
             "muted": bool(mute_initial["muted"]),
             "mute": mute_initial,
             "mute_text": moderation.mute_text(mute_initial),
+            # Gate 15A：当前在线用户 ID 列表（客户端据此刷新在线绿点）
+            "online": True,
+            "online_ids": sorted(chat.online_ids()),
         }, ensure_ascii=False))
+        if became_online:
+            await hub.broadcast_presence(uid, True)
         while True:
             # 客户端心跳/已读通知；封禁账号下一帧立即断开
             raw = await websocket.receive_text()
@@ -435,12 +486,17 @@ async def ws_chat(websocket: WebSocket):
                 room = str(frame.get("room_key") or "")
                 last_id = int(frame.get("last_id") or 0)
                 if room and chat.can_access(fresh, room):
-                    chat.mark_read(fresh, room, last_id)
-                    await hub.send_user(uid, {"type": "unread",
-                                              "total": chat.total_unread(fresh)})
+                    mark = await asyncio.to_thread(chat.mark_read, fresh, room, last_id)
+                    total = await asyncio.to_thread(chat.total_unread, fresh)
+                    # Gate 15A：已读状态跨端同步（同账号 Web / App 全部连接立即清零红点）
+                    await hub.send_user(uid, {"type": "read", "room_key": room,
+                                              "last_read_msg_id": mark, "total": total})
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001 - 连接异常统一清理
         pass
     finally:
         await hub.remove(uid, websocket)
+        # Gate 15A：移除在线连接；该用户完全离线时广播下线事件
+        if chat.mark_offline(uid):
+            await hub.broadcast_presence(uid, False)

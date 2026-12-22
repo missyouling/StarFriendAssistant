@@ -2,6 +2,7 @@ import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppLifecycle } from '../service/AppLifecycle';
+import { ChatNotifier } from '../service/ChatNotifier';
 
 const TAG: string = 'SfaEntry';
 const DOMAIN: number = 0x0001;
@@ -11,6 +12,14 @@ const START_WINDOW_BG: string = '#0B0B0D';
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, TAG, 'onCreate');
+    // Gate 15A：点击聊天通知拉起时，记录待打开的会话（由 Index / ChatTab 消费）
+    ChatNotifier.dispatchWant(want);
+  }
+
+  /** Gate 15A：App 已在运行时点击聊天通知（热启动），同样把目标会话写入 AppStorage。 */
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(DOMAIN, TAG, 'onNewWant');
+    ChatNotifier.dispatchWant(want);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

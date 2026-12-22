@@ -41,15 +41,18 @@ def test_keepalive_audio_and_location_modes():
 
 
 # ---------------------------------------------------------------- 4 Tab 导航
-def test_index_has_four_tabs_with_collect():
+def test_index_has_four_tabs_with_chat():
+    # Gate 15A：底部第 3 个 Tab 从「采集」替换为「聊天」（采集 Tab 源码保留兼容，不再挂载）
     src = _text(ETS / "pages" / "Index.ets")
     assert "this.TabItem(0, 'link', '连接')" in src
     assert "this.TabItem(1, 'play', '种植')" in src
-    assert "this.TabItem(2, 'collect', '采集')" in src
+    assert "this.TabItem(2, 'chat', '聊天')" in src
     assert "this.TabItem(3, 'logs', '日志')" in src
     assert "'功能'" not in src
-    assert "CollectTab()" in src
-    assert "import { CollectTab } from '../view/CollectTab';" in src
+    assert "ChatTab()" in src
+    assert "import { ChatTab, KEY_CHAT_ACTIVE_ROOM } from '../view/ChatTab';" in src
+    assert "CollectTab()" not in src
+    assert "this.chatUnread" in src, "聊天 Tab 需展示总未读红点角标"
 
 
 def test_collect_tab_exists_and_has_no_big_title():

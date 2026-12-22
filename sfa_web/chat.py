@@ -64,6 +64,51 @@ def muted_error_info(user: dict[str, Any]) -> dict[str, Any] | None:
 EMOJI_LIST = ["😀", "😄", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘", "😎", "🤔", "😅",
               "😭", "😡", "👍", "👏", "🙏", "🎉", "🌻", "🌙", "⭐", "✨", "❤️", "🔥"]
 
+# ---------------------------------------------------------------- Gate 15A：聊天在线态
+# 以 /ws/chat 的在线连接计数为准（同一账号 Web + App 多端连接共享在线态）。
+# 用于会话列表 / 群成员列表「在线优先、离线靠后」排序与前端绿点；进程内状态，重启即清空。
+_ONLINE_LOCK = threading.RLock()
+_ONLINE_CONNS: dict[int, int] = {}
+
+
+def mark_online(user_id: int) -> bool:
+    """登记一条聊天 WebSocket 连接；返回该用户是否刚由离线变为在线。"""
+    uid = int(user_id or 0)
+    if uid <= 0:
+        return False
+    with _ONLINE_LOCK:
+        before = int(_ONLINE_CONNS.get(uid) or 0)
+        _ONLINE_CONNS[uid] = before + 1
+        return before == 0
+
+
+def mark_offline(user_id: int) -> bool:
+    """移除一条聊天 WebSocket 连接；返回该用户是否已完全离线。"""
+    uid = int(user_id or 0)
+    with _ONLINE_LOCK:
+        before = int(_ONLINE_CONNS.get(uid) or 0)
+        if before <= 1:
+            _ONLINE_CONNS.pop(uid, None)
+            return before == 1
+        _ONLINE_CONNS[uid] = before - 1
+        return False
+
+
+def is_online(user_id: int) -> bool:
+    with _ONLINE_LOCK:
+        return int(_ONLINE_CONNS.get(int(user_id or 0)) or 0) > 0
+
+
+def online_ids() -> set[int]:
+    with _ONLINE_LOCK:
+        return {uid for uid, count in _ONLINE_CONNS.items() if count > 0}
+
+
+def reset_presence() -> None:
+    """测试用：清空在线连接表。"""
+    with _ONLINE_LOCK:
+        _ONLINE_CONNS.clear()
+
 
 # ---------------------------------------------------------------- 房间与成员
 
@@ -165,17 +210,23 @@ def avatar_hue(nickname: str) -> int:
     return int.from_bytes(digest[:2], "big") % 360
 
 
-def _member_item(row: dict[str, Any], *, is_admin_view: bool = False) -> dict[str, Any]:
+def _member_item(row: dict[str, Any], *, is_admin_view: bool = False,
+                 online: bool | None = None) -> dict[str, Any]:
     name = _nickname(row)
     is_admin = str(row.get("role") or "") == "admin"
+    uid = int(row["id"])
+    # Gate 15A：聊天在线态（/ws/chat 已连接）—— 同时给出 online / is_online 两个字段兼容双端
+    is_on = is_online(uid) if online is None else bool(online)
     item = {
-        "user_id": int(row["id"]),
+        "user_id": uid,
         "nickname": name,
         "is_admin": is_admin,
         "avatar_hue": avatar_hue(name),
         "avatar_initial": name[:1],
         # Gate 14E：本地确定性扁平卡通 SVG 头像种子
         "avatar_seed": avatar.seed_for(row),
+        "online": is_on,
+        "is_online": is_on,
     }
     if is_admin_view:
         item["email"] = str(row.get("email") or "")
@@ -208,7 +259,11 @@ def room_members(user: dict[str, Any], room_key: str) -> list[dict[str, Any]]:
         )
     # Gate 14E：群成员栏自动排除已封禁成员
     rows = [r for r in rows if not moderation.is_banned(r)]
-    return [_member_item(r, is_admin_view=is_admin) for r in rows]
+    # Gate 15A：在线优先、离线靠后（在线组内管理员优先，其余按 user_id 稳定排序）
+    online = online_ids()
+    items = [_member_item(r, is_admin_view=is_admin, online=int(r["id"]) in online) for r in rows]
+    items.sort(key=lambda m: (0 if m["online"] else 1, 0 if m["is_admin"] else 1, int(m["user_id"])))
+    return items
 
 
 # ---------------------------------------------------------------- Gate 14E：页内个人信息卡片
@@ -401,16 +456,32 @@ def _room_entry(user: dict[str, Any], room_key: str, name: str, kind: str,
     return entry
 
 
+def _dm_sort_key(entry: dict[str, Any]) -> tuple[int, int, int]:
+    """Gate 15A：私聊对象排序 —— 在线优先，离线靠后；同组内按最近消息时间倒序。"""
+    return (0 if entry.get("online") else 1,
+            -int(entry.get("last_at") or 0),
+            -int(entry.get("_fallback_at") or 0))
+
+
 def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
-    """会话列表：普通用户固定顺序（联系管理员 → 总群 → 我的星空群 → 上级群）；管理员置顶总群 + 私聊倒序。"""
+    """会话列表（Gate 15A 双端统一排序）：
+
+    - 群聊置顶区：星空交流总群、裂变小群固定在最上方（总群 → 我的星空群 → 上级裂变群）；
+    - 花友 / 私聊对象：在线用户排在前面，离线用户靠后（同组按最近消息时间倒序）。
+
+    管理员：置顶总群 + 全部普通用户私聊（在线优先，再按最近消息倒序）。
+    """
     uid = int(user["id"])
     is_admin = str(user.get("role") or "") == "admin"
     total_users = int((db.q1("SELECT COUNT(*) AS n FROM users") or {}).get("n") or 0)
+    online = online_ids()
     entries: list[dict[str, Any]] = []
     if is_admin:
         entries.append(_room_entry(user, GLOBAL_ROOM, "星空交流总群", "global",
-                                   member_count=total_users, extra={"pinned": True}))
-        # 管理员私聊列表：每个普通用户一条，按最新消息时间倒序（无消息按注册时间兜底）
+                                   member_count=total_users,
+                                   extra={"pinned": True, "online_count": len(online),
+                                          "online": bool(online), "is_online": bool(online)}))
+        # 管理员私聊列表：每个普通用户一条，在线优先 + 最新消息时间倒序
         users = db.q(
             "SELECT id, nickname, email, role, banned_until, created_at FROM users"
             " WHERE id != ? ORDER BY id", (uid,),
@@ -422,40 +493,40 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             target = int(row["id"])
             room = dm_room(target)
+            peer_online = target in online
             entry = _room_entry(user, room, _nickname(row), "dm", member_count=2, extra={
                 "peer_id": target,
                 "peer_nickname": _nickname(row),
                 "peer_email": str(row.get("email") or ""),
                 "peer_banned": moderation.is_banned(row),
                 "avatar_seed": avatar.seed_for(row),
+                "online": peer_online,
+                "is_online": peer_online,
             })
-            entry["_sort"] = entry["last_at"] or int(row.get("created_at") or 0)
+            entry["_fallback_at"] = int(row.get("created_at") or 0)
             dm_items.append(entry)
-        dm_items.sort(key=lambda e: (e["last_at"], e["_sort"]), reverse=True)
+        dm_items.sort(key=_dm_sort_key)
         for entry in dm_items:
-            entry.pop("_sort", None)
+            entry.pop("_fallback_at", None)
         entries.extend(dm_items)
         return entries
 
-    # 普通用户 ① 联系管理员
-    admin_row = db.q1("SELECT id, nickname, role, email FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
-    if admin_row:
-        entries.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2, extra={
-            "peer_id": int(admin_row["id"]),
-            "peer_nickname": _nickname(admin_row),
-            "avatar_seed": avatar.seed_for(admin_row),
-        }))
-    else:
-        entries.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2))
-    # ② 星空交流总群
-    entries.append(_room_entry(user, GLOBAL_ROOM, "星空交流总群", "global", member_count=total_users))
-    # ③ 我的星空群（有下级才解锁）
+    # 普通用户 ① 群聊置顶区：星空交流总群 → 我的星空群（有下级才解锁）→ 上级裂变群
+    entries.append(_room_entry(user, GLOBAL_ROOM, "星空交流总群", "global",
+                               member_count=total_users,
+                               extra={"pinned": True, "online_count": len(online),
+                                      "online": bool(online), "is_online": bool(online)}))
     direct = downstream_count(uid)
     if direct >= 1:
         size = len(tree_members(uid))
+        members = set(tree_members(uid))
+        group_online = len(online & members)
         entries.append(_room_entry(user, tree_room(uid), f"我的星空群（{size}人）", "tree",
-                                   member_count=size, extra={"owner_id": uid}))
-    # ④ 所属上级的裂变群（越顶端群人数越多；Gate 14D：上级已封禁时不显示其裂变群入口）
+                                   member_count=size,
+                                   extra={"owner_id": uid, "pinned": True,
+                                          "online_count": group_online,
+                                          "online": bool(group_online),
+                                          "is_online": bool(group_online)}))
     for owner in ancestor_owners(uid):
         if downstream_count(owner) < 1:
             continue
@@ -463,9 +534,33 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
         if owner_row and moderation.is_banned(owner_row):
             continue
         size = len(tree_members(owner))
+        members = set(tree_members(owner))
+        group_online = len(online & members)
         entries.append(_room_entry(user, tree_room(owner),
                                    f"{_nickname(owner_row)}的星空群（{size}人）", "tree",
-                                   member_count=size, extra={"owner_id": owner}))
+                                   member_count=size,
+                                   extra={"owner_id": owner, "pinned": True,
+                                          "online_count": group_online,
+                                          "online": bool(group_online),
+                                          "is_online": bool(group_online)}))
+
+    # ② 花友 / 私聊对象：联系管理员（在线优先排序，当前仅管理员一个私聊入口）
+    admin_row = db.q1("SELECT id, nickname, role, email FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    dm_items = []
+    if admin_row:
+        admin_online = int(admin_row["id"]) in online
+        dm_items.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2, extra={
+            "peer_id": int(admin_row["id"]),
+            "peer_nickname": _nickname(admin_row),
+            "avatar_seed": avatar.seed_for(admin_row),
+            "online": admin_online,
+            "is_online": admin_online,
+        }))
+    else:
+        dm_items.append(_room_entry(user, dm_room(uid), "联系管理员", "dm", member_count=2,
+                                    extra={"online": False, "is_online": False}))
+    dm_items.sort(key=_dm_sort_key)
+    entries.extend(dm_items)
     return entries
 
 

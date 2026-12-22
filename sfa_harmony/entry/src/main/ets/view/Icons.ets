@@ -53,6 +53,10 @@ export struct AppIcon {
     if (this.kind === 'collect') {
       return $r('app.media.ic_collect');
     }
+    // Gate 15A：底部「聊天」Tab 图标（Apple 风对话气泡，纯 fill SVG）
+    if (this.kind === 'chat') {
+      return $r('app.media.ic_chat');
+    }
     // Gate 10E：日/月主题切换与日志一键复制（全部纯 fill SVG）
     if (this.kind === 'sun') {
       return $r('app.media.ic_sun');
