@@ -175,8 +175,7 @@
 
   function tipTarget(node) {
     if (!node || !node.closest) { return null; }
-    // Gate 14J：任何带 data-tip 的元素（? 图标 / 视觉模型状态灯）都走即时气泡
-    var q = node.closest('[data-tip], .q[title]');
+    var q = node.closest('.q[data-tip], .q[title]');
     if (!q) { return null; }
     var text = q.getAttribute('data-tip') || q.getAttribute('title') || '';
     if (!text) { return null; }

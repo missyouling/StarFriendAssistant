@@ -315,8 +315,9 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
         assert '<label class="toggle" for="' in html
         assert re.search(r"<label class=\"toggle\" for=\"[^\"]+\">\s*<input[^>]*type=\"checkbox\"", html), \
             f"{name} 开关本体应可独立点击"
-        # 旧式 <i class="q"> 图标全部改用 span.q + site-ui 即时气泡
-        assert '<i class="q"' not in html, f"{name} 仍有旧式问号图标"
+        # 与副文案重复的问号图标全部移除
+        assert '<i class="q"' not in html, f"{name} 仍有问号提示图标"
+        assert "data-tip=" not in html, f"{name} 仍有冗余 data-tip"
     # 原音频保活过时实现说明已精简（Web + App）
     app_settings = _text(ETS / "view" / "SettingsPage.ets")
     assert "AVSession + 8kHz" not in app_settings and "AVSession + 8kHz" not in settings_html
@@ -324,11 +325,8 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
     assert "维持后台音频会话，息屏不断连" in settings_html
     css = _static("app.css")
     assert ".setting-row { cursor: default; }" in css
-    # Gate 14J：设置页重新引入字段级 ? 悬浮提示（说明从字段下方灰色副文案迁入 tooltip）
-    assert "data-tip=" not in farm_html
-    assert 'class="q" data-tip=' in settings_html
-    assert "setting-row-desc" not in settings_html
-    assert "settings-card-desc" not in settings_html
+    # settings.js 不应依赖被删掉的 .q 浮层（问号已删除）
+    assert "class=\"q\"" not in settings_html
 
 
 # ================================================================ 6) 鸿蒙 v0.2.19：状态页 / 设置页 / 日志

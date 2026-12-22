@@ -78,10 +78,9 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     assert 'data-drawer="vlm"' in html and 'data-drawer="smtp"' in html
     assert html.count('aria-expanded="false"') >= 4
     # 收起态一行摘要 + 编辑按钮（带旋转箭头）
-    for marker in ('id="vlmReadyBadge"', 'id="smtpBadge"', 'data-drawer-label="vlm"',
+    for marker in ('id="vlmSummary"', 'id="smtpSummary"', 'data-drawer-label="vlm"',
                    'data-drawer-label="smtp"', 'class="drawer-arrow"',
-                   'data-drawer-btn="vlm"', 'data-drawer-btn="smtp"',
-                   'id="vlmModelList"', 'id="vlmModelModal"'):
+                   'data-drawer-btn="vlm"', 'data-drawer-btn="smtp"'):
         assert marker in html, f"设置页抽屉缺少 {marker}"
     # Gate 12A：系统设置 4 张卡片 + 邀请码列表卡片全部手风琴抽屉
     # Gate 12E：系统设置新增 CF-Server-Monitor 折叠卡片
@@ -92,9 +91,9 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     assert html.count('class="drawer-toggle"') == 15
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
-    for token in ("setDrawer", "toggleDrawer", "bindDrawers", "paintVlm", "renderVlmList",
-                  "bindVlm", "vision_models_json", "已就绪", "data-drawer-toggle",
-                  "data-drawer-btn", "aria-expanded"):
+    for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",
+                  "已就绪 · ", "已启用 · ", "data-drawer-toggle", "data-drawer-btn",
+                  "aria-expanded"):
         assert token in js, f"settings.js 缺少抽屉逻辑 {token}"
     css = _static("app.css")
     for token in (".settings-card.drawer", ".drawer-head", ".drawer-summary",
