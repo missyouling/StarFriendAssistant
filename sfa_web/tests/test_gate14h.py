@@ -171,33 +171,35 @@ def test_custom_footer_validation_xss_and_live_render(client, env):
     default_user_page = user.get("/app/status").text
     assert "仅供个人使用" in default_user_page and 'href="/manual"' in default_user_page
 
-    # XSS / 换行 / 超长：一律 400 拒绝
-    for bad in ('<script>alert(1)</script>', '<b>粗体</b>', '第一行\n第二行', 'x' * 161):
-        rejected = admin.patch("/api/v1/admin/settings", json={"custom_footer_text": bad})
-        assert rejected.status_code == 400, f"非法页脚文案应被拒绝：{bad!r}"
-        assert rejected.json()["ok"] is False
+    # Gate 14I：页脚升级为 HTML + CSS（自动安全清洗），超长（>8000 字符）仍拒绝
+    too_long = admin.patch("/api/v1/admin/settings", json={"custom_footer_text": "x" * 8001})
+    assert too_long.status_code == 400 and too_long.json()["ok"] is False
+    xss = admin.patch("/api/v1/admin/settings",
+                      json={"custom_footer_text": "<b>粗体</b><script>alert(1)</script>"})
+    assert xss.status_code == 200
+    cleaned = xss.json()["settings"]["custom_footer_text"]
+    assert "<b>粗体</b>" in cleaned and "<script" not in cleaned.lower()
 
-    # 合法纯文本保存成功，控制台页与公开页实时读取，且做 HTML 转义
+    # 合法纯文本（含 & 与引号）保存成功，控制台页与公开页实时读取，且做 HTML 转义
     payload = '花友 & "星空" · 联系：help@example.com'
     saved = admin.patch("/api/v1/admin/settings", json={"custom_footer_text": payload})
     assert saved.status_code == 200, saved.text
-    assert saved.json()["settings"]["custom_footer_text"] == payload
-    assert int(system_settings.get("custom_footer_text") == payload) == 1
+    assert "花友 &amp;" in saved.json()["settings"]["custom_footer_text"]
+    assert system_settings.get("custom_footer_text") == saved.json()["settings"]["custom_footer_text"]
 
     console_html = user.get("/app/status").text
     footer = console_html[console_html.index('class="site-foot"'):console_html.index("</footer>")]
-    assert 'id="siteFootCustom"' in footer
-    assert "花友 &amp; &#34;星空&#34; · 联系：help@example.com" in footer
-    assert "<script" not in footer and "花友 & \"" not in footer
-    # 自定义生效时：自定义 span 可见、默认链接 span 隐藏
-    assert '<span class="site-foot-custom" id="siteFootCustom">' in footer
-    assert '<span class="site-foot-default" id="siteFootDefault" hidden>' in footer
+    assert 'class="site-foot-custom" id="siteFootCustom">' in footer
+    assert "花友 &amp;" in footer
+    assert "<script" not in footer.lower()
+    # 自定义生效时：默认链接 span 隐藏
+    assert 'id="siteFootDefault" hidden' in footer
 
     anon = TestClient(client.app)
     about_html = anon.get("/about").text
-    assert "花友 &amp; &#34;星空&#34; · 联系：help@example.com" in about_html
+    assert "花友 &amp; " in about_html
     manual_html = anon.get("/manual").text
-    assert "花友 &amp; &#34;星空&#34; · 联系：help@example.com" in manual_html
+    assert "花友 &amp; " in manual_html
 
     # 登录页不读 base 页脚，但应静态安全（不含未转义明文注入点）
     login_html = anon.get("/login").text
@@ -209,8 +211,8 @@ def test_custom_footer_validation_xss_and_live_render(client, env):
     assert reset.json()["settings"]["custom_footer_text"] == ""
     restored = user.get("/app/status").text
     foot2 = restored[restored.index('class="site-foot"'):restored.index("</footer>")]
-    assert '<span class="site-foot-custom" id="siteFootCustom" hidden></span>' in foot2
-    assert '<span class="site-foot-default" id="siteFootDefault">' in foot2
+    assert 'class="site-foot-custom" id="siteFootCustom" hidden></div>' in foot2
+    assert 'class="site-foot-default" id="siteFootDefault">' in foot2
     assert "使用手册" in foot2 and "免责声明" in foot2 and "仅供个人使用" in foot2
 
 

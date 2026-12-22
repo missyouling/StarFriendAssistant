@@ -53,8 +53,10 @@
       {% endif %}
       {# Gate 14B：聊天交流（实时未读总数红点） #}
       <a href="/app/chat" id="railChatLink" {% if active == 'chat' %}class="on" aria-current="page"{% endif %}>聊天交流<span class="chat-unread" id="railChatUnread" hidden>0</span></a>
-      {# Gate 14H：使用手册（聊天交流与运行日志之间；登录态直达 /manual） #}
+      {# Gate 14H：使用手册（聊天交流与运行日志之间；登录态直达 /manual）；Gate 14I：可在用户设置隐藏 #}
+      {% if show_manual_nav is not defined or show_manual_nav %}
       <a href="/manual" id="railManualLink">使用手册</a>
+      {% endif %}
       <a href="/app/logs" {% if active == 'logs' %}class="on" aria-current="page"{% endif %}>运行日志</a>
     </nav>
   </aside>
@@ -121,7 +123,8 @@
 <footer class="site-foot">
   {# Gate 14H：管理员在「系统设置 → 站点页脚」配置的自定义页脚（纯文本自动转义防 XSS）；
      默认页脚与自定义页脚同时保留在 DOM 中按 hidden 切换，便于设置页保存后即时生效。 #}
-  <span class="site-foot-custom" id="siteFootCustom"{% if not custom_footer_text %} hidden{% endif %}>{{ custom_footer_text }}</span>
+  {# Gate 14I：自定义页脚支持 HTML + CSS（保存 / 渲染双端安全清洗后以 safe 注入） #}
+  <div class="site-foot-custom" id="siteFootCustom"{% if not custom_footer_html %} hidden{% endif %}>{{ custom_footer_html | safe }}</div>
   <span class="site-foot-default" id="siteFootDefault"{% if custom_footer_text %} hidden{% endif %}>
     {# Gate 13C：公开图解使用手册（免登录可达） #}
     <a class="link-btn" href="/manual" id="siteManualLink">使用手册</a>

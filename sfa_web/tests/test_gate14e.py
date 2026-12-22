@@ -250,7 +250,7 @@ def test_member_card_privacy_grading_normal_vs_admin(client, helpers):
 
 # ================================================================ 4) DB v13 迁移向后兼容
 def test_db_v13_migration_backward_compatible(tmp_path, monkeypatch):
-    assert db.SCHEMA_VERSION == 14
+    assert db.SCHEMA_VERSION >= 14
     # 构造 v12 旧库（chat_messages 无 reply_to_msg_id / mentions_json），存量消息必须保留
     db_path = tmp_path / "legacy.db"
     conn = sqlite3.connect(db_path)
@@ -305,7 +305,7 @@ def test_db_v13_migration_backward_compatible(tmp_path, monkeypatch):
 
     config.configure()
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION
     cols = {r["name"] for r in db.q("PRAGMA table_info(chat_messages)")}
     assert {"reply_to_msg_id", "mentions_json"} <= cols
     legacy = db.q1("SELECT * FROM chat_messages WHERE content = 'v12 存量消息'")
@@ -315,7 +315,7 @@ def test_db_v13_migration_backward_compatible(tmp_path, monkeypatch):
     db.init()
     db.init()
     assert db.q1("SELECT COUNT(*) AS n FROM chat_messages")["n"] == 1
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION
 
 
 # ================================================================ 5) 引用回复
@@ -471,8 +471,10 @@ def test_chat_frontend_member_drawer_card_mention_reply_and_avatars(client, help
         "chatMembersSearch", "membersQuery", "paintMembers", "membersOpen",
         # 页内名片
         "/api/v1/chat/member-card/", "openMemberCard", "closeMemberCard", "chatMemberCard",
-        "memberCardHtml", "data-card-mention", "data-card-dm", "data-card-ban",
-        "data-card-unban", "users_link",
+        "memberCardHtml", "data-card-mention", "data-card-dm",
+        # Gate 14I：成员卡片红色操作按钮改为禁言 / 解除禁言
+        "data-card-mute", "data-card-unmute", "chatMuteModal", "chatMuteBar",
+        "users_link",
         # 引用回复
         "replyTo", "chatReplyBar", "replyPreview", "data-reply-msg", "chat-quote",
         "chat-quote-deleted", "scrollToMessage", "data-quote-target", "原消息已撤回",

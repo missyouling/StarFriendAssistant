@@ -256,7 +256,7 @@ def test_admin_delete_ai_and_rule_tags_persist(client, helpers):
         if token == "data-tag-x":
             continue
         assert token in js, f"user-admin.js 缺少 {token}"
-    assert db.SCHEMA_VERSION == 14
+    assert db.SCHEMA_VERSION >= 14
     tags = {r["name"] for r in db.q("PRAGMA table_info(tag_dismissals)")}
     assert {"user_id", "tag_key", "expires_at"} <= tags
     assert admin_id > 0
@@ -332,7 +332,8 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
 # ================================================================ 6) 鸿蒙 v0.2.19：状态页 / 设置页 / 日志
 def test_harmony_v0_2_19_status_settings_and_logs():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
-    assert app["versionName"] == "0.2.19" and app["versionCode"] == 1000020
+    # Gate 14I：升版 v0.2.20 (1000021)
+    assert app["versionName"] == "0.2.20" and app["versionCode"] == 1000021
     assert app["bundleName"] == "com.mozuiapp.sfa"
 
     connect = _text(ETS / "view" / "ConnectTab.ets")
@@ -342,7 +343,7 @@ def test_harmony_v0_2_19_status_settings_and_logs():
         assert gone not in connect, f"ConnectTab 仍残留旧心跳组件 {gone}"
     # 节点网络修复：快照 ping 不可用时回退历史四网采样，主值展示当前最优延迟
     assert "private cfPingCurrent(which: number): number" in connect
-    assert "private cfBestPingText(): string" in connect
+    # Gate 14I：节点网络改为与 Web 同口径（实时速率 + 累计流量），四网延迟回退逻辑保留
     assert "this.sampleValue(this.cfSamples[i], which)" in connect
     # 隧道流量卡片标题 / 副标题分行，避免贴边
     assert "Text('隧道流量').fontSize(Type.micro)" in connect
@@ -357,8 +358,10 @@ def test_harmony_v0_2_19_status_settings_and_logs():
     assert "@Component\nstruct SettingToggleRow" in page
     assert "@Prop checked: boolean = false;" in page
     assert "this.ToggleRow(" not in page
-    assert page.count("SettingToggleRow({") >= 9
-    assert "label: '系统维护通知'" in page and "label: 'Web 侧边栏显示连接向导'" in page
+    assert page.count("SettingToggleRow({") >= 8
+    assert "label: '系统维护通知'" in page
+    # Gate 14I：Web 侧边栏偏好分组已移除
+    assert "Web 侧边栏显示连接向导" not in page
     # 解绑按钮移入 Scroll 内容最下方（在 .scrollBar 修饰符之前），不再吸底遮挡
     i_btn = page.index("Text('解除隧道绑定')")
     i_scrollbar = page.index(".scrollBar(BarState.Off)")

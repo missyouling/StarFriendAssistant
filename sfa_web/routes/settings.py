@@ -43,6 +43,7 @@ from .. import (
     anomaly,
     channels,
     chat,
+    chat_guard,
     cloud_vlm,
     codes,
     config,
@@ -751,6 +752,96 @@ async def admin_unban_user(request: Request, user_id: int):
     except ValueError as exc:
         return fail(str(exc), 400)
     return ok(**result, msg="已启封该用户")
+
+
+class MuteUserIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    duration: str = Field(default="10m", max_length=16)
+    reason: str = Field(default="", max_length=120)
+
+
+@router.post("/admin/users/{user_id}/mute")
+async def admin_mute_user(request: Request, user_id: int, body: MuteUserIn):
+    """Gate 14I：聊天禁言（10 分钟 / 1 小时 / 1 天 / 7 天 / 永久），禁止禁言管理员。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-mute", security.client_ip(request),
+                             str(admin_user["email"]), 40, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    try:
+        result = await asyncio.to_thread(
+            moderation.mute_user, user_id, duration=body.duration, reason=body.reason,
+            actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    # 即时通过 WebSocket 向被禁言用户推送提醒（聊天页立即显示提示条并禁用输入区）
+    try:
+        from . import chat as chat_routes
+
+        await chat_routes.hub.send_user(int(user_id), {
+            "type": "muted",
+            "mute": result["mute"],
+            "mute_text": moderation.mute_text(result["mute"]),
+            "msg": result["msg"],
+        })
+    except Exception:  # noqa: BLE001 - 推送失败不影响禁言落库
+        pass
+    return ok(**result, mute_text=moderation.mute_text(result["mute"]))
+
+
+@router.post("/admin/users/{user_id}/unmute")
+async def admin_unmute_user(request: Request, user_id: int):
+    """Gate 14I：解除禁言（仅管理员）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    try:
+        result = await asyncio.to_thread(moderation.unmute_user, user_id,
+                                         actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    try:
+        from . import chat as chat_routes
+
+        await chat_routes.hub.send_user(int(user_id), {
+            "type": "unmuted", "mute": result["mute"], "msg": result["msg"]})
+    except Exception:  # noqa: BLE001
+        pass
+    return ok(**result, mute_text=moderation.mute_text(result["mute"]))
+
+
+@router.post("/admin/settings/chat-image-moderation/test")
+async def admin_test_image_moderation(request: Request, body: dict[str, Any] | None = None):
+    """Gate 14I：测试图片审核接口（使用内置 1×1 合规示例图探测当前配置的审核模式）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    sample = b""
+    try:
+        import io as _io
+
+        from PIL import Image as _Image
+
+        buf = _io.BytesIO()
+        _Image.new("RGB", (16, 16), (245, 245, 247)).save(buf, format="PNG")
+        sample = buf.getvalue()
+    except Exception:  # noqa: BLE001 - 生成示例图失败时用最小 PNG 兜底
+        sample = b"\x89PNG\r\n\x1a\n"
+    mode = ""
+    if isinstance(body, dict):
+        mode = str(body.get("mode") or "").strip().lower()
+    result = await asyncio.to_thread(chat_guard.probe_image, sample, "image/png",
+                                     mode=mode or None)
+    db.audit("system_settings.image_moderation_test", actor_type="user",
+             actor_id=int(admin_user["id"]),
+             detail=f"mode={result.get('mode')} ok={bool(result.get('ok'))}"[:200],
+             ip=security.client_ip(request))
+    if not result.get("ok"):
+        return fail(str(result.get("msg") or "审核接口测试失败"), 400, **{
+            k: v for k, v in result.items() if k != "msg"})
+    return ok(**{k: v for k, v in result.items() if k != "ok"})
 
 
 class TagRemoveIn(BaseModel):

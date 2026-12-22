@@ -268,12 +268,6 @@ export class ApiClient {
     await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
   }
 
-  /** Gate 13D：保存「Web 侧边栏显示连接向导」开关（仅影响 Web 端侧边栏）。 */
-  async patchShowOnboardingNav(value: boolean): Promise<void> {
-    const body: string = JSON.stringify({ show_onboarding_nav: value, source: 'app' });
-    await this.request('/api/v1/settings/user', http.RequestMethod.PATCH, body);
-  }
-
   /** Gate 13D：只读 CF 监控快照与历史序列（未启用时服务端返回 enabled=false）。 */
   async cfMonitor(hours: string): Promise<CfPayload> {
     const text: string = await this.request('/api/monitor/cf?hours=' + hours,

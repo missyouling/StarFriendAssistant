@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
-from .. import chat, db, moderation, security
+from .. import chat, chat_guard, db, moderation, security
 from . import deps
 
 router = APIRouter()
@@ -173,12 +173,21 @@ async def chat_rooms(request: Request):
     rooms = await asyncio.to_thread(chat.rooms_for, user)
     from .. import avatar as _avatar
 
+    mute = moderation.mute_info(user)
     return ok(rooms=rooms, total_unread=sum(int(r.get("unread") or 0) for r in rooms),
-              emojis=chat.EMOJI_LIST, me={
+              emojis=chat.EMOJI_LIST,
+              # Gate 14I：前端上传预检使用的单图上限与允许格式（与后端硬校验一致）
+              image_max_bytes=chat_guard.image_max_bytes(),
+              image_types=["image/jpeg", "image/png", "image/webp", "image/gif"],
+              me={
                   "id": int(user["id"]),
                   "nickname": str(user.get("nickname") or ""),
                   "is_admin": str(user.get("role") or "") == "admin",
                   "avatar_seed": _avatar.seed_for(user),
+                  # Gate 14I：禁言状态（聊天页首屏即显示提示条并禁用输入区）
+                  "muted": bool(mute["muted"]),
+                  "mute": mute,
+                  "mute_text": moderation.mute_text(mute),
               })
 
 
@@ -210,6 +219,12 @@ async def chat_send(request: Request, room_key: str, body: MessageIn):
             chat.send_message, user, key, msg_type=body.msg_type, content=body.content,
             media_key=body.media_key, media_storage=body.media_storage,
             media_mime=body.media_mime, reply_to=body.reply_to, mentions=body.mentions)
+    except chat.ChatMutedError as exc:
+        return fail(str(exc), 403, code="muted", mute=exc.info,
+                    mute_text=moderation.mute_text(exc.info))
+    except chat_guard.ChatRateLimited as exc:
+        return JSONResponse({"ok": False, "msg": str(exc), "retry_after": exc.retry_after},
+                            status_code=429, headers={"Retry-After": str(exc.retry_after)})
     except PermissionError as exc:
         return fail(str(exc), 403)
     except ValueError as exc:
@@ -253,16 +268,40 @@ async def chat_member_card(request: Request, user_id: int, room: str = ""):
 
 @router.post("/api/v1/chat/upload")
 async def chat_upload(request: Request):
+    """Gate 14I：上传图片（前端格式预检 + 后端流式限长 + 魔数/Pillow 校验 + 内容审核）。"""
     deps.browser_guard(request)
     user = deps.actor_user(request)
+    max_bytes = chat_guard.image_max_bytes()
+    max_mb = max(1, max_bytes // (1024 * 1024))
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except (TypeError, ValueError):
+        declared = 0
+    if declared and declared > max_bytes + 64 * 1024:
+        return fail(f"图片不能超过 {max_mb}MB", 413)
     form = await request.form()
     upload = form.get("file")
     if upload is None or not hasattr(upload, "read"):
         return fail("请选择要上传的图片", 400)
-    data = await upload.read()
+    # 流式分块读取：超限立即中断，绝不把超大文件整块读进内存
+    chunks = bytearray()
+    while True:
+        chunk = await upload.read(64 * 1024)
+        if not chunk:
+            break
+        chunks.extend(chunk)
+        if len(chunks) > max_bytes:
+            return fail(f"图片不能超过 {max_mb}MB", 413)
+    data = bytes(chunks)
     try:
         result = await asyncio.to_thread(chat.save_upload, user, data,
                                          filename=str(getattr(upload, "filename", "") or ""))
+    except chat.ChatMutedError as exc:
+        return fail(str(exc), 403, code="muted", mute=exc.info,
+                    mute_text=moderation.mute_text(exc.info))
+    except chat_guard.ChatRateLimited as exc:
+        return JSONResponse({"ok": False, "msg": str(exc), "retry_after": exc.retry_after},
+                            status_code=429, headers={"Retry-After": str(exc.retry_after)})
     except PermissionError as exc:
         return fail(str(exc), 403)
     except ValueError as exc:
@@ -341,11 +380,16 @@ async def ws_chat(websocket: WebSocket):
     await hub.add(uid, websocket)
     try:
         unread_total = chat.total_unread(user)
+        mute_initial = moderation.mute_info(user)
         await websocket.send_text(json.dumps({
             "type": "hello", "user_id": uid,
             # Gate 14H：total 与 total_unread 同时下发，避免侧栏红点被 hello 帧误清零
             "total": unread_total,
             "total_unread": unread_total,
+            # Gate 14I：禁言状态随握手帧下发（前端首屏即恢复提示条）
+            "muted": bool(mute_initial["muted"]),
+            "mute": mute_initial,
+            "mute_text": moderation.mute_text(mute_initial),
         }, ensure_ascii=False))
         while True:
             # 客户端心跳/已读通知；封禁账号下一帧立即断开
@@ -365,6 +409,28 @@ async def ws_chat(websocket: WebSocket):
                 frame = {}
             if isinstance(frame, dict) and frame.get("type") == "ping":
                 await websocket.send_text(json.dumps({"type": "pong"}, ensure_ascii=False))
+            elif isinstance(frame, dict) and frame.get("type") == "send":
+                # Gate 14I：WebSocket 发送通道与 HTTP 共用 chat.send_message 校验（禁言 / 限频 / 敏感词）
+                room_key = str(frame.get("room_key") or "")
+                content = str(frame.get("content") or "")
+                try:
+                    msg = await asyncio.to_thread(
+                        chat.send_message, fresh, room_key, msg_type="text", content=content,
+                        reply_to=int(frame.get("reply_to") or 0),
+                        mentions=[int(x) for x in (frame.get("mentions") or []) if str(x).isdigit()])
+                except chat.ChatMutedError as exc:
+                    await hub.send_user(uid, {"type": "muted", "mute": exc.info,
+                                              "mute_text": moderation.mute_text(exc.info),
+                                              "msg": str(exc)})
+                except chat_guard.ChatRateLimited as exc:
+                    await hub.send_user(uid, {"type": "chat_error", "code": "rate_limit",
+                                              "msg": str(exc), "retry_after": exc.retry_after})
+                except (PermissionError, ValueError, RuntimeError) as exc:
+                    await hub.send_user(uid, {"type": "chat_error", "msg": str(exc)})
+                else:
+                    await hub.broadcast_room(room_key, {"type": "message", "room_key": room_key,
+                                                        "message": msg})
+                    await hub.broadcast_unread_all()
             elif isinstance(frame, dict) and frame.get("type") == "read":
                 room = str(frame.get("room_key") or "")
                 last_id = int(frame.get("last_id") or 0)

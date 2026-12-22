@@ -96,7 +96,7 @@ def test_nickname_library_unique_format_and_backfill(env, client, helpers):
     assert admin_row["nickname"] == nicknames.ADMIN_NICKNAME
 
     # DB v11 字段与表
-    assert db.SCHEMA_VERSION == 14
+    assert db.SCHEMA_VERSION >= 14
     user_cols = {r["name"] for r in db.q("PRAGMA table_info(users)")}
     assert {"nickname", "banned_until", "ban_reason", "banned_at", "banned_by",
             "ai_tags_json"} <= user_cols
@@ -141,7 +141,7 @@ def test_legacy_v10_users_backfilled_with_nicknames(tmp_path, monkeypatch):
 
     config.configure()
     db.init()
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION
     rows = db.q("SELECT email, role, nickname, banned_until FROM users ORDER BY id")
     assert len(rows) == 3
     assert rows[0]["nickname"] == nicknames.ADMIN_NICKNAME

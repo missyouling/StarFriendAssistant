@@ -9,12 +9,12 @@
 #   3. 插件只监听本机回环，sfa-web 侧再校验 Host 与来源地址，无需共享令牌头
 #      （frp 0.72 的 [[httpPlugins]] 不支持自定义 headers 字段）。
 
-bindPort = 7000
+bindPort = 10001
 # 仅监听本机回环：公网入口只经 Cloudflare Tunnel / 反代，避免 frps 控制端口裸奔
 proxyBindAddr = "127.0.0.1"
 
 # 端口池必须与 SFA_FRP_PORT_START / SFA_FRP_PORT_END 一致
-allowPorts = [{ start = 10002, end = 10100 }]
+allowPorts = [{ start = 10002, end = 10501 }]
 
 log.to = "/var/log/frps.log"
 log.level = "info"

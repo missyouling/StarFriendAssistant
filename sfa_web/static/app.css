@@ -5399,3 +5399,109 @@ body.maint-body {
   border-color: var(--accent-fill);
   color: #FFFFFF;
 }
+
+/* ==========================================================================
+   Gate 14I：聊天禁言提示条 / 禁言弹窗 / 页脚 HTML 安全提示条
+   ========================================================================== */
+.chat-mute-bar {
+  margin: 0 0 8px;
+  padding: 9px 14px;
+  border-radius: var(--r-field);
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.chat-mute-bar[hidden] { display: none; }
+
+.chat-mute-target {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--label-secondary);
+  line-height: 1.55;
+}
+.chat-mute-group { margin: 0 0 12px; display: flex; flex-direction: column; gap: 7px; }
+.chat-mute-label { font-size: 12px; font-weight: 600; color: var(--label-tertiary); letter-spacing: .02em; }
+.chat-mute-durations, .chat-mute-reasons { display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-mute-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 980px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-card);
+  color: var(--label);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+.chat-mute-pill:hover { background: var(--ctrl-bg-hover); }
+.chat-mute-pill.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-fill);
+  color: var(--accent);
+}
+.chat-mute-pill.danger.on {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.chat-mute-pill:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.chat-mute-group .settings-field { margin: 0; }
+#chatMuteModal .settings-field textarea { width: 100%; min-height: 56px; resize: vertical; }
+.chat-card-mute-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-field);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.foot-warn {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-field);
+  background: var(--gold-soft);
+  border: 1px solid color-mix(in srgb, var(--gold) 34%, transparent);
+  color: var(--label);
+}
+.foot-warn-ico {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--gold);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+.foot-warn-text b { display: block; font-size: 13px; font-weight: 600; color: var(--gold); }
+.foot-warn-text p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--label-secondary); }
+#footerBody textarea {
+  width: 100%;
+  min-height: 140px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+#chatSafetyBody textarea {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+/* Gate 14I：禁言弹窗需盖过聊天名片遮罩（mask z-index 110 / 名片 111） */
+#chatMuteModal { z-index: 130; }

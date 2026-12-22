@@ -622,6 +622,11 @@ export class CfSnapshot {
   load: number[] = [];
   ping: CfPingRaw = new CfPingRaw();
   loss: CfPingRaw = new CfPingRaw();
+  /** Gate 14I：节点网络口径与 Web 端对齐（实时速率 B/s + 累计字节） */
+  net_in_speed: number = 0;
+  net_out_speed: number = 0;
+  net_rx: number = 0;
+  net_tx: number = 0;
 }
 
 /** GET /api/monitor/cf 响应（enabled=false 表示未启用 CF 监控）。 */

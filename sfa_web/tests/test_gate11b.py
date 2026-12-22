@@ -413,8 +413,9 @@ def test_upstream_windows_legacy_files_removed():
 
 def test_readme_rewritten_for_cloud_architecture():
     readme = _text(ROOT / "README.md")
-    for token in ("星空助手", "Web 控制台", "鸿蒙原生", "frp助手", "双通道",
-                  "期望状态", "三色并发", "HDC", "白名单", "倒计时", "免熄屏",
+    # Gate 14I：README 全面重构（与 /about 对齐并核对真实源码）
+    for token in ("星空助手", "Web 控制台", "鸿蒙原生", "FRP 助手", "双通道",
+                  "期望状态", "并发", "HDC", "白名单", "倒计时", "熄屏省电",
                   "Docker", "docker compose", "SFA_SECRET_KEY", "SFA_PUBLIC_URL",
                   "SFA_FRP_SERVER", "deploy/frps.toml", "httpPlugins",
                   "docker-compose.yml", "Cloudflare Tunnel", "反向代理", "防火墙",

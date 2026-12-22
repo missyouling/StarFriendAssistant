@@ -34,8 +34,11 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     # 彻底绕开浏览器强缓存（否则用户会一直看到旧 CSS）。
     payload.setdefault("asset_ver", _asset_version())
     payload.setdefault("donate_qr_url", _donate_qr_url())
-    # Gate 14H：站点自定义页脚文案（管理员在「系统设置 → 站点页脚」配置；留空展示默认页脚）
+    # Gate 14H：站点自定义页脚（Gate 14I 升级为 HTML/CSS：保存与渲染双端清洗后以 safe 注入）
     payload.setdefault("custom_footer_text", _custom_footer_text())
+    payload.setdefault("custom_footer_html", _custom_footer_html())
+    # Gate 14I：侧边栏「使用手册」显示开关（个人偏好，默认显示）
+    payload.setdefault("show_manual_nav", _show_manual_nav(request))
     # Gate 13C：维护模式状态（管理员顶部琥珀色横幅 / 设置页系统维护抽屉使用）
     payload.setdefault("maintenance", _maintenance_state())
     # Gate 14A：封禁页倒计时校准用服务端当前时间
@@ -120,13 +123,35 @@ def _show_onboarding_nav(request: Request) -> bool:
 
 
 def _custom_footer_text() -> str:
-    """Gate 14H：自定义页脚文案（纯文本，模板侧自动转义）。"""
+    """Gate 14H/14I：自定义页脚 HTML（已清洗；模板侧以 safe 注入）。"""
+    return _custom_footer_html()
+
+
+def _custom_footer_html() -> str:
+    """Gate 14I：自定义页脚 HTML/CSS（保存时清洗 + 渲染前再次清洗，双保险防 XSS）。"""
     try:
         from . import system_settings
 
-        return str(system_settings.get("custom_footer_text", "") or "").strip()
+        raw = str(system_settings.get("custom_footer_text", "") or "").strip()
+        if not raw:
+            return ""
+        from . import footer_html
+
+        return footer_html.sanitize_footer_html(raw)
     except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
         return ""
+
+
+def _show_manual_nav(request: Request) -> bool:
+    try:
+        from . import user_settings
+        from .routes import deps
+        user = deps.current_user(request)
+        if not user:
+            return True
+        return user_settings.show_manual_nav(int(user["id"]))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _donate_qr_url() -> str:

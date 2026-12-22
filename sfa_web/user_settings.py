@@ -33,11 +33,13 @@ DEFAULTS: dict[str, Any] = {
     "notify_offline_seconds": 120,   # 离线告警延迟阈值（秒）：0 立即 / 60 / 120 默认 / 300
     # Gate 14D：界面显示 —— 侧边栏是否显示「连接向导」（默认显示；关闭后仍可直连 /app/onboarding）
     "show_onboarding_nav": True,
+    # Gate 14I：界面显示 —— 侧边栏是否显示「使用手册」（默认显示；关闭后仍可直连 /manual 与页脚入口）
+    "show_manual_nav": True,
 }
 BOOL_KEYS = {
     "keep_alive_audio", "keep_alive_location", "auto_reconnect",
     "notify_task_report", "notify_tunnel_offline", "notify_tunnel_online", "notify_task_error",
-    "notify_maintenance", "show_onboarding_nav",
+    "notify_maintenance", "show_onboarding_nav", "show_manual_nav",
 }
 # Gate 13A：推送频率与离线告警阈值白名单
 NOTIFY_FREQUENCIES = {"instant", "hourly", "daily"}
@@ -224,6 +226,16 @@ def theme_pref(user_id: int | None) -> str:
     except Exception:  # noqa: BLE001
         return "orbital"
     return theme if theme in THEMES else "orbital"
+
+
+def show_manual_nav(user_id: int | None) -> bool:
+    """Gate 14I：侧边栏是否显示「使用手册」（默认 True；读取失败按默认显示）。"""
+    if not user_id:
+        return True
+    try:
+        return bool(get(int(user_id))["settings"].get("show_manual_nav", True))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def show_onboarding_nav(user_id: int | None) -> bool:

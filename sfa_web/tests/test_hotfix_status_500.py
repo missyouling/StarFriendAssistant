@@ -168,7 +168,7 @@ def test_v5_devices_global_unique_migrates_to_active_partial_indexes(tmp_path, m
     db.init()
     db.init()  # 幂等
 
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION
     rows = db.q("SELECT * FROM devices ORDER BY id")
     assert [row["id"] for row in rows] == [1, 2]
     assert rows[0]["remote_port"] == 10002 and rows[0]["revoked_at"] > 0

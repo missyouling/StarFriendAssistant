@@ -428,8 +428,8 @@
 </main>
 
 <footer class="about-foot">
-  {% if custom_footer_text %}
-  <span class="site-foot-custom" id="siteFootCustom">{{ custom_footer_text }}</span>
+  {% if custom_footer_html %}
+  <div class="site-foot-custom" id="siteFootCustom">{{ custom_footer_html | safe }}</div>
   {% else %}
   <a href="/manual">使用手册</a>
   <span class="about-foot-sep">·</span>

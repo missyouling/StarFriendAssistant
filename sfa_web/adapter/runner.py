@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import db, storage
+from .. import db, device_guard, storage
 from .. import scheduler as scheduler_mod
 from . import core
 from .device import DeviceNotReady
@@ -1373,6 +1373,10 @@ class TaskManager:
                             except Exception:  # noqa: BLE001
                                 orders_due = False
                         if manual_order or orders_due:
+                            # Gate 14I：用户正在使用手机 / HDC 主动调试租约活跃 → 订单唤醒同样避让等待
+                            if not device_guard.wait_for_turn(device, session.user_id, star_bundle,
+                                                              session, logger=session.log):
+                                break
                             if manual_order:
                                 session.order_count_requested.clear()
                                 session.log("收到手动清点订单请求，临时唤醒处理。")
@@ -1415,6 +1419,11 @@ class TaskManager:
                             continue
                         remaining = wake_at - time.monotonic()
                         if remaining <= 0:
+                            # Gate 14I：三层优先级（用户操作 > HDC 主动调试 > 自动任务）
+                            # 自动任务唤醒 / 接管手机前先做非侵入式探测；需避让时延后复查（不计异常、不发告警）
+                            if not device_guard.wait_for_turn(device, session.user_id, star_bundle,
+                                                              session, logger=session.log):
+                                break
                             break
                         step = min(remaining, max(0.05, ORDER_POLL_SECONDS))
                         if session.stop.wait(step):
@@ -1423,6 +1432,12 @@ class TaskManager:
                         break
                     # Gate 7D：到点先申请槽位（已满则保持熄屏排队），拿到后再唤醒手机
                     if not acquire_slot(sleeping=star_closed):
+                        break
+                    # Gate 14I：排队期间用户可能开始使用手机 / 出现主动调试租约 → 释放槽位等待后再接管
+                    if not device_guard.wait_for_turn(device, session.user_id, star_bundle, session,
+                                                      release=release_slot,
+                                                      acquire=lambda sc=star_closed: acquire_slot(sleeping=sc),
+                                                      logger=session.log):
                         break
                     if star_closed:
                         power.leave_wait(star_bundle=star_bundle)

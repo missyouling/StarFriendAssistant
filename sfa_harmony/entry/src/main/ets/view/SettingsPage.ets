@@ -53,8 +53,7 @@ export struct SettingsPage {
   @State private notifyTunnelOffline: boolean = false;
   @State private notifyTunnelOnline: boolean = false;
   @State private notifyTaskError: boolean = false;
-  /** Gate 13D：界面偏好 —— Web 侧边栏是否显示「连接向导」（仅影响 Web 端）。 */
-  @State private showOnboardingNav: boolean = true;
+  // Gate 14I：移除 App 设置页 Web 侧边栏偏好分组（不涉及 Web 端；保存仅提交 App 自身管理的字段）。
   @State private smtpReady: boolean = true;
   @State private syncNote: string = '';
   private settingsApi: ApiClient = new ApiClient();
@@ -86,7 +85,6 @@ export struct SettingsPage {
         this.notifyTunnelOffline = s.notify_tunnel_offline;
         this.notifyTunnelOnline = s.notify_tunnel_online;
         this.notifyTaskError = s.notify_task_error;
-        this.showOnboardingNav = s.show_onboarding_nav;
         this.smtpReady = view.smtp_ready;
         this.syncNote = '';
       }
@@ -127,8 +125,6 @@ export struct SettingsPage {
         await this.settingsApi.patchNotifyTunnelOnline(value);
       } else if (field === 'notify_task_error') {
         await this.settingsApi.patchNotifyTaskError(value);
-      } else if (field === 'show_onboarding_nav') {
-        await this.settingsApi.patchShowOnboardingNav(value);
       }
       this.syncNote = '已同步到云端';
     } catch (error) {
@@ -341,27 +337,6 @@ export struct SettingsPage {
                 .width('100%')
                 .padding({ left: Space.x1 })
             }
-          }
-          .width('100%')
-
-          // 分组 4（Gate 13D）：界面偏好 —— 仅控制 Web 端侧边栏
-          Column({ space: Space.x2 }) {
-            this.GroupLabel('界面偏好')
-            Column() {
-              SettingToggleRow({
-              label: 'Web 侧边栏显示连接向导',
-              hint: '仅控制网页端侧边栏菜单；不影响 App 任何功能',
-              checked: this.showOnboardingNav,
-              onChange: (value: boolean) => {
-                  this.showOnboardingNav = value;
-                  this.saveFlag('show_onboarding_nav', value);
-                }
-              })
-            }
-            .width('100%')
-            .borderRadius(Radius.card)
-            .backgroundColor(Color2.surface)
-            .border({ width: 1, color: Color2.hairline })
           }
           .width('100%')
 

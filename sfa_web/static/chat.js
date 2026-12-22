@@ -62,7 +62,13 @@
     pendingNew: 0,
     mentionState: { open: false, start: 0, query: '', index: 0, items: [] },
     card: null,
-    cardLoading: false
+    cardLoading: false,
+    // Gate 14I：禁言状态 / 图片上传限制 / 禁言弹窗
+    muted: null,
+    muteTimer: null,
+    imageMaxBytes: 5 * 1024 * 1024,
+    allowedImageTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    muteTarget: { id: 0, nick: '', duration: '10m' }
   };
 
   /* ---------------------------------------------------------------- 工具 */
@@ -209,6 +215,7 @@
       if (!d.ok) { return; }
       state.rooms = d.rooms || [];
       state.emojis = d.emojis || [];
+      if (d.image_max_bytes) { state.imageMaxBytes = Number(d.image_max_bytes) || state.imageMaxBytes; }
       paintRooms();
       paintRailBadge();
       if (d.me) {
@@ -217,6 +224,8 @@
           $('chatMeAvatar').setAttribute('data-seed', d.me.avatar_seed);
           paintMeAvatar();
         }
+        // Gate 14I：同步禁言状态（首屏即展示提示条并禁用输入区）
+        if (d.me.mute !== undefined) { applyMute(d.me.mute); }
       }
       paintEmojiPanel();
     }).catch(function () {});
@@ -602,6 +611,7 @@
       state.sending = false;
       var d = r.body || {};
       if (!d.ok) {
+        if (d.code === 'muted') { applyMute(d.mute || { muted: true }); }
         setComposerHint(d.msg || d.detail || '发送失败', 'err');
         return;
       }
@@ -619,8 +629,15 @@
 
   function sendImageFile(file) {
     if (!file || !state.room) { return; }
-    if (file.size > 5 * 1024 * 1024) {
-      setComposerHint('图片不能超过 5MB', 'err');
+    // Gate 14I：前端先校验格式与大小，超限或非图片立即拦截，不发无效请求
+    var type = String(file.type || '').toLowerCase();
+    if (state.allowedImageTypes.indexOf(type) < 0) {
+      setComposerHint('仅支持 JPG / PNG / WEBP / GIF 图片文件', 'err');
+      return;
+    }
+    if (Number(file.size || 0) > Number(state.imageMaxBytes || 5 * 1024 * 1024)) {
+      var mb = Math.max(1, Math.round(Number(state.imageMaxBytes || 5 * 1024 * 1024) / (1024 * 1024)));
+      setComposerHint('图片不能超过 ' + mb + 'MB', 'err');
       return;
     }
     setComposerHint('正在上传图片…');
@@ -629,7 +646,8 @@
     api('/api/v1/chat/upload', { method: 'POST', body: form }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        setComposerHint('上传失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        if (d.code === 'muted') { applyMute(d.mute || { muted: true }); }
+        setComposerHint(d.msg || d.detail || ('上传失败（HTTP ' + r.status + '）'), 'err');
         return;
       }
       return api('/api/v1/chat/rooms/' + encodeURIComponent(state.room) + '/messages', {
@@ -873,7 +891,14 @@
         '<div><span>累计在线</span><b>' + esc(fmtDuration(c.total_seconds)) + '</b></div>' +
         '<div><span>累计流量</span><b>' + esc(fmtBytes(c.total_down_bytes)) + '</b></div>' +
         '<div><span>封禁状态</span><b>' + (c.banned ? '封禁中' : '正常') + '</b></div>' +
+        // Gate 14I：禁言状态（管理员视角）
+        '<div><span>禁言状态</span><b>' + (c.muted
+          ? ('已禁言' + (c.mute && c.mute.permanent ? '（永久）' : ''))
+          : '正常') + '</b></div>' +
       '</div>';
+      if (c.muted && c.mute_text) {
+        html += '<p class="chat-card-mute-note">' + esc(c.mute_text) + '</p>';
+      }
       var tagHtml = '';
       (c.tags || []).forEach(function (t) {
         var cls = t.level === 'danger' ? 'danger' : 'gold';
@@ -893,13 +918,15 @@
     if (c.can_dm) {
       html += '<button class="btn ghost sm" type="button" data-card-dm="' + Number(c.user_id) + '">发私聊</button>';
     }
-    if (c.can_ban && !c.banned) {
-      html += '<button class="btn danger sm" type="button" data-card-ban="' + Number(c.user_id) +
-        '" data-card-nick="' + esc(c.nickname || '') + '">封禁</button>';
-    }
-    if (c.banned && c.can_ban) {
-      html += '<button class="btn primary-solid sm" type="button" data-card-unban="' + Number(c.user_id) +
-        '" data-card-nick="' + esc(c.nickname || '') + '">启封</button>';
+    // Gate 14I：管理员红色操作按钮由「封禁」改为「禁言」（已禁言时显示「解除禁言」）
+    if (c.can_mute) {
+      if (c.muted) {
+        html += '<button class="btn primary-solid sm" type="button" data-card-unmute="' +
+          Number(c.user_id) + '" data-card-nick="' + esc(c.nickname || '') + '">解除禁言</button>';
+      } else if (!c.banned) {
+        html += '<button class="btn danger sm" type="button" data-card-mute="' +
+          Number(c.user_id) + '" data-card-nick="' + esc(c.nickname || '') + '">禁言</button>';
+      }
     }
     html += '</div>';
     if (c.viewer_is_admin && c.users_link) {
@@ -989,57 +1016,193 @@
       }
       return;
     }
-    var banBtn = t.closest('[data-card-ban]');
-    if (banBtn) {
-      var banId = Number(banBtn.getAttribute('data-card-ban') || 0);
-      var banNick = banBtn.getAttribute('data-card-nick') || ('用户 #' + banId);
-      var doBan = function () {
-        api('/api/v1/admin/users/' + encodeURIComponent(banId) + '/ban', {
-          method: 'POST', body: { days: 3, reason: '账号违规共享或滥用' }
-        }).then(function (r) {
-          var d = r.body || {};
-          if (!d.ok) {
-            if (window.SfaToast) { window.SfaToast('封禁失败：' + (d.msg || d.detail || ('HTTP ' + r.status))); }
-            return;
-          }
-          if (window.SfaToast) { window.SfaToast('已封禁该用户'); }
-          loadRooms();
-          loadMembers();
-          openMemberCard(banId);
-        }).catch(function () {});
-      };
-      if (window.SfaConfirm) {
-        window.SfaConfirm.open({
-          title: '封禁用户',
-          message: '确认封禁「' + banNick + '」3 天？原因：账号违规共享或滥用。',
-          okText: '确认封禁', danger: true, onConfirm: doBan
-        });
-      } else { doBan(); }
+    var muteBtn = t.closest('[data-card-mute]');
+    if (muteBtn) {
+      openMuteModal(Number(muteBtn.getAttribute('data-card-mute') || 0),
+        muteBtn.getAttribute('data-card-nick') || '');
       return;
     }
-    var unbanBtn = t.closest('[data-card-unban]');
-    if (unbanBtn) {
-      var unbanId = Number(unbanBtn.getAttribute('data-card-unban') || 0);
-      var unbanNick = unbanBtn.getAttribute('data-card-nick') || ('用户 #' + unbanId);
-      var doUnban = function () {
-        api('/api/v1/admin/users/' + encodeURIComponent(unbanId) + '/unban', {
+    var unmuteBtn = t.closest('[data-card-unmute]');
+    if (unmuteBtn) {
+      var unmuteId = Number(unmuteBtn.getAttribute('data-card-unmute') || 0);
+      var unmuteNick = unmuteBtn.getAttribute('data-card-nick') || ('用户 #' + unmuteId);
+      var doUnmute = function () {
+        api('/api/v1/admin/users/' + encodeURIComponent(unmuteId) + '/unmute', {
           method: 'POST', body: {}
         }).then(function (r) {
           var d = r.body || {};
-          if (!d.ok) { return; }
-          if (window.SfaToast) { window.SfaToast('已启封该用户'); }
-          loadRooms();
-          loadMembers();
-          openMemberCard(unbanId);
+          if (!d.ok) { setComposerHint('解除禁言失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err'); return; }
+          if (window.SfaToast) { window.SfaToast('已解除该用户的禁言'); }
+          openMemberCard(unmuteId);
         }).catch(function () {});
       };
       if (window.SfaConfirm) {
         window.SfaConfirm.open({
-          title: '启封用户',
-          message: '确认解除「' + unbanNick + '」的封禁状态？',
-          okText: '确认启封', danger: false, onConfirm: doUnban
+          title: '解除禁言',
+          message: '确认解除「' + unmuteNick + '」的禁言？解除后该用户可立即恢复发言。',
+          okText: '确认解除', danger: false, onConfirm: doUnmute
         });
-      } else { doUnban(); }
+      } else { doUnmute(); }
+    }
+  }
+
+  /* ---------------------------------------------------------------- Gate 14I：禁言弹窗 */
+  function paintMute() {
+    var bar = $('chatMuteBar');
+    var input = $('chatInput');
+    var send = $('btnChatSend');
+    var imgBtn = $('btnChatImage');
+    var emojiBtn = $('btnChatEmoji');
+    var m = state.muted;
+    var muted = !!(m && m.muted);
+    if (muted) {
+      var reason = (m.reason || '违反聊天规范');
+      var leftText = m.permanent ? '永久禁言' : ('解禁倒计时 ' + muteRemainingText(m));
+      if (bar) { bar.textContent = '你已被禁言（原因：' + reason + '）· ' + leftText; bar.hidden = false; }
+      if (input) { input.disabled = true; input.placeholder = '你已被禁言，暂时无法发送消息'; }
+      if (send) { send.disabled = true; }
+      if (imgBtn) { imgBtn.disabled = true; }
+      if (emojiBtn) { emojiBtn.disabled = true; }
+    } else {
+      if (bar) { bar.hidden = true; bar.textContent = ''; }
+      if (input) { input.disabled = false; input.placeholder = '输入消息…'; }
+      if (send) { send.disabled = false; }
+      if (imgBtn) { imgBtn.disabled = false; }
+      if (emojiBtn) { emojiBtn.disabled = false; }
+    }
+  }
+
+  function muteRemainingText(m) {
+    if (!m) { return ''; }
+    if (m.permanent) { return '永久禁言'; }
+    var left = m.muted_until
+      ? Math.max(0, Math.floor(Number(m.muted_until) - Date.now() / 1000))
+      : Math.max(0, Number(m.remaining) || 0);
+    var h = Math.floor(left / 3600);
+    var mi = Math.floor((left % 3600) / 60);
+    var sec = left % 60;
+    if (h > 0) { return h + ' 小时 ' + mi + ' 分钟'; }
+    if (mi > 0) { return mi + ' 分 ' + (sec < 10 ? '0' : '') + sec + ' 秒'; }
+    return sec + ' 秒';
+  }
+
+  function clearMuteTimer() {
+    if (state.muteTimer) { clearInterval(state.muteTimer); state.muteTimer = null; }
+  }
+
+  function applyMute(mute) {
+    clearMuteTimer();
+    if (!mute || !mute.muted) {
+      state.muted = null;
+      paintMute();
+      return;
+    }
+    state.muted = {
+      muted: true,
+      permanent: !!mute.permanent,
+      muted_until: Number(mute.muted_until) || 0,
+      remaining: Number(mute.remaining) || 0,
+      reason: mute.reason || ''
+    };
+    paintMute();
+    state.muteTimer = setInterval(function () {
+      var cur = state.muted;
+      if (!cur || !cur.muted) { clearMuteTimer(); return; }
+      if (cur.permanent) { return; }
+      var left = Math.floor(cur.muted_until - Date.now() / 1000);
+      if (left <= 0) {
+        state.muted = null;
+        clearMuteTimer();
+        paintMute();
+        return;
+      }
+      cur.remaining = left;
+      paintMute();
+    }, 1000);
+  }
+
+  function openMuteModal(uid, nick) {
+    var modal = $('chatMuteModal');
+    if (!modal || !uid) { return; }
+    state.muteTarget = { id: uid, nick: nick || ('用户 #' + uid), duration: '10m' };
+    if ($('chatMuteTarget')) {
+      $('chatMuteTarget').textContent = '即将禁言：' + state.muteTarget.nick + '（仅影响聊天发言，其余功能不受影响）';
+    }
+    if ($('chatMuteReason')) { $('chatMuteReason').value = ''; }
+    if ($('chatMuteHint')) { $('chatMuteHint').textContent = ''; }
+    paintMuteDurations();
+    modal.hidden = false;
+  }
+
+  function closeMuteModal() {
+    var modal = $('chatMuteModal');
+    if (modal) { modal.hidden = true; }
+  }
+
+  function paintMuteDurations() {
+    Array.prototype.forEach.call(document.querySelectorAll('#chatMuteDurations [data-mute-duration]'), function (btn) {
+      var on = btn.getAttribute('data-mute-duration') === state.muteTarget.duration;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  }
+
+  function submitMute() {
+    var t = state.muteTarget;
+    if (!t || !t.id) { return; }
+    var okBtn = $('chatMuteOk');
+    var hint = $('chatMuteHint');
+    if (okBtn) { okBtn.disabled = true; }
+    if (hint) { hint.textContent = '正在提交禁言…'; hint.className = 'hint'; }
+    api('/api/v1/admin/users/' + encodeURIComponent(t.id) + '/mute', {
+      method: 'POST',
+      body: { duration: t.duration, reason: ($('chatMuteReason') ? $('chatMuteReason').value.trim() : '') }
+    }).then(function (r) {
+      if (okBtn) { okBtn.disabled = false; }
+      var d = r.body || {};
+      if (!d.ok) {
+        if (hint) { hint.textContent = '禁言失败：' + (d.msg || d.detail || ('HTTP ' + r.status)); hint.className = 'hint err'; }
+        return;
+      }
+      closeMuteModal();
+      if (window.SfaToast) { window.SfaToast(d.msg || '已禁言该用户'); }
+      loadRooms();
+      loadMembers();
+      openMemberCard(t.id);
+    }).catch(function () {
+      if (okBtn) { okBtn.disabled = false; }
+      if (hint) { hint.textContent = '网络异常，禁言未完成'; hint.className = 'hint err'; }
+    });
+  }
+
+  function bindMuteModal() {
+    var modal = $('chatMuteModal');
+    if (!modal) { return; }
+    if ($('chatMuteClose')) { $('chatMuteClose').addEventListener('click', closeMuteModal); }
+    if ($('chatMuteCancel')) { $('chatMuteCancel').addEventListener('click', closeMuteModal); }
+    if ($('chatMuteOk')) { $('chatMuteOk').addEventListener('click', submitMute); }
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) { closeMuteModal(); }
+    });
+    var durations = $('chatMuteDurations');
+    if (durations) {
+      durations.addEventListener('click', function (ev) {
+        var btn = ev.target.closest ? ev.target.closest('[data-mute-duration]') : null;
+        if (!btn) { return; }
+        state.muteTarget.duration = btn.getAttribute('data-mute-duration') || '10m';
+        paintMuteDurations();
+      });
+    }
+    var reasons = $('chatMuteReasons');
+    if (reasons) {
+      reasons.addEventListener('click', function (ev) {
+        var btn = ev.target.closest ? ev.target.closest('[data-mute-reason]') : null;
+        if (!btn) { return; }
+        if ($('chatMuteReason')) { $('chatMuteReason').value = btn.getAttribute('data-mute-reason') || ''; }
+        Array.prototype.forEach.call(reasons.querySelectorAll('[data-mute-reason]'), function (b) {
+          b.classList.toggle('on', b === btn);
+        });
+      });
     }
   }
 
@@ -1088,6 +1251,16 @@
         loadRooms();
       } else if (data.type === 'unread') {
         loadRooms();
+      } else if (data.type === 'hello') {
+        if (data.mute !== undefined) { applyMute(data.mute); }
+      } else if (data.type === 'muted') {
+        // Gate 14I：管理员禁言即时推送 —— 立即展示提示条并禁用输入区
+        applyMute(data.mute || { muted: true });
+        if (window.SfaToast) { window.SfaToast(data.msg || '你已被管理员禁言'); }
+      } else if (data.type === 'unmuted') {
+        applyMute(null);
+      } else if (data.type === 'chat_error') {
+        setComposerHint(data.msg || '发送失败', 'err');
       } else if (data.type === 'kicked') {
         window.location.href = '/app/status';
       }
@@ -1349,6 +1522,7 @@
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
         if ($('chatLightbox') && !$('chatLightbox').hidden) { closeLightbox(); return; }
+        if ($('chatMuteModal') && !$('chatMuteModal').hidden) { closeMuteModal(); return; }
         if ($('chatMemberCard') && !$('chatMemberCard').hidden) { closeMemberCard(); return; }
         if (state.mentionState.open) { closeMentionPop(); return; }
         if ($('chatEmojiPanel') && !$('chatEmojiPanel').hidden) { toggleEmoji(false); }
@@ -1358,6 +1532,8 @@
 
   /* ---------------------------------------------------------------- 启动 */
   bind();
+  bindMuteModal();
+  paintMute();
   paintEmojiPanel();
   paintMeAvatar();
   loadRooms().then(function () {

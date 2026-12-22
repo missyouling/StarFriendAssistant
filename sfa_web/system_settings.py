@@ -94,8 +94,24 @@ DEFAULTS: dict[str, Any] = {
     "maintenance_resume_at": "",
     "maintenance_message": "",
     "maintenance_exempt_admin_device": True,
-    # Gate 14H：站点自定义页脚文案（纯文本，留空使用默认页脚）
+    # Gate 14H：站点自定义页脚（Gate 14I 升级为多行 HTML + CSS，保存时安全清洗，留空使用默认页脚）
     "custom_footer_text": "",
+    # Gate 14I：手机使用中自动任务避让复查间隔（秒，30~1800，默认 180）
+    "device_user_busy_defer_seconds": 180,
+    # Gate 14I：聊天防刷屏 / 上传校验 / 内容安全（默认值即安全兜底）
+    "chat_rate_text_10s": 5,
+    "chat_rate_text_min": 20,
+    "chat_rate_image_min": 5,
+    "chat_image_max_mb": 5,
+    "chat_sensitive_enabled": True,
+    "chat_sensitive_words": "",
+    "chat_image_moderation_enabled": False,
+    "chat_image_moderation_mode": "vlm",
+    "chat_image_moderation_fail_policy": "block",
+    "chat_nsfw_base_url": "",
+    "chat_nsfw_api_key": "",
+    "chat_nsfw_api_format": "json",
+    "chat_nsfw_threshold": "0.60",
 }
 
 # Gate 14B：聊天清理保留天数白名单（1 / 3 / 7 / 30 天）
@@ -129,10 +145,16 @@ def normalize_cf_hours(value: Any) -> str:
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
              "cf_monitor_enabled", "s3_enabled", "s3_path_style",
              "maintenance_enabled", "maintenance_exempt_admin_device",
-             "vision_fallback_enabled"}
+             "vision_fallback_enabled",
+             "chat_sensitive_enabled", "chat_image_moderation_enabled"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
     "vision_fallback_timeout": (5, 120),
+    "device_user_busy_defer_seconds": (30, 1800),
+    "chat_rate_text_10s": (1, 60),
+    "chat_rate_text_min": (1, 200),
+    "chat_rate_image_min": (1, 60),
+    "chat_image_max_mb": (1, 10),
     "smtp_port": (1, 65535),
     "max_parallel_tasks": (1, 50),
 }
@@ -146,6 +168,9 @@ AGC_CREDENTIAL_KEYS = {"agc_client_id", "agc_client_secret", "agc_app_id", "agc_
 STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "vision_fallback_provider", "vision_fallback_base_url",
             "vision_fallback_model", "vision_fallback_api_key", "custom_footer_text",
+            "chat_sensitive_words", "chat_image_moderation_mode",
+            "chat_image_moderation_fail_policy", "chat_nsfw_base_url", "chat_nsfw_api_key",
+            "chat_nsfw_api_format", "chat_nsfw_threshold",
             "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
             "agc_resign_cmd", "agc_api_base", "agc_token_url",
@@ -153,7 +178,8 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "cf_monitor_user_agent", "cf_monitor_default_hours",
             "s3_provider", "s3_endpoint", "s3_region", "s3_bucket", "s3_access_key_id",
             "s3_public_base_url", "maintenance_resume_at", "maintenance_message"}
-SECRET_KEYS = ("vlm_api_key", "vision_fallback_api_key", "smtp_password", "agc_client_secret",
+SECRET_KEYS = ("vlm_api_key", "vision_fallback_api_key", "chat_nsfw_api_key",
+               "smtp_password", "agc_client_secret",
                "cf_monitor_app_password", "cf_monitor_user_agent", "s3_secret_access_key")
 # Gate 12E.1：个别密钥字段的独立长度上限（默认 512）
 SECRET_MAX_LEN = {"cf_monitor_user_agent": 128}
@@ -355,6 +381,19 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     safe["maintenance_resume_ts"] = _maintenance.resume_ts(str(eff.get("maintenance_resume_at") or ""))
     safe["maintenance_message"] = str(eff.get("maintenance_message") or "")
     safe["maintenance_exempt_admin_device"] = bool(eff.get("maintenance_exempt_admin_device"))
+    # Gate 14I：聊天安全与图片审核状态（外部审核 API Key 只返回掩码与 has_* 标记）
+    nsfw_key = str(eff.get("chat_nsfw_api_key") or "")
+    safe["chat_nsfw_has_api_key"] = bool(nsfw_key)
+    safe["chat_nsfw_api_key_masked"] = mask_secret(nsfw_key)
+    safe["chat_image_moderation_mode"] = str(eff.get("chat_image_moderation_mode") or "vlm")
+    safe["chat_image_moderation_fail_policy"] = str(
+        eff.get("chat_image_moderation_fail_policy") or "block")
+    safe["chat_nsfw_api_format"] = str(eff.get("chat_nsfw_api_format") or "json")
+    safe["chat_image_max_mb"] = int(eff.get("chat_image_max_mb") or 5)
+    safe["chat_image_moderation_ready"] = bool(
+        eff.get("chat_image_moderation_enabled")
+        and (str(eff.get("chat_image_moderation_mode") or "vlm") == "vlm"
+             or bool(str(eff.get("chat_nsfw_base_url") or "").strip())))
     return safe
 
 
@@ -425,10 +464,37 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
             if key == "vision_fallback_provider" and text and len(text) > 32:
                 raise ValueError("vision_fallback_provider 过长")
             if key == "custom_footer_text":
-                if any(ch in text for ch in ("\r", "\n", "<", ">")):
-                    raise ValueError("页脚文案仅支持单行纯文本，不能包含换行或尖括号")
-                if len(text) > 160:
-                    raise ValueError("页脚文案过长（最多 160 字）")
+                from . import footer_html as _footer_html
+
+                if len(text) > _footer_html.MAX_FOOTER_HTML:
+                    raise ValueError("页脚内容过长（最多 8000 字符）")
+                text = _footer_html.sanitize_footer_html(raw if raw is not None else "")
+            if key == "chat_sensitive_words" and len(text) > 4000:
+                raise ValueError("敏感词库过长（最多 4000 字符）")
+            if key == "chat_image_moderation_mode":
+                text = text or "vlm"
+                if text not in {"vlm", "external"}:
+                    raise ValueError("图片审核模式仅支持 vlm 或 external")
+            if key == "chat_image_moderation_fail_policy":
+                text = text or "block"
+                if text not in {"block", "allow"}:
+                    raise ValueError("审核异常策略仅支持 block 或 allow")
+            if key == "chat_nsfw_base_url":
+                if text and not text.startswith(("http://", "https://")):
+                    raise ValueError("审核接口 Base URL 必须以 http:// 或 https:// 开头")
+                text = text.rstrip("/")
+            if key == "chat_nsfw_api_format":
+                text = text or "json"
+                if text not in {"json", "multipart"}:
+                    raise ValueError("审核接口请求方式仅支持 json 或 multipart")
+            if key == "chat_nsfw_threshold":
+                try:
+                    value = float(text or 0.60)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("审核阈值必须是 0~1 之间的小数") from exc
+                if not 0.0 <= value <= 1.0:
+                    raise ValueError("审核阈值必须在 0~1 之间")
+                text = f"{value:.2f}"
             if key == "smtp_host" and text and any(ch.isspace() for ch in text):
                 raise ValueError("SMTP 服务器地址不能包含空格")
             if key == "donate_qr_url" and text and not text.startswith(("http://", "https://", "/static/")):

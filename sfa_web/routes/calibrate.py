@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from .. import calibration, calibration_service, config, db
+from .. import calibration, calibration_service, config, db, device_guard
 from ..adapter import core
 from . import deps
 from .v1 import fail, ok
@@ -76,9 +76,10 @@ async def corners_begin(request: Request):
     if device is None:
         return fail("尚未绑定设备", 404)
     try:
-        dev, _ = _positions(user["id"], device)
-        image = dev.screenshot("calibrate_corners")
-        dev.close()
+        with device_guard.debug_lease(user["id"], "手动标记四角"):
+            dev, _ = _positions(user["id"], device)
+            image = dev.screenshot("calibrate_corners")
+            dev.close()
     except Exception as exc:  # noqa: BLE001
         return fail(f"截图失败：{type(exc).__name__}: {exc}", 502)
     session = calibration.create(user["id"], "corners", image)
@@ -118,9 +119,10 @@ async def corners_commit(request: Request, body: CommitIn):
 
     board = result["board"]
     try:
-        dev, positions = _positions(user["id"], device)
-        positions.save(confirmed_board=board)
-        dev.close()
+        with device_guard.debug_lease(user["id"], "保存四角校准"):
+            dev, positions = _positions(user["id"], device)
+            positions.save(confirmed_board=board)
+            dev.close()
     except Exception as exc:  # noqa: BLE001
         return fail(f"写入校准失败：{type(exc).__name__}: {exc}", 500)
     calibration.drop(session.id)
@@ -139,9 +141,10 @@ async def seed_begin(request: Request):
     if device is None:
         return fail("尚未绑定设备", 404)
     try:
-        dev, _ = _positions(user["id"], device)
-        image = dev.screenshot("calibrate_seed")
-        dev.close()
+        with device_guard.debug_lease(user["id"], "采集播种图标"):
+            dev, _ = _positions(user["id"], device)
+            image = dev.screenshot("calibrate_seed")
+            dev.close()
     except Exception as exc:  # noqa: BLE001
         return fail(f"截图失败：{type(exc).__name__}: {exc}", 502)
     session = calibration.create(user["id"], "seed", image)

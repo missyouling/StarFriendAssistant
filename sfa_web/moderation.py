@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import time
 from typing import Any
 
 from . import db
@@ -34,6 +35,18 @@ BAN_REASON_TAGS: tuple[str, ...] = (
     "违反免责声明条款",
 )
 PERMANENT = -1
+
+# ---------------------------------------------------------------- Gate 14I：聊天禁言
+# 禁言时长白名单：key → (秒数或 -1 永久, 展示文案)
+MUTE_DURATIONS: dict[str, tuple[int, str]] = {
+    "10m": (600, "10 分钟"),
+    "1h": (3600, "1 小时"),
+    "1d": (86400, "1 天"),
+    "7d": (604800, "7 天"),
+    "permanent": (-1, "永久禁言"),
+}
+MUTE_REASON_TAGS: tuple[str, ...] = ("刷屏灌水", "不当言论", "广告引流", "恶意骚扰")
+MUTE_MAX_REASON = 120
 
 
 def _now(now: int | None = None) -> int:
@@ -120,7 +133,116 @@ def refresh(user: dict[str, Any] | None, *, now: int | None = None) -> dict[str,
         )
         db.audit("user.auto_unban", actor_type="system", actor_id=uid, detail="到期自动解封")
         return db.q1("SELECT * FROM users WHERE id = ?", (uid,))
+    # Gate 14I：禁言到期自动恢复发言（惰性清理，无需后台任务）
+    try:
+        muted_until = int(user.get("muted_until") or 0)
+    except (TypeError, ValueError):
+        muted_until = 0
+    if muted_until > 0 and muted_until != PERMANENT and muted_until <= _now(now):
+        uid = int(user["id"])
+        db.ex(
+            "UPDATE users SET muted_until = 0, mute_reason = '', muted_at = 0, muted_by = 0"
+            " WHERE id = ?", (uid,),
+        )
+        db.audit("user.mute.expire", actor_type="system", actor_id=uid, detail="禁言到期自动解禁")
+        return db.q1("SELECT * FROM users WHERE id = ?", (uid,))
     return user
+
+
+def is_muted(user: dict[str, Any] | None, *, now: int | None = None) -> bool:
+    """用户当前是否处于禁言中（永久或未到期）。"""
+    if not user:
+        return False
+    try:
+        until = int(user.get("muted_until") or 0)
+    except (TypeError, ValueError):
+        until = 0
+    if until == 0:
+        return False
+    if until == PERMANENT:
+        return True
+    return until > _now(now)
+
+
+def mute_info(user: dict[str, Any] | None, *, now: int | None = None) -> dict[str, Any]:
+    """禁言状态视图（供聊天页提示条、成员卡片、接口返回共用）。"""
+    moment = _now(now)
+    if not user:
+        return {"muted": False, "permanent": False, "muted_until": 0, "remaining": 0,
+                "reason": "", "muted_at": 0, "muted_by": 0}
+    until = int(user.get("muted_until") or 0)
+    muted = is_muted(user, now=moment)
+    permanent = muted and until == PERMANENT
+    remaining = 0 if (not muted or permanent) else max(0, until - moment)
+    return {
+        "muted": muted,
+        "permanent": permanent,
+        "muted_until": until if muted else 0,
+        "remaining": remaining,
+        "reason": str(user.get("mute_reason") or ""),
+        "muted_at": int(user.get("muted_at") or 0),
+        "muted_by": int(user.get("muted_by") or 0),
+    }
+
+
+def mute_text(info: dict[str, Any]) -> str:
+    """禁言提示文案：包含原因与解禁时间 / 永久禁言。"""
+    if not info.get("muted"):
+        return ""
+    reason = str(info.get("reason") or "").strip() or "违反聊天规范"
+    if info.get("permanent"):
+        return f"你已被永久禁言（原因：{reason}）"
+    until = int(info.get("muted_until") or 0)
+    clock = time.strftime("%Y-%m-%d %H:%M", time.localtime(until)) if until else ""
+    return f"你已被禁言至 {clock}（原因：{reason}）"
+
+
+def mute_user(user_id: int, *, duration: str = "10m", reason: str = "",
+              actor_id: int = 0, now: int | None = None) -> dict[str, Any]:
+    """禁言用户（仅管理员）；禁止禁言管理员账号。"""
+    key = str(duration or "").strip().lower()
+    if key not in MUTE_DURATIONS:
+        raise ValueError("禁言时长仅支持 10m / 1h / 1d / 7d / permanent")
+    target = db.q1("SELECT * FROM users WHERE id = ?", (int(user_id),))
+    if not target:
+        raise ValueError("用户不存在")
+    if str(target.get("role") or "") == "admin":
+        raise ValueError("禁止禁言管理员账号")
+    if is_banned(target, now=now):
+        raise ValueError("该用户已被封禁，无需单独禁言")
+    text = str(reason or "").strip()[:MUTE_MAX_REASON]
+    seconds, _label = MUTE_DURATIONS[key]
+    stamp = _now(now)
+    until = PERMANENT if seconds < 0 else stamp + int(seconds)
+    db.ex(
+        "UPDATE users SET muted_until = ?, mute_reason = ?, muted_at = ?, muted_by = ?"
+        " WHERE id = ?",
+        (until, text, stamp, int(actor_id or 0), int(user_id)),
+    )
+    updated = db.q1("SELECT * FROM users WHERE id = ?", (int(user_id),))
+    info = mute_info(updated, now=stamp)
+    db.audit("user.mute.action", actor_type="user", actor_id=int(actor_id or 0),
+             target=str(int(user_id)),
+             detail=f"duration={key} until={until} reason={text[:80]}")
+    return {"user": dict(updated) if updated else None, "mute": info,
+            "duration": key, "label": MUTE_DURATIONS[key][1], "msg": f"已禁言该用户（{MUTE_DURATIONS[key][1]}）"}
+
+
+def unmute_user(user_id: int, *, actor_id: int = 0) -> dict[str, Any]:
+    """解除禁言（仅管理员）。"""
+    target = db.q1("SELECT * FROM users WHERE id = ?", (int(user_id),))
+    if not target:
+        raise ValueError("用户不存在")
+    db.ex(
+        "UPDATE users SET muted_until = 0, mute_reason = '', muted_at = 0, muted_by = 0"
+        " WHERE id = ?", (int(user_id),),
+    )
+    updated = db.q1("SELECT * FROM users WHERE id = ?", (int(user_id),))
+    db.audit("user.mute.remove", actor_type="user", actor_id=int(actor_id or 0),
+             target=str(int(user_id)), detail="解除禁言")
+    return {"user": dict(updated) if updated else None, "mute": mute_info(updated),
+            "msg": "已解除禁言"}
+
 
 
 def _stop_user_activity(user_id: int) -> dict[str, Any]:

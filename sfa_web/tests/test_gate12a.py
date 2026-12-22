@@ -437,4 +437,6 @@ def test_docker_compose_orchestrates_sfa_web_and_frps():
     assert "https://github.com/weiv123/StarFriendAssistant" in readme
     assert "免责声明" in readme
     assert "docker-compose.yml" in readme and ".env.example" in readme
-    assert len(readme.splitlines()) < 160, "README 需精简（砍掉冗长运维长文）"
+    # Gate 14I：README 全面重构为完整部署 / 架构 / 配置文档，允许更长但不得保留旧桌面版内容
+    assert len(readme.splitlines()) < 420, "README 过于冗长"
+    assert "StarFriendAssistant.exe" not in readme

@@ -162,8 +162,8 @@ def test_user_settings_accordion_and_theme_card_removed(client, helpers):
 
 # ================================================================ 3) DB v10 与通道邀请码
 def test_db_v10_migration_backward_compatible(env):
-    assert db.SCHEMA_VERSION == 14
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.SCHEMA_VERSION >= 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION
     user_cols = {r["name"] for r in db.q("PRAGMA table_info(users)")}
     assert {"allowed_channel", "password_hash"} <= user_cols
     invite_cols = {r["name"] for r in db.q("PRAGMA table_info(invite_codes)")}

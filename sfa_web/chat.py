@@ -27,16 +27,40 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
-from . import avatar, channels, config, db, moderation, s3_storage, security, system_settings
+from . import (
+    avatar,
+    channels,
+    chat_guard,
+    config,
+    db,
+    moderation,
+    s3_storage,
+    system_settings,
+)
 
 GLOBAL_ROOM = "group:global"
 DM_PREFIX = "dm:"
 TREE_PREFIX = "group:tree:"
 MAX_TEXT_LEN = 2000
+# Gate 14I：单图上限改为系统设置可调（1~10MB，默认 5MB）；上传仍保留硬上限兜底
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
-MAX_IMAGE_EDGE = 1600
+MAX_IMAGE_EDGE = 2048
 ALLOWED_MIME = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 RATE_LIMIT_PER_MINUTE = 20
+
+
+class ChatMutedError(PermissionError):
+    """用户处于禁言期，禁止发言 / 上传图片（附带禁言状态，供路由与前端展示提示条）。"""
+
+    def __init__(self, info: dict[str, Any]) -> None:
+        self.info = info or {}
+        super().__init__(moderation.mute_text(self.info) or "你已被禁言")
+
+
+def muted_error_info(user: dict[str, Any]) -> dict[str, Any] | None:
+    """返回禁言状态（未禁言返回 None）。"""
+    info = moderation.mute_info(user)
+    return info if info.get("muted") else None
 EMOJI_LIST = ["😀", "😄", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘", "😎", "🤔", "😅",
               "😭", "😡", "👍", "👏", "🙏", "🎉", "🌻", "🌙", "⭐", "✨", "❤️", "🔥"]
 
@@ -276,6 +300,11 @@ def member_card(viewer: dict[str, Any], target_id: int, room_key: str = "") -> d
         "ai_tags": ai_tags,
         "banned": bool(ban.get("banned")),
         "ban": ban,
+        # Gate 14I：聊天禁言（仅管理员可见 / 可操作；普通用户卡片不含该字段）
+        "can_mute": bool(is_admin_viewer and not is_self and not is_admin),
+        "muted": bool(moderation.is_muted(row, now=moment)),
+        "mute": moderation.mute_info(row, now=moment),
+        "mute_text": moderation.mute_text(moderation.mute_info(row, now=moment)),
         "users_link": f"/app/users#users-{uid}",
     })
     return card
@@ -598,6 +627,10 @@ def send_message(user: dict[str, Any], room_key: str, *, msg_type: str = "text",
         raise PermissionError("账号已被封禁，无法发送消息")
     if not can_access(user, room_key):
         raise PermissionError("无权访问该会话")
+    # Gate 14I：禁言校验（到期自动恢复；被禁言仅影响聊天发言，不影响种植 / 状态等其他功能）
+    mute = muted_error_info(user)
+    if mute is not None:
+        raise ChatMutedError(mute)
     kind = "image" if str(msg_type or "") == "image" else "text"
     text = str(content or "").strip() if kind == "text" else str(content or "").strip()[:300]
     if kind == "text":
@@ -611,8 +644,9 @@ def send_message(user: dict[str, Any], room_key: str, *, msg_type: str = "text",
         if media_storage not in {"local", "s3"}:
             media_storage = "local"
     uid = int(user["id"])
-    if not security.limiter.allow("chat-send", str(uid), RATE_LIMIT_PER_MINUTE, 60):
-        raise RuntimeError("发送过于频繁，请稍后再试（每分钟最多 20 条）")
+    if kind == "text":
+        # Gate 14I：敏感词过滤 + 重复内容拦截 + 滑动窗口限频（管理员豁免限频）
+        chat_guard.check_text(user, text)
     stamp = db.now()
     # Gate 14E：引用回复仅接受同房间有效消息（跨房间 / 不存在一律忽略为 0）
     reply_id = 0
@@ -711,17 +745,57 @@ def _safe_key(key: str) -> str:
     return raw
 
 
-def _process_image(data: bytes) -> tuple[bytes, str]:
-    """校验图片（≤5MB）→ 剥离 EXIF 并压缩 → 返回 (bytes, mime)。"""
+def _max_upload_bytes() -> int:
+    """Gate 14I：单图大小上限（系统设置 1~10MB，默认 5MB）。"""
+    try:
+        return int(chat_guard.image_max_bytes())
+    except Exception:  # noqa: BLE001
+        return MAX_UPLOAD_BYTES
+
+
+def _magic_format(data: bytes) -> str:
+    """按文件头魔数识别真实格式；无法识别返回空串（绝不信任扩展名与 Content-Type）。"""
+    if not data:
+        return ""
+    if data[:3] == b"\xff\xd8\xff":
+        return "JPEG"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "PNG"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "GIF"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "WEBP"
+    return ""
+
+
+def _process_image(data: bytes, *, max_bytes: int | None = None) -> tuple[bytes, str]:
+    """Gate 14I：严格校验图片 → 剥离 EXIF 并重编码 → 返回 (bytes, mime)。
+
+    - 大小硬上限：默认 5MB（系统设置 1~10MB 可调）；超限抛 ValueError 由路由转 413；
+    - 真实格式：文件头魔数 + Pillow `Image.open().verify()` 双重校验，仅允许 JPEG / PNG / WEBP / GIF；
+      伪造 .jpg 后缀的文本 / SVG / ZIP / PDF / HTML / 视频等一律拒绝；
+    - 超过 2048px 的超大图自动等比压缩；无透明通道统一输出 JPEG，透明图输出 PNG（彻底剥离 EXIF）。
+    """
     if not data:
         raise ValueError("图片为空")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise ValueError("图片不能超过 5MB")
+    limit = int(max_bytes or _max_upload_bytes())
+    if len(data) > limit:
+        mb = max(1, limit // (1024 * 1024))
+        raise ValueError(f"图片不能超过 {mb}MB")
+    magic = _magic_format(data)
+    if magic not in {"JPEG", "PNG", "WEBP", "GIF"}:
+        raise ValueError("仅支持 JPG / PNG / WEBP / GIF 图片文件")
     try:
+        # 第一道：Pillow 完整性校验（不解析像素数据，只检查结构）
+        with Image.open(io.BytesIO(data)) as probe:
+            probe.verify()
+        # 第二道：重新打开并确认实际格式与魔数一致
         with Image.open(io.BytesIO(data)) as img:
             fmt = (img.format or "").upper()
-            if fmt not in {"PNG", "JPEG", "WEBP", "GIF"}:
-                raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片")
+            if fmt not in {"JPEG", "PNG", "WEBP", "GIF"}:
+                raise ValueError("仅支持 JPG / PNG / WEBP / GIF 图片文件")
+            if fmt != magic:
+                raise ValueError("图片文件内容与真实格式不一致")
             img.seek(0)
             frame = img.convert("RGBA" if img.mode in {"RGBA", "LA", "P"} else "RGB")
             frame = ImageOps.exif_transpose(frame)
@@ -742,8 +816,8 @@ def _process_image(data: bytes) -> tuple[bytes, str]:
     except Exception as exc:  # noqa: BLE001 - Pillow 解码失败统一提示
         raise ValueError(f"图片解析失败：{type(exc).__name__}") from exc
     result = out.getvalue()
-    if len(result) > MAX_UPLOAD_BYTES:
-        raise ValueError("图片压缩后仍超过 5MB，请换一张更小的图片")
+    if len(result) > limit:
+        raise ValueError("图片压缩后仍超过大小上限，请换一张更小的图片")
     return result, mime
 
 
@@ -751,7 +825,15 @@ def save_upload(user: dict[str, Any], data: bytes, *, filename: str = "") -> dic
     """保存聊天图片：优先 S3，未配置自动降级本地 /data/chat_media/。"""
     if moderation.is_banned(user):
         raise PermissionError("账号已被封禁，无法上传图片")
+    mute = muted_error_info(user)
+    if mute is not None:
+        raise ChatMutedError(mute)
+    # 先做严格格式 / 大小校验（非法文件不占用上传频率额度）
     payload, mime = _process_image(data)
+    # Gate 14I：图片上传限频（每分钟 ≤ 5 张，管理员豁免）
+    chat_guard.check_image_rate(user)
+    # Gate 14I：图片内容安全审核 —— 不通过的图片在落盘 / 上传 S3 之前即被拒绝
+    chat_guard.check_image(user, payload, mime)
     ext = ".png" if mime == "image/png" else ".jpg"
     key = f"u{int(user['id'])}/{time.strftime('%Y%m%d')}/{uuid.uuid4().hex}{ext}"
     cfg = s3_storage.config()

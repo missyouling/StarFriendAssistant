@@ -15,6 +15,18 @@ if str(ROOT) not in sys.path:
 CODE_RE = re.compile(r"\b(\d{6})\b")
 
 
+@pytest.fixture(autouse=True)
+def reset_gate_guards():
+    """Gate 14I：每个用例前后重置聊天限频滑动窗口与设备调试租约，避免跨用例串扰。"""
+    from sfa_web import chat_guard, device_guard
+
+    chat_guard.reset()
+    device_guard.reset_leases()
+    yield
+    chat_guard.reset()
+    device_guard.reset_leases()
+
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SFA_DATA_DIR", str(tmp_path))

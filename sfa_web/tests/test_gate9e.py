@@ -190,9 +190,10 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
-        "u-show-onboarding",
+        "u-show-onboarding", "u-show-manual",
     ], rows
-    assert html.count('class="toggle"') == 9
+    # Gate 14I：新增「侧边栏显示『使用手册』」开关（共 10 个用户开关）
+    assert html.count('class="toggle"') == 10
 
 
 def test_settings_page_admin_tabs_and_cards(client, helpers):
@@ -216,14 +217,16 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
-        "u-show-onboarding",
+        "u-show-onboarding", "u-show-manual",
         "a-vlm-enabled", "a-vlm-fb-enabled", "a-smtp-enabled", "a-smtp-tls",
         "a-reg-enabled", "a-invite-required", "a-cf-enabled",
         "a-s3-enabled", "a-s3-path-style",
         "a-maint-enabled", "a-maint-exempt",
+        # Gate 14I：聊天安全与内容审核（敏感词开关 + 图片审核开关）
+        "a-chat-sensitive", "a-chat-mod-enabled",
     ], toggle_rows
-    # Gate 14H：新增备用视觉模型开关（共 20 个）
-    assert html.count('class="toggle"') == 20
+    # Gate 14H：备用视觉模型开关（20 个）；Gate 14I：使用手册开关 + 敏感词开关 + 图片审核开关（共 23 个）
+    assert html.count('class="toggle"') == 23
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

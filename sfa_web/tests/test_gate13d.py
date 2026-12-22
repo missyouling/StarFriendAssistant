@@ -66,8 +66,9 @@ def test_design_system_doc_is_authoritative():
 def test_harmony_version_0_2_18():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    assert app["versionName"] == "0.2.19"
-    assert app["versionCode"] == 1000020
+    # Gate 14I：升版 v0.2.20 (1000021)
+    assert app["versionName"] == "0.2.20"
+    assert app["versionCode"] == 1000021
     assert app["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
@@ -204,13 +205,8 @@ def test_settings_page_syncs_web_prefs():
         "label: '隧道恢复上线'", "notify_tunnel_online",
         "label: '任务异常告警'", "notify_task_error",
         "this.GroupLabel('邮件通知')",
-        "label: 'Web 侧边栏显示连接向导'",
-        "仅控制网页端侧边栏菜单；不影响 App 任何功能",
-        "this.saveFlag('show_onboarding_nav', value)",
-        "this.GroupLabel('界面偏好')",
         "await this.settingsApi.userSettings()",
         "this.settingsApi.patchNotifyMaintenance(value)",
-        "this.settingsApi.patchShowOnboardingNav(value)",
         "private async loadRemoteSettings(): Promise<void>",
         "private async saveFlag(field: string, value: boolean): Promise<void>",
         "aboutToAppear(): void {",
@@ -227,6 +223,9 @@ def test_settings_page_syncs_web_prefs():
     assert page.index("调试地址与端口") < page.index("音频长任务保活")
     assert page.index("label: '自动重连隧道'") < page.index("Text('解除隧道绑定')")
     assert "外观主题" not in page
+    # Gate 14I：App 设置页移除「界面偏好」分组，且不再提交 Web 侧边栏偏好（不覆盖服务端值）
+    assert "界面偏好" not in page
+    assert "show_onboarding_nav" not in page and "show_manual_nav" not in page
 
     api = _text(ETS / "service" / "ApiClient.ets")
     for token in ("async userSettings(): Promise<UserSettingsView>",
@@ -235,11 +234,12 @@ def test_settings_page_syncs_web_prefs():
                   "async patchNotifyTunnelOffline(value: boolean): Promise<void>",
                   "async patchNotifyTunnelOnline(value: boolean): Promise<void>",
                   "async patchNotifyTaskError(value: boolean): Promise<void>",
-                  "async patchShowOnboardingNav(value: boolean): Promise<void>",
                   "async cfMonitor(hours: string): Promise<CfPayload>",
-                  "{ notify_maintenance: value, source: 'app' }",
-                  "{ show_onboarding_nav: value, source: 'app' }"):
+                  "{ notify_maintenance: value, source: 'app' }"):
         assert token in api, f"ApiClient 缺少设置/监控接口 {token}"
+    # Gate 14I：App 不再写入 show_onboarding_nav / show_manual_nav（只提交自身管理的字段）
+    assert "patchShowOnboardingNav" not in api
+    assert "show_onboarding_nav" not in api and "show_manual_nav" not in api
 
     models = _text(ETS / "model" / "Models.ets")
     for token in ("export class UserSettings {", "notify_maintenance: boolean = true;",

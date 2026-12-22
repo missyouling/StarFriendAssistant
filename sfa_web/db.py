@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS users (
     ban_reason         TEXT    NOT NULL DEFAULT '',
     banned_at          INTEGER NOT NULL DEFAULT 0,
     banned_by          INTEGER NOT NULL DEFAULT 0,
+    -- Gate 14I v15：聊天禁言（0=未禁言；-1=永久禁言；>0=解禁时间戳）与原因
+    muted_until        INTEGER NOT NULL DEFAULT 0,
+    mute_reason        TEXT    NOT NULL DEFAULT '',
+    muted_at           INTEGER NOT NULL DEFAULT 0,
+    muted_by           INTEGER NOT NULL DEFAULT 0,
     -- Gate 14A v11：AI 异常诊断缓存（JSON：tags / advice / model / at）
     ai_tags_json       TEXT    NOT NULL DEFAULT '',
     created_at         INTEGER NOT NULL,
@@ -556,6 +561,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("banned_at", "INTEGER NOT NULL DEFAULT 0"),
         ("banned_by", "INTEGER NOT NULL DEFAULT 0"),
         ("ai_tags_json", "TEXT NOT NULL DEFAULT ''"),
+        # Gate 14I v15：聊天禁言字段（向后兼容存量用户默认未禁言）
+        ("muted_until", "INTEGER NOT NULL DEFAULT 0"),
+        ("mute_reason", "TEXT NOT NULL DEFAULT ''"),
+        ("muted_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("muted_by", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in user_cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")

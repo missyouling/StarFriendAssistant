@@ -8,7 +8,7 @@ proxyBindAddr = "127.0.0.1"
 
 # 1) 端口池必须与 sfa-web 的 SFA_FRP_PORT_START / SFA_FRP_PORT_END 完全一致。
 allowPorts = [
-  { start = 10002, end = 10100 }
+  { start = 10002, end = 10501 }
 ]
 
 # 2) 登录与建代理的判定权交给 sfa-web。

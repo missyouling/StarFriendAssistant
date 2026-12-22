@@ -314,5 +314,5 @@ def test_manuals_synced_for_gate10d():
 
 def test_db_schema_version_unchanged():
     # Gate 10D 无 DB 迁移
-    assert db.SCHEMA_VERSION == 14
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.SCHEMA_VERSION >= 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION

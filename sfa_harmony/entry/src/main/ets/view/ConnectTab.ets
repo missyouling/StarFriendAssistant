@@ -344,20 +344,40 @@ export struct ConnectTab {
     return -1;
   }
 
-  /** Gate 14G：节点网络卡片主值 —— 四网已有数据时展示当前最优延迟汇总。 */
-  private cfBestPingText(): string {
-    const values: number[] = [this.cfPingCurrent(0), this.cfPingCurrent(1),
-      this.cfPingCurrent(2), this.cfPingCurrent(3)];
-    let best: number = -1;
-    for (let i = 0; i < values.length; i++) {
-      if (values[i] >= 0 && (best < 0 || values[i] < best)) {
-        best = values[i];
-      }
-    }
-    if (best < 0) {
+  /** Gate 14I：节点网络卡片主值（与 Web 端 100% 一致：↓ X KB/s ↑ Y KB/s）。 */
+  private cfNetRateText(): string {
+    if (!this.cfEnabled) {
       return '--';
     }
-    return Math.round(best).toString() + ' ms';
+    const inSpeed: number = this.cfSnap.net_in_speed === undefined
+      || this.cfSnap.net_in_speed === null ? 0 : Number(this.cfSnap.net_in_speed);
+    const outSpeed: number = this.cfSnap.net_out_speed === undefined
+      || this.cfSnap.net_out_speed === null ? 0 : Number(this.cfSnap.net_out_speed);
+    return '↓ ' + this.speedText(inSpeed) + ' ↑ ' + this.speedText(outSpeed);
+  }
+
+  /** Gate 14I：节点网络卡片副值（累计流量：↓ X GB · ↑ Y GB）。 */
+  private cfNetTrafficText(): string {
+    if (!this.cfEnabled) {
+      return '未启用 CF 监控';
+    }
+    const rx: number = this.cfSnap.net_rx === undefined || this.cfSnap.net_rx === null
+      ? 0 : Number(this.cfSnap.net_rx);
+    const tx: number = this.cfSnap.net_tx === undefined || this.cfSnap.net_tx === null
+      ? 0 : Number(this.cfSnap.net_tx);
+    return '↓ ' + this.bytesText(rx) + ' · ↑ ' + this.bytesText(tx);
+  }
+
+  /** 速率格式化（语义同 Web cf-monitor.js fmtRate）。 */
+  private speedText(bytesPerSec: number): string {
+    const value: number = Math.max(0, bytesPerSec);
+    if (value < 1024) {
+      return value.toFixed(1) + ' B/s';
+    }
+    if (value < 1024 * 1024) {
+      return (value / 1024).toFixed(1) + ' KB/s';
+    }
+    return (value / 1024 / 1024).toFixed(2) + ' MB/s';
   }
 
   private cfLoadText1(): string {
@@ -1788,12 +1808,12 @@ export struct ConnectTab {
               .backgroundColor(Color2.raised)
               .border({ width: 1, color: Color2.hairline })
 
-              Column({ space: 3 }) {
+              Column({ space: 5 }) {
                 Text('隧道流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
                 Text(this.sessionDownText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
-                Row({ space: 4 }) {
+                Row({ space: 5 }) {
                   Text('下行流量').fontSize(10).fontColor(Color2.labelTertiary)
                   Text('/').fontSize(10).fontColor(Color2.labelTertiary)
                   Text('累计流量').fontSize(10).fontColor(Color2.labelTertiary)
@@ -1832,11 +1852,13 @@ export struct ConnectTab {
             Row({ space: Space.x2 }) {
               Column({ space: 2 }) {
                 Text('节点网络').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.cfBestPingText())
+                // Gate 14I：与 Web 端同口径 —— 主值实时速率 ↓ KB/s ↑ KB/s，副值累计流量 ↓ · ↑
+                Text(this.cfNetRateText())
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
-                Text(this.cfEnabled ? '电信 / 联通 / 移动 / BGP' : '未启用 CF 监控')
+                Text(this.cfNetTrafficText())
                   .fontSize(10).fontColor(Color2.labelTertiary)
+                  .fontFeature('"tnum" on')
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)

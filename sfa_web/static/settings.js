@@ -150,6 +150,8 @@
     if ($('u-notify-task-error')) { $('u-notify-task-error').checked = !!s.notify_task_error; }
     // Gate 14D：侧边栏「连接向导」显示开关（默认开启）
     if ($('u-show-onboarding')) { $('u-show-onboarding').checked = s.show_onboarding_nav !== false; }
+    // Gate 14I：侧边栏「使用手册」显示开关（默认开启）
+    if ($('u-show-manual')) { $('u-show-manual').checked = s.show_manual_nav !== false; }
     // Gate 13A：推送频率 / 每日汇总时间 / 离线告警阈值回显
     if ($('u-notify-frequency')) { $('u-notify-frequency').value = s.notify_frequency || 'instant'; }
     if ($('u-notify-daily-time')) { $('u-notify-daily-time').value = s.notify_daily_time || '21:00'; }
@@ -215,18 +217,33 @@
       notifyBadge.textContent = notifyOn > 0 ? ('已开启 ' + notifyOn) : '已关闭';
       notifyBadge.className = 'badge ' + (notifyOn > 0 ? 'ok' : '');
     }
-    // Gate 14D：界面显示摘要（侧边栏「连接向导」显示开关）
+    // Gate 14D/14I：界面显示摘要（侧边栏「连接向导」+「使用手册」显示开关）
     var showOnb = !$('u-show-onboarding') || $('u-show-onboarding').checked;
+    var showManual = !$('u-show-manual') || $('u-show-manual').checked;
     var displaySummary = $('displaySummary');
     if (displaySummary) {
-      displaySummary.textContent = showOnb ? '侧边栏显示「连接向导」' : '侧边栏已隐藏「连接向导」';
-      displaySummary.className = 'drawer-summary' + (showOnb ? '' : ' muted');
+      var shown = [];
+      if (showOnb) { shown.push('「连接向导」'); }
+      if (showManual) { shown.push('「使用手册」'); }
+      displaySummary.textContent = shown.length
+        ? ('侧边栏显示' + shown.join('与'))
+        : '侧边栏已隐藏「连接向导」与「使用手册」';
+      displaySummary.className = 'drawer-summary' + (shown.length ? '' : ' muted');
     }
     var displayBadge = $('displayBadge');
     if (displayBadge) {
-      displayBadge.textContent = showOnb ? '已显示' : '已隐藏';
-      displayBadge.className = 'badge ' + (showOnb ? 'ok' : '');
+      var bothOn = showOnb && showManual;
+      var bothOff = !showOnb && !showManual;
+      displayBadge.textContent = bothOn ? '已显示' : (bothOff ? '已隐藏' : '部分隐藏');
+      displayBadge.className = 'badge ' + (bothOn ? 'ok' : '');
     }
+  }
+
+  /* Gate 14I：侧边栏「使用手册」开关立即生效 */
+  function applySidebarManual(show) {
+    var link = $('railManualLink');
+    if (link) { link.hidden = !show; }
+    paintUserSummaries();
   }
 
   var personalInviteCode = '';
@@ -372,7 +389,8 @@
                 'u-notify-tunnel-offline': 'notify_tunnel_offline',
                 'u-notify-tunnel-online': 'notify_tunnel_online',
                 'u-notify-task-error': 'notify_task_error',
-                'u-show-onboarding': 'show_onboarding_nav' };
+                'u-show-onboarding': 'show_onboarding_nav',
+                'u-show-manual': 'show_manual_nav' };
     Object.keys(map).forEach(function (id) {
       var el = $(id);
       if (!el) { return; }
@@ -382,6 +400,8 @@
         patch[map[id]] = !!el.checked;
         // Gate 14D：侧边栏「连接向导」开关立即生效（无需刷新）
         if (id === 'u-show-onboarding') { applySidebarOnboarding(!!el.checked); }
+        // Gate 14I：侧边栏「使用手册」开关立即生效
+        if (id === 'u-show-manual') { applySidebarManual(!!el.checked); }
         saveUser(patch);
       });
     });
@@ -407,7 +427,7 @@
     bindAccountSecurity();
     ['u-audio', 'u-location', 'u-reconnect', 'u-notify-maintenance',
      'u-notify-task-report', 'u-notify-tunnel-offline', 'u-notify-tunnel-online',
-     'u-notify-task-error', 'u-show-onboarding'].forEach(function (id) {
+     'u-notify-task-error', 'u-show-onboarding', 'u-show-manual'].forEach(function (id) {
       var el = $(id);
       if (el) { el.addEventListener('change', function () { paintUserSummaries(); }); }
     });
@@ -689,6 +709,10 @@
     if ($('a-invite-required')) { $('a-invite-required').checked = s.invite_required !== false; }
     if ($('a-max-parallel')) { $('a-max-parallel').value = s.max_parallel_tasks || 20; }
     if ($('a-donate-url')) { $('a-donate-url').value = s.donate_qr_url || ''; }
+    // Gate 14I：手机使用中自动任务避让间隔（秒）
+    if ($('a-device-busy-defer')) {
+      $('a-device-busy-defer').value = s.device_user_busy_defer_seconds || 180;
+    }
     // Gate 12A：收起态一行摘要 + 徽标
     var summary = $('policySummary');
     if (summary) {
@@ -1023,6 +1047,63 @@
     paintS3(s);
     paintMaint(s);
     paintFooter(s);
+    paintChatSafety(s);
+  }
+
+  /* ================================================================ Gate 14I：聊天安全与内容审核 */
+  function paintChatSafety(s) {
+    s = s || {};
+    if ($('a-chat-rate-text10')) { $('a-chat-rate-text10').value = s.chat_rate_text_10s || 5; }
+    if ($('a-chat-rate-textmin')) { $('a-chat-rate-textmin').value = s.chat_rate_text_min || 20; }
+    if ($('a-chat-rate-image')) { $('a-chat-rate-image').value = s.chat_rate_image_min || 5; }
+    if ($('a-chat-image-maxmb')) { $('a-chat-image-maxmb').value = s.chat_image_max_mb || 5; }
+    if ($('a-chat-sensitive')) { $('a-chat-sensitive').checked = s.chat_sensitive_enabled !== false; }
+    if ($('a-chat-sensitive-words')) { $('a-chat-sensitive-words').value = s.chat_sensitive_words || ''; }
+    if ($('a-chat-mod-enabled')) { $('a-chat-mod-enabled').checked = !!s.chat_image_moderation_enabled; }
+    if ($('a-chat-mod-mode')) { $('a-chat-mod-mode').value = s.chat_image_moderation_mode || 'vlm'; }
+    if ($('a-chat-mod-fail')) { $('a-chat-mod-fail').value = s.chat_image_moderation_fail_policy || 'block'; }
+    if ($('a-chat-nsfw-base')) { $('a-chat-nsfw-base').value = s.chat_nsfw_base_url || ''; }
+    if ($('a-chat-nsfw-key')) { $('a-chat-nsfw-key').value = ''; }
+    if ($('a-chat-nsfw-format')) { $('a-chat-nsfw-format').value = s.chat_nsfw_api_format || 'json'; }
+    if ($('a-chat-nsfw-threshold')) { $('a-chat-nsfw-threshold').value = s.chat_nsfw_threshold || '0.60'; }
+    var hint = $('chatNsfwKeyHint');
+    if (hint) {
+      hint.textContent = s.chat_nsfw_has_api_key
+        ? ('已配置 API Key：' + (s.chat_nsfw_api_key_masked || '****') + '（留空保持不变）')
+        : '尚未配置 API Key';
+    }
+    var summary = $('chatSafetySummary');
+    if (summary) {
+      var modOn = !!s.chat_image_moderation_enabled;
+      var sentOn = s.chat_sensitive_enabled !== false;
+      summary.textContent = '限频 ' + (s.chat_rate_text_10s || 5) + ' 条/10秒 · '
+        + (s.chat_rate_text_min || 20) + ' 条/分 · 单图 ' + (s.chat_image_max_mb || 5) + 'MB'
+        + (sentOn ? ' · 敏感词开' : '') + (modOn ? ' · 图片审核开' : '');
+      summary.className = 'drawer-summary';
+    }
+    var badge = $('chatSafetyBadge');
+    if (badge) {
+      var strong = !!s.chat_image_moderation_enabled && s.chat_sensitive_enabled !== false;
+      badge.textContent = strong ? '审核全开' : (s.chat_sensitive_enabled !== false ? '敏感词开' : '仅限频');
+      badge.className = 'badge ' + (strong ? 'ok' : '');
+    }
+  }
+
+  function testImageModeration() {
+    var result = $('imageModerationTestResult');
+    setHint(result, '正在用示例图探测审核接口…');
+    api('/api/v1/admin/settings/chat-image-moderation/test', { method: 'POST', body: {} }).then(function (r) {
+      var d = r.body || {};
+      if (d.ok) {
+        setHint(result, (d.safe ? '审核通过（安全）' : '判定不合规') + ' · '
+          + (d.mode === 'external' ? '外部审核接口' : '视觉模型') + ' · '
+          + (d.latency_ms || 0) + ' ms' + (d.reason ? ' · ' + d.reason : ''), 'ok');
+      } else {
+        setHint(result, '测试失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+      }
+    }).catch(function () {
+      setHint(result, '网络异常，测试未完成', 'err');
+    });
   }
 
   /* ================================================================ Gate 13C：系统维护模式 */
@@ -1308,7 +1389,8 @@
     var customNode = document.getElementById('siteFootCustom');
     var defaultNode = document.getElementById('siteFootDefault');
     if (customNode) {
-      customNode.textContent = custom || '';
+      // Gate 14I：自定义页脚为 HTML + CSS（服务端已安全清洗后再下发）
+      customNode.innerHTML = custom || '';
       customNode.hidden = !custom;
     }
     if (defaultNode) { defaultNode.hidden = !!custom; }
@@ -1479,6 +1561,35 @@
     bindAutoField('a-invite-required', 'invite_required', 'bool');
     bindAutoField('a-max-parallel', 'max_parallel_tasks', 'int');
     bindAutoField('a-donate-url', 'donate_qr_url', 'text');
+    bindAutoField('a-device-busy-defer', 'device_user_busy_defer_seconds', 'int');
+    // Gate 14I：聊天安全与内容审核自动保存
+    bindAutoField('a-chat-rate-text10', 'chat_rate_text_10s', 'int');
+    bindAutoField('a-chat-rate-textmin', 'chat_rate_text_min', 'int');
+    bindAutoField('a-chat-rate-image', 'chat_rate_image_min', 'int');
+    bindAutoField('a-chat-image-maxmb', 'chat_image_max_mb', 'int');
+    bindAutoField('a-chat-sensitive', 'chat_sensitive_enabled', 'bool');
+    bindAutoField('a-chat-sensitive-words', 'chat_sensitive_words', 'text');
+    bindAutoField('a-chat-mod-enabled', 'chat_image_moderation_enabled', 'bool');
+    bindAutoField('a-chat-nsfw-base', 'chat_nsfw_base_url', 'text');
+    bindAutoField('a-chat-nsfw-key', 'chat_nsfw_api_key', 'secret');
+    bindAutoField('a-chat-nsfw-threshold', 'chat_nsfw_threshold', 'text');
+    ['a-chat-mod-mode', 'a-chat-mod-fail', 'a-chat-nsfw-format'].forEach(function (id) {
+      var el = $(id);
+      if (!el) { return; }
+      el.addEventListener('change', function () {
+        var keyMap = {
+          'a-chat-mod-mode': 'chat_image_moderation_mode',
+          'a-chat-mod-fail': 'chat_image_moderation_fail_policy',
+          'a-chat-nsfw-format': 'chat_nsfw_api_format'
+        };
+        var payload = {};
+        payload[keyMap[id]] = el.value;
+        saveSystemField(payload);
+      });
+    });
+    if ($('btn-test-image-moderation')) {
+      $('btn-test-image-moderation').addEventListener('click', testImageModeration);
+    }
     // Gate 12A：AGC 自动签发配置自动保存（保存后通道 A 立即生效）
     bindAutoField('a-agc-client-id', 'agc_client_id', 'text');
     bindAutoField('a-agc-client-secret', 'agc_client_secret', 'secret');

@@ -553,7 +553,8 @@ def test_chat_image_exif_stripped_media_auth_and_banned_blocked(env, client, hel
     assert bad.status_code == 400
     big = user_client.post("/api/v1/chat/upload",
                            files={"file": ("big.png", b"\x89PNG" + b"0" * (5 * 1024 * 1024 + 10), "image/png")})
-    assert big.status_code == 400 and "5MB" in big.json()["msg"]
+    # Gate 14I：超限改为流式读取立即拒绝 413
+    assert big.status_code == 413 and "5MB" in big.json()["msg"]
 
     # 限频：每分钟 ≤ 20 条（前 20 条已用 2 条，这里再发到超限）
     last_status = 200
@@ -593,8 +594,8 @@ def test_chat_image_exif_stripped_media_auth_and_banned_blocked(env, client, hel
 
 
 def test_chat_db_v12_schema_and_cleanup_thread_guard(env):
-    assert db.SCHEMA_VERSION == 14
-    assert db.q1("PRAGMA user_version")["user_version"] == 14
+    assert db.SCHEMA_VERSION >= 14
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION
     tables = {r["name"] for r in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"chat_messages", "chat_read_state"} <= tables
     cols = {r["name"] for r in db.q("PRAGMA table_info(chat_messages)")}

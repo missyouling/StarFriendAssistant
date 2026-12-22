@@ -88,6 +88,8 @@
         <div class="chat-emoji-panel" id="chatEmojiPanel" hidden></div>
         {# Gate 14E：@群成员候选浮层（输入区上方） #}
         <div class="chat-mention-pop" id="chatMentionPop" hidden role="listbox" aria-label="选择要 @ 的群成员"></div>
+        {# Gate 14I：禁言提示条（被禁言时展示原因与解禁倒计时，并禁用输入区） #}
+        <div class="chat-mute-bar" id="chatMuteBar" hidden role="status" aria-live="polite"></div>
         {# Gate 14E：引用回复预览条（输入框上方紧凑显示，可 × 取消） #}
         <div class="chat-reply-bar" id="chatReplyBar" hidden>
           <span class="chat-reply-text" id="chatReplyText"></span>
@@ -104,7 +106,7 @@
               <path fill="currentColor" d="M2.2 3h11.6A1.2 1.2 0 0 1 15 4.2v7.6a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 11.8V4.2A1.2 1.2 0 0 1 2.2 3Zm.6 1.4v6.4l2.9-2.9 2.1 2.1 2.6-2.6 2.8 2.8V4.4H2.8Zm2.3 1.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/>
             </svg>
           </button>
-          <input type="file" id="chatImageInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          <input type="file" id="chatImageInput" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
         </div>
         <div class="chat-input-row">
           <textarea id="chatInput" rows="4" maxlength="2000" placeholder="输入消息…"
@@ -124,6 +126,47 @@
   <div class="chat-member-card" id="chatMemberCard" hidden role="dialog" aria-modal="true" aria-label="个人信息卡片">
     <button class="icon-btn chat-card-close" type="button" id="chatMemberCardClose" aria-label="关闭名片" title="关闭">×</button>
     <div class="chat-card-body" id="chatMemberCardBody"></div>
+  </div>
+
+  {# Gate 14I：管理员禁言弹窗（时长 + 原因快捷标签 + 自定义原因） #}
+  <div class="modal-mask" id="chatMuteModal" hidden role="dialog" aria-modal="true" aria-labelledby="chatMuteTitle">
+    <div class="modal-card modal-small">
+      <div class="modal-head">
+        <h2 id="chatMuteTitle">禁言成员</h2>
+        <button class="modal-close" type="button" id="chatMuteClose" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="chat-mute-target" id="chatMuteTarget"></p>
+        <div class="chat-mute-group">
+          <span class="chat-mute-label">禁言时长</span>
+          <div class="chat-mute-durations" id="chatMuteDurations" role="radiogroup" aria-label="禁言时长">
+            <button class="chat-mute-pill on" type="button" data-mute-duration="10m" role="radio" aria-checked="true">10 分钟</button>
+            <button class="chat-mute-pill" type="button" data-mute-duration="1h" role="radio" aria-checked="false">1 小时</button>
+            <button class="chat-mute-pill" type="button" data-mute-duration="1d" role="radio" aria-checked="false">1 天</button>
+            <button class="chat-mute-pill" type="button" data-mute-duration="7d" role="radio" aria-checked="false">7 天</button>
+            <button class="chat-mute-pill danger" type="button" data-mute-duration="permanent" role="radio" aria-checked="false">永久禁言</button>
+          </div>
+        </div>
+        <div class="chat-mute-group">
+          <span class="chat-mute-label">快捷原因</span>
+          <div class="chat-mute-reasons" id="chatMuteReasons">
+            <button class="chat-mute-pill" type="button" data-mute-reason="刷屏灌水">刷屏灌水</button>
+            <button class="chat-mute-pill" type="button" data-mute-reason="不当言论">不当言论</button>
+            <button class="chat-mute-pill" type="button" data-mute-reason="广告引流">广告引流</button>
+            <button class="chat-mute-pill" type="button" data-mute-reason="恶意骚扰">恶意骚扰</button>
+          </div>
+        </div>
+        <div class="settings-field">
+          <label for="chatMuteReason">禁言原因（可选，展示给被禁言用户）</label>
+          <textarea id="chatMuteReason" rows="2" maxlength="120" placeholder="例如：刷屏灌水，影响群内交流"></textarea>
+        </div>
+        <p class="hint" id="chatMuteHint" role="status" aria-live="polite"></p>
+        <div class="modal-actions">
+          <button class="btn ghost" type="button" id="chatMuteCancel">取消</button>
+          <button class="btn danger" type="button" id="chatMuteOk">确认禁言</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   {# 图片灯箱 #}

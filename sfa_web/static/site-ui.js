@@ -108,6 +108,36 @@
     });
   }
 
+  /* ---------------------------------------------------------------- Gate 14I：赞赏支持弹窗
+   * 修复：base.html 页脚「赞赏支持」按钮此前无任何点击绑定（只有登录页 auth.js 绑过），
+   * 配置 donate_qr_url 后点击无响应。这里统一绑定：
+   *   - 默认页脚 #btnDonateOpen；
+   *   - 自定义页脚 HTML 内的 [data-open-donate] 元素（事件委托，支持动态内容）。 */
+  var donateModal = $('donateModal');
+  function openDonate(ev) {
+    if (ev) { ev.preventDefault(); }
+    if (donateModal) { donateModal.hidden = false; }
+  }
+  function closeDonate() {
+    if (donateModal) { donateModal.hidden = true; }
+  }
+  if (donateModal) {
+    var donateOpen = $('btnDonateOpen');
+    if (donateOpen) { donateOpen.addEventListener('click', openDonate); }
+    document.addEventListener('click', function (ev) {
+      var target = ev.target && ev.target.closest ? ev.target.closest('[data-open-donate]') : null;
+      if (target) { openDonate(ev); }
+    });
+    var donateClose = $('btnDonateClose');
+    if (donateClose) { donateClose.addEventListener('click', closeDonate); }
+    donateModal.addEventListener('click', function (ev) {
+      if (ev.target === donateModal) { closeDonate(); }
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !donateModal.hidden) { closeDonate(); }
+    });
+  }
+
   /* ---------------------------------------------------------------- Gate 11B：? 图标即时气泡 */
   var tipEl = null;
   function ensureTip() {

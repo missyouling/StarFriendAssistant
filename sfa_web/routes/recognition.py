@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import config, db
+from .. import config, db, device_guard
 from ..adapter import core
 from . import deps
 from .v1 import fail, ok
@@ -106,13 +106,14 @@ async def icons_list(request: Request):
         })
     if device_row is not None:
         try:
-            dev = _open_device(user["id"], device_row)
-            try:
-                library = icons.IconLibrary(_user_data(user["id"]), dev)
-                for item in items:
-                    item["versions"] = len(library.versions(item["name"]))
-            finally:
-                dev.close()
+            with device_guard.debug_lease(user["id"], "读取识别模板"):
+                dev = _open_device(user["id"], device_row)
+                try:
+                    library = icons.IconLibrary(_user_data(user["id"]), dev)
+                    for item in items:
+                        item["versions"] = len(library.versions(item["name"]))
+                finally:
+                    dev.close()
         except Exception as exc:  # noqa: BLE001 - 未连接时仍返回清单
             if _is_tunnel_error(exc):
                 # Gate 11B：拦截原始技术报错，改为简洁友好的未连接提示
@@ -142,8 +143,9 @@ async def device_preflight(request: Request):
     logs: list[str] = []
     dev = None
     try:
-        dev = _open_device(user["id"], device_row)
-        result = preflight.check_device_preflight(dev, _make_preflight_probe(), logs.append)
+        with device_guard.debug_lease(user["id"], "设备体检"):
+            dev = _open_device(user["id"], device_row)
+            result = preflight.check_device_preflight(dev, _make_preflight_probe(), logs.append)
     except preflight.PreflightFailure as exc:
         return JSONResponse(
             {"ok": False, "msg": str(exc), "target": getattr(exc, "target", "unknown"),
@@ -200,11 +202,12 @@ async def pages_redetect(request: Request):
         import numpy as np
         from PIL import Image
 
-        dev = _open_device(user["id"], device_row)
-        try:
-            image = dev.screenshot("page_redetect")
-        finally:
-            dev.close()
+        with device_guard.debug_lease(user["id"], "页面基准识别"):
+            dev = _open_device(user["id"], device_row)
+            try:
+                image = dev.screenshot("page_redetect")
+            finally:
+                dev.close()
         frame = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
         scores: list[dict[str, Any]] = []
         for path in sorted(folder.glob("*.jpg")):
@@ -234,9 +237,10 @@ async def seedbar_cache_clear(request: Request):
         return fail("尚未绑定设备", 404)
     dev = None
     try:
-        dev = _open_device(user["id"], device_row)
-        positions = dev.page_positions("farm_seedbar")
-        removed = bool(positions.clear_runtime_tray())
+        with device_guard.debug_lease(user["id"], "清空作物栏缓存"):
+            dev = _open_device(user["id"], device_row)
+            positions = dev.page_positions("farm_seedbar")
+            removed = bool(positions.clear_runtime_tray())
     except ValueError as exc:
         return fail(str(exc), 400)
     except Exception as exc:  # noqa: BLE001
