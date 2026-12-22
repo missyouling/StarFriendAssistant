@@ -133,10 +133,14 @@ def test_readme_reflects_reality():
 
 # ================================================================ 2) 三层优先级调度
 class _FakeDevice:
-    def __init__(self, bundles=None, error=None):
+    def __init__(self, bundles=None, error=None, power="AWAKE"):
         self._bundles = bundles
         self._error = error
+        self.power = power
         self.calls = 0
+
+    def screen_power_state(self):
+        return self.power
 
     def foreground_bundles(self):
         self.calls += 1
@@ -240,6 +244,9 @@ def test_wait_for_turn_logs_and_waits_until_free(monkeypatch):
     ]
 
     class _SeqDevice:
+        def screen_power_state(self):
+            return "AWAKE"
+
         def foreground_bundles(self):
             state, name = seq[min(2, _SeqDevice.i)]
             _SeqDevice.i += 1

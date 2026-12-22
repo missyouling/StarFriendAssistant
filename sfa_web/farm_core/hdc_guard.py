@@ -245,9 +245,13 @@ def _check_shell(rest: list[str]) -> str:
             return ""
         return "snapshot_display 仅允许 -f /data/local/tmp/<安全文件名>"
     if head == "hidumper":
-        if rest[1:] == ["-s", "WindowManagerService", "-a", "-a"]:
+        # Gate 14I.1：新增只读电源状态查询（PowerManagerService，数字别名 3301），
+        # 用于判定屏幕是否真实点亮；仅放行这几种固定只读参数组合。
+        if rest[1:] in (["-s", "WindowManagerService", "-a", "-a"],
+                        ["-s", "PowerManagerService", "-a", "-s"],
+                        ["-s", "3301", "-a", "-s"]):
             return ""
-        return "hidumper 仅允许 WindowManagerService 前台窗口查询"
+        return "hidumper 仅允许 WindowManagerService / PowerManagerService 只读查询"
     if head in _SHELL_DENY_HINT:
         return f"shell 禁止执行 {head}"
     return f"shell 子命令 {head[:24]} 不在白名单"
