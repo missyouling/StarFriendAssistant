@@ -160,16 +160,25 @@ def attach_task_manager(manager: Any, data_root: Path) -> None:
             return session
         session._log_ring_bound = True  # type: ignore[attr-defined]
         ring = ring_for(user_id)
-        original = session.log
+        # 任务线程在 start() 返回前就已启动，可能已有早期日志写入会话本地缓冲；
+        # 先在同一把锁内取快照并接管 log，再把这些早期日志补写进全局日志，避免丢失或重复。
+        with session._lock:  # noqa: SLF001
+            early = list(session._logs)  # noqa: SLF001
+            original = session.log
 
-        def log(text: str, _original: Any = original, _ring: UserLogRing = ring) -> None:
-            _original(text)
+            def log(text: str, _original: Any = original, _ring: UserLogRing = ring) -> None:
+                _original(text)
+                try:
+                    _ring.append(text)
+                except Exception:  # noqa: BLE001 - 全局日志失败绝不影响任务
+                    pass
+
+            session.log = log
+        for _seq, at, text in early:
             try:
-                _ring.append(text)
-            except Exception:  # noqa: BLE001 - 全局日志失败绝不影响任务
+                ring.append(text, at=at)
+            except Exception:  # noqa: BLE001
                 pass
-
-        session.log = log
         return session
 
     original_aux = manager.aux_logger
