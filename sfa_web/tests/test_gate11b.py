@@ -372,9 +372,9 @@ def test_settings_frp_keepalive_disabled_and_debug_tooltip(client, helpers):
     for token in ("applyChannelAdaptation", "channel === 'frp'", "el.disabled = isFrp",
                   "u-audio", "u-location"):
         assert token in js, f"settings.js 缺少 frp 保活适配 {token}"
-    # Gate 14G：调试连接标题的冗余 ? 提示已移除，说明信息仅保留下方字段副文案
+    # Gate 14J：说明统一收进字段标题旁 ? 悬浮提示；「调试连接」标题保持纯净（无 ? 图标）
     assert '<h3>调试连接</h3>' in html
-    assert 'class="q"' not in html
+    assert 'class="q" data-tip=' in html
     assert "127.0.0.1" in html
 
 
@@ -383,11 +383,12 @@ def test_q_tooltip_is_instant_without_native_title_delay():
     for token in ("q-tip", "mouseover", "mouseout", "focusin", "focusout",
                   "data-tip", "removeAttribute('title')", "placeTip", "hideTip"):
         assert token in js, f"site-ui.js 缺少即时气泡逻辑 {token}"
-    # Gate 14G：farm / settings 中与副文案重复的 ? 图标与冗余 data-tip 全部移除
-    for name in ("farm.html", "settings.html"):
-        body = _template(name)
-        assert 'class="q"' not in body, f"{name} 仍存在 ? 图标"
-        assert "data-tip" not in body, f"{name} 仍存在冗余 data-tip"
+    # Gate 14G：farm.html 不保留 ? 图标；Gate 14J：settings.html 用 ? 悬浮提示承载说明
+    farm_body = _template("farm.html")
+    assert 'class="q"' not in farm_body and "data-tip" not in farm_body
+    settings_body = _template("settings.html")
+    assert 'class="q" data-tip=' in settings_body
+    assert '<i class="q"' not in settings_body  # 统一使用 span.q + site-ui 即时气泡
     css = _static("app.css")
     assert ".q-tip" in css and ".q-tip.show" in css
 

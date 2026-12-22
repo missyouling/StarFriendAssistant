@@ -351,7 +351,7 @@ def test_settings_accordion_all_cards_default_collapsed(client, helpers):
     js = _static("settings.js")
     for token in ("collapseOthers", "paintAgc", "agc_configured", "agc_client_id",
                   "a-agc-client-id", "a-agc-client-secret", "a-agc-resign-cmd",
-                  "vlm_env_fallback", "smtp_env_fallback", "policySummary", "inviteListSummary"):
+                  "vision_models", "a-smtp-pass", "policySummary", "inviteListSummary"):
         assert token in js, f"settings.js 缺少手风琴/AGC 逻辑 {token}"
     # 手风琴互斥：展开一张自动收起同面板其他卡片
     assert "collapseOthers(name, card.parentElement)" in js

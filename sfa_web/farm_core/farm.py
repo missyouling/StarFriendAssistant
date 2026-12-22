@@ -2271,7 +2271,8 @@ class FarmRunner:
                     outline = propose_garden_board(
                         image, base_url=cloud['base_url'], api_key=cloud['api_key'],
                         model=cloud['model'], timeout=cloud['timeout'],
-                        fallback=cloud.get('fallback'), log=self.log, **trace.options())
+                        fallback=cloud.get('fallback'), fallbacks=cloud.get('fallbacks'),
+                        log=self.log, **trace.options())
                 else:
                     self.log(f'{context}：旧边缘无法确认，正在用本地模型查找地块范围。')
                     with model_endpoint(self.data, self.stop, self.log) as (port, key):
@@ -3519,7 +3520,8 @@ class FarmRunner:
                 candidate = suggest_tray(
                     preview, base_url=cloud['base_url'], api_key=cloud['api_key'],
                     model=cloud['model'], timeout=cloud['timeout'],
-                    fallback=cloud.get('fallback'), log=self.log, **trace.options())
+                    fallback=cloud.get('fallback'), fallbacks=cloud.get('fallbacks'),
+                    log=self.log, **trace.options())
             else:
                 with model_endpoint(self.data, self.stop, self.log) as (port, key):
                     candidate = suggest_tray(preview, port=port, key=key, **trace.options())

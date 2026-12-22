@@ -441,7 +441,6 @@
     var codeBtn = $('btn-email-code');
     var confirmBtn = $('btn-email-confirm');
     var emailResult = $('emailChangeResult');
-    var emailHint = $('emailChangeHint');
     if (codeBtn) {
       var left = 0;
       var timer = null;
@@ -477,7 +476,6 @@
           codeBtn.textContent = left + ' 秒后重试';
           timer = setInterval(tick, 1000);
           setHint(emailResult, '验证码已发送至新邮箱，请查收', 'ok');
-          if (emailHint) { emailHint.textContent = '请将新邮箱收到的 6 位验证码填入上方'; }
         }).catch(function () {
           codeBtn.disabled = false;
           codeBtn.textContent = '发送验证码';
@@ -575,93 +573,30 @@
   var s3Presets = {};
   var s3PresetKeys = ['bitiful', 'qiniu', 'cos', 'oss', 'r2', 'custom'];
 
-  function paintVlmSummary(s) {
-    s = s || {};
-    var el = $('vlmSummary');
-    if (!el) { return; }
-    if (!s.vlm_enabled) {
-      el.textContent = '未启用 · 点击编辑配置';
-      el.className = 'drawer-summary muted';
-      return;
+  /* ================================================================ Gate 14J：视觉模型多模型列表 */
+  var vlmModels = [];
+  var vlmEditing = { id: '', fetched: false };
+
+  function findVlm(id) {
+    for (var i = 0; i < vlmModels.length; i++) {
+      if (vlmModels[i].id === id) { return i; }
     }
-    var model = s.vlm_model || '未设置模型';
-    var label = (s.vlm_ready ? '已就绪 · ' : '配置不完整 · ') + model;
-    // Gate 14H：摘要同步展示备用模型状态（已就绪 · glm-4v-flash · 备 <model>）
-    if (s.vision_fallback_enabled) {
-      label += s.vision_fallback_ready
-        ? (' · 备 ' + (s.vision_fallback_model || '已启用'))
-        : ' · 备配置不完整';
-    }
-    el.textContent = label;
-    el.className = 'drawer-summary' + (s.vlm_ready ? '' : ' muted');
+    return -1;
   }
 
-  function paintSmtpSummary(s) {
-    s = s || {};
-    var el = $('smtpSummary');
-    if (!el) { return; }
-    if (!s.smtp_enabled) {
-      el.textContent = '未启用 · 点击编辑配置';
-      el.className = 'drawer-summary muted';
-      return;
+  function vlmStatusTip(m) {
+    if (!m) { return ''; }
+    if (m.last_status === 'ok') {
+      return '连接成功' + (m.last_latency_ms ? ' · ' + Number(m.last_latency_ms) + ' ms' : '');
     }
-    var host = s.smtp_host || '未设置服务器';
-    var port = s.smtp_port || 465;
-    el.textContent = '已启用 · ' + host + ':' + port;
-    el.className = 'drawer-summary';
+    if (m.last_status === 'error') {
+      return '连接失败' + (m.last_error ? '：' + String(m.last_error) : '');
+    }
+    return '未测试';
   }
 
-  function paintVlm(s) {
-    s = s || {};
-    paintVlmSummary(s);
-    if ($('a-vlm-enabled')) { $('a-vlm-enabled').checked = !!s.vlm_enabled; }
-    if ($('a-vlm-timeout')) { $('a-vlm-timeout').value = s.vlm_timeout || 30; }
-    if ($('a-vlm-provider')) { $('a-vlm-provider').value = s.vlm_provider || 'zhipu'; }
-    if ($('a-vlm-base')) { $('a-vlm-base').value = s.vlm_base_url || ''; }
-    if ($('a-vlm-model')) { $('a-vlm-model').value = s.vlm_model || ''; }
-    if ($('a-vlm-key')) { $('a-vlm-key').value = ''; }
-    var hint = $('vlmKeyHint');
-    if (hint) {
-      hint.textContent = s.vlm_has_api_key
-        ? ('已配置 API Key：' + (s.vlm_api_key_masked || '****') + '（留空保持不变）')
-        : '尚未配置 API Key';
-      if (s.vlm_env_fallback && s.vlm_has_api_key) {
-        hint.textContent += ' · 来自 .env';
-      }
-    }
-    var badge = $('vlmReadyBadge');
-    if (badge) {
-      var ready = !!s.vlm_ready;
-      badge.textContent = ready ? '已就绪' : (s.vlm_enabled ? '配置不完整' : '未启用');
-      badge.className = 'badge ' + (ready ? 'ok' : (s.vlm_enabled ? 'gold' : ''));
-    }
-    paintPreset(s.vlm_provider || 'zhipu');
-    // Gate 14H：备用模型字段回显
-    if ($('a-vlm-fb-enabled')) { $('a-vlm-fb-enabled').checked = !!s.vision_fallback_enabled; }
-    if ($('a-vlm-fb-timeout')) { $('a-vlm-fb-timeout').value = s.vision_fallback_timeout || 30; }
-    if ($('a-vlm-fb-provider')) { $('a-vlm-fb-provider').value = s.vision_fallback_provider || 'zhipu'; }
-    if ($('a-vlm-fb-base')) { $('a-vlm-fb-base').value = s.vision_fallback_base_url || ''; }
-    if ($('a-vlm-fb-model')) { $('a-vlm-fb-model').value = s.vision_fallback_model || ''; }
-    if ($('a-vlm-fb-key')) { $('a-vlm-fb-key').value = ''; }
-    var fbHint = $('vlmFbKeyHint');
-    if (fbHint) {
-      fbHint.textContent = s.vision_fallback_has_api_key
-        ? ('已配置 API Key：' + (s.vision_fallback_api_key_masked || '****') + '（留空保持不变）')
-        : '尚未配置 API Key';
-    }
-    paintFbPreset(s.vision_fallback_provider || 'zhipu');
-  }
-
-  function paintFbPreset(key) {
-    var buttons = document.querySelectorAll('[data-vlm-fb-preset]');
-    Array.prototype.forEach.call(buttons, function (b) {
-      b.classList.toggle('on', b.getAttribute('data-vlm-fb-preset') === key);
-    });
-    var note = $('fbPresetNote');
-    if (!note) { return; }
-    var found = null;
-    presets.forEach(function (p) { if (p.key === key) { found = p; } });
-    note.textContent = found && found.note ? found.note : '';
+  function vlmShortUrl(url) {
+    return String(url || '').replace(/^https?:\/\//i, '');
   }
 
   function paintPreset(key) {
@@ -669,16 +604,419 @@
     Array.prototype.forEach.call(buttons, function (b) {
       b.classList.toggle('on', b.getAttribute('data-vlm-preset') === key);
     });
-    var note = $('presetNote');
-    if (!note) { return; }
-    var found = null;
-    presets.forEach(function (p) { if (p.key === key) { found = p; } });
-    note.textContent = found && found.note ? found.note : '';
+  }
+
+  function renderVlmList() {
+    var host = $('vlmModelList');
+    if (!host) { return; }
+    var html = '';
+    vlmModels.forEach(function (m) {
+      var status = m.last_status === 'ok' ? 'ok' : (m.last_status === 'error' ? 'error' : '');
+      var latency = '';
+      if (m.last_status === 'ok') {
+        latency = '<span class="vlm-latency ok">' + Number(m.last_latency_ms || 0) + ' ms</span>';
+      } else if (m.last_status === 'error') {
+        latency = '<span class="vlm-latency error">连接失败</span>';
+      } else {
+        latency = '<span class="vlm-latency">未测试</span>';
+      }
+      var name = m.name || m.model || '未命名模型';
+      html += '<div class="vlm-row' + (m.enabled ? '' : ' is-off')
+        + (m.is_primary ? ' is-primary' : '') + '" data-vlm-row="' + esc(m.id) + '">'
+        + '<span class="vlm-status ' + status + '" tabindex="0" role="img" aria-label="连接状态"'
+        + ' data-tip="' + esc(vlmStatusTip(m)) + '"></span>'
+        + '<div class="vlm-main">'
+        + '<div class="vlm-title-row"><span class="vlm-name">' + esc(name) + '</span>'
+        + (m.is_primary ? '<span class="vlm-tag">主模型</span>' : '') + latency + '</div>'
+        + '<span class="vlm-sub">' + esc(m.model || '未设置模型') + ' · '
+        + esc(vlmShortUrl(m.base_url) || '未设置 Base URL') + '</span>'
+        + '</div>'
+        + '<div class="vlm-actions">'
+        + '<span class="vlm-mini-label">主模型</span>'
+        + '<label class="toggle toggle-mini" for="vlm-p-' + esc(m.id) + '">'
+        + '<input type="checkbox" id="vlm-p-' + esc(m.id) + '" data-vlm-primary="' + esc(m.id) + '"'
+        + (m.is_primary ? ' checked' : '') + '><span class="toggle-track"></span></label>'
+        + '<span class="vlm-mini-label">启用</span>'
+        + '<label class="toggle toggle-mini" for="vlm-e-' + esc(m.id) + '">'
+        + '<input type="checkbox" id="vlm-e-' + esc(m.id) + '" data-vlm-enabled="' + esc(m.id) + '"'
+        + (m.enabled ? ' checked' : '') + '><span class="toggle-track"></span></label>'
+        + '<button class="btn ghost sm" type="button" data-vlm-action="test" data-vlm-id="'
+        + esc(m.id) + '">测试</button>'
+        + '<button class="btn ghost sm" type="button" data-vlm-action="edit" data-vlm-id="'
+        + esc(m.id) + '">编辑</button>'
+        + '<button class="btn danger sm" type="button" data-vlm-action="delete" data-vlm-id="'
+        + esc(m.id) + '">删除</button>'
+        + '</div></div>';
+    });
+    host.innerHTML = html;
+    if ($('vlmListEmpty')) { $('vlmListEmpty').hidden = vlmModels.length > 0; }
+  }
+
+  function vlmPayload(models) {
+    return models.map(function (m) {
+      var out = {
+        id: m.id || '',
+        name: m.name || '',
+        provider: m.provider || 'openai',
+        base_url: m.base_url || '',
+        model: m.model || '',
+        timeout: Number(m.timeout) || 30,
+        enabled: !!m.enabled,
+        is_primary: !!m.is_primary,
+        last_status: m.last_status || 'untested',
+        last_latency_ms: Number(m.last_latency_ms) || 0,
+        last_error: m.last_error || '',
+        last_tested_at: Number(m.last_tested_at) || 0
+      };
+      if (m._newKey) { out.api_key = m._newKey; }
+      return out;
+    });
+  }
+
+  function persistVlmModels(next, done) {
+    paintStatus('保存中…', 'waiting');
+    api('/api/v1/admin/settings', {
+      method: 'PATCH', body: { vision_models_json: JSON.stringify(vlmPayload(next)) }
+    }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        paintStatus('保存失败', 'danger');
+        if (done) { done(false, d.msg || d.detail || ('HTTP ' + r.status)); }
+        return;
+      }
+      paintAdminAll(d.settings || {});
+      flashStatus('已自动保存', 'ok');
+      if (done) { done(true); }
+    }).catch(function () {
+      paintStatus('网络异常，未保存', 'danger');
+      if (done) { done(false, '网络异常'); }
+    });
+  }
+
+  function cloneVlmModels() {
+    return vlmModels.map(function (m) {
+      return {
+        id: m.id, name: m.name, provider: m.provider, base_url: m.base_url, model: m.model,
+        timeout: m.timeout, enabled: !!m.enabled, is_primary: !!m.is_primary,
+        last_status: m.last_status, last_latency_ms: m.last_latency_ms, last_error: m.last_error,
+        last_tested_at: m.last_tested_at
+      };
+    });
+  }
+
+  function paintVlm(s) {
+    s = s || {};
+    vlmModels = Array.isArray(s.vision_models) ? s.vision_models : [];
+    if ($('a-vlm-enabled')) { $('a-vlm-enabled').checked = !!s.vlm_enabled; }
+    var badge = $('vlmReadyBadge');
+    if (badge) {
+      var ready = !!s.vlm_ready;
+      badge.textContent = ready ? '已就绪' : (s.vlm_enabled ? '配置不完整' : '未启用');
+      badge.className = 'badge ' + (ready ? 'ok' : (s.vlm_enabled ? 'gold' : ''));
+    }
+    renderVlmList();
+  }
+
+  function testVlmModel(id, btn) {
+    if (!id) { return; }
+    var old = btn ? btn.textContent : '测试';
+    if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+    api('/api/v1/admin/settings/vlm/test', { method: 'POST', body: { id: id } }).then(function (r) {
+      if (btn) { btn.disabled = false; btn.textContent = old; }
+      var d = r.body || {};
+      if (d.id) {
+        var idx = findVlm(d.id);
+        if (idx >= 0) {
+          vlmModels[idx].last_status = d.ok ? 'ok' : 'error';
+          vlmModels[idx].last_latency_ms = Number(d.latency_ms || 0);
+          vlmModels[idx].last_error = d.ok ? '' : String(d.msg || '');
+          vlmModels[idx].last_tested_at = Math.floor(Date.now() / 1000);
+          renderVlmList();
+        }
+      }
+      if (d.ok) {
+        flashStatus('连接成功 · ' + (d.model || '') + ' · ' + (d.latency_ms || 0) + ' ms', 'ok');
+      } else {
+        flashStatus('连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
+      }
+    }).catch(function () {
+      if (btn) { btn.disabled = false; btn.textContent = old; }
+      flashStatus('网络异常，测试未完成', 'danger');
+    });
+  }
+
+  function deleteVlmModel(id) {
+    var idx = findVlm(id);
+    if (idx < 0) { return; }
+    var model = vlmModels[idx];
+    var next = vlmModels.filter(function (m) { return m.id !== id; }).map(function (m) {
+      return Object.assign({}, m);
+    });
+    if (next.length && !next.some(function (m) { return m.is_primary; })) {
+      next[0].is_primary = true;
+    }
+    var run = function () {
+      persistVlmModels(next, function (ok) {
+        if (ok) { flashStatus('模型已删除', 'ok'); }
+      });
+    };
+    var label = model.name || model.model || '该模型';
+    if (!window.SfaConfirm) { return; }
+    window.SfaConfirm.open({
+      title: '删除模型',
+      message: '确认删除「' + label + '」？删除后不再参与视觉调用，其配置的 API Key 一并移除。',
+      okText: '确认删除', danger: true, onConfirm: run
+    });
+  }
+
+  function onVlmListChange(ev) {
+    var t = ev.target;
+    if (!t || !t.getAttribute) { return; }
+    var pid = t.getAttribute('data-vlm-primary');
+    if (pid !== null) {
+      var i = findVlm(pid);
+      if (i < 0) { return; }
+      var next = cloneVlmModels();
+      if (t.checked) {
+        next.forEach(function (m) { m.is_primary = (m.id === pid); });
+      } else {
+        var others = next.filter(function (m) { return m.id !== pid; });
+        if (!others.length) {
+          t.checked = true;
+          flashStatus('至少保留一个主模型', 'danger');
+          return;
+        }
+        var pick = others.filter(function (m) { return m.enabled; })[0] || others[0];
+        next.forEach(function (m) { m.is_primary = (m.id === pick.id); });
+      }
+      persistVlmModels(next);
+      return;
+    }
+    var eid = t.getAttribute('data-vlm-enabled');
+    if (eid !== null) {
+      var j = findVlm(eid);
+      if (j < 0) { return; }
+      var n2 = cloneVlmModels();
+      n2[j].enabled = !!t.checked;
+      if (!n2[j].enabled && n2[j].is_primary) {
+        var rest = n2.filter(function (m) { return m.enabled; });
+        if (rest.length) {
+          n2.forEach(function (m) { m.is_primary = (m.id === rest[0].id); });
+        }
+      }
+      persistVlmModels(n2);
+    }
+  }
+
+  function openVlmModal(id) {
+    var modal = $('vlmModelModal');
+    if (!modal) { return; }
+    var idx = id ? findVlm(id) : -1;
+    var model = idx >= 0 ? vlmModels[idx] : null;
+    vlmEditing = { id: model ? model.id : '', fetched: false };
+    if ($('vlmModalTitle')) { $('vlmModalTitle').textContent = model ? '编辑模型' : '添加模型'; }
+    if ($('a-vlm-id')) { $('a-vlm-id').value = model ? model.id : ''; }
+    if ($('a-vlm-provider')) { $('a-vlm-provider').value = model ? (model.provider || 'openai') : 'zhipu'; }
+    if ($('a-vlm-base')) {
+      $('a-vlm-base').value = model ? (model.base_url || '') : 'https://open.bigmodel.cn/api/paas/v4';
+    }
+    if ($('a-vlm-model')) { $('a-vlm-model').value = model ? (model.model || '') : 'glm-4v-flash'; }
+    if ($('a-vlm-timeout')) { $('a-vlm-timeout').value = model ? (model.timeout || 30) : 30; }
+    if ($('a-vlm-name')) { $('a-vlm-name').value = model ? (model.name || '') : ''; }
+    if ($('a-vlm-key')) {
+      $('a-vlm-key').value = '';
+      $('a-vlm-key').placeholder = model && model.has_api_key
+        ? ('已配置（' + (model.api_key_masked || '****') + '，留空保持不变）')
+        : '输入 API Key';
+    }
+    if ($('vlmModelOptions')) { $('vlmModelOptions').innerHTML = ''; }
+    if ($('vlmFetchResult')) { $('vlmFetchResult').textContent = ''; }
+    if ($('vlmTestResult')) { $('vlmTestResult').textContent = ''; }
+    paintPreset($('a-vlm-provider') ? $('a-vlm-provider').value : 'zhipu');
+    modal.hidden = false;
+  }
+
+  function closeVlmModal() {
+    var modal = $('vlmModelModal');
+    if (modal) { modal.hidden = true; }
+  }
+
+  function fetchVlmModels(silent) {
+    var base = $('a-vlm-base') ? $('a-vlm-base').value.trim() : '';
+    var key = $('a-vlm-key') ? $('a-vlm-key').value.trim() : '';
+    var result = $('vlmFetchResult');
+    if (!/^https?:\/\//i.test(base)) {
+      if (!silent) { setHint(result, '请先填写正确的 Base URL', 'err'); }
+      return;
+    }
+    if (!key && !vlmEditing.id) {
+      if (!silent) { setHint(result, '请先填写 API Key', 'err'); }
+      return;
+    }
+    if (silent && vlmEditing.fetched) { return; }
+    setHint(result, '正在拉取模型列表…');
+    var body = { base_url: base, api_key: key };
+    if (vlmEditing.id) { body.id = vlmEditing.id; }
+    api('/api/v1/admin/vision/models', { method: 'POST', body: body }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        setHint(result, (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        return;
+      }
+      vlmEditing.fetched = true;
+      var list = $('vlmModelOptions');
+      var models = d.models || [];
+      if (list) {
+        list.innerHTML = models.map(function (name) {
+          return '<option value="' + esc(name) + '"></option>';
+        }).join('');
+      }
+      setHint(result, models.length
+        ? ('共 ' + models.length + ' 个模型，可在 Model 输入框直接选择或手动输入')
+        : '接口未返回模型列表，可手动输入模型名', models.length ? 'ok' : '');
+    }).catch(function () {
+      setHint(result, '网络异常，未能拉取模型列表', 'err');
+    });
+  }
+
+  function saveVlmModal() {
+    var base = $('a-vlm-base') ? $('a-vlm-base').value.trim() : '';
+    var modelName = $('a-vlm-model') ? $('a-vlm-model').value.trim() : '';
+    var key = $('a-vlm-key') ? $('a-vlm-key').value.trim() : '';
+    var result = $('vlmTestResult');
+    if (!/^https?:\/\//i.test(base)) {
+      setHint(result, 'Base URL 必须以 http:// 或 https:// 开头', 'err');
+      return;
+    }
+    if (!modelName) { setHint(result, '请填写 Model', 'err'); return; }
+    var id = $('a-vlm-id') ? $('a-vlm-id').value.trim() : '';
+    if (!id && !key) { setHint(result, '新模型需要填写 API Key', 'err'); return; }
+    var timeout = parseInt($('a-vlm-timeout') ? $('a-vlm-timeout').value : '30', 10);
+    if (isNaN(timeout)) { timeout = 30; }
+    timeout = Math.max(5, Math.min(120, timeout));
+    var next = cloneVlmModels();
+    var idx = id ? findVlm(id) : -1;
+    var entry = {
+      id: id,
+      name: ($('a-vlm-name') ? $('a-vlm-name').value.trim() : ''),
+      provider: ($('a-vlm-provider') ? $('a-vlm-provider').value : 'openai'),
+      base_url: base, model: modelName, timeout: timeout,
+      enabled: idx >= 0 ? !!next[idx].enabled : true,
+      is_primary: idx >= 0 ? !!next[idx].is_primary : (next.length === 0),
+      last_status: 'untested', last_latency_ms: 0, last_error: '', last_tested_at: 0
+    };
+    if (key) { entry._newKey = key; }
+    if (idx >= 0) {
+      next[idx] = entry;
+    } else {
+      next.push(entry);
+    }
+    if (!next.some(function (m) { return m.is_primary; }) && next.length) {
+      next[0].is_primary = true;
+    }
+    var btn = $('vlmModalSave');
+    if (btn) { btn.disabled = true; }
+    persistVlmModels(next, function (ok, msg) {
+      if (btn) { btn.disabled = false; }
+      if (!ok) { setHint(result, '保存失败：' + (msg || ''), 'err'); return; }
+      closeVlmModal();
+      flashStatus('模型已保存', 'ok');
+    });
+  }
+
+  function testVlmDraft() {
+    var result = $('vlmTestResult');
+    var body = {
+      provider: $('a-vlm-provider') ? $('a-vlm-provider').value : '',
+      base_url: $('a-vlm-base') ? $('a-vlm-base').value.trim() : '',
+      model: $('a-vlm-model') ? $('a-vlm-model').value.trim() : '',
+      api_key: $('a-vlm-key') ? $('a-vlm-key').value.trim() : '',
+      timeout: parseInt($('a-vlm-timeout') ? $('a-vlm-timeout').value : '30', 10) || 30
+    };
+    var id = $('a-vlm-id') ? $('a-vlm-id').value.trim() : '';
+    if (id) { body.id = id; }
+    if (!/^https?:\/\//i.test(body.base_url) || !body.model) {
+      setHint(result, '请先填写 Base URL 与 Model', 'err');
+      return;
+    }
+    if (!id && !body.api_key) { setHint(result, '请先填写 API Key', 'err'); return; }
+    setHint(result, '正在探测模型连通性…');
+    api('/api/v1/admin/settings/vlm/test', { method: 'POST', body: body }).then(function (r) {
+      var d = r.body || {};
+      if (d.ok) {
+        setHint(result, '连接成功 · ' + (d.model || '') + ' · ' + (d.latency_ms || 0) + ' ms', 'ok');
+        if (d.id) {
+          var idx = findVlm(d.id);
+          if (idx >= 0) {
+            vlmModels[idx].last_status = 'ok';
+            vlmModels[idx].last_latency_ms = Number(d.latency_ms || 0);
+            vlmModels[idx].last_error = '';
+            renderVlmList();
+          }
+        }
+      } else {
+        setHint(result, '连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+      }
+    }).catch(function () {
+      setHint(result, '网络异常，测试未完成', 'err');
+    });
+  }
+
+  function bindVlm() {
+    if ($('btn-vlm-add')) {
+      $('btn-vlm-add').addEventListener('click', function () { openVlmModal(''); });
+    }
+    var host = $('vlmModelList');
+    if (host) {
+      host.addEventListener('change', onVlmListChange);
+      host.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-vlm-action]') : null;
+        if (!btn) { return; }
+        var id = btn.getAttribute('data-vlm-id') || '';
+        var action = btn.getAttribute('data-vlm-action');
+        if (action === 'test') { testVlmModel(id, btn); }
+        else if (action === 'edit') { openVlmModal(id); }
+        else if (action === 'delete') { deleteVlmModel(id); }
+      });
+    }
+    var modal = $('vlmModelModal');
+    if (modal) {
+      if ($('vlmModalClose')) { $('vlmModalClose').addEventListener('click', closeVlmModal); }
+      if ($('vlmModalCancel')) { $('vlmModalCancel').addEventListener('click', closeVlmModal); }
+      if ($('vlmModalSave')) { $('vlmModalSave').addEventListener('click', saveVlmModal); }
+      if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', testVlmDraft); }
+      if ($('btn-fetch-vlm-models')) {
+        $('btn-fetch-vlm-models').addEventListener('click', function () { fetchVlmModels(false); });
+      }
+      modal.addEventListener('click', function (ev) {
+        if (ev.target === modal) { closeVlmModal(); }
+      });
+      var baseEl = $('a-vlm-base');
+      if (baseEl) { baseEl.addEventListener('blur', function () { fetchVlmModels(true); }); }
+      var keyEl = $('a-vlm-key');
+      if (keyEl) { keyEl.addEventListener('blur', function () { fetchVlmModels(true); }); }
+      var presetHost = modal.querySelector('.preset-row');
+      if (presetHost) {
+        presetHost.addEventListener('click', function (ev) {
+          var btn = ev.target && ev.target.closest ? ev.target.closest('[data-vlm-preset]') : null;
+          if (!btn) { return; }
+          var key = btn.getAttribute('data-vlm-preset');
+          if ($('a-vlm-provider')) { $('a-vlm-provider').value = key; }
+          if ($('a-vlm-base')) { $('a-vlm-base').value = btn.getAttribute('data-base-url') || ''; }
+          if ($('a-vlm-model')) { $('a-vlm-model').value = btn.getAttribute('data-model') || ''; }
+          paintPreset(key);
+        });
+      }
+    }
+    if ($('a-vlm-enabled')) {
+      $('a-vlm-enabled').addEventListener('change', function () {
+        saveSystemField({ vlm_enabled: !!$('a-vlm-enabled').checked });
+      });
+    }
   }
 
   function paintSmtp(s) {
     s = s || {};
-    paintSmtpSummary(s);
     if ($('a-smtp-enabled')) { $('a-smtp-enabled').checked = !!s.smtp_enabled; }
     if ($('a-smtp-tls')) { $('a-smtp-tls').checked = s.smtp_use_tls !== false; }
     if ($('a-smtp-host')) { $('a-smtp-host').value = s.smtp_host || ''; }
@@ -686,14 +1024,10 @@
     if ($('a-smtp-user')) { $('a-smtp-user').value = s.smtp_username || ''; }
     if ($('a-smtp-from')) { $('a-smtp-from').value = s.smtp_from || ''; }
     if ($('a-smtp-pass')) { $('a-smtp-pass').value = ''; }
-    var hint = $('smtpPassHint');
-    if (hint) {
-      hint.textContent = s.smtp_has_password
-        ? ('已配置密码：' + (s.smtp_password_masked || '****') + '（留空保持不变）')
-        : '尚未配置密码（可兼容 .env 的 SFA_SMTP_PASS）';
-      if (s.smtp_env_fallback && s.smtp_has_password) {
-        hint.textContent += ' · 来自 .env';
-      }
+    if ($('a-smtp-pass')) {
+      $('a-smtp-pass').placeholder = s.smtp_has_password
+        ? ('已配置（' + (s.smtp_password_masked || '****') + '，留空保持不变）')
+        : '输入密码 / 授权码（兼容 .env 的 SFA_SMTP_PASS）';
     }
     var badge = $('smtpBadge');
     if (badge) {
@@ -740,11 +1074,10 @@
     if ($('a-agc-resign-cmd')) { $('a-agc-resign-cmd').value = s.agc_resign_cmd || ''; }
     if ($('a-agc-api-base')) { $('a-agc-api-base').value = s.agc_api_base || ''; }
     if ($('a-agc-token-url')) { $('a-agc-token-url').value = s.agc_token_url || ''; }
-    var hint = $('agcSecretHint');
-    if (hint) {
-      hint.textContent = s.agc_has_client_secret
-        ? ('已配置 Client Secret：' + (s.agc_client_secret_masked || '****') + '（留空保持不变）')
-        : '尚未配置 Client Secret';
+    if ($('a-agc-client-secret')) {
+      $('a-agc-client-secret').placeholder = s.agc_has_client_secret
+        ? ('已配置（' + (s.agc_client_secret_masked || '****') + '，留空保持不变）')
+        : '输入 Client Secret';
     }
     var configured = !!s.agc_configured;
     var verified = !!s.agc_verified;
@@ -801,17 +1134,15 @@
     if ($('a-cf-default-hours')) {
       $('a-cf-default-hours').value = s.cf_monitor_default_hours || '0.167';
     }
-    var hint = $('cfPasswordHint');
-    if (hint) {
-      hint.textContent = s.cf_monitor_has_app_password
-        ? ('已配置访问密码：' + (s.cf_monitor_app_password_masked || '****') + '（留空保持不变）')
-        : '未配置访问密码（非空时以 X-App-Password 请求头发送）';
+    if ($('a-cf-app-password')) {
+      $('a-cf-app-password').placeholder = s.cf_monitor_has_app_password
+        ? ('已配置（' + (s.cf_monitor_app_password_masked || '****') + '，留空保持不变）')
+        : '未配置访问密码（可选）';
     }
-    var uaHint = $('cfUserAgentHint');
-    if (uaHint) {
-      uaHint.textContent = s.cf_monitor_has_user_agent
-        ? ('已配置自定义 UA：' + (s.cf_monitor_user_agent_masked || '****') + '（留空保持不变）')
-        : '未配置自定义 UA（将使用默认浏览器 UA）';
+    if ($('a-cf-user-agent')) {
+      $('a-cf-user-agent').placeholder = s.cf_monitor_has_user_agent
+        ? ('已配置（' + (s.cf_monitor_user_agent_masked || '****') + '，留空保持不变）')
+        : '留空沿用默认浏览器 UA';
     }
     var configured = !!s.cf_monitor_configured;
     var enabled = !!s.cf_monitor_enabled;
@@ -974,11 +1305,10 @@
     if ($('a-chat-cleanup-interval-days')) {
       $('a-chat-cleanup-interval-days').value = String(s.chat_cleanup_interval_days || 3);
     }
-    var hint = $('s3SecretHint');
-    if (hint) {
-      hint.textContent = s.s3_has_secret_access_key
-        ? ('已配置 Secret Access Key：' + (s.s3_secret_access_key_masked || '****') + '（留空保持不变）')
-        : '尚未配置 Secret Access Key';
+    if ($('a-s3-secret-access-key')) {
+      $('a-s3-secret-access-key').placeholder = s.s3_has_secret_access_key
+        ? ('已配置（' + (s.s3_secret_access_key_masked || '****') + '，留空保持不变）')
+        : '输入 Secret Access Key';
     }
     applyS3Preset(s.s3_provider || 'bitiful', {});
     var configured = !!s.s3_configured;
@@ -1066,20 +1396,10 @@
     if ($('a-chat-nsfw-key')) { $('a-chat-nsfw-key').value = ''; }
     if ($('a-chat-nsfw-format')) { $('a-chat-nsfw-format').value = s.chat_nsfw_api_format || 'json'; }
     if ($('a-chat-nsfw-threshold')) { $('a-chat-nsfw-threshold').value = s.chat_nsfw_threshold || '0.60'; }
-    var hint = $('chatNsfwKeyHint');
-    if (hint) {
-      hint.textContent = s.chat_nsfw_has_api_key
-        ? ('已配置 API Key：' + (s.chat_nsfw_api_key_masked || '****') + '（留空保持不变）')
-        : '尚未配置 API Key';
-    }
-    var summary = $('chatSafetySummary');
-    if (summary) {
-      var modOn = !!s.chat_image_moderation_enabled;
-      var sentOn = s.chat_sensitive_enabled !== false;
-      summary.textContent = '限频 ' + (s.chat_rate_text_10s || 5) + ' 条/10秒 · '
-        + (s.chat_rate_text_min || 20) + ' 条/分 · 单图 ' + (s.chat_image_max_mb || 5) + 'MB'
-        + (sentOn ? ' · 敏感词开' : '') + (modOn ? ' · 图片审核开' : '');
-      summary.className = 'drawer-summary';
+    if ($('a-chat-nsfw-key')) {
+      $('a-chat-nsfw-key').placeholder = s.chat_nsfw_has_api_key
+        ? ('已配置（' + (s.chat_nsfw_api_key_masked || '****') + '，留空保持不变）')
+        : '输入 API Key';
     }
     var badge = $('chatSafetyBadge');
     if (badge) {
@@ -1333,22 +1653,6 @@
     el.addEventListener('blur', fire);
   }
 
-  function testVlm(target) {
-    var role = target === 'fallback' ? 'fallback' : 'primary';
-    var result = $(role === 'fallback' ? 'vlmFbTestResult' : 'vlmTestResult');
-    setHint(result, role === 'fallback' ? '正在探测备用模型…' : '正在探测主模型…');
-    api('/api/v1/admin/settings/vlm/test', { method: 'POST', body: { target: role } }).then(function (r) {
-      var d = r.body || {};
-      if (d.ok) {
-        setHint(result, '连接成功 · ' + (d.model || '') + ' · ' + (d.latency_ms || 0) + ' ms', 'ok');
-      } else {
-        setHint(result, '连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
-      }
-    }).catch(function () {
-      setHint(result, '网络异常，测试未完成', 'err');
-    });
-  }
-
   /* ================================================================ Gate 14H：站点页脚 */
   function paintFooter(s) {
     s = s || {};
@@ -1489,53 +1793,8 @@
 
   function bindAdmin() {
     bindDrawers();
-    var presetsHost = document.querySelector('.preset-row');
-    if (presetsHost) {
-      presetsHost.addEventListener('click', function (ev) {
-        var btn = ev.target.closest ? ev.target.closest('[data-vlm-preset]') : null;
-        if (!btn) { return; }
-        var key = btn.getAttribute('data-vlm-preset');
-        var base = btn.getAttribute('data-base-url') || '';
-        var model = btn.getAttribute('data-model') || '';
-        if ($('a-vlm-provider')) { $('a-vlm-provider').value = key; }
-        if ($('a-vlm-base')) { $('a-vlm-base').value = base; }
-        if ($('a-vlm-model')) { $('a-vlm-model').value = model; }
-        paintPreset(key);
-        saveSystemField({ vlm_provider: key, vlm_base_url: base, vlm_model: model });
-      });
-    }
-    // Gate 14H：备用模型快捷预设
-    var fbPresetHost = document.querySelector('#vlmFallbackPart .preset-row');
-    if (fbPresetHost) {
-      fbPresetHost.addEventListener('click', function (ev) {
-        var btn = ev.target.closest ? ev.target.closest('[data-vlm-fb-preset]') : null;
-        if (!btn) { return; }
-        var key = btn.getAttribute('data-vlm-fb-preset');
-        var base = btn.getAttribute('data-base-url') || '';
-        var model = btn.getAttribute('data-model') || '';
-        if ($('a-vlm-fb-provider')) { $('a-vlm-fb-provider').value = key; }
-        if ($('a-vlm-fb-base')) { $('a-vlm-fb-base').value = base; }
-        if ($('a-vlm-fb-model')) { $('a-vlm-fb-model').value = model; }
-        paintFbPreset(key);
-        saveSystemField({
-          vision_fallback_provider: key,
-          vision_fallback_base_url: base,
-          vision_fallback_model: model
-        });
-      });
-    }
-    // VLM 主模型自动保存
-    bindAutoField('a-vlm-enabled', 'vlm_enabled', 'bool');
-    bindAutoField('a-vlm-timeout', 'vlm_timeout', 'int');
-    bindAutoField('a-vlm-base', 'vlm_base_url', 'text');
-    bindAutoField('a-vlm-model', 'vlm_model', 'text');
-    bindAutoField('a-vlm-key', 'vlm_api_key', 'secret');
-    // Gate 14H：备用模型自动保存
-    bindAutoField('a-vlm-fb-enabled', 'vision_fallback_enabled', 'bool');
-    bindAutoField('a-vlm-fb-timeout', 'vision_fallback_timeout', 'int');
-    bindAutoField('a-vlm-fb-base', 'vision_fallback_base_url', 'text');
-    bindAutoField('a-vlm-fb-model', 'vision_fallback_model', 'text');
-    bindAutoField('a-vlm-fb-key', 'vision_fallback_api_key', 'secret');
+    // Gate 14J：视觉模型多模型列表（紧凑列表 + 状态灯 + 编辑弹窗）
+    bindVlm();
     // Gate 14H：站点页脚保存 / 恢复默认
     if ($('btn-save-footer')) {
       $('btn-save-footer').addEventListener('click', function () {
@@ -1638,8 +1897,6 @@
     if ($('btn-chat-cleanup')) { $('btn-chat-cleanup').addEventListener('click', runChatCleanup); }
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }
-    if ($('btn-test-vlm')) { $('btn-test-vlm').addEventListener('click', function () { testVlm('primary'); }); }
-    if ($('btn-test-vlm-fb')) { $('btn-test-vlm-fb').addEventListener('click', function () { testVlm('fallback'); }); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
   }
 

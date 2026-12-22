@@ -173,7 +173,7 @@ def _cloud_completion(base_url, api_key, model, data_url, prompt, subject, timeo
 
 def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
                 base_url=None, api_key=None, model=None, timeout=None,
-                fallback=None, log=None):
+                fallback=None, fallbacks=None, log=None):
     """返回视觉模型候选框像素坐标；云端（base_url）或本机 llama.cpp 均兼容。
 
     云端：标准 OpenAI 兼容 POST <base_url>/chat/completions，附 json_schema 降级与
@@ -189,29 +189,57 @@ def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
     try:
         if cloud:
             wait = max(1.0, min(180.0, float(timeout or 30)))
-            fb = (fallback if isinstance(fallback, dict) and fallback.get('base_url')
-                  and fallback.get('api_key') and fallback.get('model') else None)
 
-            def _call(base, key, model_name, wait_seconds):
+            # Gate 14J：1 主 + N 备顺序兜底（兼容旧单 fallback 入参；不触碰种植/识别逻辑）
+            chain = []
+
+            def _push(entry, is_primary):
+                if isinstance(entry, dict) and entry.get('base_url') and entry.get('api_key') \
+                        and entry.get('model'):
+                    chain.append({
+                        'base_url': str(entry.get('base_url')),
+                        'api_key': str(entry.get('api_key')),
+                        'model': str(entry.get('model')),
+                        'timeout': max(1.0, min(180.0, float(entry.get('timeout') or wait))),
+                        'primary': is_primary,
+                    })
+
+            _push({'base_url': base_url, 'api_key': api_key, 'model': model, 'timeout': wait}, True)
+            _push(fallback, False)
+            if isinstance(fallbacks, (list, tuple)):
+                for item in fallbacks:
+                    _push(item, False)
+
+            if not chain:
+                raise ValueError('云端视觉模型配置不完整（Base URL / API Key / Model）')
+
+            def _call(entry):
                 return _parse_model_box(_cloud_completion(
-                    base, key, model_name, data_url, prompt, subject, wait_seconds))
+                    entry['base_url'], entry['api_key'], entry['model'],
+                    data_url, prompt, subject, entry['timeout']))
 
-            try:
-                box = _call(base_url, api_key, model, wait)
-                if box == [] and fb is not None:
-                    raise ValueError('云端视觉模型返回空结果')
-            except Exception as exc:  # noqa: BLE001 - Gate 14H：主模型失败尝试备用模型兜底
-                if fb is None:
-                    raise
-                reason = str(exc)[:80] or type(exc).__name__
-                if log is not None:
-                    try:
-                        log(f'主视觉模型调用失败（{reason}），已切换备用模型兜底：{fb.get("model")}')
-                    except Exception:  # noqa: BLE001 - 日志失败不影响兜底
-                        pass
-                wait_fb = max(1.0, min(180.0, float(fb.get('timeout') or wait)))
-                box = _call(str(fb.get('base_url')), str(fb.get('api_key')),
-                            str(fb.get('model')), wait_fb)
+            box = None
+            for idx, entry in enumerate(chain):
+                try:
+                    box = _call(entry)
+                    if box == [] and len(chain) > 1:
+                        raise ValueError('云端视觉模型返回空结果')
+                except Exception as exc:  # noqa: BLE001 - Gate 14H/14J：主模型失败按顺序兜底
+                    if idx + 1 >= len(chain):
+                        raise
+                    reason = str(exc)[:100] or type(exc).__name__
+                    nxt = chain[idx + 1]
+                    if log is not None:
+                        try:
+                            if entry['primary']:
+                                log(f'主视觉模型调用失败（{reason}），已切换备用模型兜底：{nxt["model"]}')
+                            else:
+                                log(f'备用模型（{entry["model"]}）调用失败（{reason}），'
+                                    f'已切换下一个备用模型兜底：{nxt["model"]}')
+                        except Exception:  # noqa: BLE001 - 日志失败不影响兜底
+                            pass
+                    continue
+                break
         else:
             body = {
                 'messages': [{'role': 'user', 'content': [

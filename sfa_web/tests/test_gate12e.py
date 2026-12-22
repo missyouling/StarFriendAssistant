@@ -338,8 +338,8 @@ def test_settings_page_has_cf_drawer(client, helpers):
     assert 'id="cfmonitorBody" hidden' in html
     for marker in ('id="a-cf-enabled"', 'id="a-cf-base-url"', 'id="a-cf-server-id"',
                    'id="a-cf-app-password"', 'id="a-cf-default-hours"',
-                   'id="btn-test-cf"', 'id="cfTestResult"', 'id="cfMonitorSummary"',
-                   'id="cfMonitorBadge"', 'id="cfPasswordHint"'):
+                   'id="btn-test-cf"', 'id="cfTestResult"', 'id="cfMonitorBadge"',
+                   'id="a-cf-user-agent"', 'id="a-cf-app-password"'):
         assert marker in html, f"设置页缺少 CF 配置控件 {marker}"
     js = _static("settings.js")
     for token in ("paintCf", "cf_monitor_enabled", "cf_monitor_base_url", "cf_monitor_server_id",
@@ -532,8 +532,10 @@ def test_settings_page_has_cf_user_agent_field(client, helpers):
     html = client.get("/app/settings").text
     assert 'id="a-cf-user-agent"' in html
     assert "自定义 UA" in html and "Cloudflare 安全规则" in html
-    assert 'id="cfUserAgentHint"' in html
+    # Gate 14J：是否已配置改为通过输入框 placeholder 表达（不再有字段下方灰色提示行）
+    assert 'id="cfUserAgentHint"' not in html
+    assert 'data-tip="可选：用于通过 Cloudflare 安全规则；留空沿用默认浏览器 UA。"' in html
     js = _static("settings.js")
     for token in ("a-cf-user-agent", "cf_monitor_user_agent", "cf_monitor_has_user_agent",
-                  "cf_monitor_user_agent_masked", "cfUserAgentHint"):
+                  "cf_monitor_user_agent_masked", "placeholder"):
         assert token in js, f"settings.js 缺少自定义 UA 逻辑 {token}"

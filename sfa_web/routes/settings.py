@@ -328,11 +328,66 @@ async def admin_chat_retention(request: Request):
 
 @router.post("/admin/settings/vlm/test")
 async def test_vlm(request: Request, body: dict[str, Any] | None = None):
-    """Gate 14H：按 target=primary|fallback 分别探测主/备视觉模型连通性（互不干扰）。"""
+    """Gate 14H/14J：探测视觉模型连通性。
+
+    - body.id：测试多模型列表中的指定条目（可附带未保存草稿字段），并把状态灯结果写回；
+    - body.target=primary|fallback：兼容旧的单主/备探测（互不干扰）。
+    """
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
-    target = "fallback" if str((body or {}).get("target") or "").strip() == "fallback" else "primary"
-    if target == "fallback":
+    payload = body if isinstance(body, dict) else {}
+    model_id = str(payload.get("id") or "").strip()
+    target = "fallback" if str(payload.get("target") or "").strip() == "fallback" else "primary"
+    recorded_id = ""
+    endpoint: dict[str, Any] | None = None
+    if model_id:
+        target = "model"
+        stored = None
+        for item in system_settings.vision_models():
+            if item["id"] == model_id:
+                stored = item
+                break
+        if stored is None:
+            return fail("视觉模型不存在，请刷新后重试", 404, target=target, id=model_id)
+        draft = {
+            "provider": str(payload.get("provider") or stored.get("provider") or ""),
+            "base_url": str(payload.get("base_url") or stored.get("base_url") or "").strip().rstrip("/"),
+            "model": str(payload.get("model") or stored.get("model") or ""),
+            "api_key": str(payload.get("api_key") or "").strip() or str(stored.get("api_key") or ""),
+            "timeout": payload.get("timeout") or stored.get("timeout") or 30,
+        }
+        if "****" in draft["api_key"]:
+            draft["api_key"] = str(stored.get("api_key") or "")
+        if not draft["base_url"].startswith(("http://", "https://")) or not draft["api_key"] \
+                or not draft["model"]:
+            return fail("该模型配置不完整（Base URL / API Key / Model）", 400,
+                        target=target, id=model_id)
+        try:
+            draft["timeout"] = max(5, min(120, int(draft["timeout"])))
+        except (TypeError, ValueError):
+            draft["timeout"] = 30
+        endpoint = draft
+        recorded_id = model_id
+        missing_msg = ""
+    elif str(payload.get("base_url") or "").strip() and str(payload.get("model") or "").strip():
+        # 未保存的新模型草稿：仅探测连通性，不写入任何状态
+        target = "draft"
+        draft = {
+            "provider": str(payload.get("provider") or ""),
+            "base_url": str(payload.get("base_url") or "").strip().rstrip("/"),
+            "model": str(payload.get("model") or "").strip(),
+            "api_key": str(payload.get("api_key") or "").strip(),
+            "timeout": payload.get("timeout") or 30,
+        }
+        if not draft["base_url"].startswith(("http://", "https://")) or not draft["api_key"]:
+            return fail("请先填写正确的 Base URL 与 API Key", 400, target=target)
+        try:
+            draft["timeout"] = max(5, min(120, int(draft["timeout"])))
+        except (TypeError, ValueError):
+            draft["timeout"] = 30
+        endpoint = draft
+        missing_msg = ""
+    elif target == "fallback":
         endpoint = system_settings.vision_fallback_endpoint()
         missing_msg = "备用视觉模型未启用或配置不完整（Base URL / API Key / Model）"
     else:
@@ -341,15 +396,65 @@ async def test_vlm(request: Request, body: dict[str, Any] | None = None):
     if endpoint is None:
         return fail(missing_msg, 400, target=target)
     result = await asyncio.to_thread(cloud_vlm.test_connection, endpoint)
+    ok = bool(result.get("ok"))
+    latency_ms = int(result.get("latency_ms") or 0)
+    try:
+        system_settings.record_vision_result(
+            endpoint, model_id=recorded_id, ok=ok, latency_ms=latency_ms,
+            error="" if ok else str(result.get("msg") or "连接失败"))
+    except Exception:  # noqa: BLE001 - 状态记录失败不影响测试结果
+        pass
     db.audit("system_settings.vlm_test", actor_type="user", actor_id=admin_user["id"],
-             detail=f"target={target} ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
+             detail=f"target={target} ok={ok} model={endpoint.get('model', '')}"[:200],
              ip=security.client_ip(request))
-    return JSONResponse({"ok": bool(result.get("ok")),
-                         "target": target,
-                         "connected": bool(result.get("connected")),
-                         "latency_ms": int(result.get("latency_ms") or 0),
-                         "model": result.get("model", ""),
-                         "msg": result.get("msg", "连接成功" if result.get("ok") else "连接失败")})
+    body_out: dict[str, Any] = {
+        "ok": ok,
+        "target": target,
+        "connected": bool(result.get("connected")),
+        "latency_ms": latency_ms,
+        "model": result.get("model", ""),
+        "msg": result.get("msg", "连接成功" if ok else "连接失败"),
+        "status": "ok" if ok else "error",
+    }
+    if recorded_id:
+        body_out["id"] = recorded_id
+    return JSONResponse(body_out)
+
+
+@router.post("/admin/vision/models")
+async def admin_fetch_vision_models(request: Request, body: dict[str, Any] | None = None):
+    """Gate 14J：后端代理拉取 `{base_url}/models` 模型 ID 列表（Bearer Key 绝不出后端）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    payload = body if isinstance(body, dict) else {}
+    base_url = str(payload.get("base_url") or "").strip().rstrip("/")
+    api_key = str(payload.get("api_key") or "").strip()
+    model_id = str(payload.get("id") or "").strip()
+    if "****" in api_key:
+        api_key = ""
+    if not api_key and model_id:
+        for item in system_settings.vision_models():
+            if item["id"] == model_id:
+                api_key = str(item.get("api_key") or "")
+                break
+    if not base_url or not base_url.startswith(("http://", "https://")):
+        return fail("请先填写正确的 Base URL（以 http:// 或 https:// 开头）", 400)
+    if not api_key:
+        return fail("请先填写 API Key（或保存模型后再拉取）", 400)
+    try:
+        models = await asyncio.to_thread(cloud_vlm.list_models, base_url, api_key)
+    except cloud_vlm.CloudVlmError as exc:
+        db.audit("system_settings.vision_models_fetch", actor_type="user",
+                 actor_id=admin_user["id"], detail=f"ok=False {str(exc)[:120]}"[:200],
+                 ip=security.client_ip(request))
+        return fail(f"拉取模型列表失败：{exc}", 400, models=[])
+    db.audit("system_settings.vision_models_fetch", actor_type="user",
+             actor_id=admin_user["id"], detail=f"ok=True count={len(models)}",
+             ip=security.client_ip(request))
+    return ok(models=models, total=len(models), base_url=base_url)
 
 
 class AgcDiscoverIn(BaseModel):

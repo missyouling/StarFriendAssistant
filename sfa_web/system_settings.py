@@ -5,7 +5,10 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import re
+import secrets
 import time
 from typing import Any
 
@@ -47,6 +50,8 @@ DEFAULTS: dict[str, Any] = {
     "vision_fallback_model": "",
     "vision_fallback_api_key": "",
     "vision_fallback_timeout": 30,
+    # Gate 14J：视觉模型多模型列表（1 主 + N 备，JSON 串；首次读取自动从存量主/备字段无损迁移）
+    "vision_models_json": "",
     # ② SMTP 邮件
     "smtp_enabled": False,
     "smtp_host": "",
@@ -309,7 +314,9 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     DB 未写过的键用环境变量值填充，密钥只返回掩码与 has_* 标记。
     """
     eff = effective() if values is None else values
-    safe: dict[str, Any] = {k: v for k, v in eff.items() if k not in SECRET_KEYS}
+    # Gate 14J：vision_models_json 内含加密后的模型密钥，绝不整体外泄（改用 vision_models 掩码视图）
+    safe: dict[str, Any] = {k: v for k, v in eff.items()
+                            if k not in SECRET_KEYS and k not in {"vision_models_json"}}
     for key in ENV_FALLBACK:
         if key in SECRET_KEYS:
             continue
@@ -337,6 +344,26 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     safe["vision_fallback_has_api_key"] = bool(fb_key)
     safe["vision_fallback_api_key_masked"] = mask_secret(fb_key)
     safe["vision_fallback_ready"] = vision_fallback_endpoint() is not None
+    # Gate 14J：视觉模型多模型列表（密钥掩码 + has_* 标记；列表模式下列表为唯一权威来源）
+    try:
+        models_view = vision_models_public()
+        safe["vision_models"] = models_view
+        safe["vision_models_ready"] = any(
+            m.get("enabled") and m.get("base_url") and m.get("model") and m.get("has_api_key")
+            for m in models_view)
+        if _vision_models_source() == "multi":
+            primary_view = next((m for m in models_view if m.get("is_primary")), None) \
+                or next((m for m in models_view if m.get("enabled")), None)
+            if primary_view is not None:
+                safe["vlm_model"] = primary_view.get("model") or ""
+                safe["vlm_base_url"] = primary_view.get("base_url") or ""
+                safe["vlm_provider"] = primary_view.get("provider") or ""
+                safe["vlm_timeout"] = int(primary_view.get("timeout") or 30)
+                safe["vlm_has_api_key"] = bool(primary_view.get("has_api_key"))
+                safe["vlm_api_key_masked"] = primary_view.get("api_key_masked") or ""
+    except Exception:  # noqa: BLE001 - 视图组装失败不能拖垮设置页
+        safe["vision_models"] = []
+        safe["vision_models_ready"] = False
     # Gate 12A：AGC 是否已配置（DB 或 .env 五项齐全）
     from . import agc_signing
 
@@ -404,6 +431,10 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
     cleaned: dict[str, str] = {}
     for key, raw in values.items():
         if key not in DEFAULTS or key in INTERNAL_KEYS:
+            continue
+        # Gate 14J：多模型列表由专用校验与合并逻辑处理（内部逐条加密 api_key）
+        if key == "vision_models_json":
+            cleaned[key] = _prepare_vision_models_payload(raw)
             continue
         if key in SECRET_KEYS:
             text = "" if raw is None else str(raw).strip()
@@ -588,70 +619,395 @@ def registration_policy() -> dict[str, bool]:
     }
 
 
-def vision_fallback_endpoint() -> dict[str, Any] | None:
-    """Gate 14H：备用视觉模型端点；未开启或配置不完整返回 None。"""
-    eff = effective()
-    if not eff.get("vision_fallback_enabled"):
-        return None
-    base = str(eff.get("vision_fallback_base_url") or "").strip().rstrip("/")
-    api_key = str(eff.get("vision_fallback_api_key") or "").strip()
-    model = str(eff.get("vision_fallback_model") or "").strip()
-    if not base or not api_key or not model or not base.startswith(("http://", "https://")):
-        return None
+# ---------------------------------------------------------------- Gate 14J：视觉模型多模型列表
+VISION_MODELS_MAX = 20
+VISION_MODELS_JSON_MAX = 20000
+VISION_STATUS = ("ok", "error", "untested")
+_VISION_PROVIDER_NAMES = {"zhipu": "智谱 Zhipu", "openai": "OpenAI 兼容"}
+
+
+def _env_vlm_ready() -> bool:
+    """Gate 12A：.env 三件套齐全即视为已配置（兼容历史部署行为）。"""
+    return bool(os.environ.get(ENV_FALLBACK["vlm_base_url"], "").strip()
+                and os.environ.get(ENV_FALLBACK["vlm_api_key"], "").strip()
+                and os.environ.get(ENV_FALLBACK["vlm_model"], "").strip())
+
+
+def _vision_provider_name(provider: str) -> str:
+    key = str(provider or "").strip().lower()
+    return _VISION_PROVIDER_NAMES.get(key, "OpenAI 兼容")
+
+
+def _normalize_vision_model(item: Any, *, fallback_id: str = "", idx: int = 0) -> dict[str, Any]:
+    """规范化单条模型配置（含 id/状态/超时范围）；api_key 保持明文以便内部调用。"""
+    raw = item if isinstance(item, dict) else {}
+    mid = str(raw.get("id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", mid or ""):
+        mid = fallback_id or ("m" + secrets.token_hex(4))
+    provider = str(raw.get("provider") or "openai").strip().lower()[:32] or "openai"
+    base_url = str(raw.get("base_url") or "").strip().rstrip("/")[:512]
+    model = str(raw.get("model") or "").strip()[:120]
+    name = str(raw.get("name") or "").strip()[:60]
+    if not name:
+        name = model if model else _vision_provider_name(provider)
     try:
-        timeout = int(eff.get("vision_fallback_timeout") or 30)
+        timeout = int(raw.get("timeout") or 30)
     except (TypeError, ValueError):
         timeout = 30
+    status = str(raw.get("last_status") or "untested").strip().lower()
+    if status not in VISION_STATUS:
+        status = "untested"
+    try:
+        latency = int(raw.get("last_latency_ms") or 0)
+    except (TypeError, ValueError):
+        latency = 0
+    try:
+        tested_at = int(raw.get("last_tested_at") or 0)
+    except (TypeError, ValueError):
+        tested_at = 0
     return {
-        "provider": str(eff.get("vision_fallback_provider") or ""),
-        "base_url": base,
-        "api_key": api_key,
+        "id": mid,
+        "name": name,
+        "provider": provider,
+        "base_url": base_url,
         "model": model,
+        "api_key": str(raw.get("api_key") or ""),
         "timeout": max(5, min(120, timeout)),
+        "enabled": _to_bool(raw.get("enabled", True)),
+        "is_primary": _to_bool(raw.get("is_primary", False)),
+        "last_status": status,
+        "last_latency_ms": max(0, latency),
+        "last_error": str(raw.get("last_error") or "")[:200],
+        "last_tested_at": max(0, tested_at),
     }
+
+
+def _model_complete(model: dict[str, Any]) -> bool:
+    base = str(model.get("base_url") or "")
+    return bool(base.startswith(("http://", "https://"))
+                and str(model.get("api_key") or "").strip()
+                and str(model.get("model") or "").strip())
+
+
+def _model_to_endpoint(model: dict[str, Any]) -> dict[str, Any]:
+    """运行时端点字典（保持 Gate 14H 之前的 5 字段形状，避免破坏既有调用方断言）。"""
+    return {
+        "provider": str(model.get("provider") or ""),
+        "base_url": str(model.get("base_url") or ""),
+        "api_key": str(model.get("api_key") or ""),
+        "model": str(model.get("model") or ""),
+        "timeout": max(5, min(120, int(model.get("timeout") or 30))),
+    }
+
+
+def _parse_models_blob(raw: Any) -> dict[str, Any] | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(data, list):
+        return {"version": 1, "source": "multi", "models": data}
+    if isinstance(data, dict) and isinstance(data.get("models"), list):
+        source = str(data.get("source") or "multi").strip().lower()
+        return {"version": 1, "source": source if source in {"multi", "legacy"} else "multi",
+                "models": data["models"]}
+    return None
+
+
+def _decode_models(entries: Any) -> list[dict[str, Any]]:
+    from . import crypto
+
+    out: list[dict[str, Any]] = []
+    for idx, raw in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        key = str(item.get("api_key") or "")
+        if crypto.is_encrypted(key):
+            item["api_key"] = crypto.decrypt(key)
+        out.append(_normalize_vision_model(item, idx=idx))
+    return out
+
+
+def _vision_blob_text(models: list[dict[str, Any]], *, source: str) -> str:
+    from . import crypto
+
+    out: list[dict[str, Any]] = []
+    for model in models:
+        item = dict(model)
+        key = str(item.get("api_key") or "")
+        item["api_key"] = crypto.encrypt(key) if key else ""
+        out.append(item)
+    return json.dumps({"version": 1, "source": source, "models": out}, ensure_ascii=False)
+
+
+def _vision_models_source() -> str:
+    blob = _parse_models_blob(_load_raw().get("vision_models_json"))
+    return str((blob or {}).get("source") or "legacy")
+
+
+def _models_equal(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
+    keys = ("id", "name", "provider", "base_url", "model", "api_key", "timeout", "enabled",
+            "is_primary", "last_status", "last_latency_ms", "last_error", "last_tested_at")
+    if len(a) != len(b):
+        return False
+    for left, right in zip(a, b, strict=True):
+        for key in keys:
+            if left.get(key) != right.get(key):
+                return False
+    return True
+
+
+def _write_setting(key: str, value: str, *, source: str = "system") -> None:
+    stamp = db.now()
+    with db.tx() as conn:
+        conn.execute(
+            "INSERT INTO system_settings(key, value, updated_by, updated_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value,"
+            " updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+            (key, value, str(source)[:32], stamp),
+        )
+
+
+def _models_from_legacy() -> list[dict[str, Any]]:
+    """Gate 14H 存量字段（主模型 vlm_* + 备用 vision_fallback_*）无损派生为列表。"""
+    eff = effective()
+    raw = _load_raw()
+    env_ready = _env_vlm_ready()
+
+    def pick(key: str) -> str:
+        if raw.get(key, "").strip():
+            return str(eff.get(key) or "").strip()
+        env_name = ENV_FALLBACK.get(key)
+        if env_name:
+            return os.environ.get(env_name, "").strip()
+        return str(eff.get(key) or "").strip()
+
+    primary_key = pick("vlm_api_key")
+    primary = {
+        "id": "m-primary",
+        "provider": str(eff.get("vlm_provider") or "zhipu"),
+        "base_url": pick("vlm_base_url").rstrip("/"),
+        "model": pick("vlm_model"),
+        "api_key": primary_key,
+        "timeout": eff.get("vlm_timeout") or 30,
+        "enabled": bool(eff.get("vlm_enabled") or env_ready),
+        "is_primary": True,
+    }
+    fallback = {
+        "id": "m-fallback",
+        "provider": str(eff.get("vision_fallback_provider") or "zhipu"),
+        "base_url": str(eff.get("vision_fallback_base_url") or "").strip().rstrip("/"),
+        "model": str(eff.get("vision_fallback_model") or "").strip(),
+        "api_key": str(eff.get("vision_fallback_api_key") or "").strip(),
+        "timeout": eff.get("vision_fallback_timeout") or 30,
+        "enabled": bool(eff.get("vision_fallback_enabled")),
+        "is_primary": False,
+    }
+    models: list[dict[str, Any]] = []
+    if primary["base_url"] or primary["model"] or primary["api_key"]:
+        primary["name"] = _vision_provider_name(primary["provider"])
+        models.append(_normalize_vision_model(primary, fallback_id="m-primary"))
+    if fallback["base_url"] or fallback["model"] or fallback["api_key"]:
+        fallback["name"] = "备用模型"
+        models.append(_normalize_vision_model(fallback, fallback_id="m-fallback"))
+    if not models and fallback["enabled"]:
+        fallback["is_primary"] = True
+        fallback["name"] = _vision_provider_name(fallback["provider"])
+        models.append(_normalize_vision_model(fallback, fallback_id="m-fallback"))
+    return models
+
+
+def vision_models(*, persist: bool = True) -> list[dict[str, Any]]:
+    """视觉模型列表（内部明文 api_key）。
+
+    - 多模型模式（source=multi）：以 vision_models_json 为唯一权威来源；
+    - 存量模式（未写过列表或 source=legacy）：每次由存量主/备字段无损派生（旧字段热更新立即生效），
+      首次读取时自动写回为列表（API Key 沿用 enc:v1: 加密存储，不丢失）。
+    """
+    raw = str(_load_raw().get("vision_models_json") or "").strip()
+    blob = _parse_models_blob(raw)
+    if blob is not None and blob.get("source") == "multi":
+        return _decode_models(blob.get("models"))
+    previous = _decode_models((blob or {}).get("models")) if blob is not None else []
+    status_by_id = {m["id"]: m for m in previous}
+    derived = _models_from_legacy()
+    for model in derived:
+        prev = status_by_id.get(model["id"])
+        if prev is None:
+            continue
+        model["last_status"] = prev.get("last_status") or "untested"
+        model["last_latency_ms"] = int(prev.get("last_latency_ms") or 0)
+        model["last_error"] = prev.get("last_error") or ""
+        model["last_tested_at"] = int(prev.get("last_tested_at") or 0)
+    if persist and derived and not _models_equal(derived, previous):
+        _write_setting("vision_models_json", _vision_blob_text(derived, source="legacy"),
+                       source="system")
+    return derived
+
+
+def vision_models_public(models: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """对外安全视图：密钥只返回掩码与 placeholder 文案。"""
+    items: list[dict[str, Any]] = []
+    for model in (models if models is not None else vision_models()):
+        key = str(model.get("api_key") or "")
+        masked = mask_secret(key)
+        items.append({
+            "id": model["id"],
+            "name": model["name"],
+            "provider": model["provider"],
+            "provider_name": _vision_provider_name(model["provider"]),
+            "base_url": model["base_url"],
+            "model": model["model"],
+            "timeout": model["timeout"],
+            "enabled": bool(model.get("enabled")),
+            "is_primary": bool(model.get("is_primary")),
+            "last_status": model.get("last_status") or "untested",
+            "last_latency_ms": int(model.get("last_latency_ms") or 0),
+            "last_error": model.get("last_error") or "",
+            "last_tested_at": int(model.get("last_tested_at") or 0),
+            "has_api_key": bool(key),
+            "api_key_masked": masked,
+            "api_key_placeholder": (f"已配置（{masked}，留空保持不变）" if key
+                                    else "尚未配置 API Key"),
+        })
+    return items
+
+
+def _prepare_vision_models_payload(raw: Any) -> str:
+    """校验并编码多模型列表（API Key 留空 / 掩码回传时保留原值，逐条 enc:v1: 加密）。"""
+    if isinstance(raw, str):
+        text = raw.strip()
+        try:
+            data = json.loads(text) if text else []
+        except (TypeError, ValueError) as exc:
+            raise ValueError("视觉模型列表不是合法 JSON") from exc
+    else:
+        data = raw
+    if isinstance(data, dict):
+        data = data.get("models") or []
+    if not isinstance(data, list):
+        raise ValueError("视觉模型列表必须是数组")
+    if len(data) > VISION_MODELS_MAX:
+        raise ValueError(f"最多配置 {VISION_MODELS_MAX} 个视觉模型")
+    existing = {m["id"]: m for m in vision_models(persist=False)}
+    models: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(data):
+        src = item if isinstance(item, dict) else {}
+        entry = _normalize_vision_model(src, idx=idx)
+        submitted_key = str(src.get("api_key") or "").strip()
+        if not submitted_key or "****" in submitted_key:
+            prev = existing.get(entry["id"])
+            if prev is not None:
+                entry["api_key"] = str(prev.get("api_key") or "")
+        else:
+            entry["api_key"] = submitted_key
+        if len(entry["api_key"]) > 512:
+            raise ValueError("API Key 过长（最长 512 位）")
+        if entry["base_url"] and not entry["base_url"].startswith(("http://", "https://")):
+            raise ValueError("模型 Base URL 必须以 http:// 或 https:// 开头")
+        if entry["id"] in seen:
+            entry["id"] = "m" + secrets.token_hex(4)
+        seen.add(entry["id"])
+        models.append(entry)
+    primary_assigned = False
+    for model in models:
+        if model.get("is_primary") and not primary_assigned:
+            primary_assigned = True
+        else:
+            model["is_primary"] = False
+    if models and not primary_assigned:
+        models[0]["is_primary"] = True
+    blob = _vision_blob_text(models, source="multi")
+    if len(blob) > VISION_MODELS_JSON_MAX:
+        raise ValueError("视觉模型列表过大（请精简模型数量或密钥长度）")
+    return blob
+
+
+def vision_endpoints() -> list[dict[str, Any]]:
+    """运行时调用链：主模型优先，其余已启用模型按列表顺序作为备用兜底。"""
+    eff = effective()
+    if not eff.get("vlm_enabled") and not _env_vlm_ready():
+        return []
+    models = vision_models()
+    enabled = [m for m in models if m.get("enabled") and _model_complete(m)]
+    if not enabled:
+        return []
+    primary = next((m for m in enabled if m.get("is_primary")), enabled[0])
+    ordered = [primary] + [m for m in enabled if m is not primary]
+    return [_model_to_endpoint(m) for m in ordered]
+
+
+def vision_model_endpoint(model_id: str) -> dict[str, Any] | None:
+    """取指定 id 的模型端点（未启用标记不影响单条测试；配置不完整返回 None）。"""
+    target = str(model_id or "").strip()
+    for model in vision_models():
+        if model["id"] == target:
+            return _model_to_endpoint(model) if _model_complete(model) else None
+    return None
+
+
+def record_vision_result(endpoint: dict[str, Any] | None = None, *, model_id: str = "",
+                         ok: bool, latency_ms: int = 0, error: str = "") -> None:
+    """记录最近一次调用状态（状态灯元数据）：优先按 id，其次按 base_url + model 匹配。"""
+    models = vision_models()
+    if not models:
+        return
+    target_id = str(model_id or "").strip()
+    base = str((endpoint or {}).get("base_url") or "").strip().rstrip("/")
+    model_name = str((endpoint or {}).get("model") or "").strip()
+    key = str((endpoint or {}).get("api_key") or "")
+    matched = False
+    for model in models:
+        hit = model["id"] == target_id if target_id else (
+            model["base_url"] == base and model["model"] == model_name
+            and (not key or not model["api_key"] or model["api_key"] == key))
+        if not hit:
+            continue
+        model["last_status"] = "ok" if ok else "error"
+        model["last_latency_ms"] = max(0, int(latency_ms or 0))
+        model["last_error"] = "" if ok else str(error or "")[:200]
+        model["last_tested_at"] = db.now()
+        matched = True
+    if not matched:
+        return
+    try:
+        _write_setting("vision_models_json",
+                       _vision_blob_text(models, source=_vision_models_source()),
+                       source="system")
+    except Exception:  # noqa: BLE001 - 状态记录失败不影响视觉调用
+        pass
+
+
+def vision_fallback_endpoint() -> dict[str, Any] | None:
+    """备用视觉模型端点（第一条非主模型且已启用完整的模型）；无则返回 None。"""
+    models = vision_models()
+    enabled = [m for m in models if m.get("enabled") and _model_complete(m)]
+    primary = next((m for m in enabled if m.get("is_primary")), None)
+    backs = [m for m in enabled if m is not primary]
+    if not backs:
+        return None
+    return _model_to_endpoint(backs[0])
 
 
 def cloud_model_endpoint() -> dict[str, Any] | None:
-    """云端视觉模型端点：DB system_settings 优先，未配置项回退环境变量。
+    """云端视觉模型端点：主模型 + 顺序备用链（fallback / fallbacks）。
 
-    Gate 12A：视觉模型 API 支持 .env 直接配置（SFA_VLM_BASE_URL / KEY / MODEL）：
-    即使未在设置页开启开关，只要 .env 三项齐全即视为已启用。
-    否则仅当 vlm_enabled=True 且 Base URL / API Key / Model 均有效时返回配置。
+    Gate 12A：.env 三件套齐全时即使未开开关也视为已启用；
+    Gate 14J：1 主 + N 备，主模型失败时按列表顺序依次兜底（单模型时字典形状与旧版完全一致）。
     """
-    eff = effective()
-    raw = _load_raw()
-
-    def resolve(key: str, env_name: str) -> str:
-        if raw.get(key, "").strip():
-            return str(eff.get(key) or "").strip()
-        return os.environ.get(env_name, "").strip()
-
-    env_base = os.environ.get(ENV_FALLBACK["vlm_base_url"], "").strip()
-    env_key = os.environ.get(ENV_FALLBACK["vlm_api_key"], "").strip()
-    env_model = os.environ.get(ENV_FALLBACK["vlm_model"], "").strip()
-    env_ready = bool(env_base and env_key and env_model)
-    if not eff.get("vlm_enabled") and not env_ready:
+    endpoints = vision_endpoints()
+    if not endpoints:
         return None
-    base = resolve("vlm_base_url", ENV_FALLBACK["vlm_base_url"]).rstrip("/")
-    api_key = resolve("vlm_api_key", ENV_FALLBACK["vlm_api_key"])
-    model = resolve("vlm_model", ENV_FALLBACK["vlm_model"])
-    if not base or not api_key or not model or not base.startswith(("http://", "https://")):
-        return None
-    try:
-        timeout = int(eff.get("vlm_timeout") or 30)
-    except (TypeError, ValueError):
-        timeout = 30
-    endpoint = {
-        "provider": str(eff.get("vlm_provider") or ""),
-        "base_url": base,
-        "api_key": api_key,
-        "model": model,
-        "timeout": max(5, min(120, timeout)),
-    }
-    # Gate 14H：备用兜底端点（仅启用且配置完整时附加，保持旧调用方字典形状不变）
-    fallback = vision_fallback_endpoint()
-    if fallback is not None:
-        endpoint["fallback"] = fallback
+    endpoint = dict(endpoints[0])
+    rest = endpoints[1:]
+    if rest:
+        endpoint["fallback"] = dict(rest[0])
+        endpoint["fallbacks"] = [dict(item) for item in rest]
     return endpoint
 
 

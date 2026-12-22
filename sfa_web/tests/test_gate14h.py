@@ -568,24 +568,24 @@ def test_farm_core_cloud_client_fails_over_to_fallback(monkeypatch):
 def test_vision_fallback_ui_present_in_settings():
     html = _text(TEMPLATES / "settings.html")
     js = _text(STATIC / "settings.js")
-    for marker in ('id="vlmPrimaryPart"', 'id="vlmFallbackPart"', 'id="a-vlm-fb-enabled"',
-                   'id="a-vlm-fb-base"', 'id="a-vlm-fb-model"', 'id="a-vlm-fb-key"',
-                   'id="a-vlm-fb-timeout"', 'id="btn-test-vlm-fb"', 'id="vlmFbKeyHint"',
-                   'id="btn-test-vlm"', 'id="vlmFbTestResult"'):
-        assert marker in html, f"设置页缺少备用模型控件 {marker}"
-    assert "主模型" in html and "备用模型" in html
-    assert "主模型失效时自动兜底" in html
-    # 开关防误触：备用开关外层不是整行 label
-    seg = html[html.index('id="vlmFallbackPart"'):]
-    seg = seg[:seg.index('id="btn-test-vlm-fb"')]
-    assert seg.count('<label class="setting-row"') == 0
-    assert 'label class="toggle" for="a-vlm-fb-enabled"' in seg
-    # 前端绑定与摘要
-    assert "vision_fallback_enabled" in js and "paintFbPreset" in js
-    assert "' · 备 '" in js and "备配置不完整" in js
-    assert "testVlm('fallback')" in js and "testVlm('primary')" in js
-    # 备用 Key 留空不覆盖
-    assert "bindAutoField('a-vlm-fb-key', 'vision_fallback_api_key', 'secret')" in js
+    # Gate 14J：主/备两套大表单合并为多模型紧凑列表（1 主 + N 备）
+    for marker in ('id="vlmBlock"', 'id="a-vlm-enabled"', 'id="btn-vlm-add"',
+                   'id="vlmModelList"', 'id="vlmModelModal"', 'id="a-vlm-id"',
+                   'id="a-vlm-base"', 'id="a-vlm-model"', 'id="a-vlm-key"',
+                   'id="a-vlm-timeout"', 'id="a-vlm-name"', 'id="btn-fetch-vlm-models"',
+                   'id="vlmModelOptions"', 'id="btn-test-vlm"', 'id="vlmTestResult"',
+                   'id="vlmReadyBadge"', 'id="vlmListEmpty"',
+                   'data-vlm-preset="zhipu"', 'data-vlm-preset="openai"'):
+        assert marker in html, f"设置页缺少视觉模型控件 {marker}"
+    for gone in ('id="vlmPrimaryPart"', 'id="vlmFallbackPart"', 'id="a-vlm-fb-enabled"',
+                 'id="btn-test-vlm-fb"', 'id="vlmSummary"', 'id="vlmKeyHint"'):
+        assert gone not in html, f"设置页仍残留旧视觉模型控件 {gone}"
+    assert '<label class="setting-row"' not in html
+    # 前端绑定：多模型列表 / 主模型互斥 / 状态灯 / 自动拉取模型 / 留空不覆盖密钥
+    for token in ("vision_models", "vision_models_json", "renderVlmList", "data-vlm-primary",
+                  "data-vlm-enabled", "data-vlm-action", "vlmStatusTip",
+                  "/api/v1/admin/vision/models", "fetchVlmModels", "persistVlmModels"):
+        assert token in js, f"settings.js 缺少多模型逻辑 {token}"
 
 
 def test_design_system_tokens_only_in_about():

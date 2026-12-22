@@ -438,10 +438,11 @@ def test_settings_notify_card_above_theme_card(client, helpers):
     html = client.get("/app/settings").text
     # Gate 13B：外观主题卡片已删除；用户设置顺序为 账号与安全 → 专属邀请码 → 调试连接 → 后台保活与重连 → 邮件通知
     assert "外观主题" not in html
-    i_account = html.index('<h3>账号与安全</h3>')
-    i_personal = html.index('<h3>我的专属邀请码</h3>')
+    # Gate 14J：抽屉标题旁可能带 ? 悬浮提示图标，按标题前缀定位
+    i_account = html.index('<h3>账号与安全')
+    i_personal = html.index('<h3>我的专属邀请码')
     i_dbg = html.index('<h3>调试连接')
-    i_keep = html.index('<h3>后台保活与重连</h3>')
-    i_notify = html.index('<h3>邮件通知</h3>')
+    i_keep = html.index('<h3>后台保活与重连')
+    i_notify = html.index('<h3>邮件通知')
     assert i_account < i_personal < i_dbg < i_keep < i_notify
     assert 'id="notifyCard"' in html

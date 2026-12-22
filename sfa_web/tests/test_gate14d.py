@@ -434,7 +434,7 @@ def test_show_onboarding_nav_setting_default_true_and_hide(client, helpers):
     page = client.get("/app/settings").text
     for marker in ('id="displayCard"', 'data-drawer="display"', 'id="displayBody" hidden',
                    'data-drawer-toggle="display"', 'id="u-show-onboarding"',
-                   'id="displaySummary"', 'id="displayBadge"', 'for="u-show-onboarding"'):
+                   'id="displayBadge"', 'for="u-show-onboarding"'):
         assert marker in page, f"用户设置缺少界面显示开关 {marker}"
     for label in ("界面显示", "侧边栏显示「连接向导」",
                   "已完成绑定后可关闭隐藏，需要换机或重绑时随时重新开启"):
