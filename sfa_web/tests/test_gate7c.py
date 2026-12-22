@@ -189,8 +189,9 @@ def test_harmony_connect_tab_renders_heartbeat_bars_and_cpu_only_chart():
     # 内存曲线已移除：只画 CPU
     assert "this.memHist" not in src
     assert "drawSeries(ctx, this.memHist" not in src
-    # 内存 KPI 仅显示占用 MB（Gate 8D：删除百分比）
-    assert "this.serverMemUsedMb.toFixed(1) + ' MB'" in src
+    # 内存副文自适应单位（Gate 15B：≥1024MB 显示 GB，否则 MB；删除百分比）
+    assert "private memUsedText(): string" in src
+    assert "mb.toFixed(0) + ' MB'" in src and "(mb / 1024).toFixed(2) + ' GB'" in src
     assert "' MB / '" not in src
     # 心跳上报带 RTT
     assert "pingRtt(" in src

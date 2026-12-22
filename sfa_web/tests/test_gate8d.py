@@ -110,9 +110,14 @@ def test_harmony_connect_labels_colors_and_memory_units():
     src = _text(ETS / "view" / "ConnectTab.ets")
     for label in ("Text('绑定状态')", "Text('隧道状态')", "Text('服务端')",
                   "Text('在线人数')", "Text('活动任务')", "Text('业务状态')",
-                  "Text('累计时长')", "Text('下行流量')",
-                  "Text('累计流量')", "Text('CPU 占用')", "Text('内存占用')"):
+                  "Text('在线时长')", "Text('累计 ' + this.totalDurationText())",
+                  "Text('隧道流量')", "Text('累计 ' + this.bytesText(this.totalDownBytes))",
+                  "Text('CPU 占用')", "Text('内存 ' + this.memUsedText())",
+                  "Text('系统负载')", "Text('节点网络')"):
         assert label in src, f"ConnectTab 缺少 {label}"
+    # Gate 15B：Bento 卡片去掉冗长的旧副文标签
+    for legacy in ("Text('累计时长')", "Text('下行流量')", "Text('累计流量')", "Text('内存占用')"):
+        assert legacy not in src, f"ConnectTab 仍残留旧卡片文案 {legacy}"
     assert "Text('本次时长 ' + this.sessionDurationText())" in src
     for gone in ("Text('绑定')", "Text('本地')", "Text('业务')",
                  "Text('本次在线时长')", "Text('累计在线时长')",
@@ -128,8 +133,8 @@ def test_harmony_connect_labels_colors_and_memory_units():
         assert token in src, f"ConnectTab 缺少状态颜色 {token}"
     assert "Text(this.businessOn() ? '运行中' : '已停止')" in src
     assert "Text(this.businessOn() ? '开启' : '关闭')" not in src
-    # 内存仅显示占用量 MB，不再显示百分比；业务状态无圆点指示灯
-    assert "Text(this.serverMemUsedMb.toFixed(1) + ' MB')" in src
+    # 内存仅显示占用量（Gate 15B：自适应 GB/MB），不再显示百分比；业务状态无圆点指示灯
+    assert "private memUsedText(): string" in src and "Text('内存 ' + this.memUsedText())" in src
     assert "' MB / '" not in src
     assert "serverMemPct" not in src
     # 业务状态列不再包含 Circle 圆点
