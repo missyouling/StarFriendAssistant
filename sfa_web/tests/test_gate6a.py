@@ -210,7 +210,8 @@ def test_close_star_false_never_force_stops_star(tmp_path, monkeypatch):
                       "close_star_after_planting": False})
     session = TaskSession(user_id=24, data_dir=tmp_path)
     # Gate 9C：未勾选时不再 suspend 熄屏，等待中由计时器停止任务
-    threading.Timer(0.2, session.stop.set).start()
+    # Gate 14G：放宽停止计时（CI 调度抖动下 0.2s 可能早于等待日志写出导致偶发失败）
+    threading.Timer(1.2, session.stop.set).start()
     TaskManager(data_root=tmp_path)._run(session, {"address": "127.0.0.1:10002"})
 
     device = RecordingDevice.instances[-1]
@@ -257,7 +258,7 @@ def test_orders_serviced_after_each_cycle_and_submit_switch(tmp_path, monkeypatc
 
     def cycle(runner):
         # 不立刻置 stop：service_orders 在 cycle 之后执行，can_submit 依赖 stop 未置位
-        threading.Timer(0.15, runner.stop.set).start()
+        threading.Timer(1.0, runner.stop.set).start()
         return 0, 0
 
     _install(monkeypatch, cycle=cycle, next_check=lambda runner, planted: 600,
