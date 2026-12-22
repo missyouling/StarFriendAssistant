@@ -24,6 +24,13 @@
   - 所有失败都把**真实底层输出**写进 `upgrade.message` 与日志，绝不吞错。
 
 互斥：同一时刻只允许一个推送任务（`_lock` + 状态机非 idle 直接 409）。
+
+Gate 14K-A（2026-12-22 线上误判）：`file send` 已传完后若 `sha256sum` / `md5sum` /
+`stat` 或 `bm install` 环节遇到无线 hdc 瞬态断连（`Device not founded or connected`、
+`ExecuteCommand need connect-key`）或命令超时，旧逻辑直接判成「安装包校验不一致」并删包。
+现在这些步骤统一走 `_VerifyChannel`：先自动 `tconn` 重连（最多 3 次、间隔 1.2 秒、
+并用 `echo ok` 确认），连接恢复后重新对手机端已传文件校验；只有明确读到有效哈希 /
+字节数且确实不一致才删包中止；3 次重连仍断连则明确报「手机连接中断，请稍后重试」。
 """
 from __future__ import annotations
 
@@ -47,6 +54,10 @@ _IDLE_PHASES = {"waiting", "idle", ""}
 # 5G 隧道传 17MB 包留足余量；旧值 120s 在慢速链路上会被误杀。
 SEND_TIMEOUT_SECONDS = 180.0
 VERIFY_TIMEOUT_SECONDS = 60.0
+# Gate 14K-A：file send 之后无线 hdc 瞬态断连（Device not founded / need connect-key /
+# 命令超时）不等于「安装包校验不一致」。自动重连最多 3 次，每次间隔 1–2 秒并 echo ok 确认。
+RECONNECT_ATTEMPTS = 3
+RECONNECT_INTERVAL_SECONDS = 1.2
 _CONNECT_HINTS = (
     "need connect-key",
     "device not founded",
@@ -114,6 +125,93 @@ def _looks_connect_failed(text: str) -> bool:
 def _looks_error(text: str) -> bool:
     low = (text or "").lower()
     return any(marker in low for marker in _FAIL_MARKERS)
+
+
+def _is_connection_loss(text: str) -> bool:
+    """hdc 连接类失败（断连 / 会话丢失 / 通道建立中）——属于可重连恢复，不算校验不一致。"""
+    low = (text or "").lower()
+    return (_looks_connect_failed(text)
+            or "not connected" in low
+            or "communication channel is being established" in low
+            or "e000004" in low)
+
+
+def _reconnect_once(port: int, runner: Callable[..., Any],
+                    logger: Callable[[str], None] | None) -> bool:
+    """单次 tconn 重连 + `echo ok` 确认（Gate 14K-A）。
+
+    `tconn` 返回成功不代表通道真的恢复（无线 hdc 可能仍处于断连态），
+    必须再用 `-t ... shell echo ok` 探测一次；两者都通过才算恢复。
+    失败由调用方按剩余重试次数决定是否继续，不抛异常。
+    """
+    target = f"127.0.0.1:{port}"
+    time.sleep(RECONNECT_INTERVAL_SECONDS)
+    try:
+        res = runner(["tconn", target], timeout=15.0)
+    except Exception as exc:  # noqa: BLE001 - 单次重连失败交给调用方继续重试
+        _log(logger, f"自动重连 tconn 异常：{type(exc).__name__}: {exc}")
+        return False
+    text = _combined(res)
+    if res.returncode != 0 or _looks_error(text):
+        _log(logger, f"自动重连 tconn {target} 失败：{_snippet(text) or f'returncode={res.returncode}'}")
+        return False
+    try:
+        probe = runner(["-t", target, "shell", "echo ok"], timeout=15.0)
+    except Exception as exc:  # noqa: BLE001
+        _log(logger, f"重连后 echo ok 探测异常：{type(exc).__name__}: {exc}")
+        return False
+    probe_text = _combined(probe)
+    if (probe.returncode != 0 or _looks_error(probe_text)
+            or "ok" not in probe_text.lower()):
+        _log(logger, f"重连后 echo ok 未通过：{_snippet(probe_text) or f'returncode={probe.returncode}'}")
+        return False
+    _log(logger, f"hdc 连接已恢复：{target}（echo ok 确认）")
+    return True
+
+
+class _VerifyChannel:
+    """file send 之后的手机端命令通道：断连 / 超时自动重连并重试（总预算 3 次）。"""
+
+    def __init__(self, port: int, runner: Callable[..., Any],
+                 logger: Callable[[str], None] | None):
+        self.port = port
+        self.runner = runner
+        self.logger = logger
+        self.reconnects_left = RECONNECT_ATTEMPTS
+        self.lost_reason = ""
+
+    def recover(self, reason: str = "") -> bool:
+        """消耗一次重连预算尝试恢复连接；返回是否恢复成功。"""
+        if reason:
+            self.lost_reason = reason
+        while self.reconnects_left > 0:
+            self.reconnects_left -= 1
+            _log(self.logger,
+                 f"手机端连接中断（{_snippet(self.lost_reason) or '未知原因'}），"
+                 f"自动重连恢复（剩余重试 {self.reconnects_left}/{RECONNECT_ATTEMPTS}）")
+            if _reconnect_once(self.port, self.runner, self.logger):
+                return True
+        return False
+
+    def shell(self, command: str, timeout: float = VERIFY_TIMEOUT_SECONDS) -> Any:
+        """执行一条手机端只读命令；遇到断连 / 超时自动重连并重新执行同一条命令。
+
+        返回 CompletedProcess；重连预算耗尽仍断连时返回 None（调用方按
+        「手机连接中断」处理，绝不当作校验不一致）。
+        """
+        target = f"127.0.0.1:{self.port}"
+        while True:
+            try:
+                result = self.runner(["-t", target, "shell", command], timeout=timeout)
+            except Exception as exc:  # noqa: BLE001 - 超时 / 客户端异常均按连接中断重试
+                reason = f"{type(exc).__name__}: {exc}"
+            else:
+                text = _combined(result)
+                if not _is_connection_loss(text):
+                    return result
+                reason = _snippet(text)
+            if not self.recover(reason):
+                return None
 
 
 def _ensure_connected(port: int, runner: Callable[..., Any],
@@ -224,17 +322,26 @@ def _fail(message: str, version_code: int, logger: Callable[[str], None] | None)
 
 def _verify_on_device(*, port: int, expected_sha: str, expected_size: int,
                       local_bytes: bytes, runner: Callable[..., Any],
-                      logger: Callable[[str], None] | None) -> tuple[bool, str]:
+                      logger: Callable[[str], None] | None) -> tuple[str, str]:
     """手机端校验：优先 sha256sum，缺命令降级 md5sum / cksum + 字节数。
 
-    返回 (是否通过, 失败原因)。原因里必须带手机端真实输出，便于线上直接定位。
+    返回 (状态, 原因)，状态为：
+      - 'ok'           校验通过；
+      - 'mismatch'     明确读到手机端有效哈希 / 字节数且确实与服务端不一致（可清理临时文件）；
+      - 'disconnected' 重连 3 次仍断连 / 超时，无法完成校验（不得判成校验不一致，不删包）。
     """
+    channel = _VerifyChannel(port, runner, logger)
+
     def shell(command: str) -> Any:
-        return runner(["-t", f"127.0.0.1:{port}", "shell", command],
-                      timeout=VERIFY_TIMEOUT_SECONDS)
+        return channel.shell(command)
+
+    def lost() -> tuple[str, str]:
+        return "disconnected", (channel.lost_reason or "hdc 连接中断")
 
     # 1) sha256sum（首选）
     checked = shell(f"sha256sum {REMOTE_HAP}")
+    if checked is None:
+        return lost()
     out = _combined(checked)
     if checked.returncode == 0 and not _looks_error(out):
         remote_sha = parse_sha256(out)
@@ -242,15 +349,17 @@ def _verify_on_device(*, port: int, expected_sha: str, expected_size: int,
             _log(logger, f"手机端 sha256sum 输出无法解析：{_snippet(out)}")
         elif remote_sha == expected_sha.lower():
             _log(logger, f"手机端 sha256sum 一致：{remote_sha}")
-            return True, ""
+            return "ok", ""
         else:
-            return False, (f"手机端 SHA256 不一致：期望 {expected_sha.lower()[:16]}…，"
-                           f"实际 {remote_sha[:16]}…")
+            return "mismatch", (f"手机端 SHA256 不一致：期望 {expected_sha.lower()[:16]}…，"
+                                f"实际 {remote_sha[:16]}…")
     else:
         _log(logger, f"手机端 sha256sum 不可用（rc={checked.returncode}）：{_snippet(out) or '空'}")
 
     # 2) md5sum 降级（服务端可算出期望 md5）
     md5_checked = shell(f"md5sum {REMOTE_HAP}")
+    if md5_checked is None:
+        return lost()
     md5_out = _combined(md5_checked)
     if md5_checked.returncode == 0 and not _looks_error(md5_out):
         remote_md5 = parse_md5(md5_out)
@@ -258,23 +367,29 @@ def _verify_on_device(*, port: int, expected_sha: str, expected_size: int,
             expected_md5 = hashlib.md5(local_bytes).hexdigest()  # noqa: S324 - 仅作兼容校验
             if remote_md5 == expected_md5:
                 _log(logger, f"手机端 md5sum 一致：{remote_md5}")
-                return True, ""
-            return False, (f"手机端 MD5 不一致：期望 {expected_md5[:16]}…，"
-                           f"实际 {remote_md5[:16]}…")
+                return "ok", ""
+            return "mismatch", (f"手机端 MD5 不一致：期望 {expected_md5[:16]}…，"
+                                f"实际 {remote_md5[:16]}…")
     else:
         _log(logger, f"手机端 md5sum 不可用（rc={md5_checked.returncode}）：{_snippet(md5_out) or '空'}")
 
     # 3) cksum + 字节数双重校验（POSIX，任何 toybox/busybox 都有）
     ck_checked = shell(f"cksum {REMOTE_HAP}")
+    if ck_checked is None:
+        return lost()
     ck_out = _combined(ck_checked)
     ck_parsed = parse_cksum(ck_out) if ck_checked.returncode == 0 else None
     size_checked = shell(f"stat -c %s {REMOTE_HAP}")
+    if size_checked is None:
+        return lost()
     size_out = _combined(size_checked)
     remote_size = 0
     if size_checked.returncode == 0 and size_out.strip().isdigit():
         remote_size = int(size_out.strip())
     else:
         wc_checked = shell(f"wc -c < {REMOTE_HAP}")
+        if wc_checked is None:
+            return lost()
         wc_out = _combined(wc_checked).strip()
         parts = wc_out.split()
         if wc_checked.returncode == 0 and parts and parts[0].isdigit():
@@ -283,21 +398,21 @@ def _verify_on_device(*, port: int, expected_sha: str, expected_size: int,
             _log(logger, f"手机端 stat/wc 读取字节数失败：{_snippet(size_out)} / {_snippet(wc_out)}")
 
     if remote_size and remote_size != expected_size:
-        return False, f"手机端文件字节数不符：期望 {expected_size}，实际 {remote_size}"
+        return "mismatch", f"手机端文件字节数不符：期望 {expected_size}，实际 {remote_size}"
     if ck_parsed is not None:
         expected_ck = posix_cksum(local_bytes)
         if ck_parsed == expected_ck:
             _log(logger, f"手机端 cksum+字节数一致：crc={ck_parsed[0]} size={ck_parsed[1]}")
-            return True, ""
-        return False, (f"手机端 cksum 不一致：期望 {expected_ck[0]}/{expected_ck[1]}，"
-                       f"实际 {ck_parsed[0]}/{ck_parsed[1]}")
+            return "ok", ""
+        return "mismatch", (f"手机端 cksum 不一致：期望 {expected_ck[0]}/{expected_ck[1]}，"
+                            f"实际 {ck_parsed[0]}/{ck_parsed[1]}")
     if remote_size == expected_size:
         # 哈希命令全不可用，只能退到字节数（记录告警但放行，避免误伤）
         _log(logger, f"手机端哈希命令均不可用，仅按字节数放行（{remote_size}B）")
-        return True, ""
+        return "ok", ""
 
     detail = _snippet(ck_out) or _snippet(out) or "无输出"
-    return False, f"手机端校验失败：{detail}"
+    return "mismatch", f"手机端校验失败：{detail}"
 
 
 def _execute(*, user_id: int, device: dict[str, Any], logger: Callable[[str], None] | None,
@@ -347,24 +462,43 @@ def _execute(*, user_id: int, device: dict[str, Any], logger: Callable[[str], No
                      f"{_snippet(sent_text) or f'returncode={sent.returncode}'}",
                      version_code, logger)
 
-    # 步骤 2：手机端校验
+    # 步骤 2：手机端校验（Gate 14K-A：断连 / 超时自动重连重试，不误判成校验不一致）
     app_release.set_upgrade_state("verifying", "正在校验手机端安装包", version_code)
-    ok, reason = _verify_on_device(
+    status, reason = _verify_on_device(
         port=port, expected_sha=expected_sha, expected_size=expected_size,
         local_bytes=local_bytes, runner=runner, logger=logger,
     )
-    if not ok:
+    if status == "disconnected":
+        # 重连 3 次仍断连：明确报「手机连接中断，请稍后重试」，绝不判成校验不一致、不删包
+        return _fail(f"手机连接中断，请稍后重试：{reason}", version_code, logger)
+    if status != "ok":
         _cleanup(port, runner, logger)
         return _fail(f"手机端安装包校验不一致，已清理临时文件并中止：{reason}",
                      version_code, logger)
 
-    # 步骤 3：脱钩安装
+    # 步骤 3：脱钩安装（同样对断连 / 超时自动重连后重新下发，最多 3 次）
     app_release.set_upgrade_state("installing", "已校验通过，正在手机本地安装并自动拉起", version_code)
     _log(logger, f"手机端校验通过，下发脱钩安装命令（bundle={bundle}）")
-    try:
-        install = runner(detached_install_command(port, bundle), timeout=30.0)
-    except Exception as exc:  # noqa: BLE001
-        return _fail(f"安装命令下发异常：{type(exc).__name__}: {exc}", version_code, logger)
+    install_channel = _VerifyChannel(port, runner, logger)
+    install = None
+    install_failure = ""
+    while True:
+        try:
+            install = runner(detached_install_command(port, bundle), timeout=30.0)
+        except Exception as exc:  # noqa: BLE001 - 超时同样按连接中断重连重试
+            install = None
+            install_failure = f"{type(exc).__name__}: {exc}"
+        else:
+            install_text = _combined(install)
+            if not _is_connection_loss(install_text):
+                break
+            install_failure = _snippet(install_text)
+        if not install_channel.recover(install_failure):
+            return _fail(f"手机连接中断，请稍后重试：{install_failure}",
+                         version_code, logger)
+    if install is None:
+        return _fail(f"安装命令下发异常：{install_failure or '无返回'}",
+                     version_code, logger)
     install_text = _combined(install)
     if install.returncode != 0 or _looks_error(install_text):
         return _fail(f"安装命令下发失败：{_snippet(install_text) or f'returncode={install.returncode}'}",
