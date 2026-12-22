@@ -365,7 +365,7 @@ export struct ConnectTab {
       ? 0 : Number(this.cfSnap.net_rx);
     const tx: number = this.cfSnap.net_tx === undefined || this.cfSnap.net_tx === null
       ? 0 : Number(this.cfSnap.net_tx);
-    return '↓ ' + this.bytesText(rx) + ' · ↑ ' + this.bytesText(tx);
+    return '累计 ↓ ' + this.bytesText(rx) + ' · ↑ ' + this.bytesText(tx);
   }
 
   /** 速率格式化（语义同 Web cf-monitor.js fmtRate）。 */
@@ -1355,6 +1355,15 @@ export struct ConnectTab {
     return this.bytesText(bytes);
   }
 
+  /** Gate 15B：内存占用精简格式（≥1 GB 用 GB，否则 MB）。 */
+  private memUsedText(): string {
+    const mb: number = Math.max(0, this.serverMemUsedMb);
+    if (mb >= 1024) {
+      return (mb / 1024).toFixed(2) + ' GB';
+    }
+    return mb.toFixed(0) + ' MB';
+  }
+
   private bytesText(bytes: number): string {
     if (bytes < 1024) {
       return bytes.toFixed(0) + ' B';
@@ -1789,101 +1798,127 @@ export struct ConnectTab {
 
             Divider().color(Color2.separator)
 
-            // Gate 13D：5 张对齐 Web 端的核心卡片（第一行 3 张 / 第二行 2 张，对称等宽）
-            Row({ space: Space.x2 }) {
-              Column({ space: 2 }) {
+            // Gate 15B：Apple Bento 布局 —— 2×2 等高网格 + 第 3 行通栏宽卡
+            // （卡片间距 10vp / 内边距 12vp 14vp / 圆角 14vp / 固定 88vp 等高 / 文本单行省略）
+            Row({ space: 10 }) {
+              Column({ space: 6 }) {
                 Text('在线时长').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
                 Text(this.sessionDurationText())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontSize(20).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
-                Text('累计时长').fontSize(10).fontColor(Color2.labelTertiary)
-                Text(this.totalDurationText())
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
+                Text('累计 ' + this.totalDurationText())
                   .fontSize(10).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
               }
               .layoutWeight(1)
+              .height(88)
               .alignItems(HorizontalAlign.Start)
-              .padding(Space.x2)
-              .borderRadius(Radius.field)
+              .justifyContent(FlexAlign.SpaceBetween)
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .borderRadius(14)
               .backgroundColor(Color2.raised)
               .border({ width: 1, color: Color2.hairline })
 
-              Column({ space: 5 }) {
+              Column({ space: 6 }) {
                 Text('隧道流量').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
                 Text(this.sessionDownText())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontSize(20).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
-                Row({ space: 5 }) {
-                  Text('下行流量').fontSize(10).fontColor(Color2.labelTertiary)
-                  Text('/').fontSize(10).fontColor(Color2.labelTertiary)
-                  Text('累计流量').fontSize(10).fontColor(Color2.labelTertiary)
-                }
-                .width('100%')
-                Text(this.bytesText(this.totalDownBytes))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
+                Text('累计 ' + this.bytesText(this.totalDownBytes))
                   .fontSize(10).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
               }
               .layoutWeight(1)
+              .height(88)
               .alignItems(HorizontalAlign.Start)
-              .padding(Space.x2)
-              .borderRadius(Radius.field)
+              .justifyContent(FlexAlign.SpaceBetween)
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .borderRadius(14)
               .backgroundColor(Color2.raised)
               .border({ width: 1, color: Color2.hairline })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
 
-              Column({ space: 2 }) {
+            Row({ space: 10 }) {
+              Column({ space: 6 }) {
                 Text('CPU 占用').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                Text(this.serverCpuPct.toFixed(1) + ' %')
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
+                Text(this.serverCpuPct.toFixed(1) + '%')
+                  .fontSize(20).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
-                Text('内存占用').fontSize(10).fontColor(Color2.labelTertiary)
-                Text(this.serverMemUsedMb.toFixed(1) + ' MB')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
+                Text('内存 ' + this.memUsedText())
                   .fontSize(10).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
               }
               .layoutWeight(1)
+              .height(88)
               .alignItems(HorizontalAlign.Start)
-              .padding(Space.x2)
-              .borderRadius(Radius.field)
-              .backgroundColor(Color2.raised)
-              .border({ width: 1, color: Color2.hairline })
-            }
-            .width('100%')
-
-            Row({ space: Space.x2 }) {
-              Column({ space: 2 }) {
-                Text('节点网络').fontSize(Type.micro).fontColor(Color2.labelTertiary)
-                // Gate 14I：与 Web 端同口径 —— 主值实时速率 ↓ KB/s ↑ KB/s，副值累计流量 ↓ · ↑
-                Text(this.cfNetRateText())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
-                  .fontFeature('"tnum" on')
-                Text(this.cfNetTrafficText())
-                  .fontSize(10).fontColor(Color2.labelTertiary)
-                  .fontFeature('"tnum" on')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              .padding(Space.x2)
-              .borderRadius(Radius.field)
+              .justifyContent(FlexAlign.SpaceBetween)
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .borderRadius(14)
               .backgroundColor(Color2.raised)
               .border({ width: 1, color: Color2.hairline })
 
-              Column({ space: 2 }) {
+              Column({ space: 6 }) {
                 Text('系统负载').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
                 Text(this.cfLoadText1())
-                  .fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                  .fontSize(20).fontWeight(FontWeight.Medium).fontColor(Color2.label)
                   .fontFeature('"tnum" on')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
                 Text('5分 ' + this.cfLoadText5() + ' · 15分 ' + this.cfLoadText15())
-                  .fontSize(10).fontColor(Color2.labelTertiary)
+                  .fontSize(10).fontColor(Color2.labelSecondary)
                   .fontFeature('"tnum" on')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
               }
               .layoutWeight(1)
+              .height(88)
               .alignItems(HorizontalAlign.Start)
-              .padding(Space.x2)
-              .borderRadius(Radius.field)
+              .justifyContent(FlexAlign.SpaceBetween)
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .borderRadius(14)
               .backgroundColor(Color2.raised)
               .border({ width: 1, color: Color2.hairline })
             }
             .width('100%')
+            .alignItems(VerticalAlign.Top)
+
+            // 第 3 行：节点网络通栏宽卡 —— 主值单行舒展展示，绝不折行；累计流量右上对齐
+            Column({ space: 6 }) {
+              Row() {
+                Text('节点网络').fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                Blank()
+                Text(this.cfNetTrafficText())
+                  .fontSize(10).fontColor(Color2.labelSecondary)
+                  .fontFeature('"tnum" on')
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Text(this.cfNetRateText())
+                .fontSize(19).fontWeight(FontWeight.Medium).fontColor(Color2.label)
+                .fontFeature('"tnum" on')
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)
+                .width('100%')
+            }
+            .width('100%')
+            .height(84)
+            .alignItems(HorizontalAlign.Start)
+            .justifyContent(FlexAlign.Center)
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(14)
+            .backgroundColor(Color2.raised)
+            .border({ width: 1, color: Color2.hairline })
 
           }
           .width('100%')

@@ -333,7 +333,7 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
 def test_harmony_v0_2_19_status_settings_and_logs():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     # Gate 14I：升版 v0.2.21 (1000022)
-    assert app["versionName"] == "0.2.21" and app["versionCode"] == 1000022
+    assert app["versionName"] == "0.2.22" and app["versionCode"] == 1000023
     assert app["bundleName"] == "com.mozuiapp.sfa"
 
     connect = _text(ETS / "view" / "ConnectTab.ets")
@@ -345,9 +345,10 @@ def test_harmony_v0_2_19_status_settings_and_logs():
     assert "private cfPingCurrent(which: number): number" in connect
     # Gate 14I：节点网络改为与 Web 同口径（实时速率 + 累计流量），四网延迟回退逻辑保留
     assert "this.sampleValue(this.cfSamples[i], which)" in connect
-    # 隧道流量卡片标题 / 副标题分行，避免贴边
+    # 隧道流量卡片标题 / 副标题分行，副行精简为「累计 xxx」（Gate 15B 去掉冗长标签）
     assert "Text('隧道流量').fontSize(Type.micro)" in connect
-    assert "Text('下行流量').fontSize(10)" in connect
+    assert "Text('累计 ' + this.bytesText(this.totalDownBytes))" in connect
+    assert "Text('下行流量')" not in connect and "Text('累计流量')" not in connect
     # 5 卡片与两张 Canvas 图表保留
     for label in ("Text('在线时长')", "Text('隧道流量')", "Text('CPU 占用')", "Text('节点网络')",
                   "Text('系统负载')", "Canvas(this.chartCtx)", "Canvas(this.pingCtx)"):

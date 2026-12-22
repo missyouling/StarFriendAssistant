@@ -217,9 +217,12 @@ def test_connect_tab_metrics_aligned_with_web():
     for gone in ("水位", "限流", "WatermarkScheduler"):
         assert gone not in src, f"ConnectTab 仍残留旧版文案 {gone}"
     # 实时监测面板指标齐全
+    # Gate 15B：Bento 卡片（2×2 等高 + 节点网络通栏），副行精简为「累计 / 内存」
     for label in ("Text('在线人数')", "Text('活动任务')", "Text('业务状态')",
-                  "Text('累计时长')", "Text('下行流量')", "Text('累计流量')",
-                  "Text('CPU 占用')", "Text('内存占用')"):
+                  "Text('累计 ' + this.totalDurationText())",
+                  "Text('累计 ' + this.bytesText(this.totalDownBytes))",
+                  "Text('CPU 占用')", "Text('内存 ' + this.memUsedText())",
+                  "Text('系统负载')", "Text('节点网络')"):
         assert label in src, f"监测面板缺少 {label}"
     models = _text(ETS / "model" / "Models.ets")
     for token in ("active_tasks: number = 0;", "max_parallel_tasks: number = 0;",

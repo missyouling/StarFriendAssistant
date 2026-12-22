@@ -34,6 +34,8 @@ export struct LogCard {
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off)
+      // Gate 15B：滚动容器上下呼吸留白，避免首/末行紧贴卡片圆角产生裁切感
+      .padding({ top: 10, bottom: 10 })
       .onAppear(() => {
         this.mounted = true;
         this.scrollToBottom();

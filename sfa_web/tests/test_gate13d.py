@@ -67,8 +67,8 @@ def test_harmony_version_0_2_18():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
     # Gate 14I：升版 v0.2.21 (1000022)
-    assert app["versionName"] == "0.2.21"
-    assert app["versionCode"] == 1000022
+    assert app["versionName"] == "0.2.22"
+    assert app["versionCode"] == 1000023
     assert app["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
@@ -113,9 +113,17 @@ def test_status_page_five_cards_and_interactive_charts():
     for label in ("Text('在线时长')", "Text('隧道流量')", "Text('CPU 占用')", "Text('节点网络')",
                   "Text('系统负载')"):
         assert label in src, f"ConnectTab 缺少 5 卡片 {label}"
-    for sub in ("Text('累计时长')", "Text('累计流量')", "Text('下行流量')",
-                "Text('内存占用')", "'5分 ' + this.cfLoadText5()", "电信 / 联通 / 移动 / BGP"):
+    # Gate 15B：卡片副文精简（累计 时长 / 流量、内存 GB|MB、5分·15分负载、累计 ↓·↑）
+    for sub in ("Text('累计 ' + this.totalDurationText())",
+                "Text('累计 ' + this.bytesText(this.totalDownBytes))",
+                "Text('内存 ' + this.memUsedText())",
+                "'5分 ' + this.cfLoadText5() + ' · 15分 ' + this.cfLoadText15()",
+                "return '累计 ↓ ' + this.bytesText(rx) + ' · ↑ ' + this.bytesText(tx);",
+                "电信 / 联通 / 移动 / BGP"):
         assert sub in src, f"ConnectTab 缺少卡片副文 {sub}"
+    # Bento 布局：2×2 等高（88vp）+ 节点网络通栏宽卡（84vp）+ 单行省略护栏
+    assert src.count(".height(88)") == 4 and ".height(84)" in src
+    assert ".maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).clip(true)" in src
     # 交互图表：两条 Canvas + 时间窗分段 + 触摸浮层
     assert "Canvas(this.chartCtx)" in src and "Canvas(this.pingCtx)" in src
     assert "private drawLoadChart(): void" in src and "private drawPingChart(): void" in src

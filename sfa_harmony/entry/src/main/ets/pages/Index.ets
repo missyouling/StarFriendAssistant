@@ -71,6 +71,8 @@ struct Index {
   @StorageProp(KEY_CHAT_UNREAD) private chatUnread: number = 0;
   /** Gate 15A：点击通知待打开的会话（通知点击 → 切到聊天 Tab 并打开对应会话）。 */
   @StorageProp(KEY_CHAT_OPEN_ROOM) @Watch('onChatOpenRequested') private chatOpenRoom: string = '';
+  /** Gate 15B：当前打开的聊天会话（非空时进入沉浸式详情页，隐藏底部主导航栏）。 */
+  @StorageProp(KEY_CHAT_ACTIVE_ROOM) private chatActiveRoom: string = '';
 
   private authRevokedListener: (code: string, message: string) => void =
     (code: string, message: string) => {
@@ -455,12 +457,27 @@ struct Index {
     }
   }
 
-  /** Gate 8C：同步系统窗口底色（状态栏/导航栏/重建瞬间），消除浅色主题的深色底残留。 */
+  /** Gate 15B：聊天详情页打开时进入沉浸式（隐藏底部 4-Tab 主导航栏）。 */
+  private chatDetailOpen(): boolean {
+    return this.tab === 2 && this.chatActiveRoom.length > 0;
+  }
+
+  /**
+   * Gate 8C / Gate 15B：同步系统窗口底色与系统栏文字反色（状态栏 / 导航条），
+   * 消除浅色主题的深色底残留，以及暗夜模式下顶部时间/信号「黑字黑底」看不清的问题。
+   */
   private async syncWindowChrome(): Promise<void> {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
       const win = await window.getLastWindow(ctx);
       await win.setWindowBackgroundColor(Color2.canvas);
+      const light: boolean = ThemeStore.isLight();
+      await win.setWindowSystemBarProperties({
+        statusBarColor: Color2.canvas,
+        statusBarContentColor: light ? '#1D1D1F' : '#FFFFFF',
+        navigationBarColor: Color2.canvas,
+        navigationBarContentColor: light ? '#1D1D1F' : '#FFFFFF',
+      });
     } catch (error) {
       // 旧系统或非窗口环境忽略，页面内根容器已显式铺底色
     }
@@ -586,21 +603,26 @@ struct Index {
           }
           .width('100%')
           .layoutWeight(1)
-          .clip(true)
+          .clip(false)
 
-          // 底栏：hairline 顶线 + 选中胶囊
-          Row() {
-            this.TabItem(0, 'link', '连接')
-            this.TabItem(1, 'play', '种植')
-            this.TabItem(2, 'chat', '聊天')
-            this.TabItem(3, 'logs', '日志')
+          // Gate 15B：Apple iOS 极简毛玻璃通栏底栏（无选中底块；0.5vp 极细分隔线；延伸覆盖底部安全区）
+          // 聊天详情页打开时隐藏底部主导航栏，详情页占满全屏高度。
+          if (!this.chatDetailOpen()) {
+            Row() {
+              this.TabItem(0, 'link', '连接')
+              this.TabItem(1, 'play', '种植')
+              this.TabItem(2, 'chat', '聊天')
+              this.TabItem(3, 'logs', '日志')
+            }
+            .width('100%')
+            .height(56)
+            .padding({ left: Space.x2, right: Space.x2 })
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(Color2.bar)
+            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+            .border({ width: { top: 0.5 }, color: Color2.barLine })
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
           }
-          .width('100%')
-          .height(56)
-          .padding({ left: Space.x2, right: Space.x2 })
-          .backgroundColor(Color2.bar)
-          .border({ width: { top: 1 }, color: Color2.hairline })
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         }
         .width('100%')
         .height('100%')
@@ -700,12 +722,13 @@ struct Index {
 
   @Builder
   TabItem(index: number, kind: string, label: string) {
-    Column({ space: 3 }) {
+    // Gate 15B：iOS 原生极简风 —— 去掉笨重矩形底块，仅以主题蓝高亮图标与 11fp Medium 文字。
+    Column({ space: 4 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
         AppIcon({
           kind: kind,
-          iconSize: 21,
-          color: this.tab === index ? Color2.accent : Color2.labelSecondary,
+          iconSize: 22,
+          color: this.tab === index ? Color2.accent : Color2.tabIdle,
         })
         if (index === 2 && this.chatUnread > 0) {
           Text(this.chatUnread > 99 ? '99+' : this.chatUnread.toString())
@@ -725,15 +748,14 @@ struct Index {
       .height(22)
 
       Text(label)
-        .fontSize(10)
-        .fontColor(this.tab === index ? Color2.accent : Color2.labelSecondary)
+        .fontSize(11)
+        .fontColor(this.tab === index ? Color2.accent : Color2.tabIdle)
         .fontWeight(this.tab === index ? FontWeight.Medium : FontWeight.Normal)
     }
     .layoutWeight(1)
-    .height(48)
+    .height(52)
     .justifyContent(FlexAlign.Center)
-    .borderRadius(Radius.field)
-    .backgroundColor(this.tab === index ? Color2.accentSoft : Color.Transparent)
+    .backgroundColor(Color.Transparent)
     .onClick(() => {
       if (this.tab !== index) {
         this.tab = index;

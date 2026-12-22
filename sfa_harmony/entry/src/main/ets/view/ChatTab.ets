@@ -12,6 +12,7 @@ import { ChatListener, ChatService, KEY_CHAT_OPEN_ROOM } from '../service/ChatSe
 import { ChatNotifier } from '../service/ChatNotifier';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { ChatAvatar, ChatSectionHint, UnreadBadge } from './ChatAvatar';
+import { AppIcon } from './Icons';
 import { ChatRoomPage } from './ChatRoomPage';
 
 /** AppStorage key：当前打开的会话（Index 系统返回键据此关闭详情页）。 */
@@ -226,62 +227,93 @@ export struct ChatTab {
   }
 
   @Builder
-  RoomRow(room: ChatRoom) {
-    Row({ space: Space.x3 }) {
-      ChatAvatar({
-        seed: room.avatar_seed,
-        name: room.name,
-        avatarSize: 46,
-        showOnline: room.isDm(),
-        online: room.online,
-      })
-      Column({ space: 4 }) {
-        Row({ space: 6 }) {
-          Text(room.name)
-            .fontSize(Type.body)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(room.isDm() && !room.online ? Color2.labelSecondary : Color2.label)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          Text(fmtRoomTime(room.last_at))
-            .fontSize(Type.micro)
-            .fontColor(Color2.labelTertiary)
-            .fontFeature('"tnum" on')
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        Row({ space: 6 }) {
-          Text(room.last_message.length > 0 ? room.last_message
-            : (room.kind === 'global' ? '全员交流群' : (room.kind === 'tree' ? '裂变层级群' : '点击开始私聊')))
-            .fontSize(Type.caption)
-            .fontColor(Color2.labelTertiary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          if (room.has_mention && room.unread > 0) {
-            Text('[@我]')
+  RoomRow(room: ChatRoom, last: boolean) {
+    Column() {
+      Row({ space: 12 }) {
+        ChatAvatar({
+          seed: room.avatar_seed,
+          name: room.name,
+          avatarSize: 44,
+          showOnline: room.isDm(),
+          online: room.online,
+        })
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            Text(room.name)
+              .fontSize(Type.body)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(room.isDm() && !room.online ? Color2.labelSecondary : Color2.label)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            Text(fmtRoomTime(room.last_at))
               .fontSize(Type.micro)
-              .fontColor(Color2.danger)
+              .fontColor(Color2.labelTertiary)
+              .fontFeature('"tnum" on')
           }
-          UnreadBadge({ count: room.unread })
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 6 }) {
+            if (room.last_message.length > 0) {
+              Text(room.last_message)
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            } else if (room.isDm()) {
+              // Gate 15B：无历史消息的花友不再重复「点击开始私聊」，改为轻量在线/离线状态标签
+              Row() {
+                Text(room.online ? '在线' : '离线')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(room.online ? Color2.ok : Color2.labelTertiary)
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(4)
+                  .backgroundColor(room.online ? Color2.okSoft : Color2.raised)
+              }
+              .layoutWeight(1)
+              .alignItems(VerticalAlign.Center)
+            } else {
+              Text(room.kind === 'global' ? '全员交流群' : '裂变层级群')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            if (room.has_mention && room.unread > 0) {
+              Text('[@我]')
+                .fontSize(Type.micro)
+                .fontColor(Color2.danger)
+            }
+            UnreadBadge({ count: room.unread })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .height(64)
+      .padding({ left: Space.x3, right: Space.x3 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.openRoom(room.room_key);
+      })
+      .accessibilityText(room.name + (room.unread > 0 ? '，' + room.unread.toString() + ' 条未读' : ''))
+
+      if (!last) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(Color2.separator)
+          .margin({ left: 56, right: Space.x3 })
+      }
     }
     .width('100%')
-    .padding({ left: Space.x3, right: Space.x3, top: 10, bottom: 10 })
-    .borderRadius(Radius.card)
     .backgroundColor(Color2.surface)
-    .border({ width: 1, color: Color2.hairline })
-    .onClick(() => {
-      this.openRoom(room.room_key);
-    })
-    .accessibilityText(room.name + (room.unread > 0 ? '，' + room.unread.toString() + ' 条未读' : ''))
   }
 
   @Builder
@@ -316,10 +348,9 @@ export struct ChatTab {
       .width('100%')
       .padding({ left: Space.x1, right: Space.x1, top: Space.x2, bottom: Space.x3 })
 
-      // 圆角搜索框
+      // 圆角搜索框（Gate 15B：单色线性矢量放大镜图标，告别系统 Emoji）
       Row({ space: Space.x2 }) {
-        Text('🔍')
-          .fontSize(13)
+        AppIcon({ kind: 'search', iconSize: 16, color: Color2.labelTertiary })
         TextInput({ text: this.search, placeholder: '搜索花友 / 群名' })
           .fontSize(Type.caption)
           .fontColor(Color2.label)
@@ -342,7 +373,7 @@ export struct ChatTab {
       .margin({ bottom: Space.x2 })
 
       Refresh({ refreshing: $$this.refreshing }) {
-        List({ space: Space.x2 }) {
+        List({ space: 0 }) {
           if (this.rooms.length === 0) {
             ListItem() {
               Column({ space: Space.x2 }) {
@@ -360,33 +391,51 @@ export struct ChatTab {
           } else {
             if (this.groupRooms().length > 0) {
               ListItem() {
-                ChatSectionHint({ text: '群聊' })
-              }
-              ForEach(this.groupRooms(), (room: ChatRoom) => {
-                ListItem() {
-                  this.RoomRow(room)
+                Column() {
+                  ChatSectionHint({ text: '群聊' })
+                  Column() {
+                    ForEach(this.groupRooms(), (room: ChatRoom, index: number) => {
+                      this.RoomRow(room, index === this.groupRooms().length - 1)
+                    }, (room: ChatRoom) => 'g-' + room.room_key + '-' + room.last_at.toString() + '-'
+                      + room.unread.toString() + '-' + (room.online ? '1' : '0'))
+                  }
+                  .width('100%')
+                  .borderRadius(14)
+                  .backgroundColor(Color2.surface)
+                  .border({ width: 1, color: Color2.hairline })
+                  .clip(true)
                 }
-              }, (room: ChatRoom) => 'g-' + room.room_key + '-' + room.last_at.toString() + '-' + room.unread.toString()
-                + '-' + (room.online ? '1' : '0'))
+                .width('100%')
+              }
             }
             ListItem() {
-              ChatSectionHint({ text: '花友' })
-            }
-            if (this.dmRooms().length === 0) {
-              ListItem() {
-                Text(this.search.trim().length > 0 ? '没有匹配的花友' : '暂无花友会话')
-                  .fontSize(Type.caption)
-                  .fontColor(Color2.labelTertiary)
+              Column() {
+                ChatSectionHint({ text: '花友' })
+                if (this.dmRooms().length === 0) {
+                  Text(this.search.trim().length > 0 ? '没有匹配的花友' : '暂无花友会话')
+                    .fontSize(Type.caption)
+                    .fontColor(Color2.labelTertiary)
+                    .width('100%')
+                    .padding({ top: Space.x3, bottom: Space.x3, left: Space.x3 })
+                    .borderRadius(14)
+                    .backgroundColor(Color2.surface)
+                    .border({ width: 1, color: Color2.hairline })
+                } else {
+                  Column() {
+                    ForEach(this.dmRooms(), (room: ChatRoom, index: number) => {
+                      this.RoomRow(room, index === this.dmRooms().length - 1)
+                    }, (room: ChatRoom) => 'd-' + room.room_key + '-' + room.last_at.toString() + '-'
+                      + room.unread.toString() + '-' + (room.online ? '1' : '0'))
+                  }
                   .width('100%')
-                  .padding({ top: Space.x3, bottom: Space.x3, left: Space.x3 })
+                  .borderRadius(14)
+                  .backgroundColor(Color2.surface)
+                  .border({ width: 1, color: Color2.hairline })
+                  .clip(true)
+                }
               }
+              .width('100%')
             }
-            ForEach(this.dmRooms(), (room: ChatRoom) => {
-              ListItem() {
-                this.RoomRow(room)
-              }
-            }, (room: ChatRoom) => 'd-' + room.room_key + '-' + room.last_at.toString() + '-' + room.unread.toString()
-              + '-' + (room.online ? '1' : '0'))
           }
           ListItem() {
             Row()
@@ -397,7 +446,7 @@ export struct ChatTab {
         .width('100%')
         .height('100%')
         .scrollBar(BarState.Off)
-        .padding({ left: Space.x1, right: Space.x1 })
+        .padding({ left: 0, right: 0 })
       }
       .layoutWeight(1)
       .width('100%')

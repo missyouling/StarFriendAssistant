@@ -101,10 +101,10 @@ export struct ChatSectionHint {
 
   build() {
     Text(this.text)
-      .fontSize(Type.micro)
+      .fontSize(12)
       .fontWeight(FontWeight.Medium)
-      .fontColor(Color2.labelTertiary)
+      .fontColor(Color2.labelSecondary)
       .width('100%')
-      .padding({ left: 4, top: 8, bottom: 4 })
+      .padding({ left: 4, top: 10, bottom: 6 })
   }
 }

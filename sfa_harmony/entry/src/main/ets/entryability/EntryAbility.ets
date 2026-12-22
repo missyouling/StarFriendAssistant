@@ -27,9 +27,19 @@ export default class EntryAbility extends UIAbility {
     // 并绝不在 onWindowStageCreate 里做任何同步阻塞操作 —— 冷启动时从启动窗图标平滑
     // 过渡到首屏，不再出现「方块渐变」或白底闪屏。
     try {
-      windowStage.getMainWindowSync().setWindowBackgroundColor(START_WINDOW_BG);
+      const mainWindow: window.Window = windowStage.getMainWindowSync();
+      mainWindow.setWindowBackgroundColor(START_WINDOW_BG);
+      // Gate 15B：系统状态栏 / 导航条文字反色同步（冷启动默认暗夜深色主题：白字）
+      mainWindow.setWindowSystemBarProperties({
+        statusBarColor: START_WINDOW_BG,
+        statusBarContentColor: '#FFFFFF',
+        navigationBarColor: START_WINDOW_BG,
+        navigationBarContentColor: '#FFFFFF',
+      }).catch((error: Object) => {
+        hilog.warn(DOMAIN, TAG, 'setWindowSystemBarProperties skipped: %{public}s', String(error));
+      });
     } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'setWindowBackgroundColor skipped: %{public}s', String(error));
+      hilog.warn(DOMAIN, TAG, 'setWindowSystemBarProperties skipped: %{public}s', String(error));
     }
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {

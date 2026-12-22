@@ -550,8 +550,13 @@ export struct ChatRoomPage {
             }
           }
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: 11, right: 11, top: 8, bottom: 8 })
-          .borderRadius(14)
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius({
+            topLeft: msg.is_self ? 16 : 6,
+            topRight: msg.is_self ? 6 : 16,
+            bottomLeft: 16,
+            bottomRight: 16,
+          })
           .backgroundColor(msg.is_self ? Color2.accentFill : Color2.surface)
           .border({
             width: 1,
@@ -560,7 +565,7 @@ export struct ChatRoomPage {
           })
         }
         .alignItems(msg.is_self ? HorizontalAlign.End : HorizontalAlign.Start)
-        .constraintSize({ maxWidth: '74%' })
+        .constraintSize({ maxWidth: '72%' })
 
         if (msg.is_self) {
           ChatAvatar({ seed: msg.sender_avatar_seed, name: msg.sender_nickname, avatarSize: 36 })
@@ -845,7 +850,8 @@ export struct ChatRoomPage {
         .width('100%')
         .padding({ left: Space.x2, right: Space.x3, top: Space.x2, bottom: Space.x2 })
 
-        Divider().color(Color2.separator)
+        // Gate 15B：顶栏底边 0.5vp 细分隔线
+        Divider().strokeWidth(0.5).color(Color2.separator)
 
         // 消息流
         Stack({ alignContent: Alignment.Bottom }) {
@@ -939,6 +945,7 @@ export struct ChatRoomPage {
           .width('100%')
           .padding(Space.x3)
           .backgroundColor(Color2.dangerSoft)
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         } else {
           Column({ space: Space.x2 }) {
             if (this.offlineHint.length > 0 && this.messages.length > 0) {
@@ -954,17 +961,23 @@ export struct ChatRoomPage {
                 .width('100%')
             }
             Row({ space: Space.x2 }) {
-              Text(this.emojiOpen ? '⌨' : '😊')
-                .fontSize(20)
-                .width(34)
-                .height(34)
-                .textAlign(TextAlign.Center)
-                .borderRadius(Radius.field)
-                .backgroundColor(Color2.raised)
-                .onClick(() => {
-                  this.emojiOpen = !this.emojiOpen;
+              // Gate 15B：单色线性矢量表情图标（替换彩色系统 Emoji）
+              Row() {
+                AppIcon({
+                  kind: this.emojiOpen ? 'keyboard' : 'smile',
+                  iconSize: 22,
+                  color: Color2.labelSecondary,
                 })
-                .accessibilityText('表情面板')
+              }
+              .width(36)
+              .height(36)
+              .justifyContent(FlexAlign.Center)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .onClick(() => {
+                this.emojiOpen = !this.emojiOpen;
+              })
+              .accessibilityText('表情面板')
 
               TextArea({ text: this.draft, placeholder: '发消息…' })
                 .fontSize(Type.body)
@@ -985,28 +998,32 @@ export struct ChatRoomPage {
                   }
                 })
 
-              Text('🖼')
-                .fontSize(19)
-                .width(34)
-                .height(34)
-                .textAlign(TextAlign.Center)
-                .borderRadius(Radius.field)
-                .backgroundColor(Color2.raised)
-                .onClick(() => {
-                  this.pickImage();
-                })
-                .accessibilityText('发送图片')
+              // Gate 15B：单色线性矢量相册图标（替换彩色系统 Emoji）
+              Row() {
+                AppIcon({ kind: 'image', iconSize: 22, color: Color2.labelSecondary })
+              }
+              .width(36)
+              .height(36)
+              .justifyContent(FlexAlign.Center)
+              .borderRadius(Radius.field)
+              .backgroundColor(Color2.raised)
+              .onClick(() => {
+                this.pickImage();
+              })
+              .accessibilityText('发送图片')
 
+              // Gate 15B：发送胶囊 —— 空输入淡灰禁用态 / 有内容亮起 Apple 主蓝 #0071E3 白字
               Button({ type: ButtonType.Capsule }) {
                 Text(this.sending ? '…' : '发送')
                   .fontSize(Type.caption)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
+                  .fontColor(this.draft.trim().length > 0 && !this.sending
+                    ? '#FFFFFF' : Color2.labelTertiary)
               }
-              .height(36)
-              .padding({ left: 12, right: 12 })
+              .height(38)
+              .padding({ left: 14, right: 14 })
               .backgroundColor(this.draft.trim().length > 0 && !this.sending
-                ? Color2.accentFill : Color2.labelTertiary)
+                ? Color2.accentFill : Color2.raised)
               .enabled(this.draft.trim().length > 0 && !this.sending)
               .onClick(() => {
                 this.sendText();
@@ -1022,7 +1039,9 @@ export struct ChatRoomPage {
           .width('100%')
           .padding({ left: Space.x3, right: Space.x3, top: Space.x2, bottom: Space.x3 })
           .backgroundColor(Color2.surface)
-          .border({ width: { top: 1 }, color: Color2.hairline })
+          // Gate 15B：0.5vp 细分隔线 + 输入栏延伸覆盖底部安全区（详情页隐藏底栏后直接贴底）
+          .border({ width: { top: 0.5 }, color: Color2.separator })
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         }
       }
       .width('100%')

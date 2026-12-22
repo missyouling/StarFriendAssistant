@@ -53,9 +53,22 @@ export struct AppIcon {
     if (this.kind === 'collect') {
       return $r('app.media.ic_collect');
     }
-    // Gate 15A：底部「聊天」Tab 图标（Apple 风对话气泡，纯 fill SVG）
+    // Gate 15A：底部「聊天」Tab 图标（Apple 风对话气泡，纯 fill SVG，统一线性权重）
     if (this.kind === 'chat') {
       return $r('app.media.ic_chat');
+    }
+    // Gate 15B：聊天列表 / 详情页单色线性矢量图标（搜索、表情、相册、键盘）
+    if (this.kind === 'search') {
+      return $r('app.media.ic_search');
+    }
+    if (this.kind === 'smile') {
+      return $r('app.media.ic_smile');
+    }
+    if (this.kind === 'keyboard') {
+      return $r('app.media.ic_keyboard');
+    }
+    if (this.kind === 'image') {
+      return $r('app.media.ic_image');
     }
     // Gate 10E：日/月主题切换与日志一键复制（全部纯 fill SVG）
     if (this.kind === 'sun') {

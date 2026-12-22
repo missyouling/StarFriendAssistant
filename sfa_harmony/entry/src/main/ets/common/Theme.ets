@@ -106,6 +106,9 @@ class Palette {
   okSoft: string = '';
   gridLine: string = '';
   accentFill: string = '';
+  /** Gate 15B：底部导航未选中态次级灰（Apple 系统灰）/ 毛玻璃顶部分隔线。 */
+  tabIdle: string = '';
+  barLine: string = '';
 }
 
 /**
@@ -121,9 +124,10 @@ const ORBITAL: Palette = {
   label: '#F5F5F7', labelSecondary: '#D2D2D7', labelTertiary: '#98989D',
   accent: '#2997FF', accentPressed: '#0077ED', accentSoft: '#2939A7FF',
   ok: '#30D158', warn: '#FF9F0A', danger: '#FF453A',
-  scrim: '#B3000000', bar: '#F21D1D1F',
+  scrim: '#B3000000', bar: '#CC1D1D1F',
   dangerSoft: '#29FF453A', okSoft: '#2930D158', gridLine: '#1AFFFFFF',
   accentFill: '#0071E3',
+  tabIdle: '#8E8E93', barLine: '#2C2C2E',
 };
 
 const DAYLIGHT: Palette = {
@@ -132,9 +136,10 @@ const DAYLIGHT: Palette = {
   label: '#1D1D1F', labelSecondary: '#424245', labelTertiary: '#6E6E73',
   accent: '#0071E3', accentPressed: '#0066CC', accentSoft: '#1A0071E3',
   ok: '#248A3D', warn: '#B25000', danger: '#D70015',
-  scrim: '#99000000', bar: '#F2FFFFFF',
+  scrim: '#99000000', bar: '#CCFFFFFF',
   dangerSoft: '#FFF0F0', okSoft: '#EAF7EE', gridLine: '#FFE5E5EA',
   accentFill: '#0071E3',
+  tabIdle: '#6E6E73', barLine: '#E5E5EA',
 };
 
 export class Color2 {
@@ -184,6 +189,10 @@ export class Color2 {
   static get gridLine(): string { return Color2.palette().gridLine; }
   /** Gate 13D：Apple 蓝实心主按钮填充色（浅深双主题均为 #0071E3）。 */
   static get accentFill(): string { return Color2.palette().accentFill; }
+  /** Gate 15B：底栏未选中态次级灰（暗夜 #8E8E93 / 晴昼 #6E6E73）。 */
+  static get tabIdle(): string { return Color2.palette().tabIdle; }
+  /** Gate 15B：毛玻璃底栏顶部分隔线（暗夜 #2C2C2E / 晴昼 #E5E5EA）。 */
+  static get barLine(): string { return Color2.palette().barLine; }
 
   /** 兼容旧引用：全部映射到新 Token，避免遗漏。 */
   static get void(): string { return Color2.palette().canvas; }
