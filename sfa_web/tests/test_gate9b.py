@@ -156,10 +156,10 @@ def test_run_cycle_refreshes_before_sow_and_keeps_growing_crop(tmp_path):
     farm = _farm()
     source = _text(ROOT / "sfa_web" / "farm_core" / "farm.py")
     assert "self.refresh_live_crop(before_sow=False)" in source
-    old = "        if state == 'empty':\n            # Gate 9B：空地进入播种前热切换作物"
+    old = "        if state == 'empty':\n            # Gate 17D"
     assert old in source
     idx = source.index(old)
-    block = source[idx:idx + 700]
+    block = source[idx:idx + 1500]
     assert "self.refresh_live_crop(before_sow=True)" in block
     assert block.index("refresh_live_crop(before_sow=True)") < block.index("self.crop_position(image)")
     # 旧作物生长中：inspect_plot 只返回 growing，不进入 empty 分支

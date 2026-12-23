@@ -217,6 +217,46 @@ def runner_next_check_seconds(runner, planted):
         return max(2, observed - now)
     return next_check_seconds(runner.data, runner.crop_name, runner.minutes, planted)
 
+def harvest_click_count(census, total):
+    """Gate 17D：本轮需收获的点击次数。
+
+    画面明确区分出「已解锁但为空地」的格数（且未确认格占比不高）时，只按有作物的格数收获，
+    避免对空土重复点击收获篮；其余情况保持原有 total 行为不变（安全回退）。
+    """
+    try:
+        total = int(total or 0)
+        if total <= 0 or not isinstance(census, dict):
+            return max(0, total)
+        empty = int(census.get("empty") or 0)
+        unknown = int(census.get("unknown") or 0)
+        if 0 < empty < total and unknown <= total // 4:
+            return total - empty
+    except (TypeError, ValueError):
+        pass
+    return max(0, int(total or 0))
+
+
+def sow_click_count(census, total):
+    """Gate 17D：本轮播种的点击次数。
+
+    · 全部为空 / 无法判定 → 全部已解锁地块数（如 20 块全部补种，不再停留在 16）；
+    · 画面明确为「部分有作物 + 部分空地」且未确认格占比不高 → 只补种空地数；
+    · 其它情况回退 total，保持原行为不变。
+    """
+    try:
+        total = int(total or 0)
+        if total <= 0 or not isinstance(census, dict):
+            return max(0, total)
+        empty = int(census.get("empty") or 0)
+        growing = int(census.get("growing") or 0)
+        unknown = int(census.get("unknown") or 0)
+        if 0 < empty < total and growing > 0 and unknown <= total // 4:
+            return empty
+    except (TypeError, ValueError):
+        pass
+    return max(0, int(total or 0))
+
+
 def run_scheduled_cycle(runner):
     """Retry uncertain maturity in-process instead of arming a 2-second OS task."""
     for attempt in range(3):
@@ -2117,11 +2157,26 @@ class FarmRunner:
             if not detected:
                 raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
         current = [list(p) for p in detected]
+        # Gate 17D：adapter 侧动态锚点在本轮严格检测中确认了「紧邻锚点 + 严格土壤证据」的新解锁格时，
+        # 允许把今日记录从旧数量（如 16）平滑刷新到新数量（如 20），而不是误报「地块变化」中断任务。
+        expansion_approved = bool(getattr(self.vision, '_grid_expansion_approved', False))
+        if expansion_approved:
+            try:
+                self.vision._grid_expansion_approved = False
+            except Exception:  # noqa: BLE001 - 标记清理失败不影响判定
+                pass
         if old is not None and old != current and not force:
-            raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
+            grew_only = (old and set(map(tuple, old)) < set(map(tuple, current))
+                         and not (set(map(tuple, old)) - set(map(tuple, current))))
+            if expansion_approved and grew_only:
+                # 变更提示详情由 adapter 锚点层在扩展当下输出（含 16 → 20），此处只记录刷新动作
+                self.log(f'已按最新已解锁地块数刷新今日网格记录：{len(old)} → {len(current)} 块。')
+            else:
+                raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
         if used_model:
             self.log(f'地块视觉补识别（Beta）：两帧或以上确认 {len(hidden)} 块被遮挡的地，仅用于本轮。')
-        save_grid = (force or old is None or (legacy and not used_saved_plots)) and not used_model
+        save_grid = ((force or old is None or expansion_approved
+                      or (legacy and not used_saved_plots)) and not used_model)
         self.vision.grid = detected
         if save_grid:
             # Gate 12C：save_detected_grid 可能按锚点补全（14 → 16）后再落盘。
@@ -3705,6 +3760,168 @@ class FarmRunner:
                 return pos, image
         raise SeedBarUnavailable(f'未找到预选作物“{self.crop_name}”，请检查作物栏是否有此图标。图标换样式时，请使用「从手机作物栏采集图标」。')
 
+    # ---------------------------------------------------------------- Gate 17D：真实地块统计与空地补种
+    def plot_census(self, image):
+        """基于当前帧视觉分类统计已解锁地块状态（仅调度提示，权威判定仍是点击回执）。
+
+        返回 {'total','growing','empty','unknown','empty_cells'}：
+          · growing = 画面判定「已有作物」（含生长中/可收获）；
+          · empty   = 画面判定为裸露空土（可补种）；
+          · unknown = 无法判定 —— 宁缺毋滥，既不当作空地也不当作有作物。
+        """
+        grid = [tuple(p) for p in (getattr(self.vision, 'grid', None) or [])]
+        result = {'total': len(grid), 'growing': 0, 'empty': 0, 'unknown': 0, 'empty_cells': []}
+        if not grid or not isinstance(self.vision, FarmVision):
+            result['unknown'] = len(grid)
+            return result
+        try:
+            frame = self.vision.bgr(image)
+            points = self.vision.plot_points(image, grid)
+            states = self.vision.classify_plots(frame, points)
+        except FarmStopped:
+            raise
+        except Exception:  # noqa: BLE001 - 统计失败按全部未确认处理，不阻断主流程
+            result['unknown'] = len(grid)
+            return result
+        for cell, (state, _point) in zip(grid, states):
+            if state == 'empty':
+                result['empty'] += 1
+                result['empty_cells'].append(cell)
+            elif state == 'plant':
+                result['growing'] += 1
+            else:
+                result['unknown'] += 1
+        return result
+
+    def log_plot_census(self, census):
+        census = census or {}
+        grid = getattr(self.vision, 'grid', None) or []
+        total = int(census.get('total') or len(grid))
+        detail = (f"生长中 {int(census.get('growing') or 0)} 格、"
+                  f"空地 {int(census.get('empty') or 0)} 格")
+        unknown = int(census.get('unknown') or 0)
+        if unknown:
+            detail += f"、待确认 {unknown} 格"
+        self.log(f"已解锁 {total} 格（{detail}）。")
+
+    def _restore_earliest_maturity(self, earliest):
+        """Gate 17D：混合补种后保留原批次更早的成熟时间（新作物更晚熟，不推迟旧批次唤醒）。"""
+        if earliest is None:
+            return
+        current = getattr(self, 'observed_maturity_at', None)
+        if current is None or current > earliest:
+            self.observed_maturity_at = earliest
+
+    def supplement_empty_plots(self, image):
+        """Gate 17D：混合状态（部分生长中 + 新解锁空地）只补种空地数，不重复点击已种地块。
+
+        安全护栏：
+          1. 只认视觉明确为空地、且仍在当前已确认网格内的格子；点击后必须以游戏回执确认
+             「作物栏已打开」；回执不是空地 → 立即放弃，不点种子、不碰已种地块；
+          2. 点击次数 = 实际空地数（如 4），绝不对已解锁总数（20）盲点；
+          3. 补种后只回查刚补种的那一块是否由空地变为有作物；核对异常只记日志留待下轮，
+             绝不重复补种；
+          4. 保留补种前读到的更早成熟时间，不丢失原有 16 块作物的成熟调度。
+        """
+        census = getattr(self, '_plot_census', None) or self.plot_census(image)
+        empty_cells = [tuple(c) for c in (census.get('empty_cells') or [])]
+        if not empty_cells:
+            return 0
+        if (self.data / 'farm_pending.json').exists():
+            return 0
+        earliest = getattr(self, 'observed_maturity_at', None)
+        try:
+            fresh = self.transition_screenshot()
+            frame = self.vision.bgr(fresh)
+            if (self.garden_page(fresh, normalized_frame=frame)[0] != 'garden'
+                    or not self.vision.clear_garden_frame(fresh, frame, anchor_confirmed=True)
+                    or self.is_reward_popup(fresh)):
+                self.log('空地补种跳过：当前画面不是无遮挡的自家花园。')
+                return 0
+            fresh_census = self.plot_census(fresh)
+            allowed = set(empty_cells)
+            empty_cells = [tuple(c) for c in (fresh_census.get('empty_cells') or []) if tuple(c) in allowed]
+            if not empty_cells:
+                self.log('空地补种跳过：新画面未确认到空地。')
+                return 0
+            grid = [tuple(p) for p in (self.vision.grid or [])]
+            cell = empty_cells[len(empty_cells) // 2]
+            if cell not in grid:
+                self.log('空地补种跳过：空地不在当前已确认网格内。')
+                return 0
+            index = grid.index(cell)
+            points = self.probe_points(fresh)
+            state, response, _basket = self.probe_plot(points, index, '空地补种检查', 'inspect')
+            if state != 'empty':
+                self.log(f'空地补种检查：第 {index + 1} 块并非空地（{state}），本轮不补种。')
+                return 0
+            image = response
+            self.refresh_live_crop(before_sow=True)
+            switched_path = self.device_seed_path()
+            if self.seed_template is None and (switched_path is None or not switched_path.is_file()):
+                self.log('空地补种跳过：当前作物尚未配置预选种子图标。')
+                return 0
+            position, image = self.crop_position(image)
+            positions = getattr(self.vision, 'seedbar_positions', None)
+            path = self.device_seed_path()
+            if positions is not None and (positions.box('tray') is not None
+                                          or (path is not None and path.is_file())):
+                image = self.screenshot()
+            current = self.confirm_seed(image)
+            if current is None or any(abs(a - b) > 8 for a, b in zip(position, current)):
+                self.log('空地补种准备未通过：未确认作物栏或预选种子，本轮不补种。')
+                return 0
+            position = current
+            seed_image = image
+            self._confirmed_seed = (self.crop_name, position)
+            self.phase = 'sow'
+            empty_count = len(empty_cells)
+            self.log(f'已确认预选种子，按实际空地数 {empty_count} 块补种：{self.crop_name}。')
+            planted = self.click_batch(position, empty_count)
+            self.log(f'空地补种触摸回执 {planted}/{empty_count}。')
+            try:
+                check = self.transition_screenshot()
+                frame2 = self.vision.bgr(check)
+                if (self.garden_page(check, normalized_frame=frame2)[0] != 'garden'
+                        or not self.vision.clear_garden_frame(check, frame2, anchor_confirmed=True)):
+                    self.log('空地补种后未确认到无遮挡花园，结果留待下轮核对。')
+                    self._restore_earliest_maturity(earliest)
+                    return 0
+                points2 = self.probe_points(check)
+                state2, response2, _basket2 = self.probe_plot(points2, index, '空地补种后抽查', 'verify_sow')
+            except FarmStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 核对异常不影响已发生的补种，下轮复核
+                self.log(f'空地补种后抽查未确认（{type(exc).__name__}: {exc}），结果留待下轮核对。')
+                self._restore_earliest_maturity(earliest)
+                return 0
+            if state2 not in ('growing', 'mature'):
+                self.log(f'空地补种后抽查结果异常（{state2}），不重复补种，留待下轮核对。')
+                self._restore_earliest_maturity(earliest)
+                return 0
+            try:
+                if type(self.vision) is FarmVision:
+                    self.vision.remember_seedbar(seed_image)
+            except (OSError, ValueError):
+                pass
+            try:
+                self.finish_countdown(response2)
+            except FarmStopped:
+                raise
+            except Exception:  # noqa: BLE001 - 关闭面板失败不影响补种结果
+                pass
+            self.record_planting(confirmed=True)
+            self._restore_earliest_maturity(earliest)
+            self.log(f'空地补种完成：{empty_count} 块新解锁空地已种下“{self.crop_name}”；'
+                     '原批次更早的成熟调度保持不变。')
+            return empty_count
+        except FarmStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 补种异常保守放弃，不影响已成熟批次调度
+            self.log(f'空地补种中止（{type(exc).__name__}: {exc}），本轮不补种。')
+            self._restore_earliest_maturity(earliest)
+            return 0
+
     def inspect_plot(self, image, phase):
         """Probe the central plot, with one recovery probe if its response is unclear."""
         self.phase = 'inspect'
@@ -4666,6 +4883,13 @@ class FarmRunner:
         point = self.cached_probe_point(image, layout, (2, 1), startup_probe=True)
         if point is None:
             return None
+        # Gate 17D：若首帧画面里还有未播种的已解锁空地（如新解锁的第 5 排），
+        # 不能用倒计时快查直接收工，否则空地永远不会被补种；跳过快查走常规检查。
+        census = self.plot_census(image)
+        self._plot_census = census
+        if int(census.get('empty') or 0) > 0:
+            self.log(f'倒计时快查跳过：检测到 {census["empty"]} 块空地，进入常规检查补种空地。')
+            return None
         self.phase = 'inspect'
         self.log('倒计时快查：利用进园当前图核对一块地，不清点整园，只取一张回执图。')
         self.click(point)
@@ -4677,6 +4901,7 @@ class FarmRunner:
         if state != 'growing':
             return False
         self.finish_countdown(response)
+        self.log_plot_census(census)
         return True
 
     def _run_cycle(self):
@@ -4706,6 +4931,12 @@ class FarmRunner:
             image = self.recenter_pending_batch(self.last_image)
             if image is None:
                 raise
+        path = self.device_seed_path()
+        if self.seed_template is None and (path is None or not path.is_file()):
+            raise SeedBarUnavailable('当前设备尚未配置预选种子的图标，请使用「从手机作物栏采集图标」。')
+        # Gate 17D：每轮新进园（唤醒 / 启动 / 新一轮检查）必须先基于首帧实时核验全部候选格位，
+        # 动态刷新已解锁地块数（16 → 20 → 24）；同一轮内部的收后/播后抽查仍走已校准网格快路径。
+        image = self.detect_daily_grid(image)
         if not pending_path.exists():
             countdown = self.try_cached_countdown(image)
             if countdown is True:
@@ -4714,10 +4945,7 @@ class FarmRunner:
                 self.log('倒计时快查未得到生长回执，回到正常检查；不按快查结果收种。')
                 self.phase = 'prepare_garden'
                 image = self.prepare_garden()
-        path = self.device_seed_path()
-        if self.seed_template is None and (path is None or not path.is_file()):
-            raise SeedBarUnavailable('当前设备尚未配置预选种子的图标，请使用「从手机作物栏采集图标」。')
-        image = self.detect_daily_grid(image)
+                image = self.detect_daily_grid(image)
         if (self._pending_batch_recenter_grid is not None
                 and list(map(tuple, self.vision.grid)) != self._pending_batch_recenter_grid):
             # Gate 8F：复位后遮挡解除可能识别出更多地块（如 15 → 16），旧 pending 坐标已不适用；
@@ -4729,6 +4957,9 @@ class FarmRunner:
         if not 1 <= count <= MAX_DEVICE_BATCH:
             raise FarmNeedsReview('已解锁地块数量无效。')
         self.log(f'已确认 {count} 块已解锁地块；点击抽查状态，不按作物颜色或外观分类。')
+        # Gate 17D：基于当前帧如实统计「已解锁总数 / 生长中 / 空地」，并作为后续补种的调度提示
+        self._plot_census = self.plot_census(image)
+        self.log_plot_census(self._plot_census)
         if pending_path.exists():
             try:
                 pending = json.loads(pending_path.read_text(encoding='utf-8'))
@@ -4756,6 +4987,12 @@ class FarmRunner:
             state, image, basket = self.inspect_plot(image, '检查本批状态')
         if state == 'growing':
             self.finish_countdown(image)
+            # Gate 17D：混合状态（部分地块生长中 + 新解锁空地）→ 只对空地补种，
+            # 保留已生长作物的最早成熟调度，不重复点击已种地块。
+            supplemented = self.supplement_empty_plots(image)
+            if supplemented:
+                self.log(f'本批其余地块尚未成熟，本轮只补种 {supplemented} 块空地并保留原成熟调度。')
+                return 0, supplemented
             self.log('本批尚未成熟，本轮只读取游戏剩余时间，不收获或播种。')
             return 0, 0
         harvested = planted = 0
@@ -4770,17 +5007,38 @@ class FarmRunner:
                          '本轮拒绝批量点击，避免误触铲除确认。')
                 raise FarmNeedsReview('未确认底部收获篮安全坐标，未执行批量收获，请关闭气泡后重试。')
             basket = harvest_point
-            self.log(f'按同一批次的 {count} 块地连续点击收获篮 {count} 次。')
+            # Gate 17D：若画面已明确区分出「空置的已解锁格」（如新解锁第 5 排 4 块空土），
+            # 只按实际有作物的数量收获，避免对空土重复点收获篮。
+            harvest_count = harvest_click_count(getattr(self, '_plot_census', None), count)
+            if harvest_count != count:
+                self.log(f'本批按实际可收获地块数执行：已解锁 {count} 块，其中空地 '
+                         f'{count - harvest_count} 块不参与收获。')
+            self.log(f'按同一批次的 {harvest_count} 块地连续点击收获篮 {harvest_count} 次。')
             self.mark_pending('收获')
-            self.record_decision('action', image, 'dispatching', batch='收获', point=basket, count=count)
-            harvested = self.click_batch(basket, count, harvest=True)
+            self.record_decision('action', image, 'dispatching', batch='收获', point=basket, count=harvest_count)
+            harvested = self.click_batch(basket, harvest_count, harvest=True)
             self.record_decision('action', image, 'sent', batch='收获', point=basket, count=harvested)
-            self.log(f'收获触摸回执 {harvested}/{count}。')
-            image = self.verify_dispatched_batch(self.transition_screenshot(), '收获', count, harvested)
+            self.log(f'收获触摸回执 {harvested}/{harvest_count}。')
+            image = self.verify_dispatched_batch(self.transition_screenshot(), '收获', harvest_count, harvested)
             self.record_decision('action', image, 'verified', batch='收获', device_touches=harvested)
             state = 'empty'
             self.clear_pending()
         if state == 'empty':
+            # Gate 17D：播种次数按真实空地数执行 —— 全盘空地（含 16 块收获后）按全部已解锁数
+            # （如 20 块）播满，不再停留在旧缓存 16 块；混合状态只补空地。
+            # 用本轮首帧统计推算：本轮空地 = 首帧空地 + 刚完成收获的地块数。
+            census_before = getattr(self, '_plot_census', None) or {}
+            known_unknown = int(census_before.get('unknown') or 0)
+            known_empty = int(census_before.get('empty') or 0)
+            if census_before and known_unknown <= count // 4 and known_empty + harvested > 0:
+                sow_count = min(count, known_empty + harvested)
+            elif census_before:
+                sow_count = sow_click_count(census_before, count)
+            else:
+                sow_count = count
+            if sow_count != count:
+                self.log(f'本轮播种按实际空地数执行：{sow_count} 块（已解锁 {count} 块，'
+                         f'其中 {count - sow_count} 块已有作物）。')
             # Gate 9B：空地进入播种前热切换作物（清空预选种子缓存，重新选新作物图标）
             self.refresh_live_crop(before_sow=True)
             switched_path = self.device_seed_path()
@@ -4800,20 +5058,21 @@ class FarmRunner:
             seed_image = image
             self._confirmed_seed = (self.crop_name, position)
             self.phase = 'sow'
-            self.log(f'已确认预选种子，按同一批次播种 {count} 次：{self.crop_name}。')
+            self.log(f'已确认预选种子，按同一批次播种 {sow_count} 次：{self.crop_name}。')
             pending = self.mark_pending('播种')
             self.record_planting(confirmed=False)
-            self.record_decision('action', image, 'dispatching', batch='播种', point=position, count=count)
+            self.record_decision('action', image, 'dispatching', batch='播种', point=position, count=sow_count)
             self._full_batch_receipt = None
-            planted = self.click_batch(position, count)
+            planted = self.click_batch(position, sow_count)
             self.record_decision('action', image, 'sent', batch='播种', point=position, count=planted)
-            if planted == count:
+            if planted == sow_count:
                 pending['dispatch_finished'] = True
-                if self._full_batch_receipt == count:
-                    pending['receipt_count'] = count
+                if self._full_batch_receipt == sow_count:
+                    pending['receipt_count'] = sow_count
+                pending['sow_count'] = sow_count
                 self.save_pending(pending)
-            self.log(f'播种触摸回执 {planted}/{count}。')
-            image = self.verify_dispatched_batch(self.transition_screenshot(), '播种', count, planted)
+            self.log(f'播种触摸回执 {planted}/{sow_count}。')
+            image = self.verify_dispatched_batch(self.transition_screenshot(), '播种', sow_count, planted)
             self.record_decision('action', image, 'verified', batch='播种', device_touches=planted)
             if type(self.vision) is FarmVision:
                 try:

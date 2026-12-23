@@ -139,3 +139,81 @@ def intersect(plots: Any, anchor: Any) -> list[tuple[int, int]]:
             seen.add(cell)
             out.append(cell)
     return out
+
+
+# ---------------------------------------------------------------- Gate 17D：动态解锁扩展
+
+def adjacent(cell: tuple[int, int], cells: Any) -> bool:
+    """新格是否与已知已解锁地块四邻相邻（新解锁只会紧邻现有土地向外扩展）。"""
+    row, col = int(cell[0]), int(cell[1])
+    for item in cells or ():
+        try:
+            other_row, other_col = int(item[0]), int(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if abs(row - other_row) + abs(col - other_col) == 1:
+            return True
+    return False
+
+
+def reconcile(positions: Any, uncertain: Any, anchor: Any, *, allow_expand: bool = False):
+    """把本轮检测结果与锚点对齐，返回 (positions, uncertain, new_cells)。
+
+    Gate 17D 背景：旧实现无条件 `intersect(positions, anchor)`，锚点一旦是 16 格就再也
+    不可能扩增（祖先环路：检测结果先被裁到 16 → 保存时 len<=16 → 锚点永不更新）。
+    现规则：
+      · known 锚点内的格子：严格证据(positions)与待补证(uncertain)都保留；
+      · 锚点外的新格：**仅在严格检测（allow_expand=True）且出现在严格土壤证据 positions 中、
+        且与当前锚点四邻相邻**时才接受升格为新解锁格；
+      · allow_uncertain 的 uncertain 列表永远不用于扩增（未解锁木牌遮挡的绿草地会落入
+        uncertain，宁缺毋滥，绿草/未解锁格绝不当作已解锁土地）；
+      · 宽松/诊断调用（allow_expand=False）只收窄不扩增。
+    """
+    strict = _normalize(positions) or []
+    unsure = _normalize(uncertain) or []
+    known = _normalize(anchor) or []
+    if not known:
+        return sorted(set(strict)), sorted(set(unsure) - set(strict)), []
+    base = set(known)
+    new_cells: list[tuple[int, int]] = []
+    if allow_expand:
+        new_cells = sorted({cell for cell in strict if cell not in base and adjacent(cell, base)})
+        base |= set(new_cells)
+    merged_strict = sorted({cell for cell in strict if cell in base})
+    merged_uncertain = sorted({cell for cell in unsure if cell in base and cell not in merged_strict})
+    return merged_strict, merged_uncertain, new_cells
+
+
+class AnchorTracker:
+    """Gate 17D：按轮动态核验「真正已解锁」地块数的锚点跟踪器。
+
+    · 每轮严格检测（agent 侧 `allow_uncertain=False`）调用 `update_from_detection`；
+    · 一旦发现紧邻锚点且具备严格土壤证据的新格（例如 16 → 20），立即原子刷新
+      `grid_anchor.json`，并输出人类可读的变更日志：
+      `检测到已解锁地块数变化：16 → 20，已自动更新地块网格`；
+    · 宽松检测（allow_expand=False）沿用同一对象但只收窄、不扩增。
+    """
+
+    def __init__(self, data_dir: Any, log: Any = None):
+        self.data_dir = data_dir
+        self.log = log or (lambda *_: None)
+        self.plots: list[tuple[int, int]] | None = ensure(data_dir, log)
+        self.last_expanded: list[tuple[int, int]] = []
+        if self.plots:
+            self.log(f"地块锚点：{len(self.plots)} 块已确认（每轮严格核验可动态扩增）")
+
+    @property
+    def count(self) -> int:
+        return len(self.plots or [])
+
+    def update_from_detection(self, positions: Any, uncertain: Any, *, allow_expand: bool):
+        merged_strict, merged_uncertain, new_cells = reconcile(
+            positions, uncertain, self.plots, allow_expand=allow_expand)
+        self.last_expanded = list(new_cells)
+        if new_cells:
+            before = self.count
+            updated = sorted(set(self.plots or []) | set(new_cells))
+            write(self.data_dir, updated, source="dynamic-unlock-recheck")
+            self.plots = updated
+            self.log(f"检测到已解锁地块数变化：{before} → {len(updated)}，已自动更新地块网格")
+        return merged_strict, merged_uncertain, list(new_cells)

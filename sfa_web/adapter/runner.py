@@ -565,25 +565,27 @@ class TaskManager:
                     raw_detect = vision.detect_grid
 
                     # 地块锚点：独立于单次检测的「已解锁格子」基准。
-                    # 宽松模式（allow_uncertain）只允许在锚点内兜底，绝不扩增。
+                    # Gate 17D：每轮严格检测（allow_uncertain=False，进园首帧权威检测）允许
+                    # 按「紧邻锚点 + 严格土壤证据」动态扩增（16 → 20 → 24），不再固化旧数量；
+                    # 宽松检测（allow_uncertain=True）仍只收窄、绝不借助 uncertain 扩增。
                     from . import grid_anchor
-                    anchor = grid_anchor.ensure(session.data_dir, session.log)
-                    if anchor:
-                        session.log(f"地块锚点：{len(anchor)} 块已确认（宽松检测不扩增）")
+                    anchor_tracker = grid_anchor.AnchorTracker(session.data_dir, session.log)
 
                     def detect_with_uncertain(image, allow_uncertain=False, **kw):
-                        # 用锚点裁掉未解锁草地（allow_uncertain 会把 row4/row5 也算进来）。
-                        # 裁完后 detect_grid 的返回值与 farm_grid.json 都是锚点那批格子，
-                        # main 的 old == current 校验因此能通过。
+                        # 先让 main 原生 detect_grid 在完整 6×4=24 候选格上做检测，
+                        # 再由锚点跟踪器对齐：锚点内保留 strict + uncertain，
+                        # 新解锁格只接受严格土壤证据（明确为空土/已种土）且紧邻已有锚点。
                         result = raw_detect(image, allow_uncertain=True, **kw)
                         positions, uncertain = result
-                        # 严格裁到锚点：兜底布局有微小偏移时，未解锁草地会被
-                        # 误判为土（实测多出 (4,0)..(5,3) 等 5 格），
-                        # 导致 combined 越界、与今日记录不符。
-                        # 锚点是「真正已解锁」的唯一依据，检测结果必须在其内。
-                        if anchor:
-                            positions = grid_anchor.intersect(positions, anchor)
-                            uncertain = grid_anchor.intersect(uncertain, anchor)
+                        positions, uncertain, new_cells = anchor_tracker.update_from_detection(
+                            positions, uncertain, allow_expand=not allow_uncertain)
+                        if new_cells and not allow_uncertain:
+                            # 通知 farm_core.detect_daily_grid：本轮已由严格检测批准解锁扩展，
+                            # 允许刷新今日批次记录而不是误报「地块变化」中断任务。
+                            try:
+                                vision._grid_expansion_approved = True
+                            except Exception:  # noqa: BLE001 - 只读可见性标记失败不影响主链路
+                                pass
                         # 关键：必须排序输出。
                         # main 用 old != current 做顺序敏感比较（farm.py:1794），
                         # 而 allow_uncertain 会把 uncertain 追加在 positions 之后，

@@ -292,7 +292,9 @@ def test_harvest_batch_requires_safe_basket_zone_and_rejects_scoop():
     # run_cycle 源码：收获分支使用 safe_batch_harvest_point 且传 harvest=True
     src = _text(ROOT / "sfa_web" / "farm_core" / "farm.py")
     assert "harvest_point = self.safe_batch_harvest_point(image, basket)" in src
-    assert "self.click_batch(basket, count, harvest=True)" in src
+    # Gate 17D：收获次数按真实可收获数（harvest_count）执行，仍固定传 harvest=True
+    assert "self.click_batch(basket, harvest_count, harvest=True)" in src
+    assert "harvest_click_count(" in src
     assert "未确认底部收获篮有效安全坐标（仅气泡小铲子不用于批量收获）" in src
 
 
