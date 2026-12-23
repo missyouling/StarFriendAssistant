@@ -174,14 +174,14 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
     assert tabs == ["user"], tabs
     assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
-    # Gate 16A：用户设置 4 张手风琴折叠抽屉（账号与安全 / 专属邀请码 / 调试连接 / 邮件通知）
-    for head in ("账号与安全", "我的专属邀请码", "调试连接", "邮件通知"):
+    # Gate 16B：用户设置 3 张折叠抽屉（账号与安全 / 调试连接 / 邮件通知）；专属邀请码迁至服务状态页
+    for head in ("账号与安全", "调试连接", "邮件通知"):
         assert head in html, f"用户设置缺少卡片 {head}"
-    assert "后台保活与重连" not in html
+    assert "后台保活与重连" not in html and "我的专属邀请码" not in html
     # Gate 13B：删除「外观主题」冗余卡片（主题由右上角图标切换）
     assert "外观主题" not in html
     assert 'data-theme-card="orbital"' not in html
-    for name in ("account", "personal", "debug", "notify"):
+    for name in ("account", "debug", "notify"):
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
     # Gate 16A：用户设置 Toggle（自动重连隧道移入调试连接 + 5 邮件通知 + 2 界面显示）
@@ -224,9 +224,11 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         "a-maint-enabled", "a-maint-exempt",
         # Gate 14I：聊天安全与内容审核（敏感词开关 + 图片审核开关）
         "a-chat-sensitive", "a-chat-mod-enabled",
+        # Gate 16B：总群智能助手（启用 / 欢迎语 / 自动响应求助问句）
+        "a-chat-bot-enabled", "a-chat-bot-welcome", "a-chat-bot-auto",
     ], toggle_rows
-    # Gate 16A：用户 8 个 + 系统设置 14 个 = 22 个 Toggle Switch
-    assert html.count('class="toggle"') == 22
+    # Gate 16B：用户 8 个 + 系统设置 14 个 + 智能助手 3 个 = 25 个 Toggle Switch
+    assert html.count('class="toggle"') == 25
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

@@ -346,7 +346,7 @@ def test_settings_page_has_cf_drawer(client, helpers):
     for token in ("paintCf", "cf_monitor_enabled", "cf_monitor_base_url", "cf_monitor_server_id",
                   "cf_monitor_app_password", "cf_monitor_default_hours", "testCf",
                   "/api/v1/admin/settings/cf/test", "cf_monitor_has_app_password",
-                  "已配置（留空保持不变）"):
+                  "maskedPh"):
         assert token in js, f"settings.js 缺少 CF 配置逻辑 {token}"
 
 

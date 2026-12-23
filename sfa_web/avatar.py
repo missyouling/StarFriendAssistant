@@ -320,11 +320,39 @@ def _user_svg(seed: str) -> str:
     return "".join(parts)
 
 
+BOT_SEED = "bot"
+
+
+def is_bot_seed(seed: str) -> bool:
+    """Gate 16B：系统智能助手「星空小助手」专属头像种子。"""
+    return str(seed or "").strip().lower() == BOT_SEED
+
+
+def _bot_svg(_seed: str) -> str:
+    """Gate 16B：星空小助手专属扁平头像 —— 晴蓝圆底 + 星形天线 + 对话气泡笑脸。"""
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img">'
+        '<circle cx="32" cy="32" r="32" fill="#E4F1FF"/>'
+        '<circle cx="50" cy="13" r="3" fill="#BBDCFF"/>'
+        '<circle cx="12" cy="48" r="2.4" fill="#BBDCFF"/>'
+        '<path d="M32 9.5l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5-3.6-3.5 5-.7L32 9.5Z" fill="#FFC857"/>'
+        '<rect x="12" y="20" width="40" height="30" rx="12" fill="#0071E3"/>'
+        '<path d="M21 48.5l-2.2 6.2 8.6-4.6Z" fill="#0071E3"/>'
+        '<circle cx="24" cy="32" r="3" fill="#FFFFFF"/>'
+        '<circle cx="40" cy="32" r="3" fill="#FFFFFF"/>'
+        '<path d="M25.5 39c2 2.4 4.4 3.6 6.5 3.6s4.5-1.2 6.5-3.6" fill="none" stroke="#FFFFFF" '
+        'stroke-width="2.4" stroke-linecap="round"/>'
+        '</svg>'
+    )
+
+
 def render_svg(seed: str) -> str:
     """按 seed 生成确定性扁平卡通 SVG 字符串；非法 seed 抛 ValueError。"""
     text = str(seed or "")
     if not is_valid_seed(text):
         raise ValueError("头像标识不合法")
+    if is_bot_seed(text):
+        return _bot_svg(text)
     if is_admin_seed(text):
         return _admin_svg(text)
     return _user_svg(text)

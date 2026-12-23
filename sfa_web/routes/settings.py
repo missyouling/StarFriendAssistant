@@ -108,6 +108,20 @@ async def get_user_settings(request: Request):
               })
 
 
+@router.get("/invite/personal")
+async def personal_invite_info(request: Request):
+    """Gate 16B：当前账号专属邀请码（服务状态页「设备信息」胶囊一键复制；懒签发幂等）。"""
+    user = deps.actor_user(request)
+    try:
+        info = admin.personal_invite(int(user["id"]))
+    except Exception:  # noqa: BLE001 - 签发异常按空码返回，不阻断状态页
+        info = {"code": "", "status": "active", "status_label": "未使用"}
+    return ok(personal_invite=info, code=str(info.get("code") or ""),
+              used=str(info.get("status") or "") == "used",
+              status=str(info.get("status") or "active"),
+              status_label=str(info.get("status_label") or ""))
+
+
 @router.patch("/settings/user")
 async def patch_user_settings(request: Request, body: UserSettingsPatch):
     deps.browser_guard(request)

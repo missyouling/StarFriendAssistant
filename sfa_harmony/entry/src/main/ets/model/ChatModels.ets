@@ -139,6 +139,7 @@ export class ChatMessage {
   sender_id: number = 0;
   sender_nickname: string = '';
   sender_is_admin: boolean = false;
+  sender_is_bot: boolean = false;
   sender_avatar_seed: string = '';
   sender_avatar_initial: string = '';
   is_self: boolean = false;
@@ -162,6 +163,7 @@ export class ChatMessage {
     out.sender_id = asNumber(raw.sender_id, 0);
     out.sender_nickname = asString(raw.sender_nickname);
     out.sender_is_admin = asBool(raw.sender_is_admin);
+    out.sender_is_bot = asBool(raw.sender_is_bot);
     out.sender_avatar_seed = asString(raw.sender_avatar_seed);
     out.sender_avatar_initial = asString(raw.sender_avatar_initial);
     out.is_self = asBool(raw.is_self);

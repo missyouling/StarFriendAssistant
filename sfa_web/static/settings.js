@@ -36,6 +36,13 @@
 
   /* Gate 11B：保存状态胶囊改为瞬时提示 —— 平时隐藏，仅修改保存成功后显示，约 2.5 秒后平滑淡出。 */
   var statusTimer = null;
+  /* Gate 16B：敏感字段在 placeholder 中直接显示脱敏掩码（如 已配置：7BW****SfhV（留空保持不变）） */
+  function maskedPh(masked, fallback) {
+    var m = String(masked || '').trim();
+    if (m) { return '已配置：' + m + '（留空保持不变）'; }
+    return fallback || '';
+  }
+
   function paintStatus(text, kind) {
     var el = $('settingsStatus');
     if (!el) { return; }
@@ -656,7 +663,8 @@
     if ($('a-vlm-model')) { $('a-vlm-model').value = s.vlm_model || ''; }
     if ($('a-vlm-key')) {
       $('a-vlm-key').value = '';
-      $('a-vlm-key').placeholder = s.vlm_has_api_key ? '已配置（留空保持不变）' : '输入 API Key';
+      $('a-vlm-key').placeholder = s.vlm_has_api_key
+        ? maskedPh(s.vlm_api_key_masked, '输入 API Key') : '输入 API Key';
     }
     var badge = $('vlmReadyBadge');
     if (badge) {
@@ -675,7 +683,7 @@
     if ($('a-vlm-fb-key')) {
       $('a-vlm-fb-key').value = '';
       $('a-vlm-fb-key').placeholder = s.vision_fallback_has_api_key
-        ? '已配置（留空保持不变）' : '输入 API Key';
+        ? maskedPh(s.vision_fallback_api_key_masked, '输入 API Key') : '输入 API Key';
     }
     paintFbPreset(s.vision_fallback_provider || 'zhipu');
     paintVlmCard('fallback', s);
@@ -717,7 +725,7 @@
     if ($('a-smtp-pass')) {
       $('a-smtp-pass').value = '';
       $('a-smtp-pass').placeholder = s.smtp_has_password
-        ? '已配置密码（留空保持不变）' : '输入密码或授权码';
+        ? maskedPh(s.smtp_password_masked, '输入密码或授权码') : '输入密码或授权码';
     }
     var badge = $('smtpBadge');
     if (badge) {
@@ -765,7 +773,7 @@
     if ($('a-agc-client-secret')) {
       $('a-agc-client-secret').value = '';
       $('a-agc-client-secret').placeholder = s.agc_has_client_secret
-        ? '已配置（留空保持不变）' : '输入 Client Secret';
+        ? maskedPh(s.agc_client_secret_masked, '输入 Client Secret') : '输入 Client Secret';
     }
     if ($('a-agc-app-id')) { $('a-agc-app-id').value = s.agc_app_id || ''; }
     if ($('a-agc-profile-id')) { $('a-agc-profile-id').value = s.agc_profile_id || ''; }
@@ -825,12 +833,12 @@
     if ($('a-cf-app-password')) {
       $('a-cf-app-password').value = '';
       $('a-cf-app-password').placeholder = s.cf_monitor_has_app_password
-        ? '已配置（留空保持不变）' : '可选';
+        ? maskedPh(s.cf_monitor_app_password_masked, '可选') : '可选';
     }
     if ($('a-cf-user-agent')) {
       $('a-cf-user-agent').value = '';
       $('a-cf-user-agent').placeholder = s.cf_monitor_has_user_agent
-        ? '已配置（留空保持不变）' : '默认浏览器 UA';
+        ? maskedPh(s.cf_monitor_user_agent_masked, '默认浏览器 UA') : '默认浏览器 UA';
     }
     if ($('a-cf-default-hours')) {
       $('a-cf-default-hours').value = s.cf_monitor_default_hours || '0.167';
@@ -988,7 +996,7 @@
     if ($('a-s3-secret-access-key')) {
       $('a-s3-secret-access-key').value = '';
       $('a-s3-secret-access-key').placeholder = s.s3_has_secret_access_key
-        ? '已配置（留空保持不变）' : '输入 Secret Access Key';
+        ? maskedPh(s.s3_secret_access_key_masked, '输入 Secret Access Key') : '输入 Secret Access Key';
     }
     if ($('a-s3-public-base-url')) { $('a-s3-public-base-url').value = s.s3_public_base_url || ''; }
     if ($('a-chat-retention-days')) { $('a-chat-retention-days').value = String(s.chat_retention_days || 3); }
@@ -1064,6 +1072,36 @@
     paintMaint(s);
     paintFooter(s);
     paintChatSafety(s);
+    paintChatBot(s);
+  }
+
+  /* ================================================================ Gate 16B：总群智能助手 */
+  function paintChatBot(s) {
+    s = s || {};
+    var enabled = s.chat_bot_enabled !== false;
+    var welcome = s.chat_bot_welcome_enabled !== false;
+    var auto = !!s.chat_bot_auto_reply_enabled;
+    if ($('a-chat-bot-enabled')) { $('a-chat-bot-enabled').checked = enabled; }
+    if ($('a-chat-bot-welcome')) { $('a-chat-bot-welcome').checked = welcome; }
+    if ($('a-chat-bot-auto')) { $('a-chat-bot-auto').checked = auto; }
+    if ($('a-chat-bot-cooldown')) { $('a-chat-bot-cooldown').value = s.chat_bot_cooldown_seconds || 30; }
+    if ($('a-chat-bot-daily')) { $('a-chat-bot-daily').value = s.chat_bot_daily_limit || 200; }
+    var model = String(s.chat_bot_model || '');
+    if ($('chatBotModel')) { $('chatBotModel').textContent = model || '未配置视觉模型'; }
+    if ($('chatBotToday')) { $('chatBotToday').textContent = (Number(s.chat_bot_today_used) || 0) + ' 次'; }
+    var summary = $('chatBotSummary');
+    if (summary) {
+      summary.textContent = (enabled ? '已启用' : '已关闭')
+        + ' · 欢迎语' + (welcome ? '开' : '关')
+        + ' · 追问' + (auto ? '开' : '关')
+        + ' · 冷却 ' + (s.chat_bot_cooldown_seconds || 30) + 's'
+        + ' · 每日 ' + (s.chat_bot_daily_limit || 200);
+    }
+    var badge = $('chatBotBadge');
+    if (badge) {
+      badge.textContent = !enabled ? '已关闭' : (s.chat_bot_ready ? '已就绪' : '缺模型');
+      badge.className = 'badge ' + (!enabled ? '' : (s.chat_bot_ready ? 'ok' : 'gold'));
+    }
   }
 
   /* ================================================================ Gate 14I：聊天安全与内容审核 */
@@ -1082,7 +1120,7 @@
     if ($('a-chat-nsfw-key')) {
       $('a-chat-nsfw-key').value = '';
       $('a-chat-nsfw-key').placeholder = s.chat_nsfw_has_api_key
-        ? '已配置（留空保持不变）' : '输入 API Key';
+        ? maskedPh(s.chat_nsfw_api_key_masked, '输入 API Key') : '输入 API Key';
     }
     if ($('a-chat-nsfw-format')) { $('a-chat-nsfw-format').value = s.chat_nsfw_api_format || 'json'; }
     if ($('a-chat-nsfw-threshold')) { $('a-chat-nsfw-threshold').value = s.chat_nsfw_threshold || '0.60'; }
@@ -1736,6 +1774,12 @@
     bindAutoField('a-donate-url', 'donate_qr_url', 'text');
     bindAutoField('a-device-busy-defer', 'device_user_busy_defer_seconds', 'int');
     bindAutoField('a-device-busy-defer-enabled', 'device_user_busy_defer_enabled', 'bool');
+    // Gate 16B：总群智能助手自动保存
+    bindAutoField('a-chat-bot-enabled', 'chat_bot_enabled', 'bool');
+    bindAutoField('a-chat-bot-welcome', 'chat_bot_welcome_enabled', 'bool');
+    bindAutoField('a-chat-bot-auto', 'chat_bot_auto_reply_enabled', 'bool');
+    bindAutoField('a-chat-bot-cooldown', 'chat_bot_cooldown_seconds', 'int');
+    bindAutoField('a-chat-bot-daily', 'chat_bot_daily_limit', 'int');
     // Gate 14I：聊天安全与内容审核自动保存
     bindAutoField('a-chat-rate-text10', 'chat_rate_text_10s', 'int');
     bindAutoField('a-chat-rate-textmin', 'chat_rate_text_min', 'int');

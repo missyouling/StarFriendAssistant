@@ -7,6 +7,62 @@
   var box = document.getElementById('qrBox');
   var badge = document.getElementById('stateBadge');
   var seen = document.getElementById('lastSeen');
+
+  /* Gate 16B：设备信息「专属邀请码」胶囊 —— 点击一键复制并弹轻量 Toast（支持降级兜底） */
+  function statusToast(text) {
+    var node = document.getElementById('sfaToast');
+    if (!node) {
+      node = document.createElement('div');
+      node.id = 'sfaToast';
+      node.className = 'sfa-toast';
+      node.setAttribute('role', 'status');
+      document.body.appendChild(node);
+    }
+    node.textContent = text || '';
+    node.hidden = false;
+    node.classList.add('show');
+    clearTimeout(node._t);
+    node._t = setTimeout(function () {
+      node.classList.remove('show');
+      node.hidden = true;
+    }, 2400);
+  }
+
+  function legacyCopy(text) {
+    try {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', 'readonly');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(area);
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  var inviteBtn = document.getElementById('deviceInviteBtn');
+  if (inviteBtn) {
+    inviteBtn.addEventListener('click', function () {
+      if (inviteBtn.disabled || inviteBtn.getAttribute('data-used') === '1') { return; }
+      var code = inviteBtn.getAttribute('data-code') || '';
+      if (!code) { return; }
+      var done = function (ok) {
+        statusToast(ok ? '已复制专属邀请码' : '复制失败，请手动复制：' + code);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(function () { done(true); })
+          .catch(function () { done(legacyCopy(code)); });
+        return;
+      }
+      done(legacyCopy(code));
+    });
+  }
+
   if (!badge && !seen && !box) return;
 
   // Gate 10C：扫码绑定二维码已迁至连接向导；状态页无 qrBox 时仍正常轮询绑定状态

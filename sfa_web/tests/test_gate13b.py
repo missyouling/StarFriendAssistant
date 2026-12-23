@@ -136,14 +136,14 @@ def test_user_settings_accordion_and_theme_card_removed(client, helpers):
     _register(client, helpers, "g13b-set@example.com")
     html = client.get("/app/settings").text
     # 6 张手风琴折叠抽屉默认折叠（Gate 14D 新增「界面显示」）
-    for name in ("account", "personal", "debug", "notify", "display"):
+    for name in ("account", "debug", "notify", "display"):
         assert 'class="settings-card drawer"' in html
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
         assert f'data-drawer-toggle="{name}"' in html
-    for head in ("账号与安全", "我的专属邀请码", "调试连接", "邮件通知"):
+    for head in ("账号与安全", "调试连接", "邮件通知"):
         assert f"<h3>{head}" in html
-    assert "后台保活与重连" not in html
+    assert "后台保活与重连" not in html and "我的专属邀请码" not in html
     # 外观主题卡片已删除（保留顶栏切换图标）
     assert "外观主题" not in html and "data-theme-card" not in html
     assert 'id="u-theme"' not in html

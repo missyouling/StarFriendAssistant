@@ -19,6 +19,20 @@
      Gate 12A：外层 panel 不再裁切悬停气泡（overflow visible + 抬升层级） #}
   <section class="panel prep-panel" id="onboardingPrep">
     <div class="panel-body prep-bar">
+      {% if allowed_channel == 'frp' %}
+      {# Gate 16B：FRP 助手通道无需 USB 数据线，改为「开启开发者选项」准备项 #}
+      <span class="prep-chip-wrap">
+        <button class="prep-chip" type="button" data-prep-tip="developer" aria-describedby="prepTipDeveloper">
+          <i class="prep-dot" aria-hidden="true"></i>开启开发者选项
+        </button>
+        <span class="prep-tip" id="prepTipDeveloper" role="tooltip">
+          <b>第 1 步 · 开启开发者选项</b>
+          <span>1. 手机「设置 → 关于本机」连点版本号 7 次开启开发者模式</span>
+          <span>2. 进入「设置 → 系统和更新 → 开发人员选项」</span>
+          <span>3. 此通道无需数据线，直接使用下方无线调试端口即可</span>
+        </span>
+      </span>
+      {% else %}
       <span class="prep-chip-wrap">
         <button class="prep-chip" type="button" data-prep-tip="usb" aria-describedby="prepTipUsb">
           <i class="prep-dot" aria-hidden="true"></i>USB 数据线
@@ -30,6 +44,7 @@
           <span>3. 电脑端运行 UDID 工具包里的批处理即可读取设备</span>
         </span>
       </span>
+      {% endif %}
       <span class="prep-chip-wrap">
         <button class="prep-chip" type="button" data-prep-tip="debug" aria-describedby="prepTipDebug">
           <i class="prep-dot" aria-hidden="true"></i>开启无线调试
@@ -61,9 +76,9 @@
      Gate 14B：按邀请码通道精准裁剪 —— frp 仅渲染通道 B，app 仅渲染通道 A，any 双通道均显示 #}
   {% set single_channel = (not show_channel_a) or (not show_channel_b) %}
   {% if allowed_channel == 'frp' %}
-  <p class="channel-crop-note" id="channelCropNote">当前账号仅限 FRP 通道，已为你直接展示通道 B（frp助手）接入流程。</p>
+  <p class="channel-crop-note" id="channelCropNote">当前账号仅限 FRP 通道，已直接展示通道 B（frp助手）接入流程。</p>
   {% elif allowed_channel == 'app' %}
-  <p class="channel-crop-note" id="channelCropNote">当前账号仅限星空助手通道，已为你直接展示通道 A（星空助手 App）接入流程。</p>
+  <p class="channel-crop-note" id="channelCropNote">当前账号仅限星空助手通道，已直接展示通道 A 接入流程。</p>
   {% endif %}
   <div class="channel-switch{% if single_channel %} channel-switch-single{% endif %}" role="tablist" aria-label="接入通道"
        data-single="{{ '1' if single_channel else '0' }}">

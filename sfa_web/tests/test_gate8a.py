@@ -166,7 +166,8 @@ def test_index_auto_starts_tunnel_and_handles_backpress_and_theme():
     assert "private async applyTheme(name: string): Promise<void>" in src
     assert "private async toggleTheme(): Promise<void>" in src
     assert "onToggleTheme: () => { this.toggleTheme(); }," in src
-    assert ".backgroundColor(Color2.bar)" in src
+    # Gate 16B：底栏改为严格跟随 App 主题的半透明底色 token（不再用跟随系统的 BlurStyle）
+    assert ".backgroundColor(Color2.tabBarBg)" in src
     assert "themeKey" in src
 
 

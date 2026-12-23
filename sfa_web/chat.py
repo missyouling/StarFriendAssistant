@@ -41,6 +41,10 @@ from . import (
 GLOBAL_ROOM = "group:global"
 DM_PREFIX = "dm:"
 TREE_PREFIX = "group:tree:"
+# Gate 16B：总群本地智能助手「星空小助手」只读机器人身份（sender_id = 0，不占用 users 表）
+BOT_USER_ID = 0
+BOT_NICKNAME = "星空小助手"
+BOT_AVATAR_SEED = "bot"
 MAX_TEXT_LEN = 2000
 # Gate 14I：单图上限改为系统设置可调（1~10MB，默认 5MB）；上传仍保留硬上限兜底
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -595,6 +599,13 @@ def _parse_mentions(raw: Any) -> list[int]:
     return out
 
 
+def _sender_profile(sender_id: int, row: dict[str, Any] | None) -> tuple[str, str]:
+    """发送者昵称与头像 seed（Gate 16B：sender_id=0 为系统智能助手）。"""
+    if int(sender_id or 0) == BOT_USER_ID:
+        return BOT_NICKNAME, BOT_AVATAR_SEED
+    return _nickname(row), avatar.seed_for(row)
+
+
 def _quote_summary(row: dict[str, Any]) -> str:
     if int(row.get("deleted") or 0):
         return "原消息已撤回"
@@ -612,14 +623,16 @@ def _reply_payload(room_key: str, reply_to: int, viewer: dict[str, Any]) -> dict
     row = db.q1("SELECT * FROM chat_messages WHERE id = ?", (target,))
     if not row or str(row.get("room_key") or "") != str(room_key):
         return None
-    sender = db.q1("SELECT id, nickname, role FROM users WHERE id = ?",
-                   (int(row.get("sender_id") or 0),))
+    sender_id = int(row.get("sender_id") or 0)
+    sender = db.q1("SELECT id, nickname, role FROM users WHERE id = ?", (sender_id,))
+    sender_name, sender_seed = _sender_profile(sender_id, sender)
     deleted = bool(int(row.get("deleted") or 0))
     return {
         "id": target,
-        "sender_id": int(row.get("sender_id") or 0),
-        "sender_nickname": _nickname(sender),
-        "sender_avatar_seed": avatar.seed_for(sender),
+        "sender_id": sender_id,
+        "sender_nickname": sender_name,
+        "sender_is_bot": sender_id == BOT_USER_ID,
+        "sender_avatar_seed": sender_seed,
         "summary": _quote_summary(row),
         "deleted": deleted,
         "is_self": int(row.get("sender_id") or 0) == int(viewer.get("id") or 0),
@@ -629,9 +642,11 @@ def _reply_payload(room_key: str, reply_to: int, viewer: dict[str, Any]) -> dict
 def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
     uid = int(user["id"])
     sender_id = int(row.get("sender_id") or 0)
-    sender = db.q1("SELECT id, nickname, role, banned_until FROM users WHERE id = ?", (sender_id,))
-    name = _nickname(sender)
-    is_admin = str((sender or {}).get("role") or "") == "admin"
+    is_bot = sender_id == BOT_USER_ID
+    sender = None if is_bot else db.q1(
+        "SELECT id, nickname, role, banned_until FROM users WHERE id = ?", (sender_id,))
+    name, sender_seed = _sender_profile(sender_id, sender)
+    is_admin = (not is_bot) and str((sender or {}).get("role") or "") == "admin"
     deleted = bool(int(row.get("deleted") or 0))
     reply_to = int(row.get("reply_to_msg_id") or 0)
     reply = _reply_payload(str(row.get("room_key") or ""), reply_to, user) if reply_to else None
@@ -642,9 +657,10 @@ def _message_dict(row: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
         "sender_id": sender_id,
         "sender_nickname": name,
         "sender_is_admin": is_admin,
+        "sender_is_bot": is_bot,
         "sender_avatar_hue": avatar_hue(name),
         "sender_avatar_initial": name[:1],
-        "sender_avatar_seed": avatar.seed_for(sender),
+        "sender_avatar_seed": sender_seed,
         "is_self": sender_id == uid,
         "msg_type": "text" if deleted else str(row.get("msg_type") or "text"),
         "content": "" if deleted else str(row.get("content") or ""),
@@ -763,6 +779,11 @@ def send_message(user: dict[str, Any], room_key: str, *, msg_type: str = "text",
     # 发送者自动已读
     mark_read(user, room_key, int(msg_id))
     return _message_dict(row or {}, user)
+
+
+def bot_message(row: dict[str, Any]) -> dict[str, Any]:
+    """Gate 16B：序列化机器人消息（广播用；viewer 使用不存在的负数 id 保证 is_self=False）。"""
+    return _message_dict(row, {"id": -1})
 
 
 def delete_message(admin_user: dict[str, Any], msg_id: int) -> dict[str, Any]:

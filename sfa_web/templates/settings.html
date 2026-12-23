@@ -82,30 +82,6 @@
       </div>
     </div>
 
-    {# 抽屉 ② 我的专属邀请码（普通用户强制锁定 FRP 通道） #}
-    <div class="settings-card drawer" id="personalInviteCard" data-drawer="personal">
-      <div class="drawer-head" data-drawer-toggle="personal" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="personalBody">
-        <h3>我的专属邀请码</h3>
-        <span class="drawer-summary" id="personalInviteSummary">点击展开专属邀请码</span>
-        <span class="badge" id="personalInviteBadge">读取中…</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="personal" aria-expanded="false">
-          <span data-drawer-label="personal">展开</span>
-          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
-          </svg>
-        </button>
-      </div>
-      <div class="drawer-body" id="personalBody" hidden>
-        <p class="settings-card-desc">每人 1 枚一次性专属邀请码；通过该邀请码注册的新账号仅限使用 <b>FRP 助手通道（通道 B）</b>。</p>
-        <div class="personal-invite-row">
-          <code class="personal-invite-code mono" id="personalInviteCode">—</code>
-          <span class="badge" id="personalInviteChannel">FRP助手</span>
-          <button class="btn ghost sm" type="button" id="btnCopyPersonalInvite">复制</button>
-        </div>
-      </div>
-    </div>
-
     {# 抽屉 ③ 调试连接 #}
     <div class="settings-card drawer" id="debugCard" data-drawer="debug">
       <div class="drawer-head" data-drawer-toggle="debug" role="button" tabindex="0"
@@ -563,11 +539,6 @@
                  class="mono" placeholder="20">
         </div>
         <div class="settings-field">
-          <label for="a-donate-url">赞赏码图片 URL</label>
-          <input id="a-donate-url" type="url" placeholder="https://… 或 /static/…"
-                 spellcheck="false" autocomplete="off">
-        </div>
-        <div class="settings-field">
           <label for="a-device-busy-defer">手机使用中避让间隔（30~1800 秒）</label>
           <input id="a-device-busy-defer" type="number" min="30" max="1800" step="1"
                  class="mono" placeholder="180">
@@ -885,6 +856,12 @@
             <p>请勿粘贴来源不明的代码，避免样式错乱或安全风险；建议修改后新开窗口预览效果。系统会强制移除 &lt;script&gt;、&lt;iframe&gt;、javascript: 与 on* 事件属性。</p>
           </div>
         </div>
+        {# Gate 16B：赞赏码配置移入站点页脚（位于自定义页脚上方，字段与保存逻辑保持兼容） #}
+        <div class="settings-field">
+          <label for="a-donate-url">赞赏码图片 URL</label>
+          <input id="a-donate-url" type="url" placeholder="https://… 或 /static/…"
+                 spellcheck="false" autocomplete="off">
+        </div>
         <div class="settings-field">
           <label for="a-footer-text">自定义页脚（HTML + CSS）</label>
           <textarea id="a-footer-text" rows="8" maxlength="8000" spellcheck="false"
@@ -1015,6 +992,69 @@
             <span class="hint" id="imageModerationTestResult" role="status" aria-live="polite"></span>
           </div>
         </section>
+      </div>
+    </div>
+
+    {# Gate 16B：总群智能助手「星空小助手」（本地知识库 + 复用视觉模型主备；沿用极简折叠抽屉） #}
+    <div class="settings-card drawer" id="chatBotBlock" data-drawer="chatbot">
+      <div class="drawer-head" data-drawer-toggle="chatbot" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="chatbotBody">
+        <h3>总群智能助手</h3>
+        <span class="drawer-summary" id="chatBotSummary">读取中…</span>
+        <span class="badge" id="chatBotBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="chatbot" aria-expanded="false">
+          <span data-drawer-label="chatbot">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="chatbotBody" hidden>
+        <div class="settings-rows">
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">启用总群智能助手</span>
+            </span>
+            <label class="toggle" for="a-chat-bot-enabled">
+              <input type="checkbox" id="a-chat-bot-enabled" checked>
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">新成员入群欢迎语</span>
+            </span>
+            <label class="toggle" for="a-chat-bot-welcome">
+              <input type="checkbox" id="a-chat-bot-welcome" checked>
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">自动响应求助问句</span>
+            </span>
+            <label class="toggle" for="a-chat-bot-auto">
+              <input type="checkbox" id="a-chat-bot-auto">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="settings-grid two">
+          <div class="settings-field">
+            <label for="a-chat-bot-cooldown">单用户冷却（秒）</label>
+            <input id="a-chat-bot-cooldown" type="number" min="0" max="3600" step="1"
+                   class="mono" placeholder="30">
+          </div>
+          <div class="settings-field">
+            <label for="a-chat-bot-daily">全群每日上限（次）</label>
+            <input id="a-chat-bot-daily" type="number" min="0" max="100000" step="1"
+                   class="mono" placeholder="200">
+          </div>
+        </div>
+        <div class="chatbot-meta">
+          <div class="meta"><span>复用模型</span><span class="mono" id="chatBotModel">—</span></div>
+          <div class="meta"><span>今日已调用</span><span class="mono" id="chatBotToday">0 次</span></div>
+        </div>
       </div>
     </div>
   </section>

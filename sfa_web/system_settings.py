@@ -107,6 +107,15 @@ DEFAULTS: dict[str, Any] = {
     "vision_fallback_last_status": "",
     "vision_fallback_last_latency_ms": "",
     "vision_fallback_last_tested_at": "",
+    # Gate 16B：总群本地智能助手「星空小助手」（开关 / 欢迎语 / 自动响应求助问句 / 冷却 / 每日上限）
+    "chat_bot_enabled": True,
+    "chat_bot_welcome_enabled": True,
+    "chat_bot_auto_reply_enabled": False,
+    "chat_bot_cooldown_seconds": 30,
+    "chat_bot_daily_limit": 200,
+    # 内部计数（服务端自动写入，不接受外部 PATCH）
+    "chat_bot_daily_date": "",
+    "chat_bot_daily_count": 0,
     # Gate 14I：聊天防刷屏 / 上传校验 / 内容安全（默认值即安全兜底）
     "chat_rate_text_10s": 5,
     "chat_rate_text_min": 20,
@@ -155,7 +164,8 @@ BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_ena
              "cf_monitor_enabled", "s3_enabled", "s3_path_style",
              "maintenance_enabled", "maintenance_exempt_admin_device",
              "vision_fallback_enabled", "device_user_busy_defer_enabled",
-             "chat_sensitive_enabled", "chat_image_moderation_enabled"}
+             "chat_sensitive_enabled", "chat_image_moderation_enabled",
+             "chat_bot_enabled", "chat_bot_welcome_enabled", "chat_bot_auto_reply_enabled"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
     "vision_fallback_timeout": (5, 120),
@@ -166,11 +176,14 @@ INT_RANGES: dict[str, tuple[int, int]] = {
     "chat_image_max_mb": (1, 10),
     "smtp_port": (1, 65535),
     "max_parallel_tasks": (1, 50),
+    "chat_bot_cooldown_seconds": (0, 3600),
+    "chat_bot_daily_limit": (0, 100000),
 }
 # Gate 13B：由服务端自动写入、不接受外部直接提交的字段
 INTERNAL_KEYS = {"agc_verified_at", "vlm_last_status", "vlm_last_latency_ms",
                  "vlm_last_tested_at", "vision_fallback_last_status",
-                 "vision_fallback_last_latency_ms", "vision_fallback_last_tested_at"}
+                 "vision_fallback_last_latency_ms", "vision_fallback_last_tested_at",
+                 "chat_bot_daily_date", "chat_bot_daily_count"}
 # Gate 14B：S3 供应商预设键（与 s3_storage.PROVIDER_PRESETS 保持一致）
 S3_PROVIDERS = ("bitiful", "qiniu", "cos", "oss", "r2", "custom")
 # 修改这些 AGC 关键凭据时清零 agc_verified_at（需重新测试/查询 Profile 后才可开通道 A 邀请码）
@@ -417,6 +430,18 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
         eff.get("chat_image_moderation_enabled")
         and (str(eff.get("chat_image_moderation_mode") or "vlm") == "vlm"
              or bool(str(eff.get("chat_nsfw_base_url") or "").strip())))
+    # Gate 16B：总群智能助手状态（复用模型 / 今日已调用次数 / 就绪标记）
+    try:
+        if str(eff.get("chat_bot_daily_date") or "") == time.strftime("%Y-%m-%d"):
+            today_used = max(0, int(eff.get("chat_bot_daily_count") or 0))
+        else:
+            today_used = 0
+    except (TypeError, ValueError):
+        today_used = 0
+    safe["chat_bot_today_used"] = today_used
+    endpoint = cloud_model_endpoint()
+    safe["chat_bot_model"] = str(endpoint.get("model") or "") if endpoint else ""
+    safe["chat_bot_ready"] = bool(endpoint is not None)
     return safe
 
 

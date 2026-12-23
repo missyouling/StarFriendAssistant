@@ -111,6 +111,8 @@ export struct ChatRoomPage {
   @State private amAdmin: boolean = false;
   @State private nearBottom: boolean = true;
   @State private offlineHint: string = '';
+  /** Gate 16B：消息列表区域高度（软键盘弹起 RESIZE 时变化 → 自动锚定底部最新一条）。 */
+  @State private listHeight: number = 0;
 
   private alive: boolean = true;
   private loadedRoom: string = '';
@@ -280,6 +282,8 @@ export struct ChatRoomPage {
   }
 
   private scrollToBottom(): void {
+    // Gate 16B：40ms 首帧滚动 + 220ms 二次兜底（覆盖软键盘 RESIZE 动画与消息气泡异步布局），
+    // 确保发完消息 / 进入会话 / 键盘弹起后始终紧贴输入栏上方可见。
     setTimeout(() => {
       try {
         this.scroller.scrollEdge(Edge.Bottom);
@@ -287,6 +291,25 @@ export struct ChatRoomPage {
         // 列表尚未布局完成时忽略
       }
     }, 40);
+    setTimeout(() => {
+      try {
+        this.scroller.scrollEdge(Edge.Bottom);
+      } catch (error) {
+        // 列表尚未布局完成时忽略
+      }
+    }, 220);
+  }
+
+  /** Gate 16B：列表区域尺寸变化（软键盘弹起 / 收起）时，若原本在底部则重新锚定最新消息。 */
+  private onListAreaChange(newHeight: number): void {
+    if (newHeight <= 0) {
+      return;
+    }
+    const changed: boolean = this.listHeight > 0 && Math.abs(newHeight - this.listHeight) > 1;
+    this.listHeight = newHeight;
+    if (changed && (this.nearBottom || this.newCount === 0)) {
+      this.scrollToBottom();
+    }
   }
 
   private onScrollToBottomTap(): void {
@@ -511,8 +534,10 @@ export struct ChatRoomPage {
         }
         Column({ space: 3 }) {
           if (!msg.is_self && this.roomKind !== 'dm') {
-            Text(msg.sender_avatar_initial.length > 0 && msg.sender_is_admin
-              ? msg.sender_nickname + ' · 管理员' : msg.sender_nickname)
+            Text(msg.sender_is_bot
+              ? msg.sender_nickname + ' · 助手'
+              : (msg.sender_avatar_initial.length > 0 && msg.sender_is_admin
+                ? msg.sender_nickname + ' · 管理员' : msg.sender_nickname))
               .fontSize(Type.micro)
               .fontColor(Color2.labelTertiary)
               .maxLines(1)
@@ -932,6 +957,9 @@ export struct ChatRoomPage {
         .width('100%')
         .layoutWeight(1)
         .backgroundColor(Color2.canvas)
+        .onAreaChange((oldValue: Area, newValue: Area): void => {
+          this.onListAreaChange(Number(newValue.height));
+        })
 
         // 输入区
         if (this.muted) {

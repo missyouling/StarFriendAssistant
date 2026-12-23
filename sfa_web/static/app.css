@@ -4200,7 +4200,9 @@ a.btn:hover { text-decoration: none; }
 }
 
 /* 连接向导单通道裁剪（Gate 14B） */
-.channel-switch-single { grid-template-columns: minmax(0, 1fr); max-width: 560px; }
+/* Gate 16B：单通道全宽自适应 —— 卡片占满整行，消除右侧大片空白 */
+.channel-switch-single { grid-template-columns: minmax(0, 1fr); max-width: none; width: 100%; }
+.channel-switch-single .channel-option { grid-column: 1 / -1; width: 100%; }
 .channel-crop-note {
   margin: 0;
   padding: 9px 14px;
@@ -5648,3 +5650,146 @@ body.maint-body {
 
 .chat-clear-btn { color: var(--danger); }
 .chat-clear-btn:hover { background: var(--danger-soft); }
+
+/* ==========================================================================
+   Gate 16B：智能助手徽章 / 专属邀请码胶囊 / 移动端紧凑顶栏 / 连接向导适配
+   ========================================================================== */
+.chat-bot-tag {
+  flex: none;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+  margin-left: 4px;
+}
+.chat-sender-bot { color: var(--accent); font-weight: 600; }
+.chat-avatar-bot { cursor: default; }
+
+.invite-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 980px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  transition: background-color .16s ease, transform .12s ease;
+}
+.invite-chip-btn:hover { background: var(--accent-soft); filter: brightness(1.06); }
+.invite-chip-btn:active { transform: scale(.98); }
+.invite-chip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.invite-chip-text { overflow: hidden; text-overflow: ellipsis; }
+.invite-chip-btn.used,
+.invite-chip-btn:disabled {
+  cursor: default;
+  color: var(--label-tertiary);
+  background: var(--surface-sunken);
+  border-color: var(--divider);
+}
+
+.chatbot-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+}
+
+/* 手机 / 平板窄屏（<=960px）：Apple 风格紧凑单行顶栏 + 横向可滚动胶囊导航，
+   首屏 85%+ 空间留给业务正文（不再把桌面 8 行竖向侧栏堆在顶部） */
+@media (max-width: 960px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: none;
+    padding: 0 12px var(--s8);
+    gap: 12px;
+  }
+  .rail {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    margin: 0 -12px;
+    padding: 8px 12px;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    border-radius: 0 0 16px 16px;
+    border-top: 0;
+    border-left: 0;
+    border-right: 0;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .10);
+  }
+  .rail .brand {
+    border: 0;
+    padding: 0 4px 0 0;
+    margin: 0;
+    flex: none;
+    font-size: 13.5px;
+    gap: 6px;
+  }
+  .rail .brand .brand-logo { width: 24px; height: 24px; border-radius: 7px; }
+  .rail-nav {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 2px 2px;
+  }
+  .rail-nav::-webkit-scrollbar { display: none; }
+  .rail a {
+    flex: none;
+    white-space: nowrap;
+    padding: 6px 12px;
+    border-radius: 980px;
+    font-size: 12.5px;
+    background: var(--surface-sunken);
+    border: 1px solid transparent;
+  }
+  .rail a.on { background: var(--accent-soft); color: var(--accent); }
+  .rail a .tag { display: none; }
+  .rail-divider { display: none; }
+  .main { gap: 12px; }
+  .topbar { height: 40px; }
+  .topbar-title { font-size: 15px; }
+}
+
+/* 连接向导：移动端输入与按钮自适应换行，触控区 >= 40px */
+.flow-row .input { min-height: 40px; }
+.flow-row .btn { min-height: 40px; }
+.flow-step > .btn { min-height: 40px; }
+@media (max-width: 640px) {
+  .channel-panel .btn,
+  .flow-row .btn,
+  .flow-step > .btn { min-height: 42px; }
+  .flow-step { flex-wrap: wrap; row-gap: 8px; }
+  .flow-step .flow-main { flex: 1 1 calc(100% - 38px); }
+  .flow-step > .btn { width: 100%; margin-top: 0; }
+  .flow-row { align-items: stretch; }
+  .flow-row .input,
+  .flow-row .btn { flex: 1 1 100%; width: 100%; }
+  .frp-result-row .btn { flex: 1 1 calc(50% - 4px); }
+  .prep-bar { gap: 8px; padding: 10px 12px; }
+  .prep-chip { height: 30px; padding: 0 10px; font-size: 12px; }
+  .channel-crop-note { padding: 8px 12px; font-size: 12px; line-height: 1.5; }
+}

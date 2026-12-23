@@ -99,8 +99,8 @@ def test_keepalive_stop_and_partial_switch_cleanup():
 
 def test_version_0_2_9_and_manual_synced():
     app = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionCode": 1000023' in app
-    assert '"versionName": "0.2.22"' in app
+    assert '"versionCode": 1000024' in app
+    assert '"versionName": "0.2.23"' in app
     doc = _text(ROOT / "docs" / "manual" / "01-连接与保活.md")
     for token in ("Gate 8G", "STREAM_USAGE_GAME", "CONCURRENCY_MIX_WITH_OTHERS",
                   "AVSession", "不打断", "INTERRUPT_HINT_RESUME", "deactivateAudioSession",

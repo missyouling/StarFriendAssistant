@@ -16,7 +16,20 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from .. import channels, config, db, features, maintenance, moderation, qr, store, tunnel, ui, user_settings
+from .. import (
+    admin,
+    channels,
+    config,
+    db,
+    features,
+    maintenance,
+    moderation,
+    qr,
+    store,
+    tunnel,
+    ui,
+    user_settings,
+)
 from . import deps
 from .links import apk_info
 
@@ -123,11 +136,16 @@ async def status_page(request: Request):
         cf_enabled = bool(cf_monitor.configured())
     except Exception:  # noqa: BLE001 - 配置读取异常时按未启用处理，绝不阻断状态页
         cf_enabled = False
+    try:
+        personal_invite = admin.personal_invite(int(user["id"]))
+    except Exception:  # noqa: BLE001 - 专属邀请码读取失败不影响状态页
+        personal_invite = {"code": "", "status": "active", "status_label": "未使用"}
     return ui.render(
         request,
         "status.html",
         user=user,
         device=device_row,
+        personal_invite=personal_invite,
         device_name=device_name,
         device_port=device_port,
         device_error=device_error,

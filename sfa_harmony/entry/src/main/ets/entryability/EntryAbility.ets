@@ -1,5 +1,5 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppLifecycle } from '../service/AppLifecycle';
 import { ChatNotifier } from '../service/ChatNotifier';
@@ -38,6 +38,8 @@ export default class EntryAbility extends UIAbility {
       }).catch((error: Object) => {
         hilog.warn(DOMAIN, TAG, 'setWindowSystemBarProperties skipped: %{public}s', String(error));
       });
+      // Gate 16B：软键盘弹起时压缩页面高度（RESIZE）而不是顶飞固定顶栏，聊天列表自动锚定底部
+      mainWindow.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'setWindowSystemBarProperties skipped: %{public}s', String(error));
     }

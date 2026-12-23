@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
@@ -154,6 +156,19 @@ async def register(request: Request):
         return fail(str(exc))
 
     user = db.q1("SELECT * FROM users WHERE id = ?", (user_id,))
+    # Gate 16B：新用户首次入群，由总群智能助手在星空交流总群发送欢迎语并实时广播
+    try:
+        from .. import chat
+        from ..services import chat_bot
+        from . import chat as chat_routes
+
+        welcome = await asyncio.to_thread(chat_bot.send_welcome, user)
+        if welcome:
+            await chat_routes.hub.broadcast_room(chat.GLOBAL_ROOM, {
+                "type": "message", "room_key": chat.GLOBAL_ROOM, "message": welcome})
+            await chat_routes.hub.broadcast_unread_all()
+    except Exception:  # noqa: BLE001 - 欢迎语失败绝不阻断注册
+        pass
     response = RedirectResponse("/app", status_code=303)
     deps.set_session(response, user)
     return response

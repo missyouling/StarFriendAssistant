@@ -382,11 +382,16 @@
     var self = !!msg.is_self;
     var deleted = !!msg.deleted;
     var adminTag = msg.sender_is_admin ? '<span class="chat-admin-tag">管理员</span>' : '';
+    // Gate 16B：总群智能助手「星空小助手」消息带轻量「助手」徽章，且头像 / 昵称不触发成员名片
+    var botTag = msg.sender_is_bot ? '<span class="chat-bot-tag">助手</span>' : '';
     var showName = !self && roomKind !== 'dm';
     var cardAttrs = ' data-card-user="' + Number(msg.sender_id) + '"';
     var nameHtml = showName
-      ? '<div class="chat-bubble-name"><button class="chat-sender" type="button"' + cardAttrs +
-        ' title="查看成员名片">' + esc(msg.sender_nickname || '') + adminTag + '</button></div>'
+      ? (msg.sender_is_bot
+        ? '<div class="chat-bubble-name"><span class="chat-sender chat-sender-bot">' +
+          esc(msg.sender_nickname || '星空小助手') + botTag + '</span></div>'
+        : '<div class="chat-bubble-name"><button class="chat-sender" type="button"' + cardAttrs +
+          ' title="查看成员名片">' + esc(msg.sender_nickname || '') + adminTag + '</button></div>')
       : '';
     var quote = deleted ? '' : quoteHtml(msg);
     var body = '';
@@ -406,9 +411,12 @@
       ? '<button class="chat-del-btn" type="button" data-del-msg="' + Number(msg.id) +
         '" title="撤回消息" aria-label="撤回消息">撤回</button>'
       : '';
-    var avatar = '<button class="chat-avatar-btn" type="button"' + cardAttrs +
-      ' title="查看成员名片" aria-label="查看成员名片">' +
-      avatarImg(msg.sender_avatar_seed, msg.sender_nickname) + '</button>';
+    var avatar = msg.sender_is_bot
+      ? '<span class="chat-avatar-btn chat-avatar-bot" aria-hidden="false">' +
+        avatarImg(msg.sender_avatar_seed, msg.sender_nickname) + '</span>'
+      : '<button class="chat-avatar-btn" type="button"' + cardAttrs +
+        ' title="查看成员名片" aria-label="查看成员名片">' +
+        avatarImg(msg.sender_avatar_seed, msg.sender_nickname) + '</button>';
     // DOM 顺序：对方 [头像][气泡][操作]；自己 row-reverse 下 [头像][气泡][操作] → 头像最右、气泡居中、操作在气泡左侧
     return out + '<div class="chat-msg' + (self ? ' self' : '') + '" data-msg-id="' + Number(msg.id) + '">' +
       avatar +

@@ -159,8 +159,8 @@ def test_version_0_2_17_and_zero_regression_baselines():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
     # Gate 13D：版本号随发版递增（当前 0.2.21 / 1000022）
-    assert app["app"]["versionCode"] == 1000023
-    assert app["app"]["versionName"] == "0.2.22"
+    assert app["app"]["versionCode"] == 1000024
+    assert app["app"]["versionName"] == "0.2.23"
     assert app["app"]["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
@@ -436,11 +436,10 @@ def test_logs_scrollbar_hidden_but_scroll_kept(client, helpers):
 def test_settings_notify_card_above_theme_card(client, helpers):
     _register(client, helpers, "g12c-order@example.com")
     html = client.get("/app/settings").text
-    # Gate 16A：移除后台保活与重连卡片；用户设置顺序为 账号与安全 → 专属邀请码 → 调试连接 → 邮件通知
-    assert "外观主题" not in html and "后台保活与重连" not in html
+    # Gate 16B：移除保活卡片与专属邀请码卡片；用户设置顺序为 账号与安全 → 调试连接 → 邮件通知
+    assert "外观主题" not in html and "后台保活与重连" not in html and "我的专属邀请码" not in html
     i_account = html.index('<h3>账号与安全</h3>')
-    i_personal = html.index('<h3>我的专属邀请码</h3>')
     i_dbg = html.index('<h3>调试连接')
     i_notify = html.index('<h3>邮件通知</h3>')
-    assert i_account < i_personal < i_dbg < i_notify
+    assert i_account < i_dbg < i_notify
     assert 'id="notifyCard"' in html

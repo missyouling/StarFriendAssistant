@@ -19,7 +19,7 @@ import json
 import urllib.parse
 from typing import Any
 
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
@@ -219,8 +219,27 @@ async def chat_messages(request: Request, room_key: str, before_id: int = 0, lim
     return ok(**payload)
 
 
+async def _run_chat_bot(user: dict[str, Any], room_key: str, message: dict[str, Any]) -> None:
+    """Gate 16B：后台运行总群智能助手（绝不影响正常聊天响应；失败静默忽略）。"""
+    if str(room_key) != chat.GLOBAL_ROOM:
+        return
+    try:
+        from ..services import chat_bot
+
+        reply = await asyncio.to_thread(chat_bot.maybe_reply, user, room_key, message)
+        if not reply:
+            return
+        bot_msg = await asyncio.to_thread(chat_bot.post_bot_message, room_key, reply)
+        await hub.broadcast_room(room_key, {"type": "message", "room_key": room_key,
+                                            "message": bot_msg})
+        await hub.broadcast_unread_all()
+    except Exception:  # noqa: BLE001 - 助手异常不影响聊天主流程
+        pass
+
+
 @router.post("/api/v1/chat/rooms/{room_key}/messages")
-async def chat_send(request: Request, room_key: str, body: MessageIn):
+async def chat_send(request: Request, room_key: str, body: MessageIn,
+                    background: BackgroundTasks):
     deps.browser_guard(request)
     user = deps.actor_user(request)
     key = _room_key(room_key)
@@ -243,6 +262,9 @@ async def chat_send(request: Request, room_key: str, body: MessageIn):
         return fail(str(exc), 429)
     await hub.broadcast_room(key, {"type": "message", "room_key": key, "message": message})
     await hub.broadcast_unread_all()
+    # Gate 16B：总群消息发送后，由后台任务判断并生成「星空小助手」回复（不阻塞响应）
+    if key == chat.GLOBAL_ROOM and str(body.msg_type or "text") == "text":
+        background.add_task(_run_chat_bot, user, key, message)
     return ok(message=message)
 
 

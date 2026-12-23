@@ -377,7 +377,8 @@ def test_settings_page_gate16a_structure_and_copy_cleanup(env, client):
     # 已配置状态收敛进 placeholder（静态初始 + JS 动态设置）
     assert 'id="a-smtp-pass"' in admin_panel
     js = _text(STATIC / "settings.js")
-    assert "已配置（留空保持不变）" in js and "已配置密码（留空保持不变）" in js
+    # Gate 16B：机密字段改为 `已配置：<掩码>（留空保持不变）` placeholder
+    assert "（留空保持不变）" in js and "已配置：" in js and "maskedPh" in js
     assert "输入密码或授权码" in js
 
     # ④ 视觉模型双卡片 + 编辑弹窗

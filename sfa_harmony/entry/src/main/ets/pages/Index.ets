@@ -618,8 +618,9 @@ struct Index {
             .height(56)
             .padding({ left: Space.x2, right: Space.x2 })
             .alignItems(VerticalAlign.Center)
-            .backgroundColor(Color2.bar)
-            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+            // Gate 16B：移除跟随系统浅色导致暗夜发灰的 BlurStyle，改为严格跟随 App 主题的半透明底色
+            // 暗夜 #F5141416 + 顶部 0.5vp #2C2C2E；晴昼 #F5FFFFFF + 顶部 0.5vp #E5E5EA
+            .backgroundColor(Color2.tabBarBg)
             .border({ width: { top: 0.5 }, color: Color2.barLine })
             .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
           }
@@ -722,14 +723,22 @@ struct Index {
 
   @Builder
   TabItem(index: number, kind: string, label: string) {
-    // Gate 15B：iOS 原生极简风 —— 去掉笨重矩形底块，仅以主题蓝高亮图标与 11fp Medium 文字。
+    // Gate 16B：4 个 Tab 等宽 layoutWeight(1)，内部严格水平 + 垂直居中；
+    // 图标固定 24vp×24vp 居中，红点角标叠层定位在右上角，绝不挤偏图标位置。
     Column({ space: 4 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
-        AppIcon({
-          kind: kind,
-          iconSize: 22,
-          color: this.tab === index ? Color2.accent : Color2.tabIdle,
-        })
+        Row() {
+          AppIcon({
+            kind: kind,
+            iconSize: 24,
+            color: this.tab === index ? Color2.accent : Color2.tabIdle,
+          })
+        }
+        .width(24)
+        .height(24)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+
         if (index === 2 && this.chatUnread > 0) {
           Text(this.chatUnread > 99 ? '99+' : this.chatUnread.toString())
             .fontSize(9)
@@ -744,8 +753,8 @@ struct Index {
             .offset({ x: 9, y: -5 })
         }
       }
-      .width(30)
-      .height(22)
+      .width(24)
+      .height(24)
 
       Text(label)
         .fontSize(11)
@@ -754,6 +763,7 @@ struct Index {
     }
     .layoutWeight(1)
     .height(52)
+    .alignItems(HorizontalAlign.Center)
     .justifyContent(FlexAlign.Center)
     .backgroundColor(Color.Transparent)
     .onClick(() => {

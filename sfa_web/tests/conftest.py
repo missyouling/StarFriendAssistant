@@ -19,14 +19,17 @@ CODE_RE = re.compile(r"\b(\d{6})\b")
 def reset_gate_guards():
     """Gate 14I：每个用例前后重置聊天限频滑动窗口与设备调试租约，避免跨用例串扰。"""
     from sfa_web import chat, chat_guard, device_guard
+    from sfa_web.services import chat_bot
 
     chat_guard.reset()
     device_guard.reset_leases()
     chat.reset_presence()
+    chat_bot.reset_state()
     yield
     chat_guard.reset()
     device_guard.reset_leases()
     chat.reset_presence()
+    chat_bot.reset_state()
 
 
 @pytest.fixture()
