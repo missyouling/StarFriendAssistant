@@ -406,7 +406,7 @@ input:not([type="checkbox"]):not([type="radio"]):focus, select:focus {
   outline: none;
   border-color: var(--accent);
   background-color: var(--surface-raised);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: none;
 }
 input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled { opacity: .55; cursor: not-allowed; }
 
@@ -1228,7 +1228,7 @@ button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); 
   color: var(--label);
   font-size: 13px;
 }
-.input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.input:focus { outline: none; border-color: var(--accent); box-shadow: none; }
 .udid-status {
   display: flex;
   align-items: center;
@@ -4152,7 +4152,7 @@ a.btn:hover { text-decoration: none; }
   -ms-overflow-style: none;
 }
 .chat-input-row textarea::-webkit-scrollbar { display: none; }
-.chat-input-row textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.chat-input-row textarea:focus { border-color: var(--accent); outline: none; box-shadow: none; }
 .chat-input-side {
   flex: none;
   display: flex;
@@ -4658,10 +4658,13 @@ code, kbd, pre, .mono { font-family: var(--font-mono); }
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+/* Gate 17C：文本类输入控件 :focus-visible 统一单线 1px 细框线（不再叠加 outline） */
 input:not([type="checkbox"]):not([type="radio"]):focus-visible,
 select:focus-visible, textarea:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+  outline: none;
+  outline-offset: 0;
+  border-color: var(--accent);
+  box-shadow: none;
 }
 
 /* ---------------------------------------------------------------- 3. 表面与卡片：纯白 + 轻阴影（去除磨砂灰蓝） */
@@ -4849,16 +4852,19 @@ textarea {
   font-size: 14px;
 }
 input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
+/* Gate 17C（永久设计规则）：文本类输入控件获得焦点时统一为单线 1px 细框线，
+   严禁叠加 outline-offset 或多层 box-shadow 形成双线框 / 粗光晕 */
 input:not([type="checkbox"]):not([type="radio"]):focus, select:focus, textarea:focus {
   outline: none;
-  border-color: var(--accent-fill);
+  border-color: var(--accent);
   background-color: var(--field-bg);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-fill) 16%, transparent);
+  box-shadow: none;
 }
 input:not([type="checkbox"]):not([type="radio"]):focus-visible,
 select:focus-visible, textarea:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: none;
 }
 /* 开关：Apple 风格蓝色填充轨道 + 白色圆钮 */
 .switch .track, .toggle .toggle-track { background: var(--seg-track); border-color: transparent; }
@@ -5001,8 +5007,9 @@ select:focus-visible, textarea:focus-visible {
   font-size: 14px;
 }
 .chat-input-row textarea:focus {
-  border-color: var(--accent-fill);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-fill) 16%, transparent);
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
 }
 .chat-composer { background: var(--surface-card); }
 .chat-msg.self .chat-quote { background: rgba(255, 255, 255, .18); border-left-color: rgba(255, 255, 255, .82); }
@@ -5637,6 +5644,9 @@ body.maint-body {
 .vlm-form[hidden] { display: none; }
 .vlm-model-row { display: flex; align-items: center; gap: 8px; }
 .vlm-model-row > input { flex: 1; min-width: 0; }
+/* Gate 17C：视觉模型弹窗单列铺满（Base URL / 模型各占整行），Combobox 与刷新按钮不折行 */
+.vlm-form .settings-field.span2 { grid-column: span 2; }
+.vlm-model-row .btn { flex: none; white-space: nowrap; }
 .vlm-model-hint { display: block; min-height: 16px; margin-top: 4px; font-size: 11px; }
 .vlm-modal-foot {
   display: flex;
@@ -5900,4 +5910,99 @@ body { min-height: 100vh; min-height: 100dvh; background: var(--canvas); }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+
+/* ==========================================================================
+   Gate 17C · Web UI 交互精修（invites 间距 / Combobox / 单线焦点兜底 / Tooltip）
+   ========================================================================== */
+/* 1) 邀请码管理页：KPI 网格与下方列表卡片统一 16px 垂直间距（单层 gap，无双倍叠加） */
+.invites-page { display: flex; flex-direction: column; gap: 16px; }
+
+/* 2) 视觉模型 Combobox（Apple 风格可搜索下拉，浮层挂 body 固定定位不被弹窗裁切） */
+.combo { position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
+.combo input.combo-input { padding-right: 36px; cursor: pointer; }
+.combo-arrow {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--label-tertiary);
+  cursor: pointer;
+  transition: background-color .16s ease, color .16s ease;
+}
+.combo-arrow:hover { background: var(--ctrl-bg-hover); color: var(--label); }
+.combo-arrow:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.combo-arrow svg { transition: transform .18s ease; }
+.combo.open .combo-arrow svg { transform: rotate(180deg); }
+.combo-list {
+  position: fixed;
+  z-index: 260;
+  min-width: 220px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+}
+.combo-list[hidden] { display: none; }
+.combo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--label);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+.combo-item:hover,
+.combo-item.active { background: var(--ctrl-bg); }
+.combo-item.on { color: var(--accent); }
+.combo-item .combo-check { flex: none; width: 14px; height: 14px; opacity: 0; }
+.combo-item.on .combo-check { opacity: 1; }
+.combo-empty {
+  padding: 8px 10px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+
+/* 3) 设置页 ? 帮助图标：即时 Tooltip（hover + 键盘 focus，role=tooltip 无障碍） */
+.env-q:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.q-tip { z-index: 300; }
+
+/* 4) 单线细焦点框最终兜底：任何文本类输入控件不得出现 outline / 多层光晕 */
+input:not([type="checkbox"]):not([type="radio"]):focus,
+input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+select:focus, select:focus-visible,
+textarea:focus, textarea:focus-visible,
+.combo input.combo-input:focus,
+.combo input.combo-input:focus-visible {
+  outline: none;
+  outline-width: 0;
+  outline-offset: 0;
+  box-shadow: none;
+  border-color: var(--accent);
 }

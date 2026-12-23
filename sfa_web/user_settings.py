@@ -2,6 +2,7 @@
 
 字段：adb_host / adb_port / keep_alive_audio / keep_alive_location / auto_reconnect / theme /
 show_onboarding_nav（Gate 14D：侧边栏是否显示「连接向导」，默认 true）。
+show_invites_nav（Gate 17C：管理员侧边栏是否显示「邀请码管理」，默认 true）。
 存储：`user_settings(user_id, value_json, revision, updated_by, updated_at)`；
 写入采用字段级合并 + LWW（revision 单调递增，不因旧 expected_revision 拒绝），
 事件广播由调用方通过 EventBus 发出 `user_settings_updated`（带 client_id 防回环）。
@@ -35,11 +36,13 @@ DEFAULTS: dict[str, Any] = {
     "show_onboarding_nav": True,
     # Gate 14I：界面显示 —— 侧边栏是否显示「使用手册」（默认显示；关闭后仍可直连 /manual 与页脚入口）
     "show_manual_nav": True,
+    # Gate 17C：界面显示 —— 管理员侧边栏是否显示「邀请码管理」（默认显示；关闭后仍可直连 /app/invites）
+    "show_invites_nav": True,
 }
 BOOL_KEYS = {
     "keep_alive_audio", "keep_alive_location", "auto_reconnect",
     "notify_task_report", "notify_tunnel_offline", "notify_tunnel_online", "notify_task_error",
-    "notify_maintenance", "show_onboarding_nav", "show_manual_nav",
+    "notify_maintenance", "show_onboarding_nav", "show_manual_nav", "show_invites_nav",
 }
 # Gate 13A：推送频率与离线告警阈值白名单
 NOTIFY_FREQUENCIES = {"instant", "hourly", "daily"}
@@ -234,6 +237,16 @@ def show_manual_nav(user_id: int | None) -> bool:
         return True
     try:
         return bool(get(int(user_id))["settings"].get("show_manual_nav", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def show_invites_nav(user_id: int | None) -> bool:
+    """Gate 17C：管理员侧边栏是否显示「邀请码管理」（默认 True；读取失败按默认显示）。"""
+    if not user_id:
+        return True
+    try:
+        return bool(get(int(user_id))["settings"].get("show_invites_nav", True))
     except Exception:  # noqa: BLE001
         return True
 

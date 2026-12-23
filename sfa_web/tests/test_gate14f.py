@@ -167,14 +167,14 @@ def test_pill_button_system_and_focus_ring():
 def test_inputs_segmented_nav_and_cards():
     css = _static("app.css")
     gate = css[css.index("Gate 14F · Apple 设计语言"):]
-    # 输入框 / 下拉：纯白底 + #D2D2D7 细边 + 10px 圆角 + 聚焦蓝边与柔和光圈
+    # 输入框 / 下拉：纯白底 + #D2D2D7 细边 + 10px 圆角 + Gate 17C 单线 1px 细焦点框
     field = _block(gate, 'input:not([type="checkbox"]):not([type="radio"]), select {')
     assert "background-color: var(--field-bg)" in field
     assert "border: 1px solid var(--line-strong)" in field
     assert "border-radius: 10px" in field
     focus_blk = gate[gate.index("input:not([type=\"checkbox\"]):not([type=\"radio\"]):focus, select:focus, textarea:focus {"):]
-    assert "border-color: var(--accent-fill)" in focus_blk[:400]
-    assert "box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-fill) 16%, transparent)" in focus_blk[:500]
+    assert "border-color: var(--accent)" in focus_blk[:400]
+    assert "outline: none" in focus_blk[:400] and "box-shadow: none" in focus_blk[:400]
     # 分段 Tab：胶囊轨道 + 白色滑块 + 清晰选中字
     seg = _block(gate, ".settings-tabs, .cf-range-pills {")
     assert "background: var(--seg-track)" in seg and "border-radius: var(--r-pill)" in seg

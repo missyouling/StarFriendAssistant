@@ -50,8 +50,10 @@
       {% if user.role == 'admin' %}
       {# Gate 14D：仅管理员可见的「用户管理」；「聊天交流」位于「用户管理」下方、运行日志正上方 #}
       <a href="/app/users" {% if active == 'users' %}class="on" aria-current="page"{% endif %}>用户管理</a>
-      {# Gate 17A：邀请码管理从设置页移出，成为管理员一级入口 #}
-      <a href="/app/invites" {% if active == 'invites' %}class="on" aria-current="page"{% endif %}>邀请码管理</a>
+      {# Gate 17A：邀请码管理从设置页移出，成为管理员一级入口；Gate 17C：支持个人偏好隐藏（仍可直连） #}
+      {% if show_invites_nav is not defined or show_invites_nav %}
+      <a href="/app/invites" id="railInvitesLink" {% if active == 'invites' %}class="on" aria-current="page"{% endif %}>邀请码管理</a>
+      {% endif %}
       {% endif %}
       {# Gate 14B：聊天交流（实时未读总数红点） #}
       <a href="/app/chat" id="railChatLink" {% if active == 'chat' %}class="on" aria-current="page"{% endif %}>聊天交流<span class="chat-unread" id="railChatUnread" hidden>0</span></a>

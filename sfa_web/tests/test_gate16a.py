@@ -402,7 +402,8 @@ def test_settings_page_gate16a_structure_and_copy_cleanup(env, client):
     # 无裸原生按钮样式（弹窗内按钮全部带 btn class）
     modal = html[html.index('id="vlmModal"'):html.index('id="maintStartModal"')]
     for btn in re.findall(r"<button[^>]*>", modal):
-        assert ('class="btn' in btn or 'class="modal-close"' in btn), f"弹窗存在无样式按钮：{btn}"
+        assert ('class="btn' in btn or 'class="modal-close"' in btn
+                or 'class="combo-arrow"' in btn), f"弹窗存在无样式按钮：{btn}"
 
 
 def test_settings_js_invite_auto_copy_and_chat_clear_ui():

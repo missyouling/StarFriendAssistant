@@ -39,6 +39,8 @@ def render(request: Request, name: str, *, status_code: int = 200, **context: An
     payload.setdefault("custom_footer_html", _custom_footer_html())
     # Gate 14I：侧边栏「使用手册」显示开关（个人偏好，默认显示）
     payload.setdefault("show_manual_nav", _show_manual_nav(request))
+    # Gate 17C：侧边栏「邀请码管理」显示开关（仅管理员菜单，个人偏好默认显示）
+    payload.setdefault("show_invites_nav", _show_invites_nav(request))
     # Gate 13C：维护模式状态（管理员顶部琥珀色横幅 / 设置页系统维护抽屉使用）
     payload.setdefault("maintenance", _maintenance_state())
     # Gate 14A：封禁页倒计时校准用服务端当前时间
@@ -140,6 +142,19 @@ def _custom_footer_html() -> str:
         return footer_html.sanitize_footer_html(raw)
     except Exception:  # noqa: BLE001 - 渲染不能因设置读取失败而崩
         return ""
+
+
+def _show_invites_nav(request: Request) -> bool:
+    """Gate 17C：管理员侧边栏「邀请码管理」开关（普通用户无该菜单，固定返回 True）。"""
+    try:
+        from . import user_settings
+        from .routes import deps
+        user = deps.current_user(request)
+        if not user or str(user.get("role") or "") != "admin":
+            return True
+        return user_settings.show_invites_nav(int(user["id"]))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _show_manual_nav(request: Request) -> bool:

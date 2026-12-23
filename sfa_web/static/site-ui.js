@@ -175,7 +175,8 @@
 
   function tipTarget(node) {
     if (!node || !node.closest) { return null; }
-    var q = node.closest('.q[data-tip], .q[title]');
+    // Gate 17C：任何带 data-tip 的帮助图标（含 .env-q）共用同一套 Apple 风格即时 Tooltip
+    var q = node.closest('[data-tip], .q[title]');
     if (!q) { return null; }
     var text = q.getAttribute('data-tip') || q.getAttribute('title') || '';
     if (!text) { return null; }

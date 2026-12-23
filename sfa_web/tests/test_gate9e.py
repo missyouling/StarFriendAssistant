@@ -216,7 +216,7 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     toggle_rows = re.findall(r'<label class="toggle" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-reconnect",
-        "u-show-onboarding", "u-show-manual",
+        "u-show-onboarding", "u-show-manual", "u-show-invites",
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
@@ -230,8 +230,8 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         # 数据与审核 Tab
         "a-s3-enabled", "a-s3-path-style", "a-chat-sensitive", "a-chat-mod-enabled",
     ], toggle_rows
-    # Gate 17A：账号 8 个 + 站点 5 个 + 能力接入 7 个 + 数据与审核 4 个 = 24 个 Toggle Switch
-    assert html.count('class="toggle"') == 24
+    # Gate 17A/17C：账号 9 个（+管理员专属邀请码管理）+ 站点 5 个 + 能力接入 7 个 + 数据与审核 4 个 = 25 个 Toggle Switch
+    assert html.count('class="toggle"') == 25
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

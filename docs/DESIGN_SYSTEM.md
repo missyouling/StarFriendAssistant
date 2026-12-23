@@ -129,16 +129,25 @@
 | 开始种植 CTA | `.btn.start` | 实心绿 `--ok-fill` + 白字 | 同浅色 |
 | 紧凑尺寸 | `.btn.sm` | `padding: 6px 14px; font-size: 13px` | — |
 
-- **统一焦点环**：`:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }`（按钮 / 链接 / 输入框 / 分段项 / 头像按钮）。
+- **统一焦点环**：`:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }` 仅用于**非输入类交互控件**（按钮 / 链接 / 分段项 / Tab / 开关 / 头像按钮）；**文本类输入控件一律走下方 4.1.1 的单线细框线规则，严禁叠加 outline 双线框**。
 - 常规尺寸 `padding: 9px 20px`；图标按钮 `.icon-btn` 为圆形 32px；`.user-more-btn` 圆形 30px。
 - 禁用的通栏推送按钮（`.release-btn.is-muted / :disabled`）必须保持中性底，不得被主按钮蓝覆盖。
 
 ### 4.1 输入框 / 下拉 / 开关
 
 - 输入框、`select`、`textarea`：`background-color: var(--field-bg)`（纯白 / `#2C2C2E`）+ `1px solid var(--line-strong)` + `border-radius: 10px`；文字 `var(--label)`。
-- 聚焦态：边框 `var(--accent-fill)` + 光圈 `0 0 0 3px color-mix(in srgb, var(--accent-fill) 16%, transparent)`。
+- 聚焦态（Gate 17C 起强制）：**单线 1px 细框线** —— `border-color: var(--accent)` + `outline: none` + `box-shadow: none`（详见 4.1.1）。
 - 开关：轨道 `--seg-track`，选中 `#0071E3`，圆钮纯白带 1px 轻影。
 - `select` 需用 `background-color` 而非 `background` 简写，避免抹掉原生下拉箭头。
+
+### 4.1.1 输入控件焦点硬性规则（Gate 17C 永久固化）
+
+> **所有文本类输入控件（`input`、`textarea`、`select` 及自定义组合框输入）获得焦点（`:focus` / `:focus-visible`）时，必须使用单线细框线（`border: 1px solid var(--accent)`，同时设置 `outline: none; box-shadow: none`），严禁叠加 `outline-offset` 或多层 `box-shadow` 形成双线框 / 粗光晕；非输入类交互控件（按钮、链接、Tab、开关）仍保留可访问的 `:focus-visible` 焦点指示。**
+
+- 落地位置：`static/app.css` 末尾「Gate 17C」段统一收口 `input:not([type="checkbox"]):not([type="radio"]):focus`、`select:focus`、`textarea:focus` 与对应 `:focus-visible`；聊天输入框、`.input`、Combobox（`.combo-input`）等局部规则同步对齐。
+- 认证门面 `static/auth.css`：`.auth-input:focus` / `.auth-input:focus-visible` 同样为单线 1px 细框线，不再叠加 `outline` 或 `0 0 0 3px` 光晕。
+- 允许保留的例外：颜色/背景按钮/卡片等**非文本控件**的 `:focus-visible` 外框；复选框图标自身的 `:focus-visible` 轨道指示。
+- 新增组件自检：任何新的输入控件必须复用上述规则，不得再写 `outline: 2px solid` + `outline-offset` 的输入框焦点样式。
 
 ### 4.2 Apple 分段控件
 
@@ -180,6 +189,7 @@
 - [ ] 是否只使用 `theme.css` 的语义 Token？有无新增硬编码色值（尤其旧灰蓝 / Tailwind 灰）？
 - [ ] 按钮是否使用 `.btn` 体系（Primary / Secondary / Neutral / Danger）且为 980px 胶囊？
 - [ ] 输入框是否纯白底 + `--line-strong` 细边 + 10px 圆角？
+- [ ] 输入框获焦是否为**单线 1px 细框线**（`border-color: var(--accent)`，无 `outline` / 光晕叠加）？
 - [ ] 文字是否全部实色墨色、无 `opacity` 造灰字？数字是否 `tabular-nums`？
 - [ ] 是否通过 `maintenance` 守卫（普通用户在维护期被 303 到 `/maintenance`；管理员见顶部琥珀横幅）？
 - [ ] 是否兼容双主题（浅 `daylight` / 深 `orbital`）与移动端断点、横向溢出为 0？

@@ -148,6 +148,9 @@ async def patch_user_settings(request: Request, body: UserSettingsPatch):
     client_id = str(values.pop("client_id", "") or "")
     declared = str(values.pop("source", "") or "").strip().lower()
     source = (declared or ("app" if security.bearer_token(request) else "web"))[:16]
+    # Gate 17C：「邀请码管理」是管理员专属菜单，普通用户不可写入该偏好（隔离）
+    if str(user.get("role") or "") != "admin":
+        values.pop("show_invites_nav", None)
     try:
         record = user_settings.patch(user["id"], values, source=source)
     except ValueError as exc:
