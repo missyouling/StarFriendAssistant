@@ -262,6 +262,11 @@ def issue_ticket(user_id: int, purpose: str = "bind") -> dict:
 
 
 def claim(ticket: str, *, ip: str = "") -> dict:
+    """Gate 16C：扫码认领 —— 单事务原子吊销旧设备 / 旧 Token，写入唯一活跃设备。
+
+    显式写入 platform='HarmonyOS'、users.active_channel='app'（即使此前为 frp 也会切回 A，
+    避免 App 读到 channel='frp' 误判「已切换至其他通道」而自踢死循环）。
+    """
     plain = (ticket or "").strip()
     # 客户端可能把扫码原文整串回传，这里同时接受 `sfa://bind/<t>` 与裸票据。
     if plain.startswith("sfa://bind/"):
@@ -301,25 +306,33 @@ def claim(ticket: str, *, ip: str = "") -> dict:
             raise TunnelError("票据已过期，请刷新二维码")
         conn.execute("UPDATE tickets SET used_at = ? WHERE id = ?", (moment, row["id"]))
         device = conn.execute(
-            "SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0", (row["user_id"],)
+            "SELECT * FROM devices WHERE user_id = ? AND revoked_at = 0 ORDER BY id ASC",
+            (row["user_id"],),
         ).fetchone()
         if not device:
             raise TunnelError("该账号没有可用设备，请联系管理员")
 
-        # 单账号单设备顶号：新扫码立即吊销该账号其他活动设备（旧 token / 旧隧道令牌作废）
+        # 单账号单设备顶号：新扫码立即原子吊销该账号其他所有活动设备（旧 token / 旧隧道令牌作废）
         kicked = conn.execute(
-            "SELECT id FROM devices WHERE user_id = ? AND revoked_at = 0 AND id != ?",
+            "SELECT id, token_hash FROM devices WHERE user_id = ? AND revoked_at = 0 AND id != ?",
             (row["user_id"], device["id"]),
         ).fetchall()
         for old in kicked:
+            if old["token_hash"]:
+                conn.execute(
+                    "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
+                    " ON CONFLICT(token_hash) DO UPDATE SET reason = excluded.reason,"
+                    " created_at = excluded.created_at",
+                    (old["token_hash"], "KICKED_OUT", moment),
+                )
             conn.execute(
                 "UPDATE devices SET revoked_at = ?, revoked_reason = 'KICKED_OUT',"
                 " token_hash = ?, secret_hash = ?, tunnel_token_hash = '',"
-                " tunnel_token_plain = '' WHERE id = ?",
+                " tunnel_token_plain = '', local_ip = '', hdc_port = NULL WHERE id = ?",
                 (moment, security.digest(security.new_secret(8)),
                  security.digest(security.new_secret(8)), old["id"]),
             )
-        # 记录旧设备令牌哈希：旧 App 收到 401 时据此识别 KICKED_OUT 并弹窗退出
+        # 记录当前设备旧令牌哈希：旧 App 收到 401 时据此识别 KICKED_OUT 并弹窗退出
         if device["token_hash"]:
             conn.execute(
                 "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
@@ -340,27 +353,27 @@ def claim(ticket: str, *, ip: str = "") -> dict:
         tunnel_token = security.new_secret(32, TUNNEL_PREFIX)
         conn.execute(
             "UPDATE devices SET token_hash = ?, secret_hash = ?, tunnel_token_hash = ?,"
-            " tunnel_token_plain = ?, last_seen_at = ?, revoked_reason = '',"
+            " tunnel_token_plain = ?, last_seen_at = ?, revoked_at = 0, revoked_reason = '',"
+            " platform = 'HarmonyOS', local_ip = '127.0.0.1',"
             " rebind_count = ?, rebind_window_at = ? WHERE id = ?",
             (security.digest(device_token), security.digest(secret),
              security.digest(tunnel_token), crypto.encrypt(tunnel_token), moment,
              count + 1, window_start, device["id"]),
         )
+        # Gate 16C：扫码绑定即切回通道 A（即使账号历史 active_channel 为 frp），
+        # 消除 App linkStatus 读到 channel='frp' 触发的「已切换至其他通道」死循环。
+        conn.execute("UPDATE users SET active_channel = 'app' WHERE id = ?", (int(row["user_id"]),))
         device_id = device["id"]
         user_id = row["user_id"]
 
-    # Gate 10H：扫码换绑成功后通道归属为通道 A（星空助手 App），
-    # 但仅当账号此前没有通道记录（''）或本身即 app 时写入，避免与 Gate 10C 双通道互斥
-    # （已用 frp 通道切换需 confirm_switch）冲突。
-    existing_channel = db.q1("SELECT active_channel FROM users WHERE id = ?", (int(user_id),))
-    if not str((existing_channel or {}).get("active_channel") or ""):
-        db.ex("UPDATE users SET active_channel = 'app' WHERE id = ?", (int(user_id),))
     device = db.q1("SELECT * FROM devices WHERE id = ?", (device_id,))
     db.audit("device.claim", actor_type="user", actor_id=user_id, target=str(device_id), ip=ip)
     return {
         "device_id": device_id,
         "device_name": device["name"],
         "device_token": device_token,
+        "platform": "HarmonyOS",
+        "channel": "app",
         "api_base": config.get().public_url,
         "tunnel": frp_params(device, secret, tunnel_token),
     }
@@ -532,29 +545,46 @@ def ensure_tunnel_token(device: dict) -> str:
 
 
 def revoke_device(user_id: int) -> bool:
-    device = device_for(user_id)
-    if not device:
+    """Gate 16C：单事务彻底吊销该账号全部活动设备与旧通道残余状态。
+
+    - 所有活动设备：标记 REVOKED、清空 token / secret / tunnel token / 网络字段；
+    - 旧 device_token 记入 kicked_tokens（reason=REVOKED），App 可精准识别 device_unbound；
+    - 清空 users.active_channel（不再残留 frp / app 半吊子状态）；
+    - 清空期望运行状态（防解绑后对账器自愈拉起）。
+    """
+    moment = db.now()
+    revoked = 0
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT id, token_hash FROM devices WHERE user_id = ? AND revoked_at = 0",
+            (int(user_id),),
+        ).fetchall()
+        for device in rows:
+            if device["token_hash"]:
+                conn.execute(
+                    "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
+                    " ON CONFLICT(token_hash) DO UPDATE SET reason = excluded.reason,"
+                    " created_at = excluded.created_at",
+                    (device["token_hash"], "REVOKED", moment),
+                )
+            conn.execute(
+                "UPDATE devices SET revoked_at = ?, revoked_reason = 'REVOKED', token_hash = ?,"
+                " secret_hash = ?, tunnel_token_hash = '', tunnel_token_plain = '',"
+                " local_ip = '', hdc_port = NULL WHERE id = ?",
+                (moment, security.digest(security.new_secret(8)),
+                 security.digest(security.new_secret(8)), device["id"]),
+            )
+            revoked += 1
+        conn.execute("UPDATE users SET active_channel = '' WHERE id = ?", (int(user_id),))
+    if not revoked:
         return False
-    db.ex(
-        "UPDATE devices SET revoked_at = ?, revoked_reason = 'REVOKED', token_hash = ?, secret_hash = ?,"
-        " tunnel_token_hash = '', tunnel_token_plain = '' WHERE id = ?",
-        (db.now(), security.digest(security.new_secret(8)), security.digest(security.new_secret(8)),
-         device["id"]),
-    )
-    if device["token_hash"]:
-        db.ex(
-            "INSERT INTO kicked_tokens(token_hash, reason, created_at) VALUES (?,?,?)"
-            " ON CONFLICT(token_hash) DO UPDATE SET reason = excluded.reason,"
-            " created_at = excluded.created_at",
-            (device["token_hash"], "REVOKED", db.now()),
-        )
     try:
         from . import desired_state
 
         desired_state.clear(user_id)
     except Exception:  # noqa: BLE001 - 期望状态清理失败不影响吊销
         pass
-    db.audit("device.revoke", actor_type="user", actor_id=user_id, target=str(device["id"]))
+    db.audit("device.revoke", actor_type="user", actor_id=user_id, target="all")
     return True
 
 

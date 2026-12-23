@@ -15,6 +15,7 @@ import { KeepAlive, KeepAliveState, KeepAliveStatus } from '../service/KeepAlive
 import { AppLifecycle } from '../service/AppLifecycle';
 import { RuntimeState } from '../service/RuntimeState';
 import { TunnelWatchdog } from '../service/TunnelWatchdog';
+import { ChatService } from '../service/ChatService';
 import { AppState } from '../service/AppState';
 import { AppIcon } from './Icons';
 
@@ -1002,7 +1003,13 @@ export struct ConnectTab {
       return;
     }
     try {
+      // Gate 16C：请求前后校验鉴权世代 —— 响应返回时若已发生重绑（世代变化），
+      // 旧的 channel / online 结果一律丢弃，绝不误判「网页切到通道 B」自踢新绑定。
+      const epochBefore: number = Credential.currentAuthEpoch();
       const status = await this.api.linkStatus();
+      if (epochBefore !== Credential.currentAuthEpoch()) {
+        return;
+      }
       // Gate 10D：网页端切到通道 B（frp）→ 立即熔断，避免无限撞墙
       if (status.channel === 'frp') {
         this.handleKickedOut(new Error('TOKEN_REVOKED'));
@@ -1214,6 +1221,8 @@ export struct ConnectTab {
     // 判定为过期在途请求（STALE_AUTH）静默忽略，不会自踢刚保存的新凭据。
     this.stopPolling();
     this.fastRetries = 0;
+    // Gate 16C：扫码绑定前先中止旧 ChatService 连接与旧 token 镜像，防止旧在途请求反杀新绑定
+    ChatService.stop();
     this.api.beginRebind();
     this.kickedNotified = false;
     this.detail = '正在兑换配对凭据…';
@@ -1242,6 +1251,10 @@ export struct ConnectTab {
       this.applyRuntime();
       await this.refreshMetrics();
       this.refreshTick += 1;
+      // Gate 16C：新绑定已落盘并启动隧道后用新凭证恢复聊天连接（内部自带指数退避重连）
+      ChatService.start().catch((error: Object) => {
+        // 聊天重连失败不影响隧道与绑定态
+      });
     } catch (error) {
       this.detail = '绑定失败：' + Redactor.clean((error as Error).message);
       if (this.paired) {
@@ -1251,6 +1264,9 @@ export struct ConnectTab {
           this.api.setToken(token);
         }
         this.startPolling();
+        ChatService.start().catch((error2: Object) => {
+          // 旧聊天连接恢复失败不阻断
+        });
       }
     }
   }

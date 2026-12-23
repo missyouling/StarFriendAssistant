@@ -146,8 +146,11 @@ export class ApiClient {
   ): Promise<string> {
     // Gate 8C 热修（0.2.5）：在请求真正发出前固定本次请求所属的鉴权世代与 token。
     // 响应回来时若当前世代/token 已变化，说明这是重绑前的过期在途请求。
+    // Gate 16C：始终以 Credential 的进程内最新 token 镜像为准（其它页面/重绑后已更新时自动跟上），
+    // 并记录发请求时的世代与 token，用于任意 401 的旧请求判定。
     const reqEpoch: number = Credential.currentAuthEpoch();
-    const reqToken: string = this.token;
+    const reqToken: string = Credential.latestToken().length > 0
+      ? Credential.latestToken() : this.token;
     const client: http.HttpRequest = http.createHttp();
     try {
       // ArkTS 不允许 Record 字面量作类型；http 模块接受 Object，用显式类承载
@@ -184,14 +187,21 @@ export class ApiClient {
         if (response.responseCode === 403 && text.indexOf('BANNED') >= 0) {
           throw new Error(ERR_BANNED + '当前账号已被封禁或限制使用，请查看邮件通知或联系管理员核实。');
         }
-        if (response.responseCode === 401 && text.indexOf('KICKED_OUT') >= 0) {
+        // Gate 16C：任意 401 都先做「世代 + token」双校验 —— 旧绑定遗留的在途请求（含解绑后的
+        // TOKEN_REVOKED / 通用 401）返回时若当前 token 已经更新，静默丢弃（STALE_AUTH），
+        // 严禁清空刚保存的新绑定或弹窗自踢。
+        if (response.responseCode === 401) {
           const epochStale: boolean = reqEpoch !== Credential.currentAuthEpoch();
-          const tokenStale: boolean = reqToken.length === 0
-            || reqToken !== Credential.latestToken();
+          const tokenStale: boolean = reqToken !== Credential.latestToken();
           if (epochStale || tokenStale) {
             throw new Error('STALE_AUTH');
           }
-          throw new Error('KICKED_OUT');
+          if (text.indexOf('KICKED_OUT') >= 0) {
+            throw new Error('KICKED_OUT');
+          }
+          if (text.indexOf('TOKEN_REVOKED') >= 0) {
+            throw new Error('TOKEN_REVOKED');
+          }
         }
         throw new Error('HTTP ' + response.responseCode + ' ' + Redactor.clean(text).slice(0, 120));
       }

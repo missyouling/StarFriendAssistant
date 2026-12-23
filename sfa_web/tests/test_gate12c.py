@@ -159,8 +159,8 @@ def test_version_0_2_17_and_zero_regression_baselines():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
     # Gate 13D：版本号随发版递增（当前 0.2.21 / 1000022）
-    assert app["app"]["versionCode"] == 1000024
-    assert app["app"]["versionName"] == "0.2.23"
+    assert app["app"]["versionCode"] == 1000025
+    assert app["app"]["versionName"] == "0.2.24"
     assert app["app"]["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest

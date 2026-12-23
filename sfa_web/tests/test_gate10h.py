@@ -181,8 +181,12 @@ def test_claim_rebuilds_missing_device_even_without_placeholder(client, helpers)
     assert channels.channel_of(user_id) == "app"
 
 
-def test_claim_keeps_frp_channel_for_dual_channel_mutex(client, helpers):
-    """Gate 10C 双通道互斥：已登记 frp 通道的账号重新扫码不应擅自改通道（切通道需 confirm_switch）。"""
+def test_claim_switches_active_channel_to_app(client, helpers):
+    """Gate 16C：扫码绑定即通道 A（星空助手 App），即使账号历史 active_channel='frp' 也原子切回 app。
+
+    旧逻辑仅在 active_channel 为空时写 app，导致 App linkStatus 读到 channel='frp' 并自踢死循环；
+    切到 FRP 助手通道的互斥仍由 /api/v1/link/frp-toml 的 confirm_switch 二次确认守护。
+    """
     email = "g10h-chan@example.com"
     _register(client, helpers, email)
     user_id = helpers.user_id(email)
@@ -190,7 +194,8 @@ def test_claim_keeps_frp_channel_for_dual_channel_mutex(client, helpers):
     client.cookies.clear()
     resp = client.post("/api/v1/bind/claim", json={"ticket": helpers.ticket(email)})
     assert resp.status_code == 200, resp.text
-    assert channels.channel_of(user_id) == "frp"
+    assert channels.channel_of(user_id) == "app"
+    assert resp.json()["channel"] == "app"
     t = resp.json()["tunnel"]
     # 返回的 token 明文可直接通过 frp-auth（frp 通道残留不影响）
     ok = _frp_auth(client, "Login", {"user": t["user"], "metas": {"token": t["tunnel_token"]},

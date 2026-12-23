@@ -517,6 +517,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE devices ADD COLUMN tunnel_token_plain TEXT NOT NULL DEFAULT ''"
         )
+    # Gate 16C：历史鸿蒙 App 设备 platform 一律误标为 android（建表默认值），
+    # 按「有心跳 / 有版本 / 有隧道令牌」安全修复为 HarmonyOS（占位空设备保持原样）。
+    conn.execute(
+        "UPDATE devices SET platform = 'HarmonyOS' WHERE platform = 'android'"
+        " AND (app_version_code > 0 OR tunnel_token_hash != '' OR last_seen_at > 0)"
+    )
     # v6：旧表把 frp_user / remote_port 定义为全表 UNIQUE，导致吊销后的行永久占住
     # 账号的 frp_user 与端口：/app/status 重新分配、/app/reconnect 重置都会 500。
     # SQLite 无法直接删除内联 UNIQUE，这里原子重建 devices 表并改为活动行部分唯一索引。

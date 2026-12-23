@@ -101,21 +101,29 @@ def kicked_out(request: Request) -> bool:
 
 
 def _device_auth_error(request: Request) -> HTTPException:
-    """Gate 10D：把设备令牌失效细分为 KICKED_OUT / TOKEN_REVOKED，供 App 熔断看门狗。"""
+    """Gate 10D / 16C：把设备令牌失效细分为 KICKED_OUT / TOKEN_REVOKED，并附带明确 reason。
+
+    reason 语义：channel_switched（被新绑定顶号 / 切通道）、device_unbound（主动解绑）、
+    token_expired（未知或已失效令牌），供 App 精准区分「旧请求」与「当前凭证确实失效」。
+    """
     reason = token_revoke_reason(request)
     if reason == "KICKED_OUT":
         return HTTPException(
             status_code=401,
-            detail={"code": "KICKED_OUT",
+            detail={"code": "KICKED_OUT", "reason": "channel_switched",
                     "msg": "您的账号已在其他设备重新绑定，当前连接已退出"},
         )
     if reason == "REVOKED":
         return HTTPException(
             status_code=401,
-            detail={"code": "TOKEN_REVOKED",
+            detail={"code": "TOKEN_REVOKED", "reason": "device_unbound",
                     "msg": "设备已解绑或已切换至其他通道，请重新扫码绑定"},
         )
-    return HTTPException(status_code=401, detail="设备令牌无效或已吊销")
+    return HTTPException(
+        status_code=401,
+        detail={"code": "TOKEN_INVALID", "reason": "token_expired",
+                "msg": "设备令牌无效或已失效，请重新扫码绑定"},
+    )
 
 
 def require_device(request: Request) -> dict[str, Any]:

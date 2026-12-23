@@ -88,18 +88,20 @@ def test_api_client_checks_epoch_and_token_before_kicked_out():
     api = _text(ETS / "service" / "ApiClient.ets")
     assert "import { Credential } from './Credential';" in api
     assert "const reqEpoch: number = Credential.currentAuthEpoch();" in api
-    assert "const reqToken: string = this.token;" in api
+    # Gate 16C：请求优先取 Credential 最新 token 镜像（跨页面实例自动跟随重绑后的新凭证）
+    assert "Credential.latestToken().length > 0" in api
     assert "headers.Authorization = 'Bearer ' + reqToken;" in api
     assert "reqEpoch !== Credential.currentAuthEpoch()" in api
     assert "reqToken !== Credential.latestToken()" in api
-    assert "reqToken.length === 0" in api
     assert "beginRebind(): number" in api
     assert "Credential.bumpAuthEpoch();" in api
-    # 过期在途请求抛 STALE_AUTH，真实顶号才抛 KICKED_OUT
+    # 过期在途请求抛 STALE_AUTH，真实顶号才抛 KICKED_OUT（任意 401 均先做双校验）
     stale_at = api.index("throw new Error('STALE_AUTH')")
     kicked_at = api.index("throw new Error('KICKED_OUT')")
     assert stale_at < kicked_at
     assert "if (epochStale || tokenStale) {" in api
+    assert "if (response.responseCode === 401) {" in api
+    assert "if (text.indexOf('TOKEN_REVOKED') >= 0) {" in api
 
 
 def test_connect_tab_stops_polling_and_bumps_epoch_before_claim():

@@ -484,7 +484,7 @@ def test_harmony_v0_2_23_nav_and_chat_fixes():
     assert "msg.sender_is_bot" in room
     # 版本硬约束
     app = json.loads(_text(harmony / "AppScope" / "app.json5"))["app"]
-    assert app["versionName"] == "0.2.23" and app["versionCode"] == 1000024
+    assert app["versionName"] == "0.2.24" and app["versionCode"] == 1000025
     # 保活 7 核心文件不耦合聊天逻辑（隔离红线）
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets", "NetworkWatcher.ets",
                  "PortProbe.ets", "AppLifecycle.ets", "RuntimeState.ets"):

@@ -185,9 +185,15 @@
             <span class="bind-name" id="bindDeviceName">{{ device_name }}</span>
             <span class="badge online" id="bindChannelBadge">通道 A</span>
             <span class="spacer"></span>
-            <form method="post" action="/app/unbind" id="unbindForm" data-confirm-unbind>
-              <button class="btn danger sm" type="submit" id="btnUnbind">解除绑定</button>
-            </form>
+            <div class="bind-actions">
+              {# Gate 16C：已绑定时亦可直接重新扫码绑定（原子覆盖旧设备，防 Web/App 脑裂） #}
+              <form method="post" action="/app/rebind" id="rebindForm" data-confirm-rebind>
+                <button class="btn ghost sm" type="submit" id="btnRebind">重新扫码绑定</button>
+              </form>
+              <form method="post" action="/app/unbind" id="unbindForm" data-confirm-unbind>
+                <button class="btn danger sm" type="submit" id="btnUnbind">解除绑定</button>
+              </form>
+            </div>
           </div>
         </div>
       </div>

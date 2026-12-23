@@ -562,7 +562,8 @@ def record_device_version(device_id: int, version_code: int, version_name: str) 
     just_completed = False
     if code > 0:
         db.ex(
-            "UPDATE devices SET app_version_code = ?, app_version_name = ? WHERE id = ?",
+            "UPDATE devices SET app_version_code = ?, app_version_name = ?,"
+            " platform = 'HarmonyOS' WHERE id = ?",
             (code, str(version_name or "")[:32], device_id),
         )
         release = app_release.latest_release()

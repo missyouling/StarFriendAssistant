@@ -10,7 +10,8 @@
   function $(id) { return document.getElementById(id); }
 
   var modal = $('unbindConfirmModal');
-  var forms = document.querySelectorAll('form[data-confirm-unbind]');
+  // Gate 16C：同时接管「解除绑定」与「重新扫码绑定」两类表单
+  var forms = document.querySelectorAll('form[data-confirm-unbind], form[data-confirm-rebind]');
   if (!forms.length) { return; }
   if (!modal) {
     // 弹窗缺失时兜底：阻止直接提交，避免误触即解绑
@@ -27,8 +28,22 @@
   var btnCancelX = $('btnUnbindCancelX');
   var btnConfirm = $('btnUnbindConfirm');
 
+  var titleEl = $('unbindConfirmTitle');
+  var textEl = modal ? modal.querySelector('.unbind-confirm-text') : null;
+  var defaultTitle = titleEl ? titleEl.textContent : '';
+  var defaultText = textEl ? textEl.textContent : '';
+  var defaultConfirm = btnConfirm ? btnConfirm.textContent : '';
+
   function open(form) {
     pending = form;
+    var rebind = form.hasAttribute('data-confirm-rebind');
+    if (titleEl) { titleEl.textContent = rebind ? '重新扫码绑定' : defaultTitle; }
+    if (textEl) {
+      textEl.textContent = rebind
+        ? '将立即作废旧手机凭证并生成新的绑定二维码，扫码后旧连接失效、自动种植暂停，是否继续？'
+        : defaultText;
+    }
+    if (btnConfirm) { btnConfirm.textContent = rebind ? '确认重新绑定' : defaultConfirm; }
     modal.hidden = false;
     if (btnCancel) { btnCancel.focus(); }
   }

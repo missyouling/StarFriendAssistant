@@ -25,6 +25,7 @@ from .. import (
     maintenance,
     moderation,
     qr,
+    security,
     store,
     tunnel,
     ui,
@@ -273,6 +274,18 @@ async def unbind_from_onboarding(request: Request):
     user = deps.require_user(request)
     tunnel.revoke_device(user["id"])
     tunnel.allocate_port(user["id"])
+    return RedirectResponse("/app/onboarding", status_code=303)
+
+
+@router.post("/rebind")
+async def rebind_from_onboarding(request: Request):
+    """Gate 16C：已绑定状态下「重新扫码绑定」——原子吊销旧设备并生成新二维码（防 Web/App 脑裂）。"""
+    deps.browser_guard(request)
+    user = deps.require_user(request)
+    tunnel.revoke_device(user["id"])
+    tunnel.allocate_port(user["id"])
+    db.audit("device.rebind_start", actor_type="user", actor_id=int(user["id"]),
+             ip=security.client_ip(request))
     return RedirectResponse("/app/onboarding", status_code=303)
 
 
