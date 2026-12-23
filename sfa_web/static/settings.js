@@ -329,6 +329,8 @@
       // Gate 12B：SMTP 未配置时提示「管理员未配置 SMTP」
       var smtpHint = $('notifySmtpHint');
       if (smtpHint) { smtpHint.hidden = !!d.smtp_ready; }
+      // Gate 17B：普通用户也能看到「发信通道」真实状态（不再卡在「读取中…」）
+      paintNotifyChannel(d.smtp || { ready: !!d.smtp_ready });
       // Gate 11B：加载完成后胶囊保持隐藏（仅保存成功后瞬时提示）
       paintStatus('', '');
     }).catch(function () {
@@ -788,8 +790,7 @@
     if (summary) {
       var reg = s.registration_enabled !== false;
       var inv = s.invite_required !== false;
-      summary.textContent = (reg ? '开放注册' : '关闭注册') + ' · ' + (inv ? '需邀请码' : '无需邀请码')
-        + ' · 并发 ' + (s.max_parallel_tasks || 20);
+      summary.textContent = (reg ? '开放注册' : '关闭注册') + ' · ' + (inv ? '需邀请码' : '无需邀请码');
       summary.className = 'drawer-summary';
     }
     var badge = $('policyBadge');
@@ -1082,17 +1083,32 @@
     });
   }
 
+  /* Gate 17B：邮件通知卡「发信通道」只读状态（普通用户与管理员共用一套渲染） */
+  function paintNotifyChannel(info) {
+    var chan = $('notifyChannelState');
+    if (!chan) { return; }
+    info = info || {};
+    var ready = !!info.ready;
+    var host = String(info.host || '').trim();
+    var port = parseInt(info.port, 10) || 0;
+    var text;
+    if (ready) {
+      text = '已配置' + (host ? (' · ' + host + (port ? (':' + port) : '')) : '');
+    } else {
+      text = '未配置';
+    }
+    chan.textContent = text;
+    chan.className = ready ? 'ok' : 'bad';
+  }
+
   function paintAdminAll(s) {
     adminSettings = s || {};
-    // Gate 17A：账号 → 邮件通知卡内的「发信通道」只读状态
-    var chan = $('notifyChannelState');
-    if (chan) {
-      var smtpReady = !!(s && s.smtp_enabled && String(s.smtp_host || '').trim());
-      chan.textContent = smtpReady
-        ? ('SMTP 已配置' + (s.smtp_env_fallback ? '（来自 .env）' : '') + ' · ' + s.smtp_host)
-        : '未配置 SMTP（收不到通知邮件）';
-      chan.className = smtpReady ? 'ok' : 'bad';
-    }
+    // Gate 17A/17B：账号 → 邮件通知卡内的「发信通道」只读状态
+    paintNotifyChannel({
+      ready: !!(s && s.smtp_enabled && String(s.smtp_host || '').trim()),
+      host: (s && s.smtp_host) || '',
+      port: (s && s.smtp_port) || 0
+    });
     paintVlm(s);
     paintSmtp(s);
     paintPolicy(s);
@@ -1925,12 +1941,25 @@
 
   /* ================================================================ Gate 17A：运行环境（.env 可视化） */
   var envData = null;
+  var envFrpsTimer = null;
+  var ENV_FRP_POOL_KEYS = ['SFA_FRP_PORT_START', 'SFA_FRP_PORT_END', 'SFA_FRP_SERVER_PORT'];
+
+  function scheduleEnvFrpsCheck() {
+    if (envFrpsTimer) { clearTimeout(envFrpsTimer); }
+    envFrpsTimer = setTimeout(function () {
+      envFrpsTimer = null;
+      checkRuntimeEnv(true);
+    }, 450);
+  }
 
   function envBadge(apply, danger) {
-    var tone = apply === 'external' ? 'gold' : (apply === 'readonly' ? '' : 'ok');
-    var label = apply === 'external' ? '需同步 frps' : (apply === 'readonly' ? '需重启容器' : '即时生效');
-    return '<span class="badge ' + tone + '">' + label + '</span>'
-      + (danger ? ' <span class="badge danger">谨慎</span>' : '');
+    // Gate 17B：徽章做减法 —— 默认「即时生效」不再贴绿色药丸，
+    // 只在特殊/高风险项旁保留轻量标签（需同步 frps / 需重启 / 谨慎）。
+    var html = '';
+    if (apply === 'external') { html += '<span class="badge gold">需同步 frps</span>'; }
+    else if (apply === 'readonly') { html += '<span class="badge">需重启</span>'; }
+    if (danger) { html += (html ? ' ' : '') + '<span class="badge danger">谨慎</span>'; }
+    return html;
   }
 
   function envFieldHtml(it) {
@@ -1953,10 +1982,13 @@
         + ' spellcheck="false" autocomplete="off" value="' + esc(value) + '"'
         + ' placeholder="' + esc(it.default || '') + '">';
     }
+    var tip = it.hint
+      ? '<span class="env-q" title="' + esc(it.hint) + '" role="note" aria-label="' + esc(it.hint) + '">?</span>'
+      : '';
     return '<div class="settings-field">'
-      + '<label for="' + id + '">' + esc(it.label) + ' ' + envBadge(it.apply, it.danger) + '</label>'
+      + '<label for="' + id + '">' + esc(it.label) + ' ' + envBadge(it.apply, it.danger) + tip + '</label>'
       + control
-      + '<span class="tip mono">' + esc(it.key) + (it.hint ? ' · ' + esc(it.hint) : '') + '</span>'
+      + '<span class="tip mono env-key">' + esc(it.key) + '</span>'
       + '</div>';
   }
 
@@ -1978,6 +2010,12 @@
     host.innerHTML = html;
     if ($('btn-env-save')) { $('btn-env-save').addEventListener('click', saveRuntimeEnv); }
     if ($('btn-env-check')) { $('btn-env-check').addEventListener('click', checkRuntimeEnv); }
+    // Gate 17B：改动端口池相关字段时自动预检，仅在 frps.toml 不一致时展示同步片段
+    Array.prototype.forEach.call(host.querySelectorAll('[data-env-key]'), function (el) {
+      if (ENV_FRP_POOL_KEYS.indexOf(el.getAttribute('data-env-key')) < 0) { return; }
+      el.addEventListener('change', scheduleEnvFrpsCheck);
+      el.addEventListener('input', scheduleEnvFrpsCheck);
+    });
     var summary = $('envEditSummary');
     if (summary) {
       var total = 0;
@@ -2002,13 +2040,13 @@
           + '<td class="mono">' + esc(it.key) + '</td>'
           + '<td>' + esc(it.label) + '</td>'
           + '<td class="mono">' + esc(it.value || '（未设置）') + '</td>'
-          + '<td>' + envBadge(it.apply, it.danger)
+          + '<td>' + envBadge('', it.danger)
           + (it.hint ? '<div class="hint">' + esc(it.hint) + '</div>' : '') + '</td>'
           + '</tr>';
       });
     });
     host.innerHTML = '<table class="data-table env-table"><thead><tr>'
-      + '<th>变量</th><th>名称</th><th>当前值（密钥脱敏）</th><th>生效方式 / 说明</th>'
+      + '<th>变量</th><th>名称</th><th>当前值（密钥脱敏）</th><th>说明</th>'
       + '</tr></thead><tbody>' + rows + '</tbody></table>';
     var summary = $('envBaseSummary');
     if (summary) { summary.textContent = count + ' 项只读 · 密钥仅显示掩码与长度'; summary.className = 'drawer-summary'; }
@@ -2071,26 +2109,41 @@
   function paintEnvFrps(info) {
     var warn = $('envFrpsWarn');
     if (!warn) { return; }
-    if (!info || info.consistent) { warn.hidden = true; return; }
-    warn.hidden = false;
+    var snippet = (info && info.snippet) || '';
+    // Gate 17B：默认隐藏；只有真正检测到与 frps.toml 不一致且拿到可复制片段时才展示，
+    // 绝不渲染空的橙色警示框 / 空代码块。
+    if (!info || info.consistent || !snippet) {
+      warn.hidden = true;
+      if ($('envFrpsWarnText')) { $('envFrpsWarnText').textContent = ''; }
+      if ($('envFrpsSnippet')) { $('envFrpsSnippet').textContent = ''; }
+      return;
+    }
     if ($('envFrpsWarnText')) { $('envFrpsWarnText').textContent = info.message || ''; }
-    if ($('envFrpsSnippet')) { $('envFrpsSnippet').textContent = info.snippet || ''; }
+    if ($('envFrpsSnippet')) { $('envFrpsSnippet').textContent = snippet; }
+    warn.hidden = false;
   }
 
-  function checkRuntimeEnv() {
+  function checkRuntimeEnv(silent) {
+    silent = silent === true;
     var result = $('envEditResult');
-    setHint(result, '正在预检…');
+    if (!silent) { setHint(result, '正在预检…'); }
     api('/api/v1/admin/runtime-env/check', { method: 'POST', body: { values: collectEnvValues() } })
       .then(function (r) {
         var d = r.body || {};
         if (!d.ok) {
-          setHint(result, '预检未通过：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+          paintEnvFrps(null);
+          if (!silent) {
+            setHint(result, '预检未通过：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+          }
           return;
         }
         paintEnvFrps(d.frps);
+        if (silent) { return; }
         var warn = (d.warnings || []).length ? ('（' + d.warnings[0].msg + '）') : '';
         setHint(result, '预检通过，可保存' + warn, 'ok');
-      }).catch(function () { setHint(result, '网络异常，预检未完成', 'err'); });
+      }).catch(function () {
+        if (!silent) { setHint(result, '网络异常，预检未完成', 'err'); }
+      });
   }
 
   function saveRuntimeEnv() {

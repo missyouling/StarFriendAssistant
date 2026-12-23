@@ -129,6 +129,7 @@
         <span class="hint">扫码绑定、单通道换绑与隧道参数在此完成</span>
       </div>
       </div>
+      </div>
     </div>
 
     <div class="settings-card drawer" id="displayCard" data-drawer="display">
@@ -254,9 +255,13 @@
           </select>
         </div>
       </div>
-      <div class="meta"><span>发信通道</span><span id="notifyChannelState">读取中…</span></div>
-      <div class="settings-action-row">
-        <a class="btn ghost sm" href="/app/settings?tab=capability&drawer=smtp">配置发信通道</a>
+      <div class="meta"><span>发信通道</span>
+        <span class="notify-channel-val">
+          <span id="notifyChannelState" class="bad">未配置</span>
+          {% if is_admin %}
+          <a class="inline-pill" id="notifySmtpLink" href="/app/settings?tab=capability&drawer=smtp">配置发信通道</a>
+          {% endif %}
+        </span>
       </div>
       <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
       </div>
@@ -282,7 +287,7 @@
       <div class="meta"><span>站点名称</span><span id="siteNameText">{{ app_name }}</span></div>
       <div class="meta"><span>公网访问地址</span><span class="mono" id="siteUrlText">{{ public_url }}</span></div>
       <div class="settings-action-row">
-        <a class="btn ghost sm" href="/app/settings?tab=env&drawer=envedit">在「运行环境」修改</a>
+        <a class="btn ghost sm" href="/app/settings?tab=env&drawer=envsrc">在「生效来源对照」查看</a>
       </div>
         <div class="foot-warn" role="note">
           <span class="foot-warn-ico" aria-hidden="true">!</span>

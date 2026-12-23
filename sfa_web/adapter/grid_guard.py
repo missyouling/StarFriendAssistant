@@ -114,10 +114,13 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 except Exception:  # noqa: BLE001
                     return False
 
-            # Gate 9B/9C 快路径：已确认标定布局 + 原生连续出屏 → 先做轻量静态边缘对齐
-            # （verify_open_layout，约 4ms）；校验通过直接复用，不再调用原生全量重算。
-            # 仅当快路径校验失败时，才回退原生全量定位。
-            if (not force and state["native_out_streak"] >= 1 and valid(layout)):
+            # Gate 9B/9C 快路径：已确认标定布局 + 轻量静态边缘对齐（verify_open_layout，
+            # 约 4ms）；校验通过直接复用，不再调用原生全量重算。
+            # Gate 17B（P0-2）：快路径不再依赖 native_out_streak —— 原生偶发成功一次
+            # 不再清零计数导致每轮批量后反复「先跑原生再失败回退」；只要存在有效
+            # confirmed_board 且当前帧 verify_open_layout 通过，就直接复用已校准网格；
+            # 校验未通过时自动无缝回退下方原生全量定位。
+            if (not force and valid(layout)):
                 try:
                     if farm_board.verify_open_layout(frame, layout, confirmed=True):
                         vision.remember_verified_frame(image, layout)
@@ -133,7 +136,6 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 native = original(image, force=force, normalized_frame=frame)
                 if valid(native):
                     state["native_out_streak"] = 0
-                    state["fast_path_logged"] = False
                     return native
                 state["native_out_streak"] += 1
                 # 连续出屏只提示一次，避免每帧刷屏「原生定位出屏」

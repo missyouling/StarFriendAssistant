@@ -72,6 +72,21 @@ def fail(message: str, status: int = 400, **payload: Any) -> JSONResponse:
     return JSONResponse({"ok": False, "msg": message, **payload}, status_code=status)
 
 
+def _smtp_channel_state() -> dict[str, Any]:
+    """Gate 17B：邮件通知卡「发信通道」只读状态（仅主机/端口，绝不含凭据）。"""
+    state: dict[str, Any] = {"ready": False, "host": "", "port": 0}
+    try:
+        if not notifier.smtp_ready():
+            return state
+        smtp = system_settings.smtp_settings()
+        state["ready"] = True
+        state["host"] = str(smtp.get("host") or "").strip()
+        state["port"] = int(smtp.get("port") or 465)
+    except Exception:  # noqa: BLE001 - 状态读取失败按未配置展示，不阻断设置读取
+        return {"ready": False, "host": "", "port": 0}
+    return state
+
+
 # ---------------------------------------------------------------- 用户设置
 
 class UserSettingsPatch(BaseModel):
@@ -98,6 +113,8 @@ async def get_user_settings(request: Request):
               updated_by=record["updated_by"], personal_invite=personal,
               # Gate 12B：邮件通知订阅 —— SMTP 是否已配置（前端据此提示「管理员未配置 SMTP」）
               smtp_ready=notifier.smtp_ready(),
+              # Gate 17B：普通用户也能在「邮件通知」卡看到发信通道真实状态（只读摘要）
+              smtp=_smtp_channel_state(),
               # Gate 13B：账号与安全（当前邮箱 / 角色 / 允许通道 / 管理员是否有密码）
               account={
                   "email": str(user["email"] or ""),

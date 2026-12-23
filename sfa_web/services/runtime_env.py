@@ -57,38 +57,24 @@ def _spec(key: str, group: str, label: str, default: str, *, kind: str = "str",
 
 
 EDITABLE: list[dict[str, Any]] = [
-    # ---- 站点与隧道 ----
-    _spec("SFA_APP_NAME", "站点与隧道", "站点名称", "星空助手", kind="text",
-          min_len=1, max_len=32, hint="浏览器标题与页脚展示的站点名"),
-    _spec("SFA_PUBLIC_URL", "站点与隧道", "公网访问地址", "http://127.0.0.1:8100", kind="url",
-          hint="二维码与回跳基址；修改后旧二维码中的地址不会自动失效"),
-    _spec("SFA_FRP_SERVER", "站点与隧道", "FRP 服务地址", "", kind="host",
+    # ---- 站点与隧道（Gate 17B：站点名称 / 公网地址已归「站点」专属卡片只读对照，
+    #      不再在本表单重复提供写入口）
+    _spec("SFA_FRP_SERVER", "FRP 隧道与端口池", "FRP 服务地址", "", kind="host",
           apply=APPLY_EXTERNAL, hint="下发给客户端连接的 frps 地址，需与 frps 部署一致"),
-    _spec("SFA_FRP_SERVER_PORT", "站点与隧道", "FRP 服务端口（bindPort）", "10001", kind="int",
+    _spec("SFA_FRP_SERVER_PORT", "FRP 隧道与端口池", "FRP 服务端口（bindPort）", "10001", kind="int",
           min=1, max=65535, apply=APPLY_EXTERNAL, hint="frps.toml 的 bindPort，需同步宿主机"),
-    _spec("SFA_FRP_PORT_START", "站点与隧道", "穿透端口池起点", "10002", kind="int",
+    _spec("SFA_FRP_PORT_START", "FRP 隧道与端口池", "穿透端口池起点", "10002", kind="int",
           min=1, max=65535, apply=APPLY_EXTERNAL,
           hint="必须与 frps.toml 的 allowPorts 一致，且不得排除活跃设备已占用端口"),
-    _spec("SFA_FRP_PORT_END", "站点与隧道", "穿透端口池终点", "10501", kind="int",
+    _spec("SFA_FRP_PORT_END", "FRP 隧道与端口池", "穿透端口池终点", "10501", kind="int",
           min=1, max=65535, apply=APPLY_EXTERNAL,
           hint="收紧区间前请确认没有设备端口落在区间之外"),
-    _spec("SFA_FRP_TLS_FORCE", "站点与隧道", "强制客户端 TLS", "0", kind="bool",
+    _spec("SFA_FRP_TLS_FORCE", "FRP 隧道与端口池", "强制客户端 TLS", "0", kind="bool",
           apply=APPLY_EXTERNAL, hint="开启后客户端强制 TLS 连接 frps"),
-    _spec("SFA_FRP_PROBE_TIMEOUT", "站点与隧道", "端口探活超时（秒）", "1.0", kind="float",
+    _spec("SFA_FRP_PROBE_TIMEOUT", "FRP 隧道与端口池", "端口探活超时（秒）", "1.0", kind="float",
           min=0.2, max=10.0, hint="隧道在线判定 TCP 探测超时"),
-    _spec("SFA_FRP_HELPER_URL", "站点与隧道", "frp 助手下载地址", "", kind="url",
+    _spec("SFA_FRP_HELPER_URL", "FRP 隧道与端口池", "frp 助手下载地址", "", kind="url",
           optional=True, hint="留空时页面只展示文字指引"),
-    # ---- 任务与调度 ----
-    _spec("SFA_MAX_TASKS", "任务与调度", "并发任务上限（旧）", "0", kind="int", min=0, max=50,
-          hint="0 = 自动；新部署建议改用系统设置「最大并发任务数」"),
-    _spec("SFA_MAX_PARALLEL", "任务与调度", "并发上限（环境变量兜底）", "0", kind="int",
-          min=0, max=50, hint="仅在系统设置未保存过并发上限时兜底；DB 优先"),
-    _spec("SFA_MIN_PARALLEL", "任务与调度", "并发下限", "4", kind="int", min=1, max=50),
-    _spec("SFA_WAKE_JITTER_SECONDS", "任务与调度", "唤醒错峰窗口（秒）", "45", kind="float",
-          min=0.0, max=600.0, hint="0 = 关闭错峰（仅测试用）"),
-    _spec("SFA_USER_BUSY_DEFER_SECONDS", "任务与调度", "手机使用中避让间隔（秒）", "180",
-          kind="int", min=30, max=1800,
-          hint="系统设置保存过避让间隔时以系统设置为准（DB 优先）"),
     # ---- 验证码与会话 ----
     _spec("SFA_TICKET_TTL", "验证码与会话", "绑定票据有效期（秒）", "300", kind="int",
           min=30, max=3600),
@@ -176,6 +162,16 @@ READONLY: list[dict[str, Any]] = [
 
 # C 类：DB 系统设置已可视化，这里只做「DB 值 / .env 值 / 生效来源」对照
 SOURCES: list[dict[str, Any]] = [
+    # Gate 17B：以下 7 项已有专属卡片（站点 / 并发与调度），此处只做只读来源对照，
+    # 不再在「可热改运行参数」表单重复提供第二写入口（单源化：DB 优先、.env 兜底）。
+    {"env": "SFA_APP_NAME", "db": "", "label": "站点名称（站点信息）"},
+    {"env": "SFA_PUBLIC_URL", "db": "", "label": "公网访问地址（站点信息）"},
+    {"env": "SFA_MAX_TASKS", "db": "", "label": "并发任务上限（旧配置项）"},
+    {"env": "SFA_MAX_PARALLEL", "db": "max_parallel_tasks", "label": "最大并发任务数（.env 兜底）"},
+    {"env": "SFA_MIN_PARALLEL", "db": "", "label": "并发下限"},
+    {"env": "SFA_WAKE_JITTER_SECONDS", "db": "", "label": "唤醒错峰窗口（秒）"},
+    {"env": "SFA_USER_BUSY_DEFER_SECONDS", "db": "device_user_busy_defer_seconds",
+     "label": "手机使用中避让间隔（秒）"},
     {"env": "SFA_VLM_BASE_URL", "db": "vlm_base_url", "label": "视觉模型 Base URL"},
     {"env": "SFA_VLM_API_KEY", "db": "vlm_api_key", "label": "视觉模型 API Key", "secret": True},
     {"env": "SFA_VLM_MODEL", "db": "vlm_model", "label": "视觉模型名称"},
@@ -464,13 +460,7 @@ def precheck(values: dict[str, Any]) -> dict[str, Any]:
     if errors:
         raise RuntimeEnvError(errors[0]["msg"], 400, errors=errors)
 
-    # 跨字段：并发上下限、FRP 端口池
-    if {"SFA_MIN_PARALLEL", "SFA_MAX_PARALLEL"} & set(cleaned):
-        lo = int(cleaned.get("SFA_MIN_PARALLEL") or os.environ.get("SFA_MIN_PARALLEL") or 4)
-        hi = int(cleaned.get("SFA_MAX_PARALLEL") or os.environ.get("SFA_MAX_PARALLEL") or 0)
-        if hi > 0 and lo > hi:
-            raise RuntimeEnvError(f"并发下限 {lo} 不能大于上限 {hi}", 400,
-                                  errors=[{"key": "SFA_MIN_PARALLEL", "msg": "下限大于上限"}])
+    # 跨字段：FRP 端口池（并发上下限等已归专属卡片，不再在此重复校验）
     pool_keys = {"SFA_FRP_PORT_START", "SFA_FRP_PORT_END", "SFA_FRP_SERVER_PORT"}
     if pool_keys & set(cleaned):
         start = int(cleaned.get("SFA_FRP_PORT_START")
@@ -530,7 +520,9 @@ def snapshot() -> dict[str, Any]:
     """返回三张卡片的完整数据：可热改运行参数 / 只读基线 / 生效来源对照。"""
     editable_groups: dict[str, list[dict[str, Any]]] = {}
     for spec in EDITABLE:
-        value = _current_value(spec["key"])
+        # Gate 17B：环境未显式设置时回显默认值（与 placeholder 语义一致），
+        # 避免「整个表单一起预检/保存」时把空字符串提交给 int/float/text 字段被判必填失败。
+        value = _current_value(spec["key"]) or str(spec["default"])
         editable_groups.setdefault(spec["group"], []).append({
             "key": spec["key"], "label": spec["label"], "value": value,
             "default": spec["default"], "type": spec["type"], "apply": spec["apply"],
@@ -542,6 +534,10 @@ def snapshot() -> dict[str, Any]:
     baseline_groups: dict[str, list[dict[str, Any]]] = {}
     for spec in READONLY:
         raw = os.environ.get(spec["key"], "")
+        if spec.get("group") == "废弃或可清理" and not raw.strip():
+            # Gate 17B：已从 .env 清理的废弃键不再展示，避免「只读基线」残留标红废弃项；
+            # 若线上仍然残留（值非空），依旧以谨慎标签标红提醒人工清理。
+            continue
         if spec["secret"]:
             display = _mask(raw) if raw else "（未设置）"
             extra = {"length": len(raw)}

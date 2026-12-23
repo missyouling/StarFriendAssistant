@@ -38,6 +38,11 @@ ERROR_WORDS = re.compile(r"\b(fail(?:ed)?|error)\b", re.I)
 CHANNEL_PENDING_CODE = "E000004"
 CHANNEL_READY_TIMEOUT = 12.0
 CHANNEL_PROBE_BACKOFF = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+# Gate 17B（P0-5）：`hdc tconn` 已返回成功（Connect OK / Target is connected）后，
+# 紧跟的 `shell echo ok` 仍可能瞬态返回 `[E000004]` 或 `need connect-key`。
+# 这时不立刻判重连失败（否则会反复重打 tconn 抖动），先按 0.8s → 1.5s 短退避复检
+# 最多 2 次，通道建立完成即平滑放行。
+CHANNEL_SHORT_BACKOFF = (0.8, 1.5)
 E000004_BACKOFF = (1.5, 2.5, 3.5, 4.5)   # 初始 1 次 + 4 次重试 = 最多 5 次尝试
 
 # hdc 3.1.0b 在手机刚升级/重绑、或守护进程冷启动握手较慢时，`hdc tconn` 会瞬时返回
@@ -78,6 +83,11 @@ def _channel_pending(text: str) -> bool:
     low = (text or "").lower()
     return ("e000004" in low
             or "communication channel is being established" in low)
+
+
+def _needs_connect_key(text: str) -> bool:
+    """Gate 17B（P0-5）：tconn 刚成功时客户端本地会话表尚未就绪的瞬态提示。"""
+    return "need connect-key" in (text or "").lower()
 
 
 def _sleep_backoff(device, seconds: float) -> None:
@@ -345,26 +355,53 @@ class Device:
             f"tconn 连接隧道失败（已尝试 {retries + 1} 次）：{last_exc}") from last_exc
 
     def _wait_channel_ready(self, timeout: float = CHANNEL_READY_TIMEOUT) -> None:
-        """tconn 后轻量通道就绪探针：shell echo ok 轮询，E000004 时退避直到就绪。"""
+        """tconn 后轻量通道就绪探针：shell echo ok 轮询，E000004 时退避直到就绪。
+
+        Gate 17B（P0-5）：tconn 成功后紧跟的第一轮探针若瞬态报 E000004 或
+        `need connect-key`，先做 0.8s → 1.5s 短退避复检（最多 2 次）；通道一旦建立
+        完成即平滑放行，绝不立刻判重连失败并反复重打 tconn。短退避仍失败后：
+        E000004 继续原长退避轮询（行为与改造前一致），`need connect-key` 原样抛出。
+        """
         started = time.monotonic()
         attempt = 0
+        short = 0
         last = ""
+        last_exc: BaseException | None = None
         while True:
             remaining = timeout - (time.monotonic() - started)
+            kind = ""
+            last_exc = None
             try:
                 out = self.command("shell", "echo", "ok", timeout=8, _retry=False)
                 if "ok" in (out or "").lower() and not _channel_pending(out):
-                    if attempt:
+                    if attempt or short:
                         self._note(
                             f"通信通道已就绪（等待 {time.monotonic() - started:.1f} 秒）")
                     return
                 last = out or "空输出"
             except (RuntimeError, TimeoutError, OSError) as exc:
                 last = str(exc)
-                if not _channel_pending(last) and not isinstance(exc, TimeoutError):
+                last_exc = exc
+                if _channel_pending(last):
+                    kind = CHANNEL_PENDING_CODE
+                elif _needs_connect_key(last):
+                    kind = "need connect-key"
+                elif not isinstance(exc, TimeoutError):
                     raise
             if remaining <= 0:
                 break
+            if kind and short < len(CHANNEL_SHORT_BACKOFF):
+                delay = CHANNEL_SHORT_BACKOFF[short]
+                short += 1
+                self._note(
+                    f"tconn 已成功但通道瞬态未就绪（{kind}），{delay:.1f} 秒后复检 shell echo ok"
+                    f"（第 {short}/{len(CHANNEL_SHORT_BACKOFF)} 次）")
+                _sleep_backoff(self, delay)
+                if self._interrupted():
+                    raise InterruptedError("任务已停止") from last_exc
+                continue
+            if kind == "need connect-key":
+                raise last_exc if last_exc is not None else RuntimeError(last)
             delay = CHANNEL_PROBE_BACKOFF[min(attempt, len(CHANNEL_PROBE_BACKOFF) - 1)]
             delay = min(delay, max(0.05, remaining))
             self._note(

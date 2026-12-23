@@ -1649,6 +1649,36 @@ class FarmRunner:
             return score, (x + template.shape[1]//2, y + template.shape[0]//2)
         return score, None
 
+    def _verified_garden_shortcut(self, image, frame):
+        """Gate 17B（P0-1）：已确认花园版面 / 已校准网格的静态快判。
+
+        只用 `verify_open_layout`（约 4ms）在**当前帧**上复核接缝与露土证据：
+          · 通过 → 当前帧可以确定仍在花园，直接短路，省掉每帧 31 次全屏多尺度
+            `navigation` 模板匹配（实测占单帧耗时大头）；
+          · 未通过 → 返回 None，调用方无缝回退原有 go_space / return_garden 全屏匹配 +
+            board_layout 兜底路径，行为与改造前完全一致。
+        快判绝不改变任何阈值，也不替代任何安全判定（verify_open_layout 内部仍是
+        main 原版的接缝强度 / 露土覆盖率 / 落点安全判据）。
+        """
+        vision = self.vision
+        if type(vision) is not FarmVision:
+            return None
+        candidates = []
+        proof = getattr(vision, 'verified_garden_frame', None)
+        if proof is not None and proof[1] is not None:
+            candidates.append(proof[1])
+        board = getattr(vision, 'calibrated_board', None)
+        layout = getattr(board, 'layout', None) if board is not None else None
+        if layout is not None and all(layout is not item for item in candidates):
+            candidates.append(layout)
+        for candidate in candidates:
+            try:
+                if verify_open_layout(frame, candidate, confirmed=True):
+                    return candidate
+            except Exception:  # noqa: BLE001 - 快判异常一律回退原全屏匹配
+                continue
+        return None
+
     def garden_page(self, image, *, normalized_frame=None):
         """Return an unambiguous visible page, independently of the grid."""
         # Reuse only a bound current capture. Its real bytes guard against an
@@ -1664,6 +1694,18 @@ class FarmRunner:
             return result
         frame = self.vision.bgr(image) if normalized_frame is None else normalized_frame
         started = time.perf_counter()
+        # Gate 17B（P0-1）：已确认版面 / 已校准网格快判通过 → 直接短路，不再跑 31 次全屏模板匹配；
+        # 快判未通过（或异常）自动回退下方原有全屏多尺度匹配 + board_layout 兜底。
+        fast_layout = self._verified_garden_shortcut(image, frame)
+        if fast_layout is not None:
+            result = ('garden', 1.0, None)
+            if current:
+                self._page_in_capture = (image, pixels, result)
+            monitor.anchor(image, self.vision, 'go_space', 'garden')
+            self.record_decision('page', image, 'garden', source='verified_layout',
+                                 _monitor_ms=(time.perf_counter()-started)*1000,
+                                 score=1.0, point=None)
+            return result
         home_score, go_point = self.navigation(frame, 'go_space')
         space_score, back_point = self.navigation(frame, 'return_garden')
         if go_point is not None and back_point is None:
@@ -2114,9 +2156,23 @@ class FarmRunner:
         return marked
 
     def save_detected_grid(self, image, plots, layout=None):
+        identity = self.daily_grid_identity()
+        marked_path = self.data / 'farm_grid_detected.png'
+        # Gate 17B（P0-3）：(identity, plots) 指纹幂等 —— 地块集合与手机身份都未变化时，
+        # 直接短路，不再重复执行 852×1920 LANCZOS 缩放与磁盘 PNG 写入（编号图内容必然相同）。
+        try:
+            fingerprint = (
+                json.dumps(identity, sort_keys=True, ensure_ascii=False, default=str) if identity else '',
+                tuple((int(p[0]), int(p[1])) for p in plots),
+            )
+        except Exception:  # noqa: BLE001 - 指纹计算失败按未命中处理，走原落盘路径
+            fingerprint = None
+        if (fingerprint is not None
+                and fingerprint == getattr(self, '_saved_grid_fingerprint', None)
+                and marked_path.is_file()):
+            return [list(p) for p in plots]
         if layout is None:
             layout = self.vision.board_layout(image)
-        identity = self.daily_grid_identity()
         if identity:
             path = self.daily_grid_path(identity)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -2124,8 +2180,9 @@ class FarmRunner:
             temp.write_text(json.dumps({'date': date.today().isoformat(), **identity, 'plots': plots},
                                        ensure_ascii=False), encoding='utf-8')
             temp.replace(path)
-        marked_path = self.data / 'farm_grid_detected.png'
         self.grid_preview(image, plots, layout).save(marked_path)
+        if fingerprint is not None:
+            self._saved_grid_fingerprint = fingerprint
         self.log(f'已检测并保存 {len(plots)} 块已解锁地块。' if identity else
                  f'已检测 {len(plots)} 块已解锁地块；手机身份未验证，仅用于当前任务。')
         self.log(f'地块编号图：{marked_path}')
@@ -2422,6 +2479,11 @@ class FarmRunner:
         monitor.capture(self.last_image, getattr(self, 'phase', ''), elapsed)
         if elapsed >= 1:
             self.log(f'手机截图获取完成，耗时 {elapsed:.1f} 秒。')
+        # Gate 17B（P0-4）：把设备层「拍照 / 传回 / 解码」毫秒拆分写进运行日志（紧凑单行），
+        # 便于真机量化后续采集提速空间（不改任何采集逻辑与超时）。
+        timing = getattr(self.device, 'last_screenshot_timing', None)
+        if timing:
+            self.log(f'截图分段耗时：{timing}')
         return self.last_image
 
     def slow_mode_enabled(self):

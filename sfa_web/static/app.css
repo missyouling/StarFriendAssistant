@@ -5824,3 +5824,80 @@ body.maint-body {
 .chat-notice-bar { margin: 0 12px 8px; padding: 7px 12px; border-radius: var(--r-pill);
   background: var(--gold-soft); color: var(--gold); font-size: 12px; text-align: center;
   border: 1px solid color-mix(in srgb, var(--gold) 30%, transparent); }
+
+/* ==========================================================================
+   Gate 17B · 设置页视觉与交互精修
+   1) 画布背景单色统一：html / body 共用一个 --canvas，短页面底部不再出现双色断层；
+   2) 通知卡「发信通道」右侧行内胶囊链接；
+   3) 运行环境：隐式警示框绝不裸露空壳；字段说明收成单行变量名 + ? 悬浮提示；
+   4) 已校准网格 / 导航快判的标签轻量化（仅特殊项保留药丸）。
+   ========================================================================== */
+html { background: var(--canvas); }
+body { min-height: 100vh; min-height: 100dvh; background: var(--canvas); }
+/* 控制台主壳层同色画布，短页面底部与 footer 区域不再出现双色断层 */
+.shell { background: var(--canvas); }
+
+/* 通知卡：发信通道状态 + 行内「配置发信通道」轻量胶囊（仅管理员渲染） */
+.meta > span.notify-channel-val {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  text-align: right;
+}
+#notifyChannelState { font-family: var(--font-mono); font-size: 12.5px; }
+#notifyChannelState.ok { color: var(--ok); }
+#notifyChannelState.bad { color: var(--label-tertiary); }
+.inline-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--ctrl-bg);
+  color: var(--label-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color .16s ease, color .16s ease;
+}
+.inline-pill:hover { background: var(--ctrl-bg-hover); color: var(--label); text-decoration: none; }
+.inline-pill:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* 运行环境：警示框隐藏态必须真正不可见（display:flex 曾盖过 [hidden] 属性） */
+.foot-warn[hidden] { display: none; }
+.env-snippet[hidden] { display: none; }
+
+/* 字段说明极简：标题旁轻量 ? 悬浮提示 + 单行变量名 */
+.env-q {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: var(--ctrl-bg);
+  color: var(--label-tertiary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  flex: none;
+}
+.env-q:hover { background: var(--ctrl-bg-hover); color: var(--label); }
+.settings-field .tip.env-key {
+  min-height: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

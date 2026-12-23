@@ -65,6 +65,27 @@ def _pending_window_seconds(minutes: Any) -> float:
     return max(600.0, cycle * 2.0)
 
 
+def resume_equal_daily_grid(runner: Any, vision: Any, image: Any,
+                            old_set: set[tuple[int, int]],
+                            log: Callable[[str], None]) -> Any:
+    """Gate 17B（P0-3）：本次检出集合与今日记录**完全一致**时直接沿用今日记录。
+
+    上游 detect_daily_grid 只比较列表顺序，集合相同但顺序不同时会误判「不一致」；
+    旧实现为此落盘后 `force=True` 再跑一遍全量检测（多帧截图 + 土面证据复核），
+    纯属重复劳动。这里直接按今日记录落盘并同步执行网格 `vision.grid`，
+    与 main「落盘后 vision.grid = detected」的语义保持一致，不再触发二次全量检测。
+    子集（被作物遮挡）分支仍保留原 force 重检路径，行为不变。
+    """
+    log(f"本次检出与今日记录集合一致（{len(old_set)} 格），仅顺序不同，按今日记录继续。")
+    plots = sorted(old_set)
+    saved = runner.save_detected_grid(image, plots)
+    if isinstance(saved, list | tuple) and saved:
+        vision.grid = [tuple(p) for p in saved]
+    else:
+        vision.grid = [tuple(p) for p in plots]
+    return image
+
+
 def cleanup_stale_pending(data_dir: str | Path, crop_name: str, minutes: Any,
                           log: Callable[[str], None]) -> bool:
     """新任务启动阶段清理过期/跨会话/作物不一致的残留 pending。
@@ -638,14 +659,14 @@ class TaskManager:
                                     clean = False
                                 if clean:
                                     if cur_set == old_set:
-                                        session.log(
-                                            f"本次检出与今日记录集合一致（{len(cur_set)} 格），"
-                                            f"仅顺序不同，按今日记录继续。")
-                                    else:
-                                        session.log(
-                                            f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
-                                            f"（{sorted(old_set - cur_set)} 被作物遮挡），"
-                                            f"沿用今日记录继续；收成空地后会重新复核。")
+                                        # Gate 17B（P0-3）：集合完全一致时直接沿用今日记录，
+                                        # 不再无谓调用 raw_detect_daily(force=True) 二次全量检测。
+                                        return resume_equal_daily_grid(
+                                            runner, vision, image, old_set, session.log)
+                                    session.log(
+                                        f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
+                                        f"（{sorted(old_set - cur_set)} 被作物遮挡），"
+                                        f"沿用今日记录继续；收成空地后会重新复核。")
                                     # 以今日记录为准重跑：先写入记录，再 force 走一遍
                                     runner.save_detected_grid(
                                         image, sorted(old_set))

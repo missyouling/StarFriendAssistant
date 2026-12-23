@@ -127,7 +127,7 @@ def test_runtime_env_registry_and_frp_pool_guards(env, monkeypatch, tmp_path):
     admin_id = _insert_admin()
     device_id = _bind_device(admin_id, port=10151)
     env_file = tmp_path / ".env"
-    env_file.write_text("SFA_APP_NAME=旧站点\n# 注释保留\nSFA_FRP_PORT_START=10150\n"
+    env_file.write_text("SFA_CODE_TTL=300\n# 注释保留\nSFA_FRP_PORT_START=10150\n"
                         "SFA_FRP_PORT_END=10152\nSFA_FRP_SERVER_PORT=7000\n",
                         encoding="utf-8")
     monkeypatch.setenv("SFA_ENV_FILE", str(env_file))
@@ -162,20 +162,20 @@ def test_runtime_env_registry_and_frp_pool_guards(env, monkeypatch, tmp_path):
     assert "frps.toml" in result["frps"]["message"]
 
     # 合法写入：原子替换 + 保留注释 + 快照 + 进程环境与 config 立即生效
-    monkeypatch.setenv("SFA_APP_NAME", config.get().app_name)  # 用例结束自动还原进程环境
-    applied = runtime_env.apply({"SFA_APP_NAME": "新站点名"}, actor_id=admin_id)
-    assert applied["applied"] == ["SFA_APP_NAME"]
+    monkeypatch.setenv("SFA_CODE_TTL", str(config.get().code_ttl))  # 用例结束自动还原进程环境
+    applied = runtime_env.apply({"SFA_CODE_TTL": "720"}, actor_id=admin_id)
+    assert applied["applied"] == ["SFA_CODE_TTL"]
     content = env_file.read_text(encoding="utf-8")
-    assert "SFA_APP_NAME=新站点名" in content and "# 注释保留" in content
-    assert content.count("SFA_APP_NAME=") == 1
-    assert config.get().app_name == "新站点名"
+    assert "SFA_CODE_TTL=720" in content and "# 注释保留" in content
+    assert content.count("SFA_CODE_TTL=") == 1
+    assert config.get().code_ttl == 720
     assert list((tmp_path / ".env.snapshots").glob(".env.*"))
     # 审计只记键名，不记值
     audit = db.q("SELECT detail, target FROM audit_log WHERE action = 'runtime_env.save'")
-    assert audit and all("新站点名" not in json.dumps(dict(row), ensure_ascii=False)
+    assert audit and all("720" not in json.dumps(dict(row), ensure_ascii=False)
                          for row in audit)
     # 还原进程环境与运行配置，避免污染后续用例
-    os.environ.pop("SFA_APP_NAME", None)
+    os.environ.pop("SFA_CODE_TTL", None)
     config.configure()
 
 
@@ -207,15 +207,15 @@ def test_runtime_env_endpoints_require_admin_and_mask_secrets(env, client, monke
     assert smtp_row["source"] == "DB" and smtp_row["db_value"] == "smtp.db.example.com"
 
     # 干跑预检 + 写入接口
-    check = admin_c.post("/api/v1/admin/runtime-env/check", json={"values": {"SFA_APP_NAME": "预检"}})
-    assert check.status_code == 200 and check.json()["values"]["SFA_APP_NAME"] == "预检"
+    check = admin_c.post("/api/v1/admin/runtime-env/check", json={"values": {"SFA_CODE_TTL": "660"}})
+    assert check.status_code == 200 and check.json()["values"]["SFA_CODE_TTL"] == "660"
     bad = admin_c.post("/api/v1/admin/runtime-env/check", json={"values": {"SFA_NOPE": "1"}})
     assert bad.status_code == 400
-    monkeypatch.setenv("SFA_APP_NAME", config.get().app_name)
-    patch = admin_c.patch("/api/v1/admin/runtime-env", json={"values": {"SFA_APP_NAME": "写入"}})
-    assert patch.status_code == 200 and patch.json()["applied"] == ["SFA_APP_NAME"]
-    assert "SFA_APP_NAME=写入" in env_file.read_text(encoding="utf-8")
-    os.environ.pop("SFA_APP_NAME", None)
+    monkeypatch.setenv("SFA_CODE_TTL", str(config.get().code_ttl))
+    patch = admin_c.patch("/api/v1/admin/runtime-env", json={"values": {"SFA_CODE_TTL": "900"}})
+    assert patch.status_code == 200 and patch.json()["applied"] == ["SFA_CODE_TTL"]
+    assert "SFA_CODE_TTL=900" in env_file.read_text(encoding="utf-8")
+    os.environ.pop("SFA_CODE_TTL", None)
     config.configure()
 
 
