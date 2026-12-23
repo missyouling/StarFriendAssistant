@@ -396,7 +396,7 @@
     var quote = deleted ? '' : quoteHtml(msg);
     var body = '';
     if (deleted) {
-      body = '<span class="chat-deleted">该消息已撤回</span>';
+      return '';
     } else if (msg.msg_type === 'image') {
       var url = mediaUrl(msg);
       body = '<button class="chat-img-btn" type="button" data-lightbox="' + esc(url) + '" aria-label="查看图片">' +
@@ -428,17 +428,54 @@
     '</div>';
   }
 
+  /** Gate 17A：从当前消息列表彻底移除一条已撤回消息，并把引用它的气泡改为安全态。 */
+  function removeMessage(msgId) {
+    var id = Number(msgId) || 0;
+    if (!id) { return; }
+    var before = state.messages.length;
+    state.messages = state.messages.filter(function (m) { return Number(m.id) !== id; });
+    state.messages.forEach(function (m) {
+      if (m.reply && Number(m.reply.id) === id) {
+        m.reply = { id: id, sender_nickname: m.reply.sender_nickname || '',
+          summary: '原消息已撤回', deleted: true, msg_type: 'text' };
+      }
+    });
+    if (state.messages.length !== before) {
+      hideNewPillIfAny();
+      paintMessages();
+    }
+  }
+
+  function hideNewPillIfAny() {
+    // 撤回后消息数变化，右下角新消息胶囊同步归零，避免误导
+    if (typeof hideNewPill === 'function') { hideNewPill(); }
+  }
+
+  var botNoticeTimer = null;
+  /** Gate 17A：助手超频临时提示条（不落库，4 秒后自动消失）。 */
+  function showBotNotice(text) {
+    var bar = $('chatNoticeBar');
+    if (!bar) { return; }
+    bar.textContent = String(text || '');
+    if (!bar.textContent) { bar.hidden = true; return; }
+    bar.hidden = false;
+    clearTimeout(botNoticeTimer);
+    botNoticeTimer = setTimeout(function () { bar.hidden = true; }, 4000);
+  }
+
   function paintMessages() {
     var host = $('chatMessages');
     if (!host) { return; }
-    if (!state.messages.length) {
+    // Gate 17A：撤回消息彻底无痕 —— 已撤回记录不参与渲染（服务端历史接口也已过滤）
+    var visible = state.messages.filter(function (m) { return !m.deleted; });
+    if (!visible.length) {
       host.innerHTML = '<p class="chat-empty">还没有消息，打个招呼吧～</p>';
       return;
     }
     var html = '';
     var roomKind = (state.roomInfo && state.roomInfo.kind) || '';
-    for (var i = 0; i < state.messages.length; i++) {
-      html += messageHtml(state.messages[i], i > 0 ? state.messages[i - 1] : null, roomKind);
+    for (var i = 0; i < visible.length; i++) {
+      html += messageHtml(visible[i], i > 0 ? visible[i - 1] : null, roomKind);
     }
     host.innerHTML = html;
     var more = $('chatLoadMore');
@@ -974,8 +1011,11 @@
       (c.ai_tags || []).forEach(function (label) {
         tagHtml += '<span class="badge tag-pill ai">AI · ' + esc(label) + '</span>';
       });
-      html += '<div class="chat-card-tags"><span class="chat-card-label">异常状态标签</span>' +
-        (tagHtml || '<span class="hint">暂无异常标签</span>') + '</div>';
+      // Gate 17A：仅在确有异常标签时才渲染整行，无标签时整行隐藏（不留空信息）
+      if (tagHtml) {
+        html += '<div class="chat-card-tags"><span class="chat-card-label">异常状态标签</span>' +
+          tagHtml + '</div>';
+      }
     }
     html += '<div class="chat-card-actions">';
     if (c.can_mention) {
@@ -996,9 +1036,6 @@
       }
     }
     html += '</div>';
-    if (c.viewer_is_admin && c.users_link) {
-      html += '<a class="chat-card-link" href="' + esc(c.users_link) + '">在用户管理中查看裂变树</a>';
-    }
     return html;
   }
 
@@ -1311,11 +1348,14 @@
           appendMessage(msg);
         }
         loadRooms();
-      } else if (data.type === 'message_deleted') {
-        var deletedMsg = data.message || {};
-        deletedMsg.is_self = Number(deletedMsg.sender_id) === meId;
-        replaceMessage(deletedMsg);
+      } else if (data.type === 'message_recalled' || data.type === 'message_deleted') {
+        // Gate 17A：撤回彻底无痕 —— 直接从消息列表删除该节点（不显示占位、头像与昵称）
+        var recalledId = Number(data.msg_id || (data.message && data.message.id) || 0);
+        if (recalledId > 0) { removeMessage(recalledId); }
         loadRooms();
+      } else if (data.type === 'bot_notice') {
+        // Gate 17A：星空小助手超频提示（仅本人可见，4 秒自动消失，不落库）
+        showBotNotice(data.msg || '');
       } else if (data.type === 'room_cleared') {
         // Gate 16A：管理员清空群消息 → 当前消息流立即清空并刷新会话列表预览
         var clearedKey = String(data.room_key || '');
@@ -1430,13 +1470,14 @@
           var doDelete = function () {
             api('/api/v1/chat/messages/' + encodeURIComponent(del), { method: 'DELETE' }).then(function (r) {
               var d = r.body || {};
-              if (d.ok) { replaceMessage(d.message); loadRooms(); }
+              // Gate 17A：撤回后本端也直接删除节点（WS 广播同事件时幂等）
+              if (d.ok) { removeMessage(Number(del)); loadRooms(); }
             }).catch(function () {});
           };
           if (window.SfaConfirm) {
             window.SfaConfirm.open({
               title: '撤回消息',
-              message: '确认撤回这条消息？撤回后所有成员将看到「该消息已撤回」。',
+              message: '确认撤回这条消息？撤回后所有成员的消息列表中将直接消失，不留任何痕迹。',
               okText: '确认撤回', danger: true, onConfirm: doDelete
             });
           } else {
@@ -1506,7 +1547,8 @@
     if ($('chatPeerAdminBtn')) {
       $('chatPeerAdminBtn').addEventListener('click', function () {
         var peerId = $('chatPeerAdminBtn').getAttribute('data-peer-id');
-        if (peerId) { window.location.href = '/app/users#users-' + encodeURIComponent(peerId); }
+        // Gate 17A：不跳页，直接在当前聊天页打开与群名片一致的用户详情弹窗
+        if (peerId) { openMemberCard(peerId); }
       });
     }
     var membersList = $('chatMembersList');

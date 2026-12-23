@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}邀请码管理 · {{ app_name }}{% endblock %}
+
+{% block content %}
+{# Gate 17A：邀请码管理从设置页移出，成为管理员一级导航入口（KPI / 列表 / 生成弹窗完整迁入）。 #}
+<div class="invites-layout" id="invitesRoot" data-agc-verified="{{ '1' if agc_verified else '0' }}">
+  <section class="invites-page" id="panelInvites" aria-label="邀请码管理" data-agc-verified="{{ '1' if agc_verified else '0' }}">
+    {# 顶部 4 张可点击 KPI 筛选卡（悬停微上浮 + 选中高亮动效） #}
+    <div class="user-kpi-grid" id="inviteKpiGrid" aria-label="邀请码汇总">
+      <button class="user-kpi" type="button" id="invKpiTotal" data-inv-kpi="all" aria-pressed="true">
+        <span class="user-kpi-label">总邀请码</span>
+        <b class="user-kpi-value mono" id="invSumTotal">0</b>
+        <span class="user-kpi-sub">含全部状态 · 点击查看全部</span>
+      </button>
+      <button class="user-kpi ok" type="button" id="invKpiActive" data-inv-kpi="active" aria-pressed="false">
+        <span class="user-kpi-label">可用</span>
+        <b class="user-kpi-value mono" id="invSumActive">0</b>
+        <span class="user-kpi-sub">尚未用完且未过期</span>
+      </button>
+      <button class="user-kpi gold" type="button" id="invKpiUsed" data-inv-kpi="used" aria-pressed="false">
+        <span class="user-kpi-label">已使用</span>
+        <b class="user-kpi-value mono" id="invSumUsed">0</b>
+        <span class="user-kpi-sub">已转化 / 已用完</span>
+      </button>
+      <button class="user-kpi danger" type="button" id="invKpiInactive" data-inv-kpi="inactive" aria-pressed="false">
+        <span class="user-kpi-label">已过期 / 已撤销</span>
+        <b class="user-kpi-value mono" id="invSumInactive">0</b>
+        <span class="user-kpi-sub">可一键清除的失效记录</span>
+      </button>
+    </div>
+
+    <section class="panel users-list-panel" id="inviteListCard" aria-label="邀请码列表">
+      <div class="user-toolbar invite-toolbar">
+        <div class="user-search-wrap">
+          <input id="inviteSearch" type="search" maxlength="64" placeholder="搜索邀请码 / 备注"
+                 autocomplete="off" spellcheck="false" aria-label="搜索邀请码">
+        </div>
+        <div class="user-select-wrap">
+          <label class="sr-only" for="inviteStatusSelect">状态筛选</label>
+          <select id="inviteStatusSelect" aria-label="状态筛选">
+            <option value="all">全部状态</option>
+            <option value="active">可用</option>
+            <option value="used">已使用</option>
+            <option value="expired">已过期</option>
+            <option value="revoked">已撤销</option>
+          </select>
+        </div>
+        <div class="user-select-wrap">
+          <label class="sr-only" for="inviteChannelSelect">通道筛选</label>
+          <select id="inviteChannelSelect" aria-label="通道筛选">
+            <option value="all">全部通道</option>
+            <option value="app">星空助手</option>
+            <option value="frp">FRP助手</option>
+            <option value="any">通用</option>
+          </select>
+        </div>
+        {# Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码（统一页内二次确认） #}
+        <button class="btn ghost sm invite-purge-btn" type="button" id="btn-purge-invites">一键清除已过期</button>
+        <span class="spacer"></span>
+        <button class="btn primary sm" type="button" id="btn-open-invite-modal">生成邀请码</button>
+      </div>
+      <div class="user-list-scroll invite-list-scroll" id="inviteListScroll">
+        <table class="data-table invite-table" id="invites-table">
+          <thead>
+            <tr>
+              <th>邀请码</th>
+              <th>通道</th>
+              <th>状态</th>
+              <th class="num">已用 / 上限</th>
+              <th>有效期</th>
+              <th>备注</th>
+              <th class="user-ops-col">操作</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="7" class="empty-cell">读取邀请码…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="invite-list-foot">
+        <span class="hint" id="inviteListSummary">点击展开邀请码列表</span>
+        <span class="badge" id="inviteListBadge">读取中…</span>
+        <span class="hint" id="inviteSummary" hidden></span>
+      </div>
+    </section>
+
+    {# 邀请码行操作 ⋯ 菜单浮层 #}
+    <div class="user-action-menu" id="inviteActionMenu" role="menu" hidden>
+      <button class="user-menu-item" type="button" role="menuitem" data-inv-action="copy">复制邀请码</button>
+      <button class="user-menu-item danger" type="button" role="menuitem" data-inv-action="revoke">撤销</button>
+      <button class="user-menu-item danger" type="button" role="menuitem" data-inv-action="delete">删除</button>
+    </div>
+
+    {# Gate 14D：生成邀请码弹窗（页面内弹窗，紧凑表单） #}
+    <div class="modal-mask" id="inviteModal" hidden role="dialog" aria-modal="true" aria-labelledby="inviteModalTitle">
+      <div class="modal-card modal-small invite-modal-card">
+        <div class="modal-head">
+          <h2 id="inviteModalTitle">生成邀请码</h2>
+          <button class="modal-close" type="button" id="inviteModalClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body invite-modal-body">
+          <div class="settings-grid two">
+            <div class="settings-field">
+              <label for="inv-count">生成数量</label>
+              <input id="inv-count" type="number" min="1" max="20" value="1" class="mono">
+              <span class="tip">1~20 个</span>
+            </div>
+            <div class="settings-field">
+              <label for="inv-uses">可用次数</label>
+              <input id="inv-uses" type="number" min="1" max="1000" value="1" class="mono">
+              <span class="tip">默认 1 次</span>
+            </div>
+            <div class="settings-field">
+              <label for="inv-days">有效天数</label>
+              <input id="inv-days" type="number" min="0" max="3650" value="7" class="mono">
+              <span class="tip">0 = 永久有效</span>
+            </div>
+            <div class="settings-field invite-channel-field">
+              <label for="inv-channel">指定通道</label>
+              <select id="inv-channel" class="mono">
+                <option value="frp" selected>FRP 助手通道（通道 B）</option>
+                <option value="app" data-need-agc="1">鸿蒙星空助手通道（通道 A）</option>
+                <option value="any" data-need-agc="1">通用通道（A/B 均可）</option>
+              </select>
+              <span class="tip" id="invChannelHint">仅 FRP 助手通道可用；AGC 配置并测试通过后可选择通道 A / 通用</span>
+            </div>
+            <div class="settings-field span2 invite-note-field">
+              <label for="inv-note">备注</label>
+              <input id="inv-note" type="text" maxlength="120" placeholder="可选">
+              <span class="tip">可选</span>
+            </div>
+          </div>
+          <p class="invite-result" id="inviteResult" role="status" aria-live="polite"></p>
+          <div class="modal-actions">
+            <button class="btn ghost" type="button" id="inviteCancelBtn">取消</button>
+            <button class="btn primary" type="button" id="btn-create-invites">生成邀请码</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>  <div class="sfa-toast" id="sfaToast" hidden role="status" aria-live="polite"></div>
+</div>
+{% endblock %}
+
+{% block script %}
+<script src="/static/invites.js?v={{ asset_ver }}"></script>
+{% endblock %}

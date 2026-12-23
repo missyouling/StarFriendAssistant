@@ -57,8 +57,9 @@ def _insert_user(email: str, *, role: str = "user") -> int:
 
 # ================================================================ 1) 邀请码弹窗自动关闭 + Toast
 def test_invite_modal_auto_close_and_toast_script():
-    js = _text(STATIC / "settings.js")
-    html = _text(TEMPLATES / "settings.html")
+    # Gate 17A：邀请码管理迁至独立页，脚本为 invites.js、页面为 invites.html
+    js = _text(STATIC / "invites.js")
+    html = _text(TEMPLATES / "invites.html")
     # 成功分支：关闭弹窗 → 弹 Toast → 刷新列表（loadInvites 内部同时刷新 KPI）
     seg_start = js.index("function createInvites()")
     seg = js[seg_start:seg_start + 2200]
@@ -164,8 +165,10 @@ def test_custom_footer_validation_xss_and_live_render(client, env):
 
     # 设置页存在「站点页脚」折叠抽屉
     settings_html = admin.get("/app/settings").text
-    assert 'data-drawer="footer"' in settings_html
-    assert "站点页脚" in settings_html and 'id="a-footer-text"' in settings_html
+    # Gate 17A：页脚卡片归入「站点」Tab 的「站点信息」卡（赞赏码独立成卡）
+    assert 'data-drawer="siteinfo"' in settings_html
+    assert "站点信息" in settings_html and 'id="a-footer-text"' in settings_html
+    assert 'data-drawer="donate"' in settings_html and 'id="a-donate-url"' in settings_html
 
     # 默认页脚（留空）沿用既有三链接
     default_user_page = user.get("/app/status").text

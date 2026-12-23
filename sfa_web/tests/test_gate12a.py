@@ -337,9 +337,10 @@ def test_settings_accordion_all_cards_default_collapsed(client, helpers):
     for name in ("vlm", "smtp", "policy", "agc"):
         assert f'data-drawer="{name}"' in html, f"系统设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
-    # Gate 14D：邀请码列表改为与用户管理一致的常显卡片（KPI + 工具栏 + 隐藏滚动条列表）
-    assert 'id="inviteListCard"' in html and 'id="inviteListScroll"' in html
-    assert 'id="inviteKpiGrid"' in html
+    # Gate 17A：邀请码列表迁至独立页面 /app/invites（KPI + 工具栏 + 隐藏滚动条列表）
+    invites_html = client.get("/app/invites").text
+    assert 'id="inviteListCard"' in invites_html and 'id="inviteListScroll"' in invites_html
+    assert 'id="inviteKpiGrid"' in invites_html
     # Gate 14C：用户管理迁至 /app/users 独立页，设置页不再包含用户详情模块
     assert 'id="userModuleCard"' not in html and 'id="panelUsers"' not in html
     # Gate 14B：S3 对象存储与聊天清理抽屉同样默认折叠
@@ -351,8 +352,10 @@ def test_settings_accordion_all_cards_default_collapsed(client, helpers):
     js = _static("settings.js")
     for token in ("collapseOthers", "paintAgc", "agc_configured", "agc_client_id",
                   "a-agc-client-id", "a-agc-client-secret", "a-agc-resign-cmd",
-                  "policySummary", "inviteListSummary"):
+                  "policySummary"):
         assert token in js, f"settings.js 缺少手风琴/AGC 逻辑 {token}"
+    # Gate 17A：邀请码列表摘要迁至 invites.js
+    assert "inviteListSummary" in _static("invites.js")
     # 手风琴互斥：展开一张自动收起同面板其他卡片
     assert "collapseOthers(name, card.parentElement)" in js
 
@@ -399,6 +402,9 @@ def test_agc_settings_saved_and_env_echo(env, client, helpers, monkeypatch):
     assert view["smtp_has_password"] is True and view["smtp_env_fallback"] is True
     assert view["agc_client_id"] == "env-cid" and view["agc_configured"] is True
     assert "env-secret" not in json.dumps(view, ensure_ascii=False)
+    # Gate 17A：单源化 —— .env 三项齐全也不能绕开「启用视觉模型」开关
+    assert system_settings.cloud_model_endpoint() is None
+    system_settings.update({"vlm_enabled": True})
     assert system_settings.cloud_model_endpoint()["model"] == "env-model"
     # SMTP 在线修改：DB 写入后优先于 .env，且只改一个字段不清空其余
     system_settings.update({"smtp_host": "smtp.db.example.com"})

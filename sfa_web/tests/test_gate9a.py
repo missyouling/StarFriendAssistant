@@ -785,10 +785,10 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     page = client.get("/app/settings")
     assert page.status_code == 200
     html = page.text
-    assert 'id="panelUser"' in html and 'id="u-adb-host"' in html
-    # Gate 13B：设置页外观主题卡片已删除，主题仅由顶栏图标切换
+    # Gate 17A：用户设置面板更名为「账号」（panelAccount），管理员面板为 panelSite 等
+    assert 'id="panelAccount"' in html and 'id="u-adb-host"' in html
     assert 'id="u-theme"' not in html and "外观主题" not in html
-    assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
+    assert 'id="panelSite"' not in html and 'id="panelInvites"' not in html
     assert "/static/settings.js?v=" in html
     assert 'id="settingsLink"' in html and 'class="icon-btn on"' in html
     for marker in ('u-adb-port', 'u-reconnect'):
@@ -800,16 +800,19 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     # 管理员设置页：包含系统设置与邀请码管理
     _make_admin("g9a-ui@example.com")
     admin_html = client.get("/app/settings").text
-    for marker in ('id="panelAdmin"', 'id="panelInvites"', 'id="a-vlm-enabled"',
+    for marker in ('id="panelSite"', 'id="panelCapability"', 'id="panelData"',
+                   'id="panelEnv"', 'id="a-vlm-enabled"',
                    'id="a-vlm-timeout"', 'id="a-vlm-base"', 'id="a-vlm-model"',
                    'id="a-vlm-key"', 'id="btn-test-vlm"',
                    'data-vlm-preset="zhipu"',
                    'data-vlm-preset="openai"', 'id="a-smtp-enabled"', 'id="a-smtp-host"',
                    'id="a-smtp-port"', 'id="a-smtp-tls"', 'id="a-smtp-user"',
                    'id="a-smtp-pass"', 'id="a-smtp-from"', 'id="btn-test-smtp"',
-                   'id="a-reg-enabled"', 'id="a-invite-required"',
-                   'id="btn-create-invites"', 'id="invites-table"'):
+                   'id="a-reg-enabled"', 'id="a-invite-required"'):
         assert marker in admin_html, f"管理员设置页缺少 {marker}"
+    # Gate 17A：邀请码管理迁至独立页 /app/invites
+    invites_html = client.get("/app/invites").text
+    assert 'id="btn-create-invites"' in invites_html and 'id="invites-table"' in invites_html
     assert "https://open.bigmodel.cn/api/paas/v4" in admin_html
     assert "glm-4v-flash" in admin_html
     assert "https://api.deepseek.com/v1" not in admin_html
@@ -823,10 +826,15 @@ def test_settings_js_and_css_wiring():
     js = _static("settings.js")
     for token in ("/api/v1/settings/user", "/api/v1/admin/settings",
                   "/api/v1/admin/settings/vlm/test", "/api/v1/admin/settings/smtp/test",
-                  "/api/v1/admin/invites", "data-settings-tab", "data-vlm-preset",
-                  "data-inv-action=\"revoke\"", "data-inv-action=\"copy\"", "sfa-user-settings", "sfa-theme-change",
-                  "client_id"):
+                  "data-settings-tab", "data-vlm-preset",
+                  "sfa-user-settings", "sfa-theme-change", "client_id",
+                  "/api/v1/admin/runtime-env"):
         assert token in js, f"settings.js 缺少 {token}"
+    # Gate 17A：邀请码管理脚本迁出为 invites.js，仍完整保留后端与交互钩子
+    invites_js = _static("invites.js")
+    for token in ("/api/v1/admin/invites", "data-inv-action=\"revoke\"",
+                  "data-inv-action=\"copy\"", "loadInvites"):
+        assert token in invites_js, f"invites.js 缺少 {token}"
     # 主题切换同步保存到用户设置
     topbar = _static("topbar.js")
     assert "/api/v1/settings/user" in topbar and "sfa-user-settings" in topbar

@@ -34,6 +34,9 @@ from .routes import avatar as avatar_routes
 from .routes import cf_monitor as cf_monitor_routes
 from .routes import chat as chat_routes
 from .routes import maintenance as maintenance_routes
+from .routes import (
+    runtime_env as runtime_env_routes,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -111,6 +114,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(calibrate.router)
     app.include_router(recognition.router)
     app.include_router(settings.router)
+    app.include_router(runtime_env_routes.router)
     app.include_router(cf_monitor_routes.router)
     app.include_router(chat_routes.router)
     app.include_router(avatar_routes.router)

@@ -141,7 +141,7 @@ def test_user_settings_accordion_and_theme_card_removed(client, helpers):
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
         assert f'data-drawer-toggle="{name}"' in html
-    for head in ("账号与安全", "调试连接", "邮件通知"):
+    for head in ("账号与安全", "连接与设备", "界面显示", "邮件通知"):
         assert f"<h3>{head}" in html
     assert "后台保活与重连" not in html and "我的专属邀请码" not in html
     # 外观主题卡片已删除（保留顶栏切换图标）
@@ -152,9 +152,11 @@ def test_user_settings_accordion_and_theme_card_removed(client, helpers):
     js = _static("settings.js")
     # Gate 14C：人员裂变树迁至 /app/users，客户端徽章渲染由 user-admin.js 承担
     for token in ("paintUserSummaries", "accountSummary", "bindAccountSecurity",
-                  "syncInviteChannelGate", "u-current-email",
-                  "btn-email-code", "btn-email-confirm", "btn-password-change"):
+                  "u-current-email", "btn-email-code", "btn-email-confirm",
+                  "btn-password-change"):
         assert token in js, f"settings.js 缺少 Gate 13B 逻辑 {token}"
+    # Gate 17A：邀请码管理迁至独立页 → 通道门禁逻辑在 invites.js
+    assert "syncInviteChannelGate" in _static("invites.js")
     admin_js = _static("user-admin.js")
     assert "clientBadge" in admin_js and "client-badge" in admin_js
     # 手风琴互斥展开逻辑仍在
@@ -197,13 +199,13 @@ def test_invite_channel_gating_requires_verified_agc(client, helpers):
             "count": 1, "max_uses": 1, "days": 7, "allowed_channel": channel}).json()
         assert ok["ok"] is True and ok["items"][0]["allowed_channel"] == channel
         assert ok["items"][0]["allowed_channel_label"] == label
-    # 设置页通道选择控件与门禁标记
-    html = client.get("/app/settings").text
+    # 邀请码独立页通道选择控件与门禁标记
+    html = client.get("/app/invites").text
     assert 'id="inv-channel"' in html
     for label in ("FRP 助手通道（通道 B）", "鸿蒙星空助手通道（通道 A）", "通用通道（A/B 均可）"):
         assert label in html
     assert 'data-agc-verified="1"' in html
-    js = _static("settings.js")
+    js = _static("invites.js")
     for token in ("syncInviteChannelGate", "data-need-agc", "allowed_channel", "invChannelHint"):
         assert token in js
 

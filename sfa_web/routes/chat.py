@@ -226,7 +226,10 @@ async def _run_chat_bot(user: dict[str, Any], room_key: str, message: dict[str, 
     try:
         from ..services import chat_bot
 
-        reply = await asyncio.to_thread(chat_bot.maybe_reply, user, room_key, message)
+        reply, notice = await asyncio.to_thread(chat_bot.maybe_reply_detail, user, room_key, message)
+        if notice:
+            # Gate 17A：冷却 / 每日上限 / 并发占用 → 仅向提问者本人下发轻量临时提示，不落库
+            await hub.send_user(int(user["id"]), notice)
         if not reply:
             return
         bot_msg = await asyncio.to_thread(chat_bot.post_bot_message, room_key, reply)
@@ -391,8 +394,14 @@ async def chat_delete_message(request: Request, msg_id: int):
         return fail(str(exc), 403)
     except ValueError as exc:
         return fail(str(exc), 404)
+    # Gate 17A：撤回彻底无痕 —— 广播最小化撤回事件（room_key + msg_id），双端直接删除节点；
+    # 同时保留旧版 message_deleted 事件，兼容尚未升级的客户端（新端同样按删除处理）。
+    await hub.broadcast_room(message["room_key"], {"type": "message_recalled",
+                                                   "room_key": message["room_key"],
+                                                   "msg_id": int(message["id"])})
     await hub.broadcast_room(message["room_key"], {"type": "message_deleted",
                                                    "room_key": message["room_key"],
+                                                   "msg_id": int(message["id"]),
                                                    "message": message})
     await hub.broadcast_unread_all()
     return ok(message=message)

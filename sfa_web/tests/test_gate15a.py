@@ -408,8 +408,8 @@ def test_harmony_chat_files_and_keepalive_isolation():
         assert token in notifier, f"ChatNotifier.ets 缺少 {token}"
     # 版本硬约束
     app = json.loads((root / "sfa_harmony" / "AppScope" / "app.json5").read_text(encoding="utf-8"))
-    assert app["app"]["versionName"] == "0.2.25"
-    assert app["app"]["versionCode"] == 1000026
+    assert app["app"]["versionName"] == "0.2.26"
+    assert app["app"]["versionCode"] == 1000027
     # 底部导航聊天图标为纯 fill SVG
     svg = (root / "sfa_harmony" / "entry" / "src" / "main" / "resources" / "base" / "media"
            / "ic_chat.svg").read_text(encoding="utf-8")

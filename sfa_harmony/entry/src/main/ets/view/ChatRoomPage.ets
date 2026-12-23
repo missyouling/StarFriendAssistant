@@ -30,6 +30,39 @@ function fmtClock(ts: number): string {
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
+function dayStart(ts: number): number {
+  const d: Date = new Date(ts * 1000);
+  d.setHours(0, 0, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+}
+
+/** Gate 17A：微信风格时间分隔条文案（今天 HH:mm / 昨天 HH:mm / 更早 MM-dd HH:mm）。 */
+function fmtSepTime(ts: number): string {
+  const d: Date = new Date(ts * 1000);
+  const now: number = Math.floor(Date.now() / 1000);
+  const today: number = dayStart(now);
+  const day: number = dayStart(ts);
+  const hm: string = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  if (day === today) {
+    return hm;
+  }
+  if (today - day === 86400) {
+    return '昨天 ' + hm;
+  }
+  return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + hm;
+}
+
+/** 首条消息或与上一条间隔 ≥ 5 分钟才显示时间分隔条。 */
+function needTimeSep(prevAt: number, curAt: number): boolean {
+  if (curAt <= 0) {
+    return false;
+  }
+  if (prevAt <= 0) {
+    return true;
+  }
+  return curAt - prevAt >= 300;
+}
+
 /** 图片消息气泡：鉴权下载 PixelMap 后显示；失败优雅降级为占位。 */
 @Component
 struct ChatImageBubble {
@@ -116,9 +149,12 @@ export struct ChatRoomPage {
   @State private offlineHint: string = '';
   /** Gate 16B：消息列表区域高度（软键盘弹起 RESIZE 时变化 → 自动锚定底部最新一条）。 */
   @State private listHeight: number = 0;
+  /** Gate 17A：助手超频临时提示（仅本人可见，4 秒自动消失，不写入消息列表）。 */
+  @State private botNotice: string = '';
 
   private alive: boolean = true;
   private loadedRoom: string = '';
+  private botNoticeTimer: number = -1;
   private scroller: Scroller = new Scroller();
   private initialDone: boolean = false;
   private listener: ChatListener = {
@@ -134,6 +170,8 @@ export struct ChatRoomPage {
       this.hint = msg;
       promptAction.showToast({ message: msg, duration: 2200 });
     },
+    onMessageDeleted: (msgId: number): void => { this.removeMessage(msgId); },
+    onBotNotice: (text: string): void => { this.showBotNotice(text); },
   };
 
   aboutToAppear(): void {
@@ -154,6 +192,10 @@ export struct ChatRoomPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (this.botNoticeTimer >= 0) {
+      clearTimeout(this.botNoticeTimer);
+      this.botNoticeTimer = -1;
+    }
     ChatService.removeListener(this.listener);
     if (ChatService.getActiveRoom() === this.loadedRoom) {
       ChatService.setActiveRoom('');
@@ -190,6 +232,7 @@ export struct ChatRoomPage {
     this.members = [];
     this.mentionOpen = false;
     this.mentionQuery = '';
+    this.botNotice = '';
     this.syncMute();
     ChatService.setActiveRoom(roomKey);
     try {
@@ -259,6 +302,62 @@ export struct ChatRoomPage {
     }
     next.push(msg);
     this.messages = next;
+  }
+
+  /** Gate 17A：撤回彻底无痕 —— 从消息列表移除该条（不显示占位、头像与昵称）。 */
+  private removeMessage(msgId: number): void {
+    if (msgId <= 0 || this.messages.length === 0) {
+      return;
+    }
+    let hit: boolean = false;
+    const next: ChatMessage[] = [];
+    for (const m of this.messages) {
+      if (m.id === msgId) {
+        hit = true;
+      } else {
+        next.push(m);
+      }
+    }
+    if (!hit) {
+      return;
+    }
+    this.messages = next;
+    if (this.newCount > 0) {
+      this.newCount = this.newCount - 1;
+      if (this.newCount < 0) {
+        this.newCount = 0;
+      }
+    }
+  }
+
+  /** Gate 17A：助手超频临时提示条（4 秒后自动消失，绝不落库、不污染聊天窗口）。 */
+  private showBotNotice(text: string): void {
+    const body: string = text.trim();
+    if (body.length === 0) {
+      this.botNotice = '';
+      return;
+    }
+    this.botNotice = body;
+    if (this.botNoticeTimer >= 0) {
+      clearTimeout(this.botNoticeTimer);
+    }
+    this.botNoticeTimer = setTimeout(() => {
+      this.botNotice = '';
+      this.botNoticeTimer = -1;
+    }, 4000);
+  }
+
+  /** Gate 17A：该位置是否需要时间分隔条（首条或与上一条间隔 ≥ 5 分钟）。 */
+  private timeSepOf(index: number): string {
+    if (index < 0 || index >= this.messages.length) {
+      return '';
+    }
+    const cur: ChatMessage = this.messages[index];
+    const prevAt: number = index > 0 ? this.messages[index - 1].created_at : 0;
+    if (!needTimeSep(prevAt, cur.created_at)) {
+      return '';
+    }
+    return fmtSepTime(cur.created_at);
   }
 
   private onIncoming(msg: ChatMessage): void {
@@ -1045,11 +1144,24 @@ export struct ChatRoomPage {
                   .padding({ top: 6, bottom: 6 })
                 }
               }
-              ForEach(this.messages, (msg: ChatMessage) => {
+              ForEach(this.messages, (msg: ChatMessage, index: number) => {
                 ListItem() {
-                  this.MessageRow(msg)
+                  Column() {
+                    if (this.timeSepOf(index).length > 0) {
+                      Text(this.timeSepOf(index))
+                        .fontSize(Type.micro)
+                        .fontColor(Color2.labelTertiary)
+                        .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+                        .borderRadius(Radius.badge)
+                        .backgroundColor(Color2.raised)
+                        .margin({ top: 8, bottom: 6 })
+                    }
+                    this.MessageRow(msg)
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Center)
                 }
-              }, (msg: ChatMessage) => msg.id.toString() + '-' + (msg.deleted ? 'd-' : '') + msg.msg_type)
+              }, (msg: ChatMessage) => msg.id.toString() + '-' + msg.msg_type)
             }
             .width('100%')
             .height('100%')
@@ -1107,6 +1219,16 @@ export struct ChatRoomPage {
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         } else {
           Column({ space: Space.x2 }) {
+            if (this.botNotice.length > 0) {
+              Text(this.botNotice)
+                .fontSize(Type.micro)
+                .fontColor(Color2.label)
+                .width('100%')
+                .textAlign(TextAlign.Center)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .borderRadius(Radius.badge)
+                .backgroundColor(Color2.accentSoft)
+            }
             if (this.mentionOpen && this.mentionList().length > 0) {
               this.MentionBar()
             }

@@ -35,6 +35,7 @@ from .. import (
     upgrade,
     user_settings,
 )
+from ..services import presence
 from . import deps
 
 logger = logging.getLogger(__name__)
@@ -571,7 +572,9 @@ async def metrics(request: Request):
         # Gate 11B：绑定状态与通道（前端据此隐藏解绑按钮、判断通道 B 升级/保活不适用）
         tunnel_bound=bool(link.get("bound")),
         tunnel_channel=str(link.get("channel") or ""),
-        online_devices=1 if link.get("online") else 0,
+        # Gate 17A：在线人数统一为全站真实在线用户去重总数（聊天 WS 在线 ∪ 活跃隧道在线），
+        # 与聊天列表在线绿点同源，不再只统计当前账号这一条隧道。
+        online_devices=len(presence.online_user_ids()),
         tunnel_state=link.get("state", "unbound"),
         remote_port=(link.get("device") or {}).get("remote_port", 0),
         last_seen_at=last_seen,

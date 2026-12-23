@@ -373,8 +373,8 @@ def test_settings_frp_keepalive_disabled_and_debug_tooltip(client, helpers):
     js = _static("settings.js")
     for token in ("paintUserSummaries", "u-reconnect"):
         assert token in js, f"settings.js 缺少用户设置逻辑 {token}"
-    # Gate 14G：调试连接标题的冗余 ? 提示已移除，说明信息仅保留下方字段副文案
-    assert '<h3>调试连接</h3>' in html
+    # Gate 14G/17A：冗余 ? 提示已移除；卡片更名为「连接与设备」（归入账号 Tab）
+    assert '<h3>连接与设备</h3>' in html
     assert 'class="q"' not in html
     assert "127.0.0.1" in html
 

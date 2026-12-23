@@ -110,7 +110,7 @@ def test_unbind_then_rescan_all_endpoints_ok_and_app_channel(client, helpers):
     bt = client.get("/api/v1/bind/tunnel", headers=_bearer(new_token))
     assert bt.status_code == 200 and bt.json()["tunnel"]["tunnel_token"]
     ping = client.post("/api/v1/link/ping", headers=_bearer(new_token),
-                       json={"app_version_code": 1000026, "app_version_name": "0.2.25"})
+                       json={"app_version_code": 1000027, "app_version_name": "0.2.26"})
     assert ping.status_code == 200
     metrics = client.get("/api/v1/metrics", headers=_bearer(new_token))
     assert metrics.status_code == 200
@@ -121,7 +121,7 @@ def test_unbind_then_rescan_all_endpoints_ok_and_app_channel(client, helpers):
         assert hello["type"] == "hello" and hello["user_id"] == user_id
     # 心跳版本写入时同步 platform=HarmonyOS
     row = db.q1("SELECT platform, app_version_code FROM devices WHERE id = ?", (dev["id"],))
-    assert row["platform"] == "HarmonyOS" and int(row["app_version_code"]) == 1000026
+    assert row["platform"] == "HarmonyOS" and int(row["app_version_code"]) == 1000027
 
 
 # ================================================================ 2) 旧 token 并发请求不影响新 token
@@ -245,7 +245,7 @@ def test_harmony_anti_stale_auth_and_version():
     assert "if (epochBefore !== Credential.currentAuthEpoch()) {" in connect
 
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
-    assert app["versionName"] == "0.2.25" and app["versionCode"] == 1000026
+    assert app["versionName"] == "0.2.26" and app["versionCode"] == 1000027
 
     # 保活 7 核心文件仍不耦合聊天逻辑（隔离红线）
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets", "NetworkWatcher.ets",

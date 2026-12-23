@@ -126,9 +126,11 @@ def test_users_page_admin_only_and_sidebar_order(client, helpers):
               for _, t in anchors]
     assert "用户管理" in labels
     # Gate 14D：侧边栏重排 —— 用户管理 / 聊天交流 / 运行日志（聊天交流位于用户管理下方、运行日志正上方）
-    assert hrefs.index("/app/users") + 1 == hrefs.index("/app/chat"), hrefs
+    # Gate 17A：邀请码管理从设置页升格为管理员一级入口，紧随用户管理、位于聊天交流之上
+    assert hrefs[hrefs.index("/app/users") + 1] == "/app/invites", hrefs
+    assert hrefs.index("/app/invites") + 1 == hrefs.index("/app/chat"), hrefs
     assert hrefs.index("/app/chat") + 1 == hrefs.index("/app/logs"), hrefs
-    assert labels.index("用户管理") + 1 == labels.index("聊天交流"), labels
+    assert labels.index("邀请码管理") + 1 == labels.index("聊天交流"), labels
     assert labels.index("聊天交流") + 1 == labels.index("运行日志"), labels
     assert "系统状态" not in labels
     # 页面 200：顶部 KPI / 工具栏 / 列表 / 三点菜单 / 双栏抽屉结构
@@ -176,27 +178,30 @@ def test_settings_back_to_three_tabs(client, helpers):
     _make_admin("g14c-set-admin@example.com")
     admin = _client_as(client.app, "g14c-set-admin@example.com")
     html = admin.get("/app/settings").text
+    # Gate 17A：设置页重组为 5 个职责一一对应的一级 Tab（邀请码管理升格为独立导航入口）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "invites"], tabs
+    assert tabs == ["account", "site", "capability", "data", "env"], tabs
     labels = re.findall(r'data-settings-tab="[a-z]+">([^<]+)</button>', html)
-    assert labels == ["用户设置", "系统设置", "邀请码管理"], labels
+    assert labels == ["账号", "站点", "能力接入", "数据与审核", "运行环境"], labels
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "invites"], panels
+    assert panels == ["account", "site", "capability", "data", "env"], panels
     # 用户管理面板与脚本已从设置页彻底移除
     assert 'id="panelUsers"' not in html and 'id="userModuleCard"' not in html
     assert "user-admin.js" not in html
     assert "用户详情" not in html
-    # 邀请码管理仍完整保留
-    assert 'id="panelInvites"' in html and 'id="invites-table"' in html
-    assert 'id="btn-create-invites"' in html
+    # 邀请码管理已迁出到独立页面 /app/invites（零功能丢失）
+    assert 'id="panelInvites"' not in html and 'id="invites-table"' not in html
+    invites_html = admin.get("/app/invites").text
+    assert 'id="panelInvites"' in invites_html and 'id="invites-table"' in invites_html
+    assert 'id="btn-create-invites"' in invites_html
     js = _static("settings.js")
     assert "usersLoaded" not in js and "SfaUserAdmin" not in js
-    # 普通用户设置页仅 1 个 Tab
+    # 普通用户设置页仅 1 个 Tab（账号）
     _register(client, helpers, "g14c-set-normal@example.com")
     normal = _client_as(client.app, "g14c-set-normal@example.com")
     n_html = normal.get("/app/settings").text
     n_tabs = re.findall(r'data-settings-tab="([a-z]+)"', n_html)
-    assert n_tabs == ["user"], n_tabs
+    assert n_tabs == ["account"], n_tabs
 
 
 # ================================================================ 4) 列表排序、筛选与前端交互钩子
@@ -364,7 +369,9 @@ def test_users_list_sorting_filtering_and_frontend_hooks(env, client, helpers):
     chat_js = _static("chat.js")
     assert "URLSearchParams" in chat_js and "get('dm')" in chat_js
     assert "'dm:' + dmId" in chat_js
-    assert "/app/users#users-" in chat_js
+    # Gate 17A：私聊「查看用户」不再跳页，改为本页打开与群名片一致的用户详情弹窗
+    assert "/app/users#users-" not in chat_js
+    assert "openMemberCard(peerId)" in chat_js
     # 设置页脚本不再引用用户管理
     settings_js = _static("settings.js")
     assert "SfaUserAdmin" not in settings_js

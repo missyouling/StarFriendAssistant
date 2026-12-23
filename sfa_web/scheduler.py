@@ -152,8 +152,17 @@ class ConcurrencyScheduler:
             lo = _env_int("SFA_MIN_PARALLEL", cfg_min)
         hi = self._fixed_max
         if hi is None:
-            # 优先级：环境变量 SFA_MAX_PARALLEL > 管理员系统设置（默认 20）> 旧配置 > 自动
-            hi = _env_int("SFA_MAX_PARALLEL", 0)
+            # Gate 17A：单源化 —— 管理员系统设置（DB 已显式保存）优先；.env 仅在 DB 未配置时兜底。
+            hi = 0
+            try:
+                from . import system_settings
+
+                if system_settings.stored("max_parallel_tasks"):
+                    hi = _configured_max_parallel()
+            except Exception:  # noqa: BLE001 - 设置读取失败继续走兜底
+                hi = 0
+            if hi <= 0:
+                hi = _env_int("SFA_MAX_PARALLEL", 0)
             if hi <= 0:
                 hi = _configured_max_parallel()
             if hi <= 0:

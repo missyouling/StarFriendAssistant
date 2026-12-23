@@ -92,6 +92,8 @@
         <div class="chat-mention-pop" id="chatMentionPop" hidden role="listbox" aria-label="选择要 @ 的群成员"></div>
         {# Gate 14I：禁言提示条（被禁言时展示原因与解禁倒计时，并禁用输入区） #}
         <div class="chat-mute-bar" id="chatMuteBar" hidden role="status" aria-live="polite"></div>
+        {# Gate 17A：助手超频临时提示条（4 秒自动消失，不落库、不污染消息流） #}
+        <div class="chat-notice-bar" id="chatNoticeBar" hidden role="status" aria-live="polite"></div>
         {# Gate 14E：引用回复预览条（输入框上方紧凑显示，可 × 取消） #}
         <div class="chat-reply-bar" id="chatReplyBar" hidden>
           <span class="chat-reply-text" id="chatReplyText"></span>

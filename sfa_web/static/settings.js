@@ -584,11 +584,13 @@
     }
   }
 
-  /* ================================================================ 三个独立标签页 */
+  /* ================================================================ 五个职责一一对应的一级 Tab（Gate 17A） */
   var adminLoaded = false;
-  var invitesLoaded = false;
+  var envLoaded = false;
+  var ADMIN_TABS = { site: 1, capability: 1, data: 1, env: 1 };
 
   function switchTab(name) {
+    if (!name) { return; }
     var buttons = document.querySelectorAll('[data-settings-tab]');
     Array.prototype.forEach.call(buttons, function (b) {
       var on = b.getAttribute('data-settings-tab') === name;
@@ -598,15 +600,13 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-settings-panel]'), function (p) {
       p.hidden = p.getAttribute('data-settings-panel') !== name;
     });
-    if (name === 'admin' && !adminLoaded) {
+    if (ADMIN_TABS[name] && !adminLoaded) {
       adminLoaded = true;
       loadAdmin();
     }
-    // Gate 14B：邀请码管理为独立 Tab；Gate 14C：用户管理迁至 /app/users 独立页
-    if (name === 'invites' && !invitesLoaded) {
-      invitesLoaded = true;
-      loadInvites();
-      syncInviteChannelGate();
+    if (name === 'env' && !envLoaded) {
+      envLoaded = true;
+      loadRuntimeEnv();
     }
   }
 
@@ -798,6 +798,20 @@
       badge.textContent = open ? '开放' : '关闭';
       badge.className = 'badge ' + (open ? 'ok' : '');
     }
+    // Gate 17A：拆分后的「并发与调度」卡摘要
+    var dispatch = $('dispatchSummary');
+    if (dispatch) {
+      var deferOn = s.device_user_busy_defer_enabled !== false;
+      dispatch.textContent = '并发 ' + (s.max_parallel_tasks || 20)
+        + ' · 避让' + (deferOn ? ('开 · ' + (s.device_user_busy_defer_seconds || 180) + 's') : '关');
+      dispatch.className = 'drawer-summary';
+    }
+    var dispatchBadge = $('dispatchBadge');
+    if (dispatchBadge) {
+      var defer = s.device_user_busy_defer_enabled !== false;
+      dispatchBadge.textContent = defer ? '避让开' : '避让关';
+      dispatchBadge.className = 'badge ' + (defer ? 'ok' : '');
+    }
   }
 
   /* Gate 12A：AGC 自动签发配置卡片（兼容 .env 回显；保存后通道 A 立即生效） */
@@ -828,33 +842,6 @@
     if (badge) {
       badge.textContent = verified ? '已验证' : (configured ? '待验证' : '未配置');
       badge.className = 'badge ' + (verified ? 'ok' : (configured ? 'gold' : ''));
-    }
-    // Gate 13B：AGC 验证状态同步到邀请码通道门禁
-    if ($('panelInvites')) {
-      $('panelInvites').setAttribute('data-agc-verified', verified ? '1' : '0');
-    }
-    syncInviteChannelGate();
-  }
-
-  /* Gate 13B：AGC 未验证时禁用 app / any 邀请码选项，默认选中 frp 并提示 */
-  function syncInviteChannelGate() {
-    var select = $('inv-channel');
-    var hint = $('invChannelHint');
-    if (!select) { return; }
-    var panel = $('panelInvites');
-    var verified = panel ? panel.getAttribute('data-agc-verified') === '1' : false;
-    Array.prototype.forEach.call(select.options, function (opt) {
-      if (opt.getAttribute('data-need-agc') === '1') {
-        opt.disabled = !verified;
-      }
-    });
-    if (!verified && select.value !== 'frp') {
-      select.value = 'frp';
-    }
-    if (hint) {
-      hint.textContent = verified
-        ? 'AGC 已验证通过：可选择通道 A（星空助手）/ 通用通道'
-        : '请先在系统设置配置 AGC 并测试通过，再生成通道 A / 通用邀请码（当前仅 FRP 助手通道可用）';
     }
   }
 
@@ -1097,6 +1084,15 @@
 
   function paintAdminAll(s) {
     adminSettings = s || {};
+    // Gate 17A：账号 → 邮件通知卡内的「发信通道」只读状态
+    var chan = $('notifyChannelState');
+    if (chan) {
+      var smtpReady = !!(s && s.smtp_enabled && String(s.smtp_host || '').trim());
+      chan.textContent = smtpReady
+        ? ('SMTP 已配置' + (s.smtp_env_fallback ? '（来自 .env）' : '') + ' · ' + s.smtp_host)
+        : '未配置 SMTP（收不到通知邮件）';
+      chan.className = smtpReady ? 'ok' : 'bad';
+    }
     paintVlm(s);
     paintSmtp(s);
     paintPolicy(s);
@@ -1114,10 +1110,8 @@
     s = s || {};
     var enabled = s.chat_bot_enabled !== false;
     var welcome = s.chat_bot_welcome_enabled !== false;
-    var auto = !!s.chat_bot_auto_reply_enabled;
     if ($('a-chat-bot-enabled')) { $('a-chat-bot-enabled').checked = enabled; }
     if ($('a-chat-bot-welcome')) { $('a-chat-bot-welcome').checked = welcome; }
-    if ($('a-chat-bot-auto')) { $('a-chat-bot-auto').checked = auto; }
     if ($('a-chat-bot-cooldown')) { $('a-chat-bot-cooldown').value = s.chat_bot_cooldown_seconds || 30; }
     if ($('a-chat-bot-daily')) { $('a-chat-bot-daily').value = s.chat_bot_daily_limit || 200; }
     var model = String(s.chat_bot_model || '');
@@ -1126,8 +1120,8 @@
     var summary = $('chatBotSummary');
     if (summary) {
       summary.textContent = (enabled ? '已启用' : '已关闭')
+        + ' · 仅 @ 唤醒'
         + ' · 欢迎语' + (welcome ? '开' : '关')
-        + ' · 追问' + (auto ? '开' : '关')
         + ' · 冷却 ' + (s.chat_bot_cooldown_seconds || 30) + 's'
         + ' · 每日 ' + (s.chat_bot_daily_limit || 200);
     }
@@ -1172,6 +1166,20 @@
       var strong = !!s.chat_image_moderation_enabled && s.chat_sensitive_enabled !== false;
       badge.textContent = strong ? '审核全开' : (s.chat_sensitive_enabled !== false ? '敏感词开' : '仅限频');
       badge.className = 'badge ' + (strong ? 'ok' : '');
+    }
+    // Gate 17A：拆分后的「图片内容审核」卡摘要
+    var modSummary = $('chatModSummary');
+    if (modSummary) {
+      var modOn = !!s.chat_image_moderation_enabled;
+      var mode = s.chat_image_moderation_mode === 'external' ? '外部审核接口' : '复用视觉模型';
+      modSummary.textContent = modOn ? ('已开启 · ' + mode) : '未开启';
+      modSummary.className = 'drawer-summary' + (modOn ? '' : ' muted');
+    }
+    var modBadge = $('chatModBadge');
+    if (modBadge) {
+      var mod = !!s.chat_image_moderation_enabled;
+      modBadge.textContent = mod ? '已开启' : '未开启';
+      modBadge.className = 'badge ' + (mod ? 'ok' : '');
     }
   }
 
@@ -1652,6 +1660,28 @@
       badge.textContent = text ? '自定义' : '默认';
       badge.className = 'badge ' + (text ? 'ok' : '');
     }
+    // Gate 17A：页脚卡改为「站点信息」，同步新的摘要 / 徽标；赞赏码独立成卡
+    var info = $('siteInfoSummary');
+    if (info) {
+      info.textContent = text ? ('自定义页脚 · ' + text.slice(0, 16) + (text.length > 16 ? '…' : '')) : '默认页脚';
+      info.className = 'drawer-summary' + (text ? '' : ' muted');
+    }
+    var infoBadge = $('siteInfoBadge');
+    if (infoBadge) {
+      infoBadge.textContent = text ? '自定义' : '默认';
+      infoBadge.className = 'badge ' + (text ? 'ok' : '');
+    }
+    var donate = String(s.donate_qr_url || '').trim();
+    var dSummary = $('donateSummary');
+    if (dSummary) {
+      dSummary.textContent = donate ? ('已配置 · ' + donate.slice(0, 28)) : '未配置 · 不展示赞赏入口';
+      dSummary.className = 'drawer-summary' + (donate ? '' : ' muted');
+    }
+    var dBadge = $('donateBadge');
+    if (dBadge) {
+      dBadge.textContent = donate ? '已开启' : '未开启';
+      dBadge.className = 'badge ' + (donate ? 'ok' : '');
+    }
   }
 
   function saveFooter(text) {
@@ -1811,7 +1841,6 @@
     // Gate 16B：总群智能助手自动保存
     bindAutoField('a-chat-bot-enabled', 'chat_bot_enabled', 'bool');
     bindAutoField('a-chat-bot-welcome', 'chat_bot_welcome_enabled', 'bool');
-    bindAutoField('a-chat-bot-auto', 'chat_bot_auto_reply_enabled', 'bool');
     bindAutoField('a-chat-bot-cooldown', 'chat_bot_cooldown_seconds', 'int');
     bindAutoField('a-chat-bot-daily', 'chat_bot_daily_limit', 'int');
     // Gate 14I：聊天安全与内容审核自动保存
@@ -1891,441 +1920,210 @@
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
     if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
+    bindRuntimeEnv();
   }
 
-  /* ================================================================ 邀请码 */
-  function copyText(text, done) {
-    function fallback() {
-      try {
-        var area = document.createElement('textarea');
-        area.value = text;
-        area.setAttribute('readonly', '');
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.appendChild(area);
-        area.select();
-        var ok = document.execCommand('copy');
-        document.body.removeChild(area);
-        done(!!ok);
-      } catch (e) { done(false); }
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+  /* ================================================================ Gate 17A：运行环境（.env 可视化） */
+  var envData = null;
+
+  function envBadge(apply, danger) {
+    var tone = apply === 'external' ? 'gold' : (apply === 'readonly' ? '' : 'ok');
+    var label = apply === 'external' ? '需同步 frps' : (apply === 'readonly' ? '需重启容器' : '即时生效');
+    return '<span class="badge ' + tone + '">' + label + '</span>'
+      + (danger ? ' <span class="badge danger">谨慎</span>' : '');
+  }
+
+  function envFieldHtml(it) {
+    var id = 'env-' + it.key;
+    var value = String(it.value == null ? '' : it.value);
+    var control = '';
+    if (it.type === 'bool') {
+      control = '<select id="' + id + '" data-env-key="' + esc(it.key) + '" class="mono">'
+        + '<option value="1"' + (value === '1' ? ' selected' : '') + '>开启（1）</option>'
+        + '<option value="0"' + (value !== '1' ? ' selected' : '') + '>关闭（0）</option>'
+        + '</select>';
+    } else if (it.type === 'int' || it.type === 'float') {
+      control = '<input id="' + id + '" data-env-key="' + esc(it.key) + '" type="number"'
+        + (it.min != null ? ' min="' + Number(it.min) + '"' : '')
+        + (it.max != null ? ' max="' + Number(it.max) + '"' : '')
+        + (it.type === 'float' ? ' step="0.1"' : ' step="1"')
+        + ' class="mono" value="' + esc(value) + '" placeholder="' + esc(it.default || '') + '">';
     } else {
-      fallback();
+      control = '<input id="' + id + '" data-env-key="' + esc(it.key) + '" type="text"'
+        + ' spellcheck="false" autocomplete="off" value="' + esc(value) + '"'
+        + ' placeholder="' + esc(it.default || '') + '">';
     }
+    return '<div class="settings-field">'
+      + '<label for="' + id + '">' + esc(it.label) + ' ' + envBadge(it.apply, it.danger) + '</label>'
+      + control
+      + '<span class="tip mono">' + esc(it.key) + (it.hint ? ' · ' + esc(it.hint) : '') + '</span>'
+      + '</div>';
   }
 
-  function statusClass(status) {
-    if (status === 'active') { return 'ok'; }
-    if (status === 'revoked') { return 'danger'; }
-    if (status === 'expired') { return 'gold'; }
-    return '';
-  }
-
-  function setInviteResult(text, kind) {
-    var el = $('inviteResult');
-    if (!el) { return; }
-    el.textContent = text || '';
-    el.className = 'invite-result' + (kind ? ' ' + kind : '');
-  }
-
-  /* ================================================================ 邀请码管理（Gate 14D 重构） */
-  var inviteItems = [];
-  var inviteFilter = 'all';
-  var inviteChannel = 'all';
-  var inviteQuery = '';
-  var inviteMenuCode = '';
-
-  function paintSummary(summary) {
-    summary = summary || {};
-    if ($('invSumTotal')) { $('invSumTotal').textContent = String(summary.total || 0); }
-    if ($('invSumActive')) { $('invSumActive').textContent = String(summary.active || 0); }
-    if ($('invSumUsed')) { $('invSumUsed').textContent = String(summary.used || 0); }
-    if ($('invSumInactive')) {
-      $('invSumInactive').textContent = String(Number(summary.expired || 0) + Number(summary.revoked || 0));
-    }
-    var summaryEl = $('inviteSummary');
-    if (summaryEl) {
-      summaryEl.textContent = '总计 ' + Number(summary.total || 0) + ' · 可用 ' + Number(summary.active || 0)
-        + ' · 已用 ' + Number(summary.used || 0);
-    }
-  }
-
-  function syncInviteKpiActive() {
-    var active = 'all';
-    if (inviteFilter === 'active' || inviteFilter === 'used') { active = inviteFilter; }
-    else if (inviteFilter === 'expired' || inviteFilter === 'revoked' || inviteFilter === 'inactive') {
-      active = 'inactive';
-    }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-inv-kpi]'), function (card) {
-      var on = card.getAttribute('data-inv-kpi') === active;
-      card.classList.toggle('on', on);
-      card.setAttribute('aria-pressed', on ? 'true' : 'false');
+  function renderEnvEdit(data) {
+    var host = $('envEditBody');
+    if (!host) { return; }
+    var html = '';
+    (data.groups || []).forEach(function (g) {
+      html += '<h4 class="vlm-part-title">' + esc(g.name) + '</h4>';
+      html += '<div class="settings-grid two">';
+      (g.items || []).forEach(function (it) { html += envFieldHtml(it); });
+      html += '</div>';
     });
-    if ($('inviteStatusSelect') && $('inviteStatusSelect').value !== inviteFilter) {
-      $('inviteStatusSelect').value = inviteFilter;
+    html += '<div class="settings-action-row">'
+      + '<button class="btn primary" type="button" id="btn-env-save">保存并生效</button>'
+      + '<button class="btn ghost" type="button" id="btn-env-check">预检</button>'
+      + '<span class="hint" id="envEditResult" role="status" aria-live="polite"></span>'
+      + '</div>';
+    host.innerHTML = html;
+    if ($('btn-env-save')) { $('btn-env-save').addEventListener('click', saveRuntimeEnv); }
+    if ($('btn-env-check')) { $('btn-env-check').addEventListener('click', checkRuntimeEnv); }
+    var summary = $('envEditSummary');
+    if (summary) {
+      var total = 0;
+      (data.groups || []).forEach(function (g) { total += (g.items || []).length; });
+      summary.textContent = total + ' 项可改 · 写入 .env 即时生效（端口池需同步 frps）';
+      summary.className = 'drawer-summary';
     }
+    var badge = $('envEditBadge');
+    if (badge) { badge.textContent = '可改'; badge.className = 'badge ok'; }
   }
 
-  function applyInviteFilter() {
-    var kw = inviteQuery.trim().toLowerCase();
-    var list = inviteItems.filter(function (it) {
-      if (inviteFilter === 'active' || inviteFilter === 'used' || inviteFilter === 'expired'
-          || inviteFilter === 'revoked') {
-        if (it.status !== inviteFilter) { return false; }
-      } else if (inviteFilter === 'inactive') {
-        if (it.status !== 'expired' && it.status !== 'revoked') { return false; }
-      }
-      if (inviteChannel !== 'all' && String(it.allowed_channel || 'any') !== inviteChannel) { return false; }
-      if (kw) {
-        var hay = String(it.code || '') + ' ' + String(it.note || '');
-        if (hay.toLowerCase().indexOf(kw) < 0) { return false; }
-      }
-      return true;
+  function renderEnvBaseline(data) {
+    var host = $('envBaseBody');
+    if (!host) { return; }
+    var rows = '';
+    var count = 0;
+    (data.baseline || []).forEach(function (g) {
+      rows += '<tr class="env-group-row"><td colspan="4"><b>' + esc(g.name) + '</b></td></tr>';
+      (g.items || []).forEach(function (it) {
+        count += 1;
+        rows += '<tr>'
+          + '<td class="mono">' + esc(it.key) + '</td>'
+          + '<td>' + esc(it.label) + '</td>'
+          + '<td class="mono">' + esc(it.value || '（未设置）') + '</td>'
+          + '<td>' + envBadge(it.apply, it.danger)
+          + (it.hint ? '<div class="hint">' + esc(it.hint) + '</div>' : '') + '</td>'
+          + '</tr>';
+      });
     });
-    paintInvites(list);
-    syncInviteKpiActive();
+    host.innerHTML = '<table class="data-table env-table"><thead><tr>'
+      + '<th>变量</th><th>名称</th><th>当前值（密钥脱敏）</th><th>生效方式 / 说明</th>'
+      + '</tr></thead><tbody>' + rows + '</tbody></table>';
+    var summary = $('envBaseSummary');
+    if (summary) { summary.textContent = count + ' 项只读 · 密钥仅显示掩码与长度'; summary.className = 'drawer-summary'; }
   }
 
-  function inviteChannelBadge(it) {
-    var ch = it.allowed_channel || 'any';
-    var label = it.allowed_channel_label || (ch === 'app' ? '星空助手' : (ch === 'frp' ? 'FRP助手' : '通用'));
-    var cls = ch === 'app' ? 'client-badge app' : (ch === 'frp' ? 'client-badge frp' : 'client-badge any');
-    return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
-  }
-
-  function paintInvites(items) {
-    var body = document.querySelector('#invites-table tbody');
-    var badge = $('inviteListBadge');
-    if (!body) { return; }
-    if (!items || !items.length) {
-      body.innerHTML = '<tr><td colspan="7" class="empty-cell">没有符合条件的邀请码</td></tr>';
-      if (badge) { badge.textContent = '共 0 个'; badge.className = 'badge'; }
-      var summaryEmpty = $('inviteListSummary');
-      if (summaryEmpty) { summaryEmpty.textContent = '共 0 个'; }
-      return;
-    }
-    body.innerHTML = items.map(function (it) {
-      var expiry = it.permanent ? '永久有效' : fmtTime(it.expires_at);
-      return '<tr class="invite-row' + (it.status === 'revoked' || it.status === 'expired' ? ' inactive' : '') +
-        '" data-invite-code="' + esc(it.code) + '">' +
-        '<td><span class="invite-code">' + esc(it.code) + '</span></td>' +
-        '<td>' + inviteChannelBadge(it) + '</td>' +
-        '<td><span class="badge ' + statusClass(it.status) + '">' + esc(it.status_label) + '</span></td>' +
-        '<td class="num mono">' + Number(it.used_count || 0) + ' / ' + Number(it.max_uses || 1) + '</td>' +
-        '<td class="small">' + esc(expiry) + '</td>' +
-        '<td class="small">' + esc(it.note || '—') + '</td>' +
-        '<td class="user-ops-col">' +
-          '<button class="icon-btn user-more-btn" type="button" data-inv-menu="' + esc(it.code) +
-            '" aria-haspopup="menu" aria-label="更多操作" title="更多操作">⋯</button>' +
-        '</td>' +
-        '</tr>';
-    }).join('');
-    if (badge) {
-      var active = items.filter(function (it) { return it.status === 'active'; }).length;
-      badge.textContent = '可用 ' + active + ' / 共 ' + items.length;
-      badge.className = 'badge ' + (active ? 'ok' : '');
-      var summary = $('inviteListSummary');
-      if (summary) { summary.textContent = '可用 ' + active + ' / 共 ' + items.length; }
+  function renderEnvSources(data) {
+    var host = $('envSourceBody');
+    if (!host) { return; }
+    var rows = '';
+    (data.sources || []).forEach(function (it) {
+      var cls = it.source === 'DB' ? 'ok' : (it.source === '.env' ? 'gold' : '');
+      rows += '<tr>'
+        + '<td>' + esc(it.label) + '<div class="hint mono">' + esc(it.env) + (it.db_key ? ' ↔ ' + esc(it.db_key) : '') + '</div></td>'
+        + '<td class="mono">' + esc(it.db_value || '—') + '</td>'
+        + '<td class="mono">' + esc(it.env_value || '—') + '</td>'
+        + '<td><span class="badge ' + cls + '">' + esc(it.source) + '</span></td>'
+        + '</tr>';
+    });
+    host.innerHTML = '<table class="data-table env-table"><thead><tr>'
+      + '<th>配置项</th><th>数据库值</th><th>.env 值</th><th>实际生效来源</th>'
+      + '</tr></thead><tbody>' + rows + '</tbody></table>';
+    var summary = $('envSourceSummary');
+    if (summary) {
+      var dbCount = (data.sources || []).filter(function (x) { return x.source === 'DB'; }).length;
+      summary.textContent = (data.sources || []).length + ' 项对照 · DB 已覆盖 ' + dbCount + ' 项';
+      summary.className = 'drawer-summary';
     }
   }
 
-  function loadInvites() {
-    api('/api/v1/admin/invites').then(function (r) {
+  function paintRuntimeEnv(data) {
+    envData = data || {};
+    renderEnvEdit(envData);
+    renderEnvBaseline(envData);
+    renderEnvSources(envData);
+  }
+
+  function loadRuntimeEnv() {
+    api('/api/v1/admin/runtime-env').then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        var badge = $('inviteListBadge');
-        if (badge) { badge.textContent = r.status === 403 ? '需要管理员权限' : '读取失败'; badge.className = 'badge danger'; }
+        if ($('envEditBody')) {
+          $('envEditBody').innerHTML = '<p class="hint">' + esc(d.msg || '读取运行环境失败') + '</p>';
+        }
         return;
       }
-      inviteItems = d.items || [];
-      paintSummary(d.summary || {});
-      applyInviteFilter();
-      syncInviteChannelGate();
+      paintRuntimeEnv(d);
     }).catch(function () {
-      var badge = $('inviteListBadge');
-      if (badge) { badge.textContent = '网络异常'; badge.className = 'badge danger'; }
+      if ($('envEditBody')) { $('envEditBody').innerHTML = '<p class="hint">网络异常，运行环境未读取</p>'; }
     });
   }
 
-  /* 邀请码 ⋯ 三点操作菜单 */
-  function closeInviteMenu() {
-    var menu = $('inviteActionMenu');
-    if (menu) { menu.hidden = true; }
-    inviteMenuCode = '';
-  }
-
-  function findInvite(code) {
-    for (var i = 0; i < inviteItems.length; i++) {
-      if (String(inviteItems[i].code) === String(code)) { return inviteItems[i]; }
-    }
-    return null;
-  }
-
-  function openInviteMenu(btn, code) {
-    var menu = $('inviteActionMenu');
-    if (!menu) { return; }
-    var item = findInvite(code) || { code: code, status: 'active' };
-    inviteMenuCode = String(code);
-    var revokeBtn = menu.querySelector('[data-inv-action="revoke"]');
-    var delBtn = menu.querySelector('[data-inv-action="delete"]');
-    var copyBtn = menu.querySelector('[data-inv-action="copy"]');
-    // 可用 → 撤销；失效（已过期/已撤销/已用完）→ 删除；复制始终可用
-    if (revokeBtn) { revokeBtn.hidden = item.status !== 'active'; }
-    if (delBtn) { delBtn.hidden = item.status === 'active'; }
-    if (copyBtn) { copyBtn.hidden = false; }
-    menu.hidden = false;
-    var rect = btn.getBoundingClientRect();
-    var menuW = menu.offsetWidth || 136;
-    var menuH = menu.offsetHeight || 120;
-    var left = rect.right - menuW;
-    if (left < 8) { left = 8; }
-    var top = rect.bottom + 6;
-    if (top + menuH > window.innerHeight - 8) { top = Math.max(8, rect.top - menuH - 6); }
-    menu.style.left = Math.round(left) + 'px';
-    menu.style.top = Math.round(top) + 'px';
-  }
-
-  function openInviteModal() {
-    var modal = $('inviteModal');
-    if (!modal) { return; }
-    setInviteResult('');
-    modal.hidden = false;
-    syncInviteChannelGate();
-    if ($('inv-count')) { $('inv-count').focus(); }
-  }
-
-  function closeInviteModal() {
-    var modal = $('inviteModal');
-    if (modal) { modal.hidden = true; }
-  }
-
-  function createInvites() {
-    var channel = $('inv-channel') ? $('inv-channel').value : 'frp';
-    var body = {
-      count: parseInt($('inv-count').value, 10) || 1,
-      max_uses: parseInt($('inv-uses').value, 10) || 1,
-      days: parseInt($('inv-days').value, 10) || 0,
-      note: $('inv-note') ? $('inv-note').value.trim() : '',
-      allowed_channel: channel
-    };
-    if (body.days < 0) { body.days = 0; }
-    setInviteResult('正在生成…');
-    api('/api/v1/admin/invites', { method: 'POST', body: body }).then(function (r) {
-      var d = r.body || {};
-      if (!d.ok) {
-        setInviteResult('生成失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
-        return;
-      }
-      var codes = (d.items || []).map(function (it) { return it.code; });
-      setInviteResult('已生成 ' + codes.length + ' 个：' + codes.join('  '), 'ok');
-      // Gate 14H：生成成功后自动关闭弹窗，立即刷新列表与 KPI，并弹轻量 Toast
-      closeInviteModal();
-      // Gate 16A：生成后默认自动复制到剪贴板（单个复制邀请码本身，多个每行一个）
-      copyText(codes.join('\n'), function (ok) {
-        if (ok) {
-          showToast(codes.length > 1
-            ? ('已生成并复制 ' + codes.length + ' 个邀请码到剪贴板')
-            : '已生成并复制到剪贴板');
-          flashStatus('已生成并自动复制到剪贴板', 'ok');
-        } else {
-          showToast('已生成 ' + codes.length + ' 个邀请码；自动复制失败，请手动点击复制按钮');
-          flashStatus('已生成 ' + codes.length + ' 个邀请码（自动复制失败，请手动复制）', 'ok');
-        }
-      });
-      loadInvites();
-    }).catch(function () {
-      setInviteResult('网络异常，生成未完成', 'err');
+  function collectEnvValues() {
+    var out = {};
+    Array.prototype.forEach.call(document.querySelectorAll('[data-env-key]'), function (el) {
+      out[el.getAttribute('data-env-key')] = el.value;
     });
+    return out;
   }
 
-  function doRevokeInvite(code) {
-    var doRevoke = function () {
-      return api('/api/v1/admin/invites/' + encodeURIComponent(code), { method: 'DELETE' }).then(function (r) {
+  function paintEnvFrps(info) {
+    var warn = $('envFrpsWarn');
+    if (!warn) { return; }
+    if (!info || info.consistent) { warn.hidden = true; return; }
+    warn.hidden = false;
+    if ($('envFrpsWarnText')) { $('envFrpsWarnText').textContent = info.message || ''; }
+    if ($('envFrpsSnippet')) { $('envFrpsSnippet').textContent = info.snippet || ''; }
+  }
+
+  function checkRuntimeEnv() {
+    var result = $('envEditResult');
+    setHint(result, '正在预检…');
+    api('/api/v1/admin/runtime-env/check', { method: 'POST', body: { values: collectEnvValues() } })
+      .then(function (r) {
         var d = r.body || {};
         if (!d.ok) {
-          flashStatus('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
+          setHint(result, '预检未通过：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
           return;
         }
-        flashStatus('已撤销 ' + code, 'ok');
-        return loadInvites();
-      }).catch(function () {
-        flashStatus('网络异常，撤销未完成', 'danger');
-      });
-    };
-    // Gate 11A：撤销邀请码为危险操作，统一页内二次确认
-    if (window.SfaConfirm) {
-      window.SfaConfirm.open({
-        title: '撤销邀请码',
-        message: '撤销后该邀请码 ' + code + ' 立即失效，无法再用于注册，确认撤销吗？',
-        okText: '确认撤销',
-        danger: true,
-        onConfirm: doRevoke
-      });
-    } else {
-      doRevoke();
-    }
+        paintEnvFrps(d.frps);
+        var warn = (d.warnings || []).length ? ('（' + d.warnings[0].msg + '）') : '';
+        setHint(result, '预检通过，可保存' + warn, 'ok');
+      }).catch(function () { setHint(result, '网络异常，预检未完成', 'err'); });
   }
 
-  function doDeleteInvite(code) {
-    var doDelete = function () {
-      return api('/api/v1/admin/invites/' + encodeURIComponent(code) + '/purge', { method: 'DELETE' }).then(function (r) {
+  function saveRuntimeEnv() {
+    var result = $('envEditResult');
+    var btn = $('btn-env-save');
+    if (btn) { btn.disabled = true; }
+    setHint(result, '正在写入 .env 并生效…');
+    api('/api/v1/admin/runtime-env', { method: 'PATCH', body: { values: collectEnvValues() } })
+      .then(function (r) {
+        if (btn) { btn.disabled = false; }
         var d = r.body || {};
         if (!d.ok) {
-          flashStatus('删除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
+          var detail = (d.errors && d.errors.length) ? ('：' + d.errors[0].msg) : '';
+          setHint(result, '保存失败' + detail + '（' + (d.msg || ('HTTP ' + r.status)) + '）', 'err');
+          if (d.conflicts && d.conflicts.length) {
+            setHint(result, '端口池排除了活跃设备端口：' + d.conflicts.join(', '), 'err');
+          }
           return;
         }
-        flashStatus('已删除 ' + code, 'ok');
-        return loadInvites();
+        paintEnvFrps(d.frps);
+        if (d.snapshot) { paintRuntimeEnv(d.snapshot); }
+        else { loadRuntimeEnv(); }
+        setHint($('envEditResult'), d.msg || '已生效', d.reload_required ? 'err' : 'ok');
+        flashStatus(d.reload_required ? '端口池已写入，待同步 frps.toml' : '运行参数已生效',
+                    d.reload_required ? 'err' : 'ok');
       }).catch(function () {
-        flashStatus('网络异常，删除未完成', 'danger');
+        if (btn) { btn.disabled = false; }
+        setHint(result, '网络异常，保存未完成', 'err');
       });
-    };
-    if (window.SfaConfirm) {
-      window.SfaConfirm.open({
-        title: '删除邀请码',
-        message: '删除后该记录 ' + code + ' 将从列表永久移除，无法恢复，确认删除吗？',
-        okText: '确认删除',
-        danger: true,
-        onConfirm: doDelete
-      });
-    } else {
-      doDelete();
-    }
   }
 
-  function setInviteFilter(next, fromKpi) {
-    next = String(next || 'all');
-    // 点击当前已激活的 KPI 卡或「总邀请码」→ 切回全部
-    if (fromKpi && next === inviteFilter && next !== 'all') { next = 'all'; }
-    inviteFilter = next;
-    applyInviteFilter();
-  }
-
-  function bindInvites() {
-    // KPI 筛选卡
-    Array.prototype.forEach.call(document.querySelectorAll('[data-inv-kpi]'), function (card) {
-      card.addEventListener('click', function () {
-        setInviteFilter(card.getAttribute('data-inv-kpi') || 'all', true);
-      });
-    });
-    if ($('inviteStatusSelect')) {
-      $('inviteStatusSelect').addEventListener('change', function () {
-        setInviteFilter($('inviteStatusSelect').value || 'all', false);
-      });
-    }
-    if ($('inviteChannelSelect')) {
-      $('inviteChannelSelect').addEventListener('change', function () {
-        inviteChannel = $('inviteChannelSelect').value || 'all';
-        applyInviteFilter();
-      });
-    }
-    if ($('inviteSearch')) {
-      $('inviteSearch').addEventListener('input', function () {
-        inviteQuery = $('inviteSearch').value || '';
-        applyInviteFilter();
-      });
-    }
-    var table = $('invites-table');
-    if (table) {
-      table.addEventListener('click', function (ev) {
-        var t = ev.target;
-        if (!t || !t.closest) { return; }
-        var btn = t.closest('[data-inv-menu]');
-        if (!btn) { return; }
-        ev.stopPropagation();
-        var code = btn.getAttribute('data-inv-menu');
-        if (inviteMenuCode && String(inviteMenuCode) === String(code)) {
-          closeInviteMenu();
-          return;
-        }
-        openInviteMenu(btn, code);
-      });
-    }
-    var menu = $('inviteActionMenu');
-    if (menu) {
-      menu.addEventListener('click', function (ev) {
-        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-inv-action]') : null;
-        if (!btn) { return; }
-        var action = btn.getAttribute('data-inv-action');
-        var code = inviteMenuCode;
-        closeInviteMenu();
-        if (!code) { return; }
-        if (action === 'copy') {
-          copyText(code, function (ok) {
-            flashStatus(ok ? ('已复制 ' + code) : '复制失败，请手动选中复制', ok ? 'ok' : 'danger');
-          });
-        } else if (action === 'revoke') {
-          doRevokeInvite(code);
-        } else if (action === 'delete') {
-          doDeleteInvite(code);
-        }
-      });
-    }
-    document.addEventListener('click', function (ev) {
-      if (!inviteMenuCode) { return; }
-      var t = ev.target;
-      if (t && t.closest && (t.closest('#inviteActionMenu') || t.closest('[data-inv-menu]'))) { return; }
-      closeInviteMenu();
-    });
-    var listScroll = $('inviteListScroll');
-    if (listScroll) { listScroll.addEventListener('scroll', closeInviteMenu); }
-    window.addEventListener('resize', closeInviteMenu);
-    // 生成邀请码弹窗
-    if ($('btn-open-invite-modal')) { $('btn-open-invite-modal').addEventListener('click', openInviteModal); }
-    if ($('inviteModalClose')) { $('inviteModalClose').addEventListener('click', closeInviteModal); }
-    if ($('inviteCancelBtn')) { $('inviteCancelBtn').addEventListener('click', closeInviteModal); }
-    if ($('btn-create-invites')) { $('btn-create-invites').addEventListener('click', createInvites); }
-    var modal = $('inviteModal');
-    if (modal) {
-      modal.addEventListener('click', function (ev) {
-        if (ev.target === modal) { closeInviteModal(); }
-      });
-    }
-    // Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码（统一页内二次确认）
-    var purgeBtn = $('btn-purge-invites');
-    if (purgeBtn) {
-      purgeBtn.addEventListener('click', function () {
-        var expired = inviteItems.filter(function (it) { return it.status === 'expired'; }).length;
-        var revoked = inviteItems.filter(function (it) { return it.status === 'revoked'; }).length;
-        var used = inviteItems.filter(function (it) { return it.status === 'used'; }).length;
-        var total = expired + revoked + used;
-        if (!total) {
-          flashStatus('没有可清除的失效邀请码（已过期/已撤销/已用完）', 'ok');
-          return;
-        }
-        var doPurge = function () {
-          purgeBtn.disabled = true;
-          api('/api/v1/admin/invites/purge', { method: 'POST' }).then(function (r) {
-            purgeBtn.disabled = false;
-            var d = r.body || {};
-            if (!d.ok) {
-              flashStatus('清除失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'danger');
-              return;
-            }
-            flashStatus(d.msg || ('已清除 ' + Number(d.deleted || 0) + ' 个失效邀请码'), 'ok');
-            loadInvites();
-          }).catch(function () {
-            purgeBtn.disabled = false;
-            flashStatus('网络异常，清除未完成', 'danger');
-          });
-        };
-        var message = '将永久删除 ' + total + ' 个失效邀请码（已过期 ' + expired + ' / 已撤销 ' + revoked
-          + ' / 已用完 ' + used + '），可用邀请码不受影响，确认清除吗？';
-        if (window.SfaConfirm) {
-          window.SfaConfirm.open({
-            title: '清除已过期邀请码',
-            message: message,
-            okText: '确认清除',
-            danger: true,
-            onConfirm: doPurge
-          });
-        } else {
-          doPurge();
-        }
-      });
-    }
+  function bindRuntimeEnv() {
+    if ($('panelEnv')) { loadRuntimeEnv(); }
   }
 
   /* ================================================================ 实时同步（其他端修改用户设置） */
@@ -2345,15 +2143,25 @@
     if (!$('settingsRoot')) { return; }
     bindUser();
     bindAdmin();
-    bindInvites();
     bindPersonalInvite();
     bindSync();
-    syncInviteChannelGate();
     loadUser();
     Array.prototype.forEach.call(document.querySelectorAll('[data-settings-tab]'), function (b) {
       b.addEventListener('click', function () {
         switchTab(b.getAttribute('data-settings-tab'));
       });
     });
+    // Gate 17A：支持 ?tab=capability&drawer=smtp 深链（如 AGC 卡片跳转邀请码页 / 通知卡片跳 SMTP）
+    try {
+      var params = new URLSearchParams(window.location.search);
+      var tab = params.get('tab') || '';
+      if (tab && ($('settingsRoot').getAttribute('data-admin') === '1' || tab === 'account')) {
+        switchTab(tab);
+      }
+      var drawer = params.get('drawer') || '';
+      if (drawer && $('settingsRoot').getAttribute('data-admin') === '1') {
+        setTimeout(function () { setDrawer(drawer, true); }, 60);
+      }
+    } catch (e) { /* 深链解析失败忽略 */ }
   });
 })();

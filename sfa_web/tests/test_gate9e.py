@@ -170,28 +170,28 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     assert 'class="settings-bar"' in html
     assert 'id="settingsStatus"' in html
     assert "settings-head" not in html
-    # 普通用户仅见「用户设置」一个标签，无系统设置/邀请码
+    # 普通用户仅见「账号」一个标签，无系统设置/邀请码
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user"], tabs
-    assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
-    # Gate 16B：用户设置 3 张折叠抽屉（账号与安全 / 调试连接 / 邮件通知）；专属邀请码迁至服务状态页
-    for head in ("账号与安全", "调试连接", "邮件通知"):
-        assert head in html, f"用户设置缺少卡片 {head}"
+    assert tabs == ["account"], tabs
+    assert 'id="panelSite"' not in html and 'id="panelInvites"' not in html
+    # Gate 17A：账号 Tab 4 张折叠抽屉（账号与安全 / 连接与设备 / 界面显示 / 邮件通知）
+    for head in ("账号与安全", "连接与设备", "界面显示", "邮件通知"):
+        assert head in html, f"账号 Tab 缺少卡片 {head}"
     assert "后台保活与重连" not in html and "我的专属邀请码" not in html
     # Gate 13B：删除「外观主题」冗余卡片（主题由右上角图标切换）
     assert "外观主题" not in html
     assert 'data-theme-card="orbital"' not in html
-    for name in ("account", "debug", "notify"):
-        assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
+    for name in ("account", "debug", "display", "notify"):
+        assert f'data-drawer="{name}"' in html, f"账号 Tab 缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
     # Gate 16A：用户设置 Toggle（自动重连隧道移入调试连接 + 5 邮件通知 + 2 界面显示）
     rows = re.findall(r'<label class="toggle" for="(u-[a-z0-9-]+)"', html)
     assert rows == [
         "u-reconnect",
+        "u-show-onboarding", "u-show-manual",
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
-        "u-show-onboarding", "u-show-manual",
     ], rows
     assert html.count('class="toggle"') == 8
 
@@ -200,35 +200,38 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     _register(client, helpers, "g9e-admin@example.com")
     _make_admin("g9e-admin@example.com")
     html = client.get("/app/settings").text
-    # Gate 14C：设置页回归 3 个 Tab：用户设置 | 系统设置 | 邀请码管理（用户管理迁至 /app/users）
+    # Gate 17A：5 个一级 Tab（账号 / 站点 / 能力接入 / 数据与审核 / 运行环境）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "invites"], tabs
+    assert tabs == ["account", "site", "capability", "data", "env"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "invites"], panels
-    # 系统设置三张卡片
-    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
-    for head in ("视觉模型 API", "SMTP 邮件发信", "注册与并发策略"):
-        assert head in admin_panel, f"系统设置缺少卡片 {head}"
+    assert panels == ["account", "site", "capability", "data", "env"], panels
+    admin_panel = html[html.index('id="panelSite"'):]
+    for head in ("站点信息", "赞赏入口", "注册与邀请", "并发与调度", "系统维护",
+                 "视觉模型 API", "总群智能助手", "SMTP 邮件发信", "AGC 自动签发",
+                 "CF-Server-Monitor 监控接入", "聊天存储与清理", "发言限频与敏感词",
+                 "图片内容审核", "可热改运行参数", "只读基线", "生效来源对照"):
+        assert head in admin_panel, f"设置页缺少卡片 {head}"
     # Gate 12B/12E/14B/14D/13C：9 用户（含维护通知与界面显示）+ 5 管理 + CF 启用 + S3 启用 / Path-Style
     # + 系统维护模式开关 / 豁免管理员设备（共 19 个 Toggle Switch）
     toggle_rows = re.findall(r'<label class="toggle" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
         "u-reconnect",
+        "u-show-onboarding", "u-show-manual",
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
-        "u-show-onboarding", "u-show-manual",
-        "a-vlm-enabled", "a-vlm-fb-enabled", "a-smtp-enabled", "a-smtp-tls",
-        "a-reg-enabled", "a-invite-required", "a-device-busy-defer-enabled", "a-cf-enabled",
-        "a-s3-enabled", "a-s3-path-style",
+        # 站点 Tab
+        "a-reg-enabled", "a-invite-required", "a-device-busy-defer-enabled",
         "a-maint-enabled", "a-maint-exempt",
-        # Gate 14I：聊天安全与内容审核（敏感词开关 + 图片审核开关）
-        "a-chat-sensitive", "a-chat-mod-enabled",
-        # Gate 16B：总群智能助手（启用 / 欢迎语 / 自动响应求助问句）
-        "a-chat-bot-enabled", "a-chat-bot-welcome", "a-chat-bot-auto",
+        # 能力接入 Tab
+        "a-vlm-enabled", "a-vlm-fb-enabled",
+        "a-chat-bot-enabled", "a-chat-bot-welcome",
+        "a-smtp-enabled", "a-smtp-tls", "a-cf-enabled",
+        # 数据与审核 Tab
+        "a-s3-enabled", "a-s3-path-style", "a-chat-sensitive", "a-chat-mod-enabled",
     ], toggle_rows
-    # Gate 16B：用户 8 个 + 系统设置 14 个 + 智能助手 3 个 = 25 个 Toggle Switch
-    assert html.count('class="toggle"') == 25
+    # Gate 17A：账号 8 个 + 站点 5 个 + 能力接入 7 个 + 数据与审核 4 个 = 24 个 Toggle Switch
+    assert html.count('class="toggle"') == 24
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊
@@ -243,8 +246,8 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     assert 'id="btn-test-vlm"' in admin_panel and 'id="vlmTestResult"' in admin_panel
     assert 'id="btn-test-smtp"' in admin_panel and 'id="smtpTestResult"' in admin_panel
     assert 'id="a-smtp-test-to"' in admin_panel
-    # 邀请码管理：生成网格 + 列表卡片
-    invites = html[html.index('id="panelInvites"'):]
+    # Gate 17A：邀请码管理迁至独立页 /app/invites
+    invites = client.get("/app/invites").text
     for token in ("生成邀请码", 'id="inv-count"', 'id="inv-uses"', 'id="inv-days"',
                   'id="inv-note"', 'id="btn-create-invites"', "0 = 永久有效",
                   'id="inviteResult"', 'id="invites-table"', 'id="inviteListBadge"'):
@@ -262,8 +265,11 @@ def test_settings_js_uses_new_switch_and_theme_card_hooks():
                   "paintThemeCards",
                   "saveSystemField", "bindAutoField", "flashSaved",
                   "kind === 'secret' && !text", "data-settings-tab", "data-settings-panel",
-                  "inviteResult", "invite-result"):
+                  "loadRuntimeEnv", "/api/v1/admin/runtime-env"):
         assert token in js, f"settings.js 缺少 {token}"
+    # Gate 17A：邀请码脚本（含 inviteResult / invite-result）迁至 invites.js
+    invites_js = _static("invites.js")
+    assert "inviteResult" in invites_js and "invite-result" in invites_js
     # 旧下拉框 u-theme select 逻辑已替换为双选项卡片
     assert "u-theme').value = s.theme" not in js
     # 无内联脚本

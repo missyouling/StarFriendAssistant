@@ -277,7 +277,7 @@ def test_global_confirm_modal_and_dangerous_actions_wired(client, helpers):
     assert "window.SfaConfirm.open" in _static("farm.js")          # 停止种植
     assert "window.SfaConfirm.open" in _static("onboarding.js")    # 切通道 / 重置凭证 / 体检
     assert "window.SfaConfirm.open" in _static("release.js")       # 推送升级
-    assert "window.SfaConfirm.open" in _static("settings.js")      # 撤销邀请码
+    assert "window.SfaConfirm.open" in _static("invites.js")       # 撤销邀请码（Gate 17A 迁至独立页）
     assert "window.SfaConfirm.open" in _static("logs.js")          # 清空日志
     # 解绑仍走 data-confirm-unbind + 统一弹窗
     assert "data-confirm-unbind" in _template("status.html")

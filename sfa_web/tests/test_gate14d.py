@@ -103,7 +103,8 @@ def test_sidebar_layout_dividers_and_order(client, helpers):
     a_hrefs = _rail_hrefs(admin_html)
     assert a_hrefs == [
         "/app/onboarding", "/app/status", "/app/farm",
-        "/app/collect", "/app/friends", "/app/users", "/app/chat", "/app/logs",
+        "/app/collect", "/app/friends", "/app/users", "/app/invites",
+        "/app/chat", "/app/logs",
     ], a_hrefs
     assert a_rail.count('class="rail-divider"') == 2
     assert a_rail.index('href="/app/users"') < a_rail.index('href="/app/chat"') < a_rail.index('href="/app/logs"')
@@ -140,10 +141,11 @@ def test_global_font_style_unified_to_onboarding():
     admin_js = _static("user-admin.js")
     assert 'class="' not in admin_js or "mono" not in admin_js
     # 邀请码表格不再生硬等宽代码字体（脚本渲染 .invite-code 不带 mono；个人专属码保留 code 元素但 CSS 统一无衬线）
-    settings_js = _static("settings.js")
-    assert '<span class="invite-code">' in settings_js and "invite-code mono" not in settings_js
-    settings_html = _template("settings.html")
-    invites = settings_html[settings_html.index('id="panelInvites"'):]
+    # Gate 17A：邀请码管理脚本迁至 invites.js、页面迁至 invites.html
+    invites_js = _static("invites.js")
+    assert '<span class="invite-code">' in invites_js and "invite-code mono" not in invites_js
+    invites_html = _template("invites.html")
+    invites = invites_html[invites_html.index('id="panelInvites"'):]
     assert 'id="invites-table"' in invites and "invite-code mono" not in invites
 
 
@@ -377,7 +379,8 @@ def test_invite_management_redesign_kpi_toolbar_and_menu(client, helpers):
     assert summary["inactive"] == summary["expired"] + summary["revoked"]
 
     # 页面结构：KPI 筛选卡 / 紧凑单行工具栏 / 隐藏滚动条列表 / ⋯ 菜单 / 生成弹窗
-    html = client.get("/app/settings").text
+    # Gate 17A：邀请码管理已从设置页迁出为独立入口 /app/invites
+    html = client.get("/app/invites").text
     panel = html[html.index('id="panelInvites"'):]
     for marker in ('id="inviteKpiGrid"', 'data-inv-kpi="all"', 'data-inv-kpi="active"',
                    'data-inv-kpi="used"', 'data-inv-kpi="inactive"', 'id="invSumTotal"',
@@ -399,14 +402,14 @@ def test_invite_management_redesign_kpi_toolbar_and_menu(client, helpers):
     # 零内联脚本（严格 CSP）
     assert re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html) == []
 
-    # 前端脚本钩子
-    js = _static("settings.js")
+    # 前端脚本钩子（Gate 17A：专属脚本 invites.js）
+    js = _static("invites.js")
     for token in ("data-inv-kpi", "setInviteFilter", "syncInviteKpiActive", "inviteStatusSelect",
                   "inviteChannelSelect", "inviteSearch", "openInviteModal", "closeInviteModal",
                   "openInviteMenu", "closeInviteMenu", "data-inv-menu", "data-inv-action",
                   "inviteActionMenu", "inviteQuery", "inviteChannel", "doRevokeInvite",
                   "doDeleteInvite", "inviteModal"):
-        assert token in js, f"settings.js 缺少邀请码重构逻辑 {token}"
+        assert token in js, f"invites.js 缺少邀请码重构逻辑 {token}"
     # 样式：KPI 卡复用用户管理样式 + 列表隐藏滚动条
     css = _static("app.css")
     for cls in (".invite-toolbar", ".invite-list-scroll", ".invite-list-foot",

@@ -2,27 +2,28 @@
 {% block title %}设置 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 9E：设置中心彻底重做 —— 无大号标题，首行即分段胶囊标签栏 + 自动保存状态胶囊；
-   所有布尔开关为水平设置行 + HarmonyOS 风格 Toggle Switch；多列表单 align-items: start 网格。 #}
+{# Gate 17A：设置页按职责重组为 5 个一级 Tab（账号 / 站点 / 能力接入 / 数据与审核 / 运行环境），
+   每个 Tab 名称与内部卡片严格一一对应；全部沿用 drawer + drawer-summary 右对齐折叠互斥结构。 #}
 <div class="settings-layout" id="settingsRoot" data-admin="{{ '1' if is_admin else '0' }}">
   <div class="settings-bar">
     <div class="settings-tabs" role="tablist" aria-label="设置分组">
       <button class="settings-tab on" type="button" role="tab" aria-selected="true"
-              data-settings-tab="user">用户设置</button>
+              data-settings-tab="account">账号</button>
       {% if is_admin %}
       <button class="settings-tab" type="button" role="tab" aria-selected="false"
-              data-settings-tab="admin">系统设置</button>
+              data-settings-tab="site">站点</button>
       <button class="settings-tab" type="button" role="tab" aria-selected="false"
-              data-settings-tab="invites">邀请码管理</button>
+              data-settings-tab="capability">能力接入</button>
+      <button class="settings-tab" type="button" role="tab" aria-selected="false"
+              data-settings-tab="data">数据与审核</button>
+      <button class="settings-tab" type="button" role="tab" aria-selected="false"
+              data-settings-tab="env">运行环境</button>
       {% endif %}
     </div>
-    {# Gate 11B：保存状态胶囊平时隐藏，仅在修改并保存成功后显示，约 2.5 秒后平滑淡出 #}
     <span class="settings-status" id="settingsStatus" role="status" aria-live="polite" hidden></span>
   </div>
 
-  {# ---------------------------------------------------------------- 用户设置（Gate 13B：全部手风琴折叠抽屉，默认全折叠，互斥展开） #}
-  <section class="settings-panel" id="panelUser" data-settings-panel="user" data-channel="{{ user_channel or '' }}">
-    {# 抽屉 ① 账号与安全：修改登录邮箱（管理员另可修改密码） #}
+  <section class="settings-panel" id="panelAccount" data-settings-panel="account" data-channel="{{ user_channel or '' }}">
     <div class="settings-card drawer" id="accountCard" data-drawer="account">
       <div class="drawer-head" data-drawer-toggle="account" role="button" tabindex="0"
            aria-expanded="false" aria-controls="accountBody">
@@ -87,11 +88,10 @@
       </div>
     </div>
 
-    {# 抽屉 ③ 调试连接 #}
     <div class="settings-card drawer" id="debugCard" data-drawer="debug">
       <div class="drawer-head" data-drawer-toggle="debug" role="button" tabindex="0"
            aria-expanded="false" aria-controls="debugBody">
-        <h3>调试连接</h3>
+        <h3>连接与设备</h3>
         <span class="drawer-summary" id="debugSummary">127.0.0.1 · 端口 42555</span>
         <span class="badge" id="debugBadge">默认</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="debug" aria-expanded="false">
@@ -124,11 +124,50 @@
             <span class="toggle-track"></span>
           </label>
         </div>
+      <div class="settings-action-row">
+        <a class="btn ghost sm" href="/app/onboarding">打开连接向导</a>
+        <span class="hint">扫码绑定、单通道换绑与隧道参数在此完成</span>
       </div>
       </div>
     </div>
 
-    {# 抽屉 ⑤ 邮件通知（Gate 12B 新增；Gate 13A 推送频率与离线阈值） #}
+    <div class="settings-card drawer" id="displayCard" data-drawer="display">
+      <div class="drawer-head" data-drawer-toggle="display" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="displayBody">
+        <h3>界面显示</h3>
+        <span class="drawer-summary" id="displaySummary">侧边栏显示「连接向导」</span>
+        <span class="badge ok" id="displayBadge">已显示</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="display" aria-expanded="false">
+          <span data-drawer-label="display">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="displayBody" hidden>
+        <div class="settings-rows">
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">侧边栏显示「连接向导」</span>
+            </span>
+            <label class="toggle" for="u-show-onboarding">
+            <input type="checkbox" id="u-show-onboarding" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">侧边栏显示「使用手册」</span>
+            </span>
+            <label class="toggle" for="u-show-manual">
+            <input type="checkbox" id="u-show-manual" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        </div>
+      </div>
+    </div>
+
     <div class="settings-card drawer" id="notifyCard" data-drawer="notify">
       <div class="drawer-head" data-drawer-toggle="notify" role="button" tabindex="0"
            aria-expanded="false" aria-controls="notifyBody">
@@ -215,54 +254,217 @@
           </select>
         </div>
       </div>
+      <div class="meta"><span>发信通道</span><span id="notifyChannelState">读取中…</span></div>
+      <div class="settings-action-row">
+        <a class="btn ghost sm" href="/app/settings?tab=capability&drawer=smtp">配置发信通道</a>
+      </div>
       <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
       </div>
     </div>
+  </section>
 
-    {# 抽屉 ⑥ 界面显示（Gate 14D：侧边栏「连接向导」显示开关，自动保存并立即生效） #}
-    <div class="settings-card drawer" id="displayCard" data-drawer="display">
-      <div class="drawer-head" data-drawer-toggle="display" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="displayBody">
-        <h3>界面显示</h3>
-        <span class="drawer-summary" id="displaySummary">侧边栏显示「连接向导」</span>
-        <span class="badge ok" id="displayBadge">已显示</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="display" aria-expanded="false">
-          <span data-drawer-label="display">编辑</span>
+  {% if is_admin %}
+  <section class="settings-panel" id="panelSite" data-settings-panel="site" hidden>
+    <div class="settings-card drawer" id="siteInfoCard" data-drawer="siteinfo">
+      <div class="drawer-head" data-drawer-toggle="siteinfo" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="siteinfoBody">
+        <h3>站点信息</h3>
+        <span class="drawer-summary" id="siteInfoSummary">读取中…</span>
+        <span class="badge" id="siteInfoBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="siteinfo" aria-expanded="false">
+          <span data-drawer-label="siteinfo">编辑</span>
           <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
           </svg>
         </button>
       </div>
-      <div class="drawer-body" id="displayBody" hidden>
-        <div class="settings-rows">
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">侧边栏显示「连接向导」</span>
-            </span>
-            <label class="toggle" for="u-show-onboarding">
-            <input type="checkbox" id="u-show-onboarding" checked>
-            <span class="toggle-track"></span>
-          </label>
+      <div class="drawer-body" id="siteinfoBody" hidden>
+      <div class="meta"><span>站点名称</span><span id="siteNameText">{{ app_name }}</span></div>
+      <div class="meta"><span>公网访问地址</span><span class="mono" id="siteUrlText">{{ public_url }}</span></div>
+      <div class="settings-action-row">
+        <a class="btn ghost sm" href="/app/settings?tab=env&drawer=envedit">在「运行环境」修改</a>
+      </div>
+        <div class="foot-warn" role="note">
+          <span class="foot-warn-ico" aria-hidden="true">!</span>
+          <div class="foot-warn-text">
+            <b>此功能需要具备基础 HTML / CSS 知识</b>
+            <p>请勿粘贴来源不明的代码，避免样式错乱或安全风险；建议修改后新开窗口预览效果。系统会强制移除 &lt;script&gt;、&lt;iframe&gt;、javascript: 与 on* 事件属性。</p>
+          </div>
         </div>
-        <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">侧边栏显示「使用手册」</span>
-            </span>
-            <label class="toggle" for="u-show-manual">
-            <input type="checkbox" id="u-show-manual" checked>
-            <span class="toggle-track"></span>
-          </label>
+        <div class="settings-field">
+          <label for="a-footer-text">自定义页脚（HTML + CSS）</label>
+          <textarea id="a-footer-text" rows="8" maxlength="8000" spellcheck="false"
+                    placeholder="例如：&lt;div style=&quot;color:#6E6E73;font-size:12px&quot;&gt;星空助手 · 花友共建 · 联系：help@example.com&lt;/div&gt;"></textarea>
+          <span class="tip">支持 div / span / p / a / br / small / strong / em / svg / style 等安全排版标签与内联 style；自定义页脚如需保留「赞赏支持」弹窗，可加入 &lt;a href=&quot;#&quot; data-open-donate&gt;赞赏支持&lt;/a&gt;</span>
         </div>
+        <div class="settings-action-row">
+          <button class="btn primary" type="button" id="btn-save-footer">保存页脚</button>
+          <button class="btn ghost" type="button" id="btn-reset-footer">恢复默认</button>
+          <span class="hint" id="footerSaveResult" role="status" aria-live="polite"></span>
         </div>
       </div>
     </div>
 
+    <div class="settings-card drawer" id="donateCard" data-drawer="donate">
+      <div class="drawer-head" data-drawer-toggle="donate" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="donateBody">
+        <h3>赞赏入口</h3>
+        <span class="drawer-summary" id="donateSummary">读取中…</span>
+        <span class="badge" id="donateBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="donate" aria-expanded="false">
+          <span data-drawer-label="donate">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="donateBody" hidden>
+      <p class="hint">赞赏码留空时全站不展示赞赏入口；支持外链或站内静态资源路径。</p>
+        {# Gate 16B：赞赏码配置移入站点页脚（位于自定义页脚上方，字段与保存逻辑保持兼容） #}
+        <div class="settings-field">
+          <label for="a-donate-url">赞赏码图片 URL</label>
+          <input id="a-donate-url" type="url" placeholder="https://… 或 /static/…"
+                 spellcheck="false" autocomplete="off">
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-card drawer" id="policyBlock" data-drawer="policy">
+      <div class="drawer-head" data-drawer-toggle="policy" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="policyBody">
+        <h3>注册与邀请</h3>
+        <span class="drawer-summary" id="policySummary">读取中…</span>
+        <span class="badge" id="policyBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="policy" aria-expanded="false">
+          <span data-drawer-label="policy">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="policyBody" hidden>
+      <div class="settings-rows">
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">开放注册</span>
+          </span>
+          <label class="toggle" for="a-reg-enabled">
+            <input type="checkbox" id="a-reg-enabled">
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">注册需要邀请码</span>
+          </span>
+          <label class="toggle" for="a-invite-required">
+            <input type="checkbox" id="a-invite-required">
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-action-row">
+        <a class="btn ghost sm" href="/app/invites">前往邀请码管理</a>
+      </div>
+      </div>
+    </div>
+
+    <div class="settings-card drawer" id="dispatchBlock" data-drawer="dispatch">
+      <div class="drawer-head" data-drawer-toggle="dispatch" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="dispatchBody">
+        <h3>并发与调度</h3>
+        <span class="drawer-summary" id="dispatchSummary">读取中…</span>
+        <span class="badge" id="dispatchBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="dispatch" aria-expanded="false">
+          <span data-drawer-label="dispatch">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="dispatchBody" hidden>
+      <div class="settings-rows">
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">手机使用中自动避让</span>
+          </span>
+          <label class="toggle" for="a-device-busy-defer-enabled">
+            <input type="checkbox" id="a-device-busy-defer-enabled" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-grid two">
+        <div class="settings-field">
+          <label for="a-max-parallel">最大并发任务数（1~50）</label>
+          <input id="a-max-parallel" type="number" min="1" max="50" step="1"
+                 class="mono" placeholder="20">
+        </div>
+        <div class="settings-field">
+          <label for="a-device-busy-defer">手机使用中避让间隔（30~1800 秒）</label>
+          <input id="a-device-busy-defer" type="number" min="30" max="1800" step="1"
+                 class="mono" placeholder="180">
+        </div>
+      </div>
+      <div class="meta"><span>环境变量兜底</span><span class="mono" id="dispatchEnvHint">并发上下限与唤醒错峰见「运行环境」</span></div>
+      </div>
+    </div>
+
+    <div class="settings-card drawer" id="maintBlock" data-drawer="maintenance">
+      <div class="drawer-head" data-drawer-toggle="maintenance" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="maintenanceBody">
+        <h3>系统维护</h3>
+        <span class="drawer-summary" id="maintSummary">未开启</span>
+        <span class="badge" id="maintBadge">未开启</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="maintenance" aria-expanded="false">
+          <span data-drawer-label="maintenance">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="maintenanceBody" hidden>
+      <div class="settings-rows">
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">启用系统维护模式</span>
+          </span>
+          <label class="toggle" for="a-maint-enabled">
+            <input type="checkbox" id="a-maint-enabled">
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">豁免管理员本人设备</span>
+          </span>
+          <label class="toggle" for="a-maint-exempt">
+            <input type="checkbox" id="a-maint-exempt" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-grid two">
+        <div class="settings-field">
+          <label for="a-maint-resume-at">预计恢复时间（可选）</label>
+          <input id="a-maint-resume-at" type="datetime-local">
+        </div>
+        <div class="settings-field span2">
+          <label for="a-maint-message">维护说明</label>
+          <textarea id="a-maint-message" rows="3" maxlength="300"
+                    placeholder="系统正在进行例行升级与维护，预计完成后自动恢复服务。"></textarea>
+        </div>
+      </div>
+      <div class="settings-action-row">
+        <button class="btn primary-solid" type="button" id="btn-maint-start">开启维护模式</button>
+        <button class="btn danger" type="button" id="btn-maint-stop" hidden>结束维护模式</button>
+        <span class="hint" id="maintResult" role="status" aria-live="polite"></span>
+      </div>
+      </div>
+    </div>
   </section>
 
-  {% if is_admin %}
-  {# ---------------------------------------------------------------- 系统设置 #}
-  <section class="settings-panel" id="panelAdmin" data-settings-panel="admin" hidden>
-    {# 卡片 ① 视觉模型 API（Gate 10A：默认折叠抽屉，收起态仅一行摘要 + 编辑按钮） #}
+  <section class="settings-panel" id="panelCapability" data-settings-panel="capability" hidden>
     <div class="settings-card drawer" id="vlmBlock" data-drawer="vlm">
       <div class="drawer-head" data-drawer-toggle="vlm" role="button" tabindex="0"
            aria-expanded="false" aria-controls="vlmBody">
@@ -277,6 +479,7 @@
         </button>
       </div>
       <div class="drawer-body" id="vlmBody" hidden>
+        <p class="hint" id="vlmReuseHint">总群智能助手「星空小助手」复用这里的模型配置（主模型优先，失败自动切备用）。</p>
       <div class="vlm-cards" id="vlmCards">
         <section class="vlm-card" id="vlmPrimaryCard" data-vlm-card="primary" aria-label="主模型">
           <div class="vlm-card-head">
@@ -324,105 +527,60 @@
       </div>
     </div>
 
-    {# Gate 16A：视觉模型配置弹窗（主/备共用，字段按角色切换显示） #}
-    <div class="modal-mask" id="vlmModal" hidden role="dialog" aria-modal="true" aria-labelledby="vlmModalTitle">
-      <div class="modal-card vlm-modal-card">
-        <div class="modal-head">
-          <h2 id="vlmModalTitle">配置视觉模型</h2>
-          <button class="modal-close" type="button" id="vlmModalClose" aria-label="关闭">×</button>
-        </div>
-        <div class="modal-body">
-          <section class="vlm-form" id="vlmPrimaryPart" data-vlm-form="primary" aria-label="主模型配置">
-            <div class="preset-row" role="group" aria-label="主模型厂商预设">
-              <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
-                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-              <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
-                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
-            </div>
-            <p class="preset-note" id="presetNote"></p>
-            <input type="hidden" id="a-vlm-provider" value="zhipu">
-            <div class="settings-grid two">
-              <div class="settings-field span2">
-                <label for="a-vlm-base">Base URL</label>
-                <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                       spellcheck="false" autocomplete="off">
-              </div>
-              <div class="settings-field span2">
-                <label for="a-vlm-model">模型</label>
-                <div class="vlm-model-row">
-                  <input id="a-vlm-model" type="text" list="vlmModelList" placeholder="glm-4v-flash"
-                         spellcheck="false" autocomplete="off">
-                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-primary"
-                          data-vlm-refresh="primary">刷新模型</button>
-                </div>
-                <datalist id="vlmModelList"></datalist>
-                <span class="hint vlm-model-hint" id="vlmModelsHint" role="status" aria-live="polite"></span>
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-key">API Key</label>
-                <input id="a-vlm-key" type="password" placeholder="输入 API Key"
-                       autocomplete="new-password" spellcheck="false">
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-timeout">超时（秒）</label>
-                <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
-                       class="mono" placeholder="30">
-              </div>
-            </div>
-          </section>
-
-          <section class="vlm-form" id="vlmFallbackPart" data-vlm-form="fallback" aria-label="备用模型配置" hidden>
-            <div class="preset-row" role="group" aria-label="备用模型厂商预设">
-              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="zhipu"
-                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="openai"
-                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
-            </div>
-            <p class="preset-note" id="fbPresetNote"></p>
-            <input type="hidden" id="a-vlm-fb-provider" value="zhipu">
-            <div class="settings-grid two">
-              <div class="settings-field span2">
-                <label for="a-vlm-fb-base">Base URL</label>
-                <input id="a-vlm-fb-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                       spellcheck="false" autocomplete="off">
-              </div>
-              <div class="settings-field span2">
-                <label for="a-vlm-fb-model">模型</label>
-                <div class="vlm-model-row">
-                  <input id="a-vlm-fb-model" type="text" list="vlmFbModelList" placeholder="glm-4v-flash"
-                         spellcheck="false" autocomplete="off">
-                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-fallback"
-                          data-vlm-refresh="fallback">刷新模型</button>
-                </div>
-                <datalist id="vlmFbModelList"></datalist>
-                <span class="hint vlm-model-hint" id="vlmFbModelsHint" role="status" aria-live="polite"></span>
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-fb-key">API Key</label>
-                <input id="a-vlm-fb-key" type="password" placeholder="输入 API Key"
-                       autocomplete="new-password" spellcheck="false">
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-fb-timeout">超时（秒）</label>
-                <input id="a-vlm-fb-timeout" type="number" min="5" max="120" step="1"
-                       class="mono" placeholder="30">
-              </div>
-            </div>
-          </section>
-
-          <div class="vlm-modal-foot">
-            <button class="btn ghost" type="button" id="btn-vlm-modal-test">测试连通性</button>
-            <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
-            <span class="hint" id="vlmFbTestResult" role="status" aria-live="polite" hidden></span>
-            <span class="spacer"></span>
-            <button class="btn ghost" type="button" id="vlmModalCancel">取消</button>
-            <button class="btn primary" type="button" id="vlmModalSave">保存配置</button>
+    <div class="settings-card drawer" id="chatBotBlock" data-drawer="chatbot">
+      <div class="drawer-head" data-drawer-toggle="chatbot" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="chatbotBody">
+        <h3>总群智能助手</h3>
+        <span class="drawer-summary" id="chatBotSummary">读取中…</span>
+        <span class="badge" id="chatBotBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="chatbot" aria-expanded="false">
+          <span data-drawer-label="chatbot">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="chatbotBody" hidden>
+        <div class="settings-rows">
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">启用总群智能助手</span>
+            </span>
+            <label class="toggle" for="a-chat-bot-enabled">
+              <input type="checkbox" id="a-chat-bot-enabled" checked>
+              <span class="toggle-track"></span>
+            </label>
           </div>
+          <div class="setting-row">
+            <span class="setting-row-text">
+              <span class="setting-row-title">新成员入群欢迎语</span>
+            </span>
+            <label class="toggle" for="a-chat-bot-welcome">
+              <input type="checkbox" id="a-chat-bot-welcome" checked>
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="settings-grid two">
+          <div class="settings-field">
+            <label for="a-chat-bot-cooldown">单用户冷却（秒）</label>
+            <input id="a-chat-bot-cooldown" type="number" min="0" max="3600" step="1"
+                   class="mono" placeholder="30">
+          </div>
+          <div class="settings-field">
+            <label for="a-chat-bot-daily">全群每日上限（次）</label>
+            <input id="a-chat-bot-daily" type="number" min="0" max="100000" step="1"
+                   class="mono" placeholder="200">
+          </div>
+        </div>
+        <p class="hint" id="chatBotPolicyHint">仅在群里 @星空小助手 时响应；未命中本地知识库的拒答不占用冷却，超频提示仅提问者本人可见且 4 秒后自动消失。</p>
+        <div class="chatbot-meta">
+          <div class="meta"><span>复用模型</span><span class="mono" id="chatBotModel">—</span></div>
+          <div class="meta"><span>今日已调用</span><span class="mono" id="chatBotToday">0 次</span></div>
         </div>
       </div>
     </div>
 
-    {# 卡片 ② SMTP 邮件发信（Gate 10A：默认折叠抽屉） #}
     <div class="settings-card drawer" id="smtpBlock" data-drawer="smtp">
       <div class="drawer-head" data-drawer-toggle="smtp" role="button" tabindex="0"
            aria-expanded="false" aria-controls="smtpBody">
@@ -493,66 +651,6 @@
       </div>
     </div>
 
-    {# 卡片 ③ 注册与并发策略（Gate 12A：默认折叠 + 手风琴互斥展开） #}
-    <div class="settings-card drawer" id="policyBlock" data-drawer="policy">
-      <div class="drawer-head" data-drawer-toggle="policy" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="policyBody">
-        <h3>注册与并发策略</h3>
-        <span class="drawer-summary" id="policySummary">读取中…</span>
-        <span class="badge" id="policyBadge">--</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="policy" aria-expanded="false">
-          <span data-drawer-label="policy">编辑</span>
-          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
-          </svg>
-        </button>
-      </div>
-      <div class="drawer-body" id="policyBody" hidden>
-      <div class="settings-rows">
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">开放注册</span>
-          </span>
-          <label class="toggle" for="a-reg-enabled">
-            <input type="checkbox" id="a-reg-enabled">
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">注册需要邀请码</span>
-          </span>
-          <label class="toggle" for="a-invite-required">
-            <input type="checkbox" id="a-invite-required">
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">手机使用中自动避让</span>
-          </span>
-          <label class="toggle" for="a-device-busy-defer-enabled">
-            <input type="checkbox" id="a-device-busy-defer-enabled" checked>
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-      </div>
-      <div class="settings-grid two">
-        <div class="settings-field">
-          <label for="a-max-parallel">最大并发任务数（1~50）</label>
-          <input id="a-max-parallel" type="number" min="1" max="50" step="1"
-                 class="mono" placeholder="20">
-        </div>
-        <div class="settings-field">
-          <label for="a-device-busy-defer">手机使用中避让间隔（30~1800 秒）</label>
-          <input id="a-device-busy-defer" type="number" min="30" max="1800" step="1"
-                 class="mono" placeholder="180">
-        </div>
-      </div>
-      </div>
-    </div>
-
-    {# 卡片 ④ AGC 自动签发配置（Gate 12A：管理员填写后通道 A 立即生效；兼容 .env 回显） #}
     <div class="settings-card drawer" id="agcBlock" data-drawer="agc">
       <div class="drawer-head" data-drawer-toggle="agc" role="button" tabindex="0"
            aria-expanded="false" aria-controls="agcBody">
@@ -567,6 +665,10 @@
         </button>
       </div>
       <div class="drawer-body" id="agcBody" hidden>
+        <div class="settings-action-row">
+          <a class="btn ghost sm" href="/app/invites">前往邀请码管理</a>
+          <span class="hint">通道 A / 通用邀请码需 AGC 验证通过后生成</span>
+        </div>
       <div class="settings-grid two">
         <div class="settings-field">
           <label for="a-agc-client-id">Client ID</label>
@@ -615,7 +717,6 @@
       </div>
     </div>
 
-    {# 卡片 ⑤ CF-Server-Monitor 监控接入（Gate 12E：管理员填写保存，仓库默认未配置） #}
     <div class="settings-card drawer" id="cfMonitorBlock" data-drawer="cfmonitor">
       <div class="drawer-head" data-drawer-toggle="cfmonitor" role="button" tabindex="0"
            aria-expanded="false" aria-controls="cfmonitorBody">
@@ -681,12 +782,13 @@
       </div>
       </div>
     </div>
+  </section>
 
-    {# 卡片 ⑥ S3 对象存储与聊天清理（Gate 14B：内置国内 S3 供应商预设，未配置自动降级本地 /data/chat_media/） #}
+  <section class="settings-panel" id="panelData" data-settings-panel="data" hidden>
     <div class="settings-card drawer" id="s3Block" data-drawer="s3">
       <div class="drawer-head" data-drawer-toggle="s3" role="button" tabindex="0"
            aria-expanded="false" aria-controls="s3Body">
-        <h3>S3 对象存储与聊天清理</h3>
+        <h3>聊天存储与清理</h3>
         <span class="drawer-summary" id="s3Summary">未启用 · 本地存储</span>
         <span class="badge" id="s3Badge">未启用</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="s3" aria-expanded="false">
@@ -785,107 +887,10 @@
       </div>
     </div>
 
-    {# Gate 13C：系统维护模式（开启后普通用户跳转独立维护页 / API 503 / 隧道与任务暂停；管理员豁免） #}
-    <div class="settings-card drawer" id="maintBlock" data-drawer="maintenance">
-      <div class="drawer-head" data-drawer-toggle="maintenance" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="maintenanceBody">
-        <h3>系统维护</h3>
-        <span class="drawer-summary" id="maintSummary">未开启</span>
-        <span class="badge" id="maintBadge">未开启</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="maintenance" aria-expanded="false">
-          <span data-drawer-label="maintenance">编辑</span>
-          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
-          </svg>
-        </button>
-      </div>
-      <div class="drawer-body" id="maintenanceBody" hidden>
-      <div class="settings-rows">
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">启用系统维护模式</span>
-          </span>
-          <label class="toggle" for="a-maint-enabled">
-            <input type="checkbox" id="a-maint-enabled">
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">豁免管理员本人设备</span>
-          </span>
-          <label class="toggle" for="a-maint-exempt">
-            <input type="checkbox" id="a-maint-exempt" checked>
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-      </div>
-      <div class="settings-grid two">
-        <div class="settings-field">
-          <label for="a-maint-resume-at">预计恢复时间（可选）</label>
-          <input id="a-maint-resume-at" type="datetime-local">
-        </div>
-        <div class="settings-field span2">
-          <label for="a-maint-message">维护说明</label>
-          <textarea id="a-maint-message" rows="3" maxlength="300"
-                    placeholder="系统正在进行例行升级与维护，预计完成后自动恢复服务。"></textarea>
-        </div>
-      </div>
-      <div class="settings-action-row">
-        <button class="btn primary-solid" type="button" id="btn-maint-start">开启维护模式</button>
-        <button class="btn danger" type="button" id="btn-maint-stop" hidden>结束维护模式</button>
-        <span class="hint" id="maintResult" role="status" aria-live="polite"></span>
-      </div>
-      </div>
-    </div>
-
-    {# Gate 14H：站点页脚自定义文案（全站控制台与公开页页脚实时读取） #}
-    <div class="settings-card drawer" id="footerBlock" data-drawer="footer">
-      <div class="drawer-head" data-drawer-toggle="footer" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="footerBody">
-        <h3>站点页脚</h3>
-        <span class="drawer-summary" id="footerSummary">默认页脚</span>
-        <span class="badge" id="footerBadge">默认</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="footer" aria-expanded="false">
-          <span data-drawer-label="footer">编辑</span>
-          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
-          </svg>
-        </button>
-      </div>
-      <div class="drawer-body" id="footerBody" hidden>
-        <div class="foot-warn" role="note">
-          <span class="foot-warn-ico" aria-hidden="true">!</span>
-          <div class="foot-warn-text">
-            <b>此功能需要具备基础 HTML / CSS 知识</b>
-            <p>请勿粘贴来源不明的代码，避免样式错乱或安全风险；建议修改后新开窗口预览效果。系统会强制移除 &lt;script&gt;、&lt;iframe&gt;、javascript: 与 on* 事件属性。</p>
-          </div>
-        </div>
-        {# Gate 16B：赞赏码配置移入站点页脚（位于自定义页脚上方，字段与保存逻辑保持兼容） #}
-        <div class="settings-field">
-          <label for="a-donate-url">赞赏码图片 URL</label>
-          <input id="a-donate-url" type="url" placeholder="https://… 或 /static/…"
-                 spellcheck="false" autocomplete="off">
-        </div>
-        <div class="settings-field">
-          <label for="a-footer-text">自定义页脚（HTML + CSS）</label>
-          <textarea id="a-footer-text" rows="8" maxlength="8000" spellcheck="false"
-                    placeholder="例如：&lt;div style=&quot;color:#6E6E73;font-size:12px&quot;&gt;星空助手 · 花友共建 · 联系：help@example.com&lt;/div&gt;"></textarea>
-          <span class="tip">支持 div / span / p / a / br / small / strong / em / svg / style 等安全排版标签与内联 style；自定义页脚如需保留「赞赏支持」弹窗，可加入 &lt;a href=&quot;#&quot; data-open-donate&gt;赞赏支持&lt;/a&gt;</span>
-        </div>
-        <div class="settings-action-row">
-          <button class="btn primary" type="button" id="btn-save-footer">保存页脚</button>
-          <button class="btn ghost" type="button" id="btn-reset-footer">恢复默认</button>
-          <span class="hint" id="footerSaveResult" role="status" aria-live="polite"></span>
-        </div>
-      </div>
-    </div>
-
-    {# Gate 14I：聊天安全与内容审核（防刷屏限频 / 单图大小上限 / 敏感词过滤 / 图片内容审核） #}
     <div class="settings-card drawer" id="chatSafetyBlock" data-drawer="chatsafety">
       <div class="drawer-head" data-drawer-toggle="chatsafety" role="button" tabindex="0"
            aria-expanded="false" aria-controls="chatsafetyBody">
-        <h3>聊天安全与内容审核</h3>
+        <h3>发言限频与敏感词</h3>
         <span class="drawer-summary" id="chatSafetySummary">限频与敏感词默认开启</span>
         <span class="badge" id="chatSafetyBadge">安全默认</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="chatsafety" aria-expanded="false">
@@ -938,7 +943,23 @@
                       placeholder="每行一个敏感词，例如：&#10;代开发票&#10;加我领福利"></textarea>
           </div>
         </section>
+      </div>
+    </div>
 
+    <div class="settings-card drawer" id="chatModBlock" data-drawer="chatmod">
+      <div class="drawer-head" data-drawer-toggle="chatmod" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="chatmodBody">
+        <h3>图片内容审核</h3>
+        <span class="drawer-summary" id="chatModSummary">读取中…</span>
+        <span class="badge" id="chatModBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="chatmod" aria-expanded="false">
+          <span data-drawer-label="chatmod">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="chatmodBody" hidden>
         <section class="vlm-part" aria-label="图片内容安全审核">
           <h4 class="vlm-part-title">图片内容安全审核<span class="vlm-part-tag">发图入库前拦截违规内容</span></h4>
           <div class="settings-rows">
@@ -1000,209 +1021,178 @@
       </div>
     </div>
 
-    {# Gate 16B：总群智能助手「星空小助手」（本地知识库 + 复用视觉模型主备；沿用极简折叠抽屉） #}
-    <div class="settings-card drawer" id="chatBotBlock" data-drawer="chatbot">
-      <div class="drawer-head" data-drawer-toggle="chatbot" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="chatbotBody">
-        <h3>总群智能助手</h3>
-        <span class="drawer-summary" id="chatBotSummary">读取中…</span>
-        <span class="badge" id="chatBotBadge">--</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="chatbot" aria-expanded="false">
-          <span data-drawer-label="chatbot">编辑</span>
+  </section>
+
+  <section class="settings-panel" id="panelEnv" data-settings-panel="env" hidden>
+
+    {# ---------------------------------------------------------------- Gate 17A：运行环境（.env 可视化） #}
+    <div class="settings-card drawer" id="envEditCard" data-drawer="envedit">
+      <div class="drawer-head" data-drawer-toggle="envedit" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="enveditBody">
+        <h3>可热改运行参数</h3>
+        <span class="drawer-summary" id="envEditSummary">读取中…</span>
+        <span class="badge" id="envEditBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="envedit" aria-expanded="false">
+          <span data-drawer-label="envedit">编辑</span>
           <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
           </svg>
         </button>
       </div>
-      <div class="drawer-body" id="chatbotBody" hidden>
-        <div class="settings-rows">
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">启用总群智能助手</span>
-            </span>
-            <label class="toggle" for="a-chat-bot-enabled">
-              <input type="checkbox" id="a-chat-bot-enabled" checked>
-              <span class="toggle-track"></span>
-            </label>
+      <div class="drawer-body" id="enveditBody" hidden>
+        <div id="envEditBody"><p class="hint">正在读取运行环境…</p></div>
+        <div class="foot-warn" id="envFrpsWarn" role="note" hidden>
+          <span class="foot-warn-ico" aria-hidden="true">!</span>
+          <div class="foot-warn-text">
+            <b>端口池变更需同步宿主机 frps.toml</b>
+            <p id="envFrpsWarnText"></p>
+            <pre class="env-snippet mono" id="envFrpsSnippet"></pre>
           </div>
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">新成员入群欢迎语</span>
-            </span>
-            <label class="toggle" for="a-chat-bot-welcome">
-              <input type="checkbox" id="a-chat-bot-welcome" checked>
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">自动响应求助问句</span>
-            </span>
-            <label class="toggle" for="a-chat-bot-auto">
-              <input type="checkbox" id="a-chat-bot-auto">
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-        </div>
-        <div class="settings-grid two">
-          <div class="settings-field">
-            <label for="a-chat-bot-cooldown">单用户冷却（秒）</label>
-            <input id="a-chat-bot-cooldown" type="number" min="0" max="3600" step="1"
-                   class="mono" placeholder="30">
-          </div>
-          <div class="settings-field">
-            <label for="a-chat-bot-daily">全群每日上限（次）</label>
-            <input id="a-chat-bot-daily" type="number" min="0" max="100000" step="1"
-                   class="mono" placeholder="200">
-          </div>
-        </div>
-        <div class="chatbot-meta">
-          <div class="meta"><span>复用模型</span><span class="mono" id="chatBotModel">—</span></div>
-          <div class="meta"><span>今日已调用</span><span class="mono" id="chatBotToday">0 次</span></div>
         </div>
       </div>
     </div>
-  </section>
 
-  {# Gate 14H：轻量成功提示（生成邀请码后自动关闭弹窗并弹 Toast） #}
+    <div class="settings-card drawer" id="envBaseCard" data-drawer="envbase">
+      <div class="drawer-head" data-drawer-toggle="envbase" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="envbaseBody">
+        <h3>只读基线</h3>
+        <span class="drawer-summary" id="envBaseSummary">读取中…</span>
+        <span class="badge" id="envBaseBadge">只读</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="envbase" aria-expanded="false">
+          <span data-drawer-label="envbase">展开</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="envbaseBody" hidden>
+        <div id="envBaseBody"><p class="hint">正在读取只读基线…</p></div>
+      </div>
+    </div>
+
+    <div class="settings-card drawer" id="envSourceCard" data-drawer="envsrc">
+      <div class="drawer-head" data-drawer-toggle="envsrc" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="envsrcBody">
+        <h3>生效来源对照</h3>
+        <span class="drawer-summary" id="envSourceSummary">读取中…</span>
+        <span class="badge" id="envSourceBadge">DB 优先</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="envsrc" aria-expanded="false">
+          <span data-drawer-label="envsrc">展开</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="envsrcBody" hidden>
+        <p class="hint">系统设置（数据库）优先，.env 仅在数据库未配置时兜底；下表为逐项对照。</p>
+        <div id="envSourceBody"><p class="hint">正在读取来源对照…</p></div>
+      </div>
+    </div>
+
+  </section>
+  {% endif %}
+
   <div class="sfa-toast" id="sfaToast" hidden role="status" aria-live="polite"></div>
+</div>
 
-  {# ---------------------------------------------------------------- 邀请码管理（Gate 14D：对齐用户管理风格重构） #}
-  <section class="settings-panel" id="panelInvites" aria-label="邀请码管理" data-settings-panel="invites" data-agc-verified="{{ '1' if agc_verified else '0' }}" hidden>
-    {# 顶部 4 张可点击 KPI 筛选卡（悬停微上浮 + 选中高亮动效） #}
-    <div class="user-kpi-grid" id="inviteKpiGrid" aria-label="邀请码汇总">
-      <button class="user-kpi" type="button" id="invKpiTotal" data-inv-kpi="all" aria-pressed="true">
-        <span class="user-kpi-label">总邀请码</span>
-        <b class="user-kpi-value mono" id="invSumTotal">0</b>
-        <span class="user-kpi-sub">含全部状态 · 点击查看全部</span>
-      </button>
-      <button class="user-kpi ok" type="button" id="invKpiActive" data-inv-kpi="active" aria-pressed="false">
-        <span class="user-kpi-label">可用</span>
-        <b class="user-kpi-value mono" id="invSumActive">0</b>
-        <span class="user-kpi-sub">尚未用完且未过期</span>
-      </button>
-      <button class="user-kpi gold" type="button" id="invKpiUsed" data-inv-kpi="used" aria-pressed="false">
-        <span class="user-kpi-label">已使用</span>
-        <b class="user-kpi-value mono" id="invSumUsed">0</b>
-        <span class="user-kpi-sub">已转化 / 已用完</span>
-      </button>
-      <button class="user-kpi danger" type="button" id="invKpiInactive" data-inv-kpi="inactive" aria-pressed="false">
-        <span class="user-kpi-label">已过期 / 已撤销</span>
-        <b class="user-kpi-value mono" id="invSumInactive">0</b>
-        <span class="user-kpi-sub">可一键清除的失效记录</span>
-      </button>
-    </div>
-
-    <section class="panel users-list-panel" id="inviteListCard" aria-label="邀请码列表">
-      <div class="user-toolbar invite-toolbar">
-        <div class="user-search-wrap">
-          <input id="inviteSearch" type="search" maxlength="64" placeholder="搜索邀请码 / 备注"
-                 autocomplete="off" spellcheck="false" aria-label="搜索邀请码">
-        </div>
-        <div class="user-select-wrap">
-          <label class="sr-only" for="inviteStatusSelect">状态筛选</label>
-          <select id="inviteStatusSelect" aria-label="状态筛选">
-            <option value="all">全部状态</option>
-            <option value="active">可用</option>
-            <option value="used">已使用</option>
-            <option value="expired">已过期</option>
-            <option value="revoked">已撤销</option>
-          </select>
-        </div>
-        <div class="user-select-wrap">
-          <label class="sr-only" for="inviteChannelSelect">通道筛选</label>
-          <select id="inviteChannelSelect" aria-label="通道筛选">
-            <option value="all">全部通道</option>
-            <option value="app">星空助手</option>
-            <option value="frp">FRP助手</option>
-            <option value="any">通用</option>
-          </select>
-        </div>
-        {# Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码（统一页内二次确认） #}
-        <button class="btn ghost sm invite-purge-btn" type="button" id="btn-purge-invites">一键清除已过期</button>
-        <span class="spacer"></span>
-        <button class="btn primary sm" type="button" id="btn-open-invite-modal">生成邀请码</button>
-      </div>
-      <div class="user-list-scroll invite-list-scroll" id="inviteListScroll">
-        <table class="data-table invite-table" id="invites-table">
-          <thead>
-            <tr>
-              <th>邀请码</th>
-              <th>通道</th>
-              <th>状态</th>
-              <th class="num">已用 / 上限</th>
-              <th>有效期</th>
-              <th>备注</th>
-              <th class="user-ops-col">操作</th>
-            </tr>
-          </thead>
-          <tbody><tr><td colspan="7" class="empty-cell">读取邀请码…</td></tr></tbody>
-        </table>
-      </div>
-      <div class="invite-list-foot">
-        <span class="hint" id="inviteListSummary">点击展开邀请码列表</span>
-        <span class="badge" id="inviteListBadge">读取中…</span>
-        <span class="hint" id="inviteSummary" hidden></span>
-      </div>
-    </section>
-
-    {# 邀请码行操作 ⋯ 菜单浮层 #}
-    <div class="user-action-menu" id="inviteActionMenu" role="menu" hidden>
-      <button class="user-menu-item" type="button" role="menuitem" data-inv-action="copy">复制邀请码</button>
-      <button class="user-menu-item danger" type="button" role="menuitem" data-inv-action="revoke">撤销</button>
-      <button class="user-menu-item danger" type="button" role="menuitem" data-inv-action="delete">删除</button>
-    </div>
-
-    {# Gate 14D：生成邀请码弹窗（页面内弹窗，紧凑表单） #}
-    <div class="modal-mask" id="inviteModal" hidden role="dialog" aria-modal="true" aria-labelledby="inviteModalTitle">
-      <div class="modal-card modal-small invite-modal-card">
+{# 弹窗：视觉模型配置 / 系统维护（页面级，避免嵌套在面板内受 hidden 影响） #}
+    <div class="modal-mask" id="vlmModal" hidden role="dialog" aria-modal="true" aria-labelledby="vlmModalTitle">
+      <div class="modal-card vlm-modal-card">
         <div class="modal-head">
-          <h2 id="inviteModalTitle">生成邀请码</h2>
-          <button class="modal-close" type="button" id="inviteModalClose" aria-label="关闭">×</button>
+          <h2 id="vlmModalTitle">配置视觉模型</h2>
+          <button class="modal-close" type="button" id="vlmModalClose" aria-label="关闭">×</button>
         </div>
-        <div class="modal-body invite-modal-body">
-          <div class="settings-grid two">
-            <div class="settings-field">
-              <label for="inv-count">生成数量</label>
-              <input id="inv-count" type="number" min="1" max="20" value="1" class="mono">
-              <span class="tip">1~20 个</span>
+        <div class="modal-body">
+          <section class="vlm-form" id="vlmPrimaryPart" data-vlm-form="primary" aria-label="主模型配置">
+            <div class="preset-row" role="group" aria-label="主模型厂商预设">
+              <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
+                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
+              <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
+                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
             </div>
-            <div class="settings-field">
-              <label for="inv-uses">可用次数</label>
-              <input id="inv-uses" type="number" min="1" max="1000" value="1" class="mono">
-              <span class="tip">默认 1 次</span>
+            <p class="preset-note" id="presetNote"></p>
+            <input type="hidden" id="a-vlm-provider" value="zhipu">
+            <div class="settings-grid two">
+              <div class="settings-field span2">
+                <label for="a-vlm-base">Base URL</label>
+                <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                       spellcheck="false" autocomplete="off">
+              </div>
+              <div class="settings-field span2">
+                <label for="a-vlm-model">模型</label>
+                <div class="vlm-model-row">
+                  <input id="a-vlm-model" type="text" list="vlmModelList" placeholder="glm-4v-flash"
+                         spellcheck="false" autocomplete="off">
+                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-primary"
+                          data-vlm-refresh="primary">刷新模型</button>
+                </div>
+                <datalist id="vlmModelList"></datalist>
+                <span class="hint vlm-model-hint" id="vlmModelsHint" role="status" aria-live="polite"></span>
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-key">API Key</label>
+                <input id="a-vlm-key" type="password" placeholder="输入 API Key"
+                       autocomplete="new-password" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-timeout">超时（秒）</label>
+                <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
+                       class="mono" placeholder="30">
+              </div>
             </div>
-            <div class="settings-field">
-              <label for="inv-days">有效天数</label>
-              <input id="inv-days" type="number" min="0" max="3650" value="7" class="mono">
-              <span class="tip">0 = 永久有效</span>
+          </section>
+
+          <section class="vlm-form" id="vlmFallbackPart" data-vlm-form="fallback" aria-label="备用模型配置" hidden>
+            <div class="preset-row" role="group" aria-label="备用模型厂商预设">
+              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="zhipu"
+                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
+              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="openai"
+                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
             </div>
-            <div class="settings-field invite-channel-field">
-              <label for="inv-channel">指定通道</label>
-              <select id="inv-channel" class="mono">
-                <option value="frp" selected>FRP 助手通道（通道 B）</option>
-                <option value="app" data-need-agc="1">鸿蒙星空助手通道（通道 A）</option>
-                <option value="any" data-need-agc="1">通用通道（A/B 均可）</option>
-              </select>
-              <span class="tip" id="invChannelHint">仅 FRP 助手通道可用；AGC 配置并测试通过后可选择通道 A / 通用</span>
+            <p class="preset-note" id="fbPresetNote"></p>
+            <input type="hidden" id="a-vlm-fb-provider" value="zhipu">
+            <div class="settings-grid two">
+              <div class="settings-field span2">
+                <label for="a-vlm-fb-base">Base URL</label>
+                <input id="a-vlm-fb-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                       spellcheck="false" autocomplete="off">
+              </div>
+              <div class="settings-field span2">
+                <label for="a-vlm-fb-model">模型</label>
+                <div class="vlm-model-row">
+                  <input id="a-vlm-fb-model" type="text" list="vlmFbModelList" placeholder="glm-4v-flash"
+                         spellcheck="false" autocomplete="off">
+                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-fallback"
+                          data-vlm-refresh="fallback">刷新模型</button>
+                </div>
+                <datalist id="vlmFbModelList"></datalist>
+                <span class="hint vlm-model-hint" id="vlmFbModelsHint" role="status" aria-live="polite"></span>
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-fb-key">API Key</label>
+                <input id="a-vlm-fb-key" type="password" placeholder="输入 API Key"
+                       autocomplete="new-password" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-fb-timeout">超时（秒）</label>
+                <input id="a-vlm-fb-timeout" type="number" min="5" max="120" step="1"
+                       class="mono" placeholder="30">
+              </div>
             </div>
-            <div class="settings-field span2 invite-note-field">
-              <label for="inv-note">备注</label>
-              <input id="inv-note" type="text" maxlength="120" placeholder="可选">
-              <span class="tip">可选</span>
-            </div>
-          </div>
-          <p class="invite-result" id="inviteResult" role="status" aria-live="polite"></p>
-          <div class="modal-actions">
-            <button class="btn ghost" type="button" id="inviteCancelBtn">取消</button>
-            <button class="btn primary" type="button" id="btn-create-invites">生成邀请码</button>
+          </section>
+
+          <div class="vlm-modal-foot">
+            <button class="btn ghost" type="button" id="btn-vlm-modal-test">测试连通性</button>
+            <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
+            <span class="hint" id="vlmFbTestResult" role="status" aria-live="polite" hidden></span>
+            <span class="spacer"></span>
+            <button class="btn ghost" type="button" id="vlmModalCancel">取消</button>
+            <button class="btn primary" type="button" id="vlmModalSave">保存配置</button>
           </div>
         </div>
       </div>
     </div>
-  </section>
 
-    {# Gate 13C：开启维护模式确认弹窗（默认勾选群发维护通知） #}
     <div class="modal-mask" id="maintStartModal" hidden role="dialog" aria-modal="true" aria-labelledby="maintStartTitle">
       <div class="modal-card modal-small">
         <div class="modal-head">
@@ -1223,7 +1213,6 @@
       </div>
     </div>
 
-    {# Gate 13C：结束维护模式确认弹窗（默认勾选发送恢复通知） #}
     <div class="modal-mask" id="maintStopModal" hidden role="dialog" aria-modal="true" aria-labelledby="maintStopTitle">
       <div class="modal-card modal-small">
         <div class="modal-head">
@@ -1244,8 +1233,6 @@
       </div>
     </div>
 
-  {% endif %}
-</div>
 {% endblock %}
 
 {% block script %}

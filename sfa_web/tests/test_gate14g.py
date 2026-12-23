@@ -293,7 +293,9 @@ def test_chat_member_card_permission_and_frontend_guards(client, helpers):
     # 前端：普通用户卡片隐藏客户端 / 在线徽章与额外元信息；仅 @TA + 发私聊
     js = _static("chat.js")
     assert "if (!c.viewer_is_admin) { return parts.join(''); }" in js
-    assert "c.viewer_is_admin && c.users_link" in js
+    # Gate 17A：名片底部裂变树链接已移除（API 仍下发给有权限的管理页面复用）
+    assert "c.viewer_is_admin && c.users_link" not in js
+    assert "在用户管理中查看裂变树" not in js
     assert "当前会话" not in js
     # 点击成员抽屉外部空白收起 + 名片居中于聊天主窗口
     assert "t.closest('#chatMembers') || t.closest('#chatMembersBtn')" in js
@@ -334,7 +336,7 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
 def test_harmony_v0_2_19_status_settings_and_logs():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     # Gate 14I：升版 v0.2.21 (1000022)
-    assert app["versionName"] == "0.2.25" and app["versionCode"] == 1000026
+    assert app["versionName"] == "0.2.26" and app["versionCode"] == 1000027
     assert app["bundleName"] == "com.mozuiapp.sfa"
 
     connect = _text(ETS / "view" / "ConnectTab.ets")

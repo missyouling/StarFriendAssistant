@@ -385,11 +385,12 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     client.post("/logout", follow_redirects=False)
     helpers.login_as(client, "g14a-um-admin@example.com")
 
-    # Gate 14C：用户管理迁至 /app/users 独立页；设置页回归 3 个 Tab（用户设置 | 系统设置 | 邀请码管理）
+    # Gate 17A：设置页 5 个一级 Tab；邀请码管理升格为独立导航入口 /app/invites
     html = client.get("/app/settings").text
     assert 'data-settings-tab="users"' not in html
-    assert 'data-settings-tab="invites">邀请码管理</button>' in html
-    assert "邀请码管理" in html
+    assert 'data-settings-tab="invites"' not in html
+    invites_page = client.get("/app/invites").text
+    assert 'id="invites-table"' in invites_page and "邀请码管理" in invites_page
     users_html = client.get("/app/users").text
     assert 'id="usersRoot"' in users_html
     for marker in ('id="userSumTotal"', 'id="userSumOnline"',
@@ -409,7 +410,8 @@ def test_user_management_tab_permissions_list_and_tree(client, helpers):
     normal.post("/login", data={"email": child, "code": ncode}, follow_redirects=False)
     n_html = normal.get("/app/settings").text
     assert 'data-settings-tab="users"' not in n_html and 'id="panelUsers"' not in n_html
-    assert 'data-settings-tab="invites"' not in n_html and 'id="panelInvites"' not in n_html
+    assert 'data-settings-tab="site"' not in n_html and 'id="panelSite"' not in n_html
+    assert normal.get("/app/invites").status_code == 403
     assert "用户详情" not in n_html
     assert normal.get("/app/users").status_code == 403
 

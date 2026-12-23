@@ -348,6 +348,24 @@ async def settings_page(request: Request):
     )
 
 
+@router.get("/invites")
+async def invites_page(request: Request):
+    """Gate 17A：邀请码管理从设置页移出，升级为左侧导航一级入口（管理员专属）。"""
+    user, redirect = _guard(request)
+    if redirect:
+        return redirect
+    if str(user.get("role") or "") != "admin":
+        return ui.render(request, "forbidden.html", user=user, status_code=403,
+                         page_title="无权访问")
+    from .. import system_settings
+
+    return ui.render(
+        request, "invites.html", user=user, active="invites",
+        page_title="邀请码管理",
+        agc_verified=system_settings.agc_verified(),
+    )
+
+
 @router.get("/users")
 async def users_page(request: Request):
     """Gate 14C：管理员专属「用户管理」独立页（普通用户 403，不渲染任何数据）。"""

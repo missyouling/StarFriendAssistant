@@ -159,8 +159,8 @@ def test_version_0_2_17_and_zero_regression_baselines():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))
     assert app["app"]["bundleName"] == "com.mozuiapp.sfa"
     # Gate 13D：版本号随发版递增（当前 0.2.21 / 1000022）
-    assert app["app"]["versionCode"] == 1000026
-    assert app["app"]["versionName"] == "0.2.25"
+    assert app["app"]["versionCode"] == 1000027
+    assert app["app"]["versionName"] == "0.2.26"
     assert app["app"]["icon"] == "$media:app_icon"
     manifest = _text(HARMONY / "entry" / "src" / "main" / "module.json5")
     assert '"backgroundModes": ["audioPlayback", "location"]' in manifest
@@ -404,16 +404,17 @@ def test_invite_used_and_owner_personal_protection(env, client, helpers):
 def test_settings_invite_purge_button_and_delete_actions(client, helpers):
     _register(client, helpers, "g12c-inv-ui@example.com")
     _make_admin("g12c-inv-ui@example.com")
-    html = client.get("/app/settings").text
+    # Gate 17A：邀请码管理已迁至独立页面 /app/invites（脚本 invites.js）
+    html = client.get("/app/invites").text
     assert 'id="btn-purge-invites"' in html and "清除已过期" in html
     # Gate 14D：按钮位于邀请码列表卡片工具栏内
     head = html[html.index('id="inviteListCard"'):html.index('id="inviteListScroll"')]
     assert 'id="btn-purge-invites"' in head
-    js = _static("settings.js")
+    js = _static("invites.js")
     for token in ("/purge", "'/api/v1/admin/invites/purge'",
                   "btn-purge-invites", "清除已过期邀请码", "删除邀请码", "window.SfaConfirm.open",
                   "data-inv-action", "data-inv-menu", "inviteActionMenu"):
-        assert token in js, f"settings.js 缺少邀请码删除/清除逻辑 {token}"
+        assert token in js, f"invites.js 缺少邀请码删除/清除逻辑 {token}"
     # Gate 14D：可用项保留撤销，失效项显示删除（⋯ 三点菜单）
     assert "item.status !== 'active'" in js and "data-inv-action=\"revoke\"" in js
     assert "data-inv-action=\"delete\"" in js
@@ -439,7 +440,8 @@ def test_settings_notify_card_above_theme_card(client, helpers):
     # Gate 16B：移除保活卡片与专属邀请码卡片；用户设置顺序为 账号与安全 → 调试连接 → 邮件通知
     assert "外观主题" not in html and "后台保活与重连" not in html and "我的专属邀请码" not in html
     i_account = html.index('<h3>账号与安全</h3>')
-    i_dbg = html.index('<h3>调试连接')
+    # Gate 17A：「调试连接」更名为「连接与设备」，归入「账号」Tab
+    i_dbg = html.index('<h3>连接与设备</h3>')
     i_notify = html.index('<h3>邮件通知</h3>')
     assert i_account < i_dbg < i_notify
     assert 'id="notifyCard"' in html

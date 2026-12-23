@@ -223,16 +223,9 @@
         <button class="invite-chip-btn mono{% if _inv_used %} used{% endif %}" type="button"
                 id="deviceInviteBtn" data-code="{{ personal_invite.code }}"
                 data-used="{{ '1' if _inv_used else '0' }}"
-                title="{{ '该专属邀请码已被使用' if _inv_used else '点击复制专属邀请码' }}"
-                {% if _inv_used %}disabled aria-disabled="true"{% else %}aria-label="复制专属邀请码"{% endif %}>
-          <span class="invite-chip-text">
-            {{ '专属码已使用' if _inv_used else ('专属码：' ~ personal_invite.code) }}
-          </span>
-          {% if not _inv_used %}
-          <svg class="invite-chip-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-            <path fill="currentColor" d="M5.4 1.8H4.2A1.6 1.6 0 0 0 2.6 3.4v5.2a1.6 1.6 0 0 0 1.6 1.6h1.2v-1.4H4.2a.2.2 0 0 1-.2-.2V3.4c0-.11.09-.2.2-.2h1.2V1.8Zm4.2 3H8.4v1.4h1.2c.11 0 .2.09.2.2v5.2a.2.2 0 0 1-.2.2H8.4v1.4h1.2a1.6 1.6 0 0 0 1.6-1.6V5.8a1.6 1.6 0 0 0-1.6-1.6ZM7 3.1h2v9.8H7V3.1Z"/>
-          </svg>
-          {% endif %}
+                title="{{ '该专属邀请码已被使用' if _inv_used else '点击复制邀请码' }}"
+                {% if _inv_used %}disabled aria-disabled="true"{% else %}aria-label="复制邀请码"{% endif %}>
+          <span class="invite-chip-text">{{ '邀请码已使用' if _inv_used else ('邀请码 ' ~ personal_invite.code) }}</span>
         </button>
         {% endif %}
       </div>

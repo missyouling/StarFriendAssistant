@@ -255,9 +255,10 @@ def test_invite_tree_and_summary(client, helpers):
     used_only = client.get("/api/v1/admin/invites?status=used").json()["items"]
     assert all(item["status"] == "used" for item in used_only)
     # 前端裂变树/汇总/筛选钩子（Gate 14C：节点式裂变树迁至 /app/users 独立页）
-    html = client.get("/app/settings").text
+    # Gate 17A：邀请码管理迁至独立页 /app/invites
+    html = client.get("/app/invites").text
     for token in ('id="inviteSummary"', 'data-inv-kpi="active"', 'id="inviteKpiGrid"'):
-        assert token in html, f"设置页缺少 {token}"
+        assert token in html, f"邀请码页缺少 {token}"
     # Gate 16B：我的专属邀请码迁至服务状态页「设备信息」胶囊（设置页不再渲染）
     assert 'id="personalInviteCard"' not in html
     status_html = client.get("/app/status").text
@@ -265,11 +266,13 @@ def test_invite_tree_and_summary(client, helpers):
     users_html = client.get("/app/users").text
     for token in ('id="userTree"', 'id="usersTable"', 'id="userDrawer"'):
         assert token in users_html, f"用户管理独立页缺少 {token}"
+    invites_js = _static("invites.js")
+    for token in ("paintSummary", "applyInviteFilter"):
+        assert token in invites_js, f"invites.js 缺少 {token}"
     js = _static("settings.js")
-    for token in ("paintSummary", "applyInviteFilter",
-                  "paintPersonalInvite", "personalInviteCode"):
+    for token in ("paintPersonalInvite", "personalInviteCode"):
         assert token in js, f"settings.js 缺少 {token}"
-    assert "paintFissionTree" not in js
+    assert "paintFissionTree" not in js and "paintFissionTree" not in invites_js
 
 
 # ================================================================ 5) 注册强同意与赞赏

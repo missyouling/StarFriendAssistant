@@ -129,7 +129,7 @@ def test_first_sha256_connect_loss_auto_reconnects_and_installs(env, monkeypatch
             return _Done(0, "127.0.0.1:10995")
         if "file" in joined and "send" in joined:
             state["sent"] = True
-            return _Done(0, "FileTransfer finish, Size:8")
+            return _Done(0, "FileTransfer finish, Size:7")
         if _is_echo_ok(args):
             return _Done(0, "ok")
         if _is_verify_sha(args):
@@ -210,7 +210,7 @@ def test_persistent_connect_loss_reports_interrupted_not_mismatch(env, monkeypat
             return _Done(0, "127.0.0.1:10995")
         if "file" in joined and "send" in joined:
             state["sent"] = True
-            return _Done(0, "FileTransfer finish, Size:8")
+            return _Done(0, "FileTransfer finish, Size:7")
         if _is_verify_sha(args):
             return _Done(0, f"{CONNECT_LOST}\n{NEED_KEY}")
         return _Done(0, "ok")

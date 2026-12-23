@@ -299,7 +299,7 @@ def test_push_aborts_and_cleans_when_remote_sha_mismatch(env, monkeypatch):
     _patch_online(monkeypatch, True)
     calls: list[list[str]] = []
     bad = {"sha256": "f" * 64}
-    runner = _hdc_runner(bad, calls, file_out="ok")
+    runner = _hdc_runner(bad, calls)
 
     state = upgrade.push_upgrade(user_id=user_id, task={"running": False}, runner=runner)
     assert state["status"] == "failed"
@@ -379,7 +379,7 @@ def test_start_upgrade_async_runs_in_background(env, monkeypatch):
     meta = _make_release(env, data=b"BG-HAP", version_code=1000001)
     _patch_online(monkeypatch, True)
     calls: list[list[str]] = []
-    runner = _hdc_runner(meta, calls, file_out="ok")
+    runner = _hdc_runner(meta, calls)
 
     state = upgrade.start_upgrade_async(user_id=user_id, task={"running": False}, runner=runner)
     assert state["status"] in {"pushing", "verifying", "installing", "idle"}

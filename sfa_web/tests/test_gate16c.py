@@ -497,10 +497,10 @@ def test_upgrade_tconn_transient_failure_retries_and_harmony_v025_static(monkeyp
     assert "手机端 hdc 连接未就绪" in err2 and "已自动重试 2 次" in err2
     assert sleeps == [1.5, 1.5]
 
-    # 鸿蒙 v0.2.25 / 1000026 与升级体验静态约束
+    # 鸿蒙 v0.2.25 / 1000027 与升级体验静态约束
     app_json = json.loads((HARMONY / "AppScope" / "app.json5").read_text(encoding="utf-8"))
-    assert app_json["app"]["versionName"] == "0.2.25"
-    assert app_json["app"]["versionCode"] == 1000026
+    assert app_json["app"]["versionName"] == "0.2.26"
+    assert app_json["app"]["versionCode"] == 1000027
     connect_ets = _text(ETS / "view" / "ConnectTab.ets")
     assert "private upgradeBannerVisible(): boolean" in connect_ets
     assert "bundleManager.getBundleInfoForSelfSync" in connect_ets

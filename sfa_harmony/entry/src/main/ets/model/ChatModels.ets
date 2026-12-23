@@ -308,6 +308,8 @@ export interface ChatWsFrame {
   online?: boolean;
   online_ids?: number[];
   message?: ChatMessage;
+  /** Gate 17A：撤回事件携带的消息 ID（room_key + msg_id，双端彻底删除节点）。 */
+  msg_id?: number;
   mute?: ChatMuteState;
   mute_text?: string;
   msg?: string;

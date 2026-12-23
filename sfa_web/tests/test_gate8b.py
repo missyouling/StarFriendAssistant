@@ -41,7 +41,8 @@ def test_sidebar_has_exactly_six_menu_items():
     nav = rail[rail.index('<nav class="rail-nav">'):rail.index("</nav>")]
     # Gate 14C：管理员专属「用户管理」菜单由 Jinja 条件块包裹，普通用户不可见；
     # 先剔除该条件块再校验普通用户菜单
-    nav = re.sub(r"\{% if user\.role == 'admin' %\}.*?\{% endif %\}", "", nav, flags=re.S)
+    # 管理员块内含 <a> 标签内的 {% if active %}…{% endif %}，按「整行 if / 整行 endif」剔除整块
+    nav = re.sub(r"\{% if user\.role == 'admin' %\}.*?\n      \{% endif %\}", "", nav, flags=re.S)
     nav = re.sub(r"\{#.*?#\}", "", nav, flags=re.S)
     anchors = re.findall(r'<a href="(/app[^"]*)"[^>]*>(.*?)</a>', nav, re.S)
     # Gate 14D：侧边栏重排 —— 连接向导 / 服务状态 —分割线— 自动种植 / 好友采集 / 添加好友 —分割线— 聊天交流 / 运行日志

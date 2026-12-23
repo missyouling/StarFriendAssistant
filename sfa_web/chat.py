@@ -420,7 +420,7 @@ def tunnel_session_down(device: dict[str, Any] | None) -> int:
 def _last_message(room_key: str) -> dict[str, Any] | None:
     row = db.q1(
         "SELECT id, sender_id, msg_type, content, deleted, created_at FROM chat_messages"
-        " WHERE room_key = ? ORDER BY id DESC LIMIT 1", (room_key,),
+        " WHERE room_key = ? AND deleted = 0 ORDER BY id DESC LIMIT 1", (room_key,),
     )
     return dict(row) if row else None
 
@@ -753,7 +753,8 @@ def list_messages(user: dict[str, Any], room_key: str, *, before_id: int = 0,
         raise PermissionError("无权访问该会话")
     size = max(1, min(100, int(limit or 30)))
     params: list[Any] = [room_key]
-    sql = "SELECT * FROM chat_messages WHERE room_key = ?"
+    # Gate 17A：撤回消息双端彻底无痕 —— 历史分页不再返回已撤回（deleted）记录
+    sql = "SELECT * FROM chat_messages WHERE room_key = ? AND deleted = 0"
     if int(before_id or 0) > 0:
         sql += " AND id < ?"
         params.append(int(before_id))

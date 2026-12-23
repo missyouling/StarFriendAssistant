@@ -68,22 +68,24 @@ _LEASES: dict[int, dict[str, Any]] = {}
 
 # ---------------------------------------------------------------- 避让间隔
 def defer_seconds() -> int:
-    """避让复查间隔（秒）：环境变量 > 管理员系统设置 > 默认 180。"""
+    """避让复查间隔（秒）：Gate 17A 单源化 —— 管理员系统设置（DB 已保存）优先，
+    环境变量 SFA_USER_BUSY_DEFER_SECONDS 仅在 DB 未配置时兜底，最后回落默认 180。"""
+    try:
+        from . import system_settings
+
+        if system_settings.stored("device_user_busy_defer_seconds"):
+            value = int(system_settings.get("device_user_busy_defer_seconds",
+                                            DEFAULT_DEFER_SECONDS) or 0)
+            if value > 0:
+                return max(MIN_DEFER_SECONDS, min(MAX_DEFER_SECONDS, value))
+    except Exception:  # noqa: BLE001 - 设置读取失败继续按环境变量兜底
+        pass
     raw = os.environ.get("SFA_USER_BUSY_DEFER_SECONDS", "").strip()
     if raw:
         try:
             return max(MIN_DEFER_SECONDS, min(MAX_DEFER_SECONDS, int(float(raw))))
         except (TypeError, ValueError):
             pass
-    try:
-        from . import system_settings
-
-        value = int(system_settings.get("device_user_busy_defer_seconds",
-                                        DEFAULT_DEFER_SECONDS) or 0)
-        if value > 0:
-            return max(MIN_DEFER_SECONDS, min(MAX_DEFER_SECONDS, value))
-    except Exception:  # noqa: BLE001 - 设置读取失败按默认
-        pass
     return DEFAULT_DEFER_SECONDS
 
 

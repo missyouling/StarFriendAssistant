@@ -179,22 +179,23 @@
       return;
     }
 
-    // 按钮文案随升级状态动态联动（Gate 12A）
-    if (up.status === 'failed') {
-      // 失败后回到「推送客户端」可重试
-      setButton('推送客户端', !d.tunnel_online || !latest.available, '');
-      return;
-    }
+    // 按钮文案随升级状态动态联动（Gate 12A / 17A）
     if (running) {
       setButton(BUTTON_TEXT[up.status] || '下发安装包…', true, '');
       return;
     }
-    if (up.status === 'done') {
-      setButton(BUTTON_TEXT.done, true, '');
-      return;
-    }
     if (!latest.available) {
       setButton('推送客户端', true, 'muted');
+      return;
+    }
+    // Gate 17A：只要服务端版本高于设备版本，无条件优先显示可点击的「推送客户端」，
+    // 不再被上一轮遗留的 completed / failed 状态盖成「客户端已上线」。
+    if (d.has_update) {
+      setButton('推送客户端', !d.tunnel_online, '');
+      return;
+    }
+    if (up.status === 'done') {
+      setButton(BUTTON_TEXT.done, true, '');
       return;
     }
     if (!d.has_update) {

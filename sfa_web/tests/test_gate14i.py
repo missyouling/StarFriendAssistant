@@ -192,7 +192,10 @@ def test_defer_seconds_from_settings_and_env(client, env, monkeypatch):
     # 越界拒绝
     assert admin.patch("/api/v1/admin/settings",
                        json={"device_user_busy_defer_seconds": 10}).status_code == 400
+    # Gate 17A：单源化 —— 系统设置（DB）已保存时优先于环境变量；env 仅在 DB 未配置时兜底
     monkeypatch.setenv("SFA_USER_BUSY_DEFER_SECONDS", "45")
+    assert device_guard.defer_seconds() == 300
+    db.ex("DELETE FROM system_settings WHERE key = 'device_user_busy_defer_seconds'")
     assert device_guard.defer_seconds() == 45
 
 
@@ -330,9 +333,10 @@ def test_footer_html_saved_rendered_and_reset(client, env):
 
     # 设置页：橙色安全提示 + 多行 HTML 代码框
     settings_html = admin.get("/app/settings").text
-    assert 'id="footerBlock"' in settings_html and "foot-warn" in settings_html
+    # Gate 17A：页脚卡片归入「站点 → 站点信息」
+    assert 'id="siteInfoCard"' in settings_html and "foot-warn" in settings_html
     assert "需要具备基础 HTML / CSS 知识" in settings_html
-    assert "<textarea" in settings_html.split('id="footerBlock"')[1][:4000]
+    assert "<textarea" in settings_html.split('id="siteInfoCard"')[1][:4000]
     assert "data-open-donate" in settings_html
 
     html_footer = (
@@ -394,7 +398,7 @@ def test_show_manual_nav_toggle(client, env):
     assert 'id="u-show-manual"' in settings_html
     assert 'for="u-show-manual"' in settings_html
     display_start = settings_html.index('id="displayCard"')
-    display_end = settings_html.find('id="panelAdmin"')
+    display_end = settings_html.find('id="panelSite"')
     display_block = settings_html[display_start:(display_end if display_end > display_start else len(settings_html))]
     assert '<label class="setting-row"' not in display_block
     js = _text(STATIC / "settings.js")

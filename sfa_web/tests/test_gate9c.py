@@ -181,17 +181,14 @@ def test_settings_three_tabs_no_deepseek_no_save_button(client, helpers):
     _register(client, helpers, "g9c-set@example.com")
     _make_admin("g9c-set@example.com")
     html = client.get("/app/settings").text
-    # 三个独立标签页
-    # Gate 14C：三个独立标签页（用户设置 / 系统设置 / 邀请码管理；用户管理迁至 /app/users）
+    # Gate 17A：5 个职责一一对应的一级 Tab（邀请码管理升格为独立导航入口 /app/invites）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "invites"], tabs
+    assert tabs == ["account", "site", "capability", "data", "env"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "invites"], panels
-    # 邀请码管理独立面板（不再是系统设置底部的 ④）
-    invites = html[html.index('id="panelInvites"'):]
+    assert panels == ["account", "site", "capability", "data", "env"], panels
+    invites = client.get("/app/invites").text
     assert "邀请码管理" in invites and "④" not in html
-    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
-    assert "invites-table" not in admin_panel
+    assert "invites-table" not in html
     # 仅 2 个预设：智谱 + OpenAI 兼容
     presets = re.findall(r'data-vlm-preset="([a-z]+)"', html)
     assert presets == ["zhipu", "openai"], presets
@@ -210,8 +207,8 @@ def test_settings_three_tabs_no_deepseek_no_save_button(client, helpers):
     assert 'input:not([type="checkbox"]):not([type="radio"])' in css
     assert "height: 38px" in css
     assert ".toggle" in css and ".setting-row" in css and ".settings-card" in css
-    # 邀请码标签首次点击才加载
-    assert "invitesLoaded" in js and "loadInvites()" in js
+    # 运行环境数据在进入「运行环境」Tab 首次加载
+    assert "loadRuntimeEnv()" in js and "envLoaded" in js
 
 
 def test_settings_autosave_single_field_patch_endpoints(client, helpers):

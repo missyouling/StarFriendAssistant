@@ -88,8 +88,8 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     # Gate 14A：人员裂变树迁入「用户详情」模块 1 的裂变树视图，不再单独占抽屉
     # Gate 14B/13C：新增 S3 对象存储与聊天清理抽屉 + 系统维护抽屉（共 13 个抽屉）
     # Gate 14H：新增「站点页脚」抽屉；Gate 14I：新增「聊天安全与内容审核」抽屉（共 15 个抽屉）
-    # Gate 16A：移除「后台保活与重连」Web 卡片后共 14 个抽屉
-    assert html.count('class="drawer-toggle"') == 14
+    # Gate 17A：5 个 Tab 共 20 张抽屉卡片（新增站点信息/赞赏入口/并发与调度/图片内容审核/运行环境 3 卡）
+    assert html.count('class="drawer-toggle"') == 20
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",
@@ -112,7 +112,8 @@ def test_settings_panels_have_uniform_vertical_gap():
     # Gate 14C/14D：用户管理迁至 /app/users；邀请码管理独立面板重构为 KPI + 工具栏 + 常显列表
     html = _template("settings.html")
     assert 'id="panelUsers"' not in html and 'id="userModuleCard"' not in html
-    invites = html[html.index('id="panelInvites"'):]
+    # Gate 17A：邀请码管理迁至独立页 invites.html
+    invites = _template("invites.html")
     assert 'id="inviteKpiGrid"' in invites and 'id="inviteListCard"' in invites
     assert 'id="inviteModal"' in invites
     users_html = _template("users.html")

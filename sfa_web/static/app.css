@@ -5807,3 +5807,20 @@ body.maint-body {
 .pwd-eye-btn:hover { background: var(--ctrl-bg-hover, rgba(0,0,0,0.06)); color: var(--label, #1D1D1F); }
 .pwd-eye-btn.on { color: var(--accent, #0066CC); }
 .pwd-eye-btn:focus-visible { outline: 2px solid var(--focus-ring, #0071E3); outline-offset: 1px; }
+
+/* Gate 17A：运行环境（.env 可视化）表格与 frps 待同步片段 */
+.env-table { width: 100%; margin-top: 4px; }
+.env-table th, .env-table td { padding: 8px 10px; vertical-align: top; font-size: 13px; }
+.env-table td.mono { font-family: var(--font-mono); word-break: break-all; }
+.env-table .env-group-row td { background: var(--surface-sunken); color: var(--label-secondary);
+  font-weight: 600; }
+.env-table .hint { display: block; margin-top: 2px; }
+.env-snippet { margin: 8px 0 0; padding: 10px 12px; border-radius: var(--r-field);
+  background: var(--surface-sunken); border: 1px solid var(--line-strong);
+  color: var(--label); font-family: var(--font-mono); font-size: 12px; overflow-x: auto; }
+.invites-layout { display: flex; flex-direction: column; gap: 16px; }
+
+/* Gate 17A：助手超频临时提示条（仅本人可见，4 秒自动消失） */
+.chat-notice-bar { margin: 0 12px 8px; padding: 7px 12px; border-radius: var(--r-pill);
+  background: var(--gold-soft); color: var(--gold); font-size: 12px; text-align: center;
+  border: 1px solid color-mix(in srgb, var(--gold) 30%, transparent); }

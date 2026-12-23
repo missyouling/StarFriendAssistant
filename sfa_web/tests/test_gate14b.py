@@ -199,14 +199,14 @@ def test_settings_four_tabs_and_s3_drawer(client, helpers):
     _register(client, helpers, "g14b-set@example.com")
     _make_admin("g14b-set@example.com")
     html = client.get("/app/settings").text
-    # Gate 14C：用户管理迁至 /app/users，设置页回归 3 个 Tab
+    # Gate 17A：设置页 5 个职责一一对应的一级 Tab；邀请码管理迁至独立页 /app/invites
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["user", "admin", "invites"], tabs
+    assert tabs == ["account", "site", "capability", "data", "env"], tabs
     labels = re.findall(r'data-settings-tab="[a-z]+">([^<]+)</button>', html)
-    assert labels == ["用户设置", "系统设置", "邀请码管理"], labels
+    assert labels == ["账号", "站点", "能力接入", "数据与审核", "运行环境"], labels
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["user", "admin", "invites"], panels
-    invites_panel = html[html.index('id="panelInvites"'):]
+    assert panels == ["account", "site", "capability", "data", "env"], panels
+    invites_panel = client.get("/app/invites").text
     assert 'id="invites-table"' in invites_panel and 'id="btn-create-invites"' in invites_panel
     assert 'id="userModuleCard"' not in html
     # S3 抽屉：字段 / 预设 / 清理规则 / 按钮齐全且默认折叠
@@ -227,13 +227,13 @@ def test_settings_four_tabs_and_s3_drawer(client, helpers):
     # 普通用户不可见
     _register(client, helpers, "g14b-set-normal@example.com")
     n_html = client.get("/app/settings").text
-    assert 'data-settings-tab="users"' not in n_html and 'data-settings-tab="invites"' not in n_html
+    assert 'data-settings-tab="users"' not in n_html and 'data-settings-tab="site"' not in n_html
     assert 'id="s3Block"' not in n_html
     # 前端脚本钩子
     js = _static("settings.js")
     for token in ("paintS3", "testS3", "runChatCleanup", "/api/v1/admin/settings/s3/test",
                   "/api/v1/admin/chat/cleanup", "applyS3Preset", "s3_presets",
-                  "invitesLoaded", "s3_secret_access_key", "s3_configured"):
+                  "envLoaded", "s3_secret_access_key", "s3_configured"):
         assert token in js, f"settings.js 缺少 S3/四 Tab 逻辑 {token}"
 
 

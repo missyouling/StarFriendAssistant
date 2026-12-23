@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -599,6 +599,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     "UPDATE users SET is_initial_admin = 1 WHERE id = ?",
                     (int(first_admin["id"]),),
                 )
+    # Gate 17A：清理历史孤立残留键（不在 system_settings.DEFAULTS 白名单、代码零引用）
+    conn.execute("DELETE FROM system_settings WHERE key = 'vision_models_json'")
     _backfill_nicknames(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS invite_codes_owner ON invite_codes(owner_user_id)"

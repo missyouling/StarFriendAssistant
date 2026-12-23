@@ -73,6 +73,12 @@ _CONNECT_HINTS = (
 # 注意：只匹配明确的失败标记，不能用裸 "fail" —— "FileTransfer finish" 里含子串 "fail"。
 _FAIL_MARKERS = ("[fail]", "failed", "error", "not found", "no such file", "can't open")
 
+_SEND_DONE_RE = re.compile(r"filetransfer\s+finish", re.IGNORECASE)
+_SEND_SIZE_RE = re.compile(r"size\s*[:=]\s*(\d+)", re.IGNORECASE)
+# Gate 17A：file send 中途断连会返回 rc=0 且 stdout 为空（只传了半包）。
+# 传完后必须核验完成标记 FileTransfer finish 与字节数，缺失即重连并重传 1 次。
+SEND_RETRY_ATTEMPTS = 1
+
 _lock = threading.Lock()
 
 
@@ -340,6 +346,63 @@ def _fail(message: str, version_code: int, logger: Callable[[str], None] | None)
     return app_release.get_upgrade_state()
 
 
+def _send_completion_ok(text: str, expected_size: int) -> tuple[bool, str]:
+    """校验 `hdc file send` 输出是否真的传完：必须有完成标记，字节数可读时还要一致。"""
+    body = str(text or "")
+    if not body.strip():
+        return False, "无任何输出（中途断连，只传了半包）"
+    if not _SEND_DONE_RE.search(body):
+        return False, f"缺少 FileTransfer finish 完成标记：{_snippet(body)}"
+    if _looks_error(body):
+        return False, f"传输命令报错：{_snippet(body)}"
+    match = _SEND_SIZE_RE.search(body)
+    if match and expected_size > 0:
+        size = int(match.group(1))
+        if size != expected_size:
+            return False, f"手机端收到的字节数不一致：期望 {expected_size}，实际 {size}"
+    return True, ""
+
+
+def _send_package(port: int, hap: Any, expected_size: int,
+                  runner: Callable[..., Any],
+                  logger: Callable[[str], None] | None) -> tuple[bool, str]:
+    """传包并校验完成标记；首轮空输出 / 缺标记（中途断连）自动 tconn 重连后重传 1 次。"""
+    target = f"127.0.0.1:{port}"
+    attempts = max(1, int(SEND_RETRY_ATTEMPTS) + 1)
+    last_detail = ""
+    for attempt in range(attempts):
+        if attempt > 0:
+            _log(logger, f"安装包传输未确认完成（{last_detail}），自动重连后重传"
+                         f"（{attempt}/{attempts - 1}）")
+            if not _reconnect_once(port, runner, logger):
+                return False, f"安装包传输未完成且手机连接未能恢复：{last_detail}"
+        started = time.monotonic()
+        try:
+            sent = runner(
+                ["-t", target, "file", "send", str(hap), REMOTE_HAP],
+                timeout=SEND_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 - 传输异常可重试一次
+            elapsed = time.monotonic() - started
+            last_detail = f"安装包传输异常（{elapsed:.1f}s）：{type(exc).__name__}: {exc}"
+            _log(logger, last_detail)
+            continue
+        elapsed = time.monotonic() - started
+        sent_text = _combined(sent)
+        _log(logger, f"file send 返回码 {sent.returncode}，耗时 {elapsed:.1f}s，"
+                     f"输出：{_snippet(sent_text) or '空'}")
+        if sent.returncode != 0:
+            last_detail = (f"安装包传输失败（{elapsed:.1f}s）："
+                           f"{_snippet(sent_text) or f'returncode={sent.returncode}'}")
+            continue
+        done, why = _send_completion_ok(sent_text, expected_size)
+        if done:
+            return True, ""
+        last_detail = f"安装包传输未完成（{elapsed:.1f}s）：{why}"
+        _log(logger, last_detail)
+    return False, last_detail
+
+
 def _verify_on_device(*, port: int, expected_sha: str, expected_size: int,
                       local_bytes: bytes, runner: Callable[..., Any],
                       logger: Callable[[str], None] | None) -> tuple[str, str]:
@@ -461,26 +524,11 @@ def _execute(*, user_id: int, device: dict[str, Any], logger: Callable[[str], No
     if not connected:
         return _fail(f"手机端 hdc 连接未就绪：{connect_err}", version_code, logger)
 
-    # 步骤 1：传包（180s 超时，记录真实耗时与输出）
+    # 步骤 1：传包（180s 超时 + 完成标记/字节数校验 + 断连自动重传 1 次）
     app_release.set_upgrade_state("pushing", "正在传输安装包到手机", version_code)
-    started = time.monotonic()
-    try:
-        sent = runner(
-            ["-t", f"127.0.0.1:{port}", "file", "send", str(hap), REMOTE_HAP],
-            timeout=SEND_TIMEOUT_SECONDS,
-        )
-    except Exception as exc:  # noqa: BLE001 - 传输异常按失败记录
-        elapsed = time.monotonic() - started
-        return _fail(f"安装包传输异常（{elapsed:.1f}s）：{type(exc).__name__}: {exc}",
-                     version_code, logger)
-    elapsed = time.monotonic() - started
-    sent_text = _combined(sent)
-    _log(logger, f"file send 返回码 {sent.returncode}，耗时 {elapsed:.1f}s，"
-                 f"输出：{_snippet(sent_text) or '空'}")
-    if sent.returncode != 0 or _looks_error(sent_text):
-        return _fail(f"安装包传输失败（{elapsed:.1f}s）："
-                     f"{_snippet(sent_text) or f'returncode={sent.returncode}'}",
-                     version_code, logger)
+    sent_ok, sent_detail = _send_package(port, hap, expected_size, runner, logger)
+    if not sent_ok:
+        return _fail(sent_detail, version_code, logger)
 
     # 步骤 2：手机端校验（Gate 14K-A：断连 / 超时自动重连重试，不误判成校验不一致）
     app_release.set_upgrade_state("verifying", "正在校验手机端安装包", version_code)

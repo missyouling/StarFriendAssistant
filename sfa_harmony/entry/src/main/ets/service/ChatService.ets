@@ -61,6 +61,10 @@ export interface ChatListener {
   onPresence?: () => void;
   onMute?: () => void;
   onChatError?: (msg: string, retryAfter: number) => void;
+  /** Gate 17A：收到撤回事件（room_key + msg_id）→ 直接从消息列表删除该节点。 */
+  onMessageDeleted?: (msgId: number) => void;
+  /** Gate 17A：星空小助手超频临时提示（仅本人可见，4 秒自动消失，不落库）。 */
+  onBotNotice?: (text: string) => void;
 }
 
 class ChatJsonHeaders {
@@ -313,6 +317,22 @@ export class ChatService {
     for (const l of ChatService.listeners) {
       if (l.onChatError !== undefined) {
         l.onChatError(msg, retryAfter);
+      }
+    }
+  }
+
+  private static emitMessageDeleted(msgId: number): void {
+    for (const l of ChatService.listeners) {
+      if (l.onMessageDeleted !== undefined) {
+        l.onMessageDeleted(msgId);
+      }
+    }
+  }
+
+  private static emitBotNotice(text: string): void {
+    for (const l of ChatService.listeners) {
+      if (l.onBotNotice !== undefined) {
+        l.onBotNotice(text);
       }
     }
   }
@@ -767,8 +787,21 @@ export class ChatService {
       // 心跳回执：无需处理
     } else if (type === 'message') {
       ChatService.onIncomingMessage(frame);
-    } else if (type === 'message_deleted') {
+    } else if (type === 'message_recalled' || type === 'message_deleted') {
+      // Gate 17A：撤回彻底无痕 —— 通知详情页直接删除该消息节点，并刷新会话预览
+      const recalledId: number = frame.msg_id !== undefined
+        ? asNumber(frame.msg_id, 0)
+        : (frame.message !== undefined && frame.message !== null ? asNumber(frame.message.id, 0) : 0);
+      if (recalledId > 0) {
+        ChatService.emitMessageDeleted(recalledId);
+      }
       ChatService.refreshRoomsQuiet();
+    } else if (type === 'bot_notice') {
+      // Gate 17A：助手超频临时提示（不落库、不进消息流）
+      const notice: string = asString(frame.msg);
+      if (notice.length > 0) {
+        ChatService.emitBotNotice(notice);
+      }
     } else if (type === 'unread') {
       ChatService.totalUnread = asNumber(frame.total, ChatService.totalUnread);
       ChatService.publishUnread();

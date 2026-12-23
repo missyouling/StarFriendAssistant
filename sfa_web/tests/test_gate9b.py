@@ -546,10 +546,13 @@ def test_scheduler_reads_admin_system_setting_dynamically(env, monkeypatch):
     assert sched.limits()[1] == 12
     system_settings.update({"max_parallel_tasks": 37})
     assert sched.limits()[1] == 37
-    # 环境变量优先于系统设置
+    # Gate 17A 单源化：系统设置（DB 已保存）优先于环境变量；env 仅在 DB 未配置时兜底
     monkeypatch.setenv("SFA_MAX_PARALLEL", "9")
+    assert sched.limits()[1] == 37
+    db.ex("DELETE FROM system_settings WHERE key = 'max_parallel_tasks'")
     assert sched.limits()[1] == 9
     monkeypatch.delenv("SFA_MAX_PARALLEL")
+    system_settings.update({"max_parallel_tasks": 37})
     # 越界夹紧到 1~50
     db.ex("UPDATE system_settings SET value = '999' WHERE key = 'max_parallel_tasks'")
     assert sched.limits()[1] == 50

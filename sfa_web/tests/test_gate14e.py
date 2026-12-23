@@ -474,7 +474,7 @@ def test_chat_frontend_member_drawer_card_mention_reply_and_avatars(client, help
         "memberCardHtml", "data-card-mention", "data-card-dm",
         # Gate 14I：成员卡片红色操作按钮改为禁言 / 解除禁言
         "data-card-mute", "data-card-unmute", "chatMuteModal", "chatMuteBar",
-        "users_link",
+        # Gate 17A：名片底部「在用户管理中查看裂变树」链接已移除，不再引用 users_link
         # 引用回复
         "replyTo", "chatReplyBar", "replyPreview", "data-reply-msg", "chat-quote",
         "chat-quote-deleted", "scrollToMessage", "data-quote-target", "原消息已撤回",

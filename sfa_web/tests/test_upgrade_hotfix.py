@@ -81,7 +81,7 @@ def test_push_runs_tconn_before_file_send(env, monkeypatch):
         if "list" in args[0]:
             return _Done(0, "127.0.0.1:10995")
         if "file" in " ".join(args):
-            return _Done(0, "FileTransfer finish, Size:8")
+            return _Done(0, "FileTransfer finish, Size:7")
         if "sha256sum" in " ".join(args):
             return _Done(0, f"{meta['sha256']}  /data/local/tmp/sfa_update.hap")
         return _Done(0, "ok")

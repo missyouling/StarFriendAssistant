@@ -2,8 +2,8 @@
 
 - 机器人身份：只读系统身份（不占用 users 表、不计入用户统计、不可登录 / 封禁 / 删除），
   消息以 `sender_id = 0` 落入标准总群（`group:global`），Web 与鸿蒙 App 原生兼容；
-- 触发：`@星空小助手`（或正文包含「星空小助手」）必触发；开启「自动响应高频求助问句」后
-  普通求助问句（怎么 / 如何 / 请问 / 求助…）也会响应；
+- 触发：Gate 17A 起**仅** `@星空小助手`（或正文包含「星空小助手」）唤醒；任何关键词 /
+  问句自动回复已彻底移除，避免机器人在群里抢答刷屏；
 - 通道感知：读取提问者 `allowed_channel` 与实际通道，只按其所属通道作答；
 - 模型：复用系统视觉模型 API 主 / 备配置（含 `enc:v1:` 密文 Key），主备自动兜底；
   纯文本 `/chat/completions` 调用，超时 20 秒，不阻塞主聊天流；
@@ -31,12 +31,10 @@ LLM_TIMEOUT_SECONDS = 20.0
 KB_REFUSAL_TEXT = "抱歉，我的知识库暂未收录该问题，建议查看「使用手册」或在群里联系管理员。"
 HISTORY_LIMIT = 6
 
-# 高频求助问句特征（仅当 chat_bot_auto_reply_enabled 开启时生效）
-HELP_KEYWORDS = (
-    "怎么", "如何", "为什么", "为啥", "请问", "求助", "怎么弄", "在哪", "哪里", "能不能",
-    "可以吗", "是什么意思", "怎么设置", "无法", "失败", "断线", "离线", "绑定", "连接",
-)
-_QUESTION_MARKS = ("？", "?")
+# Gate 17A：超频 / 上限 / 并发时的临时提示文案（仅 WS 定向推送，绝不落库）
+NOTICE_COOLDOWN = "星空小助手休息中，请 {seconds} 秒后再试"
+NOTICE_DAILY = "星空小助手今日回答次数已用完，请明天再试"
+NOTICE_BUSY = "星空小助手正在回答其他问题，请稍后再试"
 
 _COOLDOWN_LOCK = threading.Lock()
 _LAST_REPLY_AT: dict[int, float] = {}
@@ -75,7 +73,6 @@ def config() -> dict[str, Any]:
     return {
         "enabled": bool(eff.get("chat_bot_enabled", True)),
         "welcome_enabled": bool(eff.get("chat_bot_welcome_enabled", True)),
-        "auto_reply": bool(eff.get("chat_bot_auto_reply_enabled", False)),
         "cooldown": max(0, min(3600, cooldown)),
         "daily_limit": max(0, min(100000, daily)),
     }
@@ -149,18 +146,15 @@ def _channel_label(channel: str) -> str:
 
 
 def is_trigger(text: str, *, auto_reply: bool = False) -> bool:
+    """Gate 17A：只认显式 @唤醒 —— 正文包含「星空小助手」或「@星空小助手」。
+
+    auto_reply 参数仅为兼容旧调用签名保留，不再产生任何关键词 / 问句自动响应。
+    """
+    del auto_reply
     body = str(text or "").strip()
     if not body:
         return False
-    if BOT_NAME in body or BOT_MENTION in body:
-        return True
-    if not auto_reply:
-        return False
-    if len(body) > MAX_QUESTION_LEN:
-        return False
-    if any(mark in body for mark in _QUESTION_MARKS):
-        return True
-    return any(word in body for word in HELP_KEYWORDS)
+    return BOT_NAME in body or BOT_MENTION in body
 
 
 def _message_is_bot(message: dict[str, Any] | None) -> bool:
@@ -290,59 +284,83 @@ def _clean_question(text: str, nickname: str = "") -> str:
     return " ".join(body.split()).strip()[:MAX_QUESTION_LEN]
 
 
-def maybe_reply(user: dict[str, Any], room_key: str, message: dict[str, Any] | None, *,
-                log: Any = None) -> str:
-    """判断是否响应并返回回答文本；不满足条件（开关 / 冷却 / 上限 / 自身消息）返回空串。"""
+def maybe_reply_detail(user: dict[str, Any], room_key: str, message: dict[str, Any] | None, *,
+                       log: Any = None) -> tuple[str, dict[str, Any] | None]:
+    """判断是否响应：返回 (回答文本, 定向临时提示)。
+
+    - 未命中知识库的本地拒答：直接返回拒答文本，**不消耗用户冷却、不计入每日次数**；
+    - 单用户冷却 / 全群每日上限 / 并发占用：不回答，返回轻量临时提示（仅 WS 定向下发、不落库）；
+    - 其余不满足条件的情况返回 ("", None)。
+    """
     cfg = config()
     if not cfg["enabled"]:
-        return ""
+        return "", None
     if str(room_key or "") != chat.GLOBAL_ROOM:
-        return ""
+        return "", None
     if not isinstance(message, dict) or _message_is_bot(message):
-        return ""
+        return "", None
     if int(message.get("deleted") or 0) or str(message.get("msg_type") or "text") != "text":
-        return ""
+        return "", None
     sender_id = int(message.get("sender_id") or 0)
     if sender_id <= 0 or sender_id != int(user.get("id") or 0):
-        return ""
+        return "", None
     if moderation.is_banned(user):
-        return ""
+        return "", None
     raw = str(message.get("content") or "").strip()
     if not raw or len(raw) > MAX_QUESTION_LEN * 2:
-        return ""
-    if not is_trigger(raw, auto_reply=cfg["auto_reply"]):
-        return ""
+        return "", None
+    if not is_trigger(raw):
+        return "", None
     question = _clean_question(raw, str(user.get("nickname") or ""))
     if not question:
         question = raw[:MAX_QUESTION_LEN]
+
+    def notice(text: str, *, retry_after: int = 0) -> dict[str, Any]:
+        return {"type": "bot_notice", "room_key": str(room_key), "msg": text,
+                "retry_after": int(retry_after)}
+
     # 每日全群上限
     if cfg["daily_limit"] <= 0 or today_count() >= cfg["daily_limit"]:
-        return ""
+        return "", notice(NOTICE_DAILY)
     # 单用户冷却
     now = _now()
     with _COOLDOWN_LOCK:
         last = float(_LAST_REPLY_AT.get(sender_id) or 0.0)
-        if cfg["cooldown"] > 0 and now - last < cfg["cooldown"]:
-            return ""
+        wait = cfg["cooldown"] - (now - last)
+    if cfg["cooldown"] > 0 and wait > 0:
+        return "", notice(NOTICE_COOLDOWN.format(seconds=max(1, int(wait + 0.999))),
+                          retry_after=max(1, int(wait + 0.999)))
     if not _BUSY.acquire(blocking=False):
-        return ""  # 已有回答在生成，避免并发堆积
+        return "", notice(NOTICE_BUSY)  # 已有回答在生成，避免并发堆积
     try:
         # 再查一次冷却（并发保护）
         with _COOLDOWN_LOCK:
             last = float(_LAST_REPLY_AT.get(sender_id) or 0.0)
-            if cfg["cooldown"] > 0 and _now() - last < cfg["cooldown"]:
-                return ""
-        text, _model = generate_answer(user, question, log=log)
+            wait = cfg["cooldown"] - (_now() - last)
+        if cfg["cooldown"] > 0 and wait > 0:
+            return "", notice(NOTICE_COOLDOWN.format(seconds=max(1, int(wait + 0.999))),
+                              retry_after=max(1, int(wait + 0.999)))
+        text, model = generate_answer(user, question, log=log)
         if not text:
-            return ""
+            return "", None
+        if model == "kb-guard":
+            # 本地知识库拒答：没有调用模型，不占用用户冷却与每日次数
+            return text, None
         with _COOLDOWN_LOCK:
             _LAST_REPLY_AT[sender_id] = _now()
         _bump_today()
-        return text
+        return text, None
     except Exception:  # noqa: BLE001 - 机器人失败绝不影响正常聊天
-        return ""
+        return "", None
     finally:
         _BUSY.release()
+
+
+def maybe_reply(user: dict[str, Any], room_key: str, message: dict[str, Any] | None, *,
+                log: Any = None) -> str:
+    """判断是否响应并返回回答文本；不满足条件（开关 / 冷却 / 上限 / 自身消息）返回空串。"""
+    text, _notice = maybe_reply_detail(user, room_key, message, log=log)
+    return text
 
 
 def post_bot_message(room_key: str, text: str, *, mention_user_id: int = 0) -> dict[str, Any]:

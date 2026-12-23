@@ -151,6 +151,9 @@ export struct ConnectTab {
   private appVersionName: string = '';
   private versionReported: boolean = false;
   @State private upgrading: boolean = false;
+  /** Gate 17A：升级执行期间的实时阶段文案（来自服务端 upgrade.status / message）。 */
+  @State private upgradeStage: string = '';
+  private upgradeWatch: number = -1;
   private kickedNotified: boolean = false;
 
   // 采样中间量（非渲染状态）
@@ -222,6 +225,7 @@ export struct ConnectTab {
 
   aboutToDisappear(): void {
     AppLifecycle.off(this.lifecycle);
+    this.stopUpgradeWatch();
     this.stopPolling();
     this.stopMonitor();
     this.stopCountdown();
@@ -800,9 +804,73 @@ export struct ConnectTab {
     return Number(latest.version_code) > Number(current);
   }
 
+  /** Gate 17A：服务端正在传输 / 校验 / 安装（用于按钮禁用与横幅实时进度）。 */
+  private upgradeRunning(): boolean {
+    const st: string = this.metrics.upgrade.status;
+    return st === 'pushing' || st === 'verifying' || st === 'installing';
+  }
+
+  /** Gate 17A：升级横幅副标题（实时同步服务端阶段，失败时展示可读原因）。 */
+  private upgradeBannerText(): string {
+    if (this.upgrading) {
+      return '正在提交升级请求…';
+    }
+    const up = this.metrics.upgrade;
+    if (up.status === 'pushing') {
+      return '正在传输安装包…';
+    }
+    if (up.status === 'verifying') {
+      return '校验安装包…';
+    }
+    if (up.status === 'installing') {
+      return '正在安装并重启…';
+    }
+    if (up.status === 'failed') {
+      const msg: string = up.message.length > 0 ? up.message : '请稍后重试';
+      return '升级失败：' + (msg.length > 26 ? msg.substring(0, 26) + '…' : msg);
+    }
+    if (up.status === 'done') {
+      return '已安装并重新连接';
+    }
+    return '点击查看并确认升级到最新客户端';
+  }
+
+  private upgradeActionText(): string {
+    if (this.upgrading) {
+      return '提交中…';
+    }
+    if (this.upgradeRunning()) {
+      return this.metrics.upgrade.status === 'installing' ? '安装中…' : '推送中…';
+    }
+    return '升级';
+  }
+
+  /** Gate 17A：升级执行期间 1.5 秒轮询服务端阶段，直到完成 / 失败 / 超时。 */
+  private startUpgradeWatch(): void {
+    this.stopUpgradeWatch();
+    let ticks: number = 0;
+    this.upgradeWatch = setInterval(() => {
+      ticks += 1;
+      this.refreshMetrics().then(() => {
+        this.upgradeStage = this.upgradeBannerText();
+        this.refreshTick += 1;
+      }).catch(() => {});
+      if (ticks > 80 || (!this.upgrading && !this.upgradeRunning())) {
+        this.stopUpgradeWatch();
+      }
+    }, 1500);
+  }
+
+  private stopUpgradeWatch(): void {
+    if (this.upgradeWatch >= 0) {
+      clearInterval(this.upgradeWatch);
+      this.upgradeWatch = -1;
+    }
+  }
+
   /** 点击提醒条：立即进入提交中 Loading（防连点），弹确认框后调用服务端推送升级。 */
   private confirmUpgrade(): void {
-    if (this.upgrading) {
+    if (this.upgrading || this.upgradeRunning()) {
       return;
     }
     // Gate 16C：点击即进入提交中 Loading 状态，绝不「点了没反应」或重复连点
@@ -839,6 +907,8 @@ export struct ConnectTab {
       if (resp.ok) {
         promptAction.showToast({ message: '正在后台推送安装，请稍候…',
           duration: 1800, bottom: '18vp' });
+        this.upgradeStage = '正在传输安装包…';
+        this.startUpgradeWatch();
       } else {
         promptAction.showToast({ message: resp.msg.length > 0 ? resp.msg : '推送失败，请稍后重试',
           duration: 2000, bottom: '18vp' });
@@ -1589,37 +1659,39 @@ export struct ConnectTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 新版本提醒条（Gate 7A / 16C）：渲染前实时比对 bundleManager versionCode，升级重启后 0ms 隐藏
+          // 新版本提醒条（Gate 7A / 16C / 17A）：渲染前实时比对 bundleManager versionCode，
+          // 升级重启后 0ms 隐藏；升级执行期间实时展示服务端阶段并禁用按钮防连点
           if (this.upgradeBannerVisible()) {
             Row({ space: Space.x2 }) {
               Column({ space: 2 }) {
                 Text('发现新版本 v' + this.metrics.latest_release.version_name)
                   .fontSize(Type.caption).fontWeight(FontWeight.Medium)
                   .fontColor(Color2.label)
-                Text(this.upgrading ? '正在提交升级请求…' : '点击查看并确认升级到最新客户端')
+                Text(this.upgradeBannerText())
                   .fontSize(Type.micro).fontColor(Color2.labelTertiary)
+                  .maxLines(2)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
-              if (this.upgrading) {
+              if (this.upgrading || this.upgradeRunning()) {
                 LoadingProgress()
                   .width(14)
                   .height(14)
                   .color(Color2.accent)
               }
-              Text(this.upgrading ? '提交中…' : '升级')
+              Text(this.upgradeActionText())
                 .fontSize(Type.micro).fontColor(Color2.accent)
                 .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                 .borderRadius(Radius.badge)
                 .backgroundColor(Color2.accentSoft)
-                .opacity(this.upgrading ? 0.65 : 1)
+                .opacity((this.upgrading || this.upgradeRunning()) ? 0.65 : 1)
             }
             .width('100%')
             .padding(Space.x3)
             .borderRadius(Radius.card)
             .backgroundColor(Color2.accentSoft)
             .border({ width: 1, color: Color2.hairline })
-            .onClick(() => { if (!this.upgrading) { this.confirmUpgrade(); } })
+            .onClick(() => { if (!this.upgrading && !this.upgradeRunning()) { this.confirmUpgrade(); } })
           }
 
           // 任务状态三栏卡片（Gate 8C：数值字号与上方「绑定/本地/服务端」三栏完全一致：Type.caption）

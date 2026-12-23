@@ -176,12 +176,12 @@ def test_bot_trigger_cooldown_daily_limit_and_switches(env, monkeypatch):
     system_settings.update({"chat_bot_cooldown_seconds": 0})
     assert chat_bot.maybe_reply(user, GLOBAL, _msg(uid, "@星空小助手 再问一次")) == "这是回答"
 
-    # 自动响应求助问句开关（默认关闭）：普通问句不响应，开启后响应
+    # Gate 17A：关键词 / 问句自动回复已彻底移除 —— 仅 @星空小助手 才唤醒
+    system_settings.update({"chat_bot_cooldown_seconds": 0})
     assert chat_bot.maybe_reply(user, GLOBAL, _msg(uid, "隧道怎么连接？")) == ""
-    system_settings.update({"chat_bot_auto_reply_enabled": True})
-    assert chat_bot.maybe_reply(user, GLOBAL, _msg(uid, "隧道怎么连接？")) == "这是回答"
-    # 非问句仍不响应
     assert chat_bot.maybe_reply(user, GLOBAL, _msg(uid, "今天天气不错")) == ""
+    assert chat_bot.is_trigger("隧道怎么连接？") is False
+    assert chat_bot.is_trigger("@星空小助手 隧道怎么连接？") is True
 
     # 自身消息 / 撤回消息 / 图片消息 / 私聊 均不响应
     assert chat_bot.maybe_reply(user, GLOBAL, _msg(0, "@星空小助手 自问自答")) == ""
@@ -320,16 +320,15 @@ def test_donate_moved_to_footer_and_personal_invite_removed(env, client):
     assert "我的专属邀请码" not in html
     assert 'data-drawer="personal"' not in html
 
-    # 赞赏码输入框位于站点页脚卡片内（自定义页脚上方），不在注册与并发策略内
-    footer_start = html.index('id="footerBlock"')
-    footer_end = html.index("</section>", footer_start) if "</section>" in html[footer_start:] else len(html)
-    footer_seg = html[footer_start:footer_end]
-    policy_start = html.index('id="policyBody"')
-    policy_end = html.index('id="agcBlock"', policy_start)
-    policy_seg = html[policy_start:policy_end]
-    assert 'id="a-donate-url"' in footer_seg
+    # Gate 17A：赞赏码独立成卡（站点 → 赞赏入口），自定义页脚在站点信息卡内，二者互不混放
+    donate_seg = html[html.index('id="donateCard"'):html.index('id="donateCard"') + 2500]
+    assert 'id="a-donate-url"' in donate_seg
+    site_seg = html[html.index('id="siteInfoCard"'):html.index('id="donateCard"')]
+    assert 'id="a-footer-text"' in site_seg
+    assert 'id="a-donate-url"' not in site_seg
+    policy_seg = html[html.index('id="policyBody"'):html.index('id="dispatchBlock"')]
     assert 'id="a-donate-url"' not in policy_seg
-    assert footer_seg.index('id="a-donate-url"') < footer_seg.index('id="a-footer-text"')
+    assert 'id="a-device-busy-defer"' not in policy_seg
 
     # 后端字段与保存逻辑保持兼容
     res = adm.patch("/api/v1/admin/settings", json={"donate_qr_url": "/static/donate-demo.png"})
@@ -341,21 +340,23 @@ def test_donate_moved_to_footer_and_personal_invite_removed(env, client):
     bot_start = html.index('id="chatBotBlock"')
     bot_seg = html[bot_start:html.index("</section>", bot_start)]
     for marker in ('class="drawer-head"', 'class="drawer-summary"', 'class="drawer-toggle"',
-                   'id="a-chat-bot-enabled"', 'id="a-chat-bot-welcome"', 'id="a-chat-bot-auto"',
+                   'id="a-chat-bot-enabled"', 'id="a-chat-bot-welcome"',
                    'id="a-chat-bot-cooldown"', 'id="a-chat-bot-daily"',
                    'id="chatBotModel"', 'id="chatBotToday"'):
         assert marker in bot_seg, f"总群智能助手卡片缺少 {marker}"
+    # Gate 17A：自动响应求助问句开关已彻底移除（仅 @ 唤醒）
+    assert 'id="a-chat-bot-auto"' not in bot_seg
     assert bot_seg.index('class="drawer-summary"') < bot_seg.index('class="drawer-toggle"')
 
     # 管理员接口读写智能助手字段 + 安全视图展示今日次数 / 复用模型
     res2 = adm.patch("/api/v1/admin/settings", json={
         "chat_bot_enabled": True, "chat_bot_welcome_enabled": False,
-        "chat_bot_auto_reply_enabled": True, "chat_bot_cooldown_seconds": 45,
-        "chat_bot_daily_limit": 150,
+        "chat_bot_cooldown_seconds": 45, "chat_bot_daily_limit": 150,
     })
     assert res2.status_code == 200
     got = res2.json()["settings"]
-    assert got["chat_bot_auto_reply_enabled"] is True
+    # Gate 17A：自动回复键已从系统设置白名单移除，PATCH 被忽略
+    assert "chat_bot_auto_reply_enabled" not in got
     assert got["chat_bot_cooldown_seconds"] == 45 and got["chat_bot_daily_limit"] == 150
     assert "chat_bot_today_used" in got and "chat_bot_ready" in got and "chat_bot_model" in got
     # 内部计数字段不接受外部直接 PATCH
@@ -379,15 +380,17 @@ def test_personal_invite_endpoint_and_status_page_capsule(env, client):
     html = viewer.get("/app/status").text
     panel = html[html.index('id="deviceInfoPanel"'):html.index("</div>\n</div>", html.index('id="deviceInfoPanel"'))]
     assert 'id="deviceInviteBtn"' in panel and code in panel
-    assert "专属码：" in panel and "专属邀请码" in panel
+    # Gate 17A：胶囊精简为纯文本「邀请码 XXXX-XXXX-XXXX」（移除复制图标与「专属码：」前缀）
+    assert f"邀请码 {code}" in panel and "专属码：" not in panel
+    assert "invite-chip-ico" not in panel
     # 设备信息右上角不再有旧「连接向导」按钮
     assert 'href="/app/onboarding"' not in panel and "连接向导" not in panel
     assert 'id="sfaToast"' in html
 
-    # 邀请码被使用后灰显「专属码已使用」
+    # 邀请码被使用后灰显「邀请码已使用」
     db.ex("UPDATE invite_codes SET used_count = 1 WHERE code = ?", (code,))
     html2 = viewer.get("/app/status").text
-    assert "专属码已使用" in html2
+    assert "邀请码已使用" in html2
     btn = html2[html2.index('id="deviceInviteBtn"'):]
     btn = btn[:btn.index("</button>")]
     assert "disabled" in btn
@@ -439,8 +442,10 @@ def test_assistant_bubble_badge_and_register_welcome_hook(env, client):
     assert "BackgroundTasks" in chat_route and "_run_chat_bot" in chat_route
     assert "background.add_task(_run_chat_bot" in chat_route
     # 系统设置新增字段与默认值
+    # Gate 17A：chat_bot_auto_reply_enabled 已彻底移除（仅 @ 唤醒）
+    assert "chat_bot_auto_reply_enabled" not in system_settings.DEFAULTS
     for key, default in (("chat_bot_enabled", True), ("chat_bot_welcome_enabled", True),
-                         ("chat_bot_auto_reply_enabled", False), ("chat_bot_cooldown_seconds", 30),
+                         ("chat_bot_cooldown_seconds", 30),
                          ("chat_bot_daily_limit", 200)):
         assert key in system_settings.DEFAULTS
         assert system_settings.get(key) == default
@@ -484,7 +489,7 @@ def test_harmony_v0_2_23_nav_and_chat_fixes():
     assert "msg.sender_is_bot" in room
     # 版本硬约束
     app = json.loads(_text(harmony / "AppScope" / "app.json5"))["app"]
-    assert app["versionName"] == "0.2.25" and app["versionCode"] == 1000026
+    assert app["versionName"] == "0.2.26" and app["versionCode"] == 1000027
     # 保活 7 核心文件不耦合聊天逻辑（隔离红线）
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets", "NetworkWatcher.ets",
                  "PortProbe.ets", "AppLifecycle.ets", "RuntimeState.ets"):

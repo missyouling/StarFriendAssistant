@@ -332,82 +332,82 @@ def test_settings_page_gate16a_structure_and_copy_cleanup(env, client):
     admin = _client_as(client.app, admin_id)
     html = admin.get("/app/settings").text
 
-    # ① 用户设置：移除「后台保活与重连」卡片；自动重连隧道并入「调试连接」卡片
+    # ① 用户设置：移除「后台保活与重连」卡片；自动重连隧道并入「连接与设备」卡片
     assert "后台保活与重连" not in html
     assert 'data-drawer="keepalive"' not in html
     assert 'id="u-audio"' not in html and 'id="u-location"' not in html
     debug_card = html[html.index('id="debugCard"'):html.index('id="notifyCard"')]
     assert 'id="u-reconnect"' in debug_card and "自动重连隧道" in debug_card
 
-    # ② 抽屉 Flex 摘要结构完整（防 Gate 14J 回归）：每个抽屉头都有 drawer-summary 占位 + 右侧编辑按钮
-    assert html.count('class="drawer-toggle"') == 14
-    assert html.count('class="drawer-summary"') == 14
+    # ② Gate 17A：5 个 Tab 共 20 张抽屉卡片，每个抽屉头都有 drawer-summary 占位 + 右侧编辑按钮
+    assert len(re.findall(r'class="settings-card drawer"', html)) == 20
+    assert html.count('class="drawer-toggle"') == 20
+    assert html.count('class="drawer-summary"') == 20
     assert re.search(r'<div class="drawer-head"[^>]*>\s*<h3>[^<]+</h3>\s*<span class="drawer-summary"', html)
     css = _text(STATIC / "app.css")
     assert ".drawer-summary" in css and ".drawer-toggle" in css
-    # 摘要占位弹性撑开，确保右侧「编辑 ∨」紧贴最右
     summary_css = css[css.index(".drawer-summary"):]
     summary_css = summary_css[:summary_css.index("}")]
     assert "flex: 1 1 auto" in summary_css and "min-width: 0" in summary_css
     toggle_css = css[css.index(".drawer-toggle {"):]
     toggle_css = toggle_css[:toggle_css.index("}")]
     assert "flex: none" in toggle_css
-    # 每个抽屉头都按 标题 → 摘要占位(弹性撑开) → 徽章/编辑按钮 顺序排列
     heads = re.findall(r'<div class="drawer-head"[^>]*>(.*?)</div>\s*<div class="drawer-body"', html, re.S)
-    assert len(heads) == 14
+    assert len(heads) == 20
     for head in heads:
         assert '<h3>' in head and 'class="drawer-summary"' in head
         assert head.index('class="drawer-summary"') < head.index('class="drawer-toggle"')
 
-    # ③ 说明文案全面精简：除邀请码弹窗与页脚语法提示外无 settings-card-desc / tip / 开关副文案
-    admin_panel = html[html.index('id="panelAdmin"'):html.index('id="panelInvites"')]
-    assert "settings-card-desc" not in admin_panel
-    assert "setting-row-desc" not in admin_panel
-    # 仅站点页脚保留语法提示 tip（按需求明确保留）
-    no_footer = admin_panel[:admin_panel.index('id="footerBlock"')] + admin_panel[admin_panel.index('id="chatSafetyBlock"'):]
-    assert '<span class="tip"' not in no_footer
-    # 页脚警示框与语法提示保留
+    # ③ 说明文案精简：无 settings-card-desc / setting-row-desc；仅「站点信息」页脚提示保留 tip
+    assert "settings-card-desc" not in html and "setting-row-desc" not in html
+    site_card = html[html.index('id="siteInfoCard"'):html.index('id="donateCard"')]
+    assert '<span class="tip"' in site_card
+    rest = html[:html.index('id="siteInfoCard"')] + html[html.index('id="donateCard"'):]
+    assert '<span class="tip"' not in rest
     assert "foot-warn" in html and "此功能需要具备基础 HTML / CSS 知识" in html
     assert "data-open-donate" in html
+
     # 账号与安全说明全部移除
-    user_panel = html[html.index('id="panelUser"'):html.index('id="panelAdmin"')]
+    user_panel = html[html.index('id="panelAccount"'):html.index('id="panelSite"')]
     for gone in ("修改登录邮箱不会解绑设备", "将向该邮箱发送 6 位验证码",
                  "管理员密码用于", "首次设置密码时可留空", "修改后立即生效，重启容器不会被 .env 覆盖"):
         assert gone not in user_panel, f"账号与安全仍残留旧说明 {gone}"
-    # 已配置状态收敛进 placeholder（静态初始 + JS 动态设置）
-    assert 'id="a-smtp-pass"' in admin_panel
+
+    # 管理员区域（站点 / 能力接入 / 数据与审核 / 运行环境）
+    admin_area = html[html.index('id="panelSite"'):]
+    assert 'id="a-smtp-pass"' in admin_area
     js = _text(STATIC / "settings.js")
-    # Gate 16B：机密字段改为 `已配置：<掩码>（留空保持不变）` placeholder
     assert "（留空保持不变）" in js and "已配置：" in js and "maskedPh" in js
     assert "输入密码或授权码" in js
 
-    # ④ 视觉模型双卡片 + 编辑弹窗
-    assert 'id="vlmPrimaryCard"' in admin_panel and 'id="vlmFallbackCard"' in admin_panel
-    assert 'id="vlmModal"' in admin_panel and 'data-vlm-form="primary"' in admin_panel
-    assert 'id="vlmPrimaryStatus"' in admin_panel and 'id="vlmFallbackStatus"' in admin_panel
-    assert 'data-vlm-edit="primary"' in admin_panel and 'data-vlm-edit="fallback"' in admin_panel
-    assert 'data-vlm-test="primary"' in admin_panel and 'data-vlm-test="fallback"' in admin_panel
-    assert 'id="a-device-busy-defer-enabled"' in admin_panel
-    assert "手机使用中自动避让" in admin_panel
-    # 视觉模型配置仍沿用 vlm_* / vision_fallback_* 兼容字段
+    # ④ 视觉模型双卡片 + 编辑弹窗（Gate 17A：归入「能力接入」Tab，弹窗提升到页面级）
+    cap_area = html[html.index('id="panelCapability"'):html.index('id="panelData"')]
+    assert 'id="vlmPrimaryCard"' in cap_area and 'id="vlmFallbackCard"' in cap_area
+    assert 'id="vlmModal"' in html and 'data-vlm-form="primary"' in html
+    assert 'id="vlmPrimaryStatus"' in cap_area and 'id="vlmFallbackStatus"' in cap_area
+    assert 'data-vlm-edit="primary"' in cap_area and 'data-vlm-edit="fallback"' in cap_area
+    assert 'data-vlm-test="primary"' in cap_area and 'data-vlm-test="fallback"' in cap_area
+    # 手机使用中自动避让已迁至「站点 → 并发与调度」
+    site_area = html[html.index('id="panelSite"'):html.index('id="panelCapability"')]
+    assert 'id="a-device-busy-defer-enabled"' in site_area and "手机使用中自动避让" in site_area
+    # Gate 17A：字段位于页面级「视觉模型配置」弹窗中，卡片内只留摘要与编辑入口
     for fid in ("a-vlm-base", "a-vlm-model", "a-vlm-key", "a-vlm-timeout",
                 "a-vlm-fb-base", "a-vlm-fb-model", "a-vlm-fb-key", "a-vlm-fb-timeout"):
-        assert f'id="{fid}"' in admin_panel, f"缺少视觉模型字段 {fid}"
-    # JS：状态灯渲染、弹窗保存、自动拉取模型、留空 Key 不覆盖
+        assert f'id="{fid}"' in html, f"缺少视觉模型字段 {fid}"
     for token in ("paintVlmStatus", "paintVlmCard", "openVlmModal", "saveVlmModal",
                   "fetchVlmModels", "bindVlmControls", "/api/v1/admin/settings/vision/models",
                   "已连通", "连接失败", "未测试"):
         assert token in js, f"settings.js 缺少视觉模型逻辑 {token}"
     assert "if (keyEl && keyEl.value.trim())" in js
     # 无裸原生按钮样式（弹窗内按钮全部带 btn class）
-    modal = admin_panel[admin_panel.index('id="vlmModal"'):]
-    modal = modal[:modal.index('id="smtpBlock"')]
+    modal = html[html.index('id="vlmModal"'):html.index('id="maintStartModal"')]
     for btn in re.findall(r"<button[^>]*>", modal):
         assert ('class="btn' in btn or 'class="modal-close"' in btn), f"弹窗存在无样式按钮：{btn}"
 
 
 def test_settings_js_invite_auto_copy_and_chat_clear_ui():
-    js = _text(STATIC / "settings.js")
+    # Gate 17A：邀请码管理迁至独立页 → 脚本 invites.js / 页面 invites.html
+    js = _text(STATIC / "invites.js")
     # 邀请码生成后默认自动复制：单个复制码本身 / 多个按行拼接；失败明确提示手动复制
     seg = js[js.index("function createInvites()"):]
     seg = seg[:seg.index("function doRevokeInvite")]
@@ -416,7 +416,7 @@ def test_settings_js_invite_auto_copy_and_chat_clear_ui():
     assert "手动点击复制按钮" in seg
     assert "execCommand('copy')" in js
     # 保留既有邀请码表格渲染与 KPI（仅新增自动复制，不改结构）
-    assert 'id="invites-table"' in _text(TEMPLATES / "settings.html")
+    assert 'id="invites-table"' in _text(TEMPLATES / "invites.html")
     assert "function paintInvites" in js and "paintSummary" in js
 
     chat_js = _text(STATIC / "chat.js")

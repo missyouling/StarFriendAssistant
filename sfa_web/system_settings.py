@@ -110,7 +110,6 @@ DEFAULTS: dict[str, Any] = {
     # Gate 16B：总群本地智能助手「星空小助手」（开关 / 欢迎语 / 自动响应求助问句 / 冷却 / 每日上限）
     "chat_bot_enabled": True,
     "chat_bot_welcome_enabled": True,
-    "chat_bot_auto_reply_enabled": False,
     "chat_bot_cooldown_seconds": 30,
     "chat_bot_daily_limit": 200,
     # 内部计数（服务端自动写入，不接受外部 PATCH）
@@ -165,7 +164,7 @@ BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_ena
              "maintenance_enabled", "maintenance_exempt_admin_device",
              "vision_fallback_enabled", "device_user_busy_defer_enabled",
              "chat_sensitive_enabled", "chat_image_moderation_enabled",
-             "chat_bot_enabled", "chat_bot_welcome_enabled", "chat_bot_auto_reply_enabled"}
+             "chat_bot_enabled", "chat_bot_welcome_enabled"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
     "vision_fallback_timeout": (5, 120),
@@ -284,6 +283,14 @@ def _load_raw() -> dict[str, str]:
             value = crypto.decrypt(value)
         out[key] = value
     return out
+
+
+def stored(key: str) -> bool:
+    """Gate 17A：该键是否已在数据库被管理员显式保存（用于单源化优先级：DB 优先于 .env）。"""
+    try:
+        return str(key) in _load_raw()
+    except Exception:  # noqa: BLE001 - 读取失败按未保存处理
+        return False
 
 
 def effective() -> dict[str, Any]:
@@ -721,11 +728,9 @@ def cloud_model_endpoint() -> dict[str, Any] | None:
             return str(eff.get(key) or "").strip()
         return os.environ.get(env_name, "").strip()
 
-    env_base = os.environ.get(ENV_FALLBACK["vlm_base_url"], "").strip()
-    env_key = os.environ.get(ENV_FALLBACK["vlm_api_key"], "").strip()
-    env_model = os.environ.get(ENV_FALLBACK["vlm_model"], "").strip()
-    env_ready = bool(env_base and env_key and env_model)
-    if not eff.get("vlm_enabled") and not env_ready:
+    # Gate 17A：单源化 —— 开关以数据库 vlm_enabled 为唯一门控；.env 仅补 DB 未配置的字段，
+    # 不再因为 .env 三项齐全就绕开管理员的「启用视觉模型」开关。
+    if not eff.get("vlm_enabled"):
         return None
     base = resolve("vlm_base_url", ENV_FALLBACK["vlm_base_url"]).rstrip("/")
     api_key = resolve("vlm_api_key", ENV_FALLBACK["vlm_api_key"])
