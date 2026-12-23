@@ -130,3 +130,57 @@ def test_connection(endpoint: dict[str, Any], *, timeout: float | None = None) -
         "model": str(data.get("model") or endpoint.get("model") or ""),
         "status": int(data.get("_http_status") or 200),
     }
+
+def list_models(base_url: str, api_key: str, *, timeout: float = 12.0) -> list[str]:
+    """Gate 16A：向 OpenAI 兼容站点的 GET <base_url>/models 拉取可用模型 ID 列表。
+
+    统一抛 CloudVlmError（网络 / 超时 / 鉴权 / 解析失败），由设置路由转成友好中文提示。
+    """
+    base = str(base_url or "").strip().rstrip("/")
+    key = str(api_key or "").strip()
+    if not base.startswith(("http://", "https://")):
+        raise CloudVlmError("Base URL 必须以 http:// 或 https:// 开头")
+    if not key:
+        raise CloudVlmError("缺少 API Key（请填写或先保存已配置的 Key）")
+    request = Request(base + "/models", method="GET", headers={
+        "Accept": "application/json",
+        "Authorization": "Bearer " + key,
+    })
+    wait = max(1.0, min(30.0, float(timeout or 12.0)))
+    try:
+        with urlopen(request, timeout=wait) as response:  # noqa: S310 - 管理员配置的 HTTPS 基址
+            raw = response.read(512 * 1024)
+    except HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read(4096).decode("utf-8", "replace").strip()[:160]
+        except Exception:  # noqa: BLE001 - 读取错误体失败不影响错误类型
+            detail = ""
+        raise CloudVlmError(f"HTTP {exc.code} {detail}".strip()) from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise CloudVlmError(f"网络请求失败：{type(exc).__name__}: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except (TypeError, ValueError) as exc:
+        raise CloudVlmError("模型列表响应不是合法 JSON") from exc
+    if isinstance(data, dict):
+        items = data.get("data")
+        if not isinstance(items, list):
+            items = data.get("models") if isinstance(data.get("models"), list) else []
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            name = item.strip()
+        elif isinstance(item, dict):
+            name = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        else:
+            name = ""
+        if name and name not in out:
+            out.append(name)
+    if not out:
+        raise CloudVlmError("接口未返回可用模型列表（可手动输入模型名）")
+    return out

@@ -54,6 +54,8 @@
         </div>
         <span class="spacer"></span>
         <button class="btn ghost sm" type="button" id="chatMembersBtn" aria-expanded="false">群成员</button>
+        {# Gate 16A：管理员群聊一键清空（仅总群 / 裂变小群展示，二次确认） #}
+        <button class="btn ghost sm chat-clear-btn" type="button" id="chatClearBtn" hidden>清空消息</button>
         <button class="btn ghost sm" type="button" id="chatPeerAdminBtn" hidden>查看用户</button>
       </header>
 

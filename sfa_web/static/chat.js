@@ -320,6 +320,11 @@
       membersBtn.setAttribute('aria-expanded', 'false');
       membersBtn.textContent = info.kind === 'dm' ? '群成员' : ('群成员 (' + Number(info.member_count || 0) + ')');
     }
+    // Gate 16A：仅管理员在群聊（总群 / 裂变小群）可见「清空消息」入口
+    var clearBtn = $('chatClearBtn');
+    if (clearBtn) {
+      clearBtn.hidden = !(meAdmin && (info.kind === 'global' || info.kind === 'tree'));
+    }
     paintRooms();
     if ($('chatMessages')) { $('chatMessages').innerHTML = '<p class="chat-empty">正在读取消息…</p>'; }
     if (info.kind === 'global' || info.kind === 'tree') { loadMembers(); }
@@ -1295,6 +1300,16 @@
         deletedMsg.is_self = Number(deletedMsg.sender_id) === meId;
         replaceMessage(deletedMsg);
         loadRooms();
+      } else if (data.type === 'room_cleared') {
+        // Gate 16A：管理员清空群消息 → 当前消息流立即清空并刷新会话列表预览
+        var clearedKey = String(data.room_key || '');
+        if (clearedKey && clearedKey === state.room) {
+          state.messages = [];
+          state.hasMore = false;
+          hideNewPill();
+          paintMessages();
+        }
+        loadRooms();
       } else if (data.type === 'unread') {
         loadRooms();
       } else if (data.type === 'read') {
@@ -1417,6 +1432,45 @@
     if ($('btnChatLoadMore')) { $('btnChatLoadMore').addEventListener('click', loadMore); }
     if ($('chatBackBtn')) { $('chatBackBtn').addEventListener('click', closeRoomMobile); }
     if ($('chatMembersBtn')) { $('chatMembersBtn').addEventListener('click', toggleMembers); }
+    // Gate 16A：管理员一键清空群聊（Apple 风格二次确认弹窗）
+    if ($('chatClearBtn')) {
+      $('chatClearBtn').addEventListener('click', function () {
+        var info = findRoom(state.room) || (state.roomInfo || {});
+        var roomName = info.name || '当前群聊';
+        var roomKey = state.room;
+        if (!roomKey) { return; }
+        var doClear = function () {
+          api('/api/v1/chat/rooms/' + encodeURIComponent(roomKey) + '/clear', {
+            method: 'POST', body: {}
+          }).then(function (r) {
+            var d = r.body || {};
+            if (!d.ok) {
+              if (window.SfaToast) { window.SfaToast(d.msg || d.detail || '清空失败'); }
+              return;
+            }
+            if (roomKey === state.room) {
+              state.messages = [];
+              state.hasMore = false;
+              hideNewPill();
+              paintMessages();
+            }
+            loadRooms();
+            if (window.SfaToast) { window.SfaToast(d.msg || '已清空群消息'); }
+          }).catch(function () {
+            if (window.SfaToast) { window.SfaToast('网络异常，清空未完成'); }
+          });
+        };
+        if (window.SfaConfirm) {
+          window.SfaConfirm.open({
+            title: '清空群消息',
+            message: '将清空「' + roomName + '」全部历史消息且不可恢复，确认清空吗？',
+            okText: '确认清空', danger: true, onConfirm: doClear
+          });
+        } else {
+          doClear();
+        }
+      });
+    }
     if ($('chatMembersClose')) {
       $('chatMembersClose').addEventListener('click', function () { setMembersOpen(false, false); });
     }

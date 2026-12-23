@@ -7,6 +7,7 @@
   GET    /api/v1/chat/rooms/{room_key}/members   群成员（古诗昵称，不泄露邮箱）
   POST   /api/v1/chat/upload                 图片上传（PNG/JPG/WEBP/GIF ≤5MB，EXIF 剥离）
   GET    /api/v1/chat/media/{key}            鉴权读取聊天图片（防盗链）
+  POST   /api/v1/chat/rooms/{room_key}/clear  Gate 16A：管理员一键清空群聊全部历史消息
   DELETE /api/v1/chat/messages/{msg_id}      管理员撤回/删除任意消息
   GET    /api/v1/chat/unread                 侧边栏未读总数
   WS     /ws/chat                            Cookie 鉴权实时推送（新消息 / 未读 / 撤回；封禁立即断开）
@@ -256,6 +257,25 @@ async def chat_read(request: Request, room_key: str, body: ReadIn):
     await hub.send_user(int(user["id"]), {"type": "read", "room_key": key,
                                           "last_read_msg_id": mark, "total": total})
     return ok(last_read_msg_id=mark, total_unread=total)
+
+
+@router.post("/api/v1/chat/rooms/{room_key}/clear")
+async def chat_clear_room(request: Request, room_key: str):
+    """Gate 16A：管理员一键清空群聊消息（仅群聊；广播 room_cleared 让在线端立即清空消息流）。"""
+    deps.browser_guard(request)
+    user = deps.actor_user(request)
+    if str(user.get("role") or "") != "admin":
+        return fail("仅管理员可清空群消息", 403)
+    key = _room_key(room_key)
+    try:
+        result = await asyncio.to_thread(chat.clear_room, user, key)
+    except PermissionError as exc:
+        return fail(str(exc), 403)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    await hub.broadcast_room(key, {"type": "room_cleared", "room_key": key})
+    await hub.broadcast_unread_all()
+    return ok(**result, msg=f"已清空 {result['deleted_messages']} 条群消息")
 
 
 @router.get("/api/v1/chat/rooms/{room_key}/members")

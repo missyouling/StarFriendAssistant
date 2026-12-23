@@ -339,12 +339,14 @@ def test_settings_page_has_cf_drawer(client, helpers):
     for marker in ('id="a-cf-enabled"', 'id="a-cf-base-url"', 'id="a-cf-server-id"',
                    'id="a-cf-app-password"', 'id="a-cf-default-hours"',
                    'id="btn-test-cf"', 'id="cfTestResult"', 'id="cfMonitorSummary"',
-                   'id="cfMonitorBadge"', 'id="cfPasswordHint"'):
+                   'id="cfMonitorBadge"'):
         assert marker in html, f"设置页缺少 CF 配置控件 {marker}"
+    assert 'id="cfPasswordHint"' not in html
     js = _static("settings.js")
     for token in ("paintCf", "cf_monitor_enabled", "cf_monitor_base_url", "cf_monitor_server_id",
                   "cf_monitor_app_password", "cf_monitor_default_hours", "testCf",
-                  "/api/v1/admin/settings/cf/test", "cf_monitor_app_password_masked"):
+                  "/api/v1/admin/settings/cf/test", "cf_monitor_has_app_password",
+                  "已配置（留空保持不变）"):
         assert token in js, f"settings.js 缺少 CF 配置逻辑 {token}"
 
 
@@ -532,8 +534,8 @@ def test_settings_page_has_cf_user_agent_field(client, helpers):
     html = client.get("/app/settings").text
     assert 'id="a-cf-user-agent"' in html
     assert "自定义 UA" in html and "Cloudflare 安全规则" in html
-    assert 'id="cfUserAgentHint"' in html
+    assert 'id="cfUserAgentHint"' not in html
     js = _static("settings.js")
     for token in ("a-cf-user-agent", "cf_monitor_user_agent", "cf_monitor_has_user_agent",
-                  "cf_monitor_user_agent_masked", "cfUserAgentHint"):
+                  "默认浏览器 UA"):
         assert token in js, f"settings.js 缺少自定义 UA 逻辑 {token}"

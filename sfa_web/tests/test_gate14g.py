@@ -322,7 +322,8 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
     app_settings = _text(ETS / "view" / "SettingsPage.ets")
     assert "AVSession + 8kHz" not in app_settings and "AVSession + 8kHz" not in settings_html
     assert "维持后台音频会话，息屏不断连" in app_settings
-    assert "维持后台音频会话，息屏不断连" in settings_html
+    # Gate 16A：Web 端移除后台保活卡片，说明文案仅保留在鸿蒙 App 设置页
+    assert "维持后台音频会话，息屏不断连" not in settings_html
     css = _static("app.css")
     assert ".setting-row { cursor: default; }" in css
     # settings.js 不应依赖被删掉的 .q 浮层（问号已删除）

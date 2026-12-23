@@ -568,24 +568,30 @@ def test_farm_core_cloud_client_fails_over_to_fallback(monkeypatch):
 def test_vision_fallback_ui_present_in_settings():
     html = _text(TEMPLATES / "settings.html")
     js = _text(STATIC / "settings.js")
-    for marker in ('id="vlmPrimaryPart"', 'id="vlmFallbackPart"', 'id="a-vlm-fb-enabled"',
-                   'id="a-vlm-fb-base"', 'id="a-vlm-fb-model"', 'id="a-vlm-fb-key"',
-                   'id="a-vlm-fb-timeout"', 'id="btn-test-vlm-fb"', 'id="vlmFbKeyHint"',
-                   'id="btn-test-vlm"', 'id="vlmFbTestResult"'):
+    # Gate 16A：双卡片 + 弹窗结构（主/备卡片与配置弹窗字段齐全）
+    for marker in ('id="vlmPrimaryCard"', 'id="vlmFallbackCard"',
+                   'id="vlmPrimaryStatus"', 'id="vlmFallbackStatus"',
+                   'id="vlmModal"', 'id="vlmPrimaryPart"', 'id="vlmFallbackPart"',
+                   'id="a-vlm-fb-enabled"', 'id="a-vlm-fb-base"', 'id="a-vlm-fb-model"',
+                   'id="a-vlm-fb-key"', 'id="a-vlm-fb-timeout"',
+                   'id="btn-test-vlm-fb"', 'id="btn-test-vlm"', 'id="vlmFbTestResult"',
+                   'id="btn-vlm-config-primary"', 'id="btn-vlm-config-fallback"'):
         assert marker in html, f"设置页缺少备用模型控件 {marker}"
     assert "主模型" in html and "备用模型" in html
-    assert "主模型失效时自动兜底" in html
+    assert "主模型失效兜底" in html
     # 开关防误触：备用开关外层不是整行 label
-    seg = html[html.index('id="vlmFallbackPart"'):]
-    seg = seg[:seg.index('id="btn-test-vlm-fb"')]
+    seg = html[html.index('id="vlmFallbackCard"'):]
+    seg = seg[:seg.index('id="btn-vlm-config-fallback"')]
     assert seg.count('<label class="setting-row"') == 0
     assert 'label class="toggle" for="a-vlm-fb-enabled"' in seg
     # 前端绑定与摘要
     assert "vision_fallback_enabled" in js and "paintFbPreset" in js
     assert "' · 备 '" in js and "备配置不完整" in js
-    assert "testVlm('fallback')" in js and "testVlm('primary')" in js
-    # 备用 Key 留空不覆盖
-    assert "bindAutoField('a-vlm-fb-key', 'vision_fallback_api_key', 'secret')" in js
+    assert "testVlm(vlmModalRole, true)" in js and "'data-vlm-test'" in js
+    assert "saveVlmModal" in js and "fetchVlmModels" in js
+    assert "/api/v1/admin/settings/vision/models" in js
+    # 备用 Key 留空不覆盖（弹窗保存只在非空时提交 api_key）
+    assert "if (keyEl && keyEl.value.trim())" in js
 
 
 def test_design_system_tokens_only_in_about():

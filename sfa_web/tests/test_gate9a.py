@@ -791,8 +791,11 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
     assert "/static/settings.js?v=" in html
     assert 'id="settingsLink"' in html and 'class="icon-btn on"' in html
-    for marker in ('u-adb-port', 'u-audio', 'u-location', 'u-reconnect'):
+    for marker in ('u-adb-port', 'u-reconnect'):
         assert marker in html
+    # Gate 16A：Web 端移除「后台保活与重连」卡片（鸿蒙专属开关不再展示，API 字段保留）
+    assert 'data-drawer="keepalive"' not in html and 'id="u-audio"' not in html
+    assert 'id="u-location"' not in html
 
     # 管理员设置页：包含系统设置与邀请码管理
     _make_admin("g9a-ui@example.com")

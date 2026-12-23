@@ -326,9 +326,45 @@ async def admin_chat_retention(request: Request):
               interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
 
 
+class VisionModelsIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    role: str = Field(default="primary", max_length=16)
+    base_url: str = Field(default="", max_length=512)
+    api_key: str = Field(default="", max_length=512)
+
+
+@router.post("/admin/settings/vision/models")
+async def vision_models(request: Request, body: VisionModelsIn | None = None):
+    """Gate 16A：管理员代理拉取视觉模型列表（GET {base_url}/models）。
+
+    - api_key 留空时自动复用库中已加密保存的对应角色 Key（primary / fallback）；
+    - 支持尚未保存的 base_url + api_key 草稿测试；上游异常返回友好中文提示。
+    """
+    deps.require_admin(request)
+    deps.browser_guard(request)
+    payload = body or VisionModelsIn()
+    role = "fallback" if str(payload.role or "").strip().lower() == "fallback" else "primary"
+    cfg = system_settings.vision_role_config(role)
+    base = (str(payload.base_url or "").strip() or str(cfg.get("base_url") or "")).rstrip("/")
+    key = str(payload.api_key or "").strip() or str(cfg.get("api_key") or "").strip()
+    if not base.startswith(("http://", "https://")):
+        return fail("请先填写有效的 Base URL（http:// 或 https:// 开头）", 400, role=role, models=[])
+    if not key:
+        return fail("请先填写 API Key", 400, role=role, models=[])
+    try:
+        models = await asyncio.to_thread(cloud_vlm.list_models, base, key)
+    except cloud_vlm.CloudVlmError as exc:
+        return fail(f"获取模型列表失败：{exc}", 400, role=role, models=[])
+    except Exception as exc:  # noqa: BLE001 - 上游异常统一转友好提示
+        return fail(f"获取模型列表失败：{type(exc).__name__}: {exc}", 400, role=role, models=[])
+    return ok(role=role, base_url=base, models=models)
+
+
 @router.post("/admin/settings/vlm/test")
 async def test_vlm(request: Request, body: dict[str, Any] | None = None):
-    """Gate 14H：按 target=primary|fallback 分别探测主/备视觉模型连通性（互不干扰）。"""
+    """Gate 14H / Gate 16A：按 target=primary|fallback 分别探测主/备视觉模型连通性（互不干扰），
+    并把最近一次测试状态与延迟持久化（供双卡片状态灯刷新页面后复现）。"""
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
     target = "fallback" if str((body or {}).get("target") or "").strip() == "fallback" else "primary"
@@ -341,6 +377,12 @@ async def test_vlm(request: Request, body: dict[str, Any] | None = None):
     if endpoint is None:
         return fail(missing_msg, 400, target=target)
     result = await asyncio.to_thread(cloud_vlm.test_connection, endpoint)
+    # Gate 16A：持久化最近一次测试结果（状态灯在刷新页面后仍可展示绿/红/灰）
+    try:
+        system_settings.record_vision_test(target, bool(result.get("ok")),
+                                           int(result.get("latency_ms") or 0))
+    except Exception:  # noqa: BLE001 - 状态持久化失败不影响测试结果返回
+        pass
     db.audit("system_settings.vlm_test", actor_type="user", actor_id=admin_user["id"],
              detail=f"target={target} ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
              ip=security.client_ip(request))

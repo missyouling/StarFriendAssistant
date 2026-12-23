@@ -87,6 +87,16 @@ def defer_seconds() -> int:
     return DEFAULT_DEFER_SECONDS
 
 
+def user_busy_defer_enabled() -> bool:
+    """Gate 16A：手机使用中自动避让总开关（默认开启；读取失败按开启处理）。"""
+    try:
+        from . import system_settings
+
+        return bool(system_settings.get("device_user_busy_defer_enabled", True))
+    except Exception:  # noqa: BLE001 - 设置读取失败保持默认行为
+        return True
+
+
 # ---------------------------------------------------------------- HDC 主动调试租约
 def _purge_expired(now: float | None = None) -> None:
     stamp = time.monotonic() if now is None else now
@@ -233,6 +243,9 @@ def wake_defer(device: Any, user_id: int, star_bundle: str = "") -> tuple[int, s
             f"检测到主动 HDC 调试操作（{owner}）进行中，自动任务主动避让，延后 {wait_s} 秒后复查",
             "等待主动 HDC 调试结束…",
         )
+    # Gate 16A：管理员关闭「手机使用中自动避让」后直接跳过亮屏避让检查，照常执行任务
+    if not user_busy_defer_enabled():
+        return None
     state, detail = probe_device(device, star_bundle)
     if state != "user":
         return None

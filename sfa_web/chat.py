@@ -780,6 +780,38 @@ def delete_message(admin_user: dict[str, Any], msg_id: int) -> dict[str, Any]:
     return _message_dict(updated or row, admin_user)
 
 
+def clear_room(admin_user: dict[str, Any], room_key: str) -> dict[str, Any]:
+    """Gate 16A：管理员一键清空群聊全部历史消息。
+
+    仅管理员可调用；仅允许群聊（总群 global / 裂变小群 tree），防止误清私聊。
+    事务内删除该群消息与已读游标，并尽力清理关联媒体文件（清理异常不阻断主事务）。
+    """
+    if str(admin_user.get("role") or "") != "admin":
+        raise PermissionError("仅管理员可清空群消息")
+    key = str(room_key or "").strip()
+    kind, _target = parse_room(key)
+    if kind not in {"global", "tree"}:
+        raise ValueError("仅支持清空群聊消息")
+    rows = db.q("SELECT id, media_key, media_storage FROM chat_messages WHERE room_key = ?", (key,))
+    with db.tx() as conn:
+        conn.execute("DELETE FROM chat_messages WHERE room_key = ?", (key,))
+        conn.execute("DELETE FROM chat_read_state WHERE room_key = ?", (key,))
+    deleted_media = 0
+    for row in rows:
+        media_key = str(row.get("media_key") or "").strip()
+        if not media_key:
+            continue
+        try:
+            if _delete_media(media_key, str(row.get("media_storage") or "local")):
+                deleted_media += 1
+        except Exception:  # noqa: BLE001 - 单个媒体清理失败不阻断
+            pass
+    deleted_messages = len(rows)
+    db.audit("chat.clear_room", actor_type="user", actor_id=int(admin_user["id"]),
+             target=key[:80], detail=f"messages={deleted_messages} media={deleted_media}")
+    return {"room_key": key, "deleted_messages": deleted_messages, "deleted_media": deleted_media}
+
+
 def mark_read(user: dict[str, Any], room_key: str, last_id: int) -> int:
     """推进已读游标（只增不减）。"""
     if not can_access(user, room_key):

@@ -218,7 +218,7 @@ def test_settings_four_tabs_and_s3_drawer(client, helpers):
                    'id="a-s3-public-base-url"', 'id="btn-test-s3"', 'id="s3TestResult"',
                    'id="a-chat-retention-days"', 'id="a-chat-cleanup-interval-days"',
                    'id="btn-chat-cleanup"', 'id="chatCleanupResult"',
-                   'id="s3Summary"', 'id="s3Badge"', 'id="s3SecretHint"'):
+                   'id="s3Summary"', 'id="s3Badge"'):
         assert marker in html, f"设置页缺少 S3 控件 {marker}"
     for label in ("缤纷云（Bitiful）", "七牛云（Kodo）", "腾讯云（COS）", "阿里云（OSS）",
                   "Cloudflare R2", "自定义兼容 S3", "1 天", "3 天（默认）", "7 天", "30 天",

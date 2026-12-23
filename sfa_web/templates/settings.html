@@ -37,18 +37,15 @@
         </button>
       </div>
       <div class="drawer-body" id="accountBody" hidden>
-        <p class="settings-card-desc">修改登录邮箱不会解绑设备、不会改变隧道端口，正在运行的种植任务也不会中断。</p>
         <div class="settings-grid two">
           <div class="settings-field span2">
             <label for="u-current-email">当前登录邮箱</label>
             <input id="u-current-email" type="email" class="mono" value="{{ user.email }}" readonly>
-            <span class="tip">当前账号：{{ user.email }}（{{ '管理员' if is_admin else '普通用户' }} · 允许通道：{{ allowed_channel_label }}）</span>
           </div>
           <div class="settings-field">
             <label for="u-new-email">新登录邮箱</label>
             <input id="u-new-email" type="email" maxlength="254" placeholder="new@example.com"
                    autocomplete="off" spellcheck="false">
-            <span class="tip">将向该邮箱发送 6 位验证码</span>
           </div>
           <div class="settings-field">
             <label for="u-email-code">新邮箱验证码</label>
@@ -57,7 +54,6 @@
                      placeholder="6 位数字" class="mono" autocomplete="one-time-code">
               <button class="btn ghost" type="button" id="btn-email-code">发送验证码</button>
             </div>
-            <span class="tip" id="emailChangeHint">验证通过后立即生效，旧邮箱将收到安全变更提醒</span>
           </div>
         </div>
         <div class="settings-action-row">
@@ -66,19 +62,16 @@
         </div>
         {% if is_admin %}
         <div class="account-divider"></div>
-        <p class="settings-card-desc">管理员密码用于 <span class="mono">/admin</span> 独立登录页；普通用户仍使用邮箱验证码登录。</p>
         <div class="settings-grid two">
           <div class="settings-field">
             <label for="u-old-password">当前管理员密码</label>
             <input id="u-old-password" type="password" maxlength="128" placeholder="输入当前密码"
                    autocomplete="current-password" spellcheck="false">
-            <span class="tip">首次设置密码时可留空</span>
           </div>
           <div class="settings-field">
             <label for="u-new-password">新管理员密码</label>
             <input id="u-new-password" type="password" maxlength="128" placeholder="至少 8 位，含字母与数字"
                    autocomplete="new-password" spellcheck="false">
-            <span class="tip">修改后立即生效，重启容器不会被 .env 覆盖</span>
           </div>
         </div>
         <div class="settings-action-row">
@@ -133,58 +126,17 @@
           <label for="u-adb-host">调试地址</label>
           <input id="u-adb-host" type="text" maxlength="255" placeholder="127.0.0.1"
                  autocomplete="off" spellcheck="false">
-          <span class="tip">留空默认 127.0.0.1</span>
         </div>
         <div class="settings-field">
           <label for="u-adb-port">无线调试端口</label>
           <input id="u-adb-port" type="number" min="1024" max="65535" step="1"
                  placeholder="42555" class="mono">
-          <span class="tip">1024~65535</span>
         </div>
       </div>
-      </div>
-    </div>
-
-    {# 抽屉 ④ 后台保活与重连 #}
-    <div class="settings-card drawer" id="keepAliveCard" data-channel="{{ user_channel or '' }}" data-drawer="keepalive">
-      <div class="drawer-head" data-drawer-toggle="keepalive" role="button" tabindex="0"
-           aria-expanded="false" aria-controls="keepaliveBody">
-        <h3>后台保活与重连</h3>
-        <span class="drawer-summary" id="keepAliveSummary">与鸿蒙 App 设置页双向同步</span>
-        <span class="badge" id="keepAliveBadge">默认开启</span>
-        <button class="drawer-toggle" type="button" data-drawer-btn="keepalive" aria-expanded="false">
-          <span data-drawer-label="keepalive">编辑</span>
-          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
-          </svg>
-        </button>
-      </div>
-      <div class="drawer-body" id="keepaliveBody" hidden>
       <div class="settings-rows">
-        <div class="setting-row" data-frp-disabled="1">
-          <span class="setting-row-text">
-            <span class="setting-row-title">音频长任务保活</span>
-            <span class="setting-row-desc">维持后台音频会话，息屏不断连</span>
-          </span>
-          <label class="toggle" for="u-audio">
-            <input type="checkbox" id="u-audio">
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-        <div class="setting-row" data-frp-disabled="1">
-          <span class="setting-row-text">
-            <span class="setting-row-title">定位长任务保活</span>
-            <span class="setting-row-desc">仅模糊定位，不上报坐标</span>
-          </span>
-          <label class="toggle" for="u-location">
-            <input type="checkbox" id="u-location">
-            <span class="toggle-track"></span>
-          </label>
-        </div>
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">自动重连隧道</span>
-            <span class="setting-row-desc">断网后自动恢复连接</span>
           </span>
           <label class="toggle" for="u-reconnect">
             <input type="checkbox" id="u-reconnect">
@@ -192,8 +144,6 @@
           </label>
         </div>
       </div>
-      {# Gate 11B：通道 B（frp助手）不适用 App 内保活开关，提示用户在手机端 frp助手内开启 #}
-      <p class="hint frp-keepalive-hint" id="frpKeepAliveHint"{% if (user_channel or '') != 'frp' %} hidden{% endif %}>当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关</p>
       </div>
     </div>
 
@@ -217,7 +167,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">系统维护通知</span>
-            <span class="setting-row-desc">系统开启或结束维护时通知（默认开启）</span>
           </span>
           <label class="toggle" for="u-notify-maintenance">
             <input type="checkbox" id="u-notify-maintenance" checked>
@@ -227,7 +176,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">任务完成报告</span>
-            <span class="setting-row-desc">每轮种植/订单任务完成后的执行报告</span>
           </span>
           <label class="toggle" for="u-notify-task-report">
             <input type="checkbox" id="u-notify-task-report">
@@ -237,7 +185,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">隧道离线告警</span>
-            <span class="setting-row-desc">意外离线持续 ≥ 2 分钟时告警</span>
           </span>
           <label class="toggle" for="u-notify-tunnel-offline">
             <input type="checkbox" id="u-notify-tunnel-offline">
@@ -247,7 +194,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">隧道恢复上线</span>
-            <span class="setting-row-desc">离线后恢复上线时通知</span>
           </span>
           <label class="toggle" for="u-notify-tunnel-online">
             <input type="checkbox" id="u-notify-tunnel-online">
@@ -257,7 +203,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">任务异常告警</span>
-            <span class="setting-row-desc">任务异常或自愈进入退避时告警</span>
           </span>
           <label class="toggle" for="u-notify-task-error">
             <input type="checkbox" id="u-notify-task-error">
@@ -274,12 +219,10 @@
             <option value="hourly">每小时汇总 1 次</option>
             <option value="daily">每日汇总 1 次</option>
           </select>
-          <span class="tip" id="notifyFrequencyTip">即时发送，或按小时 / 每日汇总为一封邮件</span>
         </div>
         <div class="settings-field" id="notifyDailyTimeField" hidden>
           <label for="u-notify-daily-time">每日汇总时间</label>
           <input id="u-notify-daily-time" type="time" class="mono" value="21:00">
-          <span class="tip">每日汇总邮件的发送时间（默认 21:00）</span>
         </div>
         <div class="settings-field">
           <label for="u-notify-offline-seconds">离线告警阈值</label>
@@ -289,7 +232,6 @@
             <option value="120" selected>2 分钟（默认）</option>
             <option value="300">5 分钟</option>
           </select>
-          <span class="tip">隧道持续离线达到该时长才发送离线告警；未达阈值恢复时不发上线邮件</span>
         </div>
       </div>
       <p class="hint notify-smtp-hint" id="notifySmtpHint" hidden>管理员未配置 SMTP，开启后暂时无法收到通知邮件</p>
@@ -315,7 +257,6 @@
           <div class="setting-row">
             <span class="setting-row-text">
               <span class="setting-row-title">侧边栏显示「连接向导」</span>
-              <span class="setting-row-desc">已完成绑定后可关闭隐藏，需要换机或重绑时随时重新开启</span>
             </span>
             <label class="toggle" for="u-show-onboarding">
             <input type="checkbox" id="u-show-onboarding" checked>
@@ -325,7 +266,6 @@
         <div class="setting-row">
             <span class="setting-row-text">
               <span class="setting-row-title">侧边栏显示「使用手册」</span>
-              <span class="setting-row-desc">关闭后隐藏侧边栏入口；直接访问 /manual 或点击页脚仍可正常打开</span>
             </span>
             <label class="toggle" for="u-show-manual">
             <input type="checkbox" id="u-show-manual" checked>
@@ -356,117 +296,148 @@
         </button>
       </div>
       <div class="drawer-body" id="vlmBody" hidden>
-      <p class="settings-card-desc">主模型用于按需视觉定位与 AI 诊断；备用模型仅在主模型失效时自动兜底重试，原有主模型配置保持不变。</p>
-      <section class="vlm-part" id="vlmPrimaryPart" aria-label="主模型">
-        <h4 class="vlm-part-title">主模型</h4>
-        <div class="preset-row" role="group" aria-label="主模型厂商预设">
-          <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
-                  data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-          <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
-                  data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
-        </div>
-        <p class="preset-note" id="presetNote"></p>
-        <div class="settings-rows">
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">启用云端视觉 API</span>
-              <span class="setting-row-desc">开启后自动启用作物栏模型补定位</span>
-            </span>
+      <div class="vlm-cards" id="vlmCards">
+        <section class="vlm-card" id="vlmPrimaryCard" data-vlm-card="primary" aria-label="主模型">
+          <div class="vlm-card-head">
+            <div class="vlm-card-title-wrap">
+              <span class="vlm-card-role">主模型</span>
+              <span class="vlm-status" id="vlmPrimaryStatus" data-status="">
+                <i class="vlm-status-dot"></i><span class="vlm-status-text" id="vlmPrimaryStatusText">未测试</span>
+              </span>
+            </div>
             <label class="toggle" for="a-vlm-enabled">
               <input type="checkbox" id="a-vlm-enabled">
               <span class="toggle-track"></span>
             </label>
           </div>
-        </div>
-        <input type="hidden" id="a-vlm-provider" value="zhipu">
-        <div class="settings-grid vlm">
-          <div class="settings-field">
-            <label for="a-vlm-base">Base URL</label>
-            <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                   spellcheck="false" autocomplete="off">
-            <span class="tip">OpenAI 兼容接口地址</span>
+          <div class="vlm-card-model" id="vlmPrimaryModel">未配置</div>
+          <div class="vlm-card-url mono" id="vlmPrimaryBase">—</div>
+          <div class="vlm-card-actions">
+            <button class="btn ghost sm" type="button" id="btn-vlm-config-primary" data-vlm-edit="primary">配置</button>
+            <button class="btn ghost sm" type="button" id="btn-test-vlm" data-vlm-test="primary">测试连通性</button>
           </div>
-          <div class="settings-field">
-            <label for="a-vlm-model">Model</label>
-            <input id="a-vlm-model" type="text" placeholder="glm-4v-flash"
-                   spellcheck="false" autocomplete="off">
-            <span class="tip">支持图片输入的模型名</span>
-          </div>
-          <div class="settings-field">
-            <label for="a-vlm-key">API Key</label>
-            <input id="a-vlm-key" type="password" placeholder="留空保持不变"
-                   autocomplete="new-password" spellcheck="false">
-            <span class="tip" id="vlmKeyHint">尚未配置 API Key</span>
-          </div>
-          <div class="settings-field">
-            <label for="a-vlm-timeout">超时（秒）</label>
-            <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
-                   class="mono" placeholder="30">
-            <span class="tip">范围 5~120，默认 30</span>
-          </div>
-        </div>
-        <div class="settings-action-row">
-          <button class="btn ghost" type="button" id="btn-test-vlm">测试连通性</button>
-          <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
-          <span class="spacer"></span>
-          <span class="hint" id="systemSaveResult" role="status" aria-live="polite"></span>
-        </div>
-      </section>
+        </section>
 
-      {# Gate 14H：备用模型（主模型失效时自动兜底） #}
-      <section class="vlm-part" id="vlmFallbackPart" aria-label="备用模型">
-        <h4 class="vlm-part-title">备用模型<span class="vlm-part-tag">主模型失效时自动兜底</span></h4>
-        <div class="settings-rows">
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">启用备用模型自动兜底</span>
-              <span class="setting-row-desc">主模型超时 / 网络异常 / HTTP 4xx·5xx / 空结果时自动切换重试</span>
-            </span>
+        <section class="vlm-card" id="vlmFallbackCard" data-vlm-card="fallback" aria-label="备用模型">
+          <div class="vlm-card-head">
+            <div class="vlm-card-title-wrap">
+              <span class="vlm-card-role">备用模型</span>
+              <span class="vlm-card-tag">主模型失效兜底</span>
+              <span class="vlm-status" id="vlmFallbackStatus" data-status="">
+                <i class="vlm-status-dot"></i><span class="vlm-status-text" id="vlmFallbackStatusText">未测试</span>
+              </span>
+            </div>
             <label class="toggle" for="a-vlm-fb-enabled">
               <input type="checkbox" id="a-vlm-fb-enabled">
               <span class="toggle-track"></span>
             </label>
           </div>
-        </div>
-        <div class="preset-row" role="group" aria-label="备用模型厂商预设">
-          <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="zhipu"
-                  data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-          <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="openai"
-                  data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
-        </div>
-        <p class="preset-note" id="fbPresetNote"></p>
-        <input type="hidden" id="a-vlm-fb-provider" value="zhipu">
-        <div class="settings-grid vlm">
-          <div class="settings-field">
-            <label for="a-vlm-fb-base">Base URL</label>
-            <input id="a-vlm-fb-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                   spellcheck="false" autocomplete="off">
-            <span class="tip">备用模型 OpenAI 兼容接口地址</span>
+          <div class="vlm-card-model" id="vlmFallbackModel">未配置</div>
+          <div class="vlm-card-url mono" id="vlmFallbackBase">—</div>
+          <div class="vlm-card-actions">
+            <button class="btn ghost sm" type="button" id="btn-vlm-config-fallback" data-vlm-edit="fallback">配置</button>
+            <button class="btn ghost sm" type="button" id="btn-test-vlm-fb" data-vlm-test="fallback">测试连通性</button>
           </div>
-          <div class="settings-field">
-            <label for="a-vlm-fb-model">Model</label>
-            <input id="a-vlm-fb-model" type="text" placeholder="glm-4v-flash"
-                   spellcheck="false" autocomplete="off">
-            <span class="tip">主模型失效时改用的模型名</span>
-          </div>
-          <div class="settings-field">
-            <label for="a-vlm-fb-key">API Key</label>
-            <input id="a-vlm-fb-key" type="password" placeholder="留空保持不变"
-                   autocomplete="new-password" spellcheck="false">
-            <span class="tip" id="vlmFbKeyHint">尚未配置 API Key</span>
-          </div>
-          <div class="settings-field">
-            <label for="a-vlm-fb-timeout">超时（秒）</label>
-            <input id="a-vlm-fb-timeout" type="number" min="5" max="120" step="1"
-                   class="mono" placeholder="30">
-            <span class="tip">范围 5~120，默认 30</span>
+        </section>
+      </div>
+      </div>
+    </div>
+
+    {# Gate 16A：视觉模型配置弹窗（主/备共用，字段按角色切换显示） #}
+    <div class="modal-mask" id="vlmModal" hidden role="dialog" aria-modal="true" aria-labelledby="vlmModalTitle">
+      <div class="modal-card vlm-modal-card">
+        <div class="modal-head">
+          <h2 id="vlmModalTitle">配置视觉模型</h2>
+          <button class="modal-close" type="button" id="vlmModalClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <section class="vlm-form" id="vlmPrimaryPart" data-vlm-form="primary" aria-label="主模型配置">
+            <div class="preset-row" role="group" aria-label="主模型厂商预设">
+              <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
+                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
+              <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
+                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
+            </div>
+            <p class="preset-note" id="presetNote"></p>
+            <input type="hidden" id="a-vlm-provider" value="zhipu">
+            <div class="settings-grid two">
+              <div class="settings-field span2">
+                <label for="a-vlm-base">Base URL</label>
+                <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                       spellcheck="false" autocomplete="off">
+              </div>
+              <div class="settings-field span2">
+                <label for="a-vlm-model">模型</label>
+                <div class="vlm-model-row">
+                  <input id="a-vlm-model" type="text" list="vlmModelList" placeholder="glm-4v-flash"
+                         spellcheck="false" autocomplete="off">
+                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-primary"
+                          data-vlm-refresh="primary">刷新模型</button>
+                </div>
+                <datalist id="vlmModelList"></datalist>
+                <span class="hint vlm-model-hint" id="vlmModelsHint" role="status" aria-live="polite"></span>
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-key">API Key</label>
+                <input id="a-vlm-key" type="password" placeholder="输入 API Key"
+                       autocomplete="new-password" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-timeout">超时（秒）</label>
+                <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
+                       class="mono" placeholder="30">
+              </div>
+            </div>
+          </section>
+
+          <section class="vlm-form" id="vlmFallbackPart" data-vlm-form="fallback" aria-label="备用模型配置" hidden>
+            <div class="preset-row" role="group" aria-label="备用模型厂商预设">
+              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="zhipu"
+                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
+              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="openai"
+                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
+            </div>
+            <p class="preset-note" id="fbPresetNote"></p>
+            <input type="hidden" id="a-vlm-fb-provider" value="zhipu">
+            <div class="settings-grid two">
+              <div class="settings-field span2">
+                <label for="a-vlm-fb-base">Base URL</label>
+                <input id="a-vlm-fb-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
+                       spellcheck="false" autocomplete="off">
+              </div>
+              <div class="settings-field span2">
+                <label for="a-vlm-fb-model">模型</label>
+                <div class="vlm-model-row">
+                  <input id="a-vlm-fb-model" type="text" list="vlmFbModelList" placeholder="glm-4v-flash"
+                         spellcheck="false" autocomplete="off">
+                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-fallback"
+                          data-vlm-refresh="fallback">刷新模型</button>
+                </div>
+                <datalist id="vlmFbModelList"></datalist>
+                <span class="hint vlm-model-hint" id="vlmFbModelsHint" role="status" aria-live="polite"></span>
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-fb-key">API Key</label>
+                <input id="a-vlm-fb-key" type="password" placeholder="输入 API Key"
+                       autocomplete="new-password" spellcheck="false">
+              </div>
+              <div class="settings-field">
+                <label for="a-vlm-fb-timeout">超时（秒）</label>
+                <input id="a-vlm-fb-timeout" type="number" min="5" max="120" step="1"
+                       class="mono" placeholder="30">
+              </div>
+            </div>
+          </section>
+
+          <div class="vlm-modal-foot">
+            <button class="btn ghost" type="button" id="btn-vlm-modal-test">测试连通性</button>
+            <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
+            <span class="hint" id="vlmFbTestResult" role="status" aria-live="polite" hidden></span>
+            <span class="spacer"></span>
+            <button class="btn ghost" type="button" id="vlmModalCancel">取消</button>
+            <button class="btn primary" type="button" id="vlmModalSave">保存配置</button>
           </div>
         </div>
-        <div class="settings-action-row">
-          <button class="btn ghost" type="button" id="btn-test-vlm-fb">测试备用模型连通性</button>
-          <span class="hint" id="vlmFbTestResult" role="status" aria-live="polite"></span>
-        </div>
-      </section>
       </div>
     </div>
 
@@ -485,12 +456,10 @@
         </button>
       </div>
       <div class="drawer-body" id="smtpBody" hidden>
-      <p class="settings-card-desc">用于验证码与通知发信。</p>
       <div class="settings-rows">
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 SMTP 发信</span>
-            <span class="setting-row-desc">开启后走下方配置发信</span>
           </span>
           <label class="toggle" for="a-smtp-enabled">
             <input type="checkbox" id="a-smtp-enabled">
@@ -500,7 +469,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">使用 SSL/TLS</span>
-            <span class="setting-row-desc">默认 465 端口</span>
           </span>
           <label class="toggle" for="a-smtp-tls">
             <input type="checkbox" id="a-smtp-tls">
@@ -513,31 +481,26 @@
           <label for="a-smtp-host">SMTP 服务器</label>
           <input id="a-smtp-host" type="text" placeholder="smtp.example.com"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">发信服务主机名</span>
         </div>
         <div class="settings-field">
           <label for="a-smtp-port">端口</label>
           <input id="a-smtp-port" type="number" min="1" max="65535" step="1"
                  class="mono" placeholder="465">
-          <span class="tip">SSL 通常 465</span>
         </div>
         <div class="settings-field">
           <label for="a-smtp-user">用户名</label>
           <input id="a-smtp-user" type="text" placeholder="noreply@example.com"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">通常为完整邮箱地址</span>
         </div>
         <div class="settings-field span2">
           <label for="a-smtp-from">发件人地址</label>
           <input id="a-smtp-from" type="email" placeholder="noreply@example.com"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">收件人看到的发件邮箱</span>
         </div>
         <div class="settings-field span2">
           <label for="a-smtp-pass">密码 / 授权码</label>
-          <input id="a-smtp-pass" type="password" placeholder="留空保持不变"
+          <input id="a-smtp-pass" type="password" placeholder="输入密码或授权码"
                  autocomplete="new-password" spellcheck="false">
-          <span class="tip" id="smtpPassHint">尚未配置密码</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -568,7 +531,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">开放注册</span>
-            <span class="setting-row-desc">关闭后禁止新注册</span>
           </span>
           <label class="toggle" for="a-reg-enabled">
             <input type="checkbox" id="a-reg-enabled">
@@ -578,10 +540,18 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">注册需要邀请码</span>
-            <span class="setting-row-desc">注册必须填写有效邀请码</span>
           </span>
           <label class="toggle" for="a-invite-required">
             <input type="checkbox" id="a-invite-required">
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">手机使用中自动避让</span>
+          </span>
+          <label class="toggle" for="a-device-busy-defer-enabled">
+            <input type="checkbox" id="a-device-busy-defer-enabled" checked>
             <span class="toggle-track"></span>
           </label>
         </div>
@@ -591,19 +561,16 @@
           <label for="a-max-parallel">最大并发任务数（1~50）</label>
           <input id="a-max-parallel" type="number" min="1" max="50" step="1"
                  class="mono" placeholder="20">
-          <span class="tip">默认 20，实时生效</span>
         </div>
         <div class="settings-field">
           <label for="a-donate-url">赞赏码图片 URL</label>
           <input id="a-donate-url" type="url" placeholder="https://… 或 /static/…"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">留空则隐藏赞赏入口；自定义页脚可加 data-open-donate 元素触发弹窗</span>
         </div>
         <div class="settings-field">
           <label for="a-device-busy-defer">手机使用中避让间隔（30~1800 秒）</label>
           <input id="a-device-busy-defer" type="number" min="30" max="1800" step="1"
                  class="mono" placeholder="180">
-          <span class="tip">检测到用户正在使用手机时，自动任务延后复查的秒数（默认 180）</span>
         </div>
       </div>
       </div>
@@ -624,49 +591,41 @@
         </button>
       </div>
       <div class="drawer-body" id="agcBody" hidden>
-      <p class="settings-card-desc">用于通道 A「星空助手 App」按 UDID 自动登记设备并重签安装包；保存后立即生效，也兼容 <span class="mono">.env</span> 的 AGC_* 变量回显。</p>
       <div class="settings-grid two">
         <div class="settings-field">
           <label for="a-agc-client-id">Client ID</label>
           <input id="a-agc-client-id" type="text" placeholder="AGC Client ID"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">AGC Connect API 应用客户端 ID</span>
         </div>
         <div class="settings-field">
           <label for="a-agc-client-secret">Client Secret</label>
-          <input id="a-agc-client-secret" type="password" placeholder="留空保持不变"
+          <input id="a-agc-client-secret" type="password" placeholder="输入 Client Secret"
                  autocomplete="new-password" spellcheck="false">
-          <span class="tip" id="agcSecretHint">尚未配置 Client Secret</span>
         </div>
         <div class="settings-field">
           <label for="a-agc-app-id">App ID</label>
           <input id="a-agc-app-id" type="text" placeholder="AGC App ID"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">华为 AppGallery Connect 应用 ID</span>
         </div>
         <div class="settings-field">
           <label for="a-agc-profile-id">Profile ID</label>
           <input id="a-agc-profile-id" type="text" placeholder="Debug Profile ID"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">调试 Profile 标识</span>
         </div>
         <div class="settings-field span2">
           <label for="a-agc-resign-cmd">重签命令（AGC_RESIGN_CMD）</label>
           <input id="a-agc-resign-cmd" type="text" placeholder="例如 /opt/sfa/resign.sh"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">服务器上执行重签与版本库校验的固定命令</span>
         </div>
         <div class="settings-field">
           <label for="a-agc-api-base">API Base（可选）</label>
           <input id="a-agc-api-base" type="url" placeholder="https://connect-api.cloud.huawei.com/api"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">留空使用华为官方地址</span>
         </div>
         <div class="settings-field">
           <label for="a-agc-token-url">Token URL（可选）</label>
           <input id="a-agc-token-url" type="url" placeholder="https://connect-api.cloud.huawei.com/api/oauth2/v1/token"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">留空使用华为 Connect API 官方地址（JSON 提交）</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -695,12 +654,10 @@
         </button>
       </div>
       <div class="drawer-body" id="cfmonitorBody" hidden>
-      <p class="settings-card-desc">接入 CF-Server-Monitor 后，「服务状态」页实时监测将展示服务器负载 / 四网 Ping 双图与 CPU / 网络 / 负载 3 卡；未启用时无感回退原版界面。所有已登录用户共享只读代理，后端 30 秒缓存。</p>
       <div class="settings-rows">
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 CF-Server-Monitor 监控</span>
-            <span class="setting-row-desc">开启后所有登录用户的服务状态页展示监控图表</span>
           </span>
           <label class="toggle" for="a-cf-enabled">
             <input type="checkbox" id="a-cf-enabled">
@@ -713,25 +670,21 @@
           <label for="a-cf-base-url">监控站地址（Base URL）</label>
           <input id="a-cf-base-url" type="url" placeholder="https://monitor.example.com"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">CF-Server-Monitor 部署地址，以 http(s):// 开头</span>
         </div>
         <div class="settings-field span2">
           <label for="a-cf-server-id">节点 UUID（Server ID）</label>
           <input id="a-cf-server-id" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
                  spellcheck="false" autocomplete="off">
-          <span class="tip">目标服务器的节点标识（字母、数字与 . _ : -）</span>
         </div>
         <div class="settings-field">
           <label for="a-cf-app-password">App 访问密码（可选）</label>
-          <input id="a-cf-app-password" type="password" placeholder="留空保持不变"
+          <input id="a-cf-app-password" type="password" placeholder="可选"
                  autocomplete="new-password" spellcheck="false">
-          <span class="tip" id="cfPasswordHint">未配置访问密码（非空时以 X-App-Password 请求头发送）</span>
         </div>
         <div class="settings-field">
           <label for="a-cf-user-agent">自定义 UA（可选，用于通过 Cloudflare 安全规则）</label>
-          <input id="a-cf-user-agent" type="password" placeholder="留空沿用默认浏览器 UA"
+          <input id="a-cf-user-agent" type="password" placeholder="可选"
                  autocomplete="new-password" spellcheck="false" maxlength="128">
-          <span class="tip" id="cfUserAgentHint">未配置自定义 UA（将使用默认浏览器 UA）</span>
         </div>
         <div class="settings-field">
           <label for="a-cf-default-hours">默认时间窗</label>
@@ -742,7 +695,6 @@
             <option value="6">6小时</option>
             <option value="24">24小时</option>
           </select>
-          <span class="tip">服务状态页图表默认选中的时间范围</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -769,12 +721,10 @@
         </button>
       </div>
       <div class="drawer-body" id="s3Body" hidden>
-      <p class="settings-card-desc">聊天图片优先写入 S3 兼容对象存储；未启用或未配置完整时自动降级到本地目录 <span class="mono">/data/chat_media/</span>（读取走鉴权接口防盗链）。密钥使用 <span class="mono">.master.key</span> 加密存储，仅回显掩码。</p>
       <div class="settings-rows">
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用 S3 对象存储</span>
-            <span class="setting-row-desc">开启后聊天图片上传到对象存储，关闭时使用本地目录</span>
           </span>
           <label class="toggle" for="a-s3-enabled">
             <input type="checkbox" id="a-s3-enabled">
@@ -784,7 +734,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">Path-Style 寻址开关</span>
-            <span class="setting-row-desc">开启使用 endpoint/bucket/key；关闭使用 bucket.endpoint/key</span>
           </span>
           <label class="toggle" for="a-s3-path-style">
             <input type="checkbox" id="a-s3-path-style">
@@ -803,37 +752,30 @@
             <option value="r2">Cloudflare R2</option>
             <option value="custom">自定义兼容 S3</option>
           </select>
-          <span class="tip" id="s3ProviderNote">切换供应商自动回填 Endpoint 占位与推荐 Path-Style</span>
         </div>
         <div class="settings-field">
           <label for="a-s3-region">Region</label>
           <input id="a-s3-region" type="text" placeholder="cn-east-1" spellcheck="false" autocomplete="off">
-          <span class="tip">与对象存储服务区域一致（R2 填 auto）</span>
         </div>
         <div class="settings-field span2">
           <label for="a-s3-endpoint">Endpoint URL</label>
           <input id="a-s3-endpoint" type="url" placeholder="https://s3.bitiful.net" spellcheck="false" autocomplete="off">
-          <span class="tip">必须以 http(s):// 开头</span>
         </div>
         <div class="settings-field">
           <label for="a-s3-bucket">Bucket</label>
           <input id="a-s3-bucket" type="text" placeholder="my-bucket" spellcheck="false" autocomplete="off">
-          <span class="tip">存储桶名称</span>
         </div>
         <div class="settings-field">
           <label for="a-s3-access-key-id">Access Key ID</label>
           <input id="a-s3-access-key-id" type="text" placeholder="Access Key ID" spellcheck="false" autocomplete="off">
-          <span class="tip">对象存储访问密钥 ID</span>
         </div>
         <div class="settings-field">
           <label for="a-s3-secret-access-key">Secret Access Key</label>
-          <input id="a-s3-secret-access-key" type="password" placeholder="留空保持不变" autocomplete="new-password" spellcheck="false">
-          <span class="tip" id="s3SecretHint">尚未配置 Secret Access Key</span>
+          <input id="a-s3-secret-access-key" type="password" placeholder="输入 Secret Access Key" autocomplete="new-password" spellcheck="false">
         </div>
         <div class="settings-field">
           <label for="a-s3-public-base-url">自定义访问域名（可选）</label>
           <input id="a-s3-public-base-url" type="url" placeholder="https://cdn.example.com" spellcheck="false" autocomplete="off">
-          <span class="tip">用于拼接外链时使用（留空则不使用）</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -850,7 +792,6 @@
             <option value="7">7 天</option>
             <option value="30">30 天</option>
           </select>
-          <span class="tip">超过保留天数的消息与图片会被清理</span>
         </div>
         <div class="settings-field">
           <label for="a-chat-cleanup-interval-days">自动清理周期</label>
@@ -859,7 +800,6 @@
             <option value="3" selected>每 3 天（默认）</option>
             <option value="7">每 7 天</option>
           </select>
-          <span class="tip">后台定时任务按该周期自动清理过期记录与图片</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -884,12 +824,10 @@
         </button>
       </div>
       <div class="drawer-body" id="maintenanceBody" hidden>
-      <p class="settings-card-desc">开启后普通用户访问控制台将被引导至独立维护页、业务接口返回 503、隧道暂停接入并优雅暂停种植任务（保留期望状态，结束后自动恢复）；管理员账号可正常访问。</p>
       <div class="settings-rows">
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">启用系统维护模式</span>
-            <span class="setting-row-desc">开启后普通用户将被拦截到 /maintenance</span>
           </span>
           <label class="toggle" for="a-maint-enabled">
             <input type="checkbox" id="a-maint-enabled">
@@ -899,7 +837,6 @@
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">豁免管理员本人设备</span>
-            <span class="setting-row-desc">维护期间管理员账号与其隧道、任务不受影响</span>
           </span>
           <label class="toggle" for="a-maint-exempt">
             <input type="checkbox" id="a-maint-exempt" checked>
@@ -911,13 +848,11 @@
         <div class="settings-field">
           <label for="a-maint-resume-at">预计恢复时间（可选）</label>
           <input id="a-maint-resume-at" type="datetime-local">
-          <span class="tip">留空表示不显示预计恢复时间</span>
         </div>
         <div class="settings-field span2">
           <label for="a-maint-message">维护说明</label>
           <textarea id="a-maint-message" rows="3" maxlength="300"
                     placeholder="系统正在进行例行升级与维护，预计完成后自动恢复服务。"></textarea>
-          <span class="tip">展示在独立维护页与维护通知邮件中（留空使用默认文案）</span>
         </div>
       </div>
       <div class="settings-action-row">
@@ -943,7 +878,6 @@
         </button>
       </div>
       <div class="drawer-body" id="footerBody" hidden>
-        <p class="settings-card-desc">配置全站控制台页与公开页页脚（支持 HTML + CSS，保存时自动安全清洗）；留空即恢复默认「使用手册 · 免责声明 · 仅供个人使用」。</p>
         <div class="foot-warn" role="note">
           <span class="foot-warn-ico" aria-hidden="true">!</span>
           <div class="foot-warn-text">
@@ -980,31 +914,26 @@
         </button>
       </div>
       <div class="drawer-body" id="chatsafetyBody" hidden>
-        <p class="settings-card-desc">按用户维度限制发言与上传频率（管理员豁免），并在发图入库前做内容安全审核；违规图片不落盘、不上传 S3、不广播。</p>
         <div class="settings-grid three">
           <div class="settings-field">
             <label for="a-chat-rate-text10">每 10 秒最多发言（条）</label>
             <input id="a-chat-rate-text10" type="number" min="1" max="60" step="1"
                    class="mono" placeholder="5">
-            <span class="tip">滑动窗口限频，默认 5</span>
           </div>
           <div class="settings-field">
             <label for="a-chat-rate-textmin">每分钟最多发言（条）</label>
             <input id="a-chat-rate-textmin" type="number" min="1" max="200" step="1"
                    class="mono" placeholder="20">
-            <span class="tip">默认 20；短时间重复相同内容自动拦截</span>
           </div>
           <div class="settings-field">
             <label for="a-chat-rate-image">每分钟最多上传图片（张）</label>
             <input id="a-chat-rate-image" type="number" min="1" max="60" step="1"
                    class="mono" placeholder="5">
-            <span class="tip">默认 5</span>
           </div>
           <div class="settings-field">
             <label for="a-chat-image-maxmb">单张图片大小上限（MB）</label>
             <input id="a-chat-image-maxmb" type="number" min="1" max="10" step="1"
                    class="mono" placeholder="5">
-            <span class="tip">范围 1~10，默认 5；仅允许 JPG / PNG / WEBP / GIF</span>
           </div>
         </div>
 
@@ -1014,7 +943,6 @@
             <div class="setting-row">
               <span class="setting-row-text">
                 <span class="setting-row-title">启用敏感词过滤</span>
-                <span class="setting-row-desc">命中时拦截文本发言并提示「消息包含不合规内容，无法发送」，记录审计日志</span>
               </span>
               <label class="toggle" for="a-chat-sensitive">
                 <input type="checkbox" id="a-chat-sensitive" checked>
@@ -1026,7 +954,6 @@
             <label for="a-chat-sensitive-words">自定义敏感词库（每行一词）</label>
             <textarea id="a-chat-sensitive-words" rows="4" maxlength="4000" spellcheck="false"
                       placeholder="每行一个敏感词，例如：&#10;代开发票&#10;加我领福利"></textarea>
-            <span class="tip">内置精简基础违禁词始终生效，此处可追加自定义词库；行首 # 视为注释</span>
           </div>
         </section>
 
@@ -1036,7 +963,6 @@
             <div class="setting-row">
               <span class="setting-row-text">
                 <span class="setting-row-title">启用图片内容审核</span>
-                <span class="setting-row-desc">审核不通过的图片直接拒绝，不落盘 / 不上传 S3 / 不广播到会话</span>
               </span>
               <label class="toggle" for="a-chat-mod-enabled">
                 <input type="checkbox" id="a-chat-mod-enabled">
@@ -1051,7 +977,6 @@
                 <option value="vlm">模式 A · 复用已配置的视觉模型 API（推荐 · 零成本开箱即用）</option>
                 <option value="external">模式 B · 外部 NSFW / 内容审核 API</option>
               </select>
-              <span class="tip">模式 A 复用「视觉模型 API」主模型与主备兜底，输出 safe / reason</span>
             </div>
             <div class="settings-field">
               <label for="a-chat-mod-fail">审核异常兜底策略</label>
@@ -1059,7 +984,6 @@
                 <option value="block">保守拦截（审核超时 / 不可用时拒绝图片）</option>
                 <option value="allow">放行并记录审计日志</option>
               </select>
-              <span class="tip">外部接口超时或异常时的处理方式</span>
             </div>
           </div>
           <div class="settings-grid vlm">
@@ -1067,13 +991,11 @@
               <label for="a-chat-nsfw-base">外部审核接口 Base URL</label>
               <input id="a-chat-nsfw-base" type="url" placeholder="https://nsfw-api.example.com/moderate"
                      spellcheck="false" autocomplete="off">
-              <span class="tip">仅模式 B 使用；兼容 safe / nsfw / score 字段的审核接口</span>
             </div>
             <div class="settings-field">
               <label for="a-chat-nsfw-key">外部审核 API Key</label>
-              <input id="a-chat-nsfw-key" type="password" placeholder="留空保持不变"
+              <input id="a-chat-nsfw-key" type="password" placeholder="输入 API Key"
                      autocomplete="new-password" spellcheck="false">
-              <span class="tip" id="chatNsfwKeyHint">尚未配置 API Key</span>
             </div>
             <div class="settings-field">
               <label for="a-chat-nsfw-format">请求方式</label>
@@ -1081,13 +1003,11 @@
                 <option value="json">JSON（data URL 字段 image）</option>
                 <option value="multipart">multipart/form-data（文件字段 file）</option>
               </select>
-              <span class="tip">按第三方接口要求选择</span>
             </div>
             <div class="settings-field">
               <label for="a-chat-nsfw-threshold">风险阈值（0~1）</label>
               <input id="a-chat-nsfw-threshold" type="number" min="0" max="1" step="0.05"
                      class="mono" placeholder="0.60">
-              <span class="tip">score ≥ 阈值判定为不合规，默认 0.60</span>
             </div>
           </div>
           <div class="settings-action-row">

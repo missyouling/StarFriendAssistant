@@ -174,26 +174,26 @@ def test_settings_page_top_structure_and_no_big_heading(client, helpers):
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
     assert tabs == ["user"], tabs
     assert 'id="panelAdmin"' not in html and 'id="panelInvites"' not in html
-    # Gate 13B：用户设置 5 张手风琴折叠抽屉（账号与安全 / 专属邀请码 / 调试连接 / 后台保活与重连 / 邮件通知）
-    for head in ("账号与安全", "我的专属邀请码", "调试连接", "后台保活与重连", "邮件通知"):
+    # Gate 16A：用户设置 4 张手风琴折叠抽屉（账号与安全 / 专属邀请码 / 调试连接 / 邮件通知）
+    for head in ("账号与安全", "我的专属邀请码", "调试连接", "邮件通知"):
         assert head in html, f"用户设置缺少卡片 {head}"
+    assert "后台保活与重连" not in html
     # Gate 13B：删除「外观主题」冗余卡片（主题由右上角图标切换）
     assert "外观主题" not in html
     assert 'data-theme-card="orbital"' not in html
-    for name in ("account", "personal", "debug", "keepalive", "notify"):
+    for name in ("account", "personal", "debug", "notify"):
         assert f'data-drawer="{name}"' in html, f"用户设置缺少抽屉 {name}"
         assert f'id="{name}Body" hidden' in html, f"{name} 抽屉必须默认折叠"
-    # Gate 12B/13C：8 个水平设置行 Toggle（3 保活/重连 + 系统维护通知 + 4 邮件通知 + 界面显示）
+    # Gate 16A：用户设置 Toggle（自动重连隧道移入调试连接 + 5 邮件通知 + 2 界面显示）
     rows = re.findall(r'<label class="toggle" for="(u-[a-z0-9-]+)"', html)
     assert rows == [
-        "u-audio", "u-location", "u-reconnect",
+        "u-reconnect",
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
         "u-show-onboarding", "u-show-manual",
     ], rows
-    # Gate 14I：新增「侧边栏显示『使用手册』」开关（共 10 个用户开关）
-    assert html.count('class="toggle"') == 10
+    assert html.count('class="toggle"') == 8
 
 
 def test_settings_page_admin_tabs_and_cards(client, helpers):
@@ -213,20 +213,20 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     # + 系统维护模式开关 / 豁免管理员设备（共 19 个 Toggle Switch）
     toggle_rows = re.findall(r'<label class="toggle" for="([a-z0-9-]+)"', html)
     assert toggle_rows == [
-        "u-audio", "u-location", "u-reconnect",
+        "u-reconnect",
         "u-notify-maintenance",
         "u-notify-task-report", "u-notify-tunnel-offline",
         "u-notify-tunnel-online", "u-notify-task-error",
         "u-show-onboarding", "u-show-manual",
         "a-vlm-enabled", "a-vlm-fb-enabled", "a-smtp-enabled", "a-smtp-tls",
-        "a-reg-enabled", "a-invite-required", "a-cf-enabled",
+        "a-reg-enabled", "a-invite-required", "a-device-busy-defer-enabled", "a-cf-enabled",
         "a-s3-enabled", "a-s3-path-style",
         "a-maint-enabled", "a-maint-exempt",
         # Gate 14I：聊天安全与内容审核（敏感词开关 + 图片审核开关）
         "a-chat-sensitive", "a-chat-mod-enabled",
     ], toggle_rows
-    # Gate 14H：备用视觉模型开关（20 个）；Gate 14I：使用手册开关 + 敏感词开关 + 图片审核开关（共 23 个）
-    assert html.count('class="toggle"') == 23
+    # Gate 16A：用户 8 个 + 系统设置 14 个 = 22 个 Toggle Switch
+    assert html.count('class="toggle"') == 22
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

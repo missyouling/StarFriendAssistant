@@ -367,11 +367,12 @@ def test_settings_frp_keepalive_disabled_and_debug_tooltip(client, helpers):
                 follow_redirects=False)
     html = client.get("/app/settings").text
     assert 'data-channel="frp"' in html
-    assert "当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关" in html
+    # Gate 16A：Web 端不再展示 App 专属保活开关（API 字段与 App 同步逻辑保留）
+    assert "后台保活与重连" not in html and 'id="u-audio"' not in html
+    assert "当前使用 frp助手，请直接在手机端 frp助手内开启自带的长音频或虚拟定位保活开关" not in html
     js = _static("settings.js")
-    for token in ("applyChannelAdaptation", "channel === 'frp'", "el.disabled = isFrp",
-                  "u-audio", "u-location"):
-        assert token in js, f"settings.js 缺少 frp 保活适配 {token}"
+    for token in ("paintUserSummaries", "u-reconnect"):
+        assert token in js, f"settings.js 缺少用户设置逻辑 {token}"
     # Gate 14G：调试连接标题的冗余 ? 提示已移除，说明信息仅保留下方字段副文案
     assert '<h3>调试连接</h3>' in html
     assert 'class="q"' not in html

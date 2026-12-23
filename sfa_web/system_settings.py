@@ -98,6 +98,15 @@ DEFAULTS: dict[str, Any] = {
     "custom_footer_text": "",
     # Gate 14I：手机使用中自动任务避让复查间隔（秒，30~1800，默认 180）
     "device_user_busy_defer_seconds": 180,
+    # Gate 16A：手机使用中自动避让总开关（默认开启；关闭后跳过亮屏避让检查直接执行任务）
+    "device_user_busy_defer_enabled": True,
+    # Gate 16A：视觉模型最近一次连通性测试状态（仅由测试接口内部写入，不接受外部 PATCH）
+    "vlm_last_status": "",
+    "vlm_last_latency_ms": "",
+    "vlm_last_tested_at": "",
+    "vision_fallback_last_status": "",
+    "vision_fallback_last_latency_ms": "",
+    "vision_fallback_last_tested_at": "",
     # Gate 14I：聊天防刷屏 / 上传校验 / 内容安全（默认值即安全兜底）
     "chat_rate_text_10s": 5,
     "chat_rate_text_min": 20,
@@ -145,7 +154,7 @@ def normalize_cf_hours(value: Any) -> str:
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
              "cf_monitor_enabled", "s3_enabled", "s3_path_style",
              "maintenance_enabled", "maintenance_exempt_admin_device",
-             "vision_fallback_enabled",
+             "vision_fallback_enabled", "device_user_busy_defer_enabled",
              "chat_sensitive_enabled", "chat_image_moderation_enabled"}
 INT_RANGES: dict[str, tuple[int, int]] = {
     "vlm_timeout": (5, 120),
@@ -159,7 +168,9 @@ INT_RANGES: dict[str, tuple[int, int]] = {
     "max_parallel_tasks": (1, 50),
 }
 # Gate 13B：由服务端自动写入、不接受外部直接提交的字段
-INTERNAL_KEYS = {"agc_verified_at"}
+INTERNAL_KEYS = {"agc_verified_at", "vlm_last_status", "vlm_last_latency_ms",
+                 "vlm_last_tested_at", "vision_fallback_last_status",
+                 "vision_fallback_last_latency_ms", "vision_fallback_last_tested_at"}
 # Gate 14B：S3 供应商预设键（与 s3_storage.PROVIDER_PRESETS 保持一致）
 S3_PROVIDERS = ("bitiful", "qiniu", "cos", "oss", "r2", "custom")
 # 修改这些 AGC 关键凭据时清零 agc_verified_at（需重新测试/查询 Profile 后才可开通道 A 邀请码）
@@ -337,6 +348,18 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
     safe["vision_fallback_has_api_key"] = bool(fb_key)
     safe["vision_fallback_api_key_masked"] = mask_secret(fb_key)
     safe["vision_fallback_ready"] = vision_fallback_endpoint() is not None
+    # Gate 16A：视觉模型最近一次测试状态（整数化便于前端直接展示状态灯）
+    for _prefix in ("vlm", "vision_fallback"):
+        _status = str(eff.get(_prefix + "_last_status") or "").strip().lower()
+        safe[_prefix + "_last_status"] = _status if _status in {"ok", "error"} else ""
+        try:
+            safe[_prefix + "_last_latency_ms"] = int(eff.get(_prefix + "_last_latency_ms") or 0)
+        except (TypeError, ValueError):
+            safe[_prefix + "_last_latency_ms"] = 0
+        try:
+            safe[_prefix + "_last_tested_at"] = int(eff.get(_prefix + "_last_tested_at") or 0)
+        except (TypeError, ValueError):
+            safe[_prefix + "_last_tested_at"] = 0
     # Gate 12A：AGC 是否已配置（DB 或 .env 五项齐全）
     from . import agc_signing
 
@@ -586,6 +609,53 @@ def registration_policy() -> dict[str, bool]:
         "registration_enabled": bool(eff.get("registration_enabled")),
         "invite_required": bool(eff.get("invite_required")),
     }
+
+
+def vision_role_config(role: str) -> dict[str, Any]:
+    """Gate 16A：读取指定角色视觉模型的当前配置（primary 兼容 .env 回退，密钥为解密后明文）。"""
+    eff = effective()
+    if str(role or "").strip().lower() == "fallback":
+        return {
+            "role": "fallback",
+            "provider": str(eff.get("vision_fallback_provider") or "zhipu"),
+            "base_url": str(eff.get("vision_fallback_base_url") or "").strip(),
+            "api_key": str(eff.get("vision_fallback_api_key") or "").strip(),
+            "model": str(eff.get("vision_fallback_model") or "").strip(),
+            "timeout": int(eff.get("vision_fallback_timeout") or 30),
+            "enabled": bool(eff.get("vision_fallback_enabled")),
+        }
+    return {
+        "role": "primary",
+        "provider": str(eff.get("vlm_provider") or "zhipu"),
+        "base_url": resolved("vlm_base_url"),
+        "api_key": resolved("vlm_api_key"),
+        "model": resolved("vlm_model"),
+        "timeout": int(eff.get("vlm_timeout") or 30),
+        "enabled": bool(eff.get("vlm_enabled")),
+    }
+
+
+def record_vision_test(role: str, ok: bool, latency_ms: int) -> None:
+    """Gate 16A：持久化视觉模型最近一次连通性测试状态与延迟（刷新页面后卡片状态灯可复现）。"""
+    fallback = str(role or "").strip().lower() == "fallback"
+    prefix = "vision_fallback_" if fallback else "vlm_"
+    stamp = db.now()
+    pairs = (
+        (prefix + "last_status", "ok" if ok else "error"),
+        (prefix + "last_latency_ms", str(max(0, int(latency_ms or 0)))),
+        (prefix + "last_tested_at", str(stamp)),
+    )
+    with db.tx() as conn:
+        for key, value in pairs:
+            if key not in DEFAULTS:
+                continue
+            conn.execute(
+                "INSERT INTO system_settings(key, value, updated_by, updated_at)"
+                " VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
+                " value = excluded.value, updated_by = excluded.updated_by,"
+                " updated_at = excluded.updated_at",
+                (key, value, "system", stamp),
+            )
 
 
 def vision_fallback_endpoint() -> dict[str, Any] | None:
