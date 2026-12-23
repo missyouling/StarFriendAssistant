@@ -155,9 +155,10 @@ def test_members_online_first_with_flags(env, client):
 
     mem = viewer.get(f"/api/v1/chat/rooms/{GLOBAL}/members").json()
     assert mem["ok"] is True
-    # 无人在线：管理员优先，其余按 user_id 稳定
-    assert [m["user_id"] for m in mem["members"]] == [admin_id, u1, u2]
-    assert all(m["online"] is False and m["is_online"] is False for m in mem["members"])
+    # Gate 16C：总群启用智能助手时，星空小助手（user_id=0）固定置顶；其余管理员优先、按 user_id 稳定
+    assert mem["members"][0]["user_id"] == 0 and mem["members"][0]["is_bot"] is True
+    assert [m["user_id"] for m in mem["members"]] == [0, admin_id, u1, u2]
+    assert all(m["online"] is False and m["is_online"] is False for m in mem["members"][1:])
     for key in ("user_id", "nickname", "is_admin", "avatar_hue", "avatar_initial", "avatar_seed"):
         assert key in mem["members"][0]
 
@@ -166,23 +167,23 @@ def test_members_online_first_with_flags(env, client):
         assert _recv(ws)["type"] == "hello"
         mem = viewer.get(f"/api/v1/chat/rooms/{GLOBAL}/members").json()
         ids = [m["user_id"] for m in mem["members"]]
-        assert ids[0] == u1 and mem["members"][0]["online"] is True
-        assert mem["members"][0]["is_online"] is True
-        assert ids[1:] == [admin_id, u2]
-        assert all(m["online"] is False for m in mem["members"][1:])
+        assert ids[0] == 0 and ids[1] == u1 and mem["members"][1]["online"] is True
+        assert mem["members"][1]["is_online"] is True
+        assert ids[2:] == [admin_id, u2]
+        assert all(m["online"] is False for m in mem["members"][2:])
 
         # 管理员也上线 → 在线组内管理员优先
         with admin.websocket_connect("/ws/chat") as ws_admin:
             assert _recv(ws_admin)["type"] == "hello"
             mem2 = viewer.get(f"/api/v1/chat/rooms/{GLOBAL}/members").json()
             ids2 = [m["user_id"] for m in mem2["members"]]
-            assert ids2 == [admin_id, u1, u2]
-            assert mem2["members"][0]["online"] is True and mem2["members"][1]["online"] is True
-            assert mem2["members"][2]["online"] is False
+            assert ids2 == [0, admin_id, u1, u2]
+            assert mem2["members"][1]["online"] is True and mem2["members"][2]["online"] is True
+            assert mem2["members"][3]["online"] is False
 
     # 全部下线后恢复默认顺序
     mem3 = viewer.get(f"/api/v1/chat/rooms/{GLOBAL}/members").json()
-    assert [m["user_id"] for m in mem3["members"]] == [admin_id, u1, u2]
+    assert [m["user_id"] for m in mem3["members"]] == [0, admin_id, u1, u2]
 
 
 # ================================================================ 4) 已读未读跨端同步
@@ -407,8 +408,8 @@ def test_harmony_chat_files_and_keepalive_isolation():
         assert token in notifier, f"ChatNotifier.ets 缺少 {token}"
     # 版本硬约束
     app = json.loads((root / "sfa_harmony" / "AppScope" / "app.json5").read_text(encoding="utf-8"))
-    assert app["app"]["versionName"] == "0.2.24"
-    assert app["app"]["versionCode"] == 1000025
+    assert app["app"]["versionName"] == "0.2.25"
+    assert app["app"]["versionCode"] == 1000026
     # 底部导航聊天图标为纯 fill SVG
     svg = (root / "sfa_harmony" / "entry" / "src" / "main" / "resources" / "base" / "media"
            / "ic_chat.svg").read_text(encoding="utf-8")

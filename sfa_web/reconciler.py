@@ -132,6 +132,10 @@ def _try_resume(user_id: int, tasks: Any = None, *, reason: str = "timer") -> bo
         time.sleep(jitter)
     try:
         options = snapshot_config(user_id)
+        crop_name = str(options.get("custom_name") or options.get("crop") or "").strip()
+        if not crop_name:
+            # Gate 16C：空作物防呆 —— 不自动唤醒手机进游戏
+            return False
         manager.start(user_id, options)
         record_success(user_id)
         try:

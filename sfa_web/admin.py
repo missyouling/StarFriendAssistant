@@ -312,40 +312,96 @@ def reset_password_by_code(email: str, code: str, new_password: str) -> int:
     return int(row["id"])
 
 
-def ensure_default_admin() -> bool:
-    """Gate 13B：首次启动或数据库无管理员密码时，用 .env 的 ADMIN_EMAIL / ADMIN_PASSWORD 初始化。
+def is_initial_admin(user: dict | None) -> bool:
+    """Gate 16C：是否初始管理员（role=admin 且 is_initial_admin=1）。"""
+    if not user:
+        return False
+    return (str(user.get("role") or "") == "admin"
+            and int(user.get("is_initial_admin") or 0) == 1)
 
-    数据库已有管理员密码时**绝不被 .env 覆盖**（管理员在用户设置改邮箱或密码后数据库优先）。
+
+def grant_admin(user_id: int, *, actor_id: int = 0) -> dict:
+    """Gate 16C：管理员授权其他正常用户成为管理员（拥有全部管理员权限）。"""
+    from . import moderation
+
+    uid = int(user_id)
+    row = db.q1("SELECT * FROM users WHERE id = ?", (uid,))
+    if not row:
+        raise ValueError("用户不存在")
+    if str(row.get("status") or "") != "active":
+        raise ValueError("仅可授权正常状态用户为管理员")
+    if moderation.is_banned(row):
+        raise ValueError("被封禁账号不可授权为管理员")
+    if str(row.get("role") or "") == "admin":
+        return {"user": dict(row), "changed": False, "msg": "该用户已是管理员"}
+    db.ex(
+        "UPDATE users SET role = 'admin', allowed_channel = 'any', is_initial_admin = 0"
+        " WHERE id = ?", (uid,),
+    )
+    db.audit("user.grant_admin", actor_type="user", actor_id=int(actor_id or 0),
+             target=str(uid), detail="role=admin")
+    updated = db.q1("SELECT * FROM users WHERE id = ?", (uid,)) or row
+    return {"user": dict(updated), "changed": True, "msg": "已授权为管理员"}
+
+
+def revoke_admin(user_id: int, *, actor_id: int = 0) -> dict:
+    """Gate 16C：仅初始管理员可撤销已授权管理员的管理员身份。"""
+    uid = int(user_id)
+    row = db.q1("SELECT * FROM users WHERE id = ?", (uid,))
+    if not row:
+        raise ValueError("用户不存在")
+    if str(row.get("role") or "") != "admin":
+        raise ValueError("该用户不是管理员")
+    if int(row.get("is_initial_admin") or 0) == 1:
+        raise PermissionError("初始管理员不可被降级或撤销管理员身份")
+    actor = db.q1("SELECT * FROM users WHERE id = ?", (int(actor_id or 0),))
+    if not is_initial_admin(actor):
+        raise PermissionError("仅初始管理员可撤销其他管理员的管理员身份")
+    db.ex(
+        "UPDATE users SET role = 'user', is_initial_admin = 0, allowed_channel = 'any'"
+        " WHERE id = ?", (uid,),
+    )
+    db.audit("user.revoke_admin", actor_type="user", actor_id=int(actor_id or 0),
+             target=str(uid), detail="role=user")
+    updated = db.q1("SELECT * FROM users WHERE id = ?", (uid,)) or row
+    return {"user": dict(updated), "changed": True, "msg": "已撤销管理员身份"}
+
+
+def ensure_default_admin() -> bool:
+    """Gate 13B / 16C：启动初始化仅以数据库 role / is_initial_admin 为准。
+
+    - 数据库已有管理员（role=admin）时**绝不按 .env 的 ADMIN_EMAIL 覆盖或重置**，
+      管理员换绑邮箱后身份完整保留；
+    - 仅当数据库完全没有管理员时，才用 .env 的 ADMIN_EMAIL / ADMIN_PASSWORD 引导
+      创建初始管理员（is_initial_admin=1）。
     返回是否新建/初始化了管理员。
     """
     cfg = config.get()
+    existing_admin = db.q1("SELECT * FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    if existing_admin:
+        if not db.q1("SELECT 1 FROM users WHERE role = 'admin' AND is_initial_admin = 1 LIMIT 1"):
+            db.ex("UPDATE users SET is_initial_admin = 1 WHERE id = ?", (existing_admin["id"],))
+        return False
     email = security.normalize_email(cfg.admin_email)
     password = str(cfg.admin_password or "")
     if not email or not password:
         return False
-    row = db.q1("SELECT * FROM users WHERE role = 'admin' AND password_hash != '' LIMIT 1")
-    if row:
-        return False
     existing = db.q1("SELECT * FROM users WHERE email = ?", (email,))
     stamp = db.now()
-    if existing:
-        from . import nicknames
-
-        if str(existing.get("role") or "") != "admin":
-            db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', password_hash = ?,"
-                  " nickname = ? WHERE id = ?",
-                  (security.hash_password(password), nicknames.ADMIN_NICKNAME, existing["id"]))
-        else:
-            db.ex("UPDATE users SET password_hash = ?, nickname = ? WHERE id = ?",
-                  (security.hash_password(password), nicknames.ADMIN_NICKNAME, existing["id"]))
-        return True
     from . import nicknames
 
+    if existing:
+        db.ex(
+            "UPDATE users SET role = 'admin', is_initial_admin = 1, allowed_channel = 'any',"
+            " password_hash = ?, nickname = ? WHERE id = ?",
+            (security.hash_password(password), nicknames.ADMIN_NICKNAME, existing["id"]),
+        )
+        return True
     db.ex(
-        "INSERT INTO users(email, role, status, disclaimer_version, disclaimer_at,"
-        " disclaimer_accepted_at, active_channel, allowed_channel, password_hash, nickname,"
-        " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (email, "admin", "active", cfg.disclaimer_version, stamp, stamp, "", "any",
+        "INSERT INTO users(email, role, is_initial_admin, status, disclaimer_version,"
+        " disclaimer_at, disclaimer_accepted_at, active_channel, allowed_channel,"
+        " password_hash, nickname, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (email, "admin", 1, "active", cfg.disclaimer_version, stamp, stamp, "", "any",
          security.hash_password(password), nicknames.ADMIN_NICKNAME, stamp),
     )
     return True
@@ -412,10 +468,8 @@ def _cmd_grant_admin(args: argparse.Namespace) -> int:
     if not row:
         print("用户不存在", file=sys.stderr)
         return 1
-    from . import nicknames
-
-    db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', nickname = ? WHERE id = ?",
-          (nicknames.ADMIN_NICKNAME, row["id"]))
+    db.ex("UPDATE users SET role = 'admin', allowed_channel = 'any', is_initial_admin = 0"
+          " WHERE id = ?", (row["id"],))
     print(f"{args.email} 已设为管理员")
     return 0
 

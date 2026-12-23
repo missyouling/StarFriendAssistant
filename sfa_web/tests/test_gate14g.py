@@ -334,7 +334,7 @@ def test_web_switch_rows_no_label_whole_row_and_no_question_icons():
 def test_harmony_v0_2_19_status_settings_and_logs():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     # Gate 14I：升版 v0.2.21 (1000022)
-    assert app["versionName"] == "0.2.24" and app["versionCode"] == 1000025
+    assert app["versionName"] == "0.2.25" and app["versionCode"] == 1000026
     assert app["bundleName"] == "com.mozuiapp.sfa"
 
     connect = _text(ETS / "view" / "ConnectTab.ets")

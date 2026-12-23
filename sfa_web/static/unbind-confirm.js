@@ -37,11 +37,16 @@
   function open(form) {
     pending = form;
     var rebind = form.hasAttribute('data-confirm-rebind');
+    var boundChannel = form.getAttribute('data-channel') || '';
     if (titleEl) { titleEl.textContent = rebind ? '重新扫码绑定' : defaultTitle; }
     if (textEl) {
-      textEl.textContent = rebind
-        ? '将立即作废旧手机凭证并生成新的绑定二维码，扫码后旧连接失效、自动种植暂停，是否继续？'
-        : defaultText;
+      if (rebind && boundChannel === 'frp') {
+        textEl.textContent = '当前已绑定「通道 B · frp助手」，切换到「通道 A · 星空助手」将先解绑原通道并中断现有隧道，确认继续吗？';
+      } else if (rebind) {
+        textEl.textContent = '将立即作废旧手机凭证并生成新的绑定二维码，扫码后旧连接失效、自动种植暂停，是否继续？';
+      } else {
+        textEl.textContent = defaultText;
+      }
     }
     if (btnConfirm) { btnConfirm.textContent = rebind ? '确认重新绑定' : defaultConfirm; }
     modal.hidden = false;

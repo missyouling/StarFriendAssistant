@@ -49,6 +49,10 @@ MUTE_REASON_TAGS: tuple[str, ...] = ("刷屏灌水", "不当言论", "广告引�
 MUTE_MAX_REASON = 120
 
 
+class AdminProtectionError(PermissionError, ValueError):
+    """Gate 16C：管理员分级保护（403）—— 初始管理员不可降级 / 封禁 / 删除等。"""
+
+
 def _now(now: int | None = None) -> int:
     return db.now() if now is None else int(now)
 
@@ -294,7 +298,9 @@ def ban_user(user_id: int, *, days: int, reason: str, actor_id: int = 0,
     if not row:
         raise ValueError("用户不存在")
     if str(row.get("role") or "") == "admin":
-        raise ValueError("禁止封禁管理员账号")
+        if int(row.get("is_initial_admin") or 0) == 1:
+            raise AdminProtectionError("初始管理员不可被封禁")
+        raise AdminProtectionError("禁止封禁管理员账号")
     try:
         duration = int(days)
     except (TypeError, ValueError) as exc:
@@ -417,9 +423,14 @@ def delete_user(user_id: int, *, actor_id: int = 0, now: int | None = None) -> d
     if not row:
         raise ValueError("用户不存在")
     if str(row.get("role") or "") == "admin":
+        if int(row.get("is_initial_admin") or 0) == 1:
+            raise AdminProtectionError("初始管理员不可被删除")
         if int(actor_id or 0) == uid:
-            raise ValueError("禁止删除管理员自身")
-        raise ValueError("禁止删除管理员账号")
+            raise AdminProtectionError("禁止删除管理员自身")
+        actor = db.q1("SELECT * FROM users WHERE id = ?", (int(actor_id or 0),))
+        if not (actor and str(actor.get("role") or "") == "admin"
+                and int(actor.get("is_initial_admin") or 0) == 1):
+            raise AdminProtectionError("仅初始管理员可删除已授权的管理员账号")
     moment = _now(now)
     linked = _stop_user_activity(uid)
     email = str(row.get("email") or "").lower()

@@ -16,6 +16,22 @@
     if (text) { el.hidden = false; }
   }
 
+  var CHANNEL_LABELS = { app: '通道 A · 星空助手', frp: '通道 B · frp助手' };
+
+  /* Gate 16C：绑定的通道（data-bound=1 时有效；存量 bound 且 channel 为空按通道 A 处理） */
+  function boundChannel() {
+    var root = $('onboardingRoot');
+    if (!root || root.getAttribute('data-bound') !== '1') { return ''; }
+    var ch = root.getAttribute('data-channel') || '';
+    return ch === 'frp' ? 'frp' : 'app';
+  }
+
+  function switchMessage(target) {
+    var cur = boundChannel();
+    return '当前已绑定「' + (CHANNEL_LABELS[cur] || cur) + '」，切换到「' +
+      (CHANNEL_LABELS[target] || target) + '」将先解绑原通道并中断现有隧道，确认继续吗？';
+  }
+
   function postJson(path, body) {
     return fetch(path, {
       method: 'POST',
@@ -199,6 +215,20 @@
   }
 
   function sendUdid(value, confirmSwitch) {
+    // Gate 16C：已绑定通道 B 时前端先弹 Apple 风格换绑二次确认，确认后才携带 confirm_switch=true
+    if (!confirmSwitch && boundChannel() && boundChannel() !== 'app') {
+      var askSwitch = function () { sendUdid(value, true); };
+      if (window.SfaConfirm) {
+        window.SfaConfirm.open({
+          title: '换绑接入通道',
+          message: switchMessage('app'),
+          okText: '确认换绑',
+          danger: true,
+          onConfirm: askSwitch
+        });
+        return;
+      }
+    }
     setHint(udidHint, '正在提交…', '');
     if (btnSubmit) { btnSubmit.disabled = true; }
     postJson('/api/v1/onboarding/udid', { udid: value, confirm_switch: !!confirmSwitch })
@@ -214,9 +244,9 @@
           var goSwitch = function () { sendUdid(value, true); };
           if (window.SfaConfirm) {
             window.SfaConfirm.open({
-              title: '切换接入通道',
-              message: '切换通道将使原客户端（frp助手）立即离线，需要重新接入，确认切换吗？',
-              okText: '确认切换',
+              title: '换绑接入通道',
+              message: b.msg || '当前已绑定「通道 B · frp助手」，切换到「通道 A · 星空助手」将先解绑原通道并中断现有隧道，确认继续吗？',
+              okText: '确认换绑',
               danger: true,
               onConfirm: goSwitch
             });
@@ -257,6 +287,20 @@
   var btnReset = $('btnFrpReset');
 
   function fetchToml(confirmSwitch) {
+    // Gate 16C：已绑定通道 A 时前端先弹换绑二次确认，确认后才携带 confirm_switch=true
+    if (!confirmSwitch && boundChannel() && boundChannel() !== 'frp') {
+      var askToml = function () { fetchToml(true); };
+      if (window.SfaConfirm) {
+        window.SfaConfirm.open({
+          title: '换绑接入通道',
+          message: switchMessage('frp'),
+          okText: '确认换绑',
+          danger: true,
+          onConfirm: askToml
+        });
+        return;
+      }
+    }
     var port = Number(portInput && portInput.value);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       setHint(frpHint, '端口需为 1024~65535 的整数', 'err');
@@ -282,9 +326,9 @@
           var goToml = function () { fetchToml(true); };
           if (window.SfaConfirm) {
             window.SfaConfirm.open({
-              title: '切换接入通道',
-              message: '切换通道将使原客户端（星空助手 App）立即离线并吊销旧凭证，确认切换吗？',
-              okText: '确认切换',
+              title: '换绑接入通道',
+              message: d.msg || '当前已绑定「通道 A · 星空助手」，切换到「通道 B · frp助手」将先解绑原通道并中断现有隧道，确认继续吗？',
+              okText: '确认换绑',
               danger: true,
               onConfirm: goToml
             });

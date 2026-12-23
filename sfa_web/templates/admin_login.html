@@ -43,7 +43,8 @@
         <div class="auth-field">
           <label class="auth-label" for="adminPassword">密码</label>
           <input class="auth-input" id="adminPassword" name="password" type="password" required
-                 maxlength="128" placeholder="请输入管理员密码" autocomplete="current-password">
+                 maxlength="128" placeholder="请输入管理员密码" autocomplete="current-password"
+                 data-pwd-eye-src="admin">
         </div>
         <button class="auth-submit" type="submit" id="btnAdminLogin">登录管理后台</button>
       </form>
@@ -72,7 +73,8 @@
         <div class="auth-field">
           <label class="auth-label" for="forgotNewPassword">新密码</label>
           <input class="auth-input" id="forgotNewPassword" name="new_password" type="password" required
-                 minlength="8" maxlength="128" placeholder="至少 8 位，含字母与数字" autocomplete="new-password">
+                 minlength="8" maxlength="128" placeholder="至少 8 位，含字母与数字" autocomplete="new-password"
+                 data-pwd-eye-src="admin">
         </div>
         <button class="auth-submit" type="submit" id="btnAdminReset">重置密码并登录</button>
       </form>
@@ -85,6 +87,7 @@
 </div>
 
 <script src="/static/admin-auth.js?v={{ asset_ver }}"></script>
+<script src="/static/password-eye.js?v={{ asset_ver }}"></script>
 <script src="/static/cosmos.js?v={{ asset_ver }}"></script>
 </body>
 </html>

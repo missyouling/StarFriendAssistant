@@ -382,6 +382,17 @@
 
   /* ---------------------------------------------------------------- 动作 */
   function toggleRun() {
+    if (!running) {
+      // Gate 16C：空作物防呆 —— 未选择循环作物前先前端拦截，不发起启动请求
+      var form = readForm();
+      var chosen = String(form.crop || '').trim();
+      var customName = String(form.custom_name || '').trim();
+      if (!customName && (!chosen || chosen === customLabel)) {
+        toast('请先选择循环作物后再启动', 'err');
+        if ($('f-crop')) { $('f-crop').focus(); }
+        return;
+      }
+    }
     if (!running && !tunnelOnline) {
       toast('请先在「服务状态」页确认隧道在线，在线后才能开始种植', 'err');
       applyGate();

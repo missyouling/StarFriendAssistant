@@ -222,19 +222,16 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
             invite_allowed = str((invite_row or {})["allowed_channel"] or "any") if invite_row else "any"
             if invite_allowed in {"app", "frp"}:
                 allowed_channel = invite_allowed
-        role = "admin" if email in cfg.admin_emails else "user"
-        if role == "admin":
-            allowed_channel = "any"
+        # Gate 16C：管理员身份彻底与邮箱解耦 —— 注册一律普通用户，管理员只由数据库
+        # role / is_initial_admin 授权（初始管理员 / 用户管理授权），绝不按 .env 邮箱绑定。
+        role = "user"
         stamp = db.now()
-        # Gate 14A：新用户自动生成唯一古诗文昵称（管理员固定「星空管理员」）
+        # Gate 14A：新用户自动生成唯一古诗文昵称
         taken = {
             str(r[0]) for r in conn.execute(
                 "SELECT nickname FROM users WHERE nickname != ''").fetchall()
         }
-        if role == "admin":
-            nickname = nicknames.ADMIN_NICKNAME
-        else:
-            nickname = nicknames.pick_nickname(f"u:{email}:{stamp}", taken)
+        nickname = nicknames.pick_nickname(f"u:{email}:{stamp}", taken)
         user_id = conn.execute(
             "INSERT INTO users(email, role, disclaimer_version, disclaimer_at,"
             " disclaimer_accepted_at, allowed_channel, nickname, created_at)"

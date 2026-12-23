@@ -22,7 +22,8 @@ DEFAULTS: dict[str, Any] = {
     "device_batch": True,
     "auto_open": True,
     "auto_recover": True,
-    "close_star_after_planting": False,
+    # Gate 16C：默认开启「等待时关闭星空」，避免新用户/换绑后一直停在元服务亮屏不熄屏
+    "close_star_after_planting": True,
     "slow_mode": False,
     # Gate 8F：重新开放 4.3 KB 超轻量线性分类器（180 维权重 + 毫秒级、零内存压力），
     # 在满作物遮挡导致原生检测不确定时补识别地块，减少 15/16 抖动。
@@ -105,7 +106,7 @@ def runner_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
         "device_batch": cfg.get("device_batch", True),
         "auto_open": cfg.get("auto_open", True),
         "auto_recover": cfg.get("auto_recover", True),
-        "close_star_after_planting": cfg.get("close_star_after_planting", False),
+        "close_star_after_planting": cfg.get("close_star_after_planting", True),
         "slow_mode": cfg.get("slow_mode", False),
         "grid_model_beta": cfg.get("grid_model_beta", True),
         "cloud_vlm_assist": cfg.get("cloud_vlm_assist", True),

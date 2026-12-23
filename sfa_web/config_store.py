@@ -59,13 +59,47 @@ def _row_to_record(row) -> ConfigRecord:
     )
 
 
+def _inherit_from_user(conn, device_id: int, module: str):
+    """Gate 16C：设备解绑/重绑后新设备自动继承该用户最近一次保存的模块配置。
+
+    种植参数按用户持久化：换绑只把运行态 desired_running 置 0，绝不清空用户已保存的
+    循环作物 / 时长 / 各项开关。首次读取新设备配置时从同账号历史设备复制最近一行。
+    """
+    owner = conn.execute(
+        "SELECT user_id FROM devices WHERE id = ?", (device_id,),
+    ).fetchone()
+    if not owner:
+        return None
+    prev = conn.execute(
+        "SELECT dc.* FROM device_config dc JOIN devices d ON d.id = dc.device_id"
+        " WHERE d.user_id = ? AND dc.module = ? AND dc.device_id != ?"
+        " ORDER BY dc.updated_at DESC, dc.id DESC LIMIT 1",
+        (int(owner["user_id"]), module, device_id),
+    ).fetchone()
+    if prev is None:
+        return None
+    conn.execute(
+        "INSERT OR IGNORE INTO device_config"
+        " (device_id, module, value_json, revision, updated_by, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (device_id, module, prev["value_json"], int(prev["revision"] or 1),
+         prev["updated_by"], int(prev["updated_at"] or 0)),
+    )
+    return conn.execute(
+        "SELECT * FROM device_config WHERE device_id = ? AND module = ?",
+        (device_id, module),
+    ).fetchone()
+
+
 def get(device_id: int, module: str, default: dict[str, Any] | None = None) -> ConfigRecord:
-    """读配置；不存在时返回 revision=0 的默认值（不落库）。"""
+    """读配置；新设备无行时自动继承同账号历史设备配置（用户级持久化）；仍无则返回默认值。"""
     with db.tx() as conn:
         row = conn.execute(
             "SELECT * FROM device_config WHERE device_id = ? AND module = ?",
             (device_id, module),
         ).fetchone()
+        if row is None:
+            row = _inherit_from_user(conn, device_id, module)
     if row is None:
         return ConfigRecord(
             module=module, value=dict(default or {}), revision=0,
@@ -94,6 +128,9 @@ def put(device_id: int, module: str, value: dict[str, Any], *,
             "SELECT * FROM device_config WHERE device_id = ? AND module = ?",
             (device_id, module),
         ).fetchone()
+        if row is None:
+            # Gate 16C：写入新设备配置前先继承该用户历史配置，避免换绑后清空种植参数
+            row = _inherit_from_user(conn, device_id, module)
         current_revision = int(row["revision"]) if row else 0
         if (expected_revision is not None and expected_revision != current_revision
                 and not win_on_conflict):

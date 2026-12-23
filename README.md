@@ -83,7 +83,6 @@ StarFriendAssistant/
 ├─ sfa_harmony/                 鸿蒙原生 App（ArkUI / ArkTS + Go frpc 桥接）
 │  └─ entry/src/main/ets/       pages（Index）、view（ConnectTab / SettingsPage / LogsTab 等）、
 │                               service（TunnelBridge / TunnelWatchdog / ApiClient / Credential …）、model
-├─ sfa_android/                 Android 侧历史兼容工程（非主链路）
 ├─ deploy/                      deploy.sh（VPS 热部署）、frps.toml、frps.toml.example、resign_hap.sh
 ├─ docs/                        DESIGN_SYSTEM.md（Apple 设计规范）、manual/、sfa-web-plan.md
 ├─ tools/                       headless（无头验收脚本）、icon、phone

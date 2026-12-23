@@ -321,7 +321,8 @@
         if (accSummary) { accSummary.textContent = d.account.email || ''; }
         var accBadge = $('accountBadge');
         if (accBadge) {
-          accBadge.textContent = d.account.is_admin ? '管理员' : '普通用户';
+          accBadge.textContent = d.account.is_initial_admin ? '初始管理员'
+            : (d.account.is_admin ? '管理员' : '普通用户');
           accBadge.className = 'badge ' + (d.account.is_admin ? 'gold' : '');
         }
       }
@@ -522,16 +523,48 @@
     }
     var pwdBtn = $('btn-password-change');
     var pwdResult = $('passwordChangeResult');
+    var confirmPwdInput = $('u-confirm-password');
+    function syncPasswordMatch() {
+      var newPwd = $('u-new-password') ? $('u-new-password').value : '';
+      var confirmPwd = confirmPwdInput ? confirmPwdInput.value : '';
+      if (pwdBtn) {
+        var mismatch = !!confirmPwd && !!newPwd && newPwd !== confirmPwd;
+        pwdBtn.disabled = mismatch;
+        if (mismatch) {
+          setHint(pwdResult, '两次输入的新密码不一致', 'err');
+          if (pwdResult) { pwdResult.classList.add('pwd-mismatch'); }
+          return false;
+        }
+        if (pwdResult) { pwdResult.classList.remove('pwd-mismatch'); }
+        if (confirmPwd && newPwd === confirmPwd) {
+          setHint(pwdResult, '两次输入一致', 'ok');
+        } else if (pwdResult && pwdResult.textContent === '两次输入的新密码不一致') {
+          setHint(pwdResult, '', '');
+        }
+      }
+      return true;
+    }
+    ['u-new-password', 'u-confirm-password'].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.addEventListener('input', syncPasswordMatch); }
+    });
     if (pwdBtn) {
       pwdBtn.addEventListener('click', function () {
         var oldPwd = $('u-old-password') ? $('u-old-password').value : '';
         var newPwd = $('u-new-password') ? $('u-new-password').value : '';
+        var confirmPwd = confirmPwdInput ? confirmPwdInput.value : '';
         if (!newPwd) {
           setHint(pwdResult, '请填写新管理员密码', 'err');
           return;
         }
+        if (confirmPwd && confirmPwd !== newPwd) {
+          setHint(pwdResult, '两次输入的新密码不一致', 'err');
+          if (pwdResult) { pwdResult.classList.add('pwd-mismatch'); }
+          if (pwdBtn) { pwdBtn.disabled = true; }
+          return;
+        }
         pwdBtn.disabled = true;
-        api('/api/v1/settings/user/password', { method: 'POST', body: { old_password: oldPwd, new_password: newPwd } }).then(function (r) {
+        api('/api/v1/settings/user/password', { method: 'POST', body: { old_password: oldPwd, new_password: newPwd, confirm_password: confirmPwd } }).then(function (r) {
           pwdBtn.disabled = false;
           var d = r.body || {};
           if (!d.ok) {
@@ -541,6 +574,7 @@
           setHint(pwdResult, d.msg || '管理员密码已更新', 'ok');
           if ($('u-old-password')) { $('u-old-password').value = ''; }
           if ($('u-new-password')) { $('u-new-password').value = ''; }
+          if (confirmPwdInput) { confirmPwdInput.value = ''; }
           flashStatus('管理员密码已更新', 'ok');
         }).catch(function () {
           pwdBtn.disabled = false;

@@ -87,6 +87,7 @@
   var root = $('usersRoot');
   if (!root) { return; }
   var meId = Number(root.getAttribute('data-me-id') || 0);
+  var viewerInitial = root.getAttribute('data-me-initial') === '1';
 
   var state = {
     filter: 'all',
@@ -163,7 +164,7 @@
     } else if (!item.banned) {
       parts.push('<span class="badge">离线</span>');
     }
-    if (item.is_admin) { parts.push('<span class="badge gold">管理员</span>'); }
+    if (item.is_admin) { parts.push('<span class="badge gold">' + (item.is_initial_admin ? '初始管理员' : '管理员') + '</span>'); }
     return parts.join('');
   }
 
@@ -231,8 +232,14 @@
     var canBan = !item.banned && !item.is_admin;
     var canUnban = !!item.banned;
     var canChat = !isSelf;
-    // Gate 14D：管理员自身不显示删除项；普通用户（含已封禁）显示「删除用户」危险操作
-    var canDelete = !item.is_admin && !isSelf;
+    // Gate 16C：初始管理员不可被任何人降级 / 封禁 / 删除；仅初始管理员可撤销/删除授权管理员
+    var canGrant = !item.is_admin && !item.banned && !isSelf;
+    var canRevoke = !!item.is_admin && !item.is_initial_admin && viewerInitial && !isSelf;
+    var canDelete = (!item.is_admin && !isSelf) || (!!item.is_admin && !item.is_initial_admin && viewerInitial && !isSelf);
+    var grantBtn = menu.querySelector('[data-menu-action="grant-admin"]');
+    var revokeBtn = menu.querySelector('[data-menu-action="revoke-admin"]');
+    if (grantBtn) { grantBtn.hidden = !canGrant; }
+    if (revokeBtn) { revokeBtn.hidden = !canRevoke; }
     if (banBtn) { banBtn.hidden = !canBan; }
     if (unbanBtn) { unbanBtn.hidden = !canUnban; }
     if (delBtn) { delBtn.hidden = !canDelete; }
@@ -269,6 +276,9 @@
             '</td></tr>';
         }
         return;
+      }
+      if (d.viewer && typeof d.viewer.is_initial_admin !== 'undefined') {
+        viewerInitial = !!d.viewer.is_initial_admin;
       }
       state.items = d.items || [];
       state.tree = d.tree || [];
@@ -308,7 +318,7 @@
         dots +
         avatarImg(node.avatar_seed, node.nickname || node.email) +
         '<span class="node-tree-name">' + esc(node.nickname || '未命名') + '</span>' +
-        (node.is_admin ? '<span class="node-admin-mark">管理员</span>' : '') +
+        (node.is_admin ? '<span class="node-admin-mark">' + (node.is_initial_admin ? '初始管理员' : '管理员') + '</span>' : '') +
         badge +
       '</button>' +
       (children ? '<div class="node-tree-children">' + children + '</div>' : '') +
@@ -400,7 +410,7 @@
       parts.push('<a class="btn ghost sm" href="/app/chat?dm=' + encodeURIComponent(user.id) + '">发起聊天</a>');
     }
     if (user.is_admin) {
-      parts.push('<span class="hint">管理员账号不可封禁</span>');
+      parts.push('<span class="hint">' + (user.is_initial_admin ? '初始管理员不可降级或封禁' : '管理员账号不可封禁') + '</span>');
     } else if (ban.banned) {
       parts.push('<button class="btn primary-solid sm" type="button" data-drawer-unban="' + user.id + '">启封</button>');
     } else {
@@ -427,7 +437,7 @@
     html += '<div class="ud-identity-top">' +
       avatarImg(user.avatar_seed, user.nickname || user.email, 'ud-avatar') +
       '<div class="ud-ident-row">' +
-        '<span class="badge ' + (user.is_admin ? 'gold' : '') + '">' + (user.is_admin ? '管理员' : '普通用户') + '</span>' +
+        '<span class="badge ' + (user.is_admin ? 'gold' : '') + '">' + (user.is_admin ? (user.is_initial_admin ? '初始管理员' : '管理员') : '普通用户') + '</span>' +
         clientBadge(client.channel, client.label) +
         (d.online ? '<span class="badge online"><span class="dot"></span>在线</span>' : '<span class="badge">离线</span>') +
         (ban.banned ? '<span class="badge danger">已封禁' + (ban.permanent ? ' · 永久' : '') + '</span>' : '') +
@@ -696,6 +706,62 @@
     }
   }
 
+  function grantAdmin(userId, item) {
+    var name = item ? ((item.nickname || '未命名') + ' · ' + (item.email || '')) : ('用户 #' + userId);
+    var doGrant = function () {
+      return api('/api/v1/admin/users/' + encodeURIComponent(userId) + '/grant-admin', {
+        method: 'POST', body: {}
+      }).then(function (r) {
+        var d = r.body || {};
+        if (!d.ok) {
+          if (window.SfaToast) { window.SfaToast('授权失败：' + (d.msg || d.detail || ('HTTP ' + r.status))); }
+          return;
+        }
+        if (window.SfaToast) { window.SfaToast('已授权为管理员'); }
+        return refreshAfterMutation(userId);
+      }).catch(function () {
+        if (window.SfaToast) { window.SfaToast('网络异常，授权未完成'); }
+      });
+    };
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '授权管理员',
+        message: '确认将「' + name + '」授权为管理员？授权后将拥有系统设置、邀请码、用户管理、禁言/封禁、清空群消息等全部管理员权限。',
+        okText: '确认授权',
+        danger: false,
+        onConfirm: doGrant
+      });
+    } else { doGrant(); }
+  }
+
+  function revokeAdmin(userId, item) {
+    var name = item ? ((item.nickname || '未命名') + ' · ' + (item.email || '')) : ('用户 #' + userId);
+    var doRevoke = function () {
+      return api('/api/v1/admin/users/' + encodeURIComponent(userId) + '/revoke-admin', {
+        method: 'POST', body: {}
+      }).then(function (r) {
+        var d = r.body || {};
+        if (!d.ok) {
+          if (window.SfaToast) { window.SfaToast('撤销失败：' + (d.msg || d.detail || ('HTTP ' + r.status))); }
+          return;
+        }
+        if (window.SfaToast) { window.SfaToast('已撤销管理员身份'); }
+        return refreshAfterMutation(userId);
+      }).catch(function () {
+        if (window.SfaToast) { window.SfaToast('网络异常，撤销未完成'); }
+      });
+    };
+    if (window.SfaConfirm) {
+      window.SfaConfirm.open({
+        title: '撤销管理员身份',
+        message: '确认撤销「' + name + '」的管理员身份？撤销后该账号将失去全部管理员权限，仅保留普通用户功能。',
+        okText: '确认撤销',
+        danger: true,
+        onConfirm: doRevoke
+      });
+    } else { doRevoke(); }
+  }
+
   function deleteUser(userId, item) {
     var name = item ? ((item.nickname || '未命名') + ' · ' + (item.email || '')) : ('用户 #' + userId);
     var doDelete = function () {
@@ -863,6 +929,8 @@
         closeActionMenu();
         if (action === 'ban') { openBanModal(item); }
         else if (action === 'unban') { unbanUser(id, item); }
+        else if (action === 'grant-admin') { grantAdmin(id, item); }
+        else if (action === 'revoke-admin') { revokeAdmin(id, item); }
         else if (action === 'delete') { deleteUser(id, item); }
       });
     }

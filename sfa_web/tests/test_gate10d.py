@@ -76,13 +76,17 @@ def test_link_status_exposes_active_channel(client, helpers):
     client.cookies.clear()
     body = client.get("/api/v1/link/status", headers=headers).json()
     assert "channel" in body and body["channel"] in ("", "app", "frp")
-    # 网页切到通道 B（frp）：tunnel_token 轮换，channel 变为 frp，App 据此熔断
-    toml = client.get("/api/v1/link/frp-toml?local_port=42555&confirm_switch=true", headers=headers)
+    # Gate 16C：网页切到通道 B（frp）原子解绑旧通道（旧设备令牌失效），Web 会话读取 channel=frp
+    helpers.login_as(client, "g10d-chan@example.com")
+    toml = client.get("/api/v1/link/frp-toml?local_port=42555&confirm_switch=true")
     assert toml.status_code == 200, toml.text
-    assert client.get("/api/v1/link/status", headers=headers).json()["channel"] == "frp"
-    body2 = client.get("/api/v1/link/status", headers=headers).json()
+    body2 = client.get("/api/v1/link/status").json()
     assert body2["channel"] == "frp"
     assert body2["online"] is False
+    # 旧设备令牌已随旧通道解绑失效
+    client.cookies.clear()
+    stale = client.get("/api/v1/link/status", headers=headers)
+    assert stale.status_code == 401
 
 
 # ================================================================ 2) TunnelWatchdog 源码静态校验

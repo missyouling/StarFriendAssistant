@@ -324,7 +324,7 @@ def test_delete_user_cascade_logout_and_admin_protection(client, helpers):
     # 禁止删除管理员自身 / 其他管理员
     admin_client = _client_as(client.app, "g14d-del-admin@example.com")
     self_del = admin_client.delete(f"/api/v1/admin/users/{admin_id}")
-    assert self_del.status_code == 400 and "管理员" in self_del.json()["msg"]
+    assert self_del.status_code == 403 and "管理员" in self_del.json()["msg"]
     # 测试端口池仅 3 个端口（admin/owner/child 已占满），另一管理员直接落库
     taken = {r["nickname"] for r in db.q("SELECT nickname FROM users")}
     other_nick = nicknames.pick_nickname("g14d-del-admin2@example.com", taken)
@@ -334,7 +334,7 @@ def test_delete_user_cascade_logout_and_admin_protection(client, helpers):
         " VALUES ('g14d-del-admin2@example.com', 'admin', 'active', ?, ?, ?, '', 'any', ?, ?)",
         ("2026-12-15", db.now(), db.now(), other_nick, db.now())))
     other_del = admin_client.delete(f"/api/v1/admin/users/{other_id}")
-    assert other_del.status_code == 400 and "管理员" in other_del.json()["msg"]
+    assert other_del.status_code == 403 and "管理员" in other_del.json()["msg"]
     # 不存在用户返回 400；普通用户无权调用
     assert admin_client.delete("/api/v1/admin/users/999999").status_code == 400
     normal = _client_as(client.app, "g14d-del-child@example.com")

@@ -842,3 +842,15 @@ body.banned-body { overflow: hidden; }
   flex: 0 0 auto;
 }
 .auth-about-arrow { color: #2997FF; font-size: 13px; }
+
+
+/* Gate 16C：密码输入框 Apple 风格矢量眼睛显隐 */
+.pwd-eye-wrap { position: relative; display: block; width: 100%; }
+.pwd-eye-wrap > input { width: 100%; padding-right: 40px !important; box-sizing: border-box; }
+.pwd-eye-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  border: 0; background: transparent; color: var(--label-tertiary, #6E6E73); cursor: pointer;
+  border-radius: 980px; padding: 0; }
+.pwd-eye-btn:hover { background: var(--ctrl-bg-hover, rgba(0,0,0,0.06)); color: var(--label, #1D1D1F); }
+.pwd-eye-btn.on { color: var(--accent, #0066CC); }
+.pwd-eye-btn:focus-visible { outline: 2px solid var(--focus-ring, #0071E3); outline-offset: 1px; }

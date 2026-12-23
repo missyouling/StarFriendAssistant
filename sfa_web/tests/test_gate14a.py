@@ -278,7 +278,7 @@ def test_ban_durations_permanent_and_expiry_auto_unban(env, client, helpers, mon
     admin_id = helpers.user_id("g14a-dur-admin@example.com")
     self_ban = client.post(f"/api/v1/admin/users/{admin_id}/ban",
                            json={"days": 1, "reason": "x"})
-    assert self_ban.status_code == 400 and "管理员" in self_ban.json()["msg"]
+    assert self_ban.status_code == 403 and "管理员" in self_ban.json()["msg"]
     with pytest.raises(ValueError):
         moderation.ban_user(admin_id, days=1, reason="x")
     # 普通用户无权调用封禁 / 用户管理接口

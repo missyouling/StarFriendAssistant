@@ -58,6 +58,10 @@ VERIFY_TIMEOUT_SECONDS = 60.0
 # 命令超时）不等于「安装包校验不一致」。自动重连最多 3 次，每次间隔 1–2 秒并 echo ok 确认。
 RECONNECT_ATTEMPTS = 3
 RECONNECT_INTERVAL_SECONDS = 1.2
+# Gate 16C：推送升级前首次 tconn 遇到 `[Fail]Connect failed`（隧道刚重建尚未就绪）时，
+# 自动短间隔（1.5s）重试 1~2 次再判定失败，修复「首次点击升级无反应」。
+CONNECT_RETRY_ATTEMPTS = 2
+CONNECT_RETRY_INTERVAL_SECONDS = 1.5
 _CONNECT_HINTS = (
     "need connect-key",
     "device not founded",
@@ -221,24 +225,40 @@ def _ensure_connected(port: int, runner: Callable[..., Any],
     为什么每次都要做：容器重启后 hdc server 是新进程，之前的 tconn 会话全部丢失，
     直接 `-t 127.0.0.1:<port> shell ...` 会报 need connect-key。tconn 本身幂等，
     已连接时返回 `[Info]Target is connected, repeat operation`。
+
+    Gate 16C：隧道刚重建时首次 tconn 可能瞬态返回 `[Fail]Connect failed`，
+    这里自动短间隔（1.5s）探活重试最多 2 次；仍失败返回明确可读的中文错误。
     """
     target = f"127.0.0.1:{port}"
-    try:
-        res = runner(["tconn", target], timeout=15.0)
-    except Exception as exc:  # noqa: BLE001 - 连接异常要如实回传
-        return False, f"tconn {target} 异常：{type(exc).__name__}: {exc}"
-    text = _combined(res)
-    if res.returncode != 0 or _looks_error(text):
-        return False, f"tconn {target} 失败：{_snippet(text) or f'returncode={res.returncode}'}"
-    try:
-        listed = runner(["list", "targets"], timeout=15.0)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"hdc list targets 异常：{type(exc).__name__}: {exc}"
-    targets = _combined(listed)
-    if target not in targets:
-        return False, f"hdc 目标列表中未出现 {target}（当前：{_snippet(targets) or '空'}）"
-    _log(logger, f"hdc 目标已就绪：{target}")
-    return True, ""
+    attempts = max(1, int(CONNECT_RETRY_ATTEMPTS) + 1)
+    last_err = ""
+    for attempt in range(attempts):
+        if attempt > 0:
+            _log(logger, f"hdc 连接尚未就绪，{CONNECT_RETRY_INTERVAL_SECONDS:.1f}s 后重试 "
+                         f"tconn（{attempt}/{attempts - 1}）")
+            time.sleep(CONNECT_RETRY_INTERVAL_SECONDS)
+        try:
+            res = runner(["tconn", target], timeout=15.0)
+        except Exception as exc:  # noqa: BLE001 - 连接异常要如实回传并允许重试
+            last_err = f"tconn {target} 异常：{type(exc).__name__}: {exc}"
+            continue
+        text = _combined(res)
+        if res.returncode != 0 or _looks_error(text):
+            last_err = f"tconn {target} 失败：{_snippet(text) or f'returncode={res.returncode}'}"
+            continue
+        try:
+            listed = runner(["list", "targets"], timeout=15.0)
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"hdc list targets 异常：{type(exc).__name__}: {exc}"
+            continue
+        targets = _combined(listed)
+        if target not in targets:
+            last_err = f"hdc 目标列表中未出现 {target}（当前：{_snippet(targets) or '空'}）"
+            continue
+        _log(logger, f"hdc 目标已就绪：{target}")
+        return True, ""
+    return False, (f"手机端 hdc 连接未就绪（已自动重试 {attempts - 1} 次）：{last_err}"
+                   "；请确认手机端星空助手/隧道运行正常后重试")
 
 
 def check_preconditions(*, user_id: int, task: dict[str, Any] | None) -> dict[str, Any]:

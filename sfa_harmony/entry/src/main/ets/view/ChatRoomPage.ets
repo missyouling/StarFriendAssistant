@@ -98,6 +98,9 @@ export struct ChatRoomPage {
   @State private emojiOpen: boolean = false;
   @State private membersOpen: boolean = false;
   @State private members: ChatMember[] = [];
+  /** Gate 16C：输入 @ 弹出的成员选择列表（置顶星空小助手）。 */
+  @State private mentionOpen: boolean = false;
+  @State private mentionQuery: string = '';
   @State private card: ChatCard | null = null;
   @State private cardVisible: boolean = false;
   @State private newCount: number = 0;
@@ -185,6 +188,8 @@ export struct ChatRoomPage {
     this.membersOpen = false;
     this.cardVisible = false;
     this.members = [];
+    this.mentionOpen = false;
+    this.mentionQuery = '';
     this.syncMute();
     ChatService.setActiveRoom(roomKey);
     try {
@@ -199,6 +204,10 @@ export struct ChatRoomPage {
       this.nearBottom = true;
       this.scrollToBottom();
       this.markReadLatest();
+      // Gate 16C：群聊会话打开即预取成员列表（@ 提及候选 / 群成员抽屉顶部含星空小助手）
+      if (this.roomKind !== 'dm') {
+        this.loadMembers();
+      }
     } catch (error) {
       if (this.alive && this.loadedRoom === roomKey) {
         this.loading = false;
@@ -417,6 +426,64 @@ export struct ChatRoomPage {
         this.sending = false;
       }
     }
+  }
+
+  /** Gate 16C：输入 @ 时实时刷新候选成员（星空小助手置顶，其次在线优先）。 */
+  private updateMention(value: string): void {
+    if (this.roomKind === 'dm') {
+      this.mentionOpen = false;
+      return;
+    }
+    const at: number = value.lastIndexOf('@');
+    if (at < 0) {
+      this.mentionOpen = false;
+      return;
+    }
+    const tail: string = value.substring(at + 1);
+    if (tail.indexOf(' ') >= 0 || tail.indexOf('\n') >= 0 || tail.length > 16) {
+      this.mentionOpen = false;
+      return;
+    }
+    this.mentionQuery = tail;
+    this.mentionOpen = true;
+    if (this.members.length === 0) {
+      this.loadMembers();
+    }
+  }
+
+  private mentionList(): ChatMember[] {
+    const kw: string = this.mentionQuery.trim().toLowerCase();
+    const out: ChatMember[] = [];
+    for (const m of this.members) {
+      if (m.banned) {
+        continue;
+      }
+      if (kw.length > 0 && m.nickname.toLowerCase().indexOf(kw) < 0) {
+        continue;
+      }
+      out.push(m);
+    }
+    out.sort((a: ChatMember, b: ChatMember): number => {
+      if (a.is_bot !== b.is_bot) {
+        return a.is_bot ? -1 : 1;
+      }
+      if (a.online !== b.online) {
+        return a.online ? -1 : 1;
+      }
+      if (a.is_admin !== b.is_admin) {
+        return a.is_admin ? -1 : 1;
+      }
+      return a.user_id - b.user_id;
+    });
+    return out.slice(0, 8);
+  }
+
+  private insertMentionMember(member: ChatMember): void {
+    const at: number = this.draft.lastIndexOf('@');
+    const head: string = at >= 0 ? this.draft.substring(0, at) : this.draft;
+    this.draft = head + '@' + member.nickname + ' ';
+    this.mentionOpen = false;
+    this.mentionQuery = '';
   }
 
   private async loadMembers(): Promise<void> {
@@ -659,7 +726,14 @@ export struct ChatRoomPage {
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
-                  if (member.is_admin) {
+                  if (member.is_bot) {
+                    Text('助手')
+                      .fontSize(Type.micro)
+                      .fontColor(Color2.accent)
+                      .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                      .borderRadius(Radius.badge)
+                      .backgroundColor(Color2.accentSoft)
+                  } else if (member.is_admin) {
                     Text('管理员')
                       .fontSize(Type.micro)
                       .fontColor(Color2.accent)
@@ -676,6 +750,13 @@ export struct ChatRoomPage {
                 .padding({ left: Space.x3, right: Space.x3, top: 8, bottom: 8 })
                 .borderRadius(Radius.field)
                 .onClick(() => {
+                  if (member.is_bot) {
+                    // Gate 16C：点击助手成员直接插入 @星空小助手
+                    this.draft = (this.draft.length > 0 && !this.draft.endsWith(' ')
+                      ? this.draft + ' ' : this.draft) + '@' + member.nickname + ' ';
+                    this.membersOpen = false;
+                    return;
+                  }
                   this.openCard(member);
                 })
               }
@@ -795,6 +876,56 @@ export struct ChatRoomPage {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** Gate 16C：输入 @ 弹出的成员选择列表（星空小助手置顶，带「助手」徽章与专属头像）。 */
+  @Builder
+  MentionBar() {
+    List({ space: Space.x2 }) {
+      ForEach(this.mentionList(), (member: ChatMember) => {
+        ListItem() {
+          Row({ space: 5 }) {
+            ChatAvatar({
+              seed: member.avatar_seed,
+              name: member.nickname,
+              avatarSize: 22,
+              showOnline: false,
+              online: member.online,
+            })
+            Text(member.nickname)
+              .fontSize(Type.caption)
+              .fontColor(Color2.label)
+              .maxLines(1)
+            if (member.is_bot) {
+              Text('助手')
+                .fontSize(Type.micro)
+                .fontColor(Color2.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(Radius.badge)
+                .backgroundColor(Color2.accentSoft)
+            } else if (member.is_admin) {
+              Text('管理员')
+                .fontSize(Type.micro)
+                .fontColor(Color2.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(Radius.badge)
+                .backgroundColor(Color2.accentSoft)
+            }
+          }
+          .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+          .borderRadius(Radius.pill)
+          .backgroundColor(Color2.raised)
+          .border({ width: 1, color: Color2.hairline })
+          .onClick(() => {
+            this.insertMentionMember(member);
+          })
+        }
+      }, (member: ChatMember) => 'mention-' + member.user_id.toString())
+    }
+    .listDirection(Axis.Horizontal)
+    .width('100%')
+    .height(38)
+    .scrollBar(BarState.Off)
   }
 
   @Builder
@@ -976,6 +1107,9 @@ export struct ChatRoomPage {
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         } else {
           Column({ space: Space.x2 }) {
+            if (this.mentionOpen && this.mentionList().length > 0) {
+              this.MentionBar()
+            }
             if (this.offlineHint.length > 0 && this.messages.length > 0) {
               Text(this.offlineHint)
                 .fontSize(Type.micro)
@@ -1019,6 +1153,7 @@ export struct ChatRoomPage {
                 .layoutWeight(1)
                 .onChange((value: string) => {
                   this.draft = value;
+                  this.updateMention(value);
                 })
                 .onFocus(() => {
                   if (this.emojiOpen) {

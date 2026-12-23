@@ -246,6 +246,10 @@ def test_task_start_stop_updates_desired_state(client, helpers, monkeypatch):
     monkeypatch.setattr(manager, "stop", lambda uid: {"stopped": True})
     monkeypatch.setattr(manager, "status", lambda uid: {"running": False})
     monkeypatch.setattr(manager, "capacity", lambda: {"max": 20, "running": 0, "left": 20})
+    # Gate 16C：空作物防呆后，启动前先保存循环作物配置
+    saved_cfg = client.put("/api/v1/config/farm", headers=headers,
+                           json={"value": {"crop": "黄色向日葵"}})
+    assert saved_cfg.status_code == 200, saved_cfg.text
     resp = client.post("/api/v1/task/start", headers=headers, json={})
     assert resp.status_code == 200, resp.text
     assert desired_state.get(user_id)["desired_running"] is True

@@ -338,6 +338,8 @@ async def settings_page(request: Request):
     return ui.render(
         request, "settings.html", user=user, active="settings",
         is_admin=user["role"] == "admin",
+        is_initial_admin=str(user.get("role") or "") == "admin"
+        and int(user.get("is_initial_admin") or 0) == 1,
         initial_settings=record["settings"],
         initial_revision=record["revision"],
         allowed_channel=allowed,
@@ -356,7 +358,9 @@ async def users_page(request: Request):
         return ui.render(request, "forbidden.html", user=user, status_code=403,
                          page_title="无权访问")
     return ui.render(request, "users.html", user=user, active="users",
-                     page_title="用户管理")
+                     page_title="用户管理",
+                     viewer_is_initial_admin=str(user.get("role") or "") == "admin"
+                     and int(user.get("is_initial_admin") or 0) == 1)
 
 
 @router.get("/chat")

@@ -23,8 +23,12 @@ BOT_NAME = "星空小助手"
 BOT_MENTION = "@星空小助手"
 BOT_AVATAR_SEED = "bot"
 MAX_QUESTION_LEN = 500
-MAX_REPLY_LEN = 600
+# Gate 16C：放宽回复上限，配合 max_tokens=1200 彻底避免回答被截断（提示词控制在 250~450 字内收尾）
+MAX_REPLY_LEN = 1800
+LLM_MAX_TOKENS = 1200
 LLM_TIMEOUT_SECONDS = 20.0
+# Gate 16C：未命中本地知识库高相关片段时的固定礼貌拒答（绝不调用模型编造答案）
+KB_REFUSAL_TEXT = "抱歉，我的知识库暂未收录该问题，建议查看「使用手册」或在群里联系管理员。"
 HISTORY_LIMIT = 6
 
 # 高频求助问句特征（仅当 chat_bot_auto_reply_enabled 开启时生效）
@@ -223,8 +227,8 @@ def _complete_text(messages: list[dict[str, str]], *, timeout: float = LLM_TIMEO
         body = {
             "model": str(item.get("model") or ""),
             "messages": messages,
-            "temperature": 0.3,
-            "max_tokens": 500,
+            "temperature": 0.2,
+            "max_tokens": LLM_MAX_TOKENS,
             "stream": False,
         }
         try:
@@ -245,9 +249,23 @@ def _complete_text(messages: list[dict[str, str]], *, timeout: float = LLM_TIMEO
     raise RuntimeError("模型调用失败：" + "；".join(errors or ["无可用模型"]))
 
 
+def _clean_reply(text: str) -> str:
+    """清理模型输出里生硬的 Markdown 标题符号（### / ## 等），保留正文与编号。"""
+    import re
+
+    cleaned = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", str(text or ""))
+    return cleaned.strip()
+
+
 def generate_answer(user: dict[str, Any], question: str, *, log: Any = None) -> tuple[str, str]:
-    """按用户通道检索知识库并调用模型，返回 (回答, 模型名)。"""
+    """按用户通道检索知识库并调用模型，返回 (回答, 模型名)。
+
+    Gate 16C：先做相关性阈值判定 —— 未命中本地知识库高相关片段时直接返回固定礼貌拒答，
+    绝不调用模型自由发挥；命中后才会带上严格约束的 System Prompt 调用模型（不回填空泛兜底段落）。
+    """
     channel = user_channel(user)
+    if not chat_bot_kb.has_relevant(question, channel):
+        return KB_REFUSAL_TEXT, "kb-guard"
     system_prompt = chat_bot_kb.build_system_prompt(channel, question)
     messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
     history = _history_lines(chat.GLOBAL_ROOM)
@@ -256,9 +274,9 @@ def generate_answer(user: dict[str, Any], question: str, *, log: Any = None) -> 
         messages.append({"role": "assistant", "content": "收到，我会结合上下文回答。"})
     messages.append({"role": "user", "content": str(question or "").strip()[:MAX_QUESTION_LEN]})
     text, model = _complete_text(messages, log=log)
-    text = text.strip()
+    text = _clean_reply(text)
     if len(text) > MAX_REPLY_LEN:
-        text = text[: MAX_REPLY_LEN - 1].rstrip() + "…"
+        text = text[:MAX_REPLY_LEN].rstrip()
     return text, model
 
 

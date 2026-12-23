@@ -777,20 +777,50 @@ export struct ConnectTab {
     }
   }
 
-  /** 点击提醒条：弹原生确认框，确认后调用服务端推送升级。 */
+  /** Gate 16C：实时读取本机 bundleManager versionCode，升级横幅仅在服务端版本高于本机时显示。 */
+  private currentLocalVersionCode(): number {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.appVersionCode = info.versionCode;
+      this.appVersionName = info.versionName;
+    } catch (error) {
+      // 读取失败保持上次值
+    }
+    return this.appVersionCode;
+  }
+
+  /** Gate 16C：升级重启进入新版瞬间 currentVersionCode >= latestVersionCode → 横幅 0ms 隐藏。 */
+  private upgradeBannerVisible(): boolean {
+    const latest = this.metrics.latest_release;
+    if (!this.metrics.has_update || !latest.available) {
+      return false;
+    }
+    const current: number = this.currentLocalVersionCode();
+    return Number(latest.version_code) > Number(current);
+  }
+
+  /** 点击提醒条：立即进入提交中 Loading（防连点），弹确认框后调用服务端推送升级。 */
   private confirmUpgrade(): void {
+    if (this.upgrading) {
+      return;
+    }
+    // Gate 16C：点击即进入提交中 Loading 状态，绝不「点了没反应」或重复连点
+    this.upgrading = true;
     const latest = this.metrics.latest_release;
     const target = latest.version_name.length > 0
       ? ('v' + latest.version_name + '（' + latest.version_code + '）') : '最新版本';
     AlertDialog.show({
       title: '安装新版本',
       message: '服务端将把 ' + target + ' 推送到本机并安装，期间隧道会短暂断开约 10～30 秒后自动重连。确认升级吗？',
-      autoCancel: true,
+      autoCancel: false,
       alignment: DialogAlignment.Center,
       primaryButton: {
         value: '稍后',
         fontColor: Color2.labelSecondary,
-        action: () => {},
+        action: () => {
+          this.upgrading = false;
+        },
       },
       secondaryButton: {
         value: '确认升级',
@@ -803,9 +833,6 @@ export struct ConnectTab {
   }
 
   private async triggerUpgrade(): Promise<void> {
-    if (this.upgrading) {
-      return;
-    }
     this.upgrading = true;
     try {
       const resp = await this.api.pushUpgrade();
@@ -813,15 +840,16 @@ export struct ConnectTab {
         promptAction.showToast({ message: '正在后台推送安装，请稍候…',
           duration: 1800, bottom: '18vp' });
       } else {
-        promptAction.showToast({ message: resp.msg.length > 0 ? resp.msg : '推送失败',
-          duration: 1800, bottom: '18vp' });
+        promptAction.showToast({ message: resp.msg.length > 0 ? resp.msg : '推送失败，请稍后重试',
+          duration: 2000, bottom: '18vp' });
       }
       await this.refreshMetrics();
       this.refreshTick += 1;
     } catch (error) {
       const text: string = Redactor.clean((error as Error).message);
-      promptAction.showToast({ message: '升级请求失败：' + text.slice(0, 60),
-        duration: 1800, bottom: '18vp' });
+      promptAction.showToast({ message: '升级请求失败：' + text.slice(0, 80),
+        duration: 2000, bottom: '18vp' });
+      await this.refreshMetrics();
     }
     this.upgrading = false;
   }
@@ -1255,6 +1283,8 @@ export struct ConnectTab {
       ChatService.start().catch((error: Object) => {
         // 聊天重连失败不影响隧道与绑定态
       });
+      // Gate 16C：绑定成功立即通知种植页拉取服务端最新种植参数（换绑不丢循环作物/开关）
+      AppStorage.setOrCreate('sfa_farm_sync_ts', Date.now());
     } catch (error) {
       this.detail = '绑定失败：' + Redactor.clean((error as Error).message);
       if (this.paired) {
@@ -1559,8 +1589,8 @@ export struct ConnectTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 新版本提醒条（Gate 7A）：柔和提示，点击弹确认框后再推送安装
-          if (this.metrics.has_update && this.metrics.latest_release.available) {
+          // 新版本提醒条（Gate 7A / 16C）：渲染前实时比对 bundleManager versionCode，升级重启后 0ms 隐藏
+          if (this.upgradeBannerVisible()) {
             Row({ space: Space.x2 }) {
               Column({ space: 2 }) {
                 Text('发现新版本 v' + this.metrics.latest_release.version_name)
@@ -1571,11 +1601,18 @@ export struct ConnectTab {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
-              Text('升级')
+              if (this.upgrading) {
+                LoadingProgress()
+                  .width(14)
+                  .height(14)
+                  .color(Color2.accent)
+              }
+              Text(this.upgrading ? '提交中…' : '升级')
                 .fontSize(Type.micro).fontColor(Color2.accent)
                 .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                 .borderRadius(Radius.badge)
                 .backgroundColor(Color2.accentSoft)
+                .opacity(this.upgrading ? 0.65 : 1)
             }
             .width('100%')
             .padding(Space.x3)

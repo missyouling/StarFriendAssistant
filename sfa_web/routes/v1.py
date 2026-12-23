@@ -625,12 +625,28 @@ async def task_state(request: Request):
     return ok(task=task, capacity=manager.capacity())
 
 
+def _farm_crop_name(device: dict[str, Any] | None) -> str:
+    """当前设备 farm 配置中的循环作物名称（custom_name 优先，其次内置 crop）。"""
+    if not device:
+        return ""
+    try:
+        cfg = config_store.get(int(device["id"]), "farm", farm_config.DEFAULTS).value
+        norm = farm_config.normalize(cfg)
+        return str(norm.get("custom_name") or norm.get("crop") or "").strip()
+    except Exception:  # noqa: BLE001 - 配置读取失败按空作物拦截
+        return ""
+
+
 @router.post("/task/start")
 async def task_start(request: Request):
     user = deps.actor_user(request)
     device = tunnel.device_for(user["id"])
     if device is None:
         return fail("该账号还没有绑定设备，请先在连接页扫码绑定", 409)
+    # Gate 16C：空作物防呆 —— 未选择循环作物直接 400，绝不唤醒手机进游戏后再报错
+    crop_name = _farm_crop_name(device)
+    if not crop_name:
+        return fail("请先选择循环作物后再启动", 400)
     if not tunnel.device_online(device):
         return fail("手机隧道未在线，请先在客户端点「连接」", 409)
     manager = _tasks(request)
@@ -692,6 +708,8 @@ async def task_restart(request: Request):
     device = tunnel.device_for(user["id"])
     if device is None or not tunnel.device_online(device):
         return fail("手机隧道未在线，无法重启任务", 409)
+    if not _farm_crop_name(device):
+        return fail("请先选择循环作物后再启动", 400)
     session = manager.start(user["id"], store.run_options(user["id"]))
     try:
         desired_state.set_desired(user["id"], True, reconciler.snapshot_config(user["id"]))

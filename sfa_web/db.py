@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS users (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     email              TEXT    NOT NULL UNIQUE,
     role               TEXT    NOT NULL DEFAULT 'user',
+    -- Gate 16C：初始管理员标记（唯一保护：不可被降级 / 封禁 / 删除，仅其可撤销授权管理员）
+    is_initial_admin   INTEGER NOT NULL DEFAULT 0,
     status             TEXT    NOT NULL DEFAULT 'active',
     session_ver        INTEGER NOT NULL DEFAULT 1,
     disclaimer_version TEXT    NOT NULL DEFAULT '',
@@ -572,9 +574,31 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("mute_reason", "TEXT NOT NULL DEFAULT ''"),
         ("muted_at", "INTEGER NOT NULL DEFAULT 0"),
         ("muted_by", "INTEGER NOT NULL DEFAULT 0"),
+        # Gate 16C：初始管理员标记（存量管理员 id=1 自动置 1）
+        ("is_initial_admin", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in user_cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
+    # Gate 16C：初始管理员迁移（幂等）—— 优先 id=1 的管理员，其次最早的管理员
+    has_initial = conn.execute(
+        "SELECT 1 FROM users WHERE role = 'admin' AND is_initial_admin = 1 LIMIT 1"
+    ).fetchone()
+    if not has_initial:
+        conn.execute(
+            "UPDATE users SET is_initial_admin = 1 WHERE id = 1 AND role = 'admin'"
+        )
+        has_initial = conn.execute(
+            "SELECT 1 FROM users WHERE role = 'admin' AND is_initial_admin = 1 LIMIT 1"
+        ).fetchone()
+        if not has_initial:
+            first_admin = conn.execute(
+                "SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if first_admin:
+                conn.execute(
+                    "UPDATE users SET is_initial_admin = 1 WHERE id = ?",
+                    (int(first_admin["id"]),),
+                )
     _backfill_nicknames(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS invite_codes_owner ON invite_codes(owner_user_id)"

@@ -191,6 +191,8 @@ export class ChatMember {
   user_id: number = 0;
   nickname: string = '';
   is_admin: boolean = false;
+  /** Gate 16C：总群本地智能助手「星空小助手」（置顶展示，带「助手」徽章）。 */
+  is_bot: boolean = false;
   avatar_seed: string = '';
   avatar_initial: string = '';
   online: boolean = false;
@@ -205,6 +207,7 @@ export class ChatMember {
     out.user_id = asNumber(raw.user_id, 0);
     out.nickname = asString(raw.nickname);
     out.is_admin = asBool(raw.is_admin);
+    out.is_bot = asBool(raw.is_bot);
     out.avatar_seed = asString(raw.avatar_seed);
     out.avatar_initial = asString(raw.avatar_initial);
     out.online = asBool(raw.online) || asBool(raw.is_online);

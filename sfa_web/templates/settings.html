@@ -28,7 +28,7 @@
            aria-expanded="false" aria-controls="accountBody">
         <h3>账号与安全</h3>
         <span class="drawer-summary" id="accountSummary">{{ user.email }}</span>
-        <span class="badge" id="accountBadge">{{ '管理员' if is_admin else '普通用户' }}</span>
+        <span class="badge" id="accountBadge">{{ '初始管理员' if is_initial_admin else ('管理员' if is_admin else '普通用户') }}</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="account" aria-expanded="false">
           <span data-drawer-label="account">编辑</span>
           <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -71,6 +71,11 @@
           <div class="settings-field">
             <label for="u-new-password">新管理员密码</label>
             <input id="u-new-password" type="password" maxlength="128" placeholder="至少 8 位，含字母与数字"
+                   autocomplete="new-password" spellcheck="false">
+          </div>
+          <div class="settings-field span2">
+            <label for="u-confirm-password">确认新密码</label>
+            <input id="u-confirm-password" type="password" maxlength="128" placeholder="请再次输入新管理员密码"
                    autocomplete="new-password" spellcheck="false">
           </div>
         </div>

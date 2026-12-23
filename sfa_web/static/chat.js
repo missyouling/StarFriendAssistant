@@ -633,7 +633,7 @@
     var body = String(text || '');
     for (var i = 0; i < state.members.length; i++) {
       var m = state.members[i];
-      if (!m || m.banned || Number(m.user_id) === meId) { continue; }
+      if (!m || m.banned || Number(m.user_id) <= 0 || Number(m.user_id) === meId) { continue; }
       if (m.nickname && body.indexOf('@' + m.nickname) >= 0 && ids.indexOf(Number(m.user_id)) < 0) {
         ids.push(Number(m.user_id));
       }
@@ -772,7 +772,7 @@
         (idx === st.index ? 'true' : 'false') + '">' +
         avatarImg(m.avatar_seed, m.nickname) +
         '<span class="chat-mention-name">' + esc(m.nickname || '') + '</span>' +
-        (m.is_admin ? '<span class="chat-admin-tag">管理员</span>' : '') +
+        (m.is_bot ? '<span class="chat-bot-tag">助手</span>' : (m.is_admin ? '<span class="chat-admin-tag">管理员</span>' : '')) +
         '</button>';
     }).join('');
     pop.hidden = false;
@@ -853,6 +853,9 @@
       if (!d.ok) { return; }
       // Gate 15A：在线优先、离线靠后（在线组内管理员优先，其余按 user_id 稳定）
       state.members = (d.members || []).slice().sort(function (a, b) {
+        var ab = (a && a.is_bot) ? 0 : 1;
+        var bb = (b && b.is_bot) ? 0 : 1;
+        if (ab !== bb) { return ab - bb; }
         var ao = (a && (a.online || a.is_online)) ? 0 : 1;
         var bo = (b && (b.online || b.is_online)) ? 0 : 1;
         if (ao !== bo) { return ao - bo; }
@@ -885,10 +888,13 @@
     }
     host.innerHTML = list.map(function (m) {
       var tags = '';
-      if (m.is_admin) { tags += '<span class="chat-admin-tag">管理员</span>'; }
+      if (m.is_bot) { tags += '<span class="chat-bot-tag">助手</span>'; }
+      else if (m.is_admin) { tags += '<span class="chat-admin-tag">管理员</span>'; }
       var online = !!(m.online || m.is_online);
-      return '<button class="chat-member' + (online ? '' : ' offline') + '" type="button" role="listitem" data-card-user="' +
-        Number(m.user_id) + '" title="查看成员名片">' +
+      var botAttr = m.is_bot ? ' data-bot="1"' : (' data-card-user="' + Number(m.user_id) + '"');
+      var title = m.is_bot ? '星空小助手' : '查看成员名片';
+      return '<button class="chat-member' + (online ? '' : ' offline') + (m.is_bot ? ' chat-member-bot' : '') +
+        '" type="button" role="listitem"' + botAttr + ' title="' + title + '">' +
         avatarImg(m.avatar_seed, m.nickname) +
         '<span class="chat-member-name">' + esc(m.nickname) + '</span>' + tags +
         '<span class="chat-member-dot ' + (online ? 'on' : 'off') + '" aria-label="' +
@@ -921,15 +927,16 @@
   function cardBadges(c) {
     var parts = [];
     parts.push('<span class="badge ' + (c.is_admin ? 'gold' : '') + '">' + esc(c.role_label || '') + '</span>');
-    // Gate 14G：普通用户视角卡片仅保留头像 / 昵称 / 角色徽章 / 加入天数
-    if (!c.viewer_is_admin) { return parts.join(''); }
-    parts.push('<span class="badge client-badge ' + esc(c.client_kind || 'none') + '">' +
-      esc(c.client_label || '未绑定') + '</span>');
+    // Gate 16C：在线/离线徽章与聊天页绿点共用 /ws/chat 实时在线态（所有视角一致）
     if (c.online) {
       parts.push('<span class="badge online"><span class="dot"></span>在线</span>');
     } else {
       parts.push('<span class="badge">离线</span>');
     }
+    // Gate 14G：普通用户视角卡片不展示客户端渠道等管理员信息
+    if (!c.viewer_is_admin) { return parts.join(''); }
+    parts.push('<span class="badge client-badge ' + esc(c.client_kind || 'none') + '">' +
+      esc(c.client_label || '未绑定') + '</span>');
     return parts.join('');
   }
 
@@ -950,6 +957,7 @@
         '<div><span>累计在线</span><b>' + esc(fmtDuration(c.total_seconds)) + '</b></div>' +
         '<div><span>累计流量</span><b>' + esc(fmtBytes(c.total_down_bytes)) + '</b></div>' +
         '<div><span>封禁状态</span><b>' + (c.banned ? '封禁中' : '正常') + '</b></div>' +
+        '<div><span>隧道状态</span><b>' + (c.tunnel_online ? '在线' : '离线') + '</b></div>' +
         // Gate 14I：禁言状态（管理员视角）
         '<div><span>禁言状态</span><b>' + (c.muted
           ? ('已禁言' + (c.mute && c.mute.permanent ? '（永久）' : ''))

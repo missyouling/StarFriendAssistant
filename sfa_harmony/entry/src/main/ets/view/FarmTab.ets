@@ -76,7 +76,7 @@ export struct FarmTab {
   @State private deviceBatch: boolean = true;
   @State private autoOpen: boolean = true;
   @State private autoRecover: boolean = true;
-  @State private closeStarAfterPlanting: boolean = false;
+  @State private closeStarAfterPlanting: boolean = true;
   @State private slowMode: boolean = false;
   /** 自动种植运行态（真相源是服务端任务状态，而不是配置里的 running 字段）。 */
   @State private running: boolean = false;
@@ -85,6 +85,8 @@ export struct FarmTab {
   @StorageProp('sfa_task_running') private sharedTaskRunning: boolean = false;
   @StorageProp('sfa_desired_running') private sharedDesiredRunning: boolean = false;
   @StorageProp('sfa_resume_waiting') private sharedResumeWaiting: boolean = false;
+  /** Gate 16C：绑定成功 / 重新上线信号 → 立即拉取服务端最新种植参数回显。 */
+  @StorageProp('sfa_farm_sync_ts') @Watch('onFarmSyncSignal') private farmSyncTs: number = 0;
   /** Gate 12B：启停操作短防抖锁（防止乐观更新被在途轮询结果覆盖造成闪跳）。 */
   private toggleLockUntil: number = 0;
   /** Gate 10D：顶部任务状态条（resume_waiting / wake_at 倒计时，与 Web 种植页对齐）。 */
@@ -108,6 +110,8 @@ export struct FarmTab {
   ];
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
+      // Gate 16C：重启上线 / 回到前台立即主动拉取服务端最新种植参数并回显
+      this.loadConfig().catch((error: Object) => { /* 静默，稍后轮询兜底 */ });
       this.syncNow();
       this.startPolling();
       this.startEventLoop();
@@ -118,6 +122,10 @@ export struct FarmTab {
       this.pollingEvents = false;
     }
   };
+
+  private onFarmSyncSignal(): void {
+    this.loadConfig().catch((error: Object) => { /* 静默 */ });
+  }
 
   aboutToAppear(): void {
     AppLifecycle.on(this.lifecycle);
@@ -194,7 +202,8 @@ export struct FarmTab {
     this.deviceBatch = safe.device_batch === true;
     this.autoOpen = safe.auto_open === true;
     this.autoRecover = safe.auto_recover === true;
-    this.closeStarAfterPlanting = safe.close_star_after_planting === true;
+    // Gate 16C：默认开启「等待时关闭鸿蒙星空」（后端默认值同步为 true）
+    this.closeStarAfterPlanting = safe.close_star_after_planting !== false;
     this.slowMode = safe.slow_mode === true;
     // 初始回显若 minutes 为 0（或缺失），按当前作物补齐默认成熟时间
     let mins: number = typeof safe.minutes === 'number' ? safe.minutes : 0;
@@ -466,6 +475,17 @@ export struct FarmTab {
 
   /** 自动种植开关：必须隧道在线才允许开启（离线禁用并轻提示）。 */
   private onToggleRunning(value: boolean): void {
+    // Gate 16C：空作物防呆 —— 未选择循环作物时前端先拦截提示，不盲目录入游戏
+    if (value) {
+      const cropName: string = this.crop === this.customLabel
+        ? this.customName.trim() : this.crop.trim();
+      if (cropName.length === 0 || (this.crop === this.customLabel && cropName.length === 0)) {
+        promptAction.showToast({ message: '请先选择循环作物后再启动',
+          duration: 1800, bottom: '18vp' });
+        this.running = false;
+        return;
+      }
+    }
     if (value && !this.tunnelOnline()) {
       promptAction.showToast({ message: '请先在「连接」页启动隧道，在线后才能开始种植',
         duration: 1800, bottom: '18vp' });

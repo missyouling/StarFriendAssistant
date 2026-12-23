@@ -107,14 +107,13 @@ async def onboarding_udid(request: Request, body: UdidIn):
     existing_udid = db.q1("SELECT 1 FROM sign_requests WHERE udid = ?", (clean,))
     if existing_udid is None and quota["app_quota_used"] >= quota["app_quota_limit"]:
         return fail("通道 A 名额已满，请使用通道 B（frp助手）", 409)
-    # 双通道互斥：已用 frp 通道需二次确认
+    # Gate 16C：单通道互斥 —— 已绑定其他通道需二次确认，确认后原子解绑旧通道再绑定通道 A
     if channels.switch_required(user["id"], channels.APP_CHANNEL):
         if not body.confirm_switch:
-            return JSONResponse({
-                "ok": False, "need_confirm": True, "channel": channels.FRP_CHANNEL,
-                "msg": "切换通道将使原客户端立即离线，确认后继续",
-            }, status_code=409)
-        channels.rotate_for_switch(user["id"], channels.APP_CHANNEL)
+            return JSONResponse(channels.switch_payload(user["id"], channels.APP_CHANNEL),
+                                status_code=409)
+        channels.atomic_switch(user["id"], channels.APP_CHANNEL)
+        device = tunnel.device_for(user["id"])
     else:
         channels.set_channel(user["id"], channels.APP_CHANNEL)
     try:
@@ -156,11 +155,9 @@ async def link_frp_toml(request: Request, local_port: str = "", confirm_switch: 
         return fail(channels.allowed_gate_message(allowed), 403)
     if channels.switch_required(user["id"], channels.FRP_CHANNEL):
         if not confirm_switch:
-            return JSONResponse({
-                "ok": False, "need_confirm": True, "channel": channels.APP_CHANNEL,
-                "msg": "切换通道将使原客户端立即离线，确认后继续",
-            }, status_code=409)
-        channels.rotate_for_switch(user["id"], channels.FRP_CHANNEL)
+            return JSONResponse(channels.switch_payload(user["id"], channels.FRP_CHANNEL),
+                                status_code=409)
+        channels.atomic_switch(user["id"], channels.FRP_CHANNEL)
     else:
         channels.set_channel(user["id"], channels.FRP_CHANNEL)
     try:

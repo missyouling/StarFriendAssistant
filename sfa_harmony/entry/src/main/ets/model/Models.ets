@@ -473,7 +473,7 @@ export class FarmConfig {
   device_batch: boolean = true;
   auto_open: boolean = true;
   auto_recover: boolean = true;
-  close_star_after_planting: boolean = false;
+  close_star_after_planting: boolean = true;
   slow_mode: boolean = false;
   running: boolean = false;
 }

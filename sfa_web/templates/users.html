@@ -10,7 +10,8 @@
    - 外置脚本 user-admin.js，零内联脚本 / 零 onclick / 严格 CSP。 #}
 <div class="users-page" id="usersRoot"
      data-me-id="{{ user.id }}"
-     data-me-admin="{{ '1' if user.role == 'admin' else '0' }}">
+     data-me-admin="{{ '1' if user.role == 'admin' else '0' }}"
+     data-me-initial="{{ '1' if viewer_is_initial_admin else '0' }}">
 
   <section class="user-kpi-grid" id="userKpiGrid" aria-label="用户汇总">
     <button class="user-kpi" type="button" id="userKpiTotal" data-kpi-filter="all"
@@ -100,6 +101,8 @@
   <div class="user-action-menu" id="userActionMenu" role="menu" hidden>
     <button class="user-menu-item danger" type="button" role="menuitem" data-menu-action="ban">封禁</button>
     <button class="user-menu-item ok" type="button" role="menuitem" data-menu-action="unban">启封</button>
+    <button class="user-menu-item" type="button" role="menuitem" data-menu-action="grant-admin">设为管理员</button>
+    <button class="user-menu-item danger" type="button" role="menuitem" data-menu-action="revoke-admin">撤销管理员</button>
     <a class="user-menu-item" role="menuitem" id="userMenuChat" href="#">聊天</a>
     <span class="user-menu-divider" role="separator"></span>
     <button class="user-menu-item danger" type="button" role="menuitem" id="userMenuDelete" data-menu-action="delete">删除用户</button>

@@ -56,6 +56,12 @@ def _login(client, helpers, email: str) -> None:
     assert response.status_code == 303, response.text
 
 
+def _set_crop(client) -> None:
+    """Gate 16C：空作物防呆后，启动任务前先保存循环作物配置。"""
+    resp = client.put("/api/v1/config/farm", json={"value": {"crop": "黄色向日葵"}})
+    assert resp.status_code == 200, resp.text
+
+
 def test_config_requires_auth(client):
     assert client.get("/api/v1/config").status_code == 401
     assert client.patch("/api/v1/config", json={"values": {}}).status_code == 401
@@ -118,6 +124,7 @@ def test_download_short_link(client, helpers):
 
 def test_task_start_requires_online_tunnel(client, helpers, monkeypatch):
     _login(client, helpers, "offline@example.com")
+    _set_crop(client)
     monkeypatch.setattr(tunnel, "online", lambda port: False)
     response = client.post("/api/v1/task/start")
     assert response.status_code == 409
@@ -134,6 +141,7 @@ def test_task_start_without_device(client, env):
 
 def test_manager_runs_and_stops(client, helpers, fake_core, monkeypatch):
     _login(client, helpers, "task@example.com")
+    _set_crop(client)
     monkeypatch.setattr(tunnel, "online", lambda port: True)
 
     started = client.post("/api/v1/task/start")
@@ -154,6 +162,7 @@ def test_manager_runs_and_stops(client, helpers, fake_core, monkeypatch):
 
 def test_manager_rejects_duplicate_start(client, helpers, fake_core, monkeypatch):
     _login(client, helpers, "dup@example.com")
+    _set_crop(client)
     monkeypatch.setattr(tunnel, "online", lambda port: True)
     first = client.post("/api/v1/task/start")
     assert first.status_code == 200
@@ -172,6 +181,7 @@ def test_task_status_idle_by_default(client, helpers):
 
 def test_logs_are_per_user(client, helpers, fake_core, monkeypatch):
     _login(client, helpers, "log1@example.com")
+    _set_crop(client)
     monkeypatch.setattr(tunnel, "online", lambda port: True)
     client.post("/api/v1/task/start")
     time.sleep(0.15)

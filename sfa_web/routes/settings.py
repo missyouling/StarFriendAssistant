@@ -104,6 +104,7 @@ async def get_user_settings(request: Request):
                   "role": str(user["role"] or "user"),
                   "allowed_channel": channels.allowed_channel_of(int(user["id"])),
                   "is_admin": str(user["role"] or "") == "admin",
+                  "is_initial_admin": bool(int(user.get("is_initial_admin") or 0)),
                   "has_password": bool(str(user.get("password_hash") or "")),
               })
 
@@ -460,6 +461,8 @@ class ChangeEmailConfirmIn(BaseModel):
 class ChangePasswordIn(BaseModel):
     old_password: str = Field(default="", max_length=128)
     new_password: str = Field(default="", max_length=128)
+    # Gate 16C：二次确认密码（与 new_password 不一致返回 400）
+    confirm_password: str = Field(default="", max_length=128)
 
 
 @router.post("/settings/user/email/code")
@@ -547,6 +550,9 @@ async def change_admin_password(request: Request, body: ChangePasswordIn):
     user = deps.actor_user(request)
     if str(user.get("role") or "") != "admin":
         return fail("仅管理员可修改管理员密码", 403)
+    # Gate 16C：二次确认密码强校验（空值兼容旧客户端；只要传入就必须一致）
+    if body.confirm_password and body.confirm_password != body.new_password:
+        return fail("两次输入的新密码不一致", 400)
     ip = security.client_ip(request)
     if not security.throttle("admin-password", ip, str(user["email"]), 10, 3600,
                              actor_id=int(user["id"])):
@@ -732,11 +738,14 @@ async def admin_users(request: Request, q: str = "", status: str = "all",
 
     Gate 14C：支持 status 筛选（含 unbound 未绑定）与 sort_by / order 排序。
     """
-    deps.require_admin(request)
+    admin_user = deps.require_admin(request)
     listing = await asyncio.to_thread(user_admin.list_users, q=q, status=status,
                                       sort_by=sort_by, order=order)
     tree = await asyncio.to_thread(user_admin.fission_tree)
-    return ok(**listing, tree=tree["roots"], tree_total=tree["total"])
+    return ok(**listing, tree=tree["roots"], tree_total=tree["total"],
+              viewer={"id": int(admin_user["id"]),
+                      "is_initial_admin": bool(int(admin_user.get("is_initial_admin") or 0))},
+              viewer_is_initial_admin=bool(int(admin_user.get("is_initial_admin") or 0)))
 
 
 @router.delete("/admin/users/{user_id}")
@@ -745,16 +754,60 @@ async def admin_delete_user(request: Request, user_id: int):
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
     if int(user_id) == int(admin_user["id"]):
-        return fail("禁止删除管理员自身", 400)
+        return fail("禁止删除管理员自身", 403)
     if not security.throttle("admin-delete-user", security.client_ip(request),
                              str(admin_user["email"]), 20, 60, actor_id=int(admin_user["id"])):
         return fail("操作过于频繁，请稍后再试", 429)
     try:
         result = await asyncio.to_thread(moderation.delete_user, user_id,
                                          actor_id=int(admin_user["id"]))
+    except PermissionError as exc:
+        return fail(str(exc), 403)
     except ValueError as exc:
         return fail(str(exc), 400)
     return ok(**result, msg="已彻底删除该用户")
+
+
+class AdminGrantIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+@router.post("/admin/users/{user_id}/grant-admin")
+async def admin_grant_admin(request: Request, user_id: int):
+    """Gate 16C：管理员授权其他正常用户成为管理员（拥有全部管理员权限）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-grant", security.client_ip(request),
+                             str(admin_user["email"]), 20, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    try:
+        result = await asyncio.to_thread(admin.grant_admin, user_id,
+                                         actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    except PermissionError as exc:
+        return fail(str(exc), 403)
+    payload = {k: v for k, v in result.items() if k != "msg"}
+    return ok(**payload, msg=result.get("msg") or "已授权为管理员")
+
+
+@router.post("/admin/users/{user_id}/revoke-admin")
+async def admin_revoke_admin(request: Request, user_id: int):
+    """Gate 16C：仅初始管理员可撤销已授权管理员的管理员身份。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-revoke", security.client_ip(request),
+                             str(admin_user["email"]), 20, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    try:
+        result = await asyncio.to_thread(admin.revoke_admin, user_id,
+                                         actor_id=int(admin_user["id"]))
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    except PermissionError as exc:
+        return fail(str(exc), 403)
+    payload = {k: v for k, v in result.items() if k != "msg"}
+    return ok(**payload, msg=result.get("msg") or "已撤销管理员身份")
 
 
 @router.get("/admin/users/tree")
@@ -779,7 +832,7 @@ async def admin_ban_user(request: Request, user_id: int, body: BanUserIn):
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
     if int(user_id) == int(admin_user["id"]):
-        return fail("禁止封禁管理员自身", 400)
+        return fail("禁止封禁管理员自身", 403)
     if not security.throttle("admin-ban", security.client_ip(request),
                              str(admin_user["email"]), 30, 60, actor_id=int(admin_user["id"])):
         return fail("操作过于频繁，请稍后再试", 429)
@@ -790,6 +843,8 @@ async def admin_ban_user(request: Request, user_id: int, body: BanUserIn):
         result = await asyncio.to_thread(
             moderation.ban_user, user_id, days=body.days, reason=reason,
             actor_id=int(admin_user["id"]))
+    except PermissionError as exc:
+        return fail(str(exc), 403)
     except ValueError as exc:
         return fail(str(exc), 400)
     db.audit("user.ban.action", actor_type="user", actor_id=int(admin_user["id"]),

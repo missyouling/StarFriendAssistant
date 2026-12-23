@@ -231,6 +231,7 @@ def _member_item(row: dict[str, Any], *, is_admin_view: bool = False,
         "avatar_seed": avatar.seed_for(row),
         "online": is_on,
         "is_online": is_on,
+        "is_bot": False,
     }
     if is_admin_view:
         item["email"] = str(row.get("email") or "")
@@ -266,8 +267,39 @@ def room_members(user: dict[str, Any], room_key: str) -> list[dict[str, Any]]:
     # Gate 15A：在线优先、离线靠后（在线组内管理员优先，其余按 user_id 稳定排序）
     online = online_ids()
     items = [_member_item(r, is_admin_view=is_admin, online=int(r["id"]) in online) for r in rows]
-    items.sort(key=lambda m: (0 if m["online"] else 1, 0 if m["is_admin"] else 1, int(m["user_id"])))
+    # Gate 16C：总群启用智能助手时，成员列表 / @ 提及 / 群成员抽屉顶部置顶「星空小助手」
+    if kind == "global" and bot_enabled():
+        items.insert(0, bot_member_item())
+    items.sort(key=lambda m: (0 if m.get("is_bot") else 1,
+                              0 if m["online"] else 1,
+                              0 if m["is_admin"] else 1,
+                              int(m["user_id"])))
     return items
+
+
+def bot_enabled() -> bool:
+    """总群智能助手是否启用（读取系统设置，失败按启用处理）。"""
+    try:
+        from .services import chat_bot
+
+        return bool(chat_bot.config().get("enabled"))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def bot_member_item() -> dict[str, Any]:
+    """Gate 16C：智能助手成员项（置顶展示，带「助手」徽章与专属头像，不参与用户表/名片）。"""
+    return {
+        "user_id": BOT_USER_ID,
+        "nickname": BOT_NICKNAME,
+        "is_admin": False,
+        "is_bot": True,
+        "avatar_hue": avatar_hue(BOT_NICKNAME),
+        "avatar_initial": BOT_NICKNAME[:1],
+        "avatar_seed": BOT_AVATAR_SEED,
+        "online": True,
+        "is_online": True,
+    }
 
 
 # ---------------------------------------------------------------- Gate 14E：页内个人信息卡片
@@ -300,13 +332,16 @@ def member_card(viewer: dict[str, Any], target_id: int, room_key: str = "") -> d
     except Exception:  # noqa: BLE001
         channel = str(row.get("active_channel") or "")
     badge = channels.client_badge(channel)
-    online = False
+    # Gate 16C：名片在线态与聊天页绿点统一口径 —— 共用 /ws/chat 实时在线态；
+    # 隧道在线单独输出 tunnel_online 字段，避免「头像亮绿点、名片却显示离线」。
+    online = is_online(uid)
+    tunnel_online = False
     try:
         from . import user_admin
 
-        online = user_admin._is_online(device)  # noqa: SLF001
+        tunnel_online = user_admin._is_online(device)  # noqa: SLF001
     except Exception:  # noqa: BLE001
-        online = False
+        tunnel_online = False
     moment = db.now()
     created = int(row.get("created_at") or 0)
     joined_days = max(1, (moment - created) // 86400 + 1) if created else 1
@@ -322,6 +357,8 @@ def member_card(viewer: dict[str, Any], target_id: int, room_key: str = "") -> d
         "client_label": badge["label"],
         "client_kind": badge["kind"],
         "online": bool(online),
+        "is_online": bool(online),
+        "tunnel_online": bool(tunnel_online),
         "registered_at": created,
         "joined_days": int(joined_days),
         "is_self": is_self,
