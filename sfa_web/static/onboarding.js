@@ -276,6 +276,104 @@
     });
   }
 
+  /* ---------------------------------------------------------------- Gate 18D：一键安装接入码 */
+  var btnGenCode = $('btnGenCode');
+  var helperCodeRow = $('helperCodeRow');
+  var helperCodeValue = $('helperCodeValue');
+  var helperCodeCountdown = $('helperCodeCountdown');
+  var helperCodeHint = $('helperCodeHint');
+  var btnCopyCode = $('btnCopyCode');
+  var helperCodeState = { code: '', expires: 0, timer: null };
+
+  function helperCodeRemain() {
+    return Math.max(0, helperCodeState.expires - Math.floor(Date.now() / 1000));
+  }
+
+  function paintHelperCode() {
+    var secs = helperCodeRemain();
+    if (helperCodeCountdown) {
+      if (secs <= 0) {
+        helperCodeCountdown.textContent = '已过期';
+      } else {
+        var mm = Math.floor(secs / 60);
+        var ss = secs % 60;
+        helperCodeCountdown.textContent = (mm < 10 ? '0' + mm : '' + mm) + ':' +
+          (ss < 10 ? '0' + ss : '' + ss);
+      }
+    }
+    if (secs <= 0 && helperCodeState.timer) {
+      clearInterval(helperCodeState.timer);
+      helperCodeState.timer = null;
+      helperCodeState.code = '';
+    }
+  }
+
+  function copyHelperCode() {
+    var text = helperCodeState.code || '';
+    if (!text) { return; }
+    var done = function () { setHint(helperCodeHint, '已复制，粘贴到脚本窗口即可', 'ok'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function () {
+        setHint(helperCodeHint, '复制失败，请手动选中复制', 'err');
+      });
+      return;
+    }
+    try {
+      if (helperCodeValue && window.getSelection) {
+        var range = document.createRange();
+        range.selectNodeContents(helperCodeValue);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('copy');
+      }
+      done();
+    } catch (e) {
+      setHint(helperCodeHint, '复制失败，请手动选中复制', 'err');
+    }
+  }
+
+  function generateHelperCode() {
+    if (btnGenCode) { btnGenCode.disabled = true; }
+    setHint(helperCodeHint, '正在生成…', '');
+    postJson('/api/v1/install-helper/token', {}).then(function (res) {
+      var b = res.body || {};
+      if (!b.ok) {
+        setHint(helperCodeHint, b.msg || b.error || ('HTTP ' + res.status), 'err');
+        return;
+      }
+      helperCodeState.code = b.code || '';
+      helperCodeState.expires = Math.floor(Date.now() / 1000) + (Number(b.expires_in) || 600);
+      if (helperCodeValue) { helperCodeValue.textContent = helperCodeState.code; }
+      if (helperCodeRow) { helperCodeRow.hidden = false; }
+      paintHelperCode();
+      if (helperCodeState.timer) { clearInterval(helperCodeState.timer); }
+      helperCodeState.timer = setInterval(paintHelperCode, 1000);
+      copyHelperCode();
+    }).catch(function () {
+      setHint(helperCodeHint, '网络异常，请重试', 'err');
+    }).then(function () { if (btnGenCode) { btnGenCode.disabled = false; } });
+  }
+
+  if (btnGenCode) {
+    btnGenCode.addEventListener('click', function () {
+      if (helperCodeState.code && helperCodeRemain() > 0) {
+        copyHelperCode();
+        return;
+      }
+      generateHelperCode();
+    });
+  }
+  if (btnCopyCode) {
+    btnCopyCode.addEventListener('click', function () {
+      if (!helperCodeState.code || helperCodeRemain() <= 0) {
+        setHint(helperCodeHint, '接入码已过期，请重新生成', 'err');
+        return;
+      }
+      copyHelperCode();
+    });
+  }
+
   /* ---------------------------------------------------------------- 通道 B：TOML */
   var portInput = $('frpLocalPort');
   var frpHint = $('frpHint');

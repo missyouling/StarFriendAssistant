@@ -77,23 +77,25 @@ def _write_named_crop(env: Path, user_id: int, crop_name: str) -> Path:
 
 # ================================================================ 1) 迁移与同步
 def test_db_v17_to_v18_idempotent_and_catalog_sync(env, client):
-    # 模拟旧库：删除 v18 新表并把 user_version 退回 17
+    # 模拟旧库：删除 v18/v19 新表并把 user_version 退回 17
     raw = sqlite3.connect(config.get().db_path)
     raw.execute("DROP TABLE IF EXISTS sample_assets")
+    raw.execute("DROP TABLE IF EXISTS install_helper_tokens")
     raw.execute("PRAGMA user_version = 17")
     raw.commit()
     raw.close()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 18
-    table = check.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='sample_assets'").fetchone()
-    assert table is not None
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    for name in ("sample_assets", "install_helper_tokens"):
+        table = check.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        assert table is not None, f"缺少表 {name}"
     check.close()
     # 幂等再次迁移
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 18
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     check.close()
 
     legacy = _write_named_crop(env, 1, "芋泥毛绒绒")

@@ -238,10 +238,13 @@ def test_install_bat_in_zip_and_standalone_download(client):
     # 独立下载接口（公开只读）
     resp = client.get("/api/v1/onboarding/install-bat")
     assert resp.status_code == 200
-    text = resp.content.decode("utf-8-sig")
+    # Gate 18D：.bat 本体纯 ASCII 无 BOM（中文界面文案统一在 ui-text.txt），
+    # 因此接口只校验脚本能力关键字，中文文案从工具包的 ui-text.txt 校验。
+    text = resp.content.decode("ascii")
+    assert text.startswith("@echo off\r\n")
     for token in ("hdc\\hdc.exe", "*.hap", "list targets", "install -r",
-                  "com.mozuiapp.sfa", "USB 数据线", "始终允许", "撤销 USB 调试授权",
-                  "星空助手"):
+                  "com.mozuiapp.sfa", "curl.exe", "helper-config.txt",
+                  "/api/v1/install-helper/submit-udid", "Get-FileHash -Algorithm SHA256"):
         assert token in text, f"一键安装脚本缺少 {token}"
     assert "sfat_" not in text and "SFA_FRP_TOKEN" not in text
     # udid-helper.zip 内一并打包
@@ -250,8 +253,11 @@ def test_install_bat_in_zip_and_standalone_download(client):
     names = set(archive.namelist())
     assert udid_helper.INSTALL_BAT_NAME in names
     assert "获取手机UDID.bat" in names and "使用说明.txt" in names
-    bat = archive.read(udid_helper.INSTALL_BAT_NAME).decode("utf-8-sig")
+    bat = archive.read(udid_helper.INSTALL_BAT_NAME).decode("ascii")
     assert "install -r" in bat and "list targets" in bat
+    ui_text = archive.read(udid_helper.UI_TEXT_NAME).decode("utf-8")
+    for token in ("USB 数据线", "始终信任", "撤销 USB 调试授权", "星空助手", "接入码"):
+        assert token in ui_text, f"一键安装文案缺少 {token}"
     readme = archive.read("使用说明.txt").decode("utf-8-sig")
     assert "一键安装星空助手.bat" in readme
 

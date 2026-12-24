@@ -23,6 +23,7 @@ from .routes import (
     auth,
     calibrate,
     console,
+    install_helper,
     links,
     onboarding,
     plugin_frps,
@@ -139,6 +140,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(v1.router)
     app.include_router(app_upgrade.router)
     app.include_router(onboarding.router)
+    app.include_router(install_helper.router)
     app.include_router(calibrate.router)
     app.include_router(recognition.router)
     app.include_router(samples_routes.router)

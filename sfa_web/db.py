@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -371,6 +371,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_sample_assets_identity ON sample_assets(
 );
 CREATE INDEX IF NOT EXISTS ix_sample_assets_category ON sample_assets(category, scope, status);
 CREATE INDEX IF NOT EXISTS ix_sample_assets_status ON sample_assets(status);
+
+-- Gate 18D：10 分钟一次性接入码（无 Cookie 侧载闭环）。
+-- 只存 SHA256（token_hash），不落明文；request_id 绑定本次签发，允许轮询与下载整个闭环。
+CREATE TABLE IF NOT EXISTS install_helper_tokens (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash   TEXT    NOT NULL UNIQUE,
+    user_id      INTEGER NOT NULL,
+    request_id   INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    consumed_at  INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_install_helper_tokens_user ON install_helper_tokens(user_id, id);
 """
 
 

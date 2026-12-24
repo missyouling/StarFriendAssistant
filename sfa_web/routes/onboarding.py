@@ -38,10 +38,12 @@ def fail(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"ok": False, "msg": message}, status_code=status)
 
 
-@router.get("/tools/udid-helper.zip")
-async def udid_helper_zip():
-    """下载「获取手机 UDID」工具包（公开只读；含批处理脚本，配置了 hdc 时一并打包 hdc/）。"""
-    payload = udid_helper.build_zip()
+def _helper_zip_response(request: Request) -> Response:
+    """Gate 18D：下载即用工具包；已登录时动态打入 10 分钟接入码 helper-config.txt。"""
+    from .install_helper import helper_zip_payload
+
+    helper_code, api_base = helper_zip_payload(request)
+    payload = udid_helper.build_zip(helper_code=helper_code, api_base=api_base)
     return Response(
         content=payload,
         media_type="application/zip",
@@ -50,6 +52,18 @@ async def udid_helper_zip():
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/tools/udid-helper.zip")
+async def udid_helper_zip(request: Request):
+    """下载「一键安装 + 获取 UDID」工具包（公开只读；登录态自动内置 10 分钟接入码）。"""
+    return _helper_zip_response(request)
+
+
+@router.get("/tools/install-helper.zip")
+async def install_helper_zip(request: Request):
+    """Gate 18D：别名入口，与 udid-helper.zip 同一份最新工具包（no-store）。"""
+    return _helper_zip_response(request)
 
 
 @router.get("/onboarding/install-bat")

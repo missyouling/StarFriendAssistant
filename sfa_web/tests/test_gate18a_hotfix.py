@@ -308,7 +308,9 @@ def test_bat_ui_text_keys_cover_every_placeholder():
         assert sep == "=", f"文案行缺少等号：{line}"
         assert key.isupper() and value, f"文案行不合法：{line}"
         keys[key] = value
-    used = set(re.findall(r"!S_([A-Z0-9_]+)!", udid_helper.BAT_CONTENT))
+    # Gate 18D：ui-text.txt 同时服务「获取手机UDID.bat」与「一键安装星空助手.bat」，取并集校验
+    used = set(re.findall(r"!S_([A-Z0-9_]+)!",
+                          udid_helper.BAT_CONTENT + udid_helper.INSTALL_BAT_CONTENT))
     assert used, "批处理未引用任何界面文案变量"
     assert used - set(keys) == set(), f"批处理引用了不存在的文案键：{used - set(keys)}"
     assert set(keys) - used == set(), f"文案键未被批处理使用：{set(keys) - used}"

@@ -6291,3 +6291,107 @@ textarea:focus, textarea:focus-visible,
   min-width: 84px;
   justify-content: center;
 }
+
+/* ================================================================ Gate 18D
+   连接向导通道 A：一键自动签发并安装卡片 + 接入码倒计时 + 折叠手动区（双主题 token，零硬编码色值） */
+.auto-card {
+  margin: var(--s2) 0 var(--s4);
+  padding: var(--s4);
+  border-radius: var(--r-card);
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+.auto-head { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.auto-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--label); }
+.auto-sub { font-size: 12px; color: var(--label-secondary); }
+.auto-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  counter-reset: auto;
+}
+.auto-steps li {
+  position: relative;
+  padding-left: 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  counter-increment: auto;
+}
+.auto-steps li::before {
+  content: counter(auto);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.auto-steps li b { font-size: 13px; font-weight: 600; color: var(--label); }
+.auto-steps li span { font-size: 12px; color: var(--label-secondary); line-height: 1.6; }
+.auto-actions { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.auto-actions .btn { height: 38px; }
+.helper-code-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  padding: var(--s3);
+  border-radius: var(--r-field);
+  background: var(--surface);
+  border: 1px solid var(--divider);
+}
+.helper-code-row[hidden] { display: none; }
+.helper-code-label { font-size: 12px; color: var(--label-secondary); }
+.helper-code {
+  font-size: 15px;
+  letter-spacing: .06em;
+  color: var(--label);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+}
+.helper-code-count { font-size: 12px; color: var(--label-secondary); }
+.auto-note { margin: 0; font-size: 12px; color: var(--label-tertiary); line-height: 1.6; }
+.manual-fold {
+  margin: 0 0 var(--s2);
+  border-top: 1px solid var(--divider);
+  border-bottom: 1px solid var(--divider);
+}
+.manual-fold > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 12px 2px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--label-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--r-field);
+}
+.manual-fold > summary::-webkit-details-marker { display: none; }
+.manual-fold > summary::before {
+  content: "\25B8";
+  font-size: 11px;
+  color: var(--label-tertiary);
+  transition: transform .18s ease;
+}
+.manual-fold[open] > summary::before { transform: rotate(90deg); }
+.manual-fold > summary:hover { color: var(--label); }
+.manual-fold > summary:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 2px; }
+.manual-fold-body { padding-bottom: var(--s2); }
