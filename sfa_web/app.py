@@ -103,6 +103,14 @@ def create_app(**overrides: Any) -> FastAPI:
         cfg.public_url, cfg.enforce_origin, list(cfg.allowed_origins),
         cfg.cookie_secure, f"{cfg.data_dir}",
     )
+    # Gate 18A-Hotfix：AGC 自动签发配置自检（只提示格式/缺失，绝不回显密钥）
+    try:
+        from . import agc_signing
+
+        for warning in agc_signing.config_warnings(require_any=True):
+            logging.getLogger("sfa.startup").warning("AGC 配置自检：%s", warning)
+    except Exception as exc:  # noqa: BLE001 - 自检失败不影响启动
+        logging.getLogger("sfa.startup").warning("AGC 配置自检执行失败：%s", exc)
 
     # Gate 10C：每个应用实例独立限频窗口（测试每次 create_app 重新计数）
     from . import security as _security_reset

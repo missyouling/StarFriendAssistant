@@ -217,7 +217,7 @@ def test_onboarding_page_requires_login_and_renders_channels(client, helpers):
                    "/api/v1/tools/udid-helper.zip"):
         assert marker in body, f"向导页缺少 {marker}"
     for label in ("USB 数据线", "开启无线调试", "关闭锁屏密码", "获取 UDID",
-                  "卓易通", "frp助手", "一键复制 TOML", "一键重置隧道凭证"):
+                  "获取手机UDID.bat", "frp助手", "一键复制 TOML", "一键重置隧道凭证"):
         assert label in body, f"向导页缺少文案 {label}"
     # CSP：无内联脚本
     inline = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", body)
@@ -298,8 +298,8 @@ def test_udid_helper_skips_hdc_dir_without_exe(monkeypatch, tmp_path):
     monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tools))
     assert udid_helper.bundled_hdc_files() == []
     archive = zipfile.ZipFile(io.BytesIO(udid_helper.build_zip()))
-    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.INSTALL_BAT_NAME,
-                                      udid_helper.README_NAME}
+    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.UI_TEXT_NAME,
+                                      udid_helper.INSTALL_BAT_NAME, udid_helper.README_NAME}
 
 
 def test_udid_validation_rejects_bad_input(client, helpers):
@@ -360,6 +360,7 @@ def _patch_agc(monkeypatch, *, resign_ok: bool = True, fail_at: str = ""):
 
     config.configure()
     calls: list[str] = []
+    devices: list[dict] = []
 
     def fake_token(creds):
         calls.append("token")
@@ -367,19 +368,48 @@ def _patch_agc(monkeypatch, *, resign_ok: bool = True, fail_at: str = ""):
             raise agc_signing.AgcError("token failed")
         return "tok-1"
 
-    def fake_post(url, payload, headers=None, timeout=30.0):
+    def fake_get_json(url, headers=None, timeout=30.0):
         calls.append(url)
-        if "provisioning/devices" in url:
+        if "/publish/v2/device/list" in url:
             if fail_at == "register":
                 raise agc_signing.AgcError("register failed")
-            return {"result": {"deviceId": "d-1"}}
-        if "provisioning/profiles" in url:
-            if fail_at == "profile":
-                raise agc_signing.AgcError("profile failed")
-            return {"result": {"profileId": "prof-1"}}
+            return {"ret": {"code": 0, "msg": "success"}, "deviceList": list(devices)}
+        if "/publish/v3/provision/list" in url:
+            return {
+                "ret": {"code": 0, "msg": "success"},
+                "provisionList": [{
+                    "id": "prof-1", "provisionName": "sfa-profile", "provisionType": 1,
+                    "certName": "sfa-debug", "deviceList": [{"id": "d-0", "udid": "0" * 64}],
+                    "provisionDownloadUrl": "https://download.example/p.p7b?sig=1",
+                }],
+            }
         return {}
 
-    def fake_get(url, headers=None, timeout=30.0):
+    def fake_post(url, payload, headers=None, timeout=30.0):
+        calls.append(url)
+        if "/publish/v2/device" in url:
+            for item in payload.get("deviceList") or []:
+                devices.append({"id": "d-1", "udid": item.get("udid"),
+                                "deviceName": item.get("deviceName"), "deviceType": 4})
+            return {"ret": {"code": 0, "msg": "success"}, "successedCount": 1, "failedCount": 0}
+        return {}
+
+    def fake_put(url, payload, headers=None, timeout=30.0):
+        calls.append(url)
+        if "/publish/v3/provision" in url:
+            if fail_at == "profile":
+                raise agc_signing.AgcError("profile failed")
+            return {
+                "ret": {"code": 0, "msg": "success"},
+                "provisionInfo": {
+                    "id": "prof-1", "provisionName": "sfa-profile", "provisionType": 1,
+                    "deviceList": [{"id": i} for i in payload.get("deviceIdList") or []],
+                    "provisionDownloadUrl": "https://download.example/p.p7b?sig=1",
+                },
+            }
+        return {}
+
+    def fake_get_bytes(url, headers=None, timeout=30.0):
         calls.append(url)
         if fail_at == "download":
             raise agc_signing.AgcError("download failed")
@@ -393,7 +423,9 @@ def _patch_agc(monkeypatch, *, resign_ok: bool = True, fail_at: str = ""):
 
     monkeypatch.setattr(agc_signing, "fetch_token", fake_token)
     monkeypatch.setattr(agc_signing, "_transport_post", fake_post)
-    monkeypatch.setattr(agc_signing, "_transport_get_bytes", fake_get)
+    monkeypatch.setattr(agc_signing, "_transport_put", fake_put)
+    monkeypatch.setattr(agc_signing, "_transport_get_json", fake_get_json)
+    monkeypatch.setattr(agc_signing, "_transport_get_bytes", fake_get_bytes)
     monkeypatch.setattr(agc_signing, "resign_release", fake_resign)
     return calls
 
@@ -425,8 +457,8 @@ def test_agc_full_flow_marks_signed_and_calls_steps_in_order(env, monkeypatch):
     assert result["status"] == "signed"
     assert result["idempotent"] is False
     assert calls[0] == "token"
-    assert any("provisioning/devices" in c for c in calls)
-    assert any("provisioning/profiles" in c for c in calls)
+    assert any("/publish/v2/device" in c for c in calls)
+    assert any("/publish/v3/provision" in c for c in calls)
     assert calls[-1] == "resign"
     row = db.q1("SELECT status FROM sign_requests WHERE udid = ?", (udid,))
     assert row["status"] == "signed"
@@ -605,8 +637,8 @@ def test_udid_helper_module_builds_zip_without_credentials(monkeypatch, tmp_path
     monkeypatch.setenv("SFA_HDC_TOOLS_DIR", str(tmp_path / "missing"))
     payload = udid_helper.build_zip()
     archive = zipfile.ZipFile(io.BytesIO(payload))
-    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.INSTALL_BAT_NAME,
-                                      udid_helper.README_NAME}
+    assert set(archive.namelist()) == {udid_helper.BAT_NAME, udid_helper.UI_TEXT_NAME,
+                                      udid_helper.INSTALL_BAT_NAME, udid_helper.README_NAME}
 
 
 # ================================================================ 6) 手册同步
