@@ -34,7 +34,16 @@ jobs:
         run: ruff check sfa_web
 
       - name: 单元测试
-        run: pytest sfa_web/tests -q
+        run: |
+          set +e
+          pytest sfa_web/tests -q --tb=line -rf > /tmp/pytest.log 2>&1
+          code=$?
+          tail -40 /tmp/pytest.log
+          if [ $code -ne 0 ]; then
+            summary=$(grep -E "^(FAILED|ERROR)" /tmp/pytest.log | head -25 | tr '\n' ';')
+            echo "::error title=pytest failures::${summary:-unknown-failure}"
+          fi
+          exit $code
 
   docker:
     needs: test
