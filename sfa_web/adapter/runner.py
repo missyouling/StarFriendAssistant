@@ -300,7 +300,8 @@ def auto_heal_board(session: Any, runner: Any, device: Any, options: dict[str, A
     now = time.monotonic()
     last_at = float(state.get("at") or 0.0)
     count = int(state.get("count") or 0)
-    if now - last_at < BOARD_HEAL_COOLDOWN_SECONDS:
+    # last_at=0 表示尚未尝试过：不能把「新主机的 uptime」误当冷却剩余时间
+    if last_at > 0.0 and now - last_at < BOARD_HEAL_COOLDOWN_SECONDS:
         session.log(f"自动底板自愈冷却中（{int(BOARD_HEAL_COOLDOWN_SECONDS - (now - last_at))} 秒后可再试），"
                     "本次不重复调用云端视觉模型。")
         return False

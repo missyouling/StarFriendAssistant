@@ -545,3 +545,28 @@ def test_sow_receipt_gate_only_commits_after_verified_batch(env):
     commit_index = source.index("_learn.commit_verified_seed(self, seed_image, l2_candidate")
     confirm_index = source.index("self.record_planting(confirmed=True)")
     assert verify_index < commit_index and commit_index > confirm_index
+
+
+def test_zero_timestamps_are_not_treated_as_cooldown(env, tmp_path, monkeypatch):
+    """回归：新主机 uptime 可能小于冷却/配额窗口，`0` 哨兵值不能被当作冷却起点。"""
+    from sfa_web.adapter import runner as runner_mod
+
+    sample_autolearn.reset_vlm_budget()
+    monkeypatch.setattr(sample_autolearn.time, "monotonic", lambda: 30.0)
+    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box",
+                        lambda *a, **k: (10, 10, 60, 70))
+    frame = _bgr_frame()
+    endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 10}
+    runner = _Runner(tmp_path, frame=frame, recognized=_tsv(), endpoint=endpoint)
+    assert sample_autolearn.locate_by_vlm(runner, runner.image, UID_CROP) is not None
+    state = sample_autolearn.vlm_quota_state()
+    assert state["used"] == 1 and state["remaining"] == 1
+
+    # 底板自愈同理：首次尝试（state 为空）必须真的调用模型
+    monkeypatch.setattr(runner_mod, "_cloud_vlm_ready", lambda: True)
+    fake = _BoardRunner(Image.new("RGB", (64, 48), (90, 70, 50)))
+    device = SimpleNamespace(screenshot=lambda name: Image.new("RGB", (852, 1920)),
+                             verified_fingerprint="b" * 64)
+    session = _Session(user_id=6)
+    assert runner_mod.auto_heal_board(session, fake, device, {"cloud_vlm_assist": True}) is True
+    assert fake.calls == 1

@@ -189,7 +189,8 @@ def locate_by_ocr(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
 def _take_vlm_budget(now: float | None = None) -> bool:
     moment = float(now if now is not None else time.monotonic())
     with _vlm_lock:
-        if moment - float(_vlm_budget["at"] or 0.0) > VLM_BUDGET_WINDOW:
+        started_at = float(_vlm_budget["at"] or 0.0)
+        if started_at <= 0.0 or moment - started_at > VLM_BUDGET_WINDOW:
             _vlm_budget["at"] = moment
             _vlm_budget["count"] = 0
         if int(_vlm_budget["count"]) >= VLM_BUDGET_MAX:
@@ -209,7 +210,8 @@ def vlm_quota_state(now: float | None = None) -> dict[str, Any]:
     """当前配额/冷却状态（供设置页展示）。"""
     moment = float(now if now is not None else time.monotonic())
     with _vlm_lock:
-        active = moment - float(_vlm_budget["at"] or 0.0) <= VLM_BUDGET_WINDOW
+        started_at = float(_vlm_budget["at"] or 0.0)
+        active = started_at > 0.0 and moment - started_at <= VLM_BUDGET_WINDOW
         used = int(_vlm_budget["count"]) if active else 0
         remaining = max(0, VLM_BUDGET_MAX - used)
         reset_in = 0 if not active else max(0, int(VLM_BUDGET_WINDOW - (moment - float(_vlm_budget["at"]))))
@@ -227,7 +229,8 @@ def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
         return None
     now = time.monotonic()
     last = float(getattr(runner, "_l2_vlm_at", 0.0) or 0.0)
-    if now - last < VLM_COOLDOWN:
+    # 注意：last=0 表示「本设备从未调用过」，不能拿它当冷却起点（新启动的主机 uptime 可能 < 冷却时长）
+    if last > 0.0 and now - last < VLM_COOLDOWN:
         return None
     tray = virtual_tray(runner, image)
     if tray is None:
