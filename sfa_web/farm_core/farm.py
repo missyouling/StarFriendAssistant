@@ -257,6 +257,38 @@ def sow_click_count(census, total):
     return max(0, int(total or 0))
 
 
+# Gate 17D-Hotfix：幼苗前景判定 —— 刚播下的小苗只占地块中心很小面积，裸土比例高，
+# 绝对土壤占比阈值会把整片幼苗地误判为空地。这里在中心区域检测高饱和/高亮度的
+# 非泥土色作物像素（橙黄/绿/紫/白），与 classify_plots 配合修正统计与选点。
+PLOT_FOREGROUND_PLANT_SCORE = 0.02
+
+
+def plot_foreground_score(frame, point):
+    """返回地块中心区域「非泥土色作物前景」像素占比（0~1）；输入无效返回 0。"""
+    try:
+        x, y = int(point[0]), int(point[1])
+    except (TypeError, ValueError, IndexError):
+        return 0.0
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return 0.0
+    roi = frame[max(0, y - 38):max(0, y + 10), max(0, x - 24):max(0, x + 24)]
+    if roi.size == 0 or roi.shape[2] < 3:
+        return 0.0
+    try:
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        hue, saturation, value = cv2.split(hsv)
+    except cv2.error:
+        return 0.0
+    green = (hue >= 35) & (hue <= 95) & (saturation > 55) & (value > 45)
+    purple = (hue >= 115) & (hue <= 170) & (saturation > 45) & (value > 55)
+    # 橙黄色幼苗：比棕色泥土更亮更饱和（泥土 brown 判据 value < 210、saturation > 65）
+    orange = (hue >= 5) & (hue <= 40) & (saturation > 130) & (value > 195)
+    white = (saturation < 70) & (value > 225)
+    mask = green | purple | orange | white
+    total = int(mask.size)
+    return float(np.count_nonzero(mask)) / float(total) if total else 0.0
+
+
 def run_scheduled_cycle(runner):
     """Retry uncertain maturity in-process instead of arming a 2-second OS task."""
     for attempt in range(3):
@@ -3770,7 +3802,8 @@ class FarmRunner:
           · unknown = 无法判定 —— 宁缺毋滥，既不当作空地也不当作有作物。
         """
         grid = [tuple(p) for p in (getattr(self.vision, 'grid', None) or [])]
-        result = {'total': len(grid), 'growing': 0, 'empty': 0, 'unknown': 0, 'empty_cells': []}
+        result = {'total': len(grid), 'growing': 0, 'empty': 0, 'unknown': 0,
+                  'empty_cells': [], 'empty_scores': {}}
         if not grid or not isinstance(self.vision, FarmVision):
             result['unknown'] = len(grid)
             return result
@@ -3783,10 +3816,17 @@ class FarmRunner:
         except Exception:  # noqa: BLE001 - 统计失败按全部未确认处理，不阻断主流程
             result['unknown'] = len(grid)
             return result
-        for cell, (state, _point) in zip(grid, states):
+        for cell, (state, point) in zip(grid, states):
             if state == 'empty':
+                # Gate 17D-Hotfix：先看中心区域是否有明显幼苗前景（橙黄/绿/紫/白），
+                # 避免刚播种的小苗因裸土占比高被误判为空地导致误点已种地块。
+                score = plot_foreground_score(frame, point)
+                if score >= PLOT_FOREGROUND_PLANT_SCORE:
+                    result['growing'] += 1
+                    continue
                 result['empty'] += 1
                 result['empty_cells'].append(cell)
+                result['empty_scores'][cell] = score
             elif state == 'plant':
                 result['growing'] += 1
             else:
@@ -3812,16 +3852,99 @@ class FarmRunner:
         if current is None or current > earliest:
             self.observed_maturity_at = earliest
 
-    def supplement_empty_plots(self, image):
+    def _supplement_panel_cleanup(self, frame=None, *, label='空地补种'):
+        """Gate 17D-Hotfix：补种退出前无条件关闭已打开的残留面板（倒计时/收获篮/作物栏）。
+
+        复用 close_overlay（按面板分数门控，绝不无条件发送返回键）；当面板遮挡导致网格
+        定位不可用时退化为直接 dismiss_garden_overlay(page_only=True)。异常只记录日志。
+        """
+        candidate = frame if frame is not None else getattr(self, 'last_image', None)
+        if candidate is None:
+            try:
+                candidate = self.transition_screenshot()
+            except FarmStopped:
+                raise
+            except Exception:  # noqa: BLE001 - 取图失败时放弃清理并交由后续巡检
+                candidate = None
+        if candidate is None:
+            return False
+        try:
+            self.close_overlay(candidate)
+            return True
+        except FarmStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 关闭路径依赖网格定位时退化为直接按分数收面板
+            try:
+                basket, bar = self.vision.overlay_scores(candidate)
+                clock = self.vision.countdown_popup_score(candidate)
+                if basket < .80 and bar < .72 and clock < .80:
+                    return False
+                self.log(f'{label}退出前检测到残留面板（篮子 {basket:.3f}，作物栏 {bar:.3f}，'
+                         f'倒计时 {clock:.3f}），直接关闭。')
+                self.dismiss_garden_overlay(page_only=True)
+                self.log('已确认回到花园操作画面。')
+                return True
+            except FarmStopped:
+                raise
+            except Exception as exc2:  # noqa: BLE001
+                self.log(f'{label}退出前关闭残留面板失败（{type(exc).__name__}: {exc}；'
+                         f'{type(exc2).__name__}: {exc2}），交由后续巡检继续关闭。')
+                return False
+
+    def clear_newly_expanded_cells(self):
+        """Gate 17D-Hotfix：扩增的新格信息消费完成后清理（不跨轮残留误导选点）。"""
+        for target in (self, getattr(self, 'vision', None)):
+            if target is None:
+                continue
+            try:
+                target.newly_expanded_cells = []
+            except Exception:  # noqa: BLE001 - 属性只读时忽略
+                pass
+
+    def _pick_supplement_cell(self, empty_cells, census, *, confirmed_growing=False):
+        """Gate 17D-Hotfix：补种探测选点 —— 新扩增格位优先 + 裸土最纯（前景最少）优先。"""
+        pool = [tuple(c) for c in (empty_cells or [])]
+        if not pool:
+            return None
+        scores = (census or {}).get('empty_scores') or {}
+        newly = [tuple(c) for c in (getattr(self, 'newly_expanded_cells', None)
+                                    or getattr(self.vision, 'newly_expanded_cells', None)
+                                    or [])]
+        new_set = set(newly)
+        prioritized = [c for c in pool if c in new_set]
+        total = int((census or {}).get('total') or len(pool))
+        reported_empty = int((census or {}).get('empty') or 0)
+        reported_growing = int((census or {}).get('growing') or 0)
+        # 主流程已确认本批为 growing，但统计误报「全部为空地」：只信本次新扩增的格位，
+        # 避免对旧批次（其实是幼苗）的地块做无效抽查；没有新格位信息时宁缺毋滥。
+        all_reported_empty = reported_growing == 0 and reported_empty >= total > 0
+        if confirmed_growing and all_reported_empty:
+            if prioritized:
+                self.log('空地补种：统计疑似把旧批次幼苗判为空地，仅从本次新解锁格位中选点探测。')
+                pool = prioritized
+            else:
+                self.log('空地补种：统计疑似把旧批次幼苗判为空地，按中心前景最少优先探测。')
+                pool = sorted(pool, key=lambda c: (float(scores.get(c, 0.0)), c))[:max(1, len(pool) // 4)]
+        elif prioritized:
+            pool = prioritized
+        else:
+            pool = sorted(pool, key=lambda c: (float(scores.get(c, 0.0)), c))
+        return pool[0] if pool else None
+
+    def supplement_empty_plots(self, image, *, confirmed_growing=False):
         """Gate 17D：混合状态（部分生长中 + 新解锁空地）只补种空地数，不重复点击已种地块。
 
         安全护栏：
           1. 只认视觉明确为空地、且仍在当前已确认网格内的格子；点击后必须以游戏回执确认
              「作物栏已打开」；回执不是空地 → 立即放弃，不点种子、不碰已种地块；
-          2. 点击次数 = 实际空地数（如 4），绝不对已解锁总数（20）盲点；
+          2. 点击次数 = 实际空地数（如 4），绝不对已解锁总数（如 20）盲点；
           3. 补种后只回查刚补种的那一块是否由空地变为有作物；核对异常只记日志留待下轮，
              绝不重复补种；
-          4. 保留补种前读到的更早成熟时间，不丢失原有 16 块作物的成熟调度。
+          4. 保留补种前读到的更早成熟时间，不丢失原有 16 块作物的成熟调度；
+          5. Gate 17D-Hotfix：任何退出分支（回执 growing/mature/empty/异常）都无条件关闭
+             残留面板，绝不把倒计时面板留给后续订单巡检；
+          6. Gate 17D-Hotfix：优先从本次新扩增格位（如 17~20 格）选点，并按中心前景
+             最少（裸土最纯）排序，避免把幼苗地误当空地点到第 11 格。
         """
         census = getattr(self, '_plot_census', None) or self.plot_census(image)
         empty_cells = [tuple(c) for c in (census.get('empty_cells') or [])]
@@ -3830,6 +3953,17 @@ class FarmRunner:
         if (self.data / 'farm_pending.json').exists():
             return 0
         earliest = getattr(self, 'observed_maturity_at', None)
+        panel = {'open': False, 'frame': None}
+
+        def panel_opened(frame=None):
+            panel['open'] = True
+            if frame is not None:
+                panel['frame'] = frame
+
+        def panel_closed():
+            panel['open'] = False
+            panel['frame'] = None
+
         try:
             fresh = self.transition_screenshot()
             frame = self.vision.bgr(fresh)
@@ -3845,13 +3979,16 @@ class FarmRunner:
                 self.log('空地补种跳过：新画面未确认到空地。')
                 return 0
             grid = [tuple(p) for p in (self.vision.grid or [])]
-            cell = empty_cells[len(empty_cells) // 2]
-            if cell not in grid:
+            cell = self._pick_supplement_cell(empty_cells, fresh_census,
+                                              confirmed_growing=confirmed_growing)
+            if cell is None or cell not in grid:
                 self.log('空地补种跳过：空地不在当前已确认网格内。')
                 return 0
             index = grid.index(cell)
             points = self.probe_points(fresh)
+            panel_opened()
             state, response, _basket = self.probe_plot(points, index, '空地补种检查', 'inspect')
+            panel_opened(response)
             if state != 'empty':
                 self.log(f'空地补种检查：第 {index + 1} 块并非空地（{state}），本轮不补种。')
                 return 0
@@ -3878,9 +4015,11 @@ class FarmRunner:
             empty_count = len(empty_cells)
             self.log(f'已确认预选种子，按实际空地数 {empty_count} 块补种：{self.crop_name}。')
             planted = self.click_batch(position, empty_count)
+            panel_opened(image)
             self.log(f'空地补种触摸回执 {planted}/{empty_count}。')
             try:
                 check = self.transition_screenshot()
+                panel_opened(check)
                 frame2 = self.vision.bgr(check)
                 if (self.garden_page(check, normalized_frame=frame2)[0] != 'garden'
                         or not self.vision.clear_garden_frame(check, frame2, anchor_confirmed=True)):
@@ -3888,7 +4027,9 @@ class FarmRunner:
                     self._restore_earliest_maturity(earliest)
                     return 0
                 points2 = self.probe_points(check)
+                panel_opened(check)
                 state2, response2, _basket2 = self.probe_plot(points2, index, '空地补种后抽查', 'verify_sow')
+                panel_opened(response2)
             except FarmStopped:
                 raise
             except Exception as exc:  # noqa: BLE001 - 核对异常不影响已发生的补种，下轮复核
@@ -3906,12 +4047,14 @@ class FarmRunner:
                 pass
             try:
                 self.finish_countdown(response2)
+                panel_closed()
             except FarmStopped:
                 raise
-            except Exception:  # noqa: BLE001 - 关闭面板失败不影响补种结果
+            except Exception:  # noqa: BLE001 - 关闭面板失败由 finally 兜底再关一次
                 pass
             self.record_planting(confirmed=True)
             self._restore_earliest_maturity(earliest)
+            self.clear_newly_expanded_cells()
             self.log(f'空地补种完成：{empty_count} 块新解锁空地已种下“{self.crop_name}”；'
                      '原批次更早的成熟调度保持不变。')
             return empty_count
@@ -3921,6 +4064,9 @@ class FarmRunner:
             self.log(f'空地补种中止（{type(exc).__name__}: {exc}），本轮不补种。')
             self._restore_earliest_maturity(earliest)
             return 0
+        finally:
+            if panel['open']:
+                self._supplement_panel_cleanup(panel['frame'], label='空地补种')
 
     def inspect_plot(self, image, phase):
         """Probe the central plot, with one recovery probe if its response is unclear."""
@@ -4989,7 +5135,7 @@ class FarmRunner:
             self.finish_countdown(image)
             # Gate 17D：混合状态（部分地块生长中 + 新解锁空地）→ 只对空地补种，
             # 保留已生长作物的最早成熟调度，不重复点击已种地块。
-            supplemented = self.supplement_empty_plots(image)
+            supplemented = self.supplement_empty_plots(image, confirmed_growing=True)
             if supplemented:
                 self.log(f'本批其余地块尚未成熟，本轮只补种 {supplemented} 块空地并保留原成熟调度。')
                 return 0, supplemented
@@ -5083,6 +5229,7 @@ class FarmRunner:
             self.clear_pending()
             self._crop_switched_recently = False
             self.finish_countdown(image)
+        self.clear_newly_expanded_cells()
         self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 {planted} 次；结果按同批次抽查。')
         return harvested, planted
 

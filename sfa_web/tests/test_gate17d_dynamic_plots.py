@@ -281,7 +281,7 @@ def test_supplement_plants_only_empty_plots_and_keeps_earliest_maturity(tmp_path
     planted = farm_mod.FarmRunner.supplement_empty_plots(runner, image)
 
     assert planted == 4, "补种数量必须等于实际空地数 4，而不是已解锁总数 20"
-    assert probes and probes[0] == GRID_20.index(ROW5_NEW[2]), "应先检查一块第 5 排空地"
+    assert probes and probes[0] in [GRID_20.index(c) for c in ROW5_NEW], "应优先检查第 5 排新解锁空地之一"
     assert len(clicks) == 1 and clicks[0][1] == 4 and clicks[0][2] is False
     assert any("按实际空地数 4 块补种" in line for line in logs), logs
     assert any("空地补种完成：4 块" in line for line in logs), logs

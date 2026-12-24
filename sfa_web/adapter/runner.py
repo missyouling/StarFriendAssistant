@@ -42,6 +42,48 @@ RECOVERY_BACKOFF_SECONDS = 180.0
 ORDER_ONLY_SKIP_CROP_SECONDS = 60.0
 # Gate 9D：剩余 ≤ 60 秒免关星空免熄屏，原地亮屏连做
 STAY_AWAKE_SECONDS = 60.0
+# Gate 17D-Hotfix：订单视图连续不可读（OrderViewUnavailable）时的短重试与强制退避
+ORDER_VIEW_FIRST_RETRY_SECONDS = 20.0
+ORDER_VIEW_BACKOFF_SECONDS = 300.0
+
+
+def order_view_backoff_seconds(streak, crop_left=None):
+    """Gate 17D-Hotfix：订单视图连续不可读时的下次检查间隔。
+
+    · 第 1 次失败：短重试（>=15~30 秒，先尝试清理残留面板）；
+    · 连续 >=2 次失败：强制退避到订单/作物成熟（绝不 <= STAY_AWAKE_SECONDS=60 秒），
+      避免 4~10 秒反复重试导致「保持亮屏原地等待」永久亮屏死循环。
+    """
+    streak = int(streak or 0)
+    if streak <= 1:
+        return max(ORDER_VIEW_FIRST_RETRY_SECONDS, ORDER_POLL_SECONDS)
+    delay = ORDER_VIEW_BACKOFF_SECONDS
+    if crop_left is not None:
+        try:
+            crop_left = float(crop_left)
+        except (TypeError, ValueError):
+            crop_left = None
+    if crop_left is not None and crop_left > STAY_AWAKE_SECONDS:
+        # 与下次作物成熟唤醒对齐取较小值，但绝不落入 <=60 秒免熄屏区间
+        delay = max(STAY_AWAKE_SECONDS + 1.0, min(delay, crop_left))
+    return delay
+
+
+def postpone_orders_due(orders, delay, *, now=None):
+    """Gate 17D-Hotfix：把订单下一次检查推后 delay 秒，并同步推移已有 deadlines。"""
+    if orders is None:
+        return None
+    current = time.monotonic() if now is None else float(now)
+    target = current + max(0.0, float(delay or 0.0))
+    try:
+        orders.due = target
+        deadlines = [float(item) for item in (getattr(orders, "order_deadlines", None) or [])
+                     if float(item) > current]
+        if deadlines:
+            orders.order_deadlines = sorted({max(item, target) for item in deadlines})
+    except Exception:  # noqa: BLE001 - 订单对象异常不影响主流程
+        pass
+    return target
 # 星空元服务默认包名：异常退出清理在早期失败（尚未加载 farm）时兜底使用
 DEFAULT_STAR_BUNDLE = "com.atomicservice.6917586830203553346"
 # 动态配置读取的 TTL（秒）：live_setting / 关星空开关 每次重读配置中心，避免高频查库
@@ -586,6 +628,13 @@ class TaskManager:
                                 vision._grid_expansion_approved = True
                             except Exception:  # noqa: BLE001 - 只读可见性标记失败不影响主链路
                                 pass
+                            # Gate 17D-Hotfix：记录本次新增解锁格位（如 17~20 格），
+                            # 供 farm_core 补种时优先从新格位选点，避免误点旧批次的第 11 格。
+                            for target in (runner, vision):
+                                try:
+                                    target.newly_expanded_cells = list(new_cells)
+                                except Exception:  # noqa: BLE001 - 属性写入失败不影响主链路
+                                    pass
                         # 关键：必须排序输出。
                         # main 用 old != current 做顺序敏感比较（farm.py:1794），
                         # 而 allow_uncertain 会把 uncertain 追加在 positions 之后，
@@ -831,6 +880,8 @@ class TaskManager:
             # 订单提交开关 order_auto_submit=False 时只清点/读倒计时，绝不提交。
             orders = None
             orders_error_logged = False
+            # Gate 17D-Hotfix：连续 OrderViewUnavailable 次数（成功巡检一次即清零）
+            order_view_fail_streak = 0
 
             def make_orders() -> Any:
                 orders_module = core.load("garden_orders")
@@ -865,9 +916,28 @@ class TaskManager:
                     session.log(f"仅订单快路径拉起鸿蒙星空失败：{type(exc).__name__}: {exc}")
                     return None
 
+            def heal_order_view_block() -> None:
+                """Gate 17D-Hotfix：订单视图不可读时先主动关闭残留面板一次（不原地干等）。"""
+                dismiss = getattr(runner, "dismiss_garden_overlay", None)
+                if not callable(dismiss):
+                    return
+                session.log("花园订单：检测到未确认花园/残留面板，先尝试关闭残留面板"
+                            "（发送系统返回键并复查）。")
+                try:
+                    frame = dismiss(page_only=True)
+                    if frame is not None:
+                        try:
+                            runner.last_image = frame
+                        except Exception:  # noqa: BLE001
+                            pass
+                    session.log("花园订单：已尝试关闭残留面板。")
+                except Exception as exc:  # noqa: BLE001 - 清理失败继续退避
+                    session.log(f"花园订单：关闭残留面板未成功（{type(exc).__name__}: {exc}），"
+                                "继续退避。")
+
             def service_orders(*, prepare: bool = False, image: Any = None,
                                started: Any = None, recover_foreground: bool = False) -> None:
-                nonlocal orders, orders_error_logged, round_submitted
+                nonlocal orders, orders_error_logged, round_submitted, order_view_fail_streak
                 manual = session.order_count_requested.is_set()
                 if manual:
                     session.order_count_requested.clear()
@@ -908,14 +978,21 @@ class TaskManager:
                                 round_submitted += (before_ready - after_ready)
                         except Exception:  # noqa: BLE001
                             pass
+                        if order_view_fail_streak:
+                            session.log(f"花园订单巡检恢复正常，连续未确认计数清零"
+                                        f"（此前 {order_view_fail_streak} 次）。")
+                            order_view_fail_streak = 0
                         session.log(f"花园订单巡检耗时 {time.monotonic() - order_started:.1f} 秒"
                                     f"（{'重新进园' if reentered else '复用当前帧' if image is not None else '新截图'}）。")
                         return
                     except Exception as exc:  # noqa: BLE001 - 订单失败按节拍重试
+                        unavailable = _is_order_view_unavailable(exc)
+                        # Gate 17D-Hotfix：遇到未确认花园/残留面板遮挡时，先主动关闭残留面板一次。
+                        if unavailable:
+                            heal_order_view_block()
                         # Gate 12D：仅订单快路径下首次遇到 OrderViewUnavailable（星空不在前台/被遮挡），
                         # 复用常规进园方法拉起元服务后立即重试一次，避免 10 秒复查死循环。
-                        if (recover_foreground and attempt + 1 < attempts
-                                and _is_order_view_unavailable(exc)):
+                        if (recover_foreground and attempt + 1 < attempts and unavailable):
                             session.log(f"花园订单：{type(exc).__name__}: {exc}；"
                                         f"鸿蒙星空可能不在前台，拉起元服务后重试一次。")
                             recovered = ensure_star_foreground_for_orders()
@@ -923,14 +1000,27 @@ class TaskManager:
                                 image = recovered
                                 started = getattr(runner, "last_capture_started", None)
                                 continue
-                            # 拉起失败：不再二次重试同一帧，按节拍等下次复查
+                            # 拉起失败：不再二次重试同一帧，按节拍等待下次复查
                             session.log("仅订单快路径拉起鸿蒙星空未确认成功，按节拍等待下次复查。")
+                        elif unavailable:
+                            # Gate 17D-Hotfix：连续未确认花园 → 指数退避 + 熔断，绝不 4~10 秒死循环
+                            order_view_fail_streak += 1
+                            crop_left = crop_remaining()
+                            delay = order_view_backoff_seconds(order_view_fail_streak, crop_left)
+                            if order_view_fail_streak >= 2:
+                                session.log(
+                                    f"花园订单：{type(exc).__name__}: {exc}；"
+                                    f"连续 {order_view_fail_streak} 次未确认花园画面，"
+                                    f"订单检查退避 {delay:.0f} 秒，避免持续亮屏。")
+                            else:
+                                session.log(
+                                    f"花园订单：{type(exc).__name__}: {exc}；"
+                                    f"首次未确认花园画面，已尝试清理遮挡，{delay:.0f} 秒后复查。")
+                            postpone_orders_due(orders, delay)
+                            return
                         else:
                             session.log(f"花园订单：{type(exc).__name__}: {exc}")
-                        try:
-                            orders.due = time.monotonic() + max(10.0, ORDER_POLL_SECONDS)
-                        except Exception:  # noqa: BLE001
-                            pass
+                        postpone_orders_due(orders, max(10.0, ORDER_POLL_SECONDS))
                         return
 
             # Gate 9D 第二层：仅「用户手动停止 / 隧道彻底断联 / 致命配置错误」不可自愈；
