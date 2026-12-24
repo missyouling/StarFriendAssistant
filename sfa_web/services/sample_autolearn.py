@@ -40,7 +40,11 @@ ICON_HALF_W = 40                  # 标准种子模板半宽（80×90，与 crop
 ICON_HALF_H = 45
 VLM_BUDGET_WINDOW = 600.0         # 云端 VLM 配额时间窗（秒）
 VLM_BUDGET_MAX = 2                # 单窗最多调用次数（防刷额度）
-VLM_COOLDOWN = 120.0              # 同一设备的 VLM 兜底冷却（秒）
+VLM_COOLDOWN = 120.0              # 同一设备的 L2 VLM 兜底冷却（成功定位后才计时）
+VLM_BOX_MIN_AREA = 0.002          # 图标框占作物栏裁剪面积下限（0.2%）
+VLM_BOX_MAX_AREA = 0.60           # 上限（60%）：超过即视为模型框了整栏/整屏
+VLM_BOX_IDEAL_AREA = (0.02, 0.25)  # 传给 propose_box 消歧 0..1000 / 像素坐标的合理图标面积范围
+OCR_VARIANTS = ("原图", "灰度反色增强")
 
 _vlm_lock = threading.Lock()
 _vlm_budget = {"at": 0.0, "count": 0}
@@ -136,10 +140,24 @@ def _parse_tsv(text: str) -> list[dict[str, Any]]:
     return list(lines.values())
 
 
+def _ocr_variants(region):
+    """依次产出 (标签, 图像)：原图 → 灰度自适应对比度反色，覆盖深底浅字 / 浅底深字。"""
+    yield OCR_VARIANTS[0], region
+    try:
+        from PIL import ImageOps
+
+        enhanced = ImageOps.autocontrast(region.convert("L"), cutoff=1)
+        yield OCR_VARIANTS[1], ImageOps.invert(enhanced).convert("RGB")
+    except Exception:  # noqa: BLE001 - 预处理失败只跳过该变体
+        return
+
+
 def locate_by_ocr(runner, image, crop_name: str, *, log=None) -> dict[str, Any] | None:
     """在作物栏文字标签区 OCR 找作物名，命中后按图标行中心换算图标中心坐标。"""
     tray = virtual_tray(runner, image)
     if tray is None:
+        if log is not None:
+            log("作物栏 OCR 找字：未定位到作物栏，跳过。")
         return None
     area = _icon_area(runner, tray)
     vision = runner.vision
@@ -148,38 +166,56 @@ def locate_by_ocr(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
     left, top = max(0, int(left)), max(0, int(top) - 5)
     right, bottom = min(frame.shape[1], int(right)), min(frame.shape[0], int(bottom) + 6)
     if right - left < 60 or bottom - top < 40:
+        if log is not None:
+            log("作物栏 OCR 找字：作物栏裁剪区域过小，跳过。")
         return None
     patch = frame[top:bottom, left:right]
     region = Image.fromarray(cv2.cvtColor(patch, cv2.COLOR_BGR2RGB))
     region = region.resize((region.width * OCR_SCALE, region.height * OCR_SCALE),
                            Image.Resampling.LANCZOS)
-    try:
-        raw = runner.device.recognize(region, "seedbar_ocr", "chi_sim+eng", "6", tsv=True)
-    except Exception as exc:  # noqa: BLE001 - OCR 不可用/失败按未命中处理
-        if log is not None:
-            log(f"作物栏 OCR 找字不可用，跳过：{type(exc).__name__}: {exc}")
-        return None
     best = None
-    for line in _parse_tsv(raw):
-        ok, score = name_matches(line["text"], crop_name)
-        if not ok:
-            continue
-        if best is None or score > best[0]:
-            best = (score, line)
+    seen_words: list[str] = []
+    for label, variant in _ocr_variants(region):
+        try:
+            raw = runner.device.recognize(variant, "seedbar_ocr", "chi_sim+eng", "6", tsv=True)
+        except Exception as exc:  # noqa: BLE001 - OCR 不可用/失败按未命中处理
+            if log is not None:
+                log(f"作物栏 OCR 找字不可用，跳过：{type(exc).__name__}: {exc}")
+            return None
+        lines = _parse_tsv(raw)
+        for line in lines:
+            word = str(line["text"]).strip()
+            if word and word not in seen_words:
+                seen_words.append(word)
+            ok, score = name_matches(line["text"], crop_name)
+            if not ok:
+                continue
+            if best is None or score > best[0]:
+                best = (score, line, label)
+        if best is not None:
+            break
+    if log is not None:
+        if seen_words:
+            log(f"作物栏 OCR 候选词（{len(seen_words)} 个）：{' / '.join(seen_words[:12])}。")
+        else:
+            log("作物栏 OCR 未识别到可读作物名。")
     if best is None:
         return None
-    score, line = best
+    score, line, label = best
     box = [value / OCR_SCALE for value in line["box"]]
     label_center_x = left + (box[0] + box[2]) / 2.0
     icon_center_y = (area[1] + area[3]) / 2.0
     point = (int(round(label_center_x)), int(round(icon_center_y)))
     if not _valid_point(point, area):
         if log is not None:
-            log("作物栏 OCR 命中但图标中心超界（图标被视口裁切），未采用。")
+            log(f"作物栏 OCR 命中『{line['text']}』但图标中心 {point} 超出图标行 "
+                f"{tuple(int(v) for v in area)}（图标被视口裁切），未采用。")
         return None
+    if log is not None:
+        log(f"作物栏 OCR 命中『{line['text']}』（{label}，相似度 {float(score):.2f}），换算图标中心 {point}。")
     return {
         "crop": crop_name, "point": point, "box": _seed_box(point), "source": "ocr",
-        "text": line["text"], "similarity": float(score),
+        "text": line["text"], "similarity": float(score), "ocr_variant": label,
         "label_box": [round(left + box[0]), round(top + box[1]),
                       round(left + box[2]), round(top + box[3])],
     }
@@ -226,14 +262,21 @@ def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
     except Exception:  # noqa: BLE001
         endpoint = None
     if not endpoint:
+        if log is not None:
+            log("云端视觉模型兜底未触发：未配置可用视觉模型（或 cloud_vlm_assist 已关闭）。")
         return None
     now = time.monotonic()
     last = float(getattr(runner, "_l2_vlm_at", 0.0) or 0.0)
-    # 注意：last=0 表示「本设备从未调用过」，不能拿它当冷却起点（新启动的主机 uptime 可能 < 冷却时长）
+    # 注意：last=0 表示「本设备从未调用过」，不能拿它当冷却起点（新启动的主机 uptime 可能 < 冷却时长）；
+    # 冷却只由「上一次成功定位」计时，异常框不会再锁死后续真正需要的兜底。
     if last > 0.0 and now - last < VLM_COOLDOWN:
+        if log is not None:
+            log(f"云端视觉模型兜底未触发：冷却中（剩余 {int(VLM_COOLDOWN - (now - last))} 秒）。")
         return None
     tray = virtual_tray(runner, image)
     if tray is None:
+        if log is not None:
+            log("云端视觉模型兜底未触发：未定位到作物栏。")
         return None
     area = _icon_area(runner, tray)
     frame = runner.vision.bgr(image)
@@ -241,6 +284,8 @@ def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
     left, top = max(0, int(left)), max(0, int(top) - 5)
     right, bottom = min(frame.shape[1], int(right)), min(frame.shape[0], int(bottom) + 6)
     if right - left < 60 or bottom - top < 40:
+        if log is not None:
+            log("云端视觉模型兜底未触发：作物栏裁剪区域过小。")
         return None
     patch = frame[top:bottom, left:right]
     view = Image.fromarray(cv2.cvtColor(patch, cv2.COLOR_BGR2RGB))
@@ -248,24 +293,27 @@ def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
         view = view.resize((520, round(view.height * 520 / view.width)), Image.Resampling.LANCZOS)
     if not _take_vlm_budget(now):
         if log is not None:
-            log("云端视觉模型兜底已达本轮配额上限，稍后自动重试。")
+            log("云端视觉模型兜底未触发：已达本轮配额上限（每 10 分钟 2 次），稍后自动重试。")
         return None
     prompt = ("This is a horizontal seed tray of a farming game. Find the icon whose caption below it reads "
               f"\"{crop_name}\". Return the box of that single plant icon itself (exclude the caption text and "
-              "neighbouring icons). ")
+              "neighbouring icons). Output left, top, right, bottom as integers from 0 to 1000 relative to "
+              "the image size. ")
+    started = time.monotonic()
     try:
         box = seedbar_calibration.propose_box(
             view, "seed_icon", prompt,
             base_url=endpoint.get("base_url"), api_key=endpoint.get("api_key"),
             model=endpoint.get("model"), timeout=endpoint.get("timeout"),
-            fallback=endpoint.get("fallback"), log=log)
+            fallback=endpoint.get("fallback"), log=log, area_range=VLM_BOX_IDEAL_AREA)
     except Exception as exc:  # noqa: BLE001 - 断网/无 Key/超时/解析失败一律降级
         if log is not None:
             log(f"云端视觉模型兜底不可用（已降级）：{type(exc).__name__}: {exc}")
         return None
-    finally:
-        runner._l2_vlm_at = now
+    elapsed_ms = (time.monotonic() - started) * 1000.0
     if not box:
+        if log is not None:
+            log(f"云端视觉模型调用完成：耗时 {elapsed_ms:.0f}ms，未返回可用图标框。")
         return None
     sx = (right - left) / float(view.width)
     sy = (bottom - top) / float(view.height)
@@ -273,14 +321,26 @@ def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] 
     vx1, vy1 = left + box[2] * sx, top + box[3] * sy
     center = (int(round((vx0 + vx1) / 2.0)), int(round((vy0 + vy1) / 2.0)))
     width, height = vx1 - vx0, vy1 - vy0
+    box_fraction = ((box[2] - box[0]) / float(view.width)) * ((box[3] - box[1]) / float(view.height))
     if not _valid_point(center, area):
         if log is not None:
-            log("云端视觉模型给出的图标中心超界（可能不完整或被裁切），未采用。")
+            log(f"云端视觉模型兜底未采用：图标中心 {center} 超出图标行 "
+                f"{tuple(int(v) for v in area)}（框 {[int(round(v)) for v in (vx0, vy0, vx1, vy1)]}）。")
         return None
-    if not (24 <= width <= 190 and 26 <= height <= 190):
+    if not (VLM_BOX_MIN_AREA <= box_fraction <= VLM_BOX_MAX_AREA):
         if log is not None:
-            log("云端视觉模型给出的图标框尺寸异常，未采用。")
+            log(f"云端视觉模型给出的图标框尺寸异常，未采用：像素框 "
+                f"{[int(round(v)) for v in (vx0, vy0, vx1, vy1)]}，"
+                f"{int(round(width))}×{int(round(height))}，"
+                f"面积占比 {box_fraction * 100:.1f}%（允许 "
+                f"{VLM_BOX_MIN_AREA * 100:.1f}%~{VLM_BOX_MAX_AREA * 100:.0f}%）。")
         return None
+    runner._l2_vlm_at = now
+    if log is not None:
+        log(f"云端视觉模型兜底已调用：耗时 {elapsed_ms:.0f}ms，返回框 "
+            f"{[int(round(v)) for v in (vx0, vy0, vx1, vy1)]}，"
+            f"{int(round(width))}×{int(round(height))}（面积占比 {box_fraction * 100:.1f}%），"
+            f"图标中心 {center}。")
     return {
         "crop": crop_name, "point": center, "box": _seed_box(center), "source": "vlm",
         "text": "", "similarity": 0.0,
@@ -299,8 +359,15 @@ def locate_seed(runner, image, crop_name: str, *, allow_vlm: bool = True,
     if candidate is not None:
         return candidate
     if not allow_vlm:
+        if log is not None:
+            log("L2 语义兜底：OCR 未命中，云端视觉模型兜底已关闭（allow_vlm=False）。")
         return None
-    return locate_by_vlm(runner, image, crop_name, log=log)
+    if log is not None:
+        log(f"L2 语义兜底：OCR 未找到『{crop_name}』，尝试云端视觉模型定位图标。")
+    candidate = locate_by_vlm(runner, image, crop_name, log=log)
+    if candidate is None and log is not None:
+        log(f"L2 语义兜底：云端视觉模型也未定位到『{crop_name}』。")
+    return candidate
 
 
 # ---------------------------------------------------------------- L3 实证入库

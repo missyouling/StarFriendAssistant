@@ -44,24 +44,55 @@ BATCH_PROBE_FRAME_SECONDS = 7.0  # Includes transfer and an independent foregrou
 COUNTDOWN_ROI = icons_api.COUNTDOWN_ROI
 PLOT_RESPONSE_AREA = (0, 790, 852, 1840)
 SEEDBAR_AREA = (0, 1510, 852, 1840)
-# Gate 18D-Hotfix：作物栏滑到尽头时，连续两帧 ROI 灰度平均绝对差极小
+# Gate 19A-Hotfix：静止检测只比「作物栏图标滚动带」（VIRTUAL 坐标，y 1618~1752），
+# 排除上下大片静态背景与两侧留白；并且始终按当前截图相对 VIRTUAL 的比例换算像素框，
+# 否则设备原生分辨率（如 1260×2720）下直接裁 VIRTUAL 坐标会裁到花园背景，导致滑 2 次就误判到底。
+SEEDBAR_ICON_BAND = (60, 1618, 792, 1752)
 SEEDBAR_STATIC_DIFF = 1.2
+SEEDBAR_STATIC_STREAK = 2
 
 
-def seedbar_static(prev, curr, *, threshold=SEEDBAR_STATIC_DIFF):
-    """同一方向滑动前后，作物栏 ROI 像素差异极小 → 已滑到最左/最右尽头。"""
+def _scaled_band(size, area=SEEDBAR_ICON_BAND):
+    """把 VIRTUAL 坐标的图标带换算成当前截图（任意设备分辨率）上的像素框。"""
+    try:
+        width, height = float(size[0]), float(size[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    sx, sy = width / float(VIRTUAL[0]), height / float(VIRTUAL[1])
+    left, top, right, bottom = area
+    box = (int(round(left * sx)), int(round(top * sy)),
+           int(round(right * sx)), int(round(bottom * sy)))
+    box = (max(0, box[0]), max(0, box[1]),
+           min(int(width), box[2]), min(int(height), box[3]))
+    if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+        return None
+    return box
+
+
+def seedbar_diff(prev, curr, *, area=SEEDBAR_ICON_BAND):
+    """两帧作物栏图标滚动带的灰度平均绝对差（MAD）；无法比较返回 None。"""
     if prev is None or curr is None:
-        return False
+        return None
     try:
         if prev.size != curr.size:
-            return False
+            return None
+        box = _scaled_band(prev.size, area)
+        if box is None:
+            return None
         from PIL import ImageChops, ImageStat
-        before = prev.crop(SEEDBAR_AREA).convert('L')
-        after = curr.crop(SEEDBAR_AREA).convert('L')
-        mean = ImageStat.Stat(ImageChops.difference(before, after)).mean[0]
-        return float(mean) <= float(threshold)
+        before = prev.convert('L').crop(box)
+        after = curr.convert('L').crop(box)
+        return float(ImageStat.Stat(ImageChops.difference(before, after)).mean[0])
     except Exception:  # noqa: BLE001 - 像素比较失败按「未静止」处理，维持原有滑动次数兜底
-        return False
+        return None
+
+
+def seedbar_static(prev, curr, *, area=SEEDBAR_ICON_BAND, threshold=SEEDBAR_STATIC_DIFF):
+    """同一方向滑动前后，图标滚动带像素差异极小 → 已滑到最左/最右尽头。"""
+    diff = seedbar_diff(prev, curr, area=area)
+    return diff is not None and diff <= float(threshold)
 
 MATCH_LABELS = {
     'ground_edge': '地块边界', 'go_space': '前往星空', 'return_garden': '返回花园',
@@ -1797,6 +1828,7 @@ class FarmRunner:
         self._l2_seed_candidate = None
         self._l2_attempts = 0
         self._l2_vlm_at = 0.0
+        self._tray_vlm_at = 0.0
         self.vision = FarmVision(assets)
         self.data = Path(data)
         self.vision.icons = icons_api.IconLibrary(self.data, device)
@@ -3803,6 +3835,9 @@ class FarmRunner:
 
     def _calibrate_seedbar(self, image, positions, trace):
         size = getattr(self.device, 'screen_size', image.size)
+        # Gate 19A-Hotfix：找作物栏位置用的云端调用单独计时（`_tray_vlm_at`），
+        # 与 L2 种子图标兜底（`_l2_vlm_at`）的冷却互不误伤。
+        self._tray_vlm_at = time.monotonic()
         context = f'作物栏（{size[0]}×{size[1]}）'
         hint = '请在自己的花园点击空地打开作物栏，关闭遮挡后重试。'
         try:
@@ -3916,11 +3951,13 @@ class FarmRunner:
         self._l2_attempts = 0
         self._l2_seed_candidate = None
         scanned = 0
-        # Gate 18D-Hotfix：同一方向连续 2 次滑动画面静止即判定滑到尽头，
-        # 最多左扫 1 遍 + 右扫 1 遍，提前切入 L2 OCR → VLM 兜底，不再盲滑 24 轮。
+        # Gate 19A-Hotfix：沿用原版「当前页 → 单向 → 反向」的滑动方向与坐标（17D 起已验证稳定），
+        # 只在图标滚动带连续 2 次滑动无变化（MAD ≤ 阈值）时提前结束本方向；
+        # L2 语义兜底只在两个方向全部扫完仍未命中后统一触发一次（不在扫描中途调用 VLM）。
         for direction, limit in ((0, 1), (-1, 8), (1, 16)):
             still = 0
             for _step in range(limit):
+                diff = None
                 if direction:
                     # Keep substantial overlap so an icon clipped at an edge can
                     # become fully visible on a subsequent frame.
@@ -3941,8 +3978,8 @@ class FarmRunner:
                     self.wait(.7)
                     image = self.transition_screenshot(focus=SEEDBAR_AREA)
                     scanned += 1
-                    # 滑到最左/最右尽头时画面不再变化：连续 2 次静止立刻结束本方向
-                    still = still + 1 if seedbar_static(previous, image) else 0
+                    diff = seedbar_diff(previous, image)
+                    still = still + 1 if (diff is not None and diff <= SEEDBAR_STATIC_DIFF) else 0
                 else:
                     scanned += 1
                 for attempt in range(3):
@@ -3970,15 +4007,17 @@ class FarmRunner:
                         pos, image = current, fresh
                     self.seedbar_before_slide = None
                     return pos, image
-                # Gate 18B：L2 语义兜底（OCR 找字优先，未命中且模型就绪时走云端 VLM）。
-                # 命中后不立即入库：必须等「预选态复核 + 成功播种且画面确认」的正向回执。
-                pos = self.semantic_seed_position(image)
-                if pos:
-                    self.seedbar_before_slide = None
-                    return pos, image
-                if direction and still >= 2:
-                    self.log(f'作物栏已滑到底部，L1 模板未命中（共扫 {scanned} 步），提前切入 L2 语义兜底。')
+                if direction and still >= SEEDBAR_STATIC_STREAK:
+                    mad = '不可比' if diff is None else f'{diff:.2f}'
+                    self.log(f'作物栏已滑到底部（图标带连续 {still} 次滑动无变化，灰度差 MAD={mad}，共扫 {scanned} 步），本方向结束。')
                     break
+        # Gate 18B/19A-Hotfix：L1 完整双方向扫完仍未命中 → 统一进入一次 L2 语义兜底（OCR 找字 → VLM）。
+        # 命中后不立即入库：必须等「预选态复核 + 成功播种且画面确认」的正向回执。
+        self.log(f'L1 模板双方向扫描结束仍未命中（共扫 {scanned} 步），统一进入 L2 语义兜底（OCR 找字 → 云端视觉模型）。')
+        pos = self.semantic_seed_position(image)
+        if pos:
+            self.seedbar_before_slide = None
+            return pos, image
         try:
             from ..services import sample_autolearn as _learn
             _learn.note_seed_miss(self, self.crop_name, log=self.log)
@@ -3990,14 +4029,17 @@ class FarmRunner:
         """Gate 18B：L2 语义定位（OCR 找字 → 云端 VLM），每轮 crop_position 最多尝试 6 页。"""
         attempts = int(getattr(self, '_l2_attempts', 0) or 0)
         if attempts >= 6:
+            self.log('L2 语义兜底本轮已达 6 次上限，跳过本次定位。')
             return None
         try:
             from ..services import sample_autolearn as _learn
         except Exception:  # noqa: BLE001
             return None
         self._l2_attempts = attempts + 1
+        self.log(f'L2 语义兜底第 {self._l2_attempts} 次：先 OCR 找字，未命中且模型就绪时走云端视觉模型（目标作物『{self.crop_name}』）。')
         candidate = _learn.locate_seed(self, image, self.crop_name, log=self.log)
         if candidate is None:
+            self.log(f'L2 语义兜底未定位到『{self.crop_name}』（OCR 与云端视觉模型均未命中）。')
             return None
         _learn.selection_track(self, candidate)
         how = 'OCR 找字' if candidate.get('source') == 'ocr' else '云端视觉模型'

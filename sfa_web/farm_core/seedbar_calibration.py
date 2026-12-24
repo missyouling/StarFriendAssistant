@@ -171,9 +171,74 @@ def _cloud_completion(base_url, api_key, model, data_url, prompt, subject, timeo
     return content_of(post(fallback_body))
 
 
+def _box_interpretations(box, size):
+    """枚举模型返回框的可能坐标系：0..1 归一化 / 0..1000 归一化 / 像素。"""
+    width, height = float(size[0]), float(size[1])
+    peak = max(box)
+    def scaled(fx, fy):
+        return (int(round(box[0] * fx)), int(round(box[1] * fy)),
+                int(round(box[2] * fx)), int(round(box[3] * fy)))
+    if peak <= 1.0:
+        return [('0..1', scaled(width, height))]
+    if peak > 1000.0:
+        return [('pixel', scaled(1.0, 1.0))]
+    return [('0..1000', scaled(width / 1000.0, height / 1000.0)),
+            ('pixel', scaled(1.0, 1.0))]
+
+
+def _clamp_box(pixels, size):
+    width, height = float(size[0]), float(size[1])
+    left = max(0.0, min(width, float(pixels[0])))
+    top = max(0.0, min(height, float(pixels[1])))
+    right = max(0.0, min(width, float(pixels[2])))
+    bottom = max(0.0, min(height, float(pixels[3])))
+    if right - left < 1 or bottom - top < 1:
+        return None
+    return int(round(left)), int(round(top)), int(round(right)), int(round(bottom))
+
+
+def _box_area_fraction(pixels, size):
+    width, height = float(size[0]) or 1.0, float(size[1]) or 1.0
+    return max(0, pixels[2] - pixels[0]) * max(0, pixels[3] - pixels[1]) / (width * height)
+
+
+def _box_to_pixels(box, size, *, area_range=None):
+    """把模型返回的框换算成像素框，兼容 [0..1] / [0..1000] / 像素坐标系。
+
+    `area_range`（面积占比下限, 上限）用于消歧：小图下像素坐标与 0..1000 坐标数值域重叠，
+    当 0..1000 解释的面积明显不合理、而像素解释落在期望区间时，自动改用像素坐标系。
+    """
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    values = []
+    for edge in box:
+        if isinstance(edge, bool) or not isinstance(edge, (int, float)):
+            return None
+        value = float(edge)
+        if value != value or value < 0:
+            return None
+        values.append(value)
+    if not any(values):
+        return None
+    candidates = _box_interpretations(values, size)
+    usable = []
+    for label, pixels in candidates:
+        clamped = _clamp_box(pixels, size)
+        if clamped is not None:
+            usable.append((label, clamped))
+    if not usable:
+        return None
+    if area_range is not None:
+        low, high = float(area_range[0]), float(area_range[1])
+        for _label, pixels in usable:
+            if low <= _box_area_fraction(pixels, size) <= high:
+                return pixels
+    return usable[0][1]
+
+
 def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
                 base_url=None, api_key=None, model=None, timeout=None,
-                fallback=None, log=None):
+                fallback=None, log=None, area_range=None):
     """返回视觉模型候选框像素坐标；云端（base_url）或本机 llama.cpp 均兼容。
 
     云端：标准 OpenAI 兼容 POST <base_url>/chat/completions，附 json_schema 降级与
@@ -250,16 +315,20 @@ def propose_box(image, subject, prompt, *, port=8080, key=None, trace=None,
         if cloud:
             raise ValueError('无法读取云端视觉模型响应，请检查系统设置中的 Base URL / API Key / Model。') from exc
         raise ValueError('无法读取本机模型响应。请检查运行选项中的本地模型状态。') from exc
-    if (not isinstance(box, list) or len(box) != 4 or
-            any(type(edge) is not int or not 0 <= edge <= 1000 for edge in box)):
+    # Gate 19A-Hotfix：兼容 [0..1] / [0..1000] / 像素坐标系（浮点也接受），
+    # 并把换算结果与原始输出计入日志，避免「尺寸异常」黑盒。
+    pixels = None
+    if isinstance(box, list) and box:
+        pixels = _box_to_pixels(box, image.size, area_range=area_range)
+    if pixels is None:
         if trace is not None:
             trace.response(payload, 'empty' if box == [] else 'invalid')
+        if log is not None and box:
+            try:
+                log(f'视觉模型返回的框无法换算为有效像素框（原始输出 {str(box)[:80]}），已忽略。')
+            except Exception:  # noqa: BLE001 - 日志失败不影响主流程
+                pass
         return None
-    if box[0] >= box[2] or box[1] >= box[3]:
-        if trace is not None:
-            trace.response(payload, 'invalid')
-        return None
-    pixels = tuple(round(edge * image.size[index % 2] / 1000) for index, edge in enumerate(box))
     if trace is not None:
         trace.response(payload, 'box', box, pixels)
     return pixels

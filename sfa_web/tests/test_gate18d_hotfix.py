@@ -287,38 +287,41 @@ def test_crop_position_stops_early_when_barrier_static_and_enters_l2(env, monkey
     monkeypatch.setattr(sample_autolearn, "locate_seed", fake_locate)
     # 初始帧 + 滑动后两帧不同 + 之后完全静止（已到最左/最右尽头）
     f0, f1, f2 = _frame(10), _frame(80), _frame(160)
-    runner, swipes = _bare_runner([f0, f1, f2, f2, f2, f2], logs=[])
+    # 队列首元素即「第一次滑动后的画面」：f1 → f2 → 静止 x2
+    runner, swipes = _bare_runner([f1, f2, f2, f2], logs=[])
     try:
         farm_mod.FarmRunner.crop_position(runner, f0)
     except farm_mod.SeedBarUnavailable:
         pass
     else:  # pragma: no cover - 必须抛 SeedBarUnavailable
         raise AssertionError("未命中时必须抛 SeedBarUnavailable")
-    # 左扫 3 步（f1, f2, f2 静止 x1）+ 右扫立刻静止 x2 → 总步数远小于 24
+    # Gate 19A-Hotfix：L2 只在 L1 双方向扫描全部结束后统一调用一次（不再每帧/中途触发）
     assert len(swipes) <= 8, f"未提前结束，滑动次数过多：{len(swipes)}"
-    assert calls, "必须调用 L2 OCR 兜底"
-    assert calls.count("芋泥毛绒绒") == len(calls)
-    assert any("作物栏已滑到底部，L1 模板未命中（共扫 " in line and "提前切入 L2 语义兜底" in line
+    assert calls == ["芋泥毛绒绒"], f"L2 必须且只能调用一次：{calls}"
+    assert any("作物栏已滑到底部（图标带连续 2 次滑动无变化" in line
                for line in runner.logs), runner.logs
+    assert any("统一进入 L2 语义兜底" in line for line in runner.logs), runner.logs
 
 
 def test_crop_position_l2_candidate_used_without_blind_scrolling(env, monkeypatch):
     """连续静止后由 L2 OCR 命中：返回候选坐标且滑动次数很少。"""
-    hits = {"n": 0}
     target = {"crop": "芋泥毛绒绒", "point": (400, 1700),
               "box": (350, 1600, 450, 1740), "source": "ocr", "text": "芋泥毛绒绒",
               "similarity": 1.0}
+    calls: list[int] = []
 
     def fake_locate(runner, image, crop_name, log=None):
-        hits["n"] += 1
-        return dict(target) if hits["n"] >= 3 else None
+        calls.append(len(swipes))
+        return dict(target)
 
     monkeypatch.setattr(sample_autolearn, "locate_seed", fake_locate)
     f0, f1, f2 = _frame(10), _frame(90), _frame(170)
-    runner, swipes = _bare_runner([f0, f1, f2, f2, f2], logs=[])
+    runner, swipes = _bare_runner([f1, f2, f2, f2], logs=[])
     point, image = farm_mod.FarmRunner.crop_position(runner, f0)
     assert point == target["point"]
     assert image.size == f0.size
     assert len(swipes) <= 6, f"L2 命中前滑动次数过多：{len(swipes)}"
+    assert len(calls) == 1 and calls[0] == len(swipes), \
+        f"L2 只能在 L1 双方向扫描全部完成后调用一次：{calls} vs {len(swipes)}"
     assert runner._l2_seed_candidate is not None
     assert any("语义兜底定位作物栏" in line for line in runner.logs)
