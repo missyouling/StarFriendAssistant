@@ -193,10 +193,31 @@ class IconLibrary:
         return self.stores[key]
 
     def versions(self, name):
-        if not (self.data / 'friend_icons').is_dir():
-            return []
-        store = self.store(name, required=False)
-        return store.load() if store else []
+        patches = []
+        if (self.data / 'friend_icons').is_dir():
+            store = self.store(name, required=False)
+            patches = list(store.load() if store else [])
+        # Gate 18B：样本字典里生效的全局/订单 UI 图标桥接为运行时 patch（上传即热生效）。
+        # 尺寸或内容不合法的上传样本一律跳过，绝不影响原生图标匹配。
+        try:
+            from ..services import sample_registry
+
+            device = self.device
+            user_id = int(getattr(device, 'user_id', 0) or 0) or None
+            fingerprint = str(getattr(device, 'verified_fingerprint', '') or '')
+            size = getattr(device, 'screen_size', None)
+            screen = f'{size[0]}x{size[1]}' if isinstance(size, (tuple, list)) and len(size) == 2 else ''
+            for category in ('global_ui', 'order_ui'):
+                for patch in sample_registry.icon_patches(
+                        category, name, user_id=user_id, device_fp=fingerprint, screen_size=screen):
+                    try:
+                        check_patch(name, patch)
+                    except IconError:
+                        continue
+                    patches.append(patch)
+        except Exception:  # noqa: BLE001 - 样本桥接失败时等同无自定义图标
+            pass
+        return patches
 
 
 def version_hit(frame, name, versions, evidence=None, *, require_first=False):

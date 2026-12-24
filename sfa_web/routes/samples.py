@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import db, security
-from ..services import sample_registry
+from ..services import sample_autolearn, sample_registry
 from . import deps
 from .v1 import fail, ok
 
@@ -66,6 +66,12 @@ class SampleImageIn(BaseModel):
     image_base64: str = ""
 
 
+class SampleReviewIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    action: str = Field(default="", max_length=16)
+
+
 class PolicyPatchIn(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -79,7 +85,7 @@ class PolicyPatchIn(BaseModel):
 def _meta() -> dict[str, Any]:
     return {
         "policy": sample_registry.get_policy(),
-        "vlm": sample_registry.vlm_meta(),
+        "vlm": {**sample_registry.vlm_meta(), "quota": sample_autolearn.vlm_quota_state()},
         "crops": sample_registry.crops_meta(),
         "categories": [{"value": key, "label": sample_registry.CATEGORY_LABELS[key]}
                        for key in sample_registry.CATEGORIES],
@@ -214,6 +220,24 @@ async def promote_sample(request: Request, sample_id: int) -> JSONResponse:
         return fail(str(exc), 400)
     db.audit("sample.promote", actor_type="user", actor_id=int(user["id"]),
              target=str(sample_id), detail=str(sample.get("id")),
+             ip=security.client_ip(request))
+    return ok(sample=sample, kpi=sample_registry.kpi_counts())
+
+
+@router.post("/{sample_id}/review")
+async def review_sample(request: Request, sample_id: int, body: SampleReviewIn) -> JSONResponse:
+    """Gate 18B：候选审核动作 —— promote 转正为全局 / device 仅设备生效 / reject 驳回清理。"""
+    user = _admin(request, write=True)
+    try:
+        sample = sample_registry.review_candidate(
+            sample_id, body.action, actor_id=int(user["id"]))
+    except FileNotFoundError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit(f"sample.review.{body.action or 'unknown'}", actor_type="user",
+             actor_id=int(user["id"]), target=str(sample_id),
+             detail=f"{sample.get('category')}/{sample.get('name')}",
              ip=security.client_ip(request))
     return ok(sample=sample, kpi=sample_registry.kpi_counts())
 

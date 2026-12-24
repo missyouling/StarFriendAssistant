@@ -261,32 +261,147 @@ def sow_click_count(census, total):
 # 绝对土壤占比阈值会把整片幼苗地误判为空地。这里在中心区域检测高饱和/高亮度的
 # 非泥土色作物像素（橙黄/绿/紫/白），与 classify_plots 配合修正统计与选点。
 PLOT_FOREGROUND_PLANT_SCORE = 0.02
+# Gate 18B：采样窗口收紧到地块中心（x±15、y-26..y+8）并内缩 3 像素，
+# 并把「橙色花苗」判据拆成「泥土基底色排除 + 相对离群度」两层，避免纯棕土被误判为前景。
+PLOT_FOREGROUND_ROI_HALF_W = 15
+PLOT_FOREGROUND_ROI_TOP = 26
+PLOT_FOREGROUND_ROI_BOTTOM = 8
+PLOT_FOREGROUND_ROI_INSET = 3
+PLOT_FOREGROUND_RING_HALF_W = 40
+PLOT_FOREGROUND_RING_TOP = 40
+PLOT_FOREGROUND_RING_BOTTOM = 18
+PLOT_FOREGROUND_SOIL_HUE = (5, 40)
+PLOT_FOREGROUND_SOIL_MIN_SAT = 60
+PLOT_FOREGROUND_SOIL_MIN_PIXELS = 60
+PLOT_FOREGROUND_ORANGE_MULTIPLIER = 2.5
+PLOT_FOREGROUND_ORANGE_FLOOR = 0.005
+PLOT_FOREGROUND_ORANGE_MEDIAN_SATURATION = 0.10
+# Gate 18B：橙色花苗还必须是「高饱和 + 高亮」——高光/反光会把土色洗白（饱和度掉下来），
+# 因此用饱和度的绝对下限 + 相对泥土基底的倍率，把泥土高光从橙色前景中剔除。
+PLOT_FOREGROUND_ORANGE_MIN_SAT = 170
+PLOT_FOREGROUND_ORANGE_MIN_VALUE = 200
+PLOT_FOREGROUND_ORANGE_SAT_GAIN = 1.15
+PLOT_FOREGROUND_ORANGE_VAL_GAIN = 1.25
 
 
-def plot_foreground_score(frame, point):
-    """返回地块中心区域「非泥土色作物前景」像素占比（0~1）；输入无效返回 0。"""
+def _plot_window(frame, x, y, *, half_w, top, bottom):
+    y0, y1 = max(0, y - top), max(0, y + bottom)
+    x0, x1 = max(0, x - half_w), max(0, x + half_w)
+    return frame[y0:y1, x0:x1], (y0, y1, x0, x1)
+
+
+def _plot_soil_envelope(frame, x, y):
+    """Gate 18B：用「地块外圈（避开中心采样区）」的土壤像素估计本格泥土基底色。
+
+    返回 (v95, s95) —— 泥土本身能达到的最亮 / 最饱和水平；纯棕土的高光、反光与格线
+    阴影都落在这个包络内，从而不会被当成橙色花苗。
+    """
+    outer, (oy0, oy1, ox0, ox1) = _plot_window(
+        frame, x, y, half_w=PLOT_FOREGROUND_RING_HALF_W,
+        top=PLOT_FOREGROUND_RING_TOP, bottom=PLOT_FOREGROUND_RING_BOTTOM)
+    if outer.size == 0 or outer.shape[2] < 3:
+        return None
+    try:
+        hsv = cv2.cvtColor(outer, cv2.COLOR_BGR2HSV)
+    except cv2.error:
+        return None
+    hue, saturation, value = cv2.split(hsv)
+    mask = ((hue >= PLOT_FOREGROUND_SOIL_HUE[0]) & (hue <= PLOT_FOREGROUND_SOIL_HUE[1])
+            & (saturation > PLOT_FOREGROUND_SOIL_MIN_SAT))
+    # 排除中心采样区（可能含幼苗/花瓣），只用外圈土壤估计基底
+    cy0, cy1 = max(0, y - PLOT_FOREGROUND_ROI_TOP - oy0), max(0, y + PLOT_FOREGROUND_ROI_BOTTOM - oy0)
+    cx0, cx1 = max(0, x - PLOT_FOREGROUND_ROI_HALF_W - ox0), max(0, x + PLOT_FOREGROUND_ROI_HALF_W - ox0)
+    if cy1 > cy0 and cx1 > cx0:
+        mask[cy0:cy1, cx0:cx1] = False
+    if int(np.count_nonzero(mask)) < PLOT_FOREGROUND_SOIL_MIN_PIXELS:
+        return None
+    return float(np.percentile(value[mask], 95)), float(np.percentile(saturation[mask], 95))
+
+
+def plot_foreground_metrics(frame, point):
+    """返回地块中心区各色系前景像素占比（0~1）；输入无效返回全 0。"""
+    empty = {"green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0}
     try:
         x, y = int(point[0]), int(point[1])
     except (TypeError, ValueError, IndexError):
-        return 0.0
+        return empty
     if not isinstance(frame, np.ndarray) or frame.ndim != 3:
-        return 0.0
-    roi = frame[max(0, y - 38):max(0, y + 10), max(0, x - 24):max(0, x + 24)]
+        return empty
+    roi, _ = _plot_window(frame, x, y, half_w=PLOT_FOREGROUND_ROI_HALF_W,
+                          top=PLOT_FOREGROUND_ROI_TOP, bottom=PLOT_FOREGROUND_ROI_BOTTOM)
+    inset = PLOT_FOREGROUND_ROI_INSET
+    if roi.shape[0] > 2 * inset and roi.shape[1] > 2 * inset:
+        roi = roi[inset:-inset, inset:-inset]
     if roi.size == 0 or roi.shape[2] < 3:
-        return 0.0
+        return empty
     try:
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         hue, saturation, value = cv2.split(hsv)
     except cv2.error:
-        return 0.0
+        return empty
     green = (hue >= 35) & (hue <= 95) & (saturation > 55) & (value > 45)
     purple = (hue >= 115) & (hue <= 170) & (saturation > 45) & (value > 55)
-    # 橙黄色幼苗：比棕色泥土更亮更饱和（泥土 brown 判据 value < 210、saturation > 65）
-    orange = (hue >= 5) & (hue <= 40) & (saturation > 130) & (value > 195)
+    # 橙黄色花苗：高饱和 + 高亮（比同格泥土基底更鲜艳更亮）；泥土高光/反光被洗白后
+    # 饱和度掉出下限，因此不会被当成橙色花苗（Gate 18B：泥土基底色排除）
+    orange = ((hue >= 5) & (hue <= 40)
+              & (saturation > PLOT_FOREGROUND_ORANGE_MIN_SAT)
+              & (value > PLOT_FOREGROUND_ORANGE_MIN_VALUE))
+    envelope = _plot_soil_envelope(frame, x, y)
+    if envelope is not None:
+        soil_value, soil_saturation = envelope
+        value_floor = max(float(PLOT_FOREGROUND_ORANGE_MIN_VALUE),
+                          soil_value * PLOT_FOREGROUND_ORANGE_VAL_GAIN)
+        sat_floor = max(float(PLOT_FOREGROUND_ORANGE_MIN_SAT),
+                        soil_saturation * PLOT_FOREGROUND_ORANGE_SAT_GAIN)
+        orange = orange & (value > value_floor) & (saturation > sat_floor)
     white = (saturation < 70) & (value > 225)
-    mask = green | purple | orange | white
-    total = int(mask.size)
-    return float(np.count_nonzero(mask)) / float(total) if total else 0.0
+    total = float(orange.size) or 1.0
+    return {
+        "green": float(np.count_nonzero(green)) / total,
+        "purple": float(np.count_nonzero(purple)) / total,
+        "white": float(np.count_nonzero(white)) / total,
+        "orange": float(np.count_nonzero(orange)) / total,
+    }
+
+
+def _structural_plant_score(metrics):
+    return float(metrics["green"] + metrics["purple"] + metrics["white"])
+
+
+def plot_foreground_score(frame, point):
+    """单点前景分（绝对判据，保持 17D-Hotfix 语义）：结构性色系优先，其次橙色花苗。"""
+    metrics = plot_foreground_metrics(frame, point)
+    structural = _structural_plant_score(metrics)
+    if structural >= PLOT_FOREGROUND_PLANT_SCORE:
+        return structural
+    return float(metrics["orange"])
+
+
+def plot_foreground_scores(frame, points):
+    """Gate 18B：批量前景分 = 结构性色系绝对判据 + 橙色花苗「泥土基底排除 + 相对离群度」。
+
+    同一画面的纯空土橙色占比高度集中（残余高光/阴影），带苗地块明显离群；因此当多数地块
+    都不带橙色花苗（中位数 < .10）时，橙色占比必须超过「2.5× 中位数 + .005」才算前景；
+    若中位数本身 ≥ .10（多数地块都有橙色花苗），直接使用绝对下限，避免整盘误判为空地。
+    """
+    metrics = [plot_foreground_metrics(frame, point) for point in points]
+    oranges = [item["orange"] for item in metrics]
+    median = float(np.median(oranges)) if oranges else 0.0
+    if median >= PLOT_FOREGROUND_ORANGE_MEDIAN_SATURATION:
+        orange_threshold = PLOT_FOREGROUND_PLANT_SCORE
+    else:
+        orange_threshold = max(PLOT_FOREGROUND_PLANT_SCORE,
+                               median * PLOT_FOREGROUND_ORANGE_MULTIPLIER + PLOT_FOREGROUND_ORANGE_FLOOR)
+    scores: list[float] = []
+    for item in metrics:
+        structural = _structural_plant_score(item)
+        if structural >= PLOT_FOREGROUND_PLANT_SCORE:
+            scores.append(structural)
+        elif item["orange"] >= orange_threshold:
+            scores.append(float(item["orange"]))
+        else:
+            scores.append(0.0)
+    return scores
 
 
 def run_scheduled_cycle(runner):
@@ -1656,8 +1771,14 @@ class FarmRunner:
                  friend_harvest=False, overlay_when_star_closed=False,
                  friend_interval_ms=100, settings_provider=None, grid_model_beta=False, slow_mode=False,
                  *, seedbar_scroll_speed=SEEDBAR_SCROLL_SPEED,
-                 local_seedbar_model=False, local_model_diagnostics=False):
+                 local_seedbar_model=False, local_model_diagnostics=False,
+                 owner_user_id=0):
         self.device = device
+        # Gate 18B：自动采集样本归属用户 + L2/L3 运行态（不跨轮留存）
+        self.owner_user_id = int(owner_user_id or 0)
+        self._l2_seed_candidate = None
+        self._l2_attempts = 0
+        self._l2_vlm_at = 0.0
         self.vision = FarmVision(assets)
         self.data = Path(data)
         self.vision.icons = icons_api.IconLibrary(self.data, device)
@@ -3744,13 +3865,38 @@ class FarmRunner:
 
     def confirm_seed(self, image):
         if self.vision.seedbar_visible(image):
-            return self.selected_seed(image)
+            pos = self.selected_seed(image)
+            if pos is not None:
+                return pos
+            # Gate 18B：L1 模板尚未就绪（本轮由 L2 定位）时，用同一次语义定位做
+            # 「预选态复核」——新截图上必须仍能在同一位置找到该作物，才允许播种。
+            candidate = getattr(self, '_l2_seed_candidate', None)
+            if candidate is None:
+                return None
+            try:
+                from ..services import sample_autolearn as _learn
+            except Exception:  # noqa: BLE001
+                return None
+            fresh = _learn.locate_seed(self, image, self.crop_name, log=self.log)
+            if fresh is None:
+                self.log('语义复核未在新截图再次定位到目标作物，本轮不播种。')
+                return None
+            if any(abs(a - b) > 8 for a, b in zip(fresh['point'], candidate['point'])):
+                self.log('语义复核位置与首次定位不一致（>8 像素），本轮不播种。')
+                return None
+            candidate.update(point=fresh['point'], box=fresh['box'],
+                             source=fresh.get('source') or candidate.get('source'),
+                             text=fresh.get('text') or candidate.get('text') or '')
+            return fresh['point']
         return None
 
     def crop_position(self, image):
         # Search the current page first, then both directions. Never guess an icon.
         self.seedbar_before_slide = None
         self.phase = 'select_seed'
+        # Gate 18B：每轮重开 L2 语义兜底预算与候选（避免上一轮残留）
+        self._l2_attempts = 0
+        self._l2_seed_candidate = None
         for direction in (0, *([-1] * 8), *([1] * 16)):
             if direction:
                 # Keep substantial overlap so an icon clipped at an edge can
@@ -3795,7 +3941,38 @@ class FarmRunner:
                     pos, image = current, fresh
                 self.seedbar_before_slide = None
                 return pos, image
+            # Gate 18B：L2 语义兜底（OCR 找字优先，未命中且模型就绪时走云端 VLM）。
+            # 命中后不立即入库：必须等「预选态复核 + 成功播种且画面确认」的正向回执。
+            pos = self.semantic_seed_position(image)
+            if pos:
+                self.seedbar_before_slide = None
+                return pos, image
+        try:
+            from ..services import sample_autolearn as _learn
+            _learn.note_seed_miss(self, self.crop_name, log=self.log)
+        except Exception as exc:  # noqa: BLE001 - 失配计数失败不影响原有报错
+            self.log(f'样本失配计数回写失败（忽略）：{type(exc).__name__}: {exc}')
         raise SeedBarUnavailable(f'未找到预选作物“{self.crop_name}”，请检查作物栏是否有此图标。图标换样式时，请使用「从手机作物栏采集图标」。')
+
+    def semantic_seed_position(self, image):
+        """Gate 18B：L2 语义定位（OCR 找字 → 云端 VLM），每轮 crop_position 最多尝试 6 页。"""
+        attempts = int(getattr(self, '_l2_attempts', 0) or 0)
+        if attempts >= 6:
+            return None
+        try:
+            from ..services import sample_autolearn as _learn
+        except Exception:  # noqa: BLE001
+            return None
+        self._l2_attempts = attempts + 1
+        candidate = _learn.locate_seed(self, image, self.crop_name, log=self.log)
+        if candidate is None:
+            return None
+        _learn.selection_track(self, candidate)
+        how = 'OCR 找字' if candidate.get('source') == 'ocr' else '云端视觉模型'
+        detail = f"（识别到『{candidate.get('text')}』）" if candidate.get('text') else ''
+        self.log(f'模板匹配未命中，已用{how}语义兜底定位作物栏『{self.crop_name}』{detail}；'
+                 '等待预选态复核与播种回执后再自动采集样本。')
+        return candidate['point']
 
     # ---------------------------------------------------------------- Gate 17D：真实地块统计与空地补种
     def plot_census(self, image):
@@ -3821,11 +3998,14 @@ class FarmRunner:
         except Exception:  # noqa: BLE001 - 统计失败按全部未确认处理，不阻断主流程
             result['unknown'] = len(grid)
             return result
+        # Gate 18B：先批量算出每格前景分（含泥土基底排除 + 相对离群度），再逐格判定
+        empty_points = [point for state, point in states if state == 'empty']
+        scores = iter(plot_foreground_scores(frame, empty_points) if empty_points else [])
         for cell, (state, point) in zip(grid, states):
             if state == 'empty':
                 # Gate 17D-Hotfix：先看中心区域是否有明显幼苗前景（橙黄/绿/紫/白），
                 # 避免刚播种的小苗因裸土占比高被误判为空地导致误点已种地块。
-                score = plot_foreground_score(frame, point)
+                score = next(scores, 0.0)
                 if score >= PLOT_FOREGROUND_PLANT_SCORE:
                     result['growing'] += 1
                     continue
@@ -5233,6 +5413,16 @@ class FarmRunner:
             self.record_planting(confirmed=True)
             self.clear_pending()
             self._crop_switched_recently = False
+            # Gate 18B：L3 实证入库 —— 只有「预选态复核一致 + 播种触摸全部回执 +
+            # 画面确认已种下」才允许把该图标写入样本字典（候选）。
+            l2_candidate = getattr(self, '_l2_seed_candidate', None)
+            if l2_candidate is not None and planted == sow_count:
+                try:
+                    from ..services import sample_autolearn as _learn
+                    _learn.commit_verified_seed(self, seed_image, l2_candidate, log=self.log)
+                except Exception as exc:  # noqa: BLE001 - 采集失败不影响本轮播种结果
+                    self.log(f'自动采集入库失败（忽略）：{type(exc).__name__}: {exc}')
+            self._l2_seed_candidate = None
             self.finish_countdown(image)
         self.clear_newly_expanded_cells()
         self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 {planted} 次；结果按同批次抽查。')

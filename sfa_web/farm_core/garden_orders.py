@@ -1185,10 +1185,24 @@ class GardenOrders:
                                 border=20, fill=255)
         text = self.runner.device.recognize(image, 'garden_order_timer', psm='7', whitelist='0123456789:')
         match = re.fullmatch(r'\s*(\d{1,2}):([0-5]\d):([0-5]\d)\s*', text)
+        self._timer_telemetry(bool(match))
         if not match:
             raise OrderViewUnavailable(f'花园订单倒计时未能读清（OCR：{text.strip()[:40]!r}）。')
         h, m, s = map(int, match.groups())
         return h*3600 + m*60 + s
+
+    def _timer_telemetry(self, hit):
+        """Gate 18B：订单倒计时 OCR 命中/失配遥测（供样本字典展示真实命中率，失败忽略）。"""
+        try:
+            from ..services import sample_registry
+
+            device = getattr(self.runner, 'device', None)
+            sample_registry.telemetry(
+                'order_ui', 'timer', hit=bool(hit),
+                user_id=int(getattr(self.runner, 'owner_user_id', 0) or 0) or None,
+                device_fp=str(getattr(device, 'verified_fingerprint', '') or ''))
+        except Exception:  # noqa: BLE001 - 遥测失败不影响订单识别
+            pass
 
     def read_bubble(self, frame):
         return self.vision.bubble(frame)

@@ -559,7 +559,8 @@ def test_farm_core_cloud_client_fails_over_to_fallback(monkeypatch):
     # farm.py 两个云端调用点都传入 fallback 与日志回调
     farm_src = _text(WEB / "farm_core" / "farm.py")
     assert farm_src.count("fallback=cloud.get('fallback')") == 2
-    assert farm_src.count("log=self.log") == 2
+    # Gate 18B：L2 语义兜底（OCR/VLM）与样本失配回写也带日志回调，因此只要求「至少」两个调用点
+    assert farm_src.count("log=self.log") >= 2
     assert "fallback" in _text(WEB / "farm_core" / "seedbar_calibration.py")
 
     # anomaly 走主备兜底封装

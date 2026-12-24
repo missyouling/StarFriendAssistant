@@ -80,6 +80,7 @@
     set('sampleKpiSeed', state.kpi.crop_seed);
     set('sampleKpiUi', state.kpi.ui);
     set('sampleKpiCandidate', state.kpi.candidates);
+    set('sampleKpiCandidateChip', state.kpi.candidates);
   }
 
   function renderCategoryOptions() {
@@ -151,20 +152,35 @@
       meta.push('ROI ' + roiText(item));
       meta.push('阈值 ' + (item.threshold == null ? '默认' : Number(item.threshold).toFixed(2)));
       if (item.scope === 'user' && item.owner_user_id) { meta.push('用户 #' + item.owner_user_id); }
-      return '<button class="sample-card" type="button" data-sample-id="' + item.id + '">' +
+      if (item.device_fingerprint) { meta.push('设备 ' + item.device_fingerprint.slice(0, 8)); }
+      var actions = '';
+      if (item.status === 'candidate' && item.scope !== 'builtin') {
+        actions = '<span class="sample-actions">' +
+          '<button class="btn primary sm sample-act" type="button" data-sample-act="promote" data-sample-id="' +
+            item.id + '">转正为全局</button>' +
+          '<button class="btn ghost sm sample-act" type="button" data-sample-act="device" data-sample-id="' +
+            item.id + '">仅设备生效</button>' +
+          '<button class="btn ghost sm danger sample-act" type="button" data-sample-act="reject" data-sample-id="' +
+            item.id + '">驳回</button>' +
+        '</span>';
+      }
+      return '<div class="sample-card' + (item.status === 'candidate' ? ' sample-card-candidate' : '') +
+          '" role="button" tabindex="0" data-sample-id="' + item.id + '">' +
         '<span class="sample-thumb">' + thumb + '</span>' +
         '<span class="sample-info">' +
           '<span class="sample-title"><b>' + esc(item.name) + '</b>' +
             '<span class="badge">' + esc(item.category_label) + '</span>' +
             '<span class="badge">' + esc(item.scope_label) + '</span>' +
             '<span class="' + badgeClass(item) + '">' + esc(item.status_label) + '</span>' +
+            '<span class="badge">' + esc(item.source_label) + '</span>' +
           '</span>' +
           '<span class="sample-meta mono">' + esc(meta.join(' · ')) + '</span>' +
-          '<span class="sample-stats">来源 ' + esc(item.source_label) +
-            ' · 命中 ' + item.hit_count + ' · 失配 ' + item.miss_count +
-            ' · 最近命中 ' + esc(fmtTime(item.last_hit_at)) + '</span>' +
+          '<span class="sample-stats">命中 ' + item.hit_count + ' · 失配 ' + item.miss_count +
+            ' · 最近命中 ' + esc(fmtTime(item.last_hit_at)) +
+            ' · 最近失配 ' + esc(fmtTime(item.last_miss_at)) + '</span>' +
         '</span>' +
-      '</button>';
+        actions +
+      '</div>';
     }).join('');
   }
 
@@ -219,6 +235,16 @@
     if (promote) {
       promote.disabled = sample.scope !== 'user';
       promote.hidden = sample.scope !== 'user';
+    }
+    var deviceOnly = $('btnSampleDeviceOnly');
+    if (deviceOnly) {
+      deviceOnly.hidden = sample.scope !== 'user' || sample.status === 'active';
+      deviceOnly.disabled = sample.scope === 'builtin';
+    }
+    var reject = $('btnSampleReject');
+    if (reject) {
+      reject.hidden = sample.scope === 'builtin';
+      reject.disabled = sample.scope === 'builtin';
     }
     var del = $('btnSampleDelete');
     if (del) { del.disabled = sample.scope === 'builtin'; }
@@ -311,6 +337,30 @@
       }).catch(function () {
         setHint('sampleDetailHint', '网络异常，转正未完成', 'err');
       });
+  }
+
+  /* Gate 18B：候选审核动作 —— promote 转正全局 / device 仅设备生效 / reject 驳回清理 */
+  function reviewSample(sampleId, action, hintId) {
+    return api('/api/v1/admin/samples/' + sampleId + '/review', {
+      method: 'POST', body: { action: action }
+    }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        var msg = d.msg || d.detail || ('HTTP ' + r.status);
+        if (hintId) { setHint(hintId, '审核失败：' + msg, 'err'); }
+        return false;
+      }
+      load();
+      var words = { promote: '已转正为全局共享样本', device: '已保留为设备/用户私有生效', reject: '已驳回并清理' };
+      if (hintId) { setHint(hintId, words[action] || '已处理', 'ok'); }
+      if (action === 'reject' && $('sampleDetailModal')) { $('sampleDetailModal').hidden = true; }
+      if (action === 'promote' && d.sample && d.sample.id) { openDetail(d.sample.id, words.promote); }
+      if (action === 'device' && d.sample && d.sample.id) { openDetail(d.sample.id, words.device); }
+      return true;
+    }).catch(function () {
+      if (hintId) { setHint(hintId, '网络异常，审核未完成', 'err'); }
+      return false;
+    });
   }
 
   function deleteDetail() {
@@ -438,6 +488,12 @@
     } else {
       parts.push('备用模型：未启用');
     }
+    var quota = vlm.quota || {};
+    if (quota.limit) {
+      parts.push('L2 兜底 VLM 配额 ' + (quota.remaining == null ? quota.limit : quota.remaining) +
+        '/' + quota.limit + '（' + Math.round((quota.window_seconds || 600) / 60) + ' 分钟窗口' +
+        (quota.reset_in_seconds ? '，' + quota.reset_in_seconds + ' 秒后重置' : '') + '）');
+    }
     el.textContent = parts.join(' ｜ ');
   }
 
@@ -544,7 +600,15 @@
         Array.prototype.forEach.call(chips.querySelectorAll('.sample-chip'), function (el) {
           el.classList.toggle('on', el === button);
         });
-        state.filters.category = button.getAttribute('data-sample-cat') || '';
+        if (button.hasAttribute('data-sample-status')) {
+          state.filters.status = button.getAttribute('data-sample-status') || '';
+          state.filters.category = '';
+          if ($('sampleStatusFilter')) { $('sampleStatusFilter').value = state.filters.status; }
+        } else {
+          state.filters.category = button.getAttribute('data-sample-cat') || '';
+          state.filters.status = '';
+          if ($('sampleStatusFilter')) { $('sampleStatusFilter').value = ''; }
+        }
         renderCards();
       });
     }
@@ -565,8 +629,26 @@
     }
     if ($('sampleCards')) {
       $('sampleCards').addEventListener('click', function (ev) {
+        var act = ev.target && ev.target.closest ? ev.target.closest('.sample-act') : null;
+        if (act) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var action = act.getAttribute('data-sample-act');
+          if (action === 'reject' && !window.confirm('驳回将删除该候选样本与图片，确定继续？')) { return; }
+          act.disabled = true;
+          reviewSample(act.getAttribute('data-sample-id'), action, '');
+          return;
+        }
         var card = ev.target && ev.target.closest ? ev.target.closest('.sample-card') : null;
         if (card) { openDetail(card.getAttribute('data-sample-id')); }
+      });
+      $('sampleCards').addEventListener('keydown', function (ev) {
+        if (ev.key !== 'Enter' && ev.key !== ' ') { return; }
+        var card = ev.target && ev.target.closest ? ev.target.closest('.sample-card') : null;
+        if (card && !(ev.target.closest && ev.target.closest('.sample-act'))) {
+          ev.preventDefault();
+          openDetail(card.getAttribute('data-sample-id'));
+        }
       });
     }
     if ($('btnSampleUpload')) { $('btnSampleUpload').addEventListener('click', openUpload); }
@@ -594,6 +676,24 @@
     if ($('btnSampleDetailCancel')) { $('btnSampleDetailCancel').addEventListener('click', function () { $('sampleDetailModal').hidden = true; }); }
     if ($('btnSampleDetailSave')) { $('btnSampleDetailSave').addEventListener('click', saveDetail); }
     if ($('btnSamplePromote')) { $('btnSamplePromote').addEventListener('click', promoteDetail); }
+    if ($('btnSampleDeviceOnly')) {
+      $('btnSampleDeviceOnly').addEventListener('click', function () {
+        if (state.detailId) {
+          reviewSample(state.detailId, 'device', 'sampleDetailHint').then(function (ok) {
+            if (ok) { load(); }
+          });
+        }
+      });
+    }
+    if ($('btnSampleReject')) {
+      $('btnSampleReject').addEventListener('click', function () {
+        if (!state.detailId) { return; }
+        if (!window.confirm('驳回将删除该候选样本与图片，确定继续？')) { return; }
+        reviewSample(state.detailId, 'reject', 'sampleDetailHint').then(function (ok) {
+          if (ok) { state.detailId = null; }
+        });
+      });
+    }
     if ($('btnSampleDelete')) { $('btnSampleDelete').addEventListener('click', deleteDetail); }
     if ($('sampleDetailFile')) {
       $('sampleDetailFile').addEventListener('change', function () {

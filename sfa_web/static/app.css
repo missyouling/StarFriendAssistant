@@ -6241,3 +6241,53 @@ textarea:focus, textarea:focus-visible,
   .sample-filters { width: 100%; }
   .sample-filters input[type="search"] { flex: 1 1 auto; width: auto; }
 }
+
+/* ================================================================ Gate 18B
+   样本与识别 Tab：待审候选快捷筛选、卡片一键审核动作、候选高亮（双主题 token，零硬编码色值） */
+.sample-chip-candidate {
+  border-color: var(--hairline);
+  color: var(--label);
+}
+.sample-chip-candidate b {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--gold-soft, var(--ctrl-bg));
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.sample-chip-candidate.on {
+  border-color: var(--focus-ring);
+  color: var(--label-strong, var(--label));
+}
+.sample-card {
+  position: relative;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.sample-card-candidate {
+  border-color: var(--gold, var(--hairline-strong));
+}
+.sample-card-candidate::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--gold, var(--hairline-strong));
+}
+.sample-actions {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.sample-act {
+  min-width: 84px;
+  justify-content: center;
+}

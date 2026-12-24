@@ -1007,7 +1007,7 @@ def create_or_replace_sample(*, category: str, name: str, image_base64: str,
                              threshold: Any = None, roi: Any = None, note: str = "",
                              params: Any = None, ref_width: int = 0, ref_height: int = 0,
                              device_fingerprint: str = "", screen_size: str = "",
-                             created_by: int = 0) -> dict[str, Any]:
+                             created_by: int = 0, shadow: bool = False) -> dict[str, Any]:
     category = _validate_category(category)
     name = _validate_name(name)
     if scope not in ("global", "user"):
@@ -1027,7 +1027,10 @@ def create_or_replace_sample(*, category: str, name: str, image_base64: str,
     if ref_width <= 0 or ref_height <= 0:
         ref_width, ref_height = FARM_REF
     ensure_dirs()
-    if scope == "global":
+    if shadow:
+        # Gate 18B：自动采集候选用影子目录 samples/candidates/，转正时再复制到 global/
+        folder = candidates_dir()
+    elif scope == "global":
         folder = samples_root() / "global" / category
     else:
         folder = samples_root() / "users" / str(int(owner_user_id)) / category
@@ -1327,3 +1330,261 @@ def crops_meta() -> list[str]:
     from ..farm_config import CROP_CHOICES, CUSTOM_CROP
 
     return [str(item["name"]) for item in CROP_CHOICES] + [str(CUSTOM_CROP)]
+
+
+# ================================================================ Gate 18B：自进化闭环桥接
+
+# 连续失配阈值：非内置样本累计连续失配达到该次数即自动降级，等待重新采集
+MISS_STREAK_LIMIT = 3
+# candidates/ 过期 TTL（天）：rejected / deprecated 且无引用的候选文件超过该天数即清理
+CANDIDATE_TTL_DAYS = 14
+
+
+def candidates_dir() -> Path:
+    """Gate 18B：自动采集候选文件的影子目录（先落候选区，转正后再复用同一路径登记）。"""
+    return samples_root() / "candidates"
+
+
+def bump_counter(sample_id: int | None, *, hit: bool) -> None:
+    """命中 / 失配计数（内存缓冲，批量回写，不阻塞识别主链路）。"""
+    _buffer_counter(sample_id, hit=hit)
+
+
+def telemetry(category: str, name: str, *, hit: bool, user_id: int | None = None,
+              device_fp: str = "", screen_size: str = "") -> int | None:
+    """Gate 18B：按 (分类, 名称) 记录一次命中/失配，返回命中的样本 id（无样本则不记）。"""
+    name = str(name or "").strip()
+    if not name:
+        return None
+    record, _source = _select_generic(category, name, user_id=user_id, device_fp=device_fp,
+                                      screen_size=screen_size)
+    if record is None:
+        return None
+    _buffer_counter(int(record["id"]), hit=hit)
+    return int(record["id"])
+
+
+def _select_generic(category: str, name: str, *, user_id: int | None,
+                    device_fp: str = "", screen_size: str = "") -> tuple[dict[str, Any] | None, str]:
+    """通用样本选择：设备级 → 用户私有 → 全局共享 → 内置（与 resolve_sample 同优先级）。"""
+    rows = _active_rows(category, name)
+    if not rows:
+        return None, "none"
+    if device_fp or screen_size:
+        for record in rows:
+            if record["scope"] == "builtin":
+                continue
+            if (record.get("device_fingerprint") or "") != (device_fp or ""):
+                continue
+            if (record.get("screen_size") or "") != (screen_size or ""):
+                continue
+            if user_id is not None and record["scope"] == "user" \
+                    and int(record.get("owner_user_id") or 0) != int(user_id):
+                continue
+            if _exists(record):
+                return record, "device_sample"
+    if user_id is not None:
+        for record in rows:
+            if record["scope"] == "user" and int(record.get("owner_user_id") or 0) == int(user_id) \
+                    and _exists(record):
+                return record, "user_sample"
+    for record in rows:
+        if record["scope"] == "global" and _exists(record):
+            return record, "global_sample"
+    for record in rows:
+        if record["scope"] == "builtin" and _exists(record):
+            return record, "builtin_sample"
+    return None, "none"
+
+
+def register_auto_candidate(*, category: str, name: str, image_base64: str, source: str,
+                            user_id: int | None, device_fingerprint: str = "",
+                            screen_size: str = "", threshold: Any = None, roi: Any = None,
+                            params: Any = None, ref_width: int = 0, ref_height: int = 0,
+                            note: str = "", actor_id: int = 0) -> dict[str, Any]:
+    """Gate 18B：登记自动采集的候选样本（status='candidate'，scope='user' 归属触发用户）。
+
+    调用方必须先通过「游戏动作正向回执」验证，这里只负责落库与文件登记。
+    """
+    return create_or_replace_sample(
+        category=category, name=name, image_base64=image_base64, scope="user",
+        owner_user_id=int(user_id) if user_id else None, status="candidate", source=source,
+        threshold=threshold, roi=roi, note=note, params=params, ref_width=ref_width,
+        ref_height=ref_height, device_fingerprint=device_fingerprint,
+        screen_size=screen_size, created_by=int(actor_id or 0), shadow=True)
+
+
+def note_miss(sample_id: int | None, *, limit: int = MISS_STREAK_LIMIT) -> dict[str, Any] | None:
+    """记录一次失配；连续失配达到 limit 次且非内置样本时自动降级为 deprecated。"""
+    if not sample_id:
+        return None
+    record = get_sample(int(sample_id))
+    if record is None:
+        return None
+    _buffer_counter(int(sample_id), hit=False)
+    if record["scope"] == "builtin":
+        return None
+    params = dict(record.get("params") or {})
+    streak = int(params.get("miss_streak") or 0) + 1
+    params["miss_streak"] = streak
+    updates: dict[str, Any] = {"params_json": json.dumps(params, ensure_ascii=False)}
+    if streak >= int(limit) and record["status"] != "deprecated":
+        updates["status"] = "deprecated"
+        params["deprecated_reason"] = f"连续失配 {streak} 次，已自动降级等待重新采集"
+        updates["params_json"] = json.dumps(params, ensure_ascii=False)
+    try:
+        return update_sample(int(sample_id), updates)
+    except (ValueError, FileNotFoundError):
+        return None
+
+
+def note_hit(sample_id: int | None) -> None:
+    """记录一次命中：写入命中缓冲，并清零连续失配计数。"""
+    if not sample_id:
+        return
+    _buffer_counter(int(sample_id), hit=True)
+    record = get_sample(int(sample_id))
+    if record is None or record["scope"] == "builtin":
+        return
+    params = dict(record.get("params") or {})
+    if params.get("miss_streak"):
+        params["miss_streak"] = 0
+        try:
+            update_sample(int(sample_id), {"params_json": json.dumps(params, ensure_ascii=False)})
+        except (ValueError, FileNotFoundError):
+            pass
+
+
+def seed_sample_for(user_id: int | None, crop_name: str, *, device_fp: str = "",
+                    screen_size: str = "") -> dict[str, Any] | None:
+    """返回该作物当前生效的种子样本记录（含 id/scope/params），无则 None。"""
+    rows = _active_rows("crop_seed", str(crop_name or "").strip())
+    if not rows:
+        return None
+    record, _source = _select_seed_candidate(
+        rows, user_id=user_id, device_fp=device_fp, screen_size=screen_size, preset_crop="")
+    return record
+
+
+def maybe_auto_promote(sample_id: int | None) -> dict[str, Any] | None:
+    """自动转正：策略 mode=auto 且命中次数达到阈值时，把候选/用户样本晋升为全局共享。"""
+    if not sample_id:
+        return None
+    policy = get_policy()
+    if str(policy.get("sample_auto_promote_mode") or "manual") != "auto":
+        return None
+    record = get_sample(int(sample_id))
+    if record is None or record["scope"] in ("builtin", "global"):
+        return None
+    hits = int(record.get("hit_count") or 0) + int(_pending_hits(int(sample_id)))
+    if hits < int(policy.get("sample_auto_promote_hits") or 3):
+        return None
+    try:
+        return promote_to_global(int(sample_id))
+    except (ValueError, FileNotFoundError):
+        return None
+
+
+def _pending_hits(sample_id: int) -> int:
+    with _counter_lock:
+        item = _counter_buffer.get(int(sample_id)) or {}
+        return int(item.get("hits") or 0)
+
+
+def icon_patches(category: str, name: str, *, user_id: int | None = None,
+                 device_fp: str = "", screen_size: str = "") -> list[Any]:
+    """Gate 18B：把样本字典里生效的 UI 图标转成 cv2 patch 列表，供 IconLibrary 运行时热生效。
+
+    只返回**非内置**覆盖样本（内置图标仍走原生路径）；文件损坏或尺寸不合法的一律跳过，
+    绝不影响原生匹配。
+    """
+    rows = _active_rows(category, str(name or "").strip())
+    if not rows:
+        return []
+    record, _source = _select_generic(category, name, user_id=user_id, device_fp=device_fp,
+                                      screen_size=screen_size)
+    if record is None or record["scope"] == "builtin":
+        return []
+    try:
+        import cv2
+        import numpy as np
+
+        path = resolve_file_path(record["file_path"])
+        patch = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    except Exception:  # noqa: BLE001 - 读取/解码失败按无覆盖处理
+        return []
+    return [patch] if patch is not None else []
+
+
+def review_candidate(sample_id: int, action: str, *, actor_id: int = 0) -> dict[str, Any]:
+    """Gate 18B：候选样本审核动作。
+
+    · promote  → 转正为全局共享（scope=global, status=active）
+    · device   → 仅保留为设备/用户私有生效（scope 不变, status=active）
+    · reject   → 驳回并清理（删除记录与图片文件）
+    """
+    act = str(action or "").strip().lower()
+    record = get_sample(int(sample_id))
+    if record is None:
+        raise FileNotFoundError("样本不存在")
+    if act == "promote":
+        if record["scope"] == "builtin":
+            raise ValueError("内置样本无需转正")
+        if record["scope"] != "global":
+            promoted = promote_to_global(int(sample_id), actor_id=actor_id)
+            promoted["promoted_from"] = int(sample_id)
+            return promoted
+        return update_sample(int(sample_id), {"status": "active"})
+    if act == "device":
+        if record["scope"] == "builtin":
+            raise ValueError("内置样本无需审核")
+        if record["scope"] == "global":
+            raise ValueError("全局样本请使用驳回或停用")
+        return update_sample(int(sample_id), {"status": "active"})
+    if act == "reject":
+        if record["scope"] == "builtin":
+            raise ValueError("内置样本不可删除")
+        return delete_sample(int(sample_id))
+    raise ValueError("审核动作只能是 promote / device / reject")
+
+
+def purge_candidates(*, ttl_days: int = CANDIDATE_TTL_DAYS, now: int | None = None) -> int:
+    """清理过期未转正的孤儿候选文件（rejected / deprecated 且更新时间早于 TTL）。
+
+    同时清掉 candidates/ 目录里没有任何样本记录引用的残留图片，避免磁盘膨胀。
+    """
+    stamp = int(now if now is not None else _now())
+    cutoff = stamp - int(ttl_days) * 86400
+    removed = 0
+    rows = db.q("SELECT id, file_path, status, updated_at FROM sample_assets"
+                " WHERE scope != 'builtin' AND status IN ('rejected', 'deprecated')")
+    for row in rows:
+        if int(row["updated_at"] or 0) > cutoff:
+            continue
+        if str(row["status"] or "") != "rejected":
+            continue  # deprecated 仅清理孤儿文件，保留记录与计数
+        try:
+            delete_sample(int(row["id"]))
+            removed += 1
+        except (ValueError, FileNotFoundError):
+            pass
+    shadow = candidates_dir()
+    if shadow.is_dir():
+        referenced = set()
+        for row in db.q("SELECT file_path FROM sample_assets"):
+            try:
+                referenced.add(resolve_file_path(row["file_path"]).resolve())
+            except (ValueError, OSError):
+                continue
+        for path in shadow.glob("*"):
+            if not path.is_file():
+                continue
+            try:
+                if path.resolve() in referenced:
+                    continue
+                if path.stat().st_mtime * 1 < cutoff:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                continue
+    return removed

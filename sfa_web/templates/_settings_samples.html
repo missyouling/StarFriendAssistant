@@ -36,6 +36,10 @@
           <button class="sample-chip" type="button" data-sample-cat="global_ui">全局 UI</button>
           <button class="sample-chip" type="button" data-sample-cat="order_ui">订单 UI</button>
           <button class="sample-chip" type="button" data-sample-cat="board,model,page">底板与模型</button>
+          {# Gate 18B：待审候选快捷筛选（自动采集的 candidate 样本，一键审核） #}
+          <button class="sample-chip sample-chip-candidate" type="button" data-sample-status="candidate">
+            待审候选 <b id="sampleKpiCandidateChip">0</b>
+          </button>
         </div>
         <div class="sample-filters">
           <select id="sampleScopeFilter" aria-label="按作用域筛选">
@@ -226,6 +230,8 @@
       <div class="sample-detail-actions">
         <button class="btn ghost danger" type="button" id="btnSampleDelete">删除样本</button>
         <button class="btn ghost" type="button" id="btnSamplePromote">转正为全局样本</button>
+        <button class="btn ghost" type="button" id="btnSampleDeviceOnly">仅保留为设备生效</button>
+        <button class="btn ghost danger" type="button" id="btnSampleReject">驳回并清理</button>
         <span class="spacer"></span>
         <button class="btn ghost" type="button" id="btnSampleDetailCancel">关闭</button>
         <button class="btn primary" type="button" id="btnSampleDetailSave">保存修改</button>

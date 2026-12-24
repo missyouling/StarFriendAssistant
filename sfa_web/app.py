@@ -103,6 +103,15 @@ def create_app(**overrides: Any) -> FastAPI:
         cfg.public_url, cfg.enforce_origin, list(cfg.allowed_origins),
         cfg.cookie_secure, f"{cfg.data_dir}",
     )
+    # Gate 18B：启动清理过期未转正的候选样本文件（TTL 14 天，避免 candidates/ 膨胀）
+    try:
+        from .services import sample_registry as _samples
+
+        purged = _samples.purge_candidates()
+        if purged:
+            logging.getLogger("sfa.startup").info("samples: purged %s expired candidates", purged)
+    except Exception as exc:  # noqa: BLE001 - 清理失败不影响启动
+        logging.getLogger("sfa.startup").warning("sample purge failed: %s", exc)
     # Gate 18A-Hotfix：AGC 自动签发配置自检（只提示格式/缺失，绝不回显密钥）
     try:
         from . import agc_signing

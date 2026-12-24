@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import threading
 import time
@@ -278,6 +280,78 @@ def _cloud_vlm_assist_enabled(options: dict[str, Any] | None) -> bool:
     if "cloud_vlm_assist" in source:
         return bool(source.get("cloud_vlm_assist"))
     return True
+
+
+# Gate 18B：云端 VLM 底板自愈（新装扮 / 改版触发 GardenCalibrationRequired 时的自动兜底）
+BOARD_HEAL_COOLDOWN_SECONDS = 1800.0
+BOARD_HEAL_LIMIT = 2
+
+
+def auto_heal_board(session: Any, runner: Any, device: Any, options: dict[str, Any]) -> bool:
+    """尝试用云端视觉模型自动完成底板校准（单一候选 + 双帧复核 + 冷却上限）。
+
+    返回 True 表示已落盘新的地块位置，调用方应直接继续本轮；任何不确定一律 False，
+    仍按原路径把 GardenCalibrationRequired 交给用户处理（不降低安全性）。
+    """
+    if not (_cloud_vlm_ready() and _cloud_vlm_assist_enabled(options)):
+        session.log("已触发布局校准，但云端视觉模型未就绪，跳过自动底板自愈，等待人工「重新检测地块」。")
+        return False
+    state = getattr(session, "_board_heal", None) or {}
+    now = time.monotonic()
+    last_at = float(state.get("at") or 0.0)
+    count = int(state.get("count") or 0)
+    if now - last_at < BOARD_HEAL_COOLDOWN_SECONDS:
+        session.log(f"自动底板自愈冷却中（{int(BOARD_HEAL_COOLDOWN_SECONDS - (now - last_at))} 秒后可再试），"
+                    "本次不重复调用云端视觉模型。")
+        return False
+    if count >= BOARD_HEAL_LIMIT:
+        session.log(f"自动底板自愈本轮已达 {BOARD_HEAL_LIMIT} 次上限，停止自动尝试，等待人工处理。")
+        return False
+    session._board_heal = {"at": now, "count": count + 1}
+    try:
+        image = device.screenshot("board_heal")
+    except Exception as exc:  # noqa: BLE001 - 截图失败直接放弃自愈
+        session.log(f"自动底板自愈截图失败：{type(exc).__name__}: {exc}")
+        return False
+    captured: dict[str, Any] = {}
+
+    def confirm(previews: Any) -> int | None:
+        items = list(previews or [])
+        if len(items) != 1:
+            session.log(f"自动底板自愈：模型给出 {len(items)} 组候选网格，无法无歧义确认，交回人工。")
+            return None
+        captured["preview"] = items[0]
+        return 0
+
+    try:
+        healed = runner.calibrate_decorated_board(image, True, confirm)
+    except Exception as exc:  # noqa: BLE001 - 自愈失败不影响原有报错路径
+        session.log(f"自动底板自愈未成功（已交回人工）：{type(exc).__name__}: {exc}")
+        return False
+    if not healed:
+        session.log("自动底板自愈未获得确认结果，已交回人工处理。")
+        return False
+    session.log("云端视觉模型底板提案已通过几何与双帧复核，已自动落盘新的地块位置。")
+    preview = captured.get("preview")
+    if preview is not None:
+        try:
+            from ..services import sample_registry
+
+            buffer = io.BytesIO()
+            preview.save(buffer, format="PNG")
+            payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+            record = sample_registry.register_auto_candidate(
+                category="board", name="garden_board", image_base64=payload, source="vlm",
+                user_id=session.user_id,
+                device_fingerprint=str(getattr(device, "verified_fingerprint", "") or ""),
+                screen_size=f"{image.width}x{image.height}", threshold=None, roi=[0, 0, 1, 1],
+                params={"path": "board_auto_heal"}, ref_width=image.width, ref_height=image.height,
+                note="云端 VLM 底板自愈（新装扮 / 改版触发），已通过双帧复核")
+            session.log(f"底板样本已登记为待审候选（id={record['id']}），可在「样本与识别」中转正或驳回。")
+        except Exception as exc:  # noqa: BLE001 - 样本登记失败不影响已完成的校准
+            session.log(f"底板候选样本登记失败（忽略）：{type(exc).__name__}: {exc}")
+    return True
+
 
 
 class TaskManager:
@@ -583,6 +657,8 @@ class TaskManager:
                 # v0.2.55 的 FarmRunner 已移除 resume_current_garden 参数；
                 # 「按当前花园状态继续」改由上游的 pending 记录机制自动完成。
                 seedbar_scroll_speed=int(options.get("seedbar_scroll_speed", 600)),
+                # Gate 18B：L3 自动采集的候选样本归属到当前用户（影子目录 candidates/）
+                owner_user_id=session.user_id,
             )
             session.runner = runner          # 供 /api/v1/farm/detect 复用真实识别
 
@@ -1271,6 +1347,14 @@ class TaskManager:
                         manual_stop = session.stop.is_set() or type(exc).__name__ == "FarmStopped"
                         if manual_stop:
                             raise
+                        # Gate 18B：新装扮/改版触发地块校准时，先用云端视觉模型自动做一次
+                        # 底板提案 + 几何与双帧复核（带冷却上限），成功则继续本轮，不惊动用户。
+                        if (type(exc).__name__ == "GardenCalibrationRequired"
+                                and not session.stop.is_set()
+                                and auto_heal_board(session, runner, device, options)):
+                            if session.stop.wait(1.0):
+                                break
+                            continue
                         # 致命配置错误不参与自愈（缺种子模板 / 设备锁屏 / 需重新校准）
                         fatal = type(exc).__name__ in (
                             "FarmDeviceLocked", "SeedBarUnavailable", "GardenCalibrationRequired")
