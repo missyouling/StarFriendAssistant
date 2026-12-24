@@ -44,6 +44,24 @@ BATCH_PROBE_FRAME_SECONDS = 7.0  # Includes transfer and an independent foregrou
 COUNTDOWN_ROI = icons_api.COUNTDOWN_ROI
 PLOT_RESPONSE_AREA = (0, 790, 852, 1840)
 SEEDBAR_AREA = (0, 1510, 852, 1840)
+# Gate 18D-Hotfix：作物栏滑到尽头时，连续两帧 ROI 灰度平均绝对差极小
+SEEDBAR_STATIC_DIFF = 1.2
+
+
+def seedbar_static(prev, curr, *, threshold=SEEDBAR_STATIC_DIFF):
+    """同一方向滑动前后，作物栏 ROI 像素差异极小 → 已滑到最左/最右尽头。"""
+    if prev is None or curr is None:
+        return False
+    try:
+        if prev.size != curr.size:
+            return False
+        from PIL import ImageChops, ImageStat
+        before = prev.crop(SEEDBAR_AREA).convert('L')
+        after = curr.crop(SEEDBAR_AREA).convert('L')
+        mean = ImageStat.Stat(ImageChops.difference(before, after)).mean[0]
+        return float(mean) <= float(threshold)
+    except Exception:  # noqa: BLE001 - 像素比较失败按「未静止」处理，维持原有滑动次数兜底
+        return False
 
 MATCH_LABELS = {
     'ground_edge': '地块边界', 'go_space': '前往星空', 'return_garden': '返回花园',
@@ -3897,56 +3915,70 @@ class FarmRunner:
         # Gate 18B：每轮重开 L2 语义兜底预算与候选（避免上一轮残留）
         self._l2_attempts = 0
         self._l2_seed_candidate = None
-        for direction in (0, *([-1] * 8), *([1] * 16)):
-            if direction:
-                # Keep substantial overlap so an icon clipped at an edge can
-                # become fully visible on a subsequent frame.
-                x1, x2 = (550, 350) if direction < 0 else (350, 550)
-                offset = self.vision.seedbar_offset(image) if isinstance(self.vision, FarmVision) else (0, 0)
-                if offset is None:
-                    refreshed = self.calibrate_seedbar(image, fallback=True)
-                    if refreshed is not None:
-                        image = refreshed
-                        offset = self.vision.seedbar_offset(image)
+        scanned = 0
+        # Gate 18D-Hotfix：同一方向连续 2 次滑动画面静止即判定滑到尽头，
+        # 最多左扫 1 遍 + 右扫 1 遍，提前切入 L2 OCR → VLM 兜底，不再盲滑 24 轮。
+        for direction, limit in ((0, 1), (-1, 8), (1, 16)):
+            still = 0
+            for _step in range(limit):
+                if direction:
+                    # Keep substantial overlap so an icon clipped at an edge can
+                    # become fully visible on a subsequent frame.
+                    x1, x2 = (550, 350) if direction < 0 else (350, 550)
+                    offset = self.vision.seedbar_offset(image) if isinstance(self.vision, FarmVision) else (0, 0)
                     if offset is None:
-                        raise SeedBarUnavailable('无法确认作物栏的滑动范围。请关闭遮挡，并在自己的花园点击空地重新打开作物栏。')
-                dx, dy = offset
-                speed = self.live_setting('seedbar_scroll_speed', self.seedbar_scroll_speed)
-                self.seedbar_before_slide = image
-                self.swipe((x1+dx, 1710+dy), (x2+dx, 1710+dy), speed)
-                self.wait(.7)
-                image = self.transition_screenshot(focus=SEEDBAR_AREA)
-            for attempt in range(3):
-                if self.vision.seedbar_visible(image):
-                    break
-                if attempt == 0:
-                    self.log('暂未确认作物选择栏，停止滑动并重新截图复核。')
-                if attempt < 2:
-                    self.wait(.3)
+                        refreshed = self.calibrate_seedbar(image, fallback=True)
+                        if refreshed is not None:
+                            image = refreshed
+                            offset = self.vision.seedbar_offset(image)
+                        if offset is None:
+                            raise SeedBarUnavailable('无法确认作物栏的滑动范围。请关闭遮挡，并在自己的花园点击空地重新打开作物栏。')
+                    dx, dy = offset
+                    speed = self.live_setting('seedbar_scroll_speed', self.seedbar_scroll_speed)
+                    self.seedbar_before_slide = image
+                    previous = image
+                    self.swipe((x1+dx, 1710+dy), (x2+dx, 1710+dy), speed)
+                    self.wait(.7)
                     image = self.transition_screenshot(focus=SEEDBAR_AREA)
-            else:
-                refreshed = self.calibrate_seedbar(image, fallback=True)
-                if refreshed is None:
-                    raise SeedBarUnavailable('未识别到作物选择栏。请关闭遮挡，并在自己的花园点击空地确认作物栏。')
-                image = refreshed
-            pos = self.selected_seed(image)
-            if pos:
-                if getattr(self.vision, 'seed_match_adapted', False) is True:
-                    fresh = self.transition_screenshot(focus=SEEDBAR_AREA)
-                    current = (self.confirm_seed(fresh)
-                               if fresh is not image and fresh.size == image.size else None)
-                    if current is None or any(abs(a - b) > 8 for a, b in zip(pos, current)):
-                        raise FarmNeedsReview('按栏宽复核后，两张画面的预选作物位置未确认一致，本轮不播种。')
-                    self.log('按当前作物栏宽度复核种子，已确认两张截图位置一致。')
-                    pos, image = current, fresh
-                self.seedbar_before_slide = None
-                return pos, image
-            # Gate 18B：L2 语义兜底（OCR 找字优先，未命中且模型就绪时走云端 VLM）。
-            # 命中后不立即入库：必须等「预选态复核 + 成功播种且画面确认」的正向回执。
-            pos = self.semantic_seed_position(image)
-            if pos:
-                self.seedbar_before_slide = None
-                return pos, image
+                    scanned += 1
+                    # 滑到最左/最右尽头时画面不再变化：连续 2 次静止立刻结束本方向
+                    still = still + 1 if seedbar_static(previous, image) else 0
+                else:
+                    scanned += 1
+                for attempt in range(3):
+                    if self.vision.seedbar_visible(image):
+                        break
+                    if attempt == 0:
+                        self.log('暂未确认作物选择栏，停止滑动并重新截图复核。')
+                    if attempt < 2:
+                        self.wait(.3)
+                        image = self.transition_screenshot(focus=SEEDBAR_AREA)
+                else:
+                    refreshed = self.calibrate_seedbar(image, fallback=True)
+                    if refreshed is None:
+                        raise SeedBarUnavailable('未识别到作物选择栏。请关闭遮挡，并在自己的花园点击空地确认作物栏。')
+                    image = refreshed
+                pos = self.selected_seed(image)
+                if pos:
+                    if getattr(self.vision, 'seed_match_adapted', False) is True:
+                        fresh = self.transition_screenshot(focus=SEEDBAR_AREA)
+                        current = (self.confirm_seed(fresh)
+                                   if fresh is not image and fresh.size == image.size else None)
+                        if current is None or any(abs(a - b) > 8 for a, b in zip(pos, current)):
+                            raise FarmNeedsReview('按栏宽复核后，两张画面的预选作物位置未确认一致，本轮不播种。')
+                        self.log('按当前作物栏宽度复核种子，已确认两张截图位置一致。')
+                        pos, image = current, fresh
+                    self.seedbar_before_slide = None
+                    return pos, image
+                # Gate 18B：L2 语义兜底（OCR 找字优先，未命中且模型就绪时走云端 VLM）。
+                # 命中后不立即入库：必须等「预选态复核 + 成功播种且画面确认」的正向回执。
+                pos = self.semantic_seed_position(image)
+                if pos:
+                    self.seedbar_before_slide = None
+                    return pos, image
+                if direction and still >= 2:
+                    self.log(f'作物栏已滑到底部，L1 模板未命中（共扫 {scanned} 步），提前切入 L2 语义兜底。')
+                    break
         try:
             from ..services import sample_autolearn as _learn
             _learn.note_seed_miss(self, self.crop_name, log=self.log)

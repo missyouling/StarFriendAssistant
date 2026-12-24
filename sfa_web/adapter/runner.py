@@ -151,6 +151,12 @@ def resume_equal_daily_grid(runner: Any, vision: Any, image: Any,
     return image
 
 
+def seed_search_message(crop_name: str, source: str) -> str:
+    """Gate 18D-Hotfix：进入作物栏查找前的明确日志（杜绝暗箱错找）。"""
+    return (f"正在作物栏查找目标作物：{str(crop_name or '').strip() or '(未设置)'}"
+            f"（来源：{str(source or '').strip() or 'none'}）")
+
+
 def cleanup_stale_pending(data_dir: str | Path, crop_name: str, minutes: Any,
                           log: Callable[[str], None]) -> bool:
     """新任务启动阶段清理过期/跨会话/作物不一致的残留 pending。
@@ -569,6 +575,11 @@ class TaskManager:
         session.log(f"任务启动，参数：{options}")
         if options.get("seed_template_warning"):
             session.log(str(options["seed_template_warning"]))
+        # Gate 18D-Hotfix：打开作物栏前明确打一条「查什么作物 + 模板来源」，与页面徽章同一真相源
+        session.log(seed_search_message(
+            str(options.get("crop_name", "") or ""),
+            str(options.get("seed_template_source", "") or ""),
+        ))
         # Gate 8F：清理上次中断/已结束历史任务遗留的过期 pending，避免 FarmBatchConflict 永久锁死。
         try:
             cleanup_stale_pending(

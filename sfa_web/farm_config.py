@@ -41,14 +41,61 @@ CROP_CHOICES: list[dict[str, Any]] = [
 CUSTOM_CROP = crops_mod.CUSTOM
 
 
+def extra_crop_choices() -> list[dict[str, Any]]:
+    """Gate 18D-Hotfix：样本字典中已转正生效（global/active）的额外 crop_seed 作物。
+
+    这些作物与 13 种内置预设一样作为显式可选项出现，不再藏在隐藏的 custom_name 里。
+    """
+    try:
+        from .services import sample_registry
+
+        names = sample_registry.global_seed_crop_names()
+    except Exception:  # noqa: BLE001 - 样本字典不可用时按无额外作物处理
+        return []
+    seen = set(crops_mod.CHOICES)
+    out: list[dict[str, Any]] = []
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append({"name": name, "minutes": 60, "template": "", "extra": True})
+    return out
+
+
+def all_crop_choices() -> list[dict[str, Any]]:
+    """13 种内置预设 + 自定义 + 样本字典已转正的额外作物（供下拉框显式呈现）。"""
+    return [*CROP_CHOICES, *extra_crop_choices()]
+
+
+def _extra_crop_names() -> set[str]:
+    return {item["name"] for item in extra_crop_choices()}
+
+
+def effective_crop_name(cfg: dict[str, Any] | None) -> str:
+    """Gate 18D-Hotfix：UI 徽章与 runner 共用的「实际循环作物」唯一算法。
+
+    规则与 normalize 完全一致：只有 crop=='自定义作物' 时才取 custom_name；
+    预设/显式作物名一律以 crop 为准（陈旧 custom_name 不得劫持）。
+    """
+    norm = normalize(cfg)
+    return str(norm.get("custom_name") or norm.get("crop") or "").strip()
+
+
 def normalize(value: dict[str, Any] | None) -> dict[str, Any]:
-    """把任意输入归一成合法配置：非法值回落到默认，越界夹紧。"""
+    """把任意输入归一成合法配置：非法值回落到默认，越界夹紧。
+
+    Gate 18D-Hotfix 护栏：当 crop 为 13 种内置预设之一或样本字典已转正的显式作物名时，
+    强制清空 custom_name（历史残留的 custom_name 不再静默覆盖 crop）；
+    只有 crop == '自定义作物'（或 crop 为空且仅填了 custom_name 的旧配置）才保留自定义名。
+    """
     src = value if isinstance(value, dict) else {}
     out: dict[str, Any] = dict(DEFAULTS)
 
+    extra_names = _extra_crop_names()
     crop = src.get("crop")
-    if isinstance(crop, str) and (crop in crops_mod.CHOICES):
-        out["crop"] = crop
+    crop_text = crop.strip() if isinstance(crop, str) else ""
+    if crop_text in crops_mod.CHOICES or crop_text in extra_names:
+        out["crop"] = crop_text
 
     out["minutes"] = _clamp_int(src.get("minutes"), 0, 1440, 0)
     out["click_interval_ms"] = _clamp_int(src.get("click_interval_ms"), 50, 3000, 600)
@@ -57,7 +104,14 @@ def normalize(value: dict[str, Any] | None) -> dict[str, Any]:
     out["order_interval_ms"] = _clamp_int(src.get("order_interval_ms"), 50, 3000, 600)
 
     name = src.get("custom_name")
-    out["custom_name"] = name.strip()[:30] if isinstance(name, str) else ""
+    name = name.strip()[:30] if isinstance(name, str) else ""
+    if out["crop"] == CUSTOM_CROP:
+        out["custom_name"] = name
+    elif out["crop"]:
+        # 预设 / 样本字典显式作物：清除陈旧 custom_name，保证 UI 所见即后台所种
+        out["custom_name"] = ""
+    else:
+        out["custom_name"] = name
 
     for key in ("device_batch", "auto_open", "auto_recover", "close_star_after_planting",
                 "slow_mode", "order_auto_submit", "grid_model_beta", "cloud_vlm_assist",
@@ -65,11 +119,11 @@ def normalize(value: dict[str, Any] | None) -> dict[str, Any]:
         out[key] = bool(src.get(key, DEFAULTS[key]))
 
     # 选了作物但没填成熟时间 → 按 PRESETS 自动回填（与桌面端联动一致）；
-    # 自定义作物没有预设周期时兜底 60 分钟，避免 0 分钟导致调度异常。
+    # 自定义作物 / 额外作物没有预设周期时兜底 60 分钟，避免 0 分钟导致调度异常。
     if out["minutes"] <= 0:
         if out["crop"] in crops_mod.PRESETS:
             out["minutes"] = crops_mod.PRESETS[out["crop"]][0]
-        elif out["crop"] == CUSTOM_CROP or out["custom_name"]:
+        elif out["crop"] == CUSTOM_CROP or out["crop"] in extra_names or out["custom_name"]:
             out["minutes"] = 60
 
     return out

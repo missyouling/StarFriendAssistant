@@ -228,7 +228,7 @@ def test_onboarding_udid_state_machine_markup_and_no_to_farm(client, helpers):
     # 3 项准备悬停气泡
     for tip in ('data-prep-tip="usb"', 'data-prep-tip="debug"', 'data-prep-tip="lock"',
                 'id="prepTipUsb"', 'id="prepTipDebug"', 'id="prepTipLock"',
-                "第 1 步 · 连接数据线", "第 2 步 · 开启无线调试", "第 3 步 · 关闭锁屏密码"):
+                "第 1 步 · 开启 USB 调试并连接数据线", "第 2 步 · 开启无线调试", "第 3 步 · 关闭锁屏密码"):
         assert tip in html, f"向导页缺少准备气泡 {tip}"
     # 体检提醒 + 删除前往自动种植
     assert 'id="preflight-remind"' in html

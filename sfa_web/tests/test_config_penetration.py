@@ -58,7 +58,7 @@ def test_click_interval_clamped_and_kept_in_kwargs():
 
 def test_runner_kwargs_contains_every_retained_option():
     cfg = farm_config.normalize({
-        "crop": "珊瑚星云球", "minutes": 120, "click_interval_ms": 300,
+        "crop": "自定义作物", "minutes": 120, "click_interval_ms": 300,
         "seedbar_scroll_speed": 450, "order_scroll_speed": 350,
         "order_interval_ms": 250, "order_auto_submit": False,
         "device_batch": False, "auto_open": False, "auto_recover": False,
@@ -145,7 +145,8 @@ def _seed_device(env, **overrides):
             (user_id, "pen", "harmony", "th-pen", "sh-pen", f"u{user_id}", 10999, 1),
         ).lastrowid)
     values = {
-        "crop": "珊瑚星云球", "minutes": 120, "click_interval_ms": 300,
+        # Gate 18D-Hotfix：预设 crop 会清空 custom_name，自定义名场景需显式选「自定义作物」
+        "crop": "自定义作物", "minutes": 120, "click_interval_ms": 300,
         "seedbar_scroll_speed": 450, "order_scroll_speed": 350,
         "order_interval_ms": 250, "order_auto_submit": False,
         "device_batch": False, "auto_open": False, "auto_recover": False,

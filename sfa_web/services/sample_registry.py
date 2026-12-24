@@ -799,6 +799,19 @@ def _legacy_seed_file(user_id: int | None, crop_name: str, preset_crop: str) -> 
     return None, ""
 
 
+def global_seed_crop_names() -> list[str]:
+    """Gate 18D-Hotfix：样本字典中已转正生效（scope='global', status='active'）的作物种子名称。"""
+    rows = db.q(
+        "SELECT DISTINCT name FROM sample_assets WHERE category = 'crop_seed'"
+        " AND scope = 'global' AND status = 'active' ORDER BY name")
+    names: list[str] = []
+    for row in rows:
+        name = str(row.get("name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def resolve_seed_template_info(user_id: int | None, crop_name: str, preset_crop: str = "",
                                device_fp: str = "", screen_size: str = "") -> dict[str, Any]:
     """解析种子模板绝对路径（Gate 18A 优先级）。"""

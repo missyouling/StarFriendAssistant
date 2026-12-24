@@ -262,7 +262,7 @@ async def patch_config(request: Request, body: ConfigPatch):
 @router.get("/farm/schema")
 async def farm_schema(request: Request):
     """作物清单与默认值：全部来自 main 分支 crops.PRESETS，不自己编。"""
-    return ok(crops=farm_config.CROP_CHOICES, custom=farm_config.CUSTOM_CROP,
+    return ok(crops=farm_config.all_crop_choices(), custom=farm_config.CUSTOM_CROP,
               defaults=farm_config.DEFAULTS)
 
 
@@ -300,8 +300,11 @@ async def get_module_config(request: Request, module: str):
     payload: dict[str, Any] = {"config": record.as_dict()}
     if module == "farm":
         # 内置作物与默认成熟分钟数映射：App 端选作物时直接联动（无需再取 schema）
-        payload["crops"] = farm_config.CROP_CHOICES
-        payload["crop_minutes"] = farm_config.crop_minutes_map()
+        payload["crops"] = farm_config.all_crop_choices()
+        payload["crop_minutes"] = {
+            **farm_config.crop_minutes_map(),
+            **{item["name"]: int(item["minutes"]) for item in farm_config.extra_crop_choices()},
+        }
     return ok(**payload)
 
 
@@ -634,8 +637,8 @@ def _farm_crop_name(device: dict[str, Any] | None) -> str:
         return ""
     try:
         cfg = config_store.get(int(device["id"]), "farm", farm_config.DEFAULTS).value
-        norm = farm_config.normalize(cfg)
-        return str(norm.get("custom_name") or norm.get("crop") or "").strip()
+        # Gate 18D-Hotfix：与页面徽章、runner 共用同一「实际循环作物」算法
+        return farm_config.effective_crop_name(cfg)
     except Exception:  # noqa: BLE001 - 配置读取失败按空作物拦截
         return ""
 

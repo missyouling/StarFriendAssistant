@@ -122,7 +122,8 @@ def test_custom_name_resolves_named_sample_not_builtin_preset(env):
     legacy = _write_named_crop(env, 1, "芋泥毛绒绒")
     sample_registry.sync_catalog()
     tasks = runner_module.TaskManager(data_root=env)
-    cfg = farm_config.normalize({"crop": "黄色时光珀", "custom_name": "芋泥毛绒绒",
+    # Gate 18D-Hotfix：预设 crop 会清空 custom_name，命名样本场景需显式选「自定义作物」
+    cfg = farm_config.normalize({"crop": "自定义作物", "custom_name": "芋泥毛绒绒",
                                  "minutes": 180})
     info = tasks._seed_template_info(None, cfg, user_id=1)
     assert Path(info["path"]) == legacy.resolve()

@@ -71,14 +71,27 @@
     crops.forEach(function (c) {
       var o = document.createElement('option');
       o.value = c.name;
-      o.textContent = c.name + '（' + c.minutes + ' 分钟）';
+      // Gate 18D-Hotfix：样本字典已转正的额外作物显式标注，与 13 个预设同列可选
+      o.textContent = c.name + '（' + c.minutes + ' 分钟' + (c.extra ? ' · 样本字典' : '') + '）';
       o.dataset.minutes = c.minutes;
+      if (c.extra) { o.dataset.extra = '1'; }
       sel.appendChild(o);
     });
     var co = document.createElement('option');
     co.value = customLabel;
     co.textContent = customLabel;
     sel.appendChild(co);
+  }
+
+  /* Gate 18D-Hotfix：UI 徽章与后端 effective_crop_name / normalize 完全同规则：
+     只有下拉框选中「自定义作物」时才取 custom_name；预设与显式作物一律以 crop 为准。 */
+  function effectiveCropName(v) {
+    if (!v) { return ''; }
+    var crop = String(v.crop || '').trim();
+    var custom = String(v.custom_name || '').trim();
+    if (crop === customLabel) { return custom || customLabel; }
+    if (crop) { return crop; }
+    return custom;
   }
 
   function minutesFor(name) {
@@ -144,12 +157,17 @@
     if ($('o-cloud-vlm')) { $('o-cloud-vlm').checked = v.cloud_vlm_assist !== false; }
     applyVlmGate(vlmReady);
     setRunning(!!v.running);
-    $('seed-state').textContent = v.crop ? (v.crop === customLabel ? (v.custom_name || customLabel) : v.crop) : '请选择作物';
+    $('seed-state').textContent = effectiveCropName(v) || '请选择作物';
   }
 
   function readForm() {
+    var chosen = $('f-crop') ? ($('f-crop').value || '') : '';
+    var customInput = $('f-custom') ? String($('f-custom').value || '').trim() : '';
     return {
-      crop: $('f-crop').value || '',
+      crop: chosen,
+      // Gate 18D-Hotfix：只有选中「自定义作物」才提交自定义名；预设 / 显式作物一律清空，
+      // 不再让历史残留的 custom_name 静默劫持实际种植作物
+      custom_name: chosen === customLabel ? customInput : '',
       minutes: num('f-minutes', 0),
       click_interval_ms: num('f-interval', 600),
       seedbar_scroll_speed: num('f-scroll', 600),
