@@ -71,7 +71,7 @@ def _positions(user_id: int, device: dict[str, Any]):
 @router.post("/corners/begin")
 async def corners_begin(request: Request):
     """截图并建立校准会话，返回带 base64 的图片供网页点选。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     device = _device(user["id"])
     if device is None:
         return fail("尚未绑定设备", 404)
@@ -93,7 +93,7 @@ async def corners_begin(request: Request):
 @router.post("/corners/fit")
 async def corners_fit(request: Request, body: CornersIn):
     """四角 → main 原生 manual_board_fit → 编号预览图。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     try:
         session = calibration.get(body.session_id, user["id"])
         result = calibration_service.fit_corners(session, body.corners, _assets())
@@ -107,7 +107,7 @@ async def corners_fit(request: Request, body: CornersIn):
 @router.post("/corners/commit")
 async def corners_commit(request: Request, body: CommitIn):
     """确认编号预览 → 写入持久化 confirmed_board（一次校准永久生效）。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     device = _device(user["id"])
     if device is None:
         return fail("尚未绑定设备", 404)
@@ -136,7 +136,7 @@ async def corners_commit(request: Request, body: CommitIn):
 @router.post("/seed/begin")
 async def seed_begin(request: Request):
     """截取当前作物栏画面供网页点选。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     device = _device(user["id"])
     if device is None:
         return fail("尚未绑定设备", 404)
@@ -159,7 +159,7 @@ async def seed_begin(request: Request):
 @router.post("/seed/save")
 async def seed_save(request: Request, body: SeedIn):
     """调用 main 的 crops.save_template 保存样本。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     try:
         session = calibration.get(body.session_id, user["id"])
         result = calibration_service.capture_seed(
@@ -177,7 +177,7 @@ async def seed_save(request: Request, body: SeedIn):
 
 @router.get("/seed/status")
 async def seed_status(request: Request):
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     items = calibration_service.seed_status(
         Path(__file__).resolve().parents[1], _user_data(user["id"]))
     return ok(items=items)
@@ -196,7 +196,7 @@ async def previews(request: Request):
     import base64
     import io
 
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     data = _user_data(user["id"])
     try:
         module = core.load("saved_previews")

@@ -132,10 +132,10 @@ def test_farm_page_carries_all_retained_controls(client, helpers):
                     'id="o-device-batch"', 'id="o-auto-open"', 'id="o-auto-recover"',
                     'id="o-close-star"', 'id="o-slow-mode"', 'id="btn-toggle"', 'id="live"'):
         assert control in body, f"种植页缺少控件 {control}"
-    # Gate 8B：底部「最近日志」已彻底移除；识别与定位管理收为页内二级入口
+    # Gate 8B/18A：底部「最近日志」与「识别与定位管理」入口均已移除
     assert "最近日志" not in body and 'id="logs"' not in body
-    assert 'href="/app/recognition"' in body
-    assert "识别与定位管理 / 查看已保存样本与框选" in body
+    assert 'href="/app/recognition"' not in body and 'id="btn-recognition"' not in body
+    assert "识别与定位管理" not in body
 
 
 def test_farm_page_has_no_deprecated_switches(client, helpers):
@@ -152,16 +152,20 @@ def test_farm_page_has_no_deprecated_switches(client, helpers):
 # ---------------------------------------------------------------- 识别与定位管理页
 def test_recognition_page_renders_sections(client, helpers):
     _login(client, helpers)
-    response = client.get("/app/recognition")
-    assert response.status_code == 200
-    body = response.text
-    # Gate 10A：新设备体检卡片已迁至连接向导 A4 底部通栏
-    for marker in ('id="icons-table"', 'id="btn-refresh-icons"',
-                   'id="pages-list"', 'id="btn-redetect-pages"', 'id="btn-corners"',
-                   'id="btn-seed-capture"', 'id="btn-samples"',
-                   "/static/recognition.js?v="):
-        assert marker in body, f"识别管理页缺少 {marker}"
+    # Gate 18A：普通用户访问旧识别页被拦截跳转自动种植；管理能力迁入设置页「样本与识别」Tab
+    resp = client.get("/app/recognition", follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/app/farm"
+    from sfa_web import db as _db
+
+    _db.ex("UPDATE users SET role = 'admin' WHERE email = ?", ("ui4a@example.com",))
+    body = client.get("/app/settings").text
+    for marker in ('id="panelSamples"', 'id="sampleCards"', 'id="sampleToolboxCard"',
+                   'id="btnSampleRedetect"', 'id="btnSampleCorners"', 'id="btnSamplePreviews"',
+                   'id="sample-seed-crop"', "/static/samples.js?v="):
+        assert marker in body, f"设置页样本 Tab 缺少 {marker}"
     assert 'id="btn-preflight"' not in body and 'id="preflight-logs"' not in body
+
+
 
 
 def test_logs_page_renders_stream_and_diagnostics(client, helpers):

@@ -180,11 +180,11 @@ def test_settings_back_to_three_tabs(client, helpers):
     html = admin.get("/app/settings").text
     # Gate 17A：设置页重组为 5 个职责一一对应的一级 Tab（邀请码管理升格为独立导航入口）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["account", "site", "capability", "data", "env"], tabs
+    assert tabs == ["account", "site", "capability", "data", "samples", "env"], tabs
     labels = re.findall(r'data-settings-tab="[a-z]+">([^<]+)</button>', html)
-    assert labels == ["账号", "站点", "能力接入", "数据与审核", "运行环境"], labels
+    assert labels == ["账号", "站点", "能力接入", "数据与审核", "样本与识别", "运行环境"], labels
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["account", "site", "capability", "data", "env"], panels
+    assert panels == ["account", "site", "capability", "data", "samples", "env"], panels
     # 用户管理面板与脚本已从设置页彻底移除
     assert 'id="panelUsers"' not in html and 'id="userModuleCard"' not in html
     assert "user-admin.js" not in html

@@ -1,0 +1,311 @@
+{# Gate 18A：设置页第 6 个一级 Tab「样本与识别」（仅管理员渲染）：
+   1) 样本字典（KPI + 筛选 + 列表/卡片 + 详情/上传弹窗）
+   2) 自动种植识别与自进化高级配置（折叠卡片）
+   3) 管理员设备校准与急救工具箱（折叠卡片，默认收起） #}
+<section class="settings-panel" id="panelSamples" data-settings-panel="samples" hidden>
+  <div class="samples-page" id="samplesRoot">
+    <div class="sample-kpi-grid" id="sampleKpiGrid">
+      <div class="settings-card sample-kpi-card">
+        <span class="sample-kpi-label">总样本数</span>
+        <b class="sample-kpi-value" id="sampleKpiTotal">—</b>
+        <span class="sample-kpi-sub">内置 + 全局共享 + 用户私有</span>
+      </div>
+      <div class="settings-card sample-kpi-card">
+        <span class="sample-kpi-label">作物种子</span>
+        <b class="sample-kpi-value" id="sampleKpiSeed">—</b>
+        <span class="sample-kpi-sub">播种图标与命名样本</span>
+      </div>
+      <div class="settings-card sample-kpi-card">
+        <span class="sample-kpi-label">全局 UI 与订单</span>
+        <b class="sample-kpi-value" id="sampleKpiUi">—</b>
+        <span class="sample-kpi-sub">按钮 / 弹窗 / 订单模板</span>
+      </div>
+      <div class="settings-card sample-kpi-card">
+        <span class="sample-kpi-label">自动采集待审候选</span>
+        <b class="sample-kpi-value" id="sampleKpiCandidate">—</b>
+        <span class="sample-kpi-sub">等待管理员审核转正</span>
+      </div>
+    </div>
+
+    <div class="settings-card sample-list-card" id="sampleListCard">
+      <div class="sample-list-head">
+        <div class="sample-chips" id="sampleCategoryChips" role="group" aria-label="样本分类筛选">
+          <button class="sample-chip on" type="button" data-sample-cat="">全部</button>
+          <button class="sample-chip" type="button" data-sample-cat="crop_seed">作物种子</button>
+          <button class="sample-chip" type="button" data-sample-cat="crop_stage">成长阶段</button>
+          <button class="sample-chip" type="button" data-sample-cat="global_ui">全局 UI</button>
+          <button class="sample-chip" type="button" data-sample-cat="order_ui">订单 UI</button>
+          <button class="sample-chip" type="button" data-sample-cat="board,model,page">底板与模型</button>
+        </div>
+        <div class="sample-filters">
+          <select id="sampleScopeFilter" aria-label="按作用域筛选">
+            <option value="">全部作用域</option>
+            <option value="builtin">内置</option>
+            <option value="global">全局共享</option>
+            <option value="user">用户私有</option>
+          </select>
+          <select id="sampleStatusFilter" aria-label="按状态筛选">
+            <option value="">全部状态</option>
+            <option value="active">生效</option>
+            <option value="candidate">待审候选</option>
+            <option value="deprecated">已停用</option>
+            <option value="rejected">已拒绝</option>
+          </select>
+          <input id="sampleSearch" type="search" placeholder="搜索名称 / 备注 / 参数"
+                 autocomplete="off" spellcheck="false" aria-label="搜索样本">
+          <button class="btn primary sm nowrap" type="button" id="btnSampleUpload">上传样本</button>
+        </div>
+      </div>
+      <div class="sample-list-summary">
+        <span class="hint" id="sampleListSummary" role="status" aria-live="polite">正在读取样本字典…</span>
+      </div>
+      <div class="sample-cards" id="sampleCards" aria-live="polite"></div>
+    </div>
+
+    <div class="settings-card drawer" id="samplePolicyCard" data-drawer="samplepolicy">
+      <div class="drawer-head" data-drawer-toggle="samplepolicy" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="samplepolicyBody">
+        <h3>自动种植识别与自进化配置</h3>
+        <span class="drawer-summary" id="samplePolicySummary">读取中…</span>
+        <span class="badge" id="samplePolicyBadge">自进化</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="samplepolicy" aria-expanded="false">
+          <span data-drawer-label="samplepolicy">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.1L8 8.4l3.6-3.6 1.2 1.2L8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="samplepolicyBody" hidden>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">系统自动采集新样本</span>
+            <span class="sample-policy-desc">运行中遇到未收录作物或失配控件时自动采集候选样本，默认仅管理员审核后生效</span>
+          </span>
+          <label class="toggle" for="s-auto-collect">
+            <input type="checkbox" id="s-auto-collect" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="sample-policy-block">
+          <span class="setting-row-title">候选样本转正策略</span>
+          <div class="sample-radio-row" role="radiogroup" aria-label="候选样本转正策略">
+            <label class="sample-radio">
+              <input type="radio" name="s-promote-mode" id="s-promote-manual" value="manual" checked>
+              <span>管理员人工审核后全局生效</span>
+            </label>
+            <label class="sample-radio">
+              <input type="radio" name="s-promote-mode" id="s-promote-auto" value="auto">
+              <span>连续验证命中
+                <input type="number" id="s-auto-promote-hits" min="1" max="50" step="1"
+                       value="3" class="mono sample-hits-input" aria-label="自动转正命中次数">
+                次自动转正
+              </span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row sample-vlm-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">云端 VLM 视觉辅助联动状态</span>
+            <span class="sample-policy-desc" id="sampleVlmStatus" role="status">读取中…</span>
+          </span>
+          <a class="inline-pill" href="/app/settings?tab=capability&amp;drawer=vlm">前往配置</a>
+        </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">默认开启地块视觉补识别（Beta）</span>
+            <span class="sample-policy-desc">对应运行选项 grid_model_beta 的全局默认值；仅影响后续默认策略</span>
+          </span>
+          <label class="toggle" for="s-grid-model-default">
+            <input type="checkbox" id="s-grid-model-default" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="settings-action-row">
+          <span class="hint" id="samplePolicyHint" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-card drawer" id="sampleToolboxCard" data-drawer="sampletools">
+      <div class="drawer-head" data-drawer-toggle="sampletools" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="sampletoolsBody">
+        <h3>管理员设备校准与急救工具箱</h3>
+        <span class="drawer-summary" id="sampleToolboxSummary">默认收起 · 按需展开</span>
+        <span class="badge" id="sampleToolboxBadge">高级</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="sampletools" aria-expanded="false">
+          <span data-drawer-label="sampletools">展开</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6 1.2 1.2L8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="sampletoolsBody" hidden>
+        <div class="sample-tool-grid">
+          <button class="btn ghost" type="button" id="btnSampleRedetect">重新检测地块</button>
+          <button class="btn ghost" type="button" id="btnSampleCorners">手动标记四角地块中心</button>
+          <button class="btn ghost" type="button" id="btnSampleClearTray">清除作物栏缓存</button>
+          <button class="btn ghost" type="button" id="btnSamplePagesRedetect">页面基准重识别</button>
+          <button class="btn ghost" type="button" id="btnSamplePreviews">查看已保存框选预览</button>
+        </div>
+        <div class="settings-field sample-seed-field">
+          <label for="sample-seed-crop">手动采集播种图标（按指定作物名）</label>
+          <div class="sample-seed-row">
+            <input id="sample-seed-crop" type="text" maxlength="30" class="mono"
+                   placeholder="作物名，如 芋泥毛绒绒 / 黄色时光珀"
+                   autocomplete="off" spellcheck="false">
+            <button class="btn ghost nowrap" type="button" id="btnSampleSeedCapture">采集播种图标</button>
+          </div>
+        </div>
+        <p class="hint sample-tool-result" id="sampleToolResult" role="status" aria-live="polite"></p>
+        <span class="hint" id="live" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+{# 页面级弹窗：样本详情 / 上传样本（避免嵌套在面板 hidden 内部） #}
+<div class="modal-mask" id="sampleDetailModal" hidden role="dialog" aria-modal="true"
+     aria-labelledby="sampleDetailTitle">
+  <div class="modal-card sample-modal-card">
+    <div class="modal-head">
+      <h2 id="sampleDetailTitle">样本详情</h2>
+      <button class="modal-close" type="button" id="sampleDetailClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="sample-detail-grid">
+        <div class="sample-detail-preview">
+          <div class="sample-thumb sample-thumb-large">
+            <img id="sampleDetailImg" src="" alt="样本预览">
+          </div>
+          <p class="hint sample-detail-stats" id="sampleDetailMeta"></p>
+          <div class="sample-bandges" id="sampleDetailBadges"></div>
+          <div class="sample-replace-row">
+            <input type="file" id="sampleDetailFile" accept="image/png,image/jpeg,image/webp" hidden>
+            <label class="btn ghost sm" for="sampleDetailFile">上传替换图片</label>
+            <span class="hint" id="sampleReplaceHint"></span>
+          </div>
+        </div>
+        <div class="sample-detail-form">
+          <div class="settings-grid two">
+            <div class="settings-field">
+              <label for="sampleDetailName">名称</label>
+              <input id="sampleDetailName" type="text" maxlength="64" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="settings-field">
+              <label for="sampleDetailCategory">分类</label>
+              <select id="sampleDetailCategory"></select>
+            </div>
+            <div class="settings-field">
+              <label for="sampleDetailStatus">状态</label>
+              <select id="sampleDetailStatus">
+                <option value="active">生效</option>
+                <option value="candidate">待审候选</option>
+                <option value="deprecated">已停用</option>
+                <option value="rejected">已拒绝</option>
+              </select>
+            </div>
+            <div class="settings-field">
+              <label for="sampleDetailThreshold">匹配阈值（0~1）</label>
+              <input id="sampleDetailThreshold" type="number" min="0" max="1" step="0.01"
+                     class="mono" placeholder="例如 0.95">
+            </div>
+            <div class="settings-field span2">
+              <label for="sampleDetailRoi">归一化 ROI 坐标 [x1, y1, x2, y2]</label>
+              <input id="sampleDetailRoi" type="text" class="mono" autocomplete="off"
+                     spellcheck="false" placeholder="例如 [0.1, 0.3, 0.7, 0.9] 或留空">
+            </div>
+            <div class="settings-field span2">
+              <label for="sampleDetailNote">备注</label>
+              <input id="sampleDetailNote" type="text" maxlength="500" autocomplete="off"
+                     placeholder="可选，说明用途或来源">
+            </div>
+          </div>
+          <p class="hint" id="sampleDetailHint" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+      <div class="sample-detail-actions">
+        <button class="btn ghost danger" type="button" id="btnSampleDelete">删除样本</button>
+        <button class="btn ghost" type="button" id="btnSamplePromote">转正为全局样本</button>
+        <span class="spacer"></span>
+        <button class="btn ghost" type="button" id="btnSampleDetailCancel">关闭</button>
+        <button class="btn primary" type="button" id="btnSampleDetailSave">保存修改</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="sampleUploadModal" hidden role="dialog" aria-modal="true"
+     aria-labelledby="sampleUploadTitle">
+  <div class="modal-card sample-modal-card">
+    <div class="modal-head">
+      <h2 id="sampleUploadTitle">上传样本</h2>
+      <button class="modal-close" type="button" id="sampleUploadClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="sample-detail-grid">
+        <div class="sample-detail-preview">
+          <div class="sample-thumb sample-thumb-large" id="sampleUploadPreview">
+            <span class="hint">尚未选择图片</span>
+          </div>
+          <div class="sample-replace-row">
+            <input type="file" id="sampleUploadFile" accept="image/png,image/jpeg,image/webp">
+          </div>
+          <p class="hint">支持 PNG / JPEG / WebP，自动转换为 PNG 并读取宽高（最大 8 MB）。</p>
+        </div>
+        <div class="sample-detail-form">
+          <div class="settings-grid two">
+            <div class="settings-field">
+              <label for="sampleUploadName">名称</label>
+              <input id="sampleUploadName" type="text" maxlength="64" autocomplete="off"
+                     placeholder="例如 芋泥毛绒绒 / 收获篮">
+            </div>
+            <div class="settings-field">
+              <label for="sampleUploadCategory">分类</label>
+              <select id="sampleUploadCategory">
+                <option value="crop_seed">作物种子</option>
+                <option value="crop_stage">成长阶段</option>
+                <option value="global_ui">全局 UI</option>
+                <option value="order_ui">订单 UI</option>
+                <option value="board">底板与模型</option>
+                <option value="page">页面基准</option>
+                <option value="model">底板与模型</option>
+              </select>
+            </div>
+            <div class="settings-field">
+              <label for="sampleUploadScope">作用域</label>
+              <select id="sampleUploadScope">
+                <option value="global">全局共享（全站受益）</option>
+                <option value="user">用户私有</option>
+              </select>
+            </div>
+            <div class="settings-field" id="sampleUploadOwnerField" hidden>
+              <label for="sampleUploadOwner">所属用户 ID</label>
+              <input id="sampleUploadOwner" type="number" min="1" step="1" class="mono"
+                     placeholder="user id">
+            </div>
+            <div class="settings-field">
+              <label for="sampleUploadThreshold">匹配阈值（0~1）</label>
+              <input id="sampleUploadThreshold" type="number" min="0" max="1" step="0.01"
+                     class="mono" placeholder="可选，例如 0.95">
+            </div>
+            <div class="settings-field">
+              <label for="sampleUploadNote">备注</label>
+              <input id="sampleUploadNote" type="text" maxlength="500" autocomplete="off"
+                     placeholder="可选，说明来源或用途">
+            </div>
+            <div class="settings-field span2">
+              <label for="sampleUploadRoi">归一化 ROI 坐标 [x1, y1, x2, y2]</label>
+              <input id="sampleUploadRoi" type="text" class="mono" autocomplete="off"
+                     spellcheck="false" placeholder="可选，例如 [0.1, 0.3, 0.7, 0.9]">
+            </div>
+          </div>
+          <p class="hint" id="sampleUploadHint" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" type="button" id="btnSampleUploadCancel">取消</button>
+        <button class="btn primary" type="button" id="btnSampleUploadSubmit">上传并保存</button>
+      </div>
+    </div>
+  </div>
+</div>

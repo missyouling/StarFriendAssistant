@@ -37,6 +37,9 @@ from .routes import maintenance as maintenance_routes
 from .routes import (
     runtime_env as runtime_env_routes,
 )
+from .routes import (
+    samples as samples_routes,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -85,6 +88,14 @@ SECURITY_HEADERS = {
 def create_app(**overrides: Any) -> FastAPI:
     cfg = config.configure(**overrides)
     db.init()
+    # Gate 18A：启动幂等同步样本字典（内置样本 + 用户存量样本），失败不阻断启动
+    try:
+        from .services import sample_registry
+
+        summary = sample_registry.sync_catalog()
+        logging.getLogger("sfa.startup").info("sample catalog synced %s", summary)
+    except Exception as exc:  # noqa: BLE001 - 样本字典同步失败不影响主服务
+        logging.getLogger("sfa.startup").warning("sample catalog sync failed: %s", exc)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("sfa.startup").info(
@@ -113,6 +124,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(onboarding.router)
     app.include_router(calibrate.router)
     app.include_router(recognition.router)
+    app.include_router(samples_routes.router)
     app.include_router(settings.router)
     app.include_router(runtime_env_routes.router)
     app.include_router(cf_monitor_routes.router)

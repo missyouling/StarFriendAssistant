@@ -256,8 +256,8 @@ def test_farm_tab_removed_three_buttons_web_keeps_them():
     assert 'id="btn-count-orders"' not in web and "清点订单" not in web
     assert "按当前花园状态继续" not in web and 'id="btn-resume"' not in web
     assert 'id="btn-redetect"' not in web
-    recog = _template("recognition.html")
-    assert 'id="btn-redetect">重新检测地块' in recog
+    recog = _template("_settings_samples.html")
+    assert 'id="btnSampleRedetect">重新检测地块' in recog
 
 
 # ================================================================ 4) 版本 / 5 项基线 / 手册

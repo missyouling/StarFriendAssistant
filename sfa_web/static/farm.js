@@ -425,23 +425,6 @@
     submit();
   }
 
-  function captureSeed() {
-    if (!window.SfaCalibrate) {
-      toast('校准模块未加载，请刷新页面', 'err');
-      return;
-    }
-    // Gate 11B：对齐 origin/main 的「先输入名称再采集」顺序 —— 自定义作物必须已有名称
-    var crop = $('f-crop') ? $('f-crop').value : '';
-    var customName = $('f-custom') ? $('f-custom').value.trim() : '';
-    if (crop === customLabel && !customName) {
-      toast('请先输入自定义作物名称，再采集播种图标', 'err');
-      if ($('f-custom')) { $('f-custom').focus(); }
-      return;
-    }
-    toast('正在截取手机作物栏…');
-    window.SfaCalibrate.seed();
-  }
-
   /* ---------------------------------------------------------------- SSE（Gate 7B 统一事件总线） */
   function activeElementIsInput() {
     var el = document.activeElement;
@@ -515,10 +498,6 @@
     applyVlmGate(false);
 
     $('btn-toggle').addEventListener('click', toggleRun);
-    if ($('btn-capture')) { $('btn-capture').addEventListener('click', captureSeed); }
-    $('btn-view-seed').addEventListener('click', function () {
-      if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }
-    });
 
     applyGate();
     paintLive(null);
@@ -541,7 +520,6 @@
       loadConfig().then(function () {
         openStream();
         paintCloseStarHint();
-        if (window.SfaCalibrate) { window.SfaCalibrate.refreshSeedStatus(); }
       });
     });
   });

@@ -224,22 +224,22 @@ def test_status_page_frp_channel_release_not_applicable(client, helpers):
 # ================================================================ 4) 自动种植自定义作物
 def test_farm_custom_crop_input_editable_and_order_hint(client, helpers):
     _register(client, helpers, "g11b-farm@example.com", bind=True)
-    # Gate 14G：自定义作物名称与播种图标统一迁入「识别与定位管理」页
-    html = client.get("/app/recognition").text
-    tag = re.search(r'<input[^>]*id="f-custom"[^>]*>', html).group(0)
-    assert "disabled" not in tag
-    assert "先输入名称再采集" in html
-    js = _static("recognition.js")
-    assert "f-custom" in js and "自定义作物名称" in _template("recognition.html")
+    # Gate 18A：自定义作物/按作物名采集播种图标迁入设置页「样本与识别」工具箱（管理员专属）
+    partial = _template("_settings_samples.html")
+    tag = re.search(r'<input[^>]*id="sample-seed-crop"[^>]*>', partial).group(0)
+    assert "disabled" not in tag and "作物名" in partial
+    assert 'id="btnSampleSeedCapture"' in partial
+    js = _static("samples.js")
+    assert "sample-seed-crop" in js and "SfaCalibrate.seed(name)" in js
     farm_js = _static("farm.js")
     assert "syncCustomInput" in farm_js and "el.disabled = false" in farm_js
     assert "$('f-custom').disabled = !isCustom" not in farm_js
     assert "$('f-custom').disabled = (v.crop !== customLabel)" not in farm_js
-    # 识别页输入名称自动切到自定义作物并保存
-    assert "sel.value = customLabel" in js and "custom_name: name" in js
     cal = _static("calibrate.js")
     assert "请先输入自定义作物名称，再采集播种图标" in cal
     assert "display = customName" in cal
+    # Gate 18A：支持按指定作物名采集（覆盖预设或写入 named/crop-<名称>.png）
+    assert "cropOverride" in cal
 
 
 # ================================================================ 5) 识别页未连隧道友好提示
@@ -247,6 +247,9 @@ def test_recognition_icons_friendly_message_when_tunnel_offline(env, client, hel
     from sfa_web.routes import recognition
 
     _register(client, helpers, "g11b-recog@example.com", bind=True)
+    from sfa_web import db as _db
+
+    _db.ex("UPDATE users SET role = 'admin' WHERE email = ?", ("g11b-recog@example.com",))
 
     def boom(uid, row):
         raise RuntimeError("tconn 连接隧道失败（已尝试 3 次）：Connect failed")
@@ -267,10 +270,8 @@ def test_recognition_icons_friendly_message_when_tunnel_offline(env, client, hel
     body2 = client.get("/api/v1/recognition/icons").json()
     assert body2["tunnel_offline"] is False
     assert "未知内部错误" in body2["warning"]
-    # 前端优先显示友好提示
-    js = _static("recognition.js")
-    assert "d.tunnel_offline" in js and "friendly_message" in js
-    assert "当前手机隧道未连接，请先在『连接向导』完成绑定并启动隧道后再读取设备模板" in js
+    # Gate 18A：旧 recognition.js 已移除，样本字典统一走管理员设置页 samples.js
+    assert not (ROOT / "sfa_web" / "static" / "recognition.js").exists()
 
 
 # ================================================================ 6) 日志页顶栏瘦身

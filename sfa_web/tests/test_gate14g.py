@@ -164,20 +164,20 @@ def test_logs_clear_api_and_web_app_scripts(client, helpers):
 # ================================================================ 2) 自定义作物合并至识别与定位管理
 def test_custom_crop_merged_into_recognition_page():
     farm = _template("farm.html")
-    rec = _template("recognition.html")
+    rec = _template("_settings_samples.html")
     # 自动种植参数卡不再包含自定义作物名称与播种图标
     assert 'id="f-custom"' not in farm and 'id="btn-capture"' not in farm
     assert "播种图标" not in farm and "自定义作物名称" not in farm
-    # 识别与定位管理统一承载（含循环作物选择、名称输入、采集按钮）
-    for token in ('id="seedPanel"', 'id="f-crop"', 'id="f-custom"', 'id="btn-seed-capture"',
-                  'id="seed-state"', 'id="btn-seedbar-clear"'):
-        assert token in rec, f"recognition.html 缺少 {token}"
-    assert rec.count('id="btn-seed-capture"') == 1
-    rec_js = _static("recognition.js")
-    for token in ("loadFarmConfig", "/api/v1/config/farm", "saveFarmFields",
-                  "custom_name: name", "bindSeedTools"):
-        assert token in rec_js, f"recognition.js 缺少 {token}"
-    # farm.js 不再提交 custom_name（避免清空识别页保存的名称），且缺失 f-custom 不报错
+    # Gate 18A：设置页「样本与识别」工具箱统一承载按作物名采集播种图标
+    for token in ('id="sample-seed-crop"', 'id="btnSampleSeedCapture"',
+                  'id="btnSampleClearTray"', 'id="sampleToolboxCard"'):
+        assert token in rec, f"_settings_samples.html 缺少 {token}"
+    assert rec.count('id="btnSampleSeedCapture"') == 1
+    rec_js = _static("samples.js")
+    for token in ("captureSeed", "sample-seed-crop", "SfaCalibrate.seed(name)",
+                  "btnSampleClearTray", "seedbar/clear"):
+        assert token in rec_js, f"samples.js 缺少 {token}"
+    # farm.js 不再提交 custom_name（避免清空样本页保存的名称），且缺失 f-custom 不报错
     farm_js = _static("farm.js")
     assert "custom_name: $('f-custom').value.trim()" not in farm_js
     assert "if (!el) { return; }" in farm_js

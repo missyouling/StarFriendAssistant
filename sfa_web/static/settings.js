@@ -608,7 +608,7 @@
   /* ================================================================ 五个职责一一对应的一级 Tab（Gate 17A） */
   var adminLoaded = false;
   var envLoaded = false;
-  var ADMIN_TABS = { site: 1, capability: 1, data: 1, env: 1 };
+  var ADMIN_TABS = { site: 1, capability: 1, data: 1, samples: 1, env: 1 };
 
   function switchTab(name) {
     if (!name) { return; }
@@ -624,6 +624,9 @@
     if (ADMIN_TABS[name] && !adminLoaded) {
       adminLoaded = true;
       loadAdmin();
+    }
+    if (name === 'samples' && window.SfaSamples) {
+      window.SfaSamples.ensureLoaded();
     }
     if (name === 'env' && !envLoaded) {
       envLoaded = true;

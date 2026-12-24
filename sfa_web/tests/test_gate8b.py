@@ -126,8 +126,9 @@ def test_farm_page_has_no_recent_logs_and_gated_toggle(client, helpers):
     # Gate 8C：冗余的第三行绿字提示已删除，动态条改为单行实时绑定
     assert 'id="gateHint"' not in body
     assert "自动种植运行中：点击按钮即停止任务" not in body
-    assert "识别与定位管理 / 查看已保存样本与框选" in body
-    assert 'href="/app/recognition"' in body
+    # Gate 18A：识别与定位管理大卡片已移除，种植页保持极简
+    assert "识别与定位管理" not in body
+    assert 'href="/app/recognition"' not in body and 'id="btn-recognition"' not in body
 
     js = _text(ROOT / "sfa_web" / "static" / "farm.js")
     for token in ("tunnel_online", "applyGate", "btn-toggle", "pollStatus", "paintLive",
@@ -142,15 +143,11 @@ def test_farm_page_has_no_recent_logs_and_gated_toggle(client, helpers):
 def test_recognition_is_secondary_entry_from_farm(client, helpers):
     _register(client, helpers, "g8b-rec@example.com", bind=True)
     farm = client.get("/app/farm").text
-    assert 'href="/app/recognition"' in farm
-    page = client.get("/app/recognition")
-    assert page.status_code == 200
-    assert 'href="/app/farm"' in page.text
-    assert "返回自动种植" in page.text
-    # 识别页保留模板清单 / 页面基准；Gate 10A：新设备体检迁至连接向导 A4
-    for marker in ('id="icons-table"', 'id="pages-list"'):
-        assert marker in page.text
-    assert 'id="btn-preflight"' not in page.text
+    assert 'href="/app/recognition"' not in farm and "识别与定位管理" not in farm
+    # Gate 18A：旧 /app/recognition 普通用户拦截跳转 /app/farm；管理员跳设置页样本 Tab
+    resp = client.get("/app/recognition", follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/app/farm"
+    # 体检仍在连接向导 A4
     onboarding = client.get("/app/onboarding").text
     assert 'id="panelPreflight"' in onboarding and 'id="btn-preflight"' in onboarding
 

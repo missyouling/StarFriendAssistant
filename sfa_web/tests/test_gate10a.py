@@ -88,8 +88,8 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     # Gate 14A：人员裂变树迁入「用户详情」模块 1 的裂变树视图，不再单独占抽屉
     # Gate 14B/13C：新增 S3 对象存储与聊天清理抽屉 + 系统维护抽屉（共 13 个抽屉）
     # Gate 14H：新增「站点页脚」抽屉；Gate 14I：新增「聊天安全与内容审核」抽屉（共 15 个抽屉）
-    # Gate 17A：5 个 Tab 共 20 张抽屉卡片（新增站点信息/赞赏入口/并发与调度/图片内容审核/运行环境 3 卡）
-    assert html.count('class="drawer-toggle"') == 20
+    # Gate 17A/18A：6 个 Tab 共 22 张抽屉卡片（新增样本与识别策略/工具箱 2 卡）
+    assert html.count('class="drawer-toggle"') == 22
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",
@@ -275,19 +275,21 @@ def test_onboarding_restructured_and_preflight_migrated(client, helpers):
     assert 'id="btnToFarm"' not in html and "前往自动种植</a>" not in html
     # 二维码迁入向导步骤 3
     assert 'id="bindQrBox"' in html and 'class="qr-plate"' in html
-    # 体检已从识别页移除
-    rec = client.get("/app/recognition").text
-    assert 'id="btn-preflight"' not in rec and 'id="preflight-logs"' not in rec
-    assert 'id="panelPreflight"' not in rec
-    assert 'id="pages-list"' in rec and 'id="icons-table"' in rec
-    # 脚本：体检逻辑在 onboarding.js，recognition.js 不再有 preflight
+    # Gate 18A：旧识别页已退役（/app/recognition 重定向），体检只在连接向导
+    rec = client.get("/app/recognition", follow_redirects=False)
+    assert rec.status_code == 303 and rec.headers["location"] == "/app/farm"
+    samples_tpl = _text(ROOT / "sfa_web" / "templates" / "_settings_samples.html")
+    assert 'id="btn-preflight"' not in samples_tpl and 'id="preflight-logs"' not in samples_tpl
+    assert 'id="panelPreflight"' not in samples_tpl
+    # 脚本：体检逻辑在 onboarding.js，旧 recognition.js 已移除
     onb_js = _static("onboarding.js")
     for token in ("/api/v1/recognition/preflight", "btn-preflight", "preflight-badge",
                   "/api/v1/app/release/latest", "/api/v1/onboarding/status",
                   "btnHapDownload"):
         assert token in onb_js, f"onboarding.js 缺少 {token}"
-    rec_js = _static("recognition.js")
-    assert "preflight" not in rec_js
+    assert not (ROOT / "sfa_web" / "static" / "recognition.js").exists()
+    samples_js = _static("samples.js")
+    assert "preflight" not in samples_js
 
 
 # ================================================================ 5) 49 秒绝对时间戳修复

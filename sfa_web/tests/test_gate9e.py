@@ -202,9 +202,9 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     html = client.get("/app/settings").text
     # Gate 17A：5 个一级 Tab（账号 / 站点 / 能力接入 / 数据与审核 / 运行环境）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["account", "site", "capability", "data", "env"], tabs
+    assert tabs == ["account", "site", "capability", "data", "samples", "env"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["account", "site", "capability", "data", "env"], panels
+    assert panels == ["account", "site", "capability", "data", "samples", "env"], panels
     admin_panel = html[html.index('id="panelSite"'):]
     for head in ("站点信息", "赞赏入口", "注册与邀请", "并发与调度", "系统维护",
                  "视觉模型 API", "总群智能助手", "SMTP 邮件发信", "AGC 自动签发",
@@ -229,9 +229,11 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         "a-smtp-enabled", "a-smtp-tls", "a-cf-enabled",
         # 数据与审核 Tab
         "a-s3-enabled", "a-s3-path-style", "a-chat-sensitive", "a-chat-mod-enabled",
+        # 样本与识别 Tab（Gate 18A）
+        "s-auto-collect", "s-grid-model-default",
     ], toggle_rows
-    # Gate 17A/17C：账号 9 个（+管理员专属邀请码管理）+ 站点 5 个 + 能力接入 7 个 + 数据与审核 4 个 = 25 个 Toggle Switch
-    assert html.count('class="toggle"') == 25
+    # Gate 17A/17C/18A：账号 9 + 站点 5 + 能力接入 7 + 数据与审核 4 + 样本与识别 2 = 27 个 Toggle Switch
+    assert html.count('class="toggle"') == 27
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

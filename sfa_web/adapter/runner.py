@@ -47,6 +47,27 @@ ORDER_VIEW_FIRST_RETRY_SECONDS = 20.0
 ORDER_VIEW_BACKOFF_SECONDS = 300.0
 
 
+def canonical_cells(*groups: Any) -> list[tuple[int, int]]:
+    """Gate 18A：把多组格子按 (row, col) 规范化排序去重（不改变集合语义）。"""
+    merged: set[tuple[int, int]] = set()
+    for group in groups:
+        for item in group or ():
+            try:
+                merged.add((int(item[0]), int(item[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
+    return sorted(merged)
+
+
+def equal_grid_clean(vision: Any, image: Any) -> bool:
+    """Gate 18A：相等网格恢复仅检查遮挡面板（不依赖 go_space 单模板置信度）。"""
+    try:
+        frame = vision.bgr(image)
+        return bool(vision.clear_garden_frame(image, frame, anchor_confirmed=True))
+    except Exception:  # noqa: BLE001 - 判定失败按不干净处理，保持保守中止
+        return False
+
+
 def order_view_backoff_seconds(streak, crop_left=None):
     """Gate 17D-Hotfix：订单视图连续不可读时的下次检查间隔。
 
@@ -471,6 +492,8 @@ class TaskManager:
         config_options = self._farm_options(session.user_id)
         options = {**config_options, **runtime_only}
         session.log(f"任务启动，参数：{options}")
+        if options.get("seed_template_warning"):
+            session.log(str(options["seed_template_warning"]))
         # Gate 8F：清理上次中断/已结束历史任务遗留的过期 pending，避免 FarmBatchConflict 永久锁死。
         try:
             cleanup_stale_pending(
@@ -568,6 +591,10 @@ class TaskManager:
                 fresh = self._farm_options(session.user_id)
                 if not isinstance(fresh, dict) or "_config_error" in fresh:
                     return
+                warning = str(fresh.get("seed_template_warning") or "")
+                if warning and warning != getattr(runner, "_sample_warning_logged", ""):
+                    runner._sample_warning_logged = warning
+                    session.log(warning)
                 crop_name = str(fresh.get("crop_name") or "").strip()
                 if not crop_name:
                     return
@@ -645,8 +672,10 @@ class TaskManager:
                         session.log(f"检测结果：确认 {len(positions)} 格，待补证 {len(uncertain)} 格")
                         if allow_uncertain:
                             return positions, uncertain
-                        # 调用方未要求 allow_uncertain 时保持列表返回类型
-                        return positions + uncertain
+                        # Gate 18A：合并后必须按 (row, col) 规范排序。
+                        # 旧实现直接 positions + uncertain，待补证格被追加到末尾，
+                        # 与今日记录的有序列表比较时会误报「地块不一致」（08:21 19+1 误中止）。
+                        return canonical_cells(positions, uncertain)
 
                     # main 的 evidence 基准是固定 24 格（range(6)×range(4)），
                     # hidden 因此会包含未解锁草地，combined 恒为 24 格，
@@ -701,27 +730,35 @@ class TaskManager:
                             # （evidence 字典序 vs farm_grid.json 字典序），
                             # 上游用列表比较 old != current 会误判「不一致」。
                             if cur_set and cur_set <= old_set:
-                                try:
-                                    frame = vision.bgr(image)
-                                    clean = (vision.is_garden_frame(frame)
-                                             and vision.clear_garden_frame(
-                                                 image, frame, anchor_confirmed=True))
-                                except Exception:  # noqa: BLE001
-                                    clean = False
-                                if clean:
-                                    if cur_set == old_set:
+                                if cur_set == old_set:
+                                    # Gate 18A：集合完全一致且同帧 detect_grid 已成功完成网格检测，
+                                    # 不得因 is_garden_frame 的单模板 go_space 置信度瞬时波动（<.88）
+                                    # 否决恢复；仅保留遮挡面板清理保护（仍有篮子/作物栏/倒计时面板时不沿用）。
+                                    clean = equal_grid_clean(vision, image)
+                                    if clean:
                                         # Gate 17B（P0-3）：集合完全一致时直接沿用今日记录，
                                         # 不再无谓调用 raw_detect_daily(force=True) 二次全量检测。
                                         return resume_equal_daily_grid(
                                             runner, vision, image, old_set, session.log)
-                                    session.log(
-                                        f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
-                                        f"（{sorted(old_set - cur_set)} 被作物遮挡），"
-                                        f"沿用今日记录继续；收成空地后会重新复核。")
-                                    # 以今日记录为准重跑：先写入记录，再 force 走一遍
-                                    runner.save_detected_grid(
-                                        image, sorted(old_set))
-                                    return raw_detect_daily(image, force=True)
+                                    session.log("今日网格集合一致，但画面仍存在遮挡面板，"
+                                                "未沿用今日记录，按原逻辑中止以便清理面板。")
+                                else:
+                                    try:
+                                        frame = vision.bgr(image)
+                                        clean = (vision.is_garden_frame(frame)
+                                                 and vision.clear_garden_frame(
+                                                     image, frame, anchor_confirmed=True))
+                                    except Exception:  # noqa: BLE001
+                                        clean = False
+                                    if clean:
+                                        session.log(
+                                            f"本次检出 {len(cur_set)} 格是今日 {len(old_set)} 格的子集"
+                                            f"（{sorted(old_set - cur_set)} 被作物遮挡），"
+                                            f"沿用今日记录继续；收成空地后会重新复核。")
+                                        # 以今日记录为准重跑：先写入记录，再 force 走一遍
+                                        runner.save_detected_grid(
+                                            image, sorted(old_set))
+                                        return raw_detect_daily(image, force=True)
                             session.log(f"今日记录 {len(old_set)} 格，本次检出 {len(cur_set)} 格，"
                                         f"确实不一致，按 main 原逻辑中止")
                             raise exc
@@ -1715,7 +1752,8 @@ class TaskManager:
         except Exception:  # noqa: BLE001
             return ""
 
-    def _farm_options(self, user_id: int) -> dict[str, Any]:
+    def _farm_options(self, user_id: int, *, device_fp: str = "",
+                      screen_size: str = "") -> dict[str, Any]:
         """把配置中心的 farm 模块转成 FarmRunner 参数。
 
         这是「App/Web 改了配置，执行就用改后的值」的唯一通道。
@@ -1730,39 +1768,57 @@ class TaskManager:
             record = config_store.get(device["id"], "farm", farm_config.DEFAULTS)
             cfg = farm_config.normalize(record.value)
             out = farm_config.runner_kwargs(cfg)
-            # 作物模板路径：内置取 assets，自定义取该用户的数据目录
-            out["seed_template"] = self._seed_template(record, cfg, user_id=user_id)
+            # Gate 18A：种子模板统一经 sample_registry 按优先级解析
+            info = self._seed_template_info(record, cfg, user_id=user_id,
+                                            device_fp=device_fp, screen_size=screen_size)
+            out["seed_template"] = info["path"]
+            out["seed_template_source"] = info["source"]
+            out["seed_template_warning"] = info["warning"]
             out["_farm_config"] = cfg
             return out
         except Exception as exc:  # noqa: BLE001 - 配置读失败不能拦住启动
             return {"crop_name": "", "minutes": 0,
                     "_config_error": f"{type(exc).__name__}: {exc}"}
 
-    def _seed_template(self, record: Any, cfg: dict[str, Any],
-                       *, user_id: int | None = None) -> str:
-        """解析作物模板图路径；没有就返回空串（FarmRunner 会走视觉识别）。"""
+    def _seed_template_info(self, record: Any, cfg: dict[str, Any], *,
+                            user_id: int | None = None, device_fp: str = "",
+                            screen_size: str = "") -> dict[str, Any]:
+        """解析作物种子模板（设备级 → 全局共享 → 用户存量 → 内置预设 → 预设兜底）。"""
+        empty = {"path": "", "source": "none", "warning": "", "sample_id": None}
         try:
             from ..farm_core import crops as crops_mod
-            crop = cfg.get("crop") or ""
-            if not crop:
-                return ""
-            # 自定义作物模板存于「该用户的数据目录」，与采集接口 calibration_service
-            # 写入的位置保持一致（_user_data(user_id) = data_root/<user_id>）。
-            # record.module 是 "farm" 而不是用户 id，用它拼路径会永远找不到自定义图标。
-            data_dir = Path(self.data_root) / str(user_id) if user_id is not None \
-                else Path(self.data_root)
-            # self.assets 是 assets/farm；内置作物模板直接就在里面。
-            preset = crops_mod.PRESETS.get(crop)
-            if preset:
-                direct = Path(self.assets) / preset[1]
-                if direct.is_file():
-                    return str(direct)
-            # 回落：走 main 的 template_path（自定义作物在 data 目录）
-            root = Path(self.assets).parent.parent
-            path = crops_mod.template_path(root, data_dir, crop)
-            return str(path) if Path(path).is_file() else ""
-        except Exception:  # noqa: BLE001
-            return ""
+            from ..services import sample_registry
+
+            preset_crop = str(cfg.get("crop") or "").strip()
+            crop_name = str(cfg.get("custom_name") or preset_crop or "").strip()
+            if not crop_name:
+                return empty
+            info = sample_registry.resolve_seed_template_info(
+                int(user_id) if user_id is not None else None,
+                crop_name, preset_crop, device_fp=device_fp, screen_size=screen_size)
+            if info.get("path"):
+                return info
+            # 极端兜底：样本字典/存量目录均未命中时，保留 main 的 template_path 旧路径
+            if preset_crop:
+                data_dir = Path(self.data_root) / str(user_id) if user_id is not None \
+                    else Path(self.data_root)
+                root = Path(self.assets).parent.parent
+                legacy = crops_mod.template_path(root, data_dir, preset_crop)
+                if Path(legacy).is_file():
+                    info = dict(info)
+                    info.update(path=str(legacy), source="legacy_template_path")
+            return info
+        except Exception as exc:  # noqa: BLE001
+            return {"path": "", "source": "error", "warning": f"种子模板解析异常：{exc}",
+                    "sample_id": None}
+
+    def _seed_template(self, record: Any, cfg: dict[str, Any],
+                       *, user_id: int | None = None, device_fp: str = "",
+                       screen_size: str = "") -> str:
+        """解析作物种子模板路径；没有就返回空串（FarmRunner 会走视觉识别）。"""
+        info = self._seed_template_info(record, cfg, user_id=user_id,
+                                        device_fp=device_fp, screen_size=screen_size)
+        return str(info.get("path") or "")
 
     def _device_module(self):
         from . import device as device_module

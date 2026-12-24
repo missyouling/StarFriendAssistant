@@ -235,14 +235,14 @@ def test_invites_route_and_settings_five_tabs(env, client, helpers):
 
     # 设置页：5 个一级 Tab，且不再包含邀请码面板
     settings_html = admin_c.get("/app/settings").text
-    for name in ("account", "site", "capability", "data", "env"):
+    for name in ("account", "site", "capability", "data", "samples", "env"):
         assert f'data-settings-tab="{name}"' in settings_html
         assert f'data-settings-panel="{name}"' in settings_html
     assert 'data-settings-tab="invites"' not in settings_html
     assert "panelInvites" not in settings_html
     assert "invites.js" not in settings_html
     # 5 个 Tab 名称与职责对应
-    for label in (">账号<", ">站点<", ">能力接入<", ">数据与审核<", ">运行环境<"):
+    for label in (">账号<", ">站点<", ">能力接入<", ">数据与审核<", ">样本与识别<", ">运行环境<"):
         assert label in settings_html
     # 卡片归属：数据与审核 / 能力接入 / 站点
     assert 'id="chatModBlock"' in settings_html and 'id="s3Block"' in settings_html

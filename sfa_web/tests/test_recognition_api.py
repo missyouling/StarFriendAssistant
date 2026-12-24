@@ -8,10 +8,14 @@
 """
 from __future__ import annotations
 
+from sfa_web import db
+
 
 def _login(client, helpers, email="recog@example.com"):
     response, _ = helpers.register(client, email)
     assert response.status_code in (302, 303), response.text
+    # Gate 18A：识别/样本/校准 API 仅管理员可用
+    db.ex("UPDATE users SET role = 'admin' WHERE email = ?", (email,))
 
 
 def test_icons_list_has_11_templates(client, helpers):

@@ -2188,6 +2188,9 @@ class FarmRunner:
                 detected = combined
             if not detected:
                 raise FarmStopped('没有可靠识别到已解锁地块，请检查花园画面。')
+        # Gate 18A：统一按规范排序后的集合语义比对（避免仅顺序不同触发误中止）
+        detected = [(int(p[0]), int(p[1])) for p in sorted(
+            {(int(p[0]), int(p[1])) for p in detected})]
         current = [list(p) for p in detected]
         # Gate 17D：adapter 侧动态锚点在本轮严格检测中确认了「紧邻锚点 + 严格土壤证据」的新解锁格时，
         # 允许把今日记录从旧数量（如 16）平滑刷新到新数量（如 20），而不是误报「地块变化」中断任务。
@@ -2197,14 +2200,16 @@ class FarmRunner:
                 self.vision._grid_expansion_approved = False
             except Exception:  # noqa: BLE001 - 标记清理失败不影响判定
                 pass
-        if old is not None and old != current and not force:
-            grew_only = (old and set(map(tuple, old)) < set(map(tuple, current))
-                         and not (set(map(tuple, old)) - set(map(tuple, current))))
-            if expansion_approved and grew_only:
-                # 变更提示详情由 adapter 锚点层在扩展当下输出（含 16 → 20），此处只记录刷新动作
-                self.log(f'已按最新已解锁地块数刷新今日网格记录：{len(old)} → {len(current)} 块。')
-            else:
-                raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
+        if old is not None and not force:
+            old_set = {(int(p[0]), int(p[1])) for p in old}
+            cur_set = {(int(p[0]), int(p[1])) for p in current}
+            if old_set != cur_set:
+                grew_only = bool(old_set) and old_set < cur_set and not (old_set - cur_set)
+                if expansion_approved and grew_only:
+                    # 变更提示详情由 adapter 锚点层在扩展当下输出（含 16 → 20），此处只记录刷新动作
+                    self.log(f'已按最新已解锁地块数刷新今日网格记录：{len(old_set)} → {len(cur_set)} 块。')
+                else:
+                    raise FarmStopped('当前地块与今日检测结果不一致；请确认地块变化后点击“重新检测地块”。')
         if used_model:
             self.log(f'地块视觉补识别（Beta）：两帧或以上确认 {len(hidden)} 块被遮挡的地，仅用于本轮。')
         save_grid = ((force or old is None or expansion_approved

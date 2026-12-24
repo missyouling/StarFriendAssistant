@@ -168,8 +168,8 @@ def test_farm_page_merged_bar_and_toggle_switches(client, helpers):
     assert 'id="close-star-lock-hint"' in body
     for token in ("需手机关闭锁屏密码", "烧屏风险"):
         assert token in body
-    # 识别与定位管理单行紧凑入口保留
-    assert 'href="/app/recognition"' in body
+    # Gate 18A：识别与定位管理大卡片已移除（普通用户不接触样本/校准，管理员走设置页）
+    assert 'href="/app/recognition"' not in body and "识别与定位管理" not in body
     css = _static("app.css")
     for token in (".farm-page {", ".farm-pair {", ".farm-rows {", ".farm-rows-grid {"):
         assert token in css, f"app.css 缺少 {token}"

@@ -97,8 +97,11 @@ def test_config_page_redirects_to_recognition(client, helpers):
     resp = client.get("/app/config", follow_redirects=False)
     assert resp.status_code == 303
     assert resp.headers["location"] == "/app/recognition"
-    body = client.get("/app/recognition").text
-    assert "识别与定位管理" in body
+    # Gate 18A：旧识别页退役，普通用户被拦截跳转自动种植
+    second = client.get("/app/recognition", follow_redirects=False)
+    assert second.status_code == 303 and second.headers["location"] == "/app/farm"
+    body = client.get("/app/farm").text
+    assert "识别与定位管理" not in body
     for word in ("WOL", "Push Kit", "悬浮窗"):
         assert word not in body
 

@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -335,6 +335,42 @@ CREATE TABLE IF NOT EXISTS chat_read_state (
     updated_at       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, room_key)
 );
+
+CREATE TABLE IF NOT EXISTS sample_assets (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    category           TEXT    NOT NULL,
+    name               TEXT    NOT NULL,
+    scope              TEXT    NOT NULL DEFAULT 'user',
+    owner_user_id      INTEGER,
+    status             TEXT    NOT NULL DEFAULT 'active',
+    source             TEXT    NOT NULL DEFAULT 'manual',
+    file_path          TEXT    NOT NULL,
+    thumb_path         TEXT    NOT NULL DEFAULT '',
+    width              INTEGER NOT NULL DEFAULT 0,
+    height             INTEGER NOT NULL DEFAULT 0,
+    ref_width          INTEGER NOT NULL DEFAULT 0,
+    ref_height         INTEGER NOT NULL DEFAULT 0,
+    roi_json           TEXT    NOT NULL DEFAULT '[]',
+    threshold          REAL,
+    params_json        TEXT    NOT NULL DEFAULT '{}',
+    device_fingerprint TEXT    NOT NULL DEFAULT '',
+    screen_size        TEXT    NOT NULL DEFAULT '',
+    hit_count          INTEGER NOT NULL DEFAULT 0,
+    miss_count         INTEGER NOT NULL DEFAULT 0,
+    last_hit_at        INTEGER NOT NULL DEFAULT 0,
+    last_miss_at       INTEGER NOT NULL DEFAULT 0,
+    promoted_from      INTEGER NOT NULL DEFAULT 0,
+    note               TEXT    NOT NULL DEFAULT '',
+    created_by         INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sample_assets_identity ON sample_assets(
+    category, name, scope, COALESCE(owner_user_id, 0),
+    device_fingerprint, screen_size, status
+);
+CREATE INDEX IF NOT EXISTS ix_sample_assets_category ON sample_assets(category, scope, status);
+CREATE INDEX IF NOT EXISTS ix_sample_assets_status ON sample_assets(status);
 """
 
 

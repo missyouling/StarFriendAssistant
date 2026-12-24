@@ -92,7 +92,7 @@ def _make_preflight_probe():
 @router.get("/icons")
 async def icons_list(request: Request):
     """列出 11 项图标模板及其当前已保存的版本数（按设备+分辨率隔离）。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     device_row = _device_row(user["id"])
     icons = _icons_module()
     items = []
@@ -172,6 +172,7 @@ async def device_preflight(request: Request):
 @router.get("/pages")
 async def pages_list(request: Request):
     """列出可重新识别的页面基准（上游 assets/page_redetect/*.jpg）。"""
+    deps.require_admin(request)
     assets = core.assets_root()
     folder = assets / "page_redetect"
     items = []
@@ -189,7 +190,7 @@ async def pages_redetect(request: Request):
 
     只做只读识别，不点击手机；返回每个页面的相似度与最佳匹配。
     """
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     device_row = _device_row(user["id"])
     if device_row is None:
         return fail("尚未绑定设备", 404)
@@ -231,7 +232,7 @@ async def pages_redetect(request: Request):
 @router.post("/seedbar/clear")
 async def seedbar_cache_clear(request: Request):
     """一键清除作物栏自动定位缓存（runtime_tray），不触碰手动校准与已确认布局。"""
-    user = deps.actor_user(request)
+    user = deps.require_admin(request)
     device_row = _device_row(user["id"])
     if device_row is None:
         return fail("尚未绑定设备", 404)

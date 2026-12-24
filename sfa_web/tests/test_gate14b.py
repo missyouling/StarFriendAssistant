@@ -201,11 +201,11 @@ def test_settings_four_tabs_and_s3_drawer(client, helpers):
     html = client.get("/app/settings").text
     # Gate 17A：设置页 5 个职责一一对应的一级 Tab；邀请码管理迁至独立页 /app/invites
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["account", "site", "capability", "data", "env"], tabs
+    assert tabs == ["account", "site", "capability", "data", "samples", "env"], tabs
     labels = re.findall(r'data-settings-tab="[a-z]+">([^<]+)</button>', html)
-    assert labels == ["账号", "站点", "能力接入", "数据与审核", "运行环境"], labels
+    assert labels == ["账号", "站点", "能力接入", "数据与审核", "样本与识别", "运行环境"], labels
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["account", "site", "capability", "data", "env"], panels
+    assert panels == ["account", "site", "capability", "data", "samples", "env"], panels
     invites_panel = client.get("/app/invites").text
     assert 'id="invites-table"' in invites_panel and 'id="btn-create-invites"' in invites_panel
     assert 'id="userModuleCard"' not in html

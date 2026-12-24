@@ -163,7 +163,6 @@ def test_topbar_page_title_on_every_page(client, helpers):
         "/app/farm": "自动种植",
         "/app/logs": "运行日志",
         "/app/settings": "设置",
-        "/app/recognition": "识别与定位管理",
     }
     for route, title in titles.items():
         html = client.get(route).text
@@ -257,9 +256,9 @@ def test_farm_single_row_topbar_and_no_removed_buttons(client, helpers):
     single = css[css.index(".action-bar-body.action-bar-single {"):]
     single = single[:single.index("}")]
     assert "flex-wrap: nowrap" in single
-    # 识别页迁入「重新检测地块」
-    recog = client.get("/app/recognition").text
-    assert 'id="btn-redetect">重新检测地块' in recog
+    # Gate 18A：重新检测地块迁入设置页「样本与识别」工具箱
+    recog = _template("_settings_samples.html")
+    assert 'id="btnSampleRedetect">重新检测地块' in recog
 
 
 def test_farm_vlm_gate_and_close_star_hint_reversed(client, helpers, monkeypatch):
@@ -285,9 +284,10 @@ def test_farm_vlm_gate_and_close_star_hint_reversed(client, helpers, monkeypatch
 
 def test_calibrate_previews_returns_serializable_items(client, helpers):
     """「已采集 XX 个样本 [查看]」点不开的根因回归：接口必须返回 JSON 可序列化的像素条目。"""
-    token = _register(client, helpers, "g12a-samples@example.com", bind=True)
-    headers = {"Authorization": f"Bearer {token}"}
-    resp = client.get("/api/v1/calibrate/previews", headers=headers)
+    _register(client, helpers, "g12a-samples@example.com", bind=True)
+    _make_admin("g12a-samples@example.com")
+    helpers.login_as(client, "g12a-samples@example.com")
+    resp = client.get("/api/v1/calibrate/previews")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ok"] is True
@@ -306,25 +306,30 @@ def test_calibrate_previews_returns_serializable_items(client, helpers):
     for key in ("item.pixels", "item.mime", "item.title", "item.group", "showPreviews",
                 "window.SfaCalibrate"):
         assert key in js, f"calibrate.js 缺少样本查看 {key}"
+    # Gate 18A：普通用户种植页不再挂样本预览（管理员统一在设置页「样本与识别」）
     farm_js = _static("farm.js")
-    assert "SfaCalibrate.previews()" in farm_js
+    assert "SfaCalibrate.previews()" not in farm_js and "SfaCalibrate.refreshSeedStatus" not in farm_js
+    assert "SfaCalibrate.previews()" in _static("samples.js")
 
 
 # ================================================================ 6) 识别与定位管理页
 def test_recognition_page_texts_removed_and_buttons_nowrap(client, helpers):
+    # Gate 18A：旧识别页退役，统一重构为设置页第 6 Tab「样本与识别」
     _register(client, helpers, "g12a-recog@example.com", bind=True)
-    html = client.get("/app/recognition").text
+    resp = client.get("/app/recognition", follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/app/farm"
+    partial = _template("_settings_samples.html")
     for gone in ("识别与定位管理为「自动种植」的二级页面",
                  "按设备指纹与截图尺寸隔离，阈值与参考区域来自上游 v0.2.53",
                  "「重新识别页面位置」会截取当前手机画面",
                  "四角校准写入 confirmed_board；样本查看复用上游 saved_previews"):
-        assert gone not in html, f"识别页仍残留冗余文案：{gone}"
-    assert 'id="btn-redetect">重新检测地块' in html
-    assert 'id="btn-corners"' in html and 'id="btn-samples"' in html
+        assert gone not in partial, f"样本管理页仍残留冗余文案：{gone}"
+    assert 'id="btnSampleRedetect">重新检测地块' in partial
+    assert 'id="btnSampleCorners"' in partial and 'id="btnSamplePreviews"' in partial
     css = _static("app.css")
     assert ".nowrap" in css and "white-space: nowrap" in css
     assert ".recognition-actions" in css
-    js = _static("recognition.js")
+    js = _static("samples.js")
     assert "redetectGarden" in js and "/api/v1/farm/detect" in js
 
 

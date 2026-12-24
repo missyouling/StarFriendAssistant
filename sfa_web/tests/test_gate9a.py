@@ -188,6 +188,9 @@ def test_pages_list_and_redetect_skip_deprecated_douyin(client, helpers, monkeyp
     from sfa_web.routes import recognition
 
     _register(client, helpers, "g9a-pages@example.com", bind=True)
+    from sfa_web import db as _db
+
+    _db.ex("UPDATE users SET role = 'admin' WHERE email = ?", ("g9a-pages@example.com",))
     items = client.get("/api/v1/recognition/pages").json()["items"]
     keys = {item["key"] for item in items}
     assert "douyin-comments" not in keys

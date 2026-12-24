@@ -310,6 +310,9 @@ def test_seedbar_clear_endpoint_and_ui(client, helpers, monkeypatch):
 
     response, _ = helpers.register(client, "g8f-seedbar@example.com")
     assert response.status_code in (302, 303)
+    from sfa_web import db as _db
+
+    _db.ex("UPDATE users SET role = 'admin' WHERE email = ?", ("g8f-seedbar@example.com",))
 
     class FakePositions:
         def __init__(self):
@@ -348,11 +351,11 @@ def test_seedbar_clear_endpoint_and_ui(client, helpers, monkeypatch):
     assert payload2["ok"] is True and payload2["removed"] is False
     assert "没有可清除" in payload2["msg"]
 
-    page = _text(ROOT / "sfa_web" / "templates" / "recognition.html")
-    assert 'id="btn-seedbar-clear"' in page and "清除作物栏缓存" in page
-    script = _text(ROOT / "sfa_web" / "static" / "recognition.js")
+    page = _text(ROOT / "sfa_web" / "templates" / "_settings_samples.html")
+    assert 'id="btnSampleClearTray"' in page and "清除作物栏缓存" in page
+    script = _text(ROOT / "sfa_web" / "static" / "samples.js")
     assert "/api/v1/recognition/seedbar/clear" in script
-    assert "btn-seedbar-clear" in script
+    assert "btnSampleClearTray" in script
 
 
 def test_page_positions_clear_runtime_tray_keeps_confirmed_keys(tmp_path):

@@ -183,9 +183,9 @@ def test_settings_three_tabs_no_deepseek_no_save_button(client, helpers):
     html = client.get("/app/settings").text
     # Gate 17A：5 个职责一一对应的一级 Tab（邀请码管理升格为独立导航入口 /app/invites）
     tabs = re.findall(r'data-settings-tab="([a-z]+)"', html)
-    assert tabs == ["account", "site", "capability", "data", "env"], tabs
+    assert tabs == ["account", "site", "capability", "data", "samples", "env"], tabs
     panels = re.findall(r'data-settings-panel="([a-z]+)"', html)
-    assert panels == ["account", "site", "capability", "data", "env"], panels
+    assert panels == ["account", "site", "capability", "data", "samples", "env"], panels
     invites = client.get("/app/invites").text
     assert "邀请码管理" in invites and "④" not in html
     assert "invites-table" not in html

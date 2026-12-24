@@ -1,0 +1,1329 @@
+"""Gate 18A：自进化样本字典服务。
+
+职责：
+  · DB `sample_assets` 元数据读写 + 持久化图片路径解析（防路径穿越）；
+  · 启动幂等同步：包内唯一内置样本 + `users/<uid>/` 存量样本；
+  · 种子模板解析（设备级 → 全局共享 → 用户存量命名/自定义 → 内置预设 → 预设兜底）；
+  · 自动种植/采集样本的轻量命中/失配计数缓冲与批量回写；
+  · 管理员样本 CRUD、图片替换、转正为全局共享、自进化策略读写。
+
+约束：
+  · 不修改任何模板匹配/OCR 阈值与原生兜底路径；
+  · 内置样本只登记（file_path 形如 `builtin:assets/...`），不复制文件、不可删除；
+  · 旧文件路径（`users/<uid>/farm_crop_templates/...` 等）保持只读兼容。
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+from .. import config, db
+
+CATEGORIES = ("crop_seed", "crop_stage", "global_ui", "order_ui", "board", "page", "model")
+CATEGORY_LABELS = {
+    "crop_seed": "作物种子",
+    "crop_stage": "成长阶段",
+    "global_ui": "全局 UI",
+    "order_ui": "订单 UI",
+    "board": "底板与模型",
+    "page": "页面基准",
+    "model": "底板与模型",
+}
+SCOPES = ("builtin", "global", "user")
+SCOPE_LABELS = {"builtin": "内置", "global": "全局共享", "user": "用户私有"}
+STATUSES = ("candidate", "active", "deprecated", "rejected")
+STATUS_LABELS = {"candidate": "待审候选", "active": "生效", "deprecated": "已停用", "rejected": "已拒绝"}
+SOURCES = ("builtin", "manual", "capture", "vlm", "ocr", "auto_learn")
+SOURCE_LABELS = {
+    "builtin": "内置",
+    "manual": "人工",
+    "capture": "采集",
+    "vlm": "VLM",
+    "ocr": "OCR",
+    "auto_learn": "自动采集",
+}
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
+POLICY_DEFAULTS = {
+    "sample_auto_collect_enabled": True,
+    "sample_auto_promote_mode": "manual",   # manual | auto
+    "sample_auto_promote_hits": 3,
+    "farm_grid_model_beta_default": True,
+    "farm_vlm_assist_default": True,
+}
+_POLICY_KEYS = tuple(POLICY_DEFAULTS)
+
+_TYPE_ORDER_UI = (
+    "entry", "entry_delivery", "timer", "ready", "panel", "close",
+    "refreshing", "submit", "backpack",
+)
+_LABEL_ORDER_UI = {
+    "entry": "花园订单 · 入口文字",
+    "entry_delivery": "花园订单 · 入口文字（另一角度）",
+    "timer": "花园订单 · 倒计时",
+    "ready": "花园订单 · 提交绿勾",
+    "panel": "花园订单 · 标题",
+    "close": "花园订单 · 关闭按钮",
+    "refreshing": "花园订单 · 刷新中",
+    "submit": "花园订单 · 提交按钮",
+    "backpack": "我的花园 · 背包",
+}
+_LABEL_GLOBAL_UI = {
+    "basket": "收获 · 篮子",
+    "seedbar_top": "作物栏顶部边界",
+    "harvest_label": "收获 · 可收获提示",
+    "countdown_clock": "作物 · 倒计时图标",
+    "go_space": "花园 · 前往星空",
+    "return_garden": "星空 · 返回花园",
+    "seedbar": "作物栏（历史内置）",
+    "garden_house": "花园小屋（历史内置）",
+    "sign": "花园标识（历史内置）",
+}
+_LABEL_FRIEND_UI = {
+    "friends_button": "我的花园 · 好友",
+    "return_home": "好友花园 · 回家",
+    "return_home_v2": "好友花园 · 回家（旧版）",
+    "list_title": "好友列表 · 标题",
+    "large_scissors": "好友列表 · 大剪刀",
+    "small_scissors": "好友列表 · 小剪刀",
+    "list_scissors": "好友列表 · 列表剪刀",
+    "board_rim_1": "好友花园 · 底板边缘 1",
+    "board_rim_2": "好友花园 · 底板边缘 2",
+    "board_rim_wide_1": "好友花园 · 宽底板边缘 1",
+    "board_rim_wide_2": "好友花园 · 宽底板边缘 2",
+}
+_LABEL_ROOT_UI = {
+    "clear_icon": "样本预览 · 清除图标",
+    "search_icon": "样本预览 · 搜索图标",
+    "title_reference": "样本预览 · 标题参考图",
+}
+_LABEL_STAGE = {
+    "white_sprout": "白色花 · 幼苗模板",
+    "white_bud": "白色花 · 花苞模板",
+    "white_mature": "白色花 · 成熟模板",
+}
+_LABEL_PAGES = {
+    "own-garden": "我的花园",
+    "garden-orders": "花园订单",
+    "friend-garden": "好友花园",
+    "friend-list": "好友列表",
+    "star-search": "星空寻友",
+    "douyin-comments": "抖音评论或消息（历史）",
+}
+
+FARM_REF = (852, 1920)
+ORDER_REF = (1260, 2844)
+FRIEND_REF = (1260, 1422)
+
+
+def _now() -> int:
+    return db.now()
+
+
+def assets_root() -> Path:
+    from ..adapter import core
+
+    return core.assets_root()
+
+
+def repo_root() -> Path:
+    return assets_root().parent
+
+
+def data_dir() -> Path:
+    return Path(config.get().data_dir)
+
+
+def samples_root() -> Path:
+    return data_dir() / "samples"
+
+
+def ensure_dirs() -> None:
+    root = samples_root()
+    for sub in ("global", "users", "candidates"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------- 路径编码与防穿越
+
+def _encode_builtin(path: Path) -> str:
+    rel = path.resolve().relative_to(repo_root().resolve()).as_posix()
+    return "builtin:" + rel
+
+
+def _encode_data(path: Path) -> str:
+    rel = path.resolve().relative_to(data_dir().resolve()).as_posix()
+    return "data:" + rel
+
+
+def resolve_file_path(file_path: str) -> Path:
+    """把 DB 中的 file_path 解析为真实路径，并拦截路径穿越与非白名单目录。"""
+    token = str(file_path or "").strip()
+    if token.startswith("builtin:"):
+        rel = token[len("builtin:"):]
+        root = assets_root().resolve()
+        target = (repo_root() / rel).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError("样本路径不在内置资源目录内")
+        return target
+    if token.startswith("data:"):
+        rel = token[len("data:"):]
+        root = data_dir().resolve()
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError("样本路径不在数据目录内")
+        return target
+    raise ValueError("样本路径格式无效")
+
+
+# ---------------------------------------------------------------- 内置样本目录
+
+def builtin_catalog() -> list[dict[str, Any]]:
+    """枚举包内唯一内置样本（重复副本只登记 canonical 路径）。"""
+    from ..farm_core import crops as crops_mod
+    from ..farm_core import friend_icons as icons_api
+
+    root = assets_root()
+    items: list[dict[str, Any]] = []
+
+    def add(category: str, name: str, rel: str, *, ref=FARM_REF, key: str = "",
+            threshold: float | None = None, params: dict[str, Any] | None = None,
+            note: str = "") -> None:
+        path = root.parent / rel
+        if not path.is_file():
+            return
+        width, height = ref
+        if category not in ("model",):
+            try:
+                from PIL import Image
+
+                with Image.open(path) as image:
+                    width, height = image.size
+            except Exception:  # noqa: BLE001 - 读取失败的样本不登记
+                return
+        roi: list[float] = []
+        if key and key in icons_api.REGIONS:
+            region = icons_api.REGIONS[key]
+            ref_size = icons_api.reference(key)
+            if region and ref_size[0] and ref_size[1]:
+                roi = [round(region[0] / ref_size[0], 4), round(region[1] / ref_size[1], 4),
+                       round(region[2] / ref_size[0], 4), round(region[3] / ref_size[1], 4)]
+        items.append({
+            "category": category,
+            "name": name,
+            "scope": "builtin",
+            "owner_user_id": None,
+            "status": "active",
+            "source": "builtin",
+            "file_path": "builtin:" + rel,
+            "thumb_path": "",
+            "width": width,
+            "height": height,
+            "ref_width": ref[0],
+            "ref_height": ref[1],
+            "roi": roi,
+            "threshold": threshold,
+            "params": {"key": key or Path(rel).stem, **(params or {})},
+            "note": note,
+        })
+
+    # 1) 作物种子（13 预设）
+    for name, (minutes, filename) in crops_mod.PRESETS.items():
+        add("crop_seed", name, f"assets/farm/{filename}", ref=FARM_REF, key=Path(filename).stem,
+            threshold=0.95, params={"crop": name, "minutes": int(minutes), "file": filename})
+
+    # 2) 成长阶段（白花模板）
+    for key, label in _LABEL_STAGE.items():
+        add("crop_stage", label, f"assets/farm/{key}.png", ref=FARM_REF, key=key, threshold=None)
+
+    # 3) 订单 UI
+    for key in _TYPE_ORDER_UI:
+        rel = f"assets/farm/{key}.png"
+        if not (root.parent / rel).is_file():
+            rel = f"assets/orders/{key}.png"
+        add("order_ui", _LABEL_ORDER_UI[key], rel, ref=ORDER_REF, key=key,
+            threshold=float(icons_api.THRESHOLDS.get(key, 0.88)))
+
+    # 4) 全局 UI（farm / friend / 根目录诊断辅助）
+    for key, label in _LABEL_GLOBAL_UI.items():
+        add("global_ui", label, f"assets/farm/{key}.png", ref=FARM_REF, key=key,
+            threshold=float(icons_api.THRESHOLDS[key]) if key in icons_api.THRESHOLDS else None)
+    for key, label in _LABEL_FRIEND_UI.items():
+        add("global_ui", label, f"assets/friend/{key}.png", ref=FRIEND_REF, key=key,
+            threshold=float(icons_api.THRESHOLDS[key]) if key in icons_api.THRESHOLDS else None)
+    for key, label in _LABEL_ROOT_UI.items():
+        add("global_ui", label, f"assets/{key}.png", ref=FARM_REF, key=key)
+
+    # 5) 底板边界
+    add("board", "地块底板边界", "assets/farm/ground_edge.png", ref=FARM_REF, key="ground_edge",
+        threshold=0.90)
+    add("board", "地块底板边界掩码", "assets/farm/ground_edge_mask.png", ref=FARM_REF,
+        key="ground_edge_mask")
+
+    # 6) 页面基准
+    page_dir = root / "page_redetect"
+    if page_dir.is_dir():
+        for path in sorted(page_dir.glob("*.jpg")):
+            add("page", _LABEL_PAGES.get(path.stem, path.stem),
+                f"assets/page_redetect/{path.name}", ref=(0, 0), key=path.stem)
+
+    # 7) 地块线性模型
+    add("model", "地块视觉补识别模型（Beta）", "assets/farm/grid_model.json",
+        ref=(0, 0), key="grid_model", params={"features": 180,
+                                              "threshold": 0.55, "soil_threshold": 0.15})
+    return items
+
+
+# ---------------------------------------------------------------- DB 基础
+
+_FIELDS = (
+    "id", "category", "name", "scope", "owner_user_id", "status", "source",
+    "file_path", "thumb_path", "width", "height", "ref_width", "ref_height",
+    "roi_json", "threshold", "params_json", "device_fingerprint", "screen_size",
+    "hit_count", "miss_count", "last_hit_at", "last_miss_at", "promoted_from",
+    "note", "created_by", "created_at", "updated_at",
+)
+
+
+def _row(row: Any) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    record = dict(row)
+    try:
+        record["roi"] = json.loads(record.get("roi_json") or "[]")
+    except (TypeError, ValueError):
+        record["roi"] = []
+    try:
+        record["params"] = json.loads(record.get("params_json") or "{}")
+    except (TypeError, ValueError):
+        record["params"] = {}
+    if record.get("scope") != "builtin":
+        record["owner_user_id"] = (int(record["owner_user_id"])
+                                   if record.get("owner_user_id") else None)
+    return record
+
+
+def sample_to_dict(record: dict[str, Any] | None, *, include_path: bool = True) -> dict[str, Any] | None:
+    if record is None:
+        return None
+    out = {
+        "id": int(record["id"]),
+        "category": record["category"],
+        "category_label": CATEGORY_LABELS.get(record["category"], record["category"]),
+        "name": record["name"],
+        "scope": record["scope"],
+        "scope_label": SCOPE_LABELS.get(record["scope"], record["scope"]),
+        "owner_user_id": record.get("owner_user_id"),
+        "status": record["status"],
+        "status_label": STATUS_LABELS.get(record["status"], record["status"]),
+        "source": record["source"],
+        "source_label": SOURCE_LABELS.get(record["source"], record["source"]),
+        "width": int(record.get("width") or 0),
+        "height": int(record.get("height") or 0),
+        "ref_width": int(record.get("ref_width") or 0),
+        "ref_height": int(record.get("ref_height") or 0),
+        "roi": record.get("roi") or [],
+        "roi_json": record.get("roi_json") or "[]",
+        "threshold": record.get("threshold"),
+        "params": record.get("params") or {},
+        "note": record.get("note") or "",
+        "device_fingerprint": record.get("device_fingerprint") or "",
+        "screen_size": record.get("screen_size") or "",
+        "hit_count": int(record.get("hit_count") or 0),
+        "miss_count": int(record.get("miss_count") or 0),
+        "last_hit_at": int(record.get("last_hit_at") or 0),
+        "last_miss_at": int(record.get("last_miss_at") or 0),
+        "promoted_from": int(record.get("promoted_from") or 0),
+        "created_at": int(record.get("created_at") or 0),
+        "updated_at": int(record.get("updated_at") or 0),
+        "image_url": f"/api/v1/admin/samples/{int(record['id'])}/image?v={int(record.get('updated_at') or 0)}",
+    }
+    if include_path:
+        out["file_path"] = record.get("file_path") or ""
+    return out
+
+
+def _identity(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        record["category"], record["name"], record["scope"],
+        int(record.get("owner_user_id") or 0),
+        str(record.get("device_fingerprint") or ""),
+        str(record.get("screen_size") or ""),
+        record["status"],
+    )
+
+
+def _record_file_defaults(record: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    if path is not None and path.is_file():
+        try:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                record.setdefault("width", 0)
+                record.setdefault("height", 0)
+                if not record["width"] or not record["height"]:
+                    record["width"], record["height"] = image.size
+        except Exception:  # noqa: BLE001
+            pass
+    return record
+
+
+def _insert_or_update(conn: Any, record: dict[str, Any]) -> int:
+    path = None
+    try:
+        path = resolve_file_path(record["file_path"])
+    except (KeyError, ValueError):
+        path = None
+    record = _record_file_defaults(record, path)
+    existing = conn.execute(
+        "SELECT * FROM sample_assets WHERE category=? AND name=? AND scope=?"
+        " AND COALESCE(owner_user_id,0)=? AND device_fingerprint=? AND screen_size=?"
+        " AND status=?",
+        _identity(record),
+    ).fetchone()
+    now = _now()
+    roi_json = record.get("roi_json")
+    if roi_json is None:
+        roi_json = json.dumps(record.get("roi") or [], ensure_ascii=False)
+    params_json = record.get("params_json")
+    if params_json is None:
+        params_json = json.dumps(record.get("params") or {}, ensure_ascii=False)
+    if existing is not None:
+        conn.execute(
+            "UPDATE sample_assets SET source=?, file_path=?, width=?, height=?,"
+            " ref_width=?, ref_height=?, roi_json=?, threshold=?, params_json=?, note=?,"
+            " updated_at=? WHERE id=?",
+            (
+                record.get("source") or existing["source"],
+                record["file_path"],
+                int(record.get("width") or 0),
+                int(record.get("height") or 0),
+                int(record.get("ref_width") or 0),
+                int(record.get("ref_height") or 0),
+                roi_json,
+                record.get("threshold"),
+                params_json,
+                record.get("note") or "",
+                now,
+                int(existing["id"]),
+            ),
+        )
+        return int(existing["id"])
+    cursor = conn.execute(
+        "INSERT INTO sample_assets(category, name, scope, owner_user_id, status, source,"
+        " file_path, thumb_path, width, height, ref_width, ref_height, roi_json, threshold,"
+        " params_json, device_fingerprint, screen_size, promoted_from, note, created_by,"
+        " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            record["category"], record["name"], record["scope"],
+            int(record["owner_user_id"]) if record.get("owner_user_id") else None,
+            record.get("status") or "active",
+            record.get("source") or "manual",
+            record["file_path"],
+            record.get("thumb_path") or "",
+            int(record.get("width") or 0),
+            int(record.get("height") or 0),
+            int(record.get("ref_width") or 0),
+            int(record.get("ref_height") or 0),
+            roi_json,
+            record.get("threshold"),
+            params_json,
+            str(record.get("device_fingerprint") or ""),
+            str(record.get("screen_size") or ""),
+            int(record.get("promoted_from") or 0),
+            record.get("note") or "",
+            int(record.get("created_by") or 0),
+            now, now,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+# ---------------------------------------------------------------- 启动幂等同步
+
+def _sync_users(conn: Any) -> int:
+    """扫描 users/<uid>/ 存量样本并幂等登记（不移动/不改写旧文件）。"""
+    ensure_dirs()
+    added = 0
+    users_dir = data_dir() / "users"
+    if not users_dir.is_dir():
+        return 0
+    from ..farm_core import crops as crops_mod
+
+    preset_by_file = {filename: name for name, (_, filename) in crops_mod.PRESETS.items()}
+    custom_hashes = {
+        hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]: name
+        for name in (*crops_mod.PRESETS, crops_mod.CUSTOM)
+    }
+    for user_dir in sorted(users_dir.iterdir()):
+        if not user_dir.is_dir() or not user_dir.name.isdigit():
+            continue
+        uid = int(user_dir.name)
+
+        def register(record: dict[str, Any], uid: int = uid) -> None:
+            nonlocal added
+            try:
+                path = resolve_file_path(record["file_path"])
+            except ValueError:
+                return
+            if not path.is_file():
+                return
+            conn_record = dict(record)
+            conn_record.setdefault("ref_width", FARM_REF[0])
+            conn_record.setdefault("ref_height", FARM_REF[1])
+            before = conn.execute(
+                "SELECT id FROM sample_assets WHERE category=? AND name=? AND scope='user'"
+                " AND COALESCE(owner_user_id,0)=? AND device_fingerprint='' AND screen_size=''"
+                " AND status='active'",
+                (conn_record["category"], conn_record["name"], uid),
+            ).fetchone()
+            _insert_or_update(conn, conn_record)
+            if before is None:
+                added += 1
+
+        # 1) 自定义作物种子：farm_custom_seed.png
+        custom_seed = user_dir / "farm_custom_seed.png"
+        if custom_seed.is_file():
+            register({
+                "category": "crop_seed", "name": crops_mod.CUSTOM, "scope": "user",
+                "owner_user_id": uid, "status": "active", "source": "capture",
+                "file_path": _encode_data(custom_seed), "threshold": 0.95,
+                "params": {"origin": "farm_custom_seed", "crop": crops_mod.CUSTOM},
+                "ref_width": FARM_REF[0], "ref_height": FARM_REF[1],
+            })
+        # 2) farm_crop_templates/<filename> 与 named/crop-<名>.png
+        templates = user_dir / "farm_crop_templates"
+        if templates.is_dir():
+            for path in sorted(templates.glob("*.png")):
+                crop_name = preset_by_file.get(path.name)
+                if not crop_name:
+                    continue
+                register({
+                    "category": "crop_seed", "name": crop_name, "scope": "user",
+                    "owner_user_id": uid, "status": "active", "source": "capture",
+                    "file_path": _encode_data(path), "threshold": 0.95,
+                    "params": {"origin": "farm_crop_templates", "crop": crop_name},
+                })
+            named = templates / "named"
+            if named.is_dir():
+                for path in sorted(named.glob("crop-*.png")):
+                    crop_name = path.stem[len("crop-"):]
+                    if not crop_name:
+                        continue
+                    register({
+                        "category": "crop_seed", "name": crop_name, "scope": "user",
+                        "owner_user_id": uid, "status": "active", "source": "capture",
+                        "file_path": _encode_data(path), "threshold": 0.95,
+                        "params": {"origin": "named", "crop": crop_name},
+                    })
+        # 3) 设备播种样本（page_positions/<hash64>-<cropHash24>.png）
+        positions = user_dir / "page_positions"
+        if positions.is_dir():
+            for path in sorted(positions.glob("*.png")):
+                stem = path.stem
+                if len(stem) != 64 + 1 + 24 or stem[64] != "-":
+                    continue
+                crop_hash = stem.split("-", 1)[1]
+                crop_name = custom_hashes.get(crop_hash, f"设备作物-{crop_hash[:8]}")
+                register({
+                    "category": "crop_seed", "name": crop_name, "scope": "user",
+                    "owner_user_id": uid, "status": "active", "source": "capture",
+                    "file_path": _encode_data(path), "threshold": 0.95,
+                    "params": {"origin": "device_seed", "crop": crop_name},
+                })
+        # 4) friend_icons/*.json（按 base64 版本解码为 PNG 登记到用户目录）
+        icons = user_dir / "friend_icons"
+        if icons.is_dir():
+            for path in sorted(icons.glob("*.json")):
+                try:
+                    versions = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(versions, list):
+                        continue
+                except (OSError, ValueError):
+                    continue
+                for index, raw in enumerate(versions, 1):
+                    try:
+                        patch = base64.b64decode(raw, validate=True)
+                        from PIL import Image
+
+                        with Image.open(io.BytesIO(patch)) as image:
+                            width, height = image.size
+                    except Exception:  # noqa: BLE001
+                        continue
+                    target = samples_root() / "users" / str(uid) / "global_ui" / (
+                        f"friend-{path.stem[:12]}-v{index}.png")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if not target.is_file():
+                        target.write_bytes(patch)
+                    register({
+                        "category": "global_ui",
+                        "name": f"自定义识别模板 {path.stem[:8]}-v{index}",
+                        "scope": "user", "owner_user_id": uid, "status": "active",
+                        "source": "manual", "file_path": _encode_data(target),
+                        "width": width, "height": height,
+                        "ref_width": FARM_REF[0], "ref_height": FARM_REF[1],
+                        "params": {"origin": "friend_icons", "store": path.stem,
+                                   "version": index},
+                    })
+        # 5) friend_crop_templates/**/*.png（成熟期/成长期采集作物样本）
+        friend_templates = user_dir / "friend_crop_templates"
+        if friend_templates.is_dir():
+            for path in sorted(friend_templates.rglob("*.png")):
+                if path.name == "custom.png":
+                    title = crops_mod.CUSTOM
+                elif path.stem.startswith("crop-"):
+                    title = path.stem[len("crop-"):]
+                else:
+                    title = preset_by_file.get(path.name, path.stem)
+                register({
+                    "category": "crop_stage", "name": title, "scope": "user",
+                    "owner_user_id": uid, "status": "active", "source": "capture",
+                    "file_path": _encode_data(path), "ref_width": FARM_REF[0],
+                    "ref_height": FARM_REF[1],
+                    "params": {"origin": "friend_crop_templates"},
+                })
+    return added
+
+
+def sync_catalog(*, force: bool = False) -> dict[str, int]:
+    """启动幂等同步内置样本与用户存量样本。"""
+    ensure_dirs()
+    builtins = builtin_catalog()
+    with db.tx() as conn:
+        before = conn.execute("SELECT count(*) FROM sample_assets").fetchone()[0]
+        for record in builtins:
+            record = dict(record)
+            record.setdefault("owner_user_id", None)
+            _insert_or_update(conn, record)
+        added_users = _sync_users(conn)
+        after = conn.execute("SELECT count(*) FROM sample_assets").fetchone()[0]
+        builtin_count = conn.execute(
+            "SELECT count(*) FROM sample_assets WHERE scope='builtin'").fetchone()[0]
+    return {"builtin": int(builtin_count), "added": int(after - before),
+            "user_added": int(added_users), "total": int(after)}
+
+
+# ---------------------------------------------------------------- 查询与过滤
+
+def list_samples(*, category: str = "", scope: str = "", status: str = "",
+                 q: str = "", owner_user_id: int | None = None) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if category:
+        cats = [item.strip() for item in str(category).split(",") if item.strip()]
+        if cats:
+            clauses.append(f"category IN ({','.join('?' for _ in cats)})")
+            params.extend(cats)
+    if scope:
+        clauses.append("scope = ?")
+        params.append(scope)
+    if status:
+        statuses = [item.strip() for item in str(status).split(",") if item.strip()]
+        if statuses:
+            clauses.append(f"status IN ({','.join('?' for _ in statuses)})")
+            params.extend(statuses)
+    if q:
+        clauses.append("(name LIKE ? OR note LIKE ? OR params_json LIKE ?)")
+        like = "%" + str(q).strip() + "%"
+        params.extend([like, like, like])
+    if owner_user_id is not None:
+        clauses.append("(scope != 'user' OR owner_user_id = ? OR owner_user_id IS NULL)")
+        params.append(int(owner_user_id))
+    sql = "SELECT * FROM sample_assets"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += (" ORDER BY CASE category WHEN 'crop_seed' THEN 0 WHEN 'crop_stage' THEN 1"
+            " WHEN 'global_ui' THEN 2 WHEN 'order_ui' THEN 3 WHEN 'board' THEN 4"
+            " WHEN 'page' THEN 5 ELSE 6 END,"
+            " CASE scope WHEN 'builtin' THEN 0 WHEN 'global' THEN 1 ELSE 2 END, name, id")
+    rows = db.q(sql, tuple(params))
+    out = []
+    for row in rows:
+        record = _row(row)
+        if record is not None:
+            out.append(sample_to_dict(record))
+    return out
+
+
+def get_sample(sample_id: int) -> dict[str, Any] | None:
+    row = db.q1("SELECT * FROM sample_assets WHERE id = ?", (int(sample_id),))
+    return _row(row)
+
+
+def kpi_counts() -> dict[str, int]:
+    rows = db.q("SELECT category, status, count(*) AS n FROM sample_assets GROUP BY category, status")
+    total = crop_seed = ui = candidates = 0
+    for row in rows:
+        n = int(row["n"])
+        total += n
+        if row["category"] == "crop_seed":
+            crop_seed += n
+        if row["category"] in ("global_ui", "order_ui"):
+            ui += n
+        if row["status"] == "candidate":
+            candidates += n
+    return {"total": total, "crop_seed": crop_seed, "ui": ui, "candidates": candidates}
+
+
+# ---------------------------------------------------------------- 命中/失配计数缓冲
+
+_counter_lock = threading.Lock()
+_counter_buffer: dict[int, dict[str, Any]] = {}
+
+
+def _buffer_counter(sample_id: int | None, *, hit: bool) -> None:
+    if not sample_id:
+        return
+    size = int(sample_id)
+    now = _now()
+    with _counter_lock:
+        item = _counter_buffer.setdefault(size, {"hits": 0, "misses": 0, "at": 0})
+        if hit:
+            item["hits"] += 1
+            item["at"] = now
+        else:
+            item["misses"] += 1
+            item["at"] = now
+        pending = sum(entry["hits"] + entry["misses"] for entry in _counter_buffer.values())
+        if pending >= 25:
+            _flush_counters_locked(now)
+
+
+def flush_counters() -> None:
+    with _counter_lock:
+        _flush_counters_locked(_now())
+
+
+def _flush_counters_locked(now: int) -> None:
+    global _counter_buffer
+    if not _counter_buffer:
+        return
+    items = _counter_buffer
+    _counter_buffer = {}
+    try:
+        with db.tx() as conn:
+            for sample_id, entry in items.items():
+                hits = int(entry["hits"])
+                misses = int(entry["misses"])
+                stamp = int(entry["at"] or now)
+                conn.execute(
+                    "UPDATE sample_assets SET hit_count = hit_count + ?,"
+                    " miss_count = miss_count + ?,"
+                    " last_hit_at = CASE WHEN ? > 0 THEN ? ELSE last_hit_at END,"
+                    " last_miss_at = CASE WHEN ? > 0 THEN ? ELSE last_miss_at END,"
+                    " updated_at = updated_at WHERE id = ?",
+                    (hits, misses, hits, stamp, misses, stamp, int(sample_id)),
+                )
+    except Exception:  # noqa: BLE001 - 计数回写失败不影响识别主链路
+        pass
+
+
+# ---------------------------------------------------------------- 解析
+
+def _active_rows(category: str, name: str) -> list[dict[str, Any]]:
+    rows = db.q(
+        "SELECT * FROM sample_assets WHERE category=? AND name=? AND status='active'"
+        " ORDER BY updated_at DESC, id DESC",
+        (category, name),
+    )
+    return [record for row in rows if (record := _row(row)) is not None]
+
+
+def _exists(record: dict[str, Any]) -> bool:
+    try:
+        return resolve_file_path(record["file_path"]).is_file()
+    except ValueError:
+        return False
+
+
+def _select_seed_candidate(rows: list[dict[str, Any]], *, user_id: int | None,
+                           device_fp: str, screen_size: str,
+                           preset_crop: str) -> tuple[dict[str, Any] | None, str]:
+    """按优先级从 active row 中选种子模板。返回 (record, source)。"""
+    # 1) 设备级样本（匹配 crop_name + device + size）
+    if device_fp or screen_size:
+        for record in rows:
+            if record["scope"] == "builtin":
+                continue
+            if (record.get("device_fingerprint") or "") != (device_fp or ""):
+                continue
+            if (record.get("screen_size") or "") != (screen_size or ""):
+                continue
+            if user_id is not None and record["scope"] == "user" and int(record.get("owner_user_id") or 0) != int(user_id):
+                continue
+            if _exists(record):
+                return record, "device_sample"
+    # 2) 全局共享样本
+    for record in rows:
+        if record["scope"] == "global" and _exists(record):
+            return record, "global_sample"
+    # 3) 用户私有样本
+    if user_id is not None:
+        for record in rows:
+            if (record["scope"] == "user"
+                    and int(record.get("owner_user_id") or 0) == int(user_id)
+                    and _exists(record)):
+                return record, "user_sample"
+    # 4) 内置预设样本（仅当 crop_name 本身命中预设）
+    for record in rows:
+        if record["scope"] == "builtin" and _exists(record):
+            return record, "builtin_sample"
+    return None, ""
+
+
+def _legacy_seed_file(user_id: int | None, crop_name: str, preset_crop: str) -> tuple[Path | None, str]:
+    if user_id is None:
+        return None, ""
+    base = data_dir() / "users" / str(user_id)
+    safe_name = Path(str(crop_name or "")).name
+    if safe_name and safe_name == str(crop_name) and safe_name not in (".", ".."):
+        named = base / "farm_crop_templates" / "named" / f"crop-{safe_name}.png"
+        if named.is_file():
+            return named, "user_named"
+    if crop_name == "自定义作物" or preset_crop == "自定义作物":
+        custom = base / "farm_custom_seed.png"
+        if custom.is_file():
+            return custom, "user_custom"
+    from ..farm_core import crops as crops_mod
+
+    preset = crops_mod.PRESETS.get(preset_crop) or crops_mod.PRESETS.get(crop_name)
+    if preset:
+        override = base / "farm_crop_templates" / preset[1]
+        if override.is_file():
+            return override, "user_override"
+    return None, ""
+
+
+def resolve_seed_template_info(user_id: int | None, crop_name: str, preset_crop: str = "",
+                               device_fp: str = "", screen_size: str = "") -> dict[str, Any]:
+    """解析种子模板绝对路径（Gate 18A 优先级）。"""
+    crop_name = str(crop_name or "").strip()
+    preset_crop = str(preset_crop or "").strip()
+    result = {"path": "", "source": "none", "warning": "", "sample_id": None}
+    if not crop_name:
+        return result
+    from ..farm_core import crops as crops_mod
+
+    rows: list[dict[str, Any]] = []
+    if crop_name:
+        rows = _active_rows("crop_seed", crop_name)
+    record, source = _select_seed_candidate(
+        rows, user_id=user_id, device_fp=device_fp, screen_size=screen_size,
+        preset_crop=preset_crop)
+    if record is not None:
+        result.update(path=str(resolve_file_path(record["file_path"])),
+                      source=source, sample_id=int(record["id"]))
+        _buffer_counter(int(record["id"]), hit=True)
+        return result
+    # 步骤 3 的文件系统兜底（未同步前也可用；兼容历史命名样本）
+    legacy, legacy_source = _legacy_seed_file(user_id, crop_name, preset_crop)
+    if legacy is not None:
+        result.update(path=str(legacy), source=legacy_source)
+        return result
+    # 若 crop_name 本身是 13 预设之一，确保内置兜底
+    if crop_name in crops_mod.PRESETS:
+        preset = crops_mod.PRESETS[crop_name]
+        builtin = assets_root() / "farm" / preset[1]
+        if builtin.is_file():
+            result.update(path=str(builtin), source="builtin_preset")
+            return result
+    # 最后才回退 preset_crop（例如 crop='黄色时光珀' + custom_name 无样本）
+    if preset_crop in crops_mod.PRESETS and preset_crop != crop_name:
+        preset = crops_mod.PRESETS[preset_crop]
+        builtin = assets_root() / "farm" / preset[1]
+        if builtin.is_file():
+            result.update(path=str(builtin), source="preset_fallback",
+                          warning=(f"样本字典暂未收录『{crop_name}』，等待系统自动采集或管理员维护；"
+                                   f"暂用预设『{preset_crop}』模板兜底。"))
+            return result
+    result["warning"] = f"样本字典暂未收录『{crop_name}』，等待系统自动采集或管理员维护。"
+    return result
+
+
+def resolve_seed_template(user_id: int | None, crop_name: str, preset_crop: str = "",
+                          device_fp: str = "", screen_size: str = "") -> str:
+    """返回种子模板绝对路径；无可用样本返回空串。"""
+    return str(resolve_seed_template_info(
+        user_id, crop_name, preset_crop, device_fp=device_fp,
+        screen_size=screen_size).get("path") or "")
+
+
+def resolve_sample(category: str, name: str, *, user_id: int | None = None,
+                   device_fp: str = "", screen_size: str = "") -> dict[str, Any] | None:
+    """通用解析：设备/用户私有 → 全局共享 → 内置；命中则写计数缓冲。"""
+    rows = _active_rows(category, name)
+    if not rows:
+        return None
+    chosen: dict[str, Any] | None = None
+    if device_fp or screen_size:
+        for record in rows:
+            if (record.get("device_fingerprint") or "") == (device_fp or "") \
+                    and (record.get("screen_size") or "") == (screen_size or "") \
+                    and _exists(record):
+                chosen = record
+                break
+    if chosen is None and user_id is not None:
+        for record in rows:
+            if (record["scope"] == "user"
+                    and int(record.get("owner_user_id") or 0) == int(user_id)
+                    and _exists(record)):
+                chosen = record
+                break
+    if chosen is None:
+        for record in rows:
+            if record["scope"] == "global" and _exists(record):
+                chosen = record
+                break
+    if chosen is None:
+        for record in rows:
+            if record["scope"] == "builtin" and _exists(record):
+                chosen = record
+                break
+    if chosen is None:
+        return None
+    _buffer_counter(int(chosen["id"]), hit=True)
+    return chosen
+
+
+def serve_sample_image(sample_id: int) -> tuple[bytes, str]:
+    record = get_sample(sample_id)
+    if record is None:
+        raise FileNotFoundError("样本不存在")
+    path = resolve_file_path(record["file_path"])
+    if not path.is_file():
+        raise FileNotFoundError("样本图片文件不存在")
+    suffix = path.suffix.lower()
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp", ".bmp": "image/bmp"}.get(suffix, "application/octet-stream")
+    return path.read_bytes(), mime
+
+
+# ---------------------------------------------------------------- 上传 / 替换 / 转正 / 更新 / 删除
+
+def _decode_image_base64(data: Any) -> tuple[bytes, int, int]:
+    text = str(data or "").strip()
+    if text.startswith("data:") and "," in text:
+        text = text.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("图片数据不是有效的 base64") from exc
+    if not raw:
+        raise ValueError("图片数据为空")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("图片过大（最大 8 MB）")
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            image.load()
+            width, height = image.size
+            if not (4 <= width <= 4096 and 4 <= height <= 4096):
+                raise ValueError("图片尺寸需在 4×4 ~ 4096×4096 之间")
+            out = (image.convert("RGBA") if image.mode in ("RGBA", "LA", "P")
+                   else image.convert("RGB"))
+            buffer = io.BytesIO()
+            out.save(buffer, format="PNG", optimize=True)
+            payload = buffer.getvalue()
+            return payload, width, height
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"无法解析图片：{type(exc).__name__}") from exc
+
+
+def _valid_roi(value: Any) -> list[float]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = [item.strip() for item in text.strip("[]").split(",") if item.strip()]
+    if not isinstance(value, list | tuple):
+        raise ValueError("ROI 必须是 4 个 0~1 之间的归一化数字")
+    if len(value) == 0:
+        return []
+    if len(value) != 4:
+        raise ValueError("ROI 必须包含 4 个值 [x1, y1, x2, y2]")
+    out: list[float] = []
+    for item in value:
+        try:
+            num = float(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ROI 必须是数字") from exc
+        if not 0.0 <= num <= 1.0:
+            raise ValueError("ROI 归一化坐标必须在 0~1 之间")
+        out.append(round(num, 4))
+    if out[2] < out[0] or out[3] < out[1]:
+        raise ValueError("ROI 右下角必须不小于左上角")
+    return out
+
+
+def _validate_category(category: str) -> str:
+    value = str(category or "").strip()
+    if value not in CATEGORIES:
+        raise ValueError("样本分类无效")
+    return value
+
+
+def _validate_name(name: str) -> str:
+    value = str(name or "").strip()
+    if not 1 <= len(value) <= 64:
+        raise ValueError("样本名称长度必须在 1~64 个字符之间")
+    if any(ch in value for ch in "\r\n\t"):
+        raise ValueError("样本名称不能包含控制字符")
+    return value
+
+
+def _validate_threshold(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("阈值必须是数字") from exc
+    if not 0.0 < num <= 1.0:
+        raise ValueError("阈值必须在 0~1 之间")
+    return round(num, 4)
+
+
+def _safe_filename(category: str, name: str, payload: bytes) -> str:
+    digest = hashlib.sha1(payload).hexdigest()[:12]
+    return f"{category}-{digest}.png"
+
+
+def create_or_replace_sample(*, category: str, name: str, image_base64: str,
+                             scope: str = "global", owner_user_id: int | None = None,
+                             status: str = "active", source: str = "manual",
+                             threshold: Any = None, roi: Any = None, note: str = "",
+                             params: Any = None, ref_width: int = 0, ref_height: int = 0,
+                             device_fingerprint: str = "", screen_size: str = "",
+                             created_by: int = 0) -> dict[str, Any]:
+    category = _validate_category(category)
+    name = _validate_name(name)
+    if scope not in ("global", "user"):
+        raise ValueError("只能上传到全局共享或用户私有作用域")
+    if scope == "user":
+        if not owner_user_id:
+            raise ValueError("用户私有样本必须指定 owner_user_id")
+    else:
+        owner_user_id = None
+    if status not in STATUSES:
+        raise ValueError("样本状态无效")
+    if source not in SOURCES or source == "builtin":
+        raise ValueError("样本来源无效")
+    payload, width, height = _decode_image_base64(image_base64)
+    roi_list = _valid_roi(roi)
+    threshold_value = _validate_threshold(threshold)
+    if ref_width <= 0 or ref_height <= 0:
+        ref_width, ref_height = FARM_REF
+    ensure_dirs()
+    if scope == "global":
+        folder = samples_root() / "global" / category
+    else:
+        folder = samples_root() / "users" / str(int(owner_user_id)) / category
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / _safe_filename(category, name, payload)
+    target.write_bytes(payload)
+    params_json = json.dumps(params if isinstance(params, dict) else {}, ensure_ascii=False)
+    with db.tx() as conn:
+        sample_id = _insert_or_update(conn, {
+            "category": category, "name": name, "scope": scope,
+            "owner_user_id": owner_user_id, "status": status, "source": source,
+            "file_path": _encode_data(target), "width": width, "height": height,
+            "ref_width": int(ref_width), "ref_height": int(ref_height),
+            "roi_json": json.dumps(roi_list, ensure_ascii=False),
+            "threshold": threshold_value, "params_json": params_json,
+            "device_fingerprint": str(device_fingerprint or ""),
+            "screen_size": str(screen_size or ""), "note": str(note or "")[:500],
+            "created_by": int(created_by or 0), "promoted_from": 0,
+        })
+    return sample_to_dict(get_sample(sample_id)) or {}
+
+
+def update_sample(sample_id: int, fields: dict[str, Any]) -> dict[str, Any]:
+    record = get_sample(sample_id)
+    if record is None:
+        raise FileNotFoundError("样本不存在")
+    updates: dict[str, Any] = {}
+    if "name" in fields:
+        new_name = _validate_name(fields["name"])
+        if record["scope"] == "builtin" and new_name != record["name"]:
+            raise ValueError("内置样本不能改名")
+        updates["name"] = new_name
+    if "category" in fields:
+        new_category = _validate_category(fields["category"])
+        if record["scope"] == "builtin" and new_category != record["category"]:
+            raise ValueError("内置样本不能修改分类")
+        updates["category"] = new_category
+    if "status" in fields:
+        value = str(fields["status"] or "")
+        if value not in STATUSES:
+            raise ValueError("样本状态无效")
+        updates["status"] = value
+    if "threshold" in fields:
+        updates["threshold"] = _validate_threshold(fields["threshold"])
+    if "roi_json" in fields or "roi" in fields:
+        roi = _valid_roi(fields.get("roi_json", fields.get("roi")))
+        updates["roi_json"] = json.dumps(roi, ensure_ascii=False)
+    if "note" in fields:
+        updates["note"] = str(fields.get("note") or "")[:500]
+    if "params_json" in fields or "params" in fields:
+        params = fields.get("params_json", fields.get("params"))
+        if isinstance(params, str):
+            try:
+                params = json.loads(params) if params.strip() else {}
+            except ValueError as exc:
+                raise ValueError("params 必须是 JSON 对象") from exc
+        if not isinstance(params, dict):
+            raise ValueError("params 必须是 JSON 对象")
+        updates["params_json"] = json.dumps(params, ensure_ascii=False)
+    if not updates:
+        return sample_to_dict(record) or {}
+    updates["updated_at"] = _now()
+    assignments = ", ".join(f"{key} = ?" for key in updates)
+    try:
+        with db.tx() as conn:
+            conn.execute(f"UPDATE sample_assets SET {assignments} WHERE id = ?",
+                         (*updates.values(), int(sample_id)))
+    except Exception as exc:  # noqa: BLE001 - 唯一索引冲突转为用户可读错误
+        raise ValueError("同分类/作用域/设备的样本名称已存在或更新冲突") from exc
+    return sample_to_dict(get_sample(sample_id)) or {}
+
+
+def replace_sample_image(sample_id: int, image_base64: str, *,
+                         actor_id: int = 0) -> dict[str, Any]:
+    """替换样本图片；内置样本改为创建/更新全局共享覆盖样本（不改内置行）。"""
+    record = get_sample(sample_id)
+    if record is None:
+        raise FileNotFoundError("样本不存在")
+    if record["scope"] == "builtin":
+        payload, width, height = _decode_image_base64(image_base64)
+        ensure_dirs()
+        folder = samples_root() / "global" / record["category"]
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / _safe_filename(record["category"], record["name"], payload)
+        target.write_bytes(payload)
+        with db.tx() as conn:
+            new_id = _insert_or_update(conn, {
+                "category": record["category"], "name": record["name"], "scope": "global",
+                "owner_user_id": None, "status": "active", "source": "manual",
+                "file_path": _encode_data(target), "width": width, "height": height,
+                "ref_width": int(record.get("ref_width") or FARM_REF[0]),
+                "ref_height": int(record.get("ref_height") or FARM_REF[1]),
+                "roi_json": record.get("roi_json") or "[]",
+                "threshold": record.get("threshold"),
+                "params_json": record.get("params_json") or "{}",
+                "note": record.get("note") or "",
+                "created_by": int(actor_id or 0), "promoted_from": int(record["id"]),
+            })
+        return sample_to_dict(get_sample(new_id)) or {}
+    payload, width, height = _decode_image_base64(image_base64)
+    try:
+        target = resolve_file_path(record["file_path"])
+    except ValueError as exc:
+        raise ValueError("原样本路径不可用，请改用上传新样本") from exc
+    if record["scope"] == "builtin":
+        raise ValueError("内置样本不可直接替换")
+    if target.is_relative_to(samples_root().resolve()):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+    else:
+        # 旧存量文件不在 samples 管理目录：把新图落到 samples/users/<uid>/<category>/
+        if record["scope"] == "user" and record.get("owner_user_id"):
+            folder = samples_root() / "users" / str(int(record["owner_user_id"])) / record["category"]
+        else:
+            folder = samples_root() / "global" / record["category"]
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / _safe_filename(record["category"], record["name"], payload)
+        target.write_bytes(payload)
+    with db.tx() as conn:
+        conn.execute(
+            "UPDATE sample_assets SET file_path=?, width=?, height=?, updated_at=? WHERE id=?",
+            (_encode_data(target), width, height, _now(), int(sample_id)),
+        )
+    return sample_to_dict(get_sample(sample_id)) or {}
+
+
+def promote_to_global(sample_id: int, *, actor_id: int = 0) -> dict[str, Any]:
+    record = get_sample(sample_id)
+    if record is None:
+        raise FileNotFoundError("样本不存在")
+    if record["scope"] == "builtin":
+        raise ValueError("内置样本无需转正")
+    if record["scope"] == "global":
+        return sample_to_dict(record) or {}
+    path = resolve_file_path(record["file_path"])
+    if not path.is_file():
+        raise FileNotFoundError("样本图片文件不存在")
+    payload = path.read_bytes()
+    ensure_dirs()
+    folder = samples_root() / "global" / record["category"]
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"from-{int(sample_id)}-{_safe_filename(record['category'], record['name'], payload)}"
+    target.write_bytes(payload)
+    with db.tx() as conn:
+        existing = conn.execute(
+            "SELECT id FROM sample_assets WHERE category=? AND name=? AND scope='global'"
+            " AND COALESCE(owner_user_id,0)=0 AND device_fingerprint='' AND screen_size=''"
+            " AND status='active'",
+            (record["category"], record["name"]),
+        ).fetchone()
+        if existing is None:
+            cursor = conn.execute(
+                "INSERT INTO sample_assets(category, name, scope, owner_user_id, status, source,"
+                " file_path, thumb_path, width, height, ref_width, ref_height, roi_json, threshold,"
+                " params_json, device_fingerprint, screen_size, promoted_from, note, created_by,"
+                " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    record["category"], record["name"], "global", None, "active",
+                    record.get("source") or "manual", _encode_data(target), "",
+                    int(record.get("width") or 0), int(record.get("height") or 0),
+                    int(record.get("ref_width") or FARM_REF[0]),
+                    int(record.get("ref_height") or FARM_REF[1]),
+                    record.get("roi_json") or "[]", record.get("threshold"),
+                    record.get("params_json") or "{}", "", "",
+                    int(sample_id), record.get("note") or "", int(actor_id or 0),
+                    _now(), _now(),
+                ),
+            )
+            global_id = int(cursor.lastrowid)
+        else:
+            global_id = int(existing["id"])
+            conn.execute(
+                "UPDATE sample_assets SET source=?, file_path=?, width=?, height=?,"
+                " ref_width=?, ref_height=?, roi_json=?, threshold=?, params_json=?,"
+                " promoted_from=?, note=?, updated_at=? WHERE id=?",
+                (
+                    record.get("source") or "manual", _encode_data(target),
+                    int(record.get("width") or 0), int(record.get("height") or 0),
+                    int(record.get("ref_width") or FARM_REF[0]),
+                    int(record.get("ref_height") or FARM_REF[1]),
+                    record.get("roi_json") or "[]", record.get("threshold"),
+                    record.get("params_json") or "{}", int(sample_id),
+                    record.get("note") or "", _now(), global_id,
+                ),
+            )
+    return sample_to_dict(get_sample(global_id)) or {}
+
+
+def delete_sample(sample_id: int) -> dict[str, Any]:
+    record = get_sample(sample_id)
+    if record is None:
+        raise FileNotFoundError("样本不存在")
+    if record["scope"] == "builtin":
+        raise ValueError("内置样本不可删除；可上传全局样本覆盖")
+    try:
+        path = resolve_file_path(record["file_path"])
+        managed = samples_root().resolve()
+        if path.is_file() and path.is_relative_to(managed):
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+    with db.tx() as conn:
+        conn.execute("DELETE FROM sample_assets WHERE id = ?", (int(sample_id),))
+    return sample_to_dict(record) or {}
+
+
+# ---------------------------------------------------------------- 自进化策略
+
+def _parse_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    text = str(value or "").strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def get_policy() -> dict[str, Any]:
+    policy: dict[str, Any] = {}
+    for key, default in POLICY_DEFAULTS.items():
+        raw = db.setting("sample_policy_" + key, "")
+        if key in ("sample_auto_collect_enabled", "farm_grid_model_beta_default",
+                   "farm_vlm_assist_default"):
+            policy[key] = _parse_bool(raw, bool(default)) if raw != "" else bool(default)
+        elif key == "sample_auto_promote_hits":
+            try:
+                value = int(raw) if raw != "" else int(default)
+            except (TypeError, ValueError):
+                value = int(default)
+            policy[key] = max(1, min(50, value))
+        else:
+            value = raw if raw in ("manual", "auto") else str(default)
+            policy[key] = value
+    return policy
+
+
+def update_policy(values: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(values, dict):
+        raise ValueError("策略参数必须是对象")
+    unknown = set(values) - set(POLICY_DEFAULTS)
+    if unknown:
+        raise ValueError(f"未知策略键：{', '.join(sorted(unknown))}")
+    current = get_policy()
+    merged = dict(current)
+    for key, value in values.items():
+        if key in ("sample_auto_collect_enabled", "farm_grid_model_beta_default",
+                   "farm_vlm_assist_default"):
+            merged[key] = _parse_bool(value, bool(current[key]))
+        elif key == "sample_auto_promote_hits":
+            try:
+                number = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("自动转正命中次数必须是整数") from exc
+            if not 1 <= number <= 50:
+                raise ValueError("自动转正命中次数必须在 1~50 之间")
+            merged[key] = number
+        elif key == "sample_auto_promote_mode":
+            mode = str(value or "").strip()
+            if mode not in ("manual", "auto"):
+                raise ValueError("候选转正策略只能是 manual 或 auto")
+            merged[key] = mode
+    for key, value in merged.items():
+        if key in ("sample_auto_collect_enabled", "farm_grid_model_beta_default",
+                   "farm_vlm_assist_default"):
+            raw = "1" if value else "0"
+        else:
+            raw = str(value)
+        db.set_setting("sample_policy_" + key, raw)
+    return merged
+
+
+def vlm_meta() -> dict[str, Any]:
+    from .. import system_settings
+
+    safe = system_settings.public_safe()
+    return {
+        "vlm_enabled": bool(safe.get("vlm_enabled")),
+        "vlm_ready": bool(safe.get("vlm_ready")),
+        "vlm_provider": str(safe.get("vlm_provider") or ""),
+        "vlm_model": str(safe.get("vlm_model") or ""),
+        "vlm_base_url": str(safe.get("vlm_base_url") or ""),
+        "vlm_last_status": str(safe.get("vlm_last_status") or ""),
+        "vlm_last_latency_ms": int(safe.get("vlm_last_latency_ms") or 0),
+        "vision_fallback_enabled": bool(safe.get("vision_fallback_enabled")),
+        "vision_fallback_ready": bool(safe.get("vision_fallback_ready")),
+        "vision_fallback_model": str(safe.get("vision_fallback_model") or ""),
+        "vision_fallback_last_status": str(safe.get("vision_fallback_last_status") or ""),
+        "vision_fallback_last_latency_ms": int(safe.get("vision_fallback_last_latency_ms") or 0),
+    }
+
+
+def crops_meta() -> list[str]:
+    from ..farm_config import CROP_CHOICES, CUSTOM_CROP
+
+    return [str(item["name"]) for item in CROP_CHOICES] + [str(CUSTOM_CROP)]

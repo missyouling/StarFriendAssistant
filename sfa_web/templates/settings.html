@@ -2,7 +2,7 @@
 {% block title %}设置 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 17A：设置页按职责重组为 5 个一级 Tab（账号 / 站点 / 能力接入 / 数据与审核 / 运行环境），
+{# Gate 17A/18A：设置页按职责重组为 6 个一级 Tab（账号 / 站点 / 能力接入 / 数据与审核 / 样本与识别 / 运行环境），
    每个 Tab 名称与内部卡片严格一一对应；全部沿用 drawer + drawer-summary 右对齐折叠互斥结构。 #}
 <div class="settings-layout" id="settingsRoot" data-admin="{{ '1' if is_admin else '0' }}">
   <div class="settings-bar">
@@ -16,6 +16,8 @@
               data-settings-tab="capability">能力接入</button>
       <button class="settings-tab" type="button" role="tab" aria-selected="false"
               data-settings-tab="data">数据与审核</button>
+      <button class="settings-tab" type="button" role="tab" aria-selected="false"
+              data-settings-tab="samples">样本与识别</button>
       <button class="settings-tab" type="button" role="tab" aria-selected="false"
               data-settings-tab="env">运行环境</button>
       {% endif %}
@@ -1040,6 +1042,8 @@
 
   </section>
 
+  {% include "_settings_samples.html" %}
+
   <section class="settings-panel" id="panelEnv" data-settings-panel="env" hidden>
 
     {# ---------------------------------------------------------------- Gate 17A：运行环境（.env 可视化） #}
@@ -1270,4 +1274,5 @@
 
 {% block script %}
 <script src="/static/settings.js?v={{ asset_ver }}"></script>
+{% if is_admin %}<script src="/static/samples.js?v={{ asset_ver }}"></script>{% endif %}
 {% endblock %}

@@ -339,10 +339,10 @@ def test_settings_page_gate16a_structure_and_copy_cleanup(env, client):
     debug_card = html[html.index('id="debugCard"'):html.index('id="notifyCard"')]
     assert 'id="u-reconnect"' in debug_card and "自动重连隧道" in debug_card
 
-    # ② Gate 17A：5 个 Tab 共 20 张抽屉卡片，每个抽屉头都有 drawer-summary 占位 + 右侧编辑按钮
-    assert len(re.findall(r'class="settings-card drawer"', html)) == 20
-    assert html.count('class="drawer-toggle"') == 20
-    assert html.count('class="drawer-summary"') == 20
+    # ② Gate 17A/18A：6 个 Tab 共 22 张抽屉卡片，每个抽屉头都有 drawer-summary 占位 + 右侧编辑按钮
+    assert len(re.findall(r'class="settings-card drawer"', html)) == 22
+    assert html.count('class="drawer-toggle"') == 22
+    assert html.count('class="drawer-summary"') == 22
     assert re.search(r'<div class="drawer-head"[^>]*>\s*<h3>[^<]+</h3>\s*<span class="drawer-summary"', html)
     css = _text(STATIC / "app.css")
     assert ".drawer-summary" in css and ".drawer-toggle" in css
@@ -353,7 +353,7 @@ def test_settings_page_gate16a_structure_and_copy_cleanup(env, client):
     toggle_css = toggle_css[:toggle_css.index("}")]
     assert "flex: none" in toggle_css
     heads = re.findall(r'<div class="drawer-head"[^>]*>(.*?)</div>\s*<div class="drawer-body"', html, re.S)
-    assert len(heads) == 20
+    assert len(heads) == 22
     for head in heads:
         assert '<h3>' in head and 'class="drawer-summary"' in head
         assert head.index('class="drawer-summary"') < head.index('class="drawer-toggle"')

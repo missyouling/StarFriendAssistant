@@ -313,15 +313,16 @@ async def friends_page(request: Request):
 
 @router.get("/recognition")
 async def recognition_page(request: Request):
-    """识别与定位管理：11 项共享模板、新设备体检、有效页面基准（已剔除废弃的 douyin-comments）与重识别。
+    """Gate 18A：旧「识别与定位管理」页已重构进设置页「样本与识别」Tab。
 
-    不再占一级侧边栏菜单，由「自动种植」页内的二级入口进入；导航高亮父级「自动种植」。
+    管理员 302/303 跳转至 `/app/settings?tab=samples`；普通用户拦截跳转 `/app/farm`。
     """
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return ui.render(request, "recognition.html", user=user, active="farm",
-                     page_title="识别与定位管理")
+    if str(user.get("role") or "") != "admin":
+        return RedirectResponse("/app/farm", status_code=303)
+    return RedirectResponse("/app/settings?tab=samples", status_code=303)
 
 
 @router.get("/settings")
