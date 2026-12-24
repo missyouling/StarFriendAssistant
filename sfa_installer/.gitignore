@@ -1,3 +1,4 @@
 build/bin/
-*.exe
 testdata/
+# 仅排除产物目录；内嵌资源 hdc.exe 必须入仓供 go:embed 使用
+!internal/hdc/bin/hdc.exe

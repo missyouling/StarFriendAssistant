@@ -38,3 +38,11 @@ signing.env
 pass.txt
 sfa-signing/
 sfa_web/.env.bak*
+
+# Gate 19A：Windows 安装器需要入仓的静态前端与 Wails 构建资源（被 go:embed 引用）
+!sfa_installer/frontend/dist/
+!sfa_installer/frontend/dist/**
+!sfa_installer/build/
+!sfa_installer/build/appicon.png
+!sfa_installer/build/windows/
+!sfa_installer/build/windows/**
