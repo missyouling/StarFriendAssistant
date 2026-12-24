@@ -199,6 +199,12 @@
               <label for="sampleDetailCategory">分类</label>
               <select id="sampleDetailCategory"></select>
             </div>
+            {# Gate 19B：作物种子样本的成熟时间（分钟），存 params_json.minutes #}
+            <div class="settings-field" id="sampleDetailMinutesField">
+              <label for="sampleDetailMinutes">成熟时间（分钟）</label>
+              <input id="sampleDetailMinutes" type="number" min="1" max="1440" step="1"
+                     class="mono" value="60" placeholder="1~1440">
+            </div>
             <div class="settings-field">
               <label for="sampleDetailStatus">状态</label>
               <select id="sampleDetailStatus">
@@ -276,6 +282,13 @@
                 <option value="page">页面基准</option>
                 <option value="model">底板与模型</option>
               </select>
+            </div>
+            {# Gate 19B：作物种子样本的成熟时间（分钟），存 params_json.minutes #}
+            <div class="settings-field" id="sampleUploadMinutesField">
+              <label for="sampleUploadMinutes">成熟时间（分钟）</label>
+              <input id="sampleUploadMinutes" type="number" min="1" max="1440" step="1"
+                     class="mono" value="60" placeholder="1~1440">
+              <span class="hint">1～1440 分钟，默认 60；自动种植选该作物时自动联动</span>
             </div>
             <div class="settings-field">
               <label for="sampleUploadScope">作用域</label>

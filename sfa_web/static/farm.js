@@ -27,7 +27,6 @@
   })();
   var crops = [];
   var cropMinutes = {};
-  var customLabel = '自定义作物';
   var sse = null;
   var running = false;
   var tunnelOnline = false;
@@ -47,7 +46,9 @@
       method: opt.method || 'GET',
       headers: Object.assign({ 'Content-Type': 'application/json' }, opt.headers || {}),
       body: opt.body ? JSON.stringify(opt.body) : undefined,
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      // Gate 19B：样本字典新增/修改作物后，切回自动种植页必须立刻看到最新列表
+      cache: 'no-store'
     }).then(function (r) {
       return r.json().then(function (b) { return { status: r.status, body: b }; });
     });
@@ -62,36 +63,36 @@
     toastUntil = Date.now() + 4000;
   }
 
-  /* ---------------------------------------------------------------- 作物下拉 */
-  function fillCrops(list, custom) {
+  /* ---------------------------------------------------------------- 作物下拉（Gate 19B）
+     循环作物列表 100% 来自样本字典（内置预设 + 管理员上传并生效的全局作物），
+     不再有「自定义作物」选项；选中任一作物即联动该样本配置的成熟时间。 */
+  function fillCrops(list) {
     crops = list || [];
-    customLabel = custom || '自定义作物';
     var sel = $('f-crop');
+    if (!sel) { return; }
+    var current = String(sel.value || '');
     sel.innerHTML = '<option value="">请选择作物</option>';
     crops.forEach(function (c) {
       var o = document.createElement('option');
       o.value = c.name;
-      // Gate 18D-Hotfix：样本字典已转正的额外作物显式标注，与 13 个预设同列可选
+      // Gate 18D-Hotfix 兼容：样本字典新增作物标「样本字典」；括号内显示成熟分钟
       o.textContent = c.name + '（' + c.minutes + ' 分钟' + (c.extra ? ' · 样本字典' : '') + '）';
       o.dataset.minutes = c.minutes;
       if (c.extra) { o.dataset.extra = '1'; }
+      if (c.source) { o.dataset.source = c.source; }
       sel.appendChild(o);
     });
-    var co = document.createElement('option');
-    co.value = customLabel;
-    co.textContent = customLabel;
-    sel.appendChild(co);
+    var found = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === current) { found = true; break; }
+    }
+    if (found) { sel.value = current; }
   }
 
-  /* Gate 18D-Hotfix：UI 徽章与后端 effective_crop_name / normalize 完全同规则：
-     只有下拉框选中「自定义作物」时才取 custom_name；预设与显式作物一律以 crop 为准。 */
+  /* Gate 19B：「实际循环作物」唯一算法 —— 统一由 crop 承载，不再有隐藏的 custom_name。 */
   function effectiveCropName(v) {
     if (!v) { return ''; }
-    var crop = String(v.crop || '').trim();
-    var custom = String(v.custom_name || '').trim();
-    if (crop === customLabel) { return custom || customLabel; }
-    if (crop) { return crop; }
-    return custom;
+    return String(v.crop || '').trim();
   }
 
   function minutesFor(name) {
@@ -102,43 +103,41 @@
     for (var i = 0; i < crops.length; i++) {
       if (crops[i].name === name) { return parseInt(crops[i].minutes, 10) || 0; }
     }
-    if (name === customLabel) { return 60; }
     return 0;
-  }
-
-  /* Gate 11B：自定义作物名称输入框的可编辑性。
-   * 对齐 origin/main：只有选中「自定义作物」时才允许填写新品种名称；但 Web 端旧逻辑在
-   * fillForm / 初次加载时把输入框永久置灰（disabled），用户误以为输入框坏了。
-   * 现在改为：输入框始终可编辑（选中「自定义作物」或正在输入时都保持可编辑），
-   * 仅以 placeholder 与提示文案引导「先输入名称再采集播种图标」的顺序。 */
-  function syncCustomInput() {
-    var el = $('f-custom');
-    if (!el) { return; }
-    el.disabled = false;
-    el.removeAttribute('disabled');
   }
 
   function onCropChange() {
     var sel = $('f-crop');
     var opt = sel.options[sel.selectedIndex];
     if (!opt || !opt.value) { return; }
-    // 切换循环作物自动加载默认成熟分钟（消费后端 crop_minutes，绝不留 0）
+    // 切换循环作物自动回填该作物在样本字典中配置的成熟分钟（绝不留 0）
     var def = minutesFor(opt.value);
     if (def > 0) {
       $('f-minutes').value = def;
     }
-    var isCustom = opt.value === customLabel;
-    syncCustomInput();
-    if (isCustom && $('f-custom')) { $('f-custom').focus(); }
+    if ($('seed-state')) { $('seed-state').textContent = opt.value; }
     save();
   }
 
   /* ---------------------------------------------------------------- 表单读写 */
   function fillForm(v) {
-    $('f-crop').value = v.crop || '';
     var minutes = parseInt(v.minutes, 10) || 0;
     if (minutes <= 0 && v.crop) {
       minutes = minutesFor(v.crop);
+    }
+    var cropSel = $('f-crop');
+    if (cropSel) {
+      var wanted = String(v.crop || '');
+      cropSel.value = wanted;
+      if (wanted && cropSel.value !== wanted) {
+        // 历史存量作物已不在样本字典：仍显式回显，避免一次保存就被清空
+        var legacy = document.createElement('option');
+        legacy.value = wanted;
+        legacy.textContent = wanted + '（样本字典未登记，请在「样本与识别」维护）';
+        legacy.dataset.minutes = minutes > 0 ? minutes : '';
+        cropSel.appendChild(legacy);
+        cropSel.value = wanted;
+      }
     }
     $('f-minutes').value = minutes > 0 ? minutes : '';
     $('f-interval').value = v.click_interval_ms || 600;
@@ -146,8 +145,6 @@
     $('f-order-scroll').value = v.order_scroll_speed || 500;
     $('f-order-interval').value = v.order_interval_ms || 600;
     $('o-order-auto').checked = v.order_auto_submit !== false;
-    if ($('f-custom')) { $('f-custom').value = v.custom_name || ''; }
-    syncCustomInput();
     $('o-device-batch').checked = v.device_batch !== false;
     $('o-auto-open').checked = v.auto_open !== false;
     $('o-auto-recover').checked = v.auto_recover !== false;
@@ -162,12 +159,10 @@
 
   function readForm() {
     var chosen = $('f-crop') ? ($('f-crop').value || '') : '';
-    var customInput = $('f-custom') ? String($('f-custom').value || '').trim() : '';
     return {
       crop: chosen,
-      // Gate 18D-Hotfix：只有选中「自定义作物」才提交自定义名；预设 / 显式作物一律清空，
-      // 不再让历史残留的 custom_name 静默劫持实际种植作物
-      custom_name: chosen === customLabel ? customInput : '',
+      // Gate 19B：作物名统一由 crop 承载，custom_name 恒为空串（彻底移除隐藏字段劫持）
+      custom_name: '',
       minutes: num('f-minutes', 0),
       click_interval_ms: num('f-interval', 600),
       seedbar_scroll_speed: num('f-scroll', 600),
@@ -380,7 +375,7 @@
   /* ---------------------------------------------------------------- 加载 */
   function loadSchema() {
     return api('/api/v1/farm/schema').then(function (r) {
-      if (r.body && r.body.ok) { fillCrops(r.body.crops, r.body.custom); }
+      if (r.body && r.body.ok) { fillCrops(r.body.crops); }
     });
   }
 
@@ -391,8 +386,8 @@
       if (r.body.crop_minutes && typeof r.body.crop_minutes === 'object') {
         cropMinutes = r.body.crop_minutes;
       }
-      if (Array.isArray(r.body.crops) && r.body.crops.length > 0 && crops.length === 0) {
-        fillCrops(r.body.crops, customLabel);
+      if (Array.isArray(r.body.crops) && r.body.crops.length > 0) {
+        fillCrops(r.body.crops);
       }
       fillForm(r.body.config.value || {});
     });
@@ -404,8 +399,7 @@
       // Gate 16C：空作物防呆 —— 未选择循环作物前先前端拦截，不发起启动请求
       var form = readForm();
       var chosen = String(form.crop || '').trim();
-      var customName = String(form.custom_name || '').trim();
-      if (!customName && (!chosen || chosen === customLabel)) {
+      if (!chosen) {
         toast('请先选择循环作物后再启动', 'err');
         if ($('f-crop')) { $('f-crop').focus(); }
         return;
@@ -478,29 +472,13 @@
   /* ---------------------------------------------------------------- 初始化 */
   document.addEventListener('DOMContentLoaded', function () {
     $('f-crop').addEventListener('change', onCropChange);
-    // Gate 14G：自定义作物名称已迁至「识别与定位管理」，此处仅保留种植参数输入
+    // Gate 14G/19B：作物列表与成熟时间统一来自样本字典，此处只绑定种植参数输入
     ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-order-interval'].forEach(function (id) {
       var el = $(id);
       if (!el) { return; }
       el.addEventListener('change', function () { save(); });
       el.addEventListener('blur', function () { save(); });
     });
-    // Gate 11B：在自定义名称框直接输入新品种名时，自动把循环作物切到「自定义作物」
-    if ($('f-custom')) {
-      $('f-custom').addEventListener('input', function () {
-        var name = this.value.trim();
-        var sel = $('f-crop');
-        if (!sel) { return; }
-        if (name && sel.value !== customLabel) {
-          sel.value = customLabel;
-          if (!$('f-minutes').value) { $('f-minutes').value = 60; }
-        }
-        if ($('seed-state')) {
-          $('seed-state').textContent = name || (sel.value === customLabel ? customLabel : '请选择作物');
-        }
-      });
-    }
-    syncCustomInput();
     ['o-device-batch', 'o-auto-open', 'o-auto-recover', 'o-close-star',
      'o-slow-mode', 'o-order-auto', 'o-grid-beta', 'o-cloud-vlm'].forEach(function (id) {
       var el = $(id);
@@ -527,7 +505,10 @@
       if (!document.hidden) { renderLiveCountdown(); }
     }, 1000);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) { pollStatus(); }
+      if (document.hidden) { return; }
+      pollStatus();
+      // Gate 19B：在「样本与识别」新增/修改作物后切回本页，立即刷新下拉列表
+      loadSchema();
     });
 
     api('/api/v1/meta').then(function (r) {

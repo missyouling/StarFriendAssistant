@@ -394,6 +394,16 @@ def _insert_or_update(conn: Any, record: dict[str, Any]) -> int:
     if params_json is None:
         params_json = json.dumps(record.get("params") or {}, ensure_ascii=False)
     if existing is not None:
+        # Gate 19B：内置/存量同步不得覆盖管理员自定义的成熟时间（params.minutes）
+        try:
+            incoming_params = json.loads(params_json)
+            existing_params = json.loads(existing["params_json"] or "{}")
+        except (TypeError, ValueError):
+            incoming_params, existing_params = {}, {}
+        if (isinstance(incoming_params, dict) and isinstance(existing_params, dict)
+                and "minutes" in existing_params and "minutes" in incoming_params):
+            incoming_params["minutes"] = existing_params["minutes"]
+            params_json = json.dumps(incoming_params, ensure_ascii=False)
         conn.execute(
             "UPDATE sample_assets SET source=?, file_path=?, width=?, height=?,"
             " ref_width=?, ref_height=?, roi_json=?, threshold=?, params_json=?, note=?,"
@@ -1014,6 +1024,20 @@ def _safe_filename(category: str, name: str, payload: bytes) -> str:
     return f"{category}-{digest}.png"
 
 
+def _normalize_params(category: str, params: Any) -> dict[str, Any]:
+    """Gate 19B：作物种子样本必须带「成熟时间（分钟）」—— 缺失/非法时补默认 60，范围夹紧 1~1440。"""
+    data = dict(params) if isinstance(params, dict) else {}
+    if str(category or "") == "crop_seed":
+        raw = data.get("minutes")
+        try:
+            minutes = int(raw) if raw not in (None, "") else 0
+        except (TypeError, ValueError):
+            minutes = 0
+        # 缺失 / 非法（<=0）→ 默认 60；超过上限 → 1440
+        data["minutes"] = min(1440, minutes) if minutes > 0 else 60
+    return data
+
+
 def create_or_replace_sample(*, category: str, name: str, image_base64: str,
                              scope: str = "global", owner_user_id: int | None = None,
                              status: str = "active", source: str = "manual",
@@ -1037,6 +1061,7 @@ def create_or_replace_sample(*, category: str, name: str, image_base64: str,
     payload, width, height = _decode_image_base64(image_base64)
     roi_list = _valid_roi(roi)
     threshold_value = _validate_threshold(threshold)
+    params = _normalize_params(category, params)
     if ref_width <= 0 or ref_height <= 0:
         ref_width, ref_height = FARM_REF
     ensure_dirs()
@@ -1050,7 +1075,7 @@ def create_or_replace_sample(*, category: str, name: str, image_base64: str,
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / _safe_filename(category, name, payload)
     target.write_bytes(payload)
-    params_json = json.dumps(params if isinstance(params, dict) else {}, ensure_ascii=False)
+    params_json = json.dumps(params, ensure_ascii=False)
     with db.tx() as conn:
         sample_id = _insert_or_update(conn, {
             "category": category, "name": name, "scope": scope,
@@ -1103,6 +1128,15 @@ def update_sample(sample_id: int, fields: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(params, dict):
             raise ValueError("params 必须是 JSON 对象")
         updates["params_json"] = json.dumps(params, ensure_ascii=False)
+    final_category = str(updates.get("category") or record["category"])
+    if final_category == "crop_seed":
+        if "params_json" in updates:
+            current = json.loads(updates["params_json"])
+        else:
+            current = dict(record.get("params") or {})
+        normalized = _normalize_params("crop_seed", current)
+        if json.dumps(normalized, ensure_ascii=False) != json.dumps(current, ensure_ascii=False):
+            updates["params_json"] = json.dumps(normalized, ensure_ascii=False)
     if not updates:
         return sample_to_dict(record) or {}
     updates["updated_at"] = _now()
@@ -1145,14 +1179,16 @@ def replace_sample_image(sample_id: int, image_base64: str, *,
         return sample_to_dict(get_sample(new_id)) or {}
     payload, width, height = _decode_image_base64(image_base64)
     try:
-        target = resolve_file_path(record["file_path"])
+        old_path = resolve_file_path(record["file_path"])
     except ValueError as exc:
         raise ValueError("原样本路径不可用，请改用上传新样本") from exc
+    target = old_path
     if record["scope"] == "builtin":
         raise ValueError("内置样本不可直接替换")
-    if target.is_relative_to(samples_root().resolve()):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
+    replaced_legacy = False
+    if old_path.is_relative_to(samples_root().resolve()):
+        old_path.parent.mkdir(parents=True, exist_ok=True)
+        old_path.write_bytes(payload)
     else:
         # 旧存量文件不在 samples 管理目录：把新图落到 samples/users/<uid>/<category>/
         if record["scope"] == "user" and record.get("owner_user_id"):
@@ -1162,11 +1198,15 @@ def replace_sample_image(sample_id: int, image_base64: str, *,
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / _safe_filename(record["category"], record["name"], payload)
         target.write_bytes(payload)
+        replaced_legacy = target.resolve() != old_path.resolve()
     with db.tx() as conn:
         conn.execute(
             "UPDATE sample_assets SET file_path=?, width=?, height=?, updated_at=? WHERE id=?",
             (_encode_data(target), width, height, _now(), int(sample_id)),
         )
+        if replaced_legacy:
+            # Gate 19B：旧存量路径已不再引用 → 清理，避免重启同步扫描把它重新登记
+            _discard_unreferenced_files(conn, [_encode_data(old_path)], exclude_id=int(sample_id))
     return sample_to_dict(get_sample(sample_id)) or {}
 
 
@@ -1232,21 +1272,75 @@ def promote_to_global(sample_id: int, *, actor_id: int = 0) -> dict[str, Any]:
     return sample_to_dict(get_sample(global_id)) or {}
 
 
+def _discard_unreferenced_files(conn: Any, tokens: list[str], *, exclude_id: int) -> list[str]:
+    """Gate 19B：物理删除「仅被该样本引用」的磁盘源文件（含缩略图）。
+
+    严格安全校验：
+      · 只处理 `data:` 前缀（user/global/candidates 与 users/<uid>/ 存量目录），
+        `builtin:` 包内资源目录及 data_dir 之外的路径一律不碰；
+      · `resolve()` 后必须严格位于 data_dir 内部（防 .. / 符号链接穿越）；
+      · 其它 sample_assets 行仍引用同一物理路径时保留文件；
+      · 删除失败只忽略，不阻断数据库删除。
+    """
+    root = data_dir().resolve()
+    removed: list[str] = []
+    seen: set[Path] = set()
+    others: list[Any] = []
+    try:
+        others = conn.execute(
+            "SELECT id, file_path, thumb_path FROM sample_assets WHERE id != ?",
+            (int(exclude_id),)).fetchall()
+    except Exception:  # noqa: BLE001 - 引用查询失败时保守起见不删文件
+        return removed
+    referenced: set[Path] = set()
+    for row in others:
+        for key in (1, 2):
+            token = str(row[key] or "").strip()
+            if not token.startswith("data:"):
+                continue
+            try:
+                referenced.add(resolve_file_path(token).resolve())
+            except (ValueError, OSError):
+                continue
+    for token in tokens:
+        token = str(token or "").strip()
+        if not token.startswith("data:"):
+            continue
+        try:
+            resolved = resolve_file_path(token).resolve()
+        except (ValueError, OSError):
+            continue
+        if resolved in seen or not resolved.is_relative_to(root) or resolved == root:
+            continue
+        seen.add(resolved)
+        if resolved in referenced or not resolved.is_file():
+            continue
+        try:
+            resolved.unlink()
+            removed.append(str(resolved))
+        except OSError:
+            continue
+    return removed
+
+
+def _drop_counter_buffer(sample_id: int) -> None:
+    """Gate 19B：样本已删除 → 清掉内存里的待回写命中/失配计数。"""
+    with _counter_lock:
+        _counter_buffer.pop(int(sample_id), None)
+
+
 def delete_sample(sample_id: int) -> dict[str, Any]:
     record = get_sample(sample_id)
     if record is None:
         raise FileNotFoundError("样本不存在")
     if record["scope"] == "builtin":
         raise ValueError("内置样本不可删除；可上传全局样本覆盖")
-    try:
-        path = resolve_file_path(record["file_path"])
-        managed = samples_root().resolve()
-        if path.is_file() and path.is_relative_to(managed):
-            path.unlink(missing_ok=True)
-    except (OSError, ValueError):
-        pass
+    tokens = [str(record.get("file_path") or ""), str(record.get("thumb_path") or "")]
     with db.tx() as conn:
         conn.execute("DELETE FROM sample_assets WHERE id = ?", (int(sample_id),))
+        # Gate 19B：同步物理删除源文件，避免重启/同步扫描时被重新导入（僵尸样本复活）
+        _discard_unreferenced_files(conn, tokens, exclude_id=int(sample_id))
+    _drop_counter_buffer(int(sample_id))
     return sample_to_dict(record) or {}
 
 
@@ -1339,10 +1433,57 @@ def vlm_meta() -> dict[str, Any]:
     }
 
 
-def crops_meta() -> list[str]:
-    from ..farm_config import CROP_CHOICES, CUSTOM_CROP
+def active_crop_seed_choices() -> list[dict[str, Any]]:
+    """Gate 19B：「循环作物」唯一数据源 —— 样本字典里全部生效的 crop_seed 样本。
 
-    return [str(item["name"]) for item in CROP_CHOICES] + [str(CUSTOM_CROP)]
+    纳入 `status='active'` 且作用域为 `builtin` 或 `global` 的作物种子；同名去重时
+    `global` 覆盖 `builtin`；按 成熟时间(minutes) 升序 + 名称排序返回
+    `{name, minutes, source, sample_id}`。
+    """
+    from ..farm_core import crops as crops_mod
+
+    rows = db.q(
+        "SELECT id, name, scope, params_json FROM sample_assets"
+        " WHERE category = 'crop_seed' AND status = 'active'"
+        " AND scope IN ('builtin', 'global')"
+        " ORDER BY CASE scope WHEN 'builtin' THEN 0 ELSE 1 END, id")
+    by_name: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            params = json.loads(row.get("params_json") or "{}")
+        except (TypeError, ValueError):
+            params = {}
+        minutes = params.get("minutes") if isinstance(params, dict) else None
+        try:
+            minutes = int(minutes) if minutes not in (None, "") else None
+        except (TypeError, ValueError):
+            minutes = None
+        if minutes is None:
+            preset = crops_mod.PRESETS.get(name)
+            minutes = int(preset[0]) if preset else 60
+        # 按 builtin → global 顺序遍历，后者覆盖前者（全局覆盖内置）
+        by_name[name] = {
+            "name": name,
+            "minutes": max(1, min(1440, int(minutes))),
+            "source": str(row.get("scope") or "builtin"),
+            "sample_id": int(row["id"]),
+        }
+    items = list(by_name.values())
+    items.sort(key=lambda item: (int(item["minutes"]), str(item["name"])))
+    return items
+
+
+def crops_meta() -> list[str]:
+    """生效中的作物名列表（内置预设 + 样本字典已转正的全局作物；不再含「自定义作物」）。"""
+    from ..farm_core import crops as crops_mod
+
+    names = [str(item["name"]) for item in active_crop_seed_choices()]
+    if not names:
+        names = [str(name) for name in crops_mod.PRESETS]
+    return names
 
 
 # ================================================================ Gate 18B：自进化闭环桥接

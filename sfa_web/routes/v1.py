@@ -261,9 +261,10 @@ async def patch_config(request: Request, body: ConfigPatch):
 
 @router.get("/farm/schema")
 async def farm_schema(request: Request):
-    """作物清单与默认值：全部来自 main 分支 crops.PRESETS，不自己编。"""
-    return ok(crops=farm_config.all_crop_choices(), custom=farm_config.CUSTOM_CROP,
-              defaults=farm_config.DEFAULTS)
+    """Gate 19B：循环作物清单 = 样本字典全部生效的 crop_seed（内置 + 全局），不再有「自定义作物」。"""
+    response = ok(crops=farm_config.all_crop_choices(), defaults=farm_config.DEFAULTS)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.post("/farm/detect")
@@ -299,13 +300,15 @@ async def get_module_config(request: Request, module: str):
     record = config_store.get(device["id"], module, default)
     payload: dict[str, Any] = {"config": record.as_dict()}
     if module == "farm":
-        # 内置作物与默认成熟分钟数映射：App 端选作物时直接联动（无需再取 schema）
-        payload["crops"] = farm_config.all_crop_choices()
-        payload["crop_minutes"] = {
-            **farm_config.crop_minutes_map(),
-            **{item["name"]: int(item["minutes"]) for item in farm_config.extra_crop_choices()},
-        }
-    return ok(**payload)
+        # Gate 19B：作物清单与成熟时间统一来自样本字典（含管理员上传的全局作物）
+        choices = farm_config.all_crop_choices()
+        payload["crops"] = choices
+        payload["crop_minutes"] = {item["name"]: int(item["minutes"]) for item in choices}
+    response = ok(**payload)
+    if module == "farm":
+        # 新增/修改作物样本后切回自动种植页必须立即生效（禁用浏览器缓存）
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.put("/config/{module}")

@@ -232,7 +232,10 @@ def test_farm_custom_crop_input_editable_and_order_hint(client, helpers):
     js = _static("samples.js")
     assert "sample-seed-crop" in js and "SfaCalibrate.seed(name)" in js
     farm_js = _static("farm.js")
-    assert "syncCustomInput" in farm_js and "el.disabled = false" in farm_js
+    # Gate 19B：彻底移除「自定义作物」选项与隐藏 custom_name —— 循环作物统一来自样本字典，
+    # f-custom 输入框与其可编辑逻辑（syncCustomInput）一并退役
+    assert "customLabel" not in farm_js and "co.value = customLabel" not in farm_js
+    assert "syncCustomInput" not in farm_js
     assert "$('f-custom').disabled = !isCustom" not in farm_js
     assert "$('f-custom').disabled = (v.crop !== customLabel)" not in farm_js
     cal = _static("calibrate.js")

@@ -97,9 +97,11 @@ def test_normalize_clears_stale_custom_name_for_preset_crop():
                                             "custom_name": "芋泥毛绒绒"}) == "紫色听海铃"
     kwargs = farm_config.runner_kwargs(cfg)
     assert kwargs["crop_name"] == "紫色听海铃"
-    # 自定义作物模式保留自定义名
+    # Gate 19B：历史「自定义作物 + custom_name」平滑归一为普通作物名（custom_name 恒清空）
     custom = farm_config.normalize({"crop": "自定义作物", "custom_name": "芋泥毛绒绒"})
-    assert custom["custom_name"] == "芋泥毛绒绒"
+    assert custom["crop"] == "芋泥毛绒绒"
+    assert custom["custom_name"] == ""
+    assert farm_config.effective_crop_name(custom) == "芋泥毛绒绒"
     assert farm_config.runner_kwargs(custom)["crop_name"] == "芋泥毛绒绒"
     # 其他预设同样不受残留值影响
     for preset in ("黄色向日葵", "珊瑚星云球", "草莓毛绒绒"):
@@ -213,12 +215,12 @@ def test_farm_js_badge_and_save_follow_effective_crop():
     js = _static("farm.js")
     assert "function effectiveCropName(v)" in js
     assert "$('seed-state').textContent = effectiveCropName(v) || '请选择作物';" in js
-    assert "custom_name: chosen === customLabel ? customInput : ''," in js
+    # Gate 19B：彻底移除「自定义作物」选项与隐藏 custom_name，提交时恒为空串
+    assert "custom_name: ''," in js
+    assert "custom_label" not in js and "customLabel" not in js
     assert "custom_name: $('f-custom').value.trim()" not in js
     assert "if (!el) { return; }" in js
     assert "c.extra" in js and "样本字典" in js
-    # 只有自定义态才读取 f-custom 的值，预设态一律空串
-    assert "var customInput = $('f-custom') ? String($('f-custom').value || '').trim() : '';" in js
 
 
 def test_task_start_logs_target_crop_and_template_source():

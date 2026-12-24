@@ -6415,3 +6415,17 @@ textarea:focus, textarea:focus-visible,
 .auto-alt-link:hover { color: var(--label); }
 .auto-alt-link:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 #installerExeHint { margin: 0; }
+
+
+/* ================================================================ Gate 19B
+   样本字典列表：可滚动但隐藏原生滚动条（晴昼/暗夜一致）；成熟时间字段显隐（双主题 token） */
+.sample-cards {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sample-cards::-webkit-scrollbar {
+  display: none;
+}
+.settings-field[hidden] {
+  display: none;
+}

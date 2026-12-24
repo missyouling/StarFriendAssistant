@@ -147,6 +147,11 @@
       var thumb = item.image_url ? ('<img src="' + esc(item.image_url) + '" alt="' + esc(item.name) +
         '" loading="lazy">') : '<span class="hint">无图</span>';
       var meta = [];
+      var params = item.params || {};
+      // Gate 19B：作物种子展示样本字典里的成熟时间（params_json.minutes）
+      if (item.category === 'crop_seed' && params.minutes != null && params.minutes !== '') {
+        meta.push('成熟 ' + params.minutes + ' 分钟');
+      }
       if (item.width && item.height) { meta.push(item.width + '×' + item.height); }
       if (item.ref_width && item.ref_height) { meta.push('基准 ' + item.ref_width + '×' + item.ref_height); }
       meta.push('ROI ' + roiText(item));
@@ -182,6 +187,25 @@
         actions +
       '</div>';
     }).join('');
+  }
+
+  /* Gate 19B：只有「作物种子」样本需要「成熟时间（分钟）」，存 params_json.minutes */
+  function toggleMinutesFields() {
+    var detailCat = $('sampleDetailCategory') ? $('sampleDetailCategory').value : '';
+    if ($('sampleDetailMinutesField')) {
+      $('sampleDetailMinutesField').hidden = String(detailCat || '') !== 'crop_seed';
+    }
+    var uploadCat = $('sampleUploadCategory') ? $('sampleUploadCategory').value : 'crop_seed';
+    if ($('sampleUploadMinutesField')) {
+      $('sampleUploadMinutesField').hidden = String(uploadCat || '') !== 'crop_seed';
+    }
+  }
+
+  function readMinutes(inputId) {
+    var raw = ($(inputId) && $(inputId).value || '').trim();
+    var value = parseInt(raw, 10);
+    if (!raw || isNaN(value) || value < 1 || value > 1440) { return 0; }
+    return value;
   }
 
   /* ---------------------------------------------------------------- 详情弹窗 */
@@ -229,6 +253,12 @@
     if ($('sampleDetailThreshold')) {
       $('sampleDetailThreshold').value = sample.threshold == null ? '' : String(sample.threshold);
     }
+    var detailParams = sample.params || {};
+    if ($('sampleDetailMinutes')) {
+      $('sampleDetailMinutes').value = (detailParams.minutes != null && detailParams.minutes !== '')
+        ? String(detailParams.minutes) : '60';
+    }
+    toggleMinutesFields();
     if ($('sampleDetailRoi')) { $('sampleDetailRoi').value = (sample.roi && sample.roi.length) ? JSON.stringify(sample.roi) : ''; }
     if ($('sampleDetailNote')) { $('sampleDetailNote').value = sample.note || ''; }
     var promote = $('btnSamplePromote');
@@ -271,6 +301,17 @@
       note: ($('sampleDetailNote') && $('sampleDetailNote').value || '').trim()
     };
     var sample = state.detailSample;
+    var detailCategory = String(payload.category || (sample && sample.category) || '');
+    if (detailCategory === 'crop_seed') {
+      var detailMinutes = readMinutes('sampleDetailMinutes');
+      if (!detailMinutes) {
+        setHint('sampleDetailHint', '成熟时间请输入 1～1440 之间的整数（分钟）', 'err');
+        return;
+      }
+      var merged = Object.assign({}, (sample && sample.params) || {});
+      merged.minutes = detailMinutes;
+      payload.params = merged;
+    }
     if (sample && sample.scope === 'builtin') {
       delete payload.name;
       delete payload.category;
@@ -390,6 +431,8 @@
     if ($('sampleUploadRoi')) { $('sampleUploadRoi').value = ''; }
     if ($('sampleUploadScope')) { $('sampleUploadScope').value = 'global'; }
     if ($('sampleUploadOwnerField')) { $('sampleUploadOwnerField').hidden = true; }
+    if ($('sampleUploadMinutes')) { $('sampleUploadMinutes').value = '60'; }
+    toggleMinutesFields();
     if ($('sampleUploadFile')) { $('sampleUploadFile').value = ''; }
     if ($('sampleUploadPreview')) {
       $('sampleUploadPreview').innerHTML = '<span class="hint">尚未选择图片</span>';
@@ -409,14 +452,25 @@
       if (!owner) { setHint('sampleUploadHint', '用户私有样本需要填写所属用户 ID', 'err'); return; }
     }
     var thresholdRaw = ($('sampleUploadThreshold') && $('sampleUploadThreshold').value || '').trim();
+    var category = $('sampleUploadCategory') ? $('sampleUploadCategory').value : 'crop_seed';
+    var params = {};
+    if (String(category || '') === 'crop_seed') {
+      var minutes = readMinutes('sampleUploadMinutes');
+      if (!minutes) {
+        setHint('sampleUploadHint', '成熟时间请输入 1～1440 之间的整数（分钟）', 'err');
+        return;
+      }
+      params.minutes = minutes;
+    }
     var payload = {
       name: name,
-      category: $('sampleUploadCategory') ? $('sampleUploadCategory').value : 'crop_seed',
+      category: category,
       scope: scope,
       owner_user_id: owner,
       threshold: thresholdRaw === '' ? null : Number(thresholdRaw),
       roi_json: ($('sampleUploadRoi') && $('sampleUploadRoi').value || '').trim(),
       note: ($('sampleUploadNote') && $('sampleUploadNote').value || '').trim(),
+      params: params,
       image_base64: state.uploadImage,
       source: 'manual'
     };
@@ -651,6 +705,10 @@
         }
       });
     }
+    ['sampleDetailCategory', 'sampleUploadCategory'].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.addEventListener('change', toggleMinutesFields); }
+    });
     if ($('btnSampleUpload')) { $('btnSampleUpload').addEventListener('click', openUpload); }
     if ($('sampleUploadClose')) { $('sampleUploadClose').addEventListener('click', function () { $('sampleUploadModal').hidden = true; }); }
     if ($('btnSampleUploadCancel')) { $('btnSampleUploadCancel').addEventListener('click', function () { $('sampleUploadModal').hidden = true; }); }
