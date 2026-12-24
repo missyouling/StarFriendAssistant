@@ -413,13 +413,15 @@ def test_logged_in_zip_download_embeds_ten_minute_helper_config(env, client, hel
 def test_onboarding_page_exposes_oneclick_card_and_collapsed_manual(client, helpers):
     _register(client, helpers, "g18d-ui@example.com")
     body = client.get("/app/onboarding").text
-    for token in ('id="autoInstallCard"', 'id="btnInstallZip"',
-                  'href="/api/v1/tools/install-helper.zip"',
-                  "下载一键安装包（已内置 10 分钟接入码）",
+    for token in ('id="autoInstallCard"', 'id="btnInstallExe"',
+                  'href="/api/v1/tools/install-helper.exe"',
+                  "下载一键安装程序（Windows 64位 .exe）",
+                  'id="btnInstallZip"', 'href="/api/v1/tools/install-helper.zip"',
+                  "杀软拦截或需要备用版？下载批处理工具包（.zip）",
                   'id="btnGenCode"', "单独生成 / 复制接入码",
                   'id="helperCodeRow"', 'id="helperCodeValue"',
                   'id="helperCodeCountdown"', 'id="btnCopyCode"',
-                  "一键自动签发并安装", "一键安装星空助手.bat",
+                  "一键自动签发并安装",
                   'id="manualUdidFold"', "手动提交 UDID（高级 / 备用）"):
         assert token in body, f"向导页缺少 {token}"
     # 手动区默认收起（details 不带 open），保留原手动功能

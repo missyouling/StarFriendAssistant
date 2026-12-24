@@ -13,7 +13,10 @@
      data-app-available="{{ '1' if app_available else '0' }}"
      data-allowed-channel="{{ allowed_channel or 'any' }}"
      data-show-channel-a="{{ '1' if show_channel_a else '0' }}"
-     data-show-channel-b="{{ '1' if show_channel_b else '0' }}">
+     data-show-channel-b="{{ '1' if show_channel_b else '0' }}"
+     data-installer-exe-available="{{ '1' if installer_exe_available else '0' }}"
+     data-installer-exe-size="{{ installer_exe_size }}"
+     data-installer-exe-sha256="{{ installer_exe_sha256 }}">
 
   {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡）
      Gate 12A：外层 panel 不再裁切悬停气泡（overflow visible + 抬升层级） #}
@@ -121,14 +124,17 @@
           <span class="auto-sub">全程约 1~3 分钟，无需手动复制 UDID</span>
         </div>
         <ol class="auto-steps">
-          <li><b>下载工具包并解压</b><span>登录态下载会自动内置一个 10 分钟有效的接入码</span></li>
-          <li><b>双击「一键安装星空助手.bat」</b><span>按菜单选择 USB 或无线调试，自动读取 64 位 UDID 并提交</span></li>
-          <li><b>自动签发、下载并侧载安装</b><span>脚本实时轮询签发进度、校验 SHA256 后自动安装到手机</span></li>
+          <li><b>下载并双击「星空助手一键安装_接入码.exe」</b><span>无需解压；登录态下载的文件名已内置 10 分钟接入码，打开即自动识别</span></li>
+          <li><b>选择 USB 调试或无线调试连接手机</b><span>程序自动读取 64 位 UDID 并提交云端自动签发</span></li>
+          <li><b>自动签发、下载并侧载安装</b><span>实时轮询签发进度、校验 SHA256 后自动安装到手机，扫码即用</span></li>
         </ol>
         <div class="auto-actions">
-          <a class="btn primary-solid" href="/api/v1/tools/install-helper.zip" id="btnInstallZip" download>下载一键安装包（已内置 10 分钟接入码）</a>
+          <a class="btn primary-solid" href="/api/v1/tools/install-helper.exe" id="btnInstallExe" download>下载一键安装程序（Windows 64位 .exe）</a>
           <button class="btn ghost" type="button" id="btnGenCode">单独生成 / 复制接入码</button>
         </div>
+        <p class="auto-tip" id="installerExeTip">首次运行若弹出「Windows 已保护你的电脑」蓝框，点击「更多信息 → 仍要运行」即可。文件名已内置 10 分钟接入码，双击即用。</p>
+        <p class="auto-alt"><a class="auto-alt-link" href="/api/v1/tools/install-helper.zip" id="btnInstallZip" download>杀软拦截或需要备用版？下载批处理工具包（.zip）</a></p>
+        <div class="hint" id="installerExeHint" hidden></div>
         <div class="helper-code-row" id="helperCodeRow" hidden>
           <span class="helper-code-label">接入码</span>
           <code class="helper-code mono" id="helperCodeValue">----</code>

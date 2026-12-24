@@ -276,6 +276,19 @@
     });
   }
 
+  /* ---------------------------------------------------------------- Gate 19A：Windows .exe 安装器入口 */
+  var btnInstallExe = $('btnInstallExe');
+  var installerExeHint = $('installerExeHint');
+  var exeAvailable = root ? root.getAttribute('data-installer-exe-available') !== '0' : true;
+  if (btnInstallExe && !exeAvailable) {
+    btnInstallExe.classList.add('is-disabled');
+    btnInstallExe.setAttribute('aria-disabled', 'true');
+    btnInstallExe.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      setHint(installerExeHint, 'Windows 一键安装程序暂未发布，请先下载批处理工具包（.zip）', 'err');
+    });
+  }
+
   /* ---------------------------------------------------------------- Gate 18D：一键安装接入码 */
   var btnGenCode = $('btnGenCode');
   var helperCodeRow = $('helperCodeRow');

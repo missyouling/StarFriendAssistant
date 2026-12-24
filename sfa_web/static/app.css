@@ -6395,3 +6395,23 @@ textarea:focus, textarea:focus-visible,
 .manual-fold > summary:hover { color: var(--label); }
 .manual-fold > summary:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 2px; }
 .manual-fold-body { padding-bottom: var(--s2); }
+
+
+/* ================================================================ Gate 19A
+   连接向导：Windows .exe 主按钮 + SmartScreen 提示 + .zip 备用链接（双主题 token） */
+.auto-tip {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-field);
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-left: 2px solid var(--accent);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--label-secondary);
+}
+.auto-alt { margin: 0; font-size: 12px; }
+.auto-alt-link { color: var(--label-secondary); text-decoration: underline; text-underline-offset: 2px; }
+.auto-alt-link:hover { color: var(--label); }
+.auto-alt-link:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
+#installerExeHint { margin: 0; }

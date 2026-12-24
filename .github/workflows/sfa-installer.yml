@@ -1,0 +1,105 @@
+name: sfa-installer build
+
+# Gate 19A：Windows 单文件安装器官方构建（Wails v2 / windows-latest）。
+# 仅在 sfa_installer 变更、手动触发或推送 installer-v* tag 时运行。
+on:
+  push:
+    branches: ["sfa-harmony"]
+    paths: ["sfa_installer/**", ".github/workflows/sfa-installer.yml"]
+    tags: ["installer-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sfa-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+          cache-dependency-path: sfa_installer/go.sum
+
+      - name: 准备 MinGW-w64（Wails 需要 CGO）
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+            $candidates = @("C:\ProgramData\mingw64\mingw64\bin", "C:\ProgramData\mingw64\bin", "C:\mingw64\bin", "C:\tools\mingw64\bin")
+            foreach ($p in $candidates) {
+              if (Test-Path $p) {
+                Add-Content -Path $env:GITHUB_PATH -Value $p
+                $env:Path = "$p;$env:Path"
+              }
+            }
+          }
+          gcc --version
+
+      - name: 安装 Wails v2 CLI
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+          $bin = Join-Path (go env GOPATH) "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $env:Path = "$bin;$env:Path"
+          wails version
+
+      - name: Go 单元测试
+        working-directory: sfa_installer
+        shell: pwsh
+        run: go test ./... -v
+
+      - name: 构建单文件安装器（不加 UPX）
+        working-directory: sfa_installer
+        shell: pwsh
+        run: |
+          wails build -platform windows/amd64 -ldflags "-s -w"
+          $exe = "build\bin\sfa-installer-windows-amd64.exe"
+          if (-not (Test-Path $exe)) { throw "未生成 $exe" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe "dist\sfa-installer-windows-amd64.exe" -Force
+
+      - name: 自检与 SHA256SUMS
+        working-directory: sfa_installer
+        shell: pwsh
+        run: |
+          $exe = "dist\sfa-installer-windows-amd64.exe"
+          & $exe -selftest | Out-Host
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLower()
+          $size = (Get-Item $exe).Length
+          "$hash  sfa-installer-windows-amd64.exe" | Out-File -FilePath "dist\SHA256SUMS.txt" -Encoding ascii
+          Write-Host "size=$size sha256=$hash"
+          "### 星空助手安装器构建产物`n- 文件：sfa-installer-windows-amd64.exe`n- 大小：$size 字节`n- SHA256：``$hash``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: 上传 Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfa-installer-windows-amd64
+          path: |
+            sfa_installer/dist/sfa-installer-windows-amd64.exe
+            sfa_installer/dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: 发布 GitHub Release（仅 installer-v* tag）
+        if: startsWith(github.ref, 'refs/tags/installer-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "星空助手安装器 ${{ github.ref_name }}（Windows x64）"
+          body: |
+            ## 星空助手安装器 ${{ github.ref_name }}（Windows x64）
+
+            - 单文件绿色版，无需安装；首次运行若弹出「Windows 已保护你的电脑」蓝框，请点「更多信息 → 仍要运行」。
+            - 从网页「连接向导」下载时会自动把 10 分钟接入码写入文件名（`星空助手一键安装_XXXX-XXXX-XXXX.exe`），双击即用。
+            - 支持 USB 调试（推荐）与无线调试两种连接方式；SHA256 见 `SHA256SUMS.txt`。
+          files: |
+            sfa_installer/dist/sfa-installer-windows-amd64.exe
+            sfa_installer/dist/SHA256SUMS.txt
+          generate_release_notes: false

@@ -217,6 +217,10 @@ async def onboarding_page(request: Request):
         default_channel = (
             channel if channel in {"app", "frp"} else "app"
         ) if app_available else "frp"
+    # Gate 19A：Windows 单文件安装器元信息（只读；缺失时前端优雅提示改用 .zip）
+    from .. import installer_release
+
+    exe_meta = installer_release.exe_info()
     # Gate 11A：通道 A UDID 签发状态机门禁
     ready, udid_state, udid_message = agc_signing.download_ready(int(user["id"]))
     sign_row = db.q1(
@@ -230,6 +234,9 @@ async def onboarding_page(request: Request):
         udid_value=str((sign_row or {}).get("udid") or ""),
         agc_configured=agc_configured,
         app_available=app_available,
+        installer_exe_available=bool(exe_meta.get("available")),
+        installer_exe_size=int(exe_meta.get("size") or 0),
+        installer_exe_sha256=str(exe_meta.get("sha256") or ""),
         frp_helper_url=helper_url,
         frp_qr_svg=qr.svg(helper_url) if helper_url else "",
         bound=bound,

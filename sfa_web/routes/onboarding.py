@@ -9,10 +9,11 @@
 """
 from __future__ import annotations
 
+import urllib.parse
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import (
@@ -20,6 +21,7 @@ from .. import (
     channels,
     db,
     frp_toml,
+    installer_release,
     security,
     system_settings,
     tunnel,
@@ -64,6 +66,47 @@ async def udid_helper_zip(request: Request):
 async def install_helper_zip(request: Request):
     """Gate 18D：别名入口，与 udid-helper.zip 同一份最新工具包（no-store）。"""
     return _helper_zip_response(request)
+
+
+@router.get("/tools/install-helper.exe")
+async def install_helper_exe(request: Request):
+    """Gate 19A：下载 Windows 单文件绿色安装器（二进制字节零修改，SHA256 恒定）。
+
+    - 固定路径 `<data_dir>/tools/sfa-installer-windows-amd64.exe`（可用 SFA_INSTALLER_EXE 覆盖）；
+    - 登录态：动态生成 10 分钟接入码写入文件名（`星空助手一键安装_<CODE>.exe`），
+      响应头带 X-File-SHA256 与 Cache-Control: no-store；
+    - 未登录：仍可下载原名 `星空助手一键安装.exe`，启动后手动粘贴接入码；
+    - 文件尚未放置：返回友好 404 JSON 并指引 .zip 备用包。
+    """
+    meta = installer_release.exe_info()
+    if not meta["available"]:
+        return JSONResponse(
+            {"ok": False,
+             "msg": "Windows 一键安装程序暂未发布，可先下载批处理工具包（.zip）使用",
+             "fallback": "/api/v1/tools/install-helper.zip"},
+            status_code=404,
+        )
+    from .install_helper import issue_for_download
+
+    code, _api_base = issue_for_download(request, "install_helper.exe_download")
+    if code:
+        ascii_name = f"sfa-installer-{code}.exe"
+        utf8_name = f"星空助手一键安装_{code}.exe"
+    else:
+        ascii_name = "sfa-installer.exe"
+        utf8_name = "星空助手一键安装.exe"
+    disposition = (f'attachment; filename="{ascii_name}"; '
+                   f"filename*=UTF-8''{urllib.parse.quote(utf8_name)}")
+    return FileResponse(
+        path=str(meta["path"]),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": disposition,
+            "Cache-Control": "no-store",
+            "X-File-SHA256": str(meta["sha256"]),
+            "X-File-Size": str(int(meta["size"])),
+        },
+    )
 
 
 @router.get("/onboarding/install-bat")

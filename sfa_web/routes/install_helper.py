@@ -260,13 +260,18 @@ async def helper_download(request: Request, request_id: int):
     )
 
 
-def helper_zip_payload(request: Request) -> tuple[str, str]:
-    """登录态下载工具包时即时签发接入码；未登录返回空串（脚本改用手动粘贴）。"""
+def issue_for_download(request: Request, event: str) -> tuple[str, str]:
+    """Gate 19A：登录态下载安装器/工具包时即时签发 10 分钟接入码；未登录返回空串。"""
     user = deps.current_user(request)
     api_base = str(getattr(config.get(), "public_url", "") or request.base_url).rstrip("/")
     if user is None:
         return "", api_base
     record = install_helper.issue_token(int(user["id"]))
-    db.audit("install_helper.zip_token", actor_type="user", actor_id=int(user["id"]),
+    db.audit(event, actor_type="user", actor_id=int(user["id"]),
              detail=f"ttl={record['expires_in']}s", ip=security.client_ip(request))
     return str(record["code"]), api_base
+
+
+def helper_zip_payload(request: Request) -> tuple[str, str]:
+    """登录态下载工具包时即时签发接入码；未登录返回空串（脚本改用手动粘贴）。"""
+    return issue_for_download(request, "install_helper.zip_token")
