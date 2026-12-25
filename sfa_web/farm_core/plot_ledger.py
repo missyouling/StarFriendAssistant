@@ -38,6 +38,13 @@ SEEDLING_PLANT_MAX = 0.28     # 小苗前景占比上限（再大归入 growing�
 # 绝不以「全盘相对离群或中位数」判空地（16/20 块同为成熟金花时多数派会被当成空地基准）
 BRIGHT_CROWN_MIN = 0.05       # 高亮高饱和花冠（金黄/亮橙/粉/蓝）像素占比 ≥5% → 有作物
 STRONG_EDGE_MIN = 0.22        # 强边缘纹理（花冠/叶片）占比 ≥22% → 有作物
+# Gate 20B-Hotfix：高亮低饱和白花冠（白色初心蕊等白/浅色成熟大花）判据 ——
+# white_crown_ratio（V≥195 & S≤80 像素占比）+ crown_area_ratio（冠幅）达标且边缘纹理
+# 明显（白花苞冠幅虽大但纹理弱/边缘低，不误判成熟）。
+WHITE_CROWN_MATURE_MIN = 0.22
+WHITE_CROWN_EDGE_MIN = 0.075
+# Gate 20B-Hotfix：同一时间窗口（±120 秒）的读数复用既有 batch_id，遏制批次数膨胀。
+BATCH_MERGE_WINDOW_SECONDS = 120
 
 
 def ledger_dir(data_dir: Any, user_id: Any) -> Path:
@@ -273,13 +280,105 @@ class PlotLedger:
         return items
 
     def next_maturity_deadline(self, now: int | None = None) -> int | None:
-        """最小堆语义：所有 growing/seedling 批次中最早的 maturity_at（无则 None）。"""
+        """最小堆语义：只采纳 maturity_at > now 的未来时间戳（僵尸过期值一律忽略）。"""
+        stamp = int(now if now is not None else time.time())
         deadlines = [int(batch.get("maturity_at") or 0) for batch in self.batches
                      if str(batch.get("state") or "growing") in ACTIVE_BATCH_STATES
-                     and int(batch.get("maturity_at") or 0) > 0]
+                     and int(batch.get("maturity_at") or 0) > stamp]
         if not deadlines:
             return None
         return min(deadlines)
+
+    def prune_expired_timestamps(self, now: int | None = None) -> dict[str, list[str]]:
+        """Gate 20B-Hotfix：清理僵尸过期时间戳（maturity_at <= now 一律清空），并回收空批次。
+
+        槽位 maturity_at 清为 None、批次 maturity_at 清为 0，绝不允许 -20355s 类过期值
+        继续参与调度或覆盖本轮实测倒计时；被清空的空批次一并移除，遏制批次数膨胀。
+        """
+        stamp = int(now if now is not None else time.time())
+        cleared_slots: list[str] = []
+        cleared_batches: list[str] = []
+        for key, slot in self.slots.items():
+            if not isinstance(slot, dict):
+                continue
+            raw = slot.get("maturity_at")
+            if raw is None:
+                continue
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 0 and value <= stamp:
+                slot["maturity_at"] = None
+                cleared_slots.append(key)
+        keep: list[dict[str, Any]] = []
+        for batch in self.batches:
+            raw = batch.get("maturity_at")
+            try:
+                value = float(raw or 0)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 0 and value <= stamp:
+                cleared_batches.append(str(batch.get("batch_id") or ""))
+                if str(batch.get("state") or "growing") in ACTIVE_BATCH_STATES:
+                    # 过期活跃批次直接剔除（格子槽位保留，下一轮重新读秒），避免僵尸批次占位
+                    continue
+                batch["maturity_at"] = 0
+            keep.append(batch)
+        self.batches = keep
+        if cleared_slots or cleared_batches:
+            self.updated_at = stamp
+        self.cleanup_batches()
+        return {"slots": sorted(cleared_slots, key=_cell_sort), "batches": cleared_batches}
+
+    def cleanup_batches(self) -> list[str]:
+        """Gate 20B-Hotfix：移除无格子的空批次（状态统一为 empty 的僵尸批次），遏制批次数膨胀。"""
+        removed: list[str] = []
+        keep: list[dict[str, Any]] = []
+        for batch in self.batches:
+            cells = [key for key in (batch.get("cells") or []) if key]
+            if not cells:
+                removed.append(str(batch.get("batch_id") or ""))
+                continue
+            batch["cells"] = cells
+            keep.append(batch)
+        self.batches = keep
+        return removed
+
+    def _detach_cells(self, keys: Iterable[Any], keep_batch_id: str) -> None:
+        """把已被新批次接管的格子从其它批次的 cells 中摘除，避免同一格属于多批。"""
+        moved = {_cell_key(key) for key in keys if _cell_key(key)}
+        if not moved:
+            return
+        for batch in self.batches:
+            if str(batch.get("batch_id") or "") == str(keep_batch_id or ""):
+                continue
+            cells = list(batch.get("cells") or [])
+            remaining = [key for key in cells if key not in moved]
+            if remaining != cells:
+                batch["cells"] = remaining
+                if not remaining:
+                    batch["state"] = "empty"
+
+    def _nearby_batch(self, crop: str, maturity_at: int, *,
+                      states: Iterable[str] = ACTIVE_BATCH_STATES,
+                      window: int = BATCH_MERGE_WINDOW_SECONDS) -> dict[str, Any] | None:
+        """Gate 20B-Hotfix：查找同一时间窗口（±window 秒）内的既有批次（复用 batch_id）。"""
+        wanted = set(states)
+        target = int(maturity_at)
+        for batch in self.batches:
+            if str(batch.get("state") or "growing") not in wanted:
+                continue
+            batch_crop = str(batch.get("crop") or "")
+            if crop and batch_crop and batch_crop != crop:
+                continue
+            try:
+                other = int(batch.get("maturity_at") or 0)
+            except (TypeError, ValueError):
+                continue
+            if other > 0 and abs(other - target) <= int(window):
+                return batch
+        return None
 
     def mature_cells(self) -> list[str]:
         return sorted((key for key, slot in self.slots.items() if slot.get("state") == "mature"),
@@ -350,12 +449,22 @@ class PlotLedger:
             return None
         if state == "mature":
             maturity_at = stamp
-            batch_id = make_batch_id(crop, maturity_at, stamp)
+            # Gate 20B-Hotfix：±120 秒窗口内复用既有 mature 批次，避免每次读秒产生新批次
+            nearby = self._nearby_batch(crop, maturity_at, states=("mature",))
+            if nearby is not None and nearby.get("batch_id"):
+                batch_id = str(nearby.get("batch_id"))
+                merged = sorted(set(nearby.get("cells") or []) | set(keys), key=_cell_sort)
+            else:
+                batch_id = make_batch_id(crop, maturity_at, stamp)
+                merged = keys
+            self._detach_cells(keys, batch_id)
             for key in keys:
                 self.set_slot(key, "mature", crop=crop, planted_at=0, maturity_at=maturity_at,
                               batch_id=batch_id, source="probe", now=stamp)
-            return self.upsert_batch(batch_id, crop=crop, cells=keys, planted_at=0,
-                                     maturity_at=maturity_at, state="mature", now=stamp)
+            record = self.upsert_batch(batch_id, crop=crop, cells=merged, planted_at=0,
+                                       maturity_at=maturity_at, state="mature", now=stamp)
+            self.cleanup_batches()
+            return record
         # growing / seedling
         remaining = None if remaining_seconds is None else max(0.0, float(remaining_seconds))
         if remaining is None:
@@ -369,12 +478,22 @@ class PlotLedger:
             return None
         maturity_at = stamp + int(round(remaining))
         planted_at = maturity_at - max(60, int(round(float(total_minutes or 0) * 60)))
-        batch_id = make_batch_id(crop, maturity_at, planted_at)
+        # Gate 20B-Hotfix：同一时间窗口（±120 秒）的读数复用既有 batch_id，遏制批次数膨胀
+        nearby = self._nearby_batch(crop, maturity_at)
+        if nearby is not None and nearby.get("batch_id"):
+            batch_id = str(nearby.get("batch_id"))
+            merged = sorted(set(nearby.get("cells") or []) | set(keys), key=_cell_sort)
+        else:
+            batch_id = make_batch_id(crop, maturity_at, planted_at)
+            merged = keys
+        self._detach_cells(keys, batch_id)
         for key in keys:
             self.set_slot(key, state, crop=crop, planted_at=planted_at, maturity_at=maturity_at,
                           batch_id=batch_id, source="probe", now=stamp)
-        return self.upsert_batch(batch_id, crop=crop, cells=keys, planted_at=planted_at,
-                                 maturity_at=maturity_at, state=state, now=stamp)
+        record = self.upsert_batch(batch_id, crop=crop, cells=merged, planted_at=planted_at,
+                                   maturity_at=maturity_at, state=state, now=stamp)
+        self.cleanup_batches()
+        return record
 
 
 # ================================================================ 单帧视觉分群
@@ -392,11 +511,19 @@ def classify_visual_feature(feature: dict[str, Any] | None) -> str:
         bright = float(data.get("bright_fraction", 0.0) or 0.0)
         red = float(data.get("red_fraction", 0.0) or 0.0)
         edge = float(data.get("edge_density", 0.0) or 0.0)
+        white_crown = float(data.get("white_crown_ratio", 0.0) or 0.0)
+        crown = float(data.get("crown_area_ratio", 0.0) or 0.0)
     except (TypeError, ValueError):
         return "unknown"
     # Gate 18C-Hotfix：绝对视觉证据优先 —— 成熟金花/亮橙花冠（高亮+高饱和）、深红幼苗、
     # 强边缘纹理一律判为「有作物」，绝不判成空地（避免 16/20 块成熟金花被多数派当空土）。
     if flower >= MATURE_FLOWER_MIN or bright >= MATURE_FLOWER_MIN:
+        return "mature"
+    # Gate 20B-Hotfix：高亮低饱和白花冠（白色/浅色成熟大花）→ mature 候选；
+    # 需同时满足白花冠占比、冠幅与边缘纹理（白花苞边缘弱，不会误判成熟）。
+    if (white_crown >= WHITE_CROWN_MATURE_MIN
+            and crown >= WHITE_CROWN_MATURE_MIN
+            and edge >= WHITE_CROWN_EDGE_MIN):
         return "mature"
     if plant <= EMPTY_PLANT_MAX:
         if bright >= BRIGHT_CROWN_MIN or red >= EMPTY_PLANT_MAX or edge >= STRONG_EDGE_MIN:

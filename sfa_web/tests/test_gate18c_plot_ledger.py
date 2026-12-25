@@ -43,7 +43,7 @@ def test_ledger_atomic_persist_and_corrupt_rebuild(env, tmp_path):
     reopened = pl.PlotLedger(path, "fp123")
     assert set(reopened.slots) == set(cells)
     assert reopened.slots["0,0"]["maturity_at"] == 1600
-    assert reopened.next_maturity_deadline() == 1600
+    assert reopened.next_maturity_deadline(now=1000) == 1600
     assert reopened.grid_fingerprint == "fp123"
 
     # 损坏 JSON 自动重建（不抛异常）
@@ -74,7 +74,7 @@ def test_grid_expand_16_to_20_keeps_existing_timeline(env, tmp_path):
     for key in old_cells[:4]:
         assert expanded.slots[key]["maturity_at"] == 900
         assert expanded.slots[key]["batch_id"] == "batch-old"
-    assert expanded.next_maturity_deadline() == 900
+    assert expanded.next_maturity_deadline(now=200) == 900
     assert [b["batch_id"] for b in expanded.active_batches()] == ["batch-old"]
     assert expanded.grid_fingerprint == "ident-new"
     # 新增格若带视觉状态则直接登记为对应状态
@@ -99,14 +99,15 @@ def test_min_heap_next_maturity_deadline_and_views(env, tmp_path):
 
     # 最小堆永远返回 growing/seedling 批次中的最早 maturity_at（忽略 mature/empty 批次）
     assert ledger.next_maturity_deadline(now=1000) == 1100
-    assert ledger.next_maturity_deadline(now=2000) == 1100
+    # Gate 20B-Hotfix：只采纳 maturity_at > now 的未来时间戳（过去的僵尸值一律忽略）
+    assert ledger.next_maturity_deadline(now=2000) is None
     assert [b["batch_id"] for b in ledger.active_batches()] == ["b", "a"]
     assert ledger.mature_cells() == ["0,2"]
     assert ledger.empty_cells() == ["0,3"]
     assert sorted(ledger.growing_cells()) == ["0,0", "0,1"]
     # 收掉最早批次后，堆顶自动变为下一批
     ledger.mark_harvested(["0,1"], now=1100)
-    assert ledger.next_maturity_deadline() == 1300
+    assert ledger.next_maturity_deadline(now=1100) == 1300
     assert ledger.batch_for_cell("0,1") is None
     assert [b["state"] for b in ledger.batches if b["batch_id"] == "b"] == ["empty"]
 
@@ -197,7 +198,7 @@ def test_scenario_split_batches_10_plus_10_and_convergence(env, tmp_path):
     assert len(plan["probe_cells"]) == 2  # 每群仅 1 个代表格，不盲扫 20 格
     ledger.mark_harvested(plan["harvest_cells"], now=1600)
     assert sorted(ledger.empty_cells()) == sorted(cells[:10])
-    assert ledger.next_maturity_deadline() == 1900
+    assert ledger.next_maturity_deadline(now=1600) == 1900
 
     # 剩余批次 300 秒后成熟（≤15 分钟）→ 齐步收敛：暂不零散补种
     plan_after = pl.plan_cycle(ledger, [{"state": "empty", "cells": cells[:10]},
@@ -218,7 +219,7 @@ def test_scenario_split_batches_10_plus_10_and_convergence(env, tmp_path):
     assert len(ledger.empty_cells()) == 20
     unified = ledger.mark_replanted(cells, crop="黄色时光珀", total_minutes=10, now=1900)
     assert unified["maturity_at"] == 2500 and len(unified["cells"]) == 20
-    assert len(ledger.active_batches()) == 1 and ledger.next_maturity_deadline() == 2500
+    assert len(ledger.active_batches()) == 1 and ledger.next_maturity_deadline(now=1900) == 2500
 
 
 def test_scenario_forced_ripen_5_of_20_harvests_only_5(env, tmp_path):

@@ -439,6 +439,11 @@ PLOT_CANOPY_TOP = 34
 PLOT_CANOPY_BOTTOM = 12
 PLOT_CANOPY_HALF_W = 22
 PLOT_CANOPY_INSET = 2
+# Gate 20B-Hotfix：高亮低饱和白花冠（白色初心蕊等白/浅色成熟大花）——
+# 花冠 ROI 内 V≥195 & S≤80 的明亮白色像素记为 white_crown；其占比与冠幅/边缘共同判成熟，
+# 避免白色高亮花因饱和度低被漏判为普通未熟（白花苞冠幅虽大但边缘纹理弱，不误判）。
+PLOT_WHITE_CROWN_MIN_VALUE = 195
+PLOT_WHITE_CROWN_MAX_SAT = 80
 
 
 def plot_visual_feature(frame, point):
@@ -447,10 +452,14 @@ def plot_visual_feature(frame, point):
     返回 plant_fraction / flower_fraction / bright_fraction / red_fraction /
     soil_fraction / edge_density 以及各色系占比；所有判据都是绝对色彩/纹理阈值，
     不做全盘中位数或离群比较（防止多数派成熟花被当成空地基准）。
+    Gate 20B-Hotfix 追加白花/浅色成熟花冠与颜色分群特征：white_crown_ratio、
+    bright_crown_ratio、crown_area_ratio、mean_hue、mean_sat。
     """
     blank = {"plant_fraction": 0.0, "flower_fraction": 0.0, "bright_fraction": 0.0,
              "red_fraction": 0.0, "soil_fraction": 0.0, "edge_density": 0.0,
-             "green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0}
+             "green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0,
+             "white_crown_ratio": 0.0, "bright_crown_ratio": 0.0,
+             "crown_area_ratio": 0.0, "mean_hue": 0.0, "mean_sat": 0.0}
     try:
         x, y = int(point[0]), int(point[1])
     except (TypeError, ValueError, IndexError):
@@ -478,12 +487,21 @@ def plot_visual_feature(frame, point):
     red = ((hue <= 9) | (hue >= 168)) & (saturation >= PLOT_RED_MIN_SAT) & (value >= PLOT_RED_MIN_VALUE)
     # 高亮高饱和花冠（金黄/亮橙/粉/蓝/白）：泥土高光被洗白后饱和度掉到 185 以下，不命中
     bright = (saturation >= PLOT_CROWN_MIN_SAT) & (value >= PLOT_CROWN_MIN_VALUE)
-    crop = green | purple | white | red | bright
+    # 高亮低饱和白花冠（白色/浅色成熟大花）
+    white_crown = ((value >= PLOT_WHITE_CROWN_MIN_VALUE)
+                   & (saturation <= PLOT_WHITE_CROWN_MAX_SAT))
+    crown = bright | white_crown
+    crop = green | purple | white | red | bright | white_crown
     soil = ((hue >= PLOT_SOIL_HUE[0]) & (hue <= PLOT_SOIL_HUE[1])
             & (saturation >= PLOT_SOIL_MIN_SAT) & (saturation <= 190)
             & (value >= 40) & (value <= 200) & ~crop)
     total = float(roi.shape[0] * roi.shape[1]) or 1.0
     plant = float(np.count_nonzero(crop)) / total
+    if np.count_nonzero(crop):
+        mean_hue = float(hue[crop].mean())
+        mean_sat = float(saturation[crop].mean())
+    else:
+        mean_hue, mean_sat = 0.0, 0.0
     return {
         "plant_fraction": plant,
         "flower_fraction": float(np.count_nonzero(bright)) / total,
@@ -495,6 +513,11 @@ def plot_visual_feature(frame, point):
         "purple": float(np.count_nonzero(purple)) / total,
         "white": float(np.count_nonzero(white)) / total,
         "orange": float(np.count_nonzero(bright)) / total,
+        "white_crown_ratio": float(np.count_nonzero(white_crown)) / total,
+        "bright_crown_ratio": float(np.count_nonzero(bright)) / total,
+        "crown_area_ratio": float(np.count_nonzero(crown)) / total,
+        "mean_hue": mean_hue,
+        "mean_sat": mean_sat,
     }
 
 
@@ -2169,6 +2192,11 @@ class FarmRunner:
         pruned = ledger.prune_to_grid(grid)
         if pruned:
             self.log(f"地块台账收敛：已移除 {len(pruned)} 个不在当前网格内的幽灵槽位。")
+        # Gate 20B-Hotfix：清空 maturity_at <= now 的过期僵尸时间戳与空批次（不参与本轮分群/调度）
+        cleared = ledger.prune_expired_timestamps(now=stamp)
+        if cleared.get("slots") or cleared.get("batches"):
+            self.log(f"[台账清理] 已清理过期僵尸倒计时：槽位 {len(cleared.get('slots') or [])} 个 / "
+                     f"批次 {len(cleared.get('batches') or [])} 个（<= now）。")
         groups = ledger_mod.group_features(grid, features)
         for group in groups:
             if group["state"] not in ("empty", "mature"):
@@ -2319,15 +2347,25 @@ class FarmRunner:
         return [target] if target else []
 
     def sync_ledger_deadline(self):
-        """Gate 18C-Hotfix：把台账最小堆最早成熟时间合并进 observed_maturity_at（按最早批次休眠）。"""
+        """Gate 18C-Hotfix：把台账最小堆最早成熟时间合并进 observed_maturity_at（按最早批次休眠）。
+
+        Gate 20B-Hotfix：只采纳 maturity_at > now 的未来时间戳；顺手清空 maturity_at <= now
+        的僵尸槽位/批次（绝不允许 -20355s 类过期值覆盖本轮实测的正常倒计时）。
+        """
         ledger = getattr(self, "_ledger", None)
         if ledger is None:
             return None
         try:
-            deadline = ledger.next_maturity_deadline()
+            now = time.time()
+            cleared = ledger.prune_expired_timestamps(now=int(now))
+            if cleared.get("slots") or cleared.get("batches"):
+                ledger.save()
+                self.log(f"[台账清理] 已清理过期僵尸倒计时：槽位 {len(cleared.get('slots') or [])} 个 / "
+                         f"批次 {len(cleared.get('batches') or [])} 个（<= now，不参与调度）。")
+            deadline = ledger.next_maturity_deadline(now=int(now))
         except Exception:  # noqa: BLE001
             return None
-        if not deadline:
+        if not deadline or deadline <= now:
             return None
         plan = getattr(self, "_ledger_plan", None)
         if isinstance(plan, dict):
@@ -6494,6 +6532,43 @@ class FarmRunner:
         (self.data / 'farm_pending.json').unlink(missing_ok=True)
         self.pending_phase = None
 
+    # ---------------------------------------------------------------- Gate 20B-Hotfix：空转熔断
+    def measured_remaining_seconds(self):
+        """本轮实测到的最小剩余时间（秒，>0 才算实测）；用于空转熔断保底等待。"""
+        values = []
+        for attr in ("_blueprint_remaining_seconds", "_last_probe_remaining"):
+            raw = getattr(self, attr, None)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+                values.append(float(raw))
+        observed = getattr(self, "observed_maturity_at", None)
+        if (isinstance(observed, (int, float)) and not isinstance(observed, bool)
+                and not getattr(self, "maturity_placeholder", False)):
+            delta = float(observed) - time.time()
+            if delta > 0:
+                values.append(delta)
+        return min(values) if values else None
+
+    def idle_fuse_seconds(self, seconds, harvested, planted):
+        """Gate 20B-Hotfix：本轮 0 收 0 播且存在实测 remaining>0 时，至少等实测最小剩余时间。
+
+        杜绝「0 收 0 播却 2 秒死循环不熄屏」：保底 30 秒，且不低于实测最小剩余时间。
+        """
+        if harvested or planted:
+            return seconds
+        measured = self.measured_remaining_seconds()
+        if not measured:
+            return seconds
+        floor = max(30.0, float(measured))
+        try:
+            current = float(seconds)
+        except (TypeError, ValueError):
+            current = 0.0
+        if current < floor:
+            self.log(f"空转熔断：本轮 0 收 0 播，按实测最小剩余 {int(measured)} 秒等待"
+                     f"（保底 30 秒，原计划 {seconds:g} 秒）。")
+            return floor
+        return seconds
+
     def run(self):
         expected = getattr(self.device, 'device', None)
         first = True
@@ -6503,9 +6578,11 @@ class FarmRunner:
                     self.device.reconnect_expected(expected)
                     self.log('已确认手机连接。')
                 first = False
-                _, planted = self.run_cycle()
+                harvested, planted = self.run_cycle()
                 seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
                 seconds = self.ledger_next_check_seconds(seconds)
+                # Gate 20B-Hotfix：0 收 0 播空转熔断（存在实测剩余时不再 2 秒死循环）
+                seconds = self.idle_fuse_seconds(seconds, harvested, planted)
                 deadline = time.monotonic() + seconds
                 self.log(f'等待 {seconds:g} 秒后再次检查；可随时暂停。')
                 if self.friend_harvest and not self.retry_soon:

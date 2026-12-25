@@ -160,9 +160,11 @@ class Blueprint:
                 return cell
         return None
 
-    def earliest_maturity(self) -> float | None:
+    def earliest_maturity(self, now: float | None = None) -> float | None:
+        """未成熟格里最早的成熟时间；传入 now 时只采纳 > now 的未来时间戳（忽略僵尸过期值）。"""
         values = [cell.maturity_at for cell in self.cells
-                  if cell.state == "growing" and cell.maturity_at is not None]
+                  if cell.state == "growing" and cell.maturity_at is not None
+                  and (now is None or cell.maturity_at > now)]
         return min(values) if values else None
 
     def to_dict(self) -> dict[str, Any]:
@@ -254,7 +256,7 @@ def _strong_empty(feature: Any) -> bool:
 
 
 def _group_signature(state: str, feature: Any) -> str:
-    """同外观批次键：状态 + 主色系（红苗/紫/绿/白/亮花冠…）→ 同群同步回执。"""
+    """兼容保留：状态 + 主色系文本签名（诊断/日志用；实际分群走特征向量距离聚类）。"""
     data = feature if isinstance(feature, dict) else {}
 
     def value(key: str) -> float:
@@ -265,35 +267,93 @@ def _group_signature(state: str, feature: Any) -> str:
 
     if state == "mature":
         for key, name in (("bright_fraction", "crown"), ("orange", "crown"),
-                          ("white", "white"), ("purple", "purple")):
+                          ("white_crown_ratio", "white"), ("white", "white"),
+                          ("purple", "purple")):
             if value(key) >= GROUP_SIGNATURE_MIN:
                 return f"mature:{name}"
         return "mature:plain"
     if state == "growing":
         for key, name in (("red_fraction", "red"), ("purple", "purple"),
-                          ("green", "green"), ("white", "white")):
+                          ("green", "green"), ("white_crown_ratio", "white"),
+                          ("white", "white")):
             if value(key) >= GROUP_SIGNATURE_MIN:
                 return f"growing:{name}"
         return "growing:plain"
     return f"{state}:plain"
 
 
-def assign_groups(cells: list[BlueprintCell], features: dict[int, dict[str, Any]]) -> dict[str, int]:
-    """按视觉特征给 24 格分群（locked 固定 group_id=0）。"""
-    bucket: dict[str, int] = {}
+def _feature_vector(feature: Any, state: str) -> tuple[float, ...]:
+    """Gate 20B-Hotfix：颜色 + 亮度 + 冠幅联合特征向量（用于距离聚类分群）。
+
+    维度：是否作物(is_crop) / 白花冠占比 / 高饱和花冠占比 / 平均色相 / 平均饱和度 / 冠幅占比。
+    """
+    data = feature if isinstance(feature, dict) else {}
+
+    def value(key: str, default: float = 0.0) -> float:
+        try:
+            raw = data.get(key, default)
+            return float(default if raw is None else raw)
+        except (TypeError, ValueError):
+            return float(default)
+
+    white_crown = value("white_crown_ratio")
+    bright_crown = value("bright_crown_ratio",
+                         value("bright_fraction", value("flower_fraction")))
+    crown_area = value("crown_area_ratio", value("flower_fraction"))
+    return (
+        0.0 if state == "empty" else 1.0,
+        white_crown,
+        bright_crown,
+        value("mean_hue") / 180.0,
+        value("mean_sat") / 255.0,
+        crown_area,
+    )
+
+
+CLUSTER_WEIGHTS = (3.0, 1.3, 1.1, 1.0, 0.8, 1.2)
+CLUSTER_MAX_DISTANCE = 0.28
+
+
+def _cluster_distance(first: tuple[float, ...], second: tuple[float, ...]) -> float:
+    total = 0.0
+    for weight, left, right in zip(CLUSTER_WEIGHTS, first, second, strict=True):
+        total += weight * (left - right) ** 2
+    return total ** 0.5
+
+
+def assign_groups(cells: list[BlueprintCell], features: dict[int, dict[str, Any]]) -> dict[int, int]:
+    """Gate 20B-Hotfix：按特征向量距离聚类分群（不再仅按粗状态/单一主色一刀切）。
+
+    同外观批次（如 4 株白花成熟冠 vs 16 株橙黄花苞）即使状态相同也会被拆成独立群；
+    质心用增量均值更新，locked 固定 group_id=0。返回 {group_id: 格数}。
+    """
+    clusters: list[dict[str, Any]] = []
     next_id = 1
+    sizes: dict[int, int] = {}
     for cell in sorted(cells, key=lambda item: item.index):
         if cell.state == "locked":
             cell.group_id = 0
             continue
-        signature = _group_signature(cell.state, features.get(cell.index))
-        group_id = bucket.get(signature)
-        if group_id is None:
-            group_id = next_id
+        vector = _feature_vector(features.get(cell.index), cell.state)
+        chosen = None
+        best_distance = None
+        for cluster in clusters:
+            distance = _cluster_distance(vector, cluster["centroid"])
+            if distance <= CLUSTER_MAX_DISTANCE and (best_distance is None
+                                                     or distance < best_distance):
+                chosen = cluster
+                best_distance = distance
+        if chosen is None:
+            chosen = {"centroid": list(vector), "group_id": next_id, "count": 0}
             next_id += 1
-            bucket[signature] = group_id
-        cell.group_id = group_id
-    return bucket
+            clusters.append(chosen)
+        count = chosen["count"]
+        chosen["centroid"] = [(old * count + new) / (count + 1)
+                              for old, new in zip(chosen["centroid"], vector, strict=True)]
+        chosen["count"] = count + 1
+        cell.group_id = int(chosen["group_id"])
+        sizes[cell.group_id] = sizes.get(cell.group_id, 0) + 1
+    return sizes
 
 
 def unlocked_cells(runner: Any) -> set[tuple[int, int]] | None:
@@ -380,8 +440,11 @@ def _vlm_should_run(runner: Any, blueprint: Blueprint, features: dict[int, dict[
     if not endpoint or not endpoint.get("base_url") or not endpoint.get("api_key") \
             or not endpoint.get("model"):
         return False
-    growing_groups = {cell.group_id for cell in blueprint.by_state("growing")}
-    if len(growing_groups) >= 2:
+    # 触发条件：混合有作物群（成熟/未成熟合计 ≥2 个视觉群，如白色成熟花 + 橙黄花苞）
+    # 或存在边界不确定格 —— 冷启动多品种场景必须让主 VLM 做一次单帧结构化校核。
+    crop_groups = {cell.group_id for cell in blueprint.cells
+                   if cell.state in ("mature", "growing")}
+    if len(crop_groups) >= 2:
         return True
     for cell in blueprint.cells:
         if cell.state in ("locked", "empty"):
@@ -703,32 +766,63 @@ class BlueprintEngine:
         if blueprint.by_state("empty"):
             image = self.sow_empty(image, blueprint)
         self.fill_unknown_countdowns(image, blueprint)
+        # Gate 20B-Hotfix：本轮确认无成熟可收后，清空 <= now 的过期僵尸倒计时再固化
+        self._clear_expired_maturity(blueprint)
         self.save(blueprint)
         self._schedule(blueprint)
         return self.harvested, self.planted
 
+    def _clear_expired_maturity(self, blueprint: Blueprint) -> int:
+        """Gate 20B-Hotfix：把 growing 格里 maturity_at <= now 的过期僵尸值清空。"""
+        now = self._now()
+        cleared = 0
+        for cell in blueprint.cells:
+            if (cell.state == "growing" and cell.maturity_at is not None
+                    and cell.maturity_at <= now):
+                cell.maturity_at = None
+                cleared += 1
+        if cleared:
+            self._say(f"清理过期倒计时：{cleared} 格 maturity_at <= now 已清空"
+                      f"（不再用僵尸值调度，下一轮重新读秒）。")
+        return cleared
+
     # ---------------------------------------------------------------- Stage 2：收获
-    def harvest_mature(self, image: Any, blueprint: Blueprint) -> Any:
+    def harvest_mature(self, image: Any, blueprint: Blueprint, *,
+                       group_ids: list[int] | None = None,
+                       confirmed: tuple[Any, Any] | None = None) -> Any:
+        """Stage 2：收获成熟子批。
+
+        group_ids 非空时只收这些视觉群的格子（Stage 4 反手收种用）；
+        confirmed=(response_image, basket) 表示该群成熟已由调用方代表格点击确认，
+        跳过重复真值核验，直接按 HARVEST_SAFE_CHUNK 分段连点。
+        """
+        scope = set(group_ids) if group_ids is not None else None
+        mature_all = [cell for cell in blueprint.by_state("mature")
+                      if scope is None or cell.group_id in scope]
         groups: list[int] = []
-        for cell in blueprint.by_state("mature"):
+        for cell in mature_all:
             if cell.group_id not in groups:
                 groups.append(cell.group_id)
         for group_id in groups:
-            targets = [cell for cell in blueprint.by_state("mature")
-                       if cell.group_id == group_id]
+            targets = [cell for cell in mature_all if cell.group_id == group_id]
             if not targets:
                 continue
             rep = targets[0]
-            self.runner.phase = "harvest"
-            self._click(rep.center)
-            state, response, basket = self._read_response()
+            if confirmed is not None and len(groups) == 1:
+                response, basket = confirmed
+                state = "mature"
+            else:
+                self.runner.phase = "harvest"
+                self._click(rep.center)
+                state, response, basket = self._read_response()
             now = self._now()
             if state == "mature":
                 point = self.runner.safe_batch_harvest_point(response, basket)
                 if point is None:
                     self._say("未确认底部收获篮安全坐标，跳过批量收获，避免误触铲除确认。")
                     return response
-                mature_cells = blueprint.by_state("mature")
+                mature_cells = [cell for cell in blueprint.by_state("mature")
+                                if scope is None or cell.group_id in scope]
                 sent = self._click_harvest_chunks(point, len(mature_cells))
                 self.harvested += sent
                 for cell in mature_cells:
@@ -796,13 +890,18 @@ class BlueprintEngine:
             return None
         return min(deadlines) - now
 
-    def sow_empty(self, image: Any, blueprint: Blueprint) -> Any:
-        empties = blueprint.by_state("empty")
+    def sow_empty(self, image: Any, blueprint: Blueprint, *,
+                  only_cells: list[BlueprintCell] | None = None) -> Any:
+        """Stage 3：分段安全播种空地（only_cells 非空时只补种指定格，Stage 4 反手补种用）。"""
+        all_empties = blueprint.by_state("empty")
+        allowed = {cell.index for cell in only_cells} if only_cells is not None else None
+        empties = [cell for cell in all_empties
+                   if allowed is None or cell.index in allowed]
         if not empties:
             return image
         now = self._now()
         growing = blueprint.by_state("growing")
-        unlocked = len(empties) + len(growing) + len(blueprint.by_state("mature"))
+        unlocked = len(all_empties) + len(growing) + len(blueprint.by_state("mature"))
         window_minutes = self._convergence_minutes()
         wait_seconds = self._convergence_wait(growing, now)
         if (window_minutes > 0 and wait_seconds is not None
@@ -901,7 +1000,7 @@ class BlueprintEngine:
             response = None
             try:
                 self._click(rep.center)
-                state, response, _basket = self._read_response()
+                state, response, basket = self._read_response()
                 remaining = self._last_remaining()
                 now = self._now()
                 if state == "growing":
@@ -919,10 +1018,22 @@ class BlueprintEngine:
                     self._say(f"代表格续读：第 {rep.index + 1} 格剩余 {remaining_text}，"
                               f"已回填该群 {filled} 格。")
                 elif state == "mature":
-                    rep.state = "mature"
-                    rep.maturity_at = now
-                    rep.confidence = "receipt"
-                    self._say(f"代表格续读命中收获篮：第 {rep.index + 1} 格实际已成熟，留待下一轮收获。")
+                    # Gate 20B-Hotfix：全新未知品种命中「收获篮」→ 整群升格 mature，
+                    # 当场衔接 Stage 2 定向收获 → Stage 3 定向补种（双保险，绝不漏收）。
+                    promoted = [cell for cell in blueprint.cells
+                                if cell.group_id == group_id and cell.state == "growing"]
+                    for cell in promoted:
+                        cell.state = "mature"
+                        cell.maturity_at = now
+                        cell.confidence = "receipt"
+                    self._say(f"代表格续读命中收获篮：第 {rep.index + 1} 格实际已成熟，"
+                              f"该群 {len(promoted)} 格升格为成熟，立即定向收种。")
+                    image = self.harvest_mature(
+                        image, blueprint, group_ids=[group_id],
+                        confirmed=(response, basket))
+                    targeted = [cell for cell in promoted if cell.state == "empty"]
+                    if targeted:
+                        image = self.sow_empty(image, blueprint, only_cells=targeted)
                 else:
                     self._say(f"代表格续读未确认倒计时（state={state}），保留原状态。")
             except Exception as exc:  # noqa: BLE001 - 单群读秒失败不影响整轮
@@ -948,13 +1059,19 @@ class BlueprintEngine:
             return None
 
     def _schedule(self, blueprint: Blueprint) -> None:
-        earliest = blueprint.earliest_maturity()
+        now = self._now()
+        earliest = blueprint.earliest_maturity(now)
         try:
             self.runner.observed_maturity_at = earliest
+        except Exception:  # noqa: BLE001
+            pass
+        remaining = max(0.0, earliest - now) if earliest is not None else None
+        try:
+            # Gate 20B-Hotfix：把实测最小剩余交给外层空转熔断（避免 0 收 0 播 2 秒死循环）
+            self.runner._blueprint_remaining_seconds = remaining
         except Exception:  # noqa: BLE001
             pass
         if earliest is None:
             self._say("下一轮唤醒：暂无未成熟倒计时（按默认节奏）。")
         else:
-            remaining = max(0.0, earliest - self._now())
             self._say(f"下一轮唤醒：约 {int(remaining)} 秒后（min growing.maturity_at）。")
