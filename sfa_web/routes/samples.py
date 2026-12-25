@@ -82,6 +82,8 @@ class PolicyPatchIn(BaseModel):
     farm_vlm_assist_default: Any = None
     hetero_ledger_mode: Any = None
     hetero_convergence_minutes: Any = None
+    # Gate 20B：自动种植执行引擎灰度（legacy | blueprint）
+    farm_engine_mode: Any = None
 
 
 def _meta() -> dict[str, Any]:

@@ -153,6 +153,17 @@
           <input type="number" id="hetero-convergence-minutes" min="0" max="120" step="1"
                  value="15" class="mono sample-hits-input" aria-label="齐步收敛合并窗口（分钟）">
         </div>
+        {# Gate 20B：自动种植执行引擎灰度 —— 经典引擎（默认） / 24 格蓝图引擎（v2 实验） #}
+        <div class="setting-row sample-engine-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">自动种植执行引擎</span>
+            <span class="sample-policy-desc">经典引擎保持原有主流程；24 格蓝图引擎单帧感知整盘地块并分段安全收种（v2 实验，可随时切回）</span>
+          </span>
+          <select id="s-farm-engine-mode" class="sample-engine-select" aria-label="自动种植执行引擎">
+            <option value="legacy">经典引擎（默认）</option>
+            <option value="blueprint">24 格蓝图引擎（v2 实验）</option>
+          </select>
+        </div>
         <div class="settings-action-row">
           <span class="hint" id="samplePolicyHint" role="status" aria-live="polite"></span>
         </div>

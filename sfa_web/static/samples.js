@@ -595,6 +595,12 @@
       if (el) { el.checked = ledgerMode === item; }
     });
     var ledgerLabels = { off: '关闭', shadow: '影子观察', active: '全面接管' };
+    // Gate 20B：自动种植执行引擎灰度（legacy 经典 / blueprint 24 格蓝图引擎 v2）
+    var engineMode = String(policy.farm_engine_mode || 'legacy');
+    if (['legacy', 'blueprint'].indexOf(engineMode) < 0) { engineMode = 'legacy'; }
+    var engineSelect = $('s-farm-engine-mode');
+    if (engineSelect) { engineSelect.value = engineMode; }
+    var engineLabels = { legacy: '经典引擎', blueprint: '蓝图引擎 v2' };
     var convInput = $('hetero-convergence-minutes');
     if (convInput) {
       convInput.value = String(policy.hetero_convergence_minutes == null ? 15 : policy.hetero_convergence_minutes);
@@ -604,7 +610,8 @@
       summary.textContent = (collect && collect.checked ? '自动采集已开启' : '自动采集已关闭') +
         ' · ' + (mode === 'auto' ? ('命中 ' + (hits ? hits.value : '3') + ' 次自动转正') : '人工审核转正') +
         ' · ' + ((gridDefault && gridDefault.checked) ? '地块 Beta 默认开启' : '地块 Beta 默认关闭') +
-        ' · 台账' + (ledgerLabels[ledgerMode] || '影子观察');
+        ' · 台账' + (ledgerLabels[ledgerMode] || '影子观察') +
+        ' · ' + (engineLabels[engineMode] || '经典引擎');
     }
     paintVlm();
   }
@@ -918,6 +925,12 @@
           return;
         }
         savePolicy({ hetero_convergence_minutes: value });
+      });
+    }
+    if ($('s-farm-engine-mode')) {
+      $('s-farm-engine-mode').addEventListener('change', function () {
+        if (this.value !== 'legacy' && this.value !== 'blueprint') { paintPolicy(); return; }
+        savePolicy({ farm_engine_mode: this.value });
       });
     }
     if ($('btnSampleRestoreBuiltins')) {

@@ -6910,3 +6910,35 @@ textarea:focus, textarea:focus-visible,
 .manual-fold .sign-steps { margin: 2px 0 0; }
 .manual-fold .download-row { margin-top: 4px; }
 .install-card:not(.is-collapsed) .install-fold-bar { padding: 0 0 18px; }
+
+/* ================================================================ Gate 20B
+   自动种植执行引擎灰度下拉（经典 / 24 格蓝图引擎 v2）：沿用设计令牌与单线 1px 聚焦边框 */
+.sample-engine-row {
+  cursor: default;
+  align-items: center;
+  gap: var(--s4);
+}
+.sample-engine-row .sample-engine-select {
+  flex: none;
+  width: auto;
+  height: 36px;
+  min-height: 36px;
+  min-width: 216px;
+  padding: 0 30px 0 12px;
+  font-size: 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--field-bg);
+  color: var(--label);
+}
+.sample-engine-row .sample-engine-select:hover { border-color: var(--label-tertiary); }
+.sample-engine-row .sample-engine-select:focus,
+.sample-engine-row .sample-engine-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: none;
+}
+@media (max-width: 720px) {
+  .sample-engine-row { flex-wrap: wrap; }
+  .sample-engine-row .sample-engine-select { width: 100%; min-width: 0; }
+}

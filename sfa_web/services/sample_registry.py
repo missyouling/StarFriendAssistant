@@ -58,12 +58,16 @@ POLICY_DEFAULTS = {
     # Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口（分钟，0=关闭合并）
     "hetero_ledger_mode": "shadow",         # off | shadow | active
     "hetero_convergence_minutes": 15,       # 0 ~ 120
+    # Gate 20B：自动种植执行引擎灰度 —— legacy=老引擎（默认，100% 原路径）| blueprint=24 格蓝图引擎 v2
+    "farm_engine_mode": "legacy",
 }
 HETERO_LEDGER_MODES = ("off", "shadow", "active")
 HETERO_CONVERGENCE_RANGE = (0, 120)
+FARM_ENGINE_MODES = ("legacy", "blueprint")
 DELETED_BUILTINS_KEY = "deleted_builtin_keys"
 # Gate 18C：新增配置项写入既有 `system_settings`（不新增表 / 不改 DB 版本）
-_SYSTEM_SETTING_KEYS = ("hetero_ledger_mode", "hetero_convergence_minutes", DELETED_BUILTINS_KEY)
+_SYSTEM_SETTING_KEYS = ("hetero_ledger_mode", "hetero_convergence_minutes",
+                        "farm_engine_mode", DELETED_BUILTINS_KEY)
 
 
 def _system_setting(key: str, default: str = "") -> str:
@@ -1481,7 +1485,7 @@ def _parse_bool(value: Any, default: bool) -> bool:
 def get_policy() -> dict[str, Any]:
     policy: dict[str, Any] = {}
     for key, default in POLICY_DEFAULTS.items():
-        if key in ("hetero_ledger_mode", "hetero_convergence_minutes"):
+        if key in ("hetero_ledger_mode", "hetero_convergence_minutes", "farm_engine_mode"):
             raw = _system_setting(key, "")
         else:
             raw = db.setting("sample_policy_" + key, "")
@@ -1497,6 +1501,9 @@ def get_policy() -> dict[str, Any]:
         elif key == "hetero_ledger_mode":
             value = raw.strip().lower() if raw != "" else str(default)
             policy[key] = value if value in HETERO_LEDGER_MODES else str(default)
+        elif key == "farm_engine_mode":
+            value = raw.strip().lower() if raw != "" else str(default)
+            policy[key] = value if value in FARM_ENGINE_MODES else str(default)
         elif key == "hetero_convergence_minutes":
             try:
                 value = int(raw) if raw != "" else int(default)
@@ -1540,6 +1547,11 @@ def update_policy(values: dict[str, Any]) -> dict[str, Any]:
             if mode not in HETERO_LEDGER_MODES:
                 raise ValueError("异构地块台账调度模式只能是 off / shadow / active")
             merged[key] = mode
+        elif key == "farm_engine_mode":
+            mode = str(value or "").strip().lower()
+            if mode not in FARM_ENGINE_MODES:
+                raise ValueError("自动种植执行引擎只能是 legacy 或 blueprint")
+            merged[key] = mode
         elif key == "hetero_convergence_minutes":
             try:
                 number = int(value)
@@ -1555,7 +1567,7 @@ def update_policy(values: dict[str, Any]) -> dict[str, Any]:
             raw = "1" if value else "0"
         else:
             raw = str(value)
-        if key in ("hetero_ledger_mode", "hetero_convergence_minutes"):
+        if key in ("hetero_ledger_mode", "hetero_convergence_minutes", "farm_engine_mode"):
             _set_system_setting(key, raw)
         else:
             db.set_setting("sample_policy_" + key, raw)

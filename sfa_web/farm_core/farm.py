@@ -6043,6 +6043,24 @@ class FarmRunner:
         self.log_plot_census(census)
         return True
 
+    # ---------------------------------------------------------------- Gate 20B：蓝图引擎灰度
+    def _blueprint_engine_mode(self):
+        """Gate 20B：自动种植执行引擎灰度开关（legacy=默认老引擎；blueprint=24 格蓝图引擎 v2）。"""
+        try:
+            from ..services import sample_registry
+            mode = str(sample_registry.get_policy().get('farm_engine_mode') or 'legacy').strip().lower()
+            return mode == 'blueprint'
+        except Exception:  # noqa: BLE001 - 策略读取失败一律走 legacy（绝不影响既有主流程）
+            return False
+
+    def _run_blueprint_cycle(self, image):
+        """Gate 20B：把本轮委托给 24 格单帧蓝图引擎（仅在 farm_engine_mode=blueprint 时调用）。"""
+        image = self.detect_daily_grid(image)
+        self._safe_observe_ledger(image)
+        from . import blueprint_engine
+        self.log('[蓝图引擎] 已接管本轮（farm_engine_mode=blueprint）')
+        return blueprint_engine.BlueprintEngine(self).run_cycle(image)
+
     def _run_cycle(self):
         self._decision_trace = {}
         self.retry_soon = False
@@ -6081,6 +6099,10 @@ class FarmRunner:
         path = self.device_seed_path()
         if self.seed_template is None and (path is None or not path.is_file()):
             raise SeedBarUnavailable('当前设备尚未配置预选种子的图标，请使用「从手机作物栏采集图标」。')
+        # Gate 20B：24 格单帧蓝图引擎灰度 —— 默认 legacy 100% 走下方原路径；
+        # blueprint 时在 prepare_garden() 之后把本轮委托给 BlueprintEngine。
+        if self._blueprint_engine_mode():
+            return self._run_blueprint_cycle(image)
         # Gate 17D：每轮新进园（唤醒 / 启动 / 新一轮检查）必须先基于首帧实时核验全部候选格位，
         # 动态刷新已解锁地块数（16 → 20 → 24）；同一轮内部的收后/播后抽查仍走已校准网格快路径。
         image = self.detect_daily_grid(image)
