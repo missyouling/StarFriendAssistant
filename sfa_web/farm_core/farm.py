@@ -1884,6 +1884,12 @@ class FarmRunner:
         self.phase = 'idle'
         self.verify_pending_after_reconnect = False
         self.last_click = None
+        # Gate 18C：异构地块台账运行态（默认影子观察，不改变任何既有动作）
+        self._ledger = None
+        self._ledger_plan = None
+        self._ledger_mode = 'off'
+        self._ledger_probe_cell = None
+        self._ledger_convergence_logged = False
 
     def navigation(self, frame, name):
         template = getattr(self.vision, name)
@@ -1926,6 +1932,177 @@ class FarmRunner:
             if frame is image or mapping.get(name) != page:
                 continue
             self.confirm_ui_heal(category, name)
+
+    # ---------------------------------------------------------------- Gate 18C：异构地块台账
+    def _ledger_policy(self):
+        try:
+            from ..services import sample_registry
+            policy = sample_registry.get_policy()
+            mode = str(policy.get("hetero_ledger_mode") or "shadow").strip().lower()
+            if mode not in ("off", "shadow", "active"):
+                mode = "shadow"
+            minutes = policy.get("hetero_convergence_minutes", 15)
+            try:
+                minutes = int(minutes)
+            except (TypeError, ValueError):
+                minutes = 15
+            return mode, max(0, min(120, minutes))
+        except Exception:  # noqa: BLE001 - 策略读取失败按关闭处理，绝不影响种植
+            return "off", 15
+
+    def _ledger_identity(self):
+        fingerprint = ""
+        try:
+            identity = self.daily_grid_identity() or {}
+            fingerprint = str(identity.get("fingerprint") or "")
+        except Exception:  # noqa: BLE001
+            fingerprint = ""
+        if not fingerprint:
+            fingerprint = str(getattr(getattr(self, "device", None), "verified_fingerprint", "") or "")[:16]
+        return fingerprint or "default"
+
+    def _ledger_feature_states(self, image):
+        """单帧视觉分群特征（0 额外截图）：优先使用外部注入的分群结果（便于离线仿真/测试）。"""
+        injected = getattr(self, "_ledger_states", None)
+        grid = [tuple(point) for point in (getattr(self.vision, "grid", None) or [])]
+        if isinstance(injected, dict) and injected:
+            return grid, {str(key): value for key, value in injected.items()}
+        if not grid or not isinstance(self.vision, FarmVision):
+            return grid, {}
+        try:
+            frame = self.vision.bgr(image)
+            points = self.vision.plot_points(image, grid)
+            classified = self.vision.classify_plots(frame, points)
+        except Exception:  # noqa: BLE001 - 分群失败按未知处理
+            return grid, {}
+        features: dict[str, dict[str, object]] = {}
+        for cell, item in zip(grid, classified):
+            if isinstance(item, tuple) and len(item) >= 1:
+                state = str(item[0])
+            else:
+                state = str(item)
+            key = f"{int(cell[0])},{int(cell[1])}"
+            if state == "empty":
+                features[key] = {"state": "empty"}
+            elif state == "plant":
+                features[key] = {"state": "growing"}
+            else:
+                features[key] = {"state": "unknown"}
+        return grid, features
+
+    def observe_plot_ledger(self, image, *, now=None):
+        """Gate 18C：每轮进园首帧维护异构地块台账；shadow 只打对账日志，active 接管调度。"""
+        mode, convergence_minutes = self._ledger_policy()
+        self._ledger_mode = mode
+        if mode == "off":
+            return None
+        from . import plot_ledger as ledger_mod
+
+        grid, features = self._ledger_feature_states(image)
+        if not grid:
+            return None
+        stamp = int(time.time() if now is None else now)
+        fingerprint = self._ledger_identity()
+        path = ledger_mod.ledger_path(getattr(self, "data", "."), getattr(self, "owner_user_id", 0), fingerprint)
+        ledger = ledger_mod.PlotLedger(path, fingerprint, now=stamp)
+        ledger.ensure_grid(grid, fingerprint=fingerprint, now=stamp)
+        groups = ledger_mod.group_features(grid, features)
+        for group in groups:
+            if group["state"] not in ("empty", "mature"):
+                continue
+            for key in group["cells"]:
+                existing = ledger.slots.get(key) or {}
+                if group["state"] == "empty":
+                    ledger.set_slot(key, "empty", source="visual", now=stamp)
+                else:
+                    ledger.set_slot(
+                        key, "mature", crop=str(existing.get("crop") or self.crop_name),
+                        planted_at=int(existing.get("planted_at") or 0),
+                        maturity_at=int(existing.get("maturity_at") or stamp),
+                        batch_id=str(existing.get("batch_id") or ""), source="visual", now=stamp)
+        plan = ledger_mod.plan_cycle(
+            ledger, groups, crop_name=str(getattr(self, "crop_name", "") or ""),
+            total_minutes=float(getattr(self, "minutes", 0) or 0), now=stamp,
+            convergence_minutes=convergence_minutes, mode=mode)
+        ledger.save()
+        self._ledger = ledger
+        self._ledger_plan = plan
+        self._ledger_convergence_logged = False
+        self._ledger_probe_cell = plan["probe_cells"][0] if plan.get("probe_cells") else None
+        if mode == "shadow":
+            self.log(ledger_mod.shadow_log_line(plan))
+        else:
+            self.log(f"[台账接管] 识别 {plan['batch_count']} 批次 / 建议动作：{plan['summary']}")
+        return plan
+
+    def _safe_observe_ledger(self, image):
+        try:
+            return self.observe_plot_ledger(image)
+        except Exception as exc:  # noqa: BLE001 - 台账异常绝不影响正常种植
+            self.log(f"地块台账观察跳过（忽略）：{type(exc).__name__}: {exc}")
+            return None
+
+    def _ledger_active(self):
+        return getattr(self, "_ledger_mode", "off") == "active" and getattr(self, "_ledger_plan", None) is not None
+
+    def _ledger_defer_replant(self):
+        """齐步收敛：active 模式下剩余批次 ≤ 窗口时暂不零散补种（返回 True 表示已阻断补种）。"""
+        if not self._ledger_active():
+            return False
+        plan = getattr(self, "_ledger_plan", None) or {}
+        if not plan.get("defer_replant"):
+            return False
+        from . import plot_ledger as ledger_mod
+        if not getattr(self, "_ledger_convergence_logged", False):
+            self.log(ledger_mod.convergence_message(
+                plan.get("convergence_wait_seconds") or 0, plan.get("convergence_minutes") or 0,
+                plan.get("total_cells") or 0))
+            self._ledger_convergence_logged = True
+        return True
+
+    def _ledger_mark_harvested(self, count=None):
+        if not self._ledger_active() or getattr(self, "_ledger", None) is None:
+            return
+        try:
+            plan = getattr(self, "_ledger_plan", None) or {}
+            cells = list(plan.get("harvest_cells") or [])
+            if count is not None and count > 0:
+                cells = cells[:int(count)]
+            if cells:
+                self._ledger.mark_harvested(cells)
+                self._ledger.save()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"地块台账收获回写跳过（忽略）：{type(exc).__name__}: {exc}")
+
+    def _ledger_mark_replanted(self, count):
+        if not self._ledger_active() or getattr(self, "_ledger", None) is None:
+            return
+        try:
+            plan = getattr(self, "_ledger_plan", None) or {}
+            cells = list(plan.get("replant_cells") or [])
+            if not cells:
+                cells = [f"{int(r)},{int(c)}" for r, c in (getattr(self.vision, "grid", None) or [])[:int(count)]]
+            if count is not None and count > 0:
+                cells = cells[:int(count)]
+            self._ledger.mark_replanted(cells, crop=str(getattr(self, "crop_name", "") or ""),
+                                       total_minutes=float(getattr(self, "minutes", 0) or 0))
+            self._ledger.save()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"地块台账补种回写跳过（忽略）：{type(exc).__name__}: {exc}")
+
+    def ledger_next_check_seconds(self, default_seconds):
+        """Gate 18C：active 模式按最小堆 next_maturity_deadline 提前唤醒（多批次分时成熟）。"""
+        if getattr(self, "_ledger_mode", "off") != "active":
+            return default_seconds
+        plan = getattr(self, "_ledger_plan", None) or {}
+        deadline = plan.get("next_deadline")
+        if not deadline:
+            return default_seconds
+        wait = max(2, int(deadline - time.time()) + 2)
+        if wait < default_seconds:
+            self.log(f"地块台账最小堆唤醒：最早批次将在 {int(max(0, int(deadline) - int(time.time())))} 秒后成熟，提前于默认等待 {default_seconds} 秒。")
+            return wait
+        return default_seconds
 
     # ---------------------------------------------------------------- Gate 19C：成长阶段自动采集
     def observe_crop_stage(self, frame, point, state, remaining=None):
@@ -4440,6 +4617,16 @@ class FarmRunner:
         cx = sum(x for x, _ in points) / len(points)
         cy = sum(y for _, y in points) / len(points)
         indices = sorted(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
+        probe_cell = getattr(self, '_ledger_probe_cell', None)
+        if probe_cell:
+            try:
+                grid = [tuple(point) for point in (self.vision.grid or [])]
+                target = tuple(int(part) for part in str(probe_cell).split(','))
+                if target in grid:
+                    target_index = grid.index(target)
+                    indices = [target_index] + [i for i in indices if i != target_index]
+            except (TypeError, ValueError):
+                pass
         for attempt in range(2):
             index = indices[min(attempt, len(indices)-1)]
             try:
@@ -5414,6 +5601,8 @@ class FarmRunner:
         # Gate 17D：每轮新进园（唤醒 / 启动 / 新一轮检查）必须先基于首帧实时核验全部候选格位，
         # 动态刷新已解锁地块数（16 → 20 → 24）；同一轮内部的收后/播后抽查仍走已校准网格快路径。
         image = self.detect_daily_grid(image)
+        # Gate 18C：进园首帧维护异构地块台账（0 额外截图；shadow 只打对账日志，active 接管调度）
+        self._safe_observe_ledger(image)
         if not pending_path.exists():
             countdown = self.try_cached_countdown(image)
             if countdown is True:
@@ -5464,6 +5653,9 @@ class FarmRunner:
             state, image, basket = self.inspect_plot(image, '检查本批状态')
         if state == 'growing':
             self.finish_countdown(image)
+            if self._ledger_defer_replant():
+                self.log('本轮尚未成熟且触发齐步收敛，暂不零散补种。')
+                return 0, 0
             # Gate 17D：混合状态（部分地块生长中 + 新解锁空地）→ 只对空地补种，
             # 保留已生长作物的最早成熟调度，不重复点击已种地块。
             supplemented = self.supplement_empty_plots(image, confirmed_growing=True)
@@ -5489,7 +5681,11 @@ class FarmRunner:
             basket = harvest_point
             # Gate 17D：若画面已明确区分出「空置的已解锁格」（如新解锁第 5 排 4 块空土），
             # 只按实际有作物的数量收获，避免对空土重复点收获篮。
-            harvest_count = harvest_click_count(getattr(self, '_plot_census', None), count)
+            if self._ledger_active() and (self._ledger_plan or {}).get('harvest_cells'):
+                # Gate 18C：active 模式按台账成熟子集数量收获（如催熟 5 株只收 5 株），绝不误触未熟地块
+                harvest_count = min(count, len(self._ledger_plan['harvest_cells']))
+            else:
+                harvest_count = harvest_click_count(getattr(self, '_plot_census', None), count)
             if harvest_count != count:
                 self.log(f'本批按实际可收获地块数执行：已解锁 {count} 块，其中空地 '
                          f'{count - harvest_count} 块不参与收获。')
@@ -5501,12 +5697,16 @@ class FarmRunner:
             self.log(f'收获触摸回执 {harvested}/{harvest_count}。')
             image = self.verify_dispatched_batch(self.transition_screenshot(), '收获', harvest_count, harvested)
             self.record_decision('action', image, 'verified', batch='收获', device_touches=harvested)
+            self._ledger_mark_harvested(harvest_count)
             state = 'empty'
             self.clear_pending()
         if state == 'empty':
             # Gate 17D：播种次数按真实空地数执行 —— 全盘空地（含 16 块收获后）按全部已解锁数
             # （如 20 块）播满，不再停留在旧缓存 16 块；混合状态只补空地。
             # 用本轮首帧统计推算：本轮空地 = 首帧空地 + 刚完成收获的地块数。
+            if self._ledger_defer_replant():
+                self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 0 次；齐步收敛暂不零散补种。')
+                return harvested, 0
             census_before = getattr(self, '_plot_census', None) or {}
             known_unknown = int(census_before.get('unknown') or 0)
             known_empty = int(census_before.get('empty') or 0)
@@ -5559,6 +5759,7 @@ class FarmRunner:
                     self.vision.remember_seedbar(seed_image)
                 except OSError as exc:
                     self.log(f'保存作物栏位置缓存失败，本轮继续：{exc}')
+            self._ledger_mark_replanted(planted or sow_count)
             self.record_planting(confirmed=True)
             self.clear_pending()
             self._crop_switched_recently = False
@@ -5746,6 +5947,7 @@ class FarmRunner:
                 first = False
                 _, planted = self.run_cycle()
                 seconds = 2 if self.retry_soon else runner_next_check_seconds(self, planted)
+                seconds = self.ledger_next_check_seconds(seconds)
                 deadline = time.monotonic() + seconds
                 self.log(f'等待 {seconds:g} 秒后再次检查；可随时暂停。')
                 if self.friend_harvest and not self.retry_soon:

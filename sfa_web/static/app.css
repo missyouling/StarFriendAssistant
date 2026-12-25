@@ -6429,3 +6429,136 @@ textarea:focus, textarea:focus-visible,
 .settings-field[hidden] {
   display: none;
 }
+
+/* ================================================================ Gate 18C
+   样本字典两层工具栏 + 模型 SVG 徽章 + 内置样本可编辑 + 按状态精简按钮栏（双主题 token） */
+.sample-list-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--divider);
+}
+.sample-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.sample-toolbar-top .sample-chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 1px;
+}
+.sample-toolbar-top .sample-chips::-webkit-scrollbar { display: none; }
+.sample-toolbar-top #btnSampleUpload { flex: none; }
+.sample-toolbar-bottom .sample-filters {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sample-toolbar-bottom .sample-filters select,
+.sample-toolbar-bottom .sample-filters input[type="search"] {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background-color: var(--surface);
+  color: var(--label);
+}
+.sample-toolbar-bottom .sample-filters select { flex: none; width: auto; min-width: 112px; }
+.sample-toolbar-bottom .sample-filters input[type="search"] { flex: 1 1 auto; width: auto; min-width: 160px; }
+.sample-toolbar-bottom .sample-filters select:focus-visible,
+.sample-toolbar-bottom .sample-filters input[type="search"]:focus-visible {
+  outline: none;
+  border-color: var(--accent-fill);
+  box-shadow: none;
+}
+.sample-toolbar-bottom .sample-list-summary {
+  flex: none;
+  padding: 0;
+  margin: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 720px) {
+  .sample-toolbar-row { flex-wrap: wrap; }
+  .sample-toolbar-bottom .sample-list-summary { width: 100%; text-align: left; }
+}
+
+/* 非图片模型样本：纯矢量 SVG 徽章（消灭 JSON 裂图） */
+.sample-model-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  box-sizing: border-box;
+  color: var(--accent);
+}
+.sample-model-badge.sm {
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 10px;
+}
+.sample-model-badge .model-badge-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.sample-model-badge .model-badge-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+  color: var(--label);
+}
+.sample-model-badge.sm .model-badge-text { align-items: center; text-align: center; }
+.sample-model-badge .model-badge-text b {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .08em;
+  line-height: 1.1;
+}
+.sample-model-badge.sm .model-badge-text b { font-size: 10.5px; letter-spacing: .06em; }
+.sample-model-badge .model-badge-text small {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--label-tertiary);
+  word-break: break-word;
+}
+.sample-model-badge.sm .model-badge-text small {
+  font-size: 9.5px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sample-thumb-large .sample-model-badge[hidden] { display: none; }
+.sample-thumb img[hidden] { display: none; }
+
+/* 详情弹窗：按状态精简按钮栏（hidden 优先于 .btn inline-flex） */
+.sample-detail-actions .btn[hidden] { display: none !important; }
+.sample-detail-actions { gap: 10px; }
+.sample-detail-actions .btn { min-width: 0; }

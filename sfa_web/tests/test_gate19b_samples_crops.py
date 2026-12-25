@@ -16,7 +16,6 @@ import base64
 import io
 from pathlib import Path
 
-import pytest
 from PIL import Image
 from sfa_web import db, farm_config
 from sfa_web.services import sample_registry
@@ -207,16 +206,26 @@ def test_delete_managed_sample_file_and_builtin_protection(env):
     sample_registry.delete_sample(int(record["id"]))
     assert not path.exists()
 
-    # 2) builtin 样本受保护：拒绝删除，包内 assets 文件毫发无损
+    # 2) Gate 18C：builtin 样本可隐藏/删除字典记录（记入抑制列表），包内 assets 文件毫发无损
     builtin = db.q1("SELECT id, file_path FROM sample_assets WHERE scope = 'builtin'"
                     " AND category = 'crop_seed' AND name = '紫色听海铃'")
     assert builtin is not None
     builtin_path = sample_registry.resolve_file_path(builtin["file_path"])
     assert builtin_path.is_file()
-    with pytest.raises(ValueError, match="内置样本不可删除"):
-        sample_registry.delete_sample(int(builtin["id"]))
-    assert builtin_path.is_file(), "内置样本文件绝不能被删除"
-    assert db.q1("SELECT id FROM sample_assets WHERE id = ?", (int(builtin["id"]),)) is not None
+    deleted_builtin = sample_registry.delete_sample(int(builtin["id"]))
+    assert deleted_builtin["name"] == "紫色听海铃"
+    assert builtin_path.is_file(), "内置样本包内文件绝不能被删除"
+    assert db.q1("SELECT id FROM sample_assets WHERE id = ?", (int(builtin["id"]),)) is None
+    assert sample_registry.deleted_builtin_keys(), "删除内置记录必须记入抑制列表"
+    # 再次同步不复活该内置记录
+    sample_registry.sync_catalog()
+    assert db.q("SELECT id FROM sample_assets WHERE scope='builtin'"
+                " AND category='crop_seed' AND name='紫色听海铃'") == []
+    assert builtin_path.is_file()
+    # 恢复默认内置样本后重新出现
+    sample_registry.restore_builtin_defaults()
+    assert db.q1("SELECT id FROM sample_assets WHERE scope='builtin'"
+                 " AND category='crop_seed' AND name='紫色听海铃'") is not None
 
 
 def test_delete_never_touches_files_outside_data_dir_or_builtin_assets(env):

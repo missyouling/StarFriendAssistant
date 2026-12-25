@@ -29,39 +29,41 @@
 
     <div class="settings-card sample-list-card" id="sampleListCard">
       <div class="sample-list-head">
-        <div class="sample-chips" id="sampleCategoryChips" role="group" aria-label="样本分类筛选">
-          <button class="sample-chip on" type="button" data-sample-cat="">全部</button>
-          <button class="sample-chip" type="button" data-sample-cat="crop_seed">作物种子</button>
-          <button class="sample-chip" type="button" data-sample-cat="crop_stage">成长阶段</button>
-          <button class="sample-chip" type="button" data-sample-cat="global_ui">全局 UI</button>
-          <button class="sample-chip" type="button" data-sample-cat="order_ui">订单 UI</button>
-          <button class="sample-chip" type="button" data-sample-cat="board,model,page">底板与模型</button>
-          {# Gate 18B：待审候选快捷筛选（自动采集的 candidate 样本，一键审核） #}
-          <button class="sample-chip sample-chip-candidate" type="button" data-sample-status="candidate">
-            待审候选 <b id="sampleKpiCandidateChip">0</b>
-          </button>
-        </div>
-        <div class="sample-filters">
-          <select id="sampleScopeFilter" aria-label="按作用域筛选">
-            <option value="">全部作用域</option>
-            <option value="builtin">内置</option>
-            <option value="global">全局共享</option>
-            <option value="user">用户私有</option>
-          </select>
-          <select id="sampleStatusFilter" aria-label="按状态筛选">
-            <option value="">全部状态</option>
-            <option value="active">生效</option>
-            <option value="candidate">待审候选</option>
-            <option value="deprecated">已停用</option>
-            <option value="rejected">已拒绝</option>
-          </select>
-          <input id="sampleSearch" type="search" placeholder="搜索名称 / 备注 / 参数"
-                 autocomplete="off" spellcheck="false" aria-label="搜索样本">
+        <div class="sample-toolbar-row sample-toolbar-top">
+          <div class="sample-chips" id="sampleCategoryChips" role="group" aria-label="样本分类筛选">
+            <button class="sample-chip on" type="button" data-sample-cat="">全部</button>
+            <button class="sample-chip" type="button" data-sample-cat="crop_seed">作物种子</button>
+            <button class="sample-chip" type="button" data-sample-cat="crop_stage">成长阶段</button>
+            <button class="sample-chip" type="button" data-sample-cat="global_ui">全局 UI</button>
+            <button class="sample-chip" type="button" data-sample-cat="order_ui">订单 UI</button>
+            <button class="sample-chip" type="button" data-sample-cat="board,model,page">底板与模型</button>
+            {# Gate 18B：待审候选快捷筛选（自动采集的 candidate 样本，一键审核） #}
+            <button class="sample-chip sample-chip-candidate" type="button" data-sample-status="candidate">
+              待审候选 <b id="sampleKpiCandidateChip">0</b>
+            </button>
+          </div>
           <button class="btn primary sm nowrap" type="button" id="btnSampleUpload">上传样本</button>
         </div>
-      </div>
-      <div class="sample-list-summary">
-        <span class="hint" id="sampleListSummary" role="status" aria-live="polite">正在读取样本字典…</span>
+        <div class="sample-toolbar-row sample-toolbar-bottom">
+          <div class="sample-filters">
+            <select id="sampleScopeFilter" aria-label="按作用域筛选">
+              <option value="">全部作用域</option>
+              <option value="builtin">内置</option>
+              <option value="global">全局共享</option>
+              <option value="user">用户私有</option>
+            </select>
+            <select id="sampleStatusFilter" aria-label="按状态筛选">
+              <option value="">全部状态</option>
+              <option value="active">生效</option>
+              <option value="candidate">待审候选</option>
+              <option value="deprecated">已停用</option>
+              <option value="rejected">已拒绝</option>
+            </select>
+            <input id="sampleSearch" type="search" placeholder="搜索名称 / 备注 / 参数"
+                   autocomplete="off" spellcheck="false" aria-label="搜索样本">
+          </div>
+          <span class="hint sample-list-summary" id="sampleListSummary" role="status" aria-live="polite">正在读取样本字典…</span>
+        </div>
       </div>
       <div class="sample-cards" id="sampleCards" aria-live="polite"></div>
     </div>
@@ -124,6 +126,33 @@
             <span class="toggle-track"></span>
           </label>
         </div>
+        {# Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口 #}
+        <div class="sample-policy-block">
+          <span class="setting-row-title">异构地块台账调度模式</span>
+          <span class="sample-policy-desc">关闭 = 纯单批；影子观察 = 只计算分群并打印对账日志、不改变既有动作；全面接管 = 启用分批收获、精确补种与齐步收敛</span>
+          <div class="sample-radio-row" role="radiogroup" aria-label="异构地块台账调度模式">
+            <label class="sample-radio">
+              <input type="radio" name="hetero-ledger-mode" id="s-ledger-off" value="off">
+              <span>关闭</span>
+            </label>
+            <label class="sample-radio">
+              <input type="radio" name="hetero-ledger-mode" id="s-ledger-shadow" value="shadow" checked>
+              <span>影子观察（默认）</span>
+            </label>
+            <label class="sample-radio">
+              <input type="radio" name="hetero-ledger-mode" id="s-ledger-active" value="active">
+              <span>全面接管</span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">齐步收敛合并窗口（分钟）</span>
+            <span class="sample-policy-desc">剩余批次成熟时间 ≤ 该窗口时暂不零散补种，待整盘成熟后统一满种；0 表示关闭合并、永远立刻补种（0～120）</span>
+          </span>
+          <input type="number" id="hetero-convergence-minutes" min="0" max="120" step="1"
+                 value="15" class="mono sample-hits-input" aria-label="齐步收敛合并窗口（分钟）">
+        </div>
         <div class="settings-action-row">
           <span class="hint" id="samplePolicyHint" role="status" aria-live="polite"></span>
         </div>
@@ -150,6 +179,7 @@
           <button class="btn ghost" type="button" id="btnSampleClearTray">清除作物栏缓存</button>
           <button class="btn ghost" type="button" id="btnSamplePagesRedetect">页面基准重识别</button>
           <button class="btn ghost" type="button" id="btnSamplePreviews">查看已保存框选预览</button>
+          <button class="btn ghost" type="button" id="btnSampleRestoreBuiltins">恢复默认内置样本</button>
         </div>
         <div class="settings-field sample-seed-field">
           <label for="sample-seed-crop">手动采集播种图标（按指定作物名）</label>
@@ -180,6 +210,8 @@
         <div class="sample-detail-preview">
           <div class="sample-thumb sample-thumb-large">
             <img id="sampleDetailImg" src="" alt="样本预览">
+            {# Gate 18C：非图片模型文件（.json / category=model）用纯矢量 SVG 徽章替代，避免裂图 #}
+            <div class="sample-model-badge" id="sampleDetailModel" hidden></div>
           </div>
           <p class="hint sample-detail-stats" id="sampleDetailMeta"></p>
           <div class="sample-bandges" id="sampleDetailBadges"></div>
@@ -234,11 +266,12 @@
         </div>
       </div>
       <div class="sample-detail-actions">
+        {# Gate 18C：按样本状态仅展示真实可用按钮（不可用直接 hidden，不堆砌灰置按钮） #}
+        <button class="btn ghost danger" type="button" id="btnSampleReject" hidden>驳回并清理</button>
         <button class="btn ghost danger" type="button" id="btnSampleDelete">删除样本</button>
-        <button class="btn ghost" type="button" id="btnSamplePromote">转正为全局样本</button>
-        <button class="btn ghost" type="button" id="btnSampleDeviceOnly">仅保留为设备生效</button>
-        <button class="btn ghost danger" type="button" id="btnSampleReject">驳回并清理</button>
         <span class="spacer"></span>
+        <button class="btn ghost" type="button" id="btnSampleDeviceOnly" hidden>仅保留为设备生效</button>
+        <button class="btn ghost" type="button" id="btnSamplePromote" hidden>转正为全局样本</button>
         {# Gate 19C：删除底部「关闭」按钮，保留右上角 × / Esc / 点击遮罩关闭；保存成功后自动关闭弹窗 #}
         <button class="btn primary" type="button" id="btnSampleDetailSave">保存修改</button>
       </div>

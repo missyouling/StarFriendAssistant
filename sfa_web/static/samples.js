@@ -131,6 +131,32 @@
     return roi.length ? ('[' + roi.map(function (v) { return Number(v).toFixed(3).replace(/0+$/, '').replace(/\.$/, ''); }).join(', ') + ']') : '—';
   }
 
+  /* Gate 18C：非图片样本（.json 模型文件 / category=model）用纯矢量 SVG 徽章渲染，避免裂图 */
+  function isModelSample(item) {
+    if (!item) { return false; }
+    if (String(item.category || '') === 'model') { return true; }
+    var path = String(item.file_path || '');
+    if (/\.json(\?|$)/i.test(path)) { return true; }
+    var params = item.params || {};
+    return /\.json$/i.test(String(params.file || params.path || ''));
+  }
+
+  function modelBadgeHtml(item, big) {
+    var params = (item && item.params) || {};
+    var bits = [];
+    if (params.features) { bits.push('特征 ' + params.features + ' 维'); }
+    if (params.threshold != null) { bits.push('阈值 ' + Number(params.threshold).toFixed(2)); }
+    if (params.soil_threshold != null) { bits.push('露土阈值 ' + Number(params.soil_threshold).toFixed(2)); }
+    if (!bits.length) { bits.push('JSON 权重文件'); }
+    var glyph = big ? 34 : 20;
+    return '<span class="model-badge-glyph" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" width="' + glyph + '" height="' + glyph + '" fill="none" stroke="currentColor"' +
+      ' stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M12 2.6 20 7v10l-8 4.4L4 17V7l8-4.4Z"/><path d="M4 7l8 4.4L20 7"/><path d="M12 11.4v10"/>' +
+      '</svg></span>' +
+      '<span class="model-badge-text"><b>MODEL</b><small>JSON · ' + esc(bits.join(' · ')) + '</small></span>';
+  }
+
   function renderCards() {
     var host = $('sampleCards');
     var summary = $('sampleListSummary');
@@ -144,8 +170,11 @@
       return;
     }
     host.innerHTML = items.map(function (item) {
-      var thumb = item.image_url ? ('<img src="' + esc(item.image_url) + '" alt="' + esc(item.name) +
-        '" loading="lazy">') : '<span class="hint">无图</span>';
+      var thumb = isModelSample(item)
+        ? ('<span class="sample-model-badge sm">' + modelBadgeHtml(item, false) + '</span>')
+        : item.image_url
+          ? ('<img src="' + esc(item.image_url) + '" alt="' + esc(item.name) + '" loading="lazy">')
+          : '<span class="hint">无图</span>';
       var meta = [];
       var params = item.params || {};
       // Gate 19B：作物种子展示样本字典里的成熟时间（params_json.minutes）
@@ -223,9 +252,17 @@
 
   function fillDetail(sample) {
     if ($('sampleDetailTitle')) { $('sampleDetailTitle').textContent = '样本详情 · ' + sample.name; }
+    var modelSample = isModelSample(sample);
     if ($('sampleDetailImg')) {
-      $('sampleDetailImg').src = sample.image_url || '';
-      $('sampleDetailImg').alt = sample.name || '样本预览';
+      $('sampleDetailImg').hidden = modelSample;
+      if (!modelSample) {
+        $('sampleDetailImg').src = sample.image_url || '';
+        $('sampleDetailImg').alt = sample.name || '样本预览';
+      }
+    }
+    if ($('sampleDetailModel')) {
+      $('sampleDetailModel').hidden = !modelSample;
+      $('sampleDetailModel').innerHTML = modelSample ? modelBadgeHtml(sample, true) : '';
     }
     if ($('sampleDetailMeta')) {
       $('sampleDetailMeta').textContent =
@@ -243,11 +280,14 @@
         (sample.owner_user_id ? '<span class="badge">用户 #' + sample.owner_user_id + '</span>' : '') +
         (sample.promoted_from ? '<span class="badge">转正自 #' + sample.promoted_from + '</span>' : '');
     }
-    if ($('sampleDetailName')) { $('sampleDetailName').value = sample.name || ''; }
-    if ($('sampleDetailName')) { $('sampleDetailName').disabled = sample.scope === 'builtin'; }
+    // Gate 18C：内置样本同样允许管理员完整编辑（名称 / 分类 / 状态 / 阈值 / 成熟时间 / ROI / 备注 / 替换图片）
+    if ($('sampleDetailName')) {
+      $('sampleDetailName').value = sample.name || '';
+      $('sampleDetailName').disabled = false;
+    }
     if ($('sampleDetailCategory')) {
       $('sampleDetailCategory').value = sample.category || 'crop_seed';
-      $('sampleDetailCategory').disabled = sample.scope === 'builtin';
+      $('sampleDetailCategory').disabled = false;
     }
     if ($('sampleDetailStatus')) { $('sampleDetailStatus').value = sample.status || 'active'; }
     if ($('sampleDetailThreshold')) {
@@ -261,23 +301,22 @@
     toggleMinutesFields();
     if ($('sampleDetailRoi')) { $('sampleDetailRoi').value = (sample.roi && sample.roi.length) ? JSON.stringify(sample.roi) : ''; }
     if ($('sampleDetailNote')) { $('sampleDetailNote').value = sample.note || ''; }
+    // Gate 18C：按状态只展示真实可执行的操作（不再堆砌灰色禁用按钮）
+    var isBuiltin = sample.scope === 'builtin';
+    var isUser = sample.scope === 'user';
+    var isCandidate = sample.status === 'candidate' && !isBuiltin;
     var promote = $('btnSamplePromote');
-    if (promote) {
-      promote.disabled = sample.scope !== 'user';
-      promote.hidden = sample.scope !== 'user';
-    }
+    if (promote) { promote.hidden = !isUser; promote.disabled = false; }
     var deviceOnly = $('btnSampleDeviceOnly');
-    if (deviceOnly) {
-      deviceOnly.hidden = sample.scope !== 'user' || sample.status === 'active';
-      deviceOnly.disabled = sample.scope === 'builtin';
-    }
+    if (deviceOnly) { deviceOnly.hidden = !isCandidate; deviceOnly.disabled = false; }
     var reject = $('btnSampleReject');
-    if (reject) {
-      reject.hidden = sample.scope === 'builtin';
-      reject.disabled = sample.scope === 'builtin';
-    }
+    if (reject) { reject.hidden = !isCandidate; reject.disabled = false; }
     var del = $('btnSampleDelete');
-    if (del) { del.disabled = sample.scope === 'builtin'; }
+    if (del) {
+      del.hidden = isCandidate;
+      del.disabled = false;
+      del.textContent = isBuiltin ? '删除/隐藏样本' : '删除样本';
+    }
     setHint('sampleDetailHint', '');
     setHint('sampleReplaceHint', '');
   }
@@ -311,10 +350,6 @@
       var merged = Object.assign({}, (sample && sample.params) || {});
       merged.minutes = detailMinutes;
       payload.params = merged;
-    }
-    if (sample && sample.scope === 'builtin') {
-      delete payload.name;
-      delete payload.category;
     }
     var btn = $('btnSampleDetailSave');
     if (btn) { btn.disabled = true; }
@@ -357,7 +392,7 @@
       }
       var sample = d.sample;
       if (sample && sample.id !== state.detailId) {
-        setHint('sampleReplaceHint', '内置样本保持只读，已创建全局覆盖样本 #' + sample.id, 'ok');
+        setHint('sampleReplaceHint', '已创建样本 #' + sample.id, 'ok');
         load();
         openDetail(sample.id);
         return;
@@ -413,7 +448,11 @@
 
   function deleteDetail() {
     if (!state.detailId) { return; }
-    if (!window.confirm('确定删除该样本？此操作不可撤销。')) { return; }
+    var isBuiltin = state.detailSample && state.detailSample.scope === 'builtin';
+    var tip = isBuiltin
+      ? '内置样本：将从字典隐藏该记录并记入抑制列表（不删除安装包内的原始资源），可在「管理员设备校准与急救工具箱」中恢复默认内置样本。确定继续？'
+      : '确定删除该样本？此操作不可撤销。';
+    if (!window.confirm(tip)) { return; }
     api('/api/v1/admin/samples/' + state.detailId, { method: 'DELETE' })
       .then(function (r) {
         var d = r.body || {};
@@ -432,6 +471,16 @@
   /* ---------------------------------------------------------------- 上传弹窗 */
   function openUpload() {
     state.uploadImage = '';
+    // Gate 18C：自动带入当前所在分类 Tab（具体分类优先；底板与模型分组取 board；全部/待审候选默认 crop_seed）
+    var filterCat = String(state.filters.category || '');
+    var preCat = filterCat ? (filterCat.split(',')[0] || 'crop_seed') : 'crop_seed';
+    if (preCat) {
+      var catSel = $('sampleUploadCategory');
+      if (catSel) {
+        var has = Array.prototype.some.call(catSel.options, function (opt) { return opt.value === preCat; });
+        catSel.value = has ? preCat : 'crop_seed';
+      }
+    }
     if ($('sampleUploadName')) { $('sampleUploadName').value = ''; }
     if ($('sampleUploadThreshold')) { $('sampleUploadThreshold').value = ''; }
     if ($('sampleUploadNote')) { $('sampleUploadNote').value = ''; }
@@ -515,11 +564,24 @@
       hits.value = String(Number(policy.sample_auto_promote_hits || 3));
       hits.disabled = mode !== 'auto';
     }
+    // Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口
+    var ledgerMode = String(policy.hetero_ledger_mode || 'shadow');
+    if (['off', 'shadow', 'active'].indexOf(ledgerMode) < 0) { ledgerMode = 'shadow'; }
+    ['off', 'shadow', 'active'].forEach(function (item) {
+      var el = $('s-ledger-' + item);
+      if (el) { el.checked = ledgerMode === item; }
+    });
+    var ledgerLabels = { off: '关闭', shadow: '影子观察', active: '全面接管' };
+    var convInput = $('hetero-convergence-minutes');
+    if (convInput) {
+      convInput.value = String(policy.hetero_convergence_minutes == null ? 15 : policy.hetero_convergence_minutes);
+    }
     var summary = $('samplePolicySummary');
     if (summary) {
       summary.textContent = (collect && collect.checked ? '自动采集已开启' : '自动采集已关闭') +
         ' · ' + (mode === 'auto' ? ('命中 ' + (hits ? hits.value : '3') + ' 次自动转正') : '人工审核转正') +
-        ' · ' + ((gridDefault && gridDefault.checked) ? '地块 Beta 默认开启' : '地块 Beta 默认关闭');
+        ' · ' + ((gridDefault && gridDefault.checked) ? '地块 Beta 默认开启' : '地块 Beta 默认关闭') +
+        ' · 台账' + (ledgerLabels[ledgerMode] || '影子观察');
     }
     paintVlm();
   }
@@ -805,6 +867,41 @@
       $('s-auto-promote-hits').addEventListener('change', function () {
         var value = Number(this.value || 3);
         savePolicy({ sample_auto_promote_hits: value });
+      });
+    }
+    ['s-ledger-off', 's-ledger-shadow', 's-ledger-active'].forEach(function (id) {
+      var el = $(id);
+      if (!el) { return; }
+      el.addEventListener('change', function () {
+        if (this.checked) { savePolicy({ hetero_ledger_mode: this.value }); }
+      });
+    });
+    if ($('hetero-convergence-minutes')) {
+      $('hetero-convergence-minutes').addEventListener('change', function () {
+        var raw = String(this.value == null ? '' : this.value).trim();
+        var value = parseInt(raw, 10);
+        if (raw === '' || isNaN(value) || String(value) !== raw || value < 0 || value > 120) {
+          setHint('samplePolicyHint', '齐步收敛合并窗口请输入 0～120 之间的整数（分钟）', 'err');
+          paintPolicy();
+          return;
+        }
+        savePolicy({ hetero_convergence_minutes: value });
+      });
+    }
+    if ($('btnSampleRestoreBuiltins')) {
+      $('btnSampleRestoreBuiltins').addEventListener('click', function () {
+        if (!window.confirm('恢复默认内置样本？将清空内置样本抑制列表并重新同步（不覆盖已有全局/用户样本与管理员修改）。')) { return; }
+        api('/api/v1/admin/samples/restore-builtins', { method: 'POST', body: {} }).then(function (r) {
+          var d = r.body || {};
+          if (!d.ok) {
+            setHint('sampleToolResult', '恢复失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+            return;
+          }
+          setHint('sampleToolResult', '已恢复默认内置样本', 'ok');
+          load();
+        }).catch(function () {
+          setHint('sampleToolResult', '网络异常，恢复未完成', 'err');
+        });
       });
     }
     if ($('btnSampleRedetect')) { $('btnSampleRedetect').addEventListener('click', redetectGarden); }

@@ -80,6 +80,8 @@ class PolicyPatchIn(BaseModel):
     sample_auto_promote_hits: Any = None
     farm_grid_model_beta_default: Any = None
     farm_vlm_assist_default: Any = None
+    hetero_ledger_mode: Any = None
+    hetero_convergence_minutes: Any = None
 
 
 def _meta() -> dict[str, Any]:
@@ -95,6 +97,7 @@ def _meta() -> dict[str, Any]:
                      for key in sample_registry.STATUSES],
         "sources": [{"value": key, "label": sample_registry.SOURCE_LABELS[key]}
                     for key in sample_registry.SOURCES],
+        "deleted_builtins": sample_registry.deleted_builtin_keys(),
     }
 
 
@@ -129,6 +132,18 @@ async def patch_policy(request: Request, body: PolicyPatchIn) -> JSONResponse:
     db.audit("sample.policy.save", actor_type="user", actor_id=int(user["id"]),
              detail=",".join(sorted(values)), ip=security.client_ip(request))
     return ok(policy=policy, vlm=sample_registry.vlm_meta())
+
+
+@router.post("/restore-builtins")
+async def restore_builtins(request: Request) -> JSONResponse:
+    """Gate 18C：清空内置样本抑制列表并重新同步（恢复默认内置样本）。"""
+    user = _admin(request, write=True)
+    result = sample_registry.restore_builtin_defaults()
+    db.audit("sample.restore_builtins", actor_type="user", actor_id=int(user["id"]),
+             detail=f"builtin={result.get('builtin')} added={result.get('added')}",
+             ip=security.client_ip(request))
+    return ok(sync=result, samples=sample_registry.list_samples(),
+              kpi=sample_registry.kpi_counts())
 
 
 @router.get("/{sample_id}")

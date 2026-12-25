@@ -30,9 +30,9 @@ CATEGORY_LABELS = {
     "crop_stage": "成长阶段",
     "global_ui": "全局 UI",
     "order_ui": "订单 UI",
-    "board": "底板与模型",
+    "board": "底板边界",
     "page": "页面基准",
-    "model": "底板与模型",
+    "model": "视觉模型",
 }
 SCOPES = ("builtin", "global", "user")
 SCOPE_LABELS = {"builtin": "内置", "global": "全局共享", "user": "用户私有"}
@@ -55,7 +55,29 @@ POLICY_DEFAULTS = {
     "sample_auto_promote_hits": 3,
     "farm_grid_model_beta_default": True,
     "farm_vlm_assist_default": True,
+    # Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口（分钟，0=关闭合并）
+    "hetero_ledger_mode": "shadow",         # off | shadow | active
+    "hetero_convergence_minutes": 15,       # 0 ~ 120
 }
+HETERO_LEDGER_MODES = ("off", "shadow", "active")
+HETERO_CONVERGENCE_RANGE = (0, 120)
+DELETED_BUILTINS_KEY = "deleted_builtin_keys"
+# Gate 18C：新增配置项写入既有 `system_settings`（不新增表 / 不改 DB 版本）
+_SYSTEM_SETTING_KEYS = ("hetero_ledger_mode", "hetero_convergence_minutes", DELETED_BUILTINS_KEY)
+
+
+def _system_setting(key: str, default: str = "") -> str:
+    row = db.q1("SELECT value FROM system_settings WHERE key = ?", (key,))
+    if row is None or row.get("value") is None:
+        return default
+    return str(row["value"])
+
+
+def _set_system_setting(key: str, value: str) -> None:
+    db.ex(
+        "INSERT INTO system_settings(key, value, updated_by, updated_at) VALUES (?, ?, 'sample_registry', ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (key, str(value), _now()))
 _POLICY_KEYS = tuple(POLICY_DEFAULTS)
 
 _TYPE_ORDER_UI = (
@@ -600,16 +622,108 @@ def _sync_users(conn: Any) -> int:
     return added
 
 
+def _builtin_stable_key(params: Any, file_path: Any) -> str:
+    """Gate 18C：内置样本的稳定标识键（params.builtin_key / params.key / 内置文件名）。
+
+    用于跨 `sync_catalog()` 识别同一条内置记录（即使管理员已改名、改分类、替换图片或停用）。
+    """
+    data = params if isinstance(params, dict) else {}
+    for field in ("builtin_key", "key"):
+        value = str(data.get(field) or "").strip()
+        if value:
+            return value
+    token = str(file_path or "").strip()
+    if token.startswith("builtin:"):
+        rel = token[len("builtin:"):]
+        return Path(rel).stem if rel else ""
+    return ""
+
+
+def deleted_builtin_keys() -> list[str]:
+    """Gate 18C：管理员隐藏/删除的内置样本键抑制列表（存入 system_settings）。"""
+    raw = _system_setting(DELETED_BUILTINS_KEY, "[]")
+    try:
+        data = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item).strip() for item in data if str(item).strip()]
+
+
+def _save_deleted_builtin_keys(keys: list[str]) -> None:
+    unique = sorted({str(item).strip() for item in keys if str(item).strip()})
+    _set_system_setting(DELETED_BUILTINS_KEY, json.dumps(unique, ensure_ascii=False))
+
+
+def suppress_builtin_key(key: str) -> None:
+    key = str(key or "").strip()
+    if not key:
+        return
+    keys = deleted_builtin_keys()
+    if key not in keys:
+        keys.append(key)
+        _save_deleted_builtin_keys(keys)
+
+
+def restore_builtin_defaults() -> dict[str, int]:
+    """Gate 18C：清空内置样本抑制列表并重新同步（校准工具箱「恢复默认内置样本」）。"""
+    _save_deleted_builtin_keys([])
+    return sync_catalog(force=True)
+
+
 def sync_catalog(*, force: bool = False) -> dict[str, int]:
-    """启动幂等同步内置样本与用户存量样本。"""
+    """启动幂等同步内置样本与用户存量样本。
+
+    Gate 18C：内置样本行一旦存在则**保留管理员全部自定义修改**（改名/分类/状态/
+    阈值/ROI/参数/备注/替换图片），同步只补缺失项；被删除的内置键记入抑制列表，
+    后续同步不再复活（包内 `assets/` 原文件始终完好）。
+    """
     ensure_dirs()
     builtins = builtin_catalog()
+    suppressed = set(deleted_builtin_keys())
     with db.tx() as conn:
         before = conn.execute("SELECT count(*) FROM sample_assets").fetchone()[0]
+        existing_builtins: dict[str, dict[str, Any]] = {}
+        for row in conn.execute("SELECT * FROM sample_assets WHERE scope='builtin'").fetchall():
+            record = _row(row)
+            if record is None:
+                continue
+            key = _builtin_stable_key(record.get("params"), record.get("file_path"))
+            if key and key not in existing_builtins:
+                existing_builtins[key] = record
+        now = _now()
         for record in builtins:
             record = dict(record)
             record.setdefault("owner_user_id", None)
-            _insert_or_update(conn, record)
+            params = dict(record.get("params") or {})
+            key = _builtin_stable_key(params, record.get("file_path"))
+            if key and key in suppressed:
+                stale = existing_builtins.pop(key, None)
+                if stale is not None:
+                    conn.execute("DELETE FROM sample_assets WHERE id = ?", (int(stale["id"]),))
+                continue
+            existing = existing_builtins.get(key) if key else None
+            if existing is not None:
+                # 保留管理员自定义修改，只补齐稳定键标记（不覆盖任何可编辑字段）
+                current_params = dict(existing.get("params") or {})
+                if current_params.get("builtin_key") != key:
+                    current_params["builtin_key"] = key
+                    conn.execute(
+                        "UPDATE sample_assets SET params_json=?, updated_at=? WHERE id=?",
+                        (json.dumps(current_params, ensure_ascii=False), now,
+                         int(existing["id"])))
+                continue
+            if key:
+                params["builtin_key"] = key
+            record["params"] = params
+            record["params_json"] = json.dumps(params, ensure_ascii=False)
+            new_id = _insert_or_update(conn, record)
+            if key:
+                fresh = conn.execute("SELECT * FROM sample_assets WHERE id=?", (new_id,)).fetchone()
+                row = _row(fresh) if fresh is not None else None
+                if row is not None:
+                    existing_builtins[key] = row
         added_users = _sync_users(conn)
         after = conn.execute("SELECT count(*) FROM sample_assets").fetchone()[0]
         builtin_count = conn.execute(
@@ -1097,15 +1211,10 @@ def update_sample(sample_id: int, fields: dict[str, Any]) -> dict[str, Any]:
         raise FileNotFoundError("样本不存在")
     updates: dict[str, Any] = {}
     if "name" in fields:
-        new_name = _validate_name(fields["name"])
-        if record["scope"] == "builtin" and new_name != record["name"]:
-            raise ValueError("内置样本不能改名")
-        updates["name"] = new_name
+        # Gate 18C：内置样本同样允许管理员改名 / 改分类（sync_catalog 以 builtin_key 识别，不会回滚）
+        updates["name"] = _validate_name(fields["name"])
     if "category" in fields:
-        new_category = _validate_category(fields["category"])
-        if record["scope"] == "builtin" and new_category != record["category"]:
-            raise ValueError("内置样本不能修改分类")
-        updates["category"] = new_category
+        updates["category"] = _validate_category(fields["category"])
     if "status" in fields:
         value = str(fields["status"] or "")
         if value not in STATUSES:
@@ -1127,6 +1236,12 @@ def update_sample(sample_id: int, fields: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("params 必须是 JSON 对象") from exc
         if not isinstance(params, dict):
             raise ValueError("params 必须是 JSON 对象")
+        if record["scope"] == "builtin":
+            # Gate 18C：保留内置样本稳定键（builtin_key / key），确保 sync_catalog 可继续识别
+            existing_params = dict(record.get("params") or {})
+            for marker in ("builtin_key", "key"):
+                if marker not in params and marker in existing_params:
+                    params[marker] = existing_params[marker]
         updates["params_json"] = json.dumps(params, ensure_ascii=False)
     final_category = str(updates.get("category") or record["category"])
     if final_category == "crop_seed":
@@ -1152,39 +1267,35 @@ def update_sample(sample_id: int, fields: dict[str, Any]) -> dict[str, Any]:
 
 def replace_sample_image(sample_id: int, image_base64: str, *,
                          actor_id: int = 0) -> dict[str, Any]:
-    """替换样本图片；内置样本改为创建/更新全局共享覆盖样本（不改内置行）。"""
+    """替换样本图片（Gate 18C：内置样本同样原位替换）。
+
+    内置样本的新图写入 `samples/global/<category>/` 并更新该行 `file_path`（绝不改动
+    包内 `sfa_web/assets/` 原文件）；`sync_catalog()` 以 builtin_key 识别该行，不会回滚。
+    """
     record = get_sample(sample_id)
     if record is None:
         raise FileNotFoundError("样本不存在")
+    payload, width, height = _decode_image_base64(image_base64)
+    ensure_dirs()
     if record["scope"] == "builtin":
-        payload, width, height = _decode_image_base64(image_base64)
-        ensure_dirs()
         folder = samples_root() / "global" / record["category"]
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / _safe_filename(record["category"], record["name"], payload)
         target.write_bytes(payload)
+        old_token = str(record.get("file_path") or "").strip()
         with db.tx() as conn:
-            new_id = _insert_or_update(conn, {
-                "category": record["category"], "name": record["name"], "scope": "global",
-                "owner_user_id": None, "status": "active", "source": "manual",
-                "file_path": _encode_data(target), "width": width, "height": height,
-                "ref_width": int(record.get("ref_width") or FARM_REF[0]),
-                "ref_height": int(record.get("ref_height") or FARM_REF[1]),
-                "roi_json": record.get("roi_json") or "[]",
-                "threshold": record.get("threshold"),
-                "params_json": record.get("params_json") or "{}",
-                "note": record.get("note") or "",
-                "created_by": int(actor_id or 0), "promoted_from": int(record["id"]),
-            })
-        return sample_to_dict(get_sample(new_id)) or {}
-    payload, width, height = _decode_image_base64(image_base64)
+            conn.execute(
+                "UPDATE sample_assets SET file_path=?, width=?, height=?, updated_at=? WHERE id=?",
+                (_encode_data(target), width, height, _now(), int(sample_id)),
+            )
+            if old_token.startswith("data:"):
+                _discard_unreferenced_files(conn, [old_token], exclude_id=int(sample_id))
+        return sample_to_dict(get_sample(sample_id)) or {}
     try:
         old_path = resolve_file_path(record["file_path"])
     except ValueError as exc:
         raise ValueError("原样本路径不可用，请改用上传新样本") from exc
     target = old_path
-    if record["scope"] == "builtin":
-        raise ValueError("内置样本不可直接替换")
     replaced_legacy = False
     if old_path.is_relative_to(samples_root().resolve()):
         old_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1334,7 +1445,15 @@ def delete_sample(sample_id: int) -> dict[str, Any]:
     if record is None:
         raise FileNotFoundError("样本不存在")
     if record["scope"] == "builtin":
-        raise ValueError("内置样本不可删除；可上传全局样本覆盖")
+        # Gate 18C：删除内置字典记录 = 隐藏记录 + 记入抑制列表；绝不删除包内 assets 源文件，
+        # 后续 sync_catalog() 不再复活（需要时可在校准工具箱「恢复默认内置样本」）。
+        key = _builtin_stable_key(record.get("params"), record.get("file_path"))
+        with db.tx() as conn:
+            conn.execute("DELETE FROM sample_assets WHERE id = ?", (int(sample_id),))
+        if key:
+            suppress_builtin_key(key)
+        _drop_counter_buffer(int(sample_id))
+        return sample_to_dict(record) or {}
     tokens = [str(record.get("file_path") or ""), str(record.get("thumb_path") or "")]
     with db.tx() as conn:
         conn.execute("DELETE FROM sample_assets WHERE id = ?", (int(sample_id),))
@@ -1362,7 +1481,10 @@ def _parse_bool(value: Any, default: bool) -> bool:
 def get_policy() -> dict[str, Any]:
     policy: dict[str, Any] = {}
     for key, default in POLICY_DEFAULTS.items():
-        raw = db.setting("sample_policy_" + key, "")
+        if key in ("hetero_ledger_mode", "hetero_convergence_minutes"):
+            raw = _system_setting(key, "")
+        else:
+            raw = db.setting("sample_policy_" + key, "")
         if key in ("sample_auto_collect_enabled", "farm_grid_model_beta_default",
                    "farm_vlm_assist_default"):
             policy[key] = _parse_bool(raw, bool(default)) if raw != "" else bool(default)
@@ -1372,6 +1494,16 @@ def get_policy() -> dict[str, Any]:
             except (TypeError, ValueError):
                 value = int(default)
             policy[key] = max(1, min(50, value))
+        elif key == "hetero_ledger_mode":
+            value = raw.strip().lower() if raw != "" else str(default)
+            policy[key] = value if value in HETERO_LEDGER_MODES else str(default)
+        elif key == "hetero_convergence_minutes":
+            try:
+                value = int(raw) if raw != "" else int(default)
+            except (TypeError, ValueError):
+                value = int(default)
+            low, high = HETERO_CONVERGENCE_RANGE
+            policy[key] = max(low, min(high, value))
         else:
             value = raw if raw in ("manual", "auto") else str(default)
             policy[key] = value
@@ -1403,13 +1535,30 @@ def update_policy(values: dict[str, Any]) -> dict[str, Any]:
             if mode not in ("manual", "auto"):
                 raise ValueError("候选转正策略只能是 manual 或 auto")
             merged[key] = mode
+        elif key == "hetero_ledger_mode":
+            mode = str(value or "").strip().lower()
+            if mode not in HETERO_LEDGER_MODES:
+                raise ValueError("异构地块台账调度模式只能是 off / shadow / active")
+            merged[key] = mode
+        elif key == "hetero_convergence_minutes":
+            try:
+                number = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("齐步收敛合并窗口必须是整数（分钟）") from exc
+            low, high = HETERO_CONVERGENCE_RANGE
+            if not low <= number <= high:
+                raise ValueError(f"齐步收敛合并窗口必须在 {low}~{high} 分钟之间")
+            merged[key] = number
     for key, value in merged.items():
         if key in ("sample_auto_collect_enabled", "farm_grid_model_beta_default",
                    "farm_vlm_assist_default"):
             raw = "1" if value else "0"
         else:
             raw = str(value)
-        db.set_setting("sample_policy_" + key, raw)
+        if key in ("hetero_ledger_mode", "hetero_convergence_minutes"):
+            _set_system_setting(key, raw)
+        else:
+            db.set_setting("sample_policy_" + key, raw)
     return merged
 
 

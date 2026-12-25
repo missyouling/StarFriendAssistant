@@ -357,15 +357,18 @@ def test_admin_samples_crud_upload_promote_delete_and_traversal(client, env):
     assert replaced["sample"]["id"] == new["id"]
     assert replaced["sample"]["width"] == 60 and replaced["sample"]["height"] == 70
 
-    # 内置样本不可直接替换：创建全局覆盖样本
+    # Gate 18C：内置样本原位替换图片（写 samples/global/ 并更新该行 file_path，不动包内 assets）
     override = admin.post(f"/api/v1/admin/samples/{builtin_sample['id']}/image", json={
         "image_base64": _png_base64(88, 98)}).json()
     assert override["ok"], override
-    assert override["sample"]["id"] != builtin_sample["id"]
-    assert override["sample"]["scope"] == "global"
-    assert override["sample"]["promoted_from"] == builtin_sample["id"]
-    assert admin.get(f"/api/v1/admin/samples/{builtin_sample['id']}").json()[
-        "sample"]["width"] == 80
+    assert override["sample"]["id"] == builtin_sample["id"]
+    assert override["sample"]["scope"] == "builtin"
+    assert override["sample"]["width"] == 88 and override["sample"]["height"] == 98
+    assert override["sample"]["file_path"].startswith("data:samples/global/")
+    assert sample_registry.resolve_file_path(override["sample"]["file_path"]).is_file()
+    sample_registry.sync_catalog()
+    again_builtin = admin.get(f"/api/v1/admin/samples/{builtin_sample['id']}").json()["sample"]
+    assert again_builtin["width"] == 88 and again_builtin["file_path"].startswith("data:samples/global/")
 
     # 用户私有样本 → 一键转正为全局共享
     user_sample = admin.post("/api/v1/admin/samples", json={
@@ -387,9 +390,14 @@ def test_admin_samples_crud_upload_promote_delete_and_traversal(client, env):
     assert admin.delete(f"/api/v1/admin/samples/{new['id']}").json()["ok"] is True
     assert admin.get(f"/api/v1/admin/samples/{new['id']}").status_code == 404
     assert not sample_registry.resolve_file_path(new["file_path"]).exists()
+    # Gate 18C：删除内置记录 = 隐藏（记入抑制列表），sync_catalog 不复活、包内源文件完好
     protected = admin.delete(f"/api/v1/admin/samples/{builtin_sample['id']}")
-    assert protected.status_code == 400
-    assert "内置样本不可删除" in protected.json()["msg"]
+    assert protected.status_code == 200 and protected.json()["ok"] is True
+    assert admin.get(f"/api/v1/admin/samples/{builtin_sample['id']}").status_code == 404
+    sample_registry.sync_catalog()
+    hidden = admin.get("/api/v1/admin/samples", params={
+        "scope": "builtin", "q": "黄色时光珀"}).json()["samples"]
+    assert all(item["name"] != "黄色时光珀" for item in hidden)
 
     # 路径穿越防护：恶意 file_path 不得读出数据目录之外的文件
     evil = int(db.ex(
