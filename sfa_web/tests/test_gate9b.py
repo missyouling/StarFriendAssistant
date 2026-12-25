@@ -159,7 +159,7 @@ def test_run_cycle_refreshes_before_sow_and_keeps_growing_crop(tmp_path):
     old = "        if state == 'empty':\n            # Gate 17D"
     assert old in source
     idx = source.index(old)
-    block = source[idx:idx + 1500]
+    block = source[idx:idx + 3200]
     assert "self.refresh_live_crop(before_sow=True)" in block
     assert block.index("refresh_live_crop(before_sow=True)") < block.index("self.crop_position(image)")
     # 旧作物生长中：inspect_plot 只返回 growing，不进入 empty 分支

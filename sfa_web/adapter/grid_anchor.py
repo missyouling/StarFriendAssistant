@@ -184,14 +184,46 @@ def reconcile(positions: Any, uncertain: Any, anchor: Any, *, allow_expand: bool
     return merged_strict, merged_uncertain, new_cells
 
 
+EXPAND_CONFIRM_FRAMES = 2     # Gate 18C-Hotfix：连续 ≥2 帧严格土面确认才允许扩增
+SHRINK_CONFIRM_FRAMES = 3     # Gate 18C-Hotfix：连续 ≥3 次稳定检出更少格才允许收缩
+
+
+def grid_aligned(cell: tuple[int, int], cells: Any) -> bool:
+    """Gate 18C-Hotfix：新格必须与现有锚点四邻相邻且落在网格边界（行列步长对齐）。
+
+    只允许在现有锚点的「新一行 / 新一列」外沿扩增（如 4×4 → 4×5 的第 5 列），
+    禁止锚点内部空洞或错位格被当成新解锁地块（防 22 格幽灵锚点）。
+    """
+    if not adjacent(cell, cells):
+        return False
+    known = []
+    for item in cells or ():
+        try:
+            known.append((int(item[0]), int(item[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if not known:
+        return False
+    rows = [row for row, _ in known]
+    cols = [col for _, col in known]
+    row, col = int(cell[0]), int(cell[1])
+    if not (min(rows) - 1 <= row <= max(rows) + 1 and min(cols) - 1 <= col <= max(cols) + 1):
+        return False
+    return row < min(rows) or row > max(rows) or col < min(cols) or col > max(cols)
+
+
 class AnchorTracker:
     """Gate 17D：按轮动态核验「真正已解锁」地块数的锚点跟踪器。
 
-    · 每轮严格检测（agent 侧 `allow_uncertain=False`）调用 `update_from_detection`；
-    · 一旦发现紧邻锚点且具备严格土壤证据的新格（例如 16 → 20），立即原子刷新
-      `grid_anchor.json`，并输出人类可读的变更日志：
-      `检测到已解锁地块数变化：16 → 20，已自动更新地块网格`；
-    · 宽松检测（allow_expand=False）沿用同一对象但只收窄、不扩增。
+    Gate 18C-Hotfix 加固（根治 22 格幽灵污染）：
+      · 扩增准入（必须全部满足，且需连续 ≥2 帧严格证据）：
+          1. 与现有锚点四邻相邻且行列步长对齐（grid_aligned）；
+          2. 土壤复核通过（非绿色未解锁草皮 / 非非土区，由调用方传入 soil_check）；
+          3. 连续 ≥2 帧严格检测（allow_uncertain=False）都检出该格，单帧不入库；
+      · 自动收缩纠偏：通用识别连续 ≥3 次稳定返回 `确认 N 格、待补证 0 格` 且 N < 锚点格数、
+        多余锚点复核不成立时，收缩回 N 并记录
+        `[锚点纠偏] 连续 3 次稳定检出 N 格，已清除 K 个幽灵锚点`；
+      · 宽松检测（allow_expand=False）沿用同一对象但只收窄、不扩增。
     """
 
     def __init__(self, data_dir: Any, log: Any = None):
@@ -199,6 +231,10 @@ class AnchorTracker:
         self.log = log or (lambda *_: None)
         self.plots: list[tuple[int, int]] | None = ensure(data_dir, log)
         self.last_expanded: list[tuple[int, int]] = []
+        self.last_shrunk: list[tuple[int, int]] = []
+        self._expand_hits: dict[tuple[int, int], int] = {}
+        self._shrink_streak = 0
+        self._last_frame = None
         if self.plots:
             self.log(f"地块锚点：{len(self.plots)} 块已确认（每轮严格核验可动态扩增）")
 
@@ -206,14 +242,86 @@ class AnchorTracker:
     def count(self) -> int:
         return len(self.plots or [])
 
-    def update_from_detection(self, positions: Any, uncertain: Any, *, allow_expand: bool):
-        merged_strict, merged_uncertain, new_cells = reconcile(
-            positions, uncertain, self.plots, allow_expand=allow_expand)
-        self.last_expanded = list(new_cells)
-        if new_cells:
-            before = self.count
-            updated = sorted(set(self.plots or []) | set(new_cells))
-            write(self.data_dir, updated, source="dynamic-unlock-recheck")
-            self.plots = updated
-            self.log(f"检测到已解锁地块数变化：{before} → {len(updated)}，已自动更新地块网格")
-        return merged_strict, merged_uncertain, list(new_cells)
+    def reset_pending(self) -> None:
+        self._expand_hits = {}
+        self._shrink_streak = 0
+
+    def update_from_detection(self, positions: Any, uncertain: Any, *, allow_expand: bool,
+                              soil_check: Any = None, frame: Any = None):
+        strict = _normalize(positions) or []
+        unsure = _normalize(uncertain) or []
+        known = list(self.plots or [])
+        if not known:
+            # 无锚点：直接采用严格检测，不在此处落盘（交由 ensure / save 流程）
+            return sorted(set(strict)), sorted(set(unsure) - set(strict)), []
+        # 同一帧重复调用不重复计数（detect_grid 在确认流程中可能被多次触发）
+        same_frame = frame is not None and frame is self._last_frame
+        if frame is not None:
+            self._last_frame = frame
+
+        base = set(known)
+        approved: list[tuple[int, int]] = []
+        self.last_expanded = []
+        self.last_shrunk = []
+        if allow_expand and not same_frame:
+            candidates = []
+            for cell in strict:
+                if cell in base or not grid_aligned(cell, base):
+                    continue
+                if callable(soil_check) and not soil_check(cell):
+                    continue
+                candidates.append(cell)
+            hits: dict[tuple[int, int], int] = {}
+            for cell in candidates:
+                hits[cell] = self._expand_hits.get(cell, 0) + 1
+            self._expand_hits = hits
+            approved = sorted(cell for cell, count in hits.items()
+                              if count >= EXPAND_CONFIRM_FRAMES)
+            if approved:
+                before = len(known)
+                updated = sorted(base | set(approved))
+                write(self.data_dir, updated, source="dynamic-unlock-recheck")
+                self.plots = updated
+                self.last_expanded = list(approved)
+                self._expand_hits = {cell: count for cell, count in hits.items()
+                                     if cell not in set(approved)}
+                self.log(f"检测到已解锁地块数变化：{before} → {len(updated)}，已自动更新地块网格")
+        elif not allow_expand:
+            self._expand_hits = {}
+
+        allowed = set(self.plots or known)
+        merged_strict = sorted({cell for cell in strict if cell in allowed})
+        merged_uncertain = sorted({cell for cell in unsure
+                                   if cell in allowed and cell not in merged_strict})
+
+        # ---- 自动收缩纠偏（防 22 格幽灵锚点长期霸占网格） ----
+        extras = sorted(allowed - set(strict)) if strict else []
+        stable_subset = bool(strict) and set(strict) < allowed and not unsure and not approved
+        invalid_extras = bool(extras) and self._extras_invalid(extras, soil_check)
+        if stable_subset and invalid_extras and not same_frame:
+            self._shrink_streak += 1
+            if self._shrink_streak >= SHRINK_CONFIRM_FRAMES:
+                dropped = extras
+                write(self.data_dir, strict, source="shrink-ghost-plots")
+                self.plots = sorted(set(strict))
+                self.last_shrunk = dropped
+                self._shrink_streak = 0
+                self._expand_hits = {}
+                self.log(f"[锚点纠偏] 连续 {SHRINK_CONFIRM_FRAMES} 次稳定检出 {len(strict)} 格，"
+                         f"已清除 {len(dropped)} 个幽灵锚点")
+        else:
+            self._shrink_streak = 0
+        return merged_strict, merged_uncertain, list(self.last_expanded)
+
+    @staticmethod
+    def _extras_invalid(extras: Any, soil_check: Any) -> bool:
+        """多余锚点格复核是否不成立：有土面复核回调时逐格复核，无回调按「未被检出」视为不成立。"""
+        if not callable(soil_check):
+            return True
+        for cell in extras or ():
+            try:
+                if soil_check(cell):
+                    return False
+            except Exception:  # noqa: BLE001 - 复核异常按不成立处理
+                continue
+        return True

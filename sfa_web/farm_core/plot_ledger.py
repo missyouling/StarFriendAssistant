@@ -34,6 +34,10 @@ IDENTITY_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 EMPTY_PLANT_MAX = 0.05        # 前景占比 ≤5% 视为空土
 MATURE_FLOWER_MIN = 0.55      # 花朵/成熟特征占比 ≥55% 视为成熟
 SEEDLING_PLANT_MAX = 0.28     # 小苗前景占比上限（再大归入 growing）
+# Gate 18C-Hotfix：绝对视觉证据 —— 高亮高饱和花冠 / 深红幼苗 / 强纹理边缘
+# 绝不以「全盘相对离群或中位数」判空地（16/20 块同为成熟金花时多数派会被当成空地基准）
+BRIGHT_CROWN_MIN = 0.05       # 高亮高饱和花冠（金黄/亮橙/粉/蓝）像素占比 ≥5% → 有作物
+STRONG_EDGE_MIN = 0.22        # 强边缘纹理（花冠/叶片）占比 ≥22% → 有作物
 
 
 def ledger_dir(data_dir: Any, user_id: Any) -> Path:
@@ -369,9 +373,18 @@ def classify_visual_feature(feature: dict[str, Any] | None) -> str:
     try:
         plant = float(data.get("plant_fraction", 0.0) or 0.0)
         flower = float(data.get("flower_fraction", data.get("flower", 0.0)) or 0.0)
+        bright = float(data.get("bright_fraction", 0.0) or 0.0)
+        red = float(data.get("red_fraction", 0.0) or 0.0)
+        edge = float(data.get("edge_density", 0.0) or 0.0)
     except (TypeError, ValueError):
         return "unknown"
+    # Gate 18C-Hotfix：绝对视觉证据优先 —— 成熟金花/亮橙花冠（高亮+高饱和）、深红幼苗、
+    # 强边缘纹理一律判为「有作物」，绝不判成空地（避免 16/20 块成熟金花被多数派当空土）。
+    if flower >= MATURE_FLOWER_MIN or bright >= MATURE_FLOWER_MIN:
+        return "mature"
     if plant <= EMPTY_PLANT_MAX:
+        if bright >= BRIGHT_CROWN_MIN or red >= EMPTY_PLANT_MAX or edge >= STRONG_EDGE_MIN:
+            return "growing"
         return "empty"
     if flower >= MATURE_FLOWER_MIN:
         return "mature"

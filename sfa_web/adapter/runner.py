@@ -728,6 +728,40 @@ class TaskManager:
                     from . import grid_anchor
                     anchor_tracker = grid_anchor.AnchorTracker(session.data_dir, session.log)
 
+                    def soil_probe_for(image):
+                        """Gate 18C-Hotfix：锚点扩增/收缩的严格土面复核（拒绝绿色草皮与非土区）。"""
+                        try:
+                            import cv2 as _cv2
+                            frame = vision.bgr(image)
+                            layout = vision.board_layout(image)
+                        except Exception:  # noqa: BLE001 - 取图/定位失败时不做土壤判定
+                            return None
+                        cache: dict[tuple[int, int], bool] = {}
+
+                        def check(cell):
+                            key = (int(cell[0]), int(cell[1]))
+                            if key in cache:
+                                return cache[key]
+                            ok = False
+                            try:
+                                x, y = layout.point(*key)
+                                x, y = int(round(x)), int(round(y))
+                                patch = frame[max(0, y - 18):y + 18, max(0, x - 25):x + 25]
+                                if patch.size and patch.shape[2] >= 3:
+                                    hsv = _cv2.cvtColor(patch, _cv2.COLOR_BGR2HSV)
+                                    hue, sat, val = _cv2.split(hsv)
+                                    green = ((hue >= 35) & (hue <= 95)
+                                             & (sat > 60) & (val > 40)).mean()
+                                    soil = ((hue >= 5) & (hue <= 32)
+                                            & (sat >= 50) & (val >= 30)).mean()
+                                    ok = bool(green < 0.20 and soil >= 0.35)
+                            except Exception:  # noqa: BLE001
+                                ok = False
+                            cache[key] = ok
+                            return ok
+
+                        return check
+
                     def detect_with_uncertain(image, allow_uncertain=False, **kw):
                         # 先让 main 原生 detect_grid 在完整 6×4=24 候选格上做检测，
                         # 再由锚点跟踪器对齐：锚点内保留 strict + uncertain，
@@ -735,7 +769,8 @@ class TaskManager:
                         result = raw_detect(image, allow_uncertain=True, **kw)
                         positions, uncertain = result
                         positions, uncertain, new_cells = anchor_tracker.update_from_detection(
-                            positions, uncertain, allow_expand=not allow_uncertain)
+                            positions, uncertain, allow_expand=not allow_uncertain,
+                            soil_check=soil_probe_for(image), frame=image)
                         if new_cells and not allow_uncertain:
                             # 通知 farm_core.detect_daily_grid：本轮已由严格检测批准解锁扩展，
                             # 允许刷新今日批次记录而不是误报「地块变化」中断任务。
@@ -784,8 +819,16 @@ class TaskManager:
                             result = raw_detect_daily(image, force=force)
                             # 满作物遮挡会让 vision.grid 少于锚点（实测 9 vs 16）。
                             # 收成/播种循环用的是 vision.grid，不补全就会漏掉地块。
+                            # Gate 18C-Hotfix：若缺失的锚点格经严格土面复核全部不成立（幽灵锚点/
+                            # 未解锁草皮），绝不按锚点补全，避免 22 格幽灵锚点污染执行网格。
                             anchor_now = grid_anchor.read(session.data_dir)
                             grid_now = getattr(vision, "grid", None) or []
+                            missing = [cell for cell in (anchor_now or []) if tuple(cell) not in set(map(tuple, grid_now))]
+                            check = soil_probe_for(image) if missing else None
+                            if missing and callable(check) and all(not check(cell) for cell in missing):
+                                session.log(f"锚点缺失格 {len(missing)} 个经土面复核均不成立（疑似幽灵锚点），"
+                                            "不按锚点补全，按本次严格检出继续。")
+                                return result
                             merged = grid_anchor.complete_missing(grid_now, anchor_now)
                             if merged is not None:
                                 session.log(f"本次检出 {len(grid_now)} 块少于锚点 "
@@ -884,12 +927,14 @@ class TaskManager:
                         try:
                             if not cells:
                                 return saved
-                            if current is not None and len(cells) <= len(current):
+                            # Gate 18C-Hotfix：锚点写入统一收口到 AnchorTracker（连续 ≥2 帧严格
+                            # 土面 + 网格对齐确认），此处的保存路径绝不把锚点写大（根治 22 格幽灵）。
+                            if current is not None:
                                 session.log(f"锚点保持 {len(current)} 块（本次检出 {len(cells)} 块）")
                                 return saved
                             if grid_anchor.write(session.data_dir, cells,
                                                  source="authoritative-detection"):
-                                session.log(f"地块锚点已更新：{len(cells)} 块（本次解锁更多）")
+                                session.log(f"已建立地块锚点：{len(cells)} 块")
                         except Exception as exc:  # noqa: BLE001
                             session.log(f"锚点更新跳过：{type(exc).__name__}: {exc}")
                         return saved

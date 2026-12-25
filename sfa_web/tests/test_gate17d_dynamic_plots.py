@@ -45,8 +45,13 @@ def test_anchor_tracker_expands_16_to_20_and_excludes_locked_grass(tmp_path):
     # 第 5 排 4 块是裸露新解锁空土（严格土壤证据），第 6 排是带木牌的绿草地（落入待补证）
     strict = list(GRID_20)
     uncertain = list(ROW6_GRASS) + [(0, 0), (2, 2)]
+    # Gate 18C-Hotfix：新解锁扩增需连续 ≥2 帧严格证据，单帧只累计不落盘
+    first_strict, _first_uncertain, first_new = tracker.update_from_detection(
+        strict, uncertain, allow_expand=True, frame=object())
+    assert first_new == [] and tracker.count == 16
+    assert all(cell not in first_strict for cell in ROW5_NEW)
     merged_strict, merged_uncertain, new_cells = tracker.update_from_detection(
-        strict, uncertain, allow_expand=True)
+        strict, uncertain, allow_expand=True, frame=object())
 
     assert new_cells == ROW5_NEW
     assert merged_strict == GRID_20
@@ -92,6 +97,9 @@ def test_anchor_expansion_requires_adjacency(tmp_path):
     far = [(4, 0), (4, 1)]      # 与第 3 排相邻 → 可升格
     isolated = [(6, 0)]         # 越界且不相邻 → 不接受
     strict = list(ROWS_16) + far + isolated
+    # Gate 18C-Hotfix：扩增需连续 ≥2 帧严格证据
+    _s, _u, first_new = tracker.update_from_detection(strict, [], allow_expand=True)
+    assert first_new == [] and tracker.count == 16
     _s, _u, new_cells = tracker.update_from_detection(strict, [], allow_expand=True)
     assert new_cells == far
     assert tracker.count == 18

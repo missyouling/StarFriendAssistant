@@ -39,6 +39,9 @@ GARDEN_SWIPE_SPEED_RANGE = (250, 1000)
 # 「稳定按钮确认 + 点击 + 到达复核」；只放宽时间，不改任何像素容差或阈值。
 RETURN_FROM_SPACE_SECONDS = 60
 MAX_DEVICE_BATCH = 24  # Maximum number of plots in the calibrated 4×6 garden.
+# Gate 18C-Hotfix：局部/异构补种分段上限 —— 每次最多 4 连点，随后复查作物栏是否仍展开，
+# 种完最后一块空地后作物栏会收起，绝不继续对下方「我的背包」按钮点击（点穿背包事故）。
+SOW_SAFE_CHUNK = 4
 CURRENT_PROBE_FRAME_SECONDS = 5.0
 BATCH_PROBE_FRAME_SECONDS = 7.0  # Includes transfer and an independent foreground check.
 COUNTDOWN_ROI = icons_api.COUNTDOWN_ROI
@@ -367,87 +370,126 @@ def _plot_soil_envelope(frame, x, y):
     return float(np.percentile(value[mask], 95)), float(np.percentile(saturation[mask], 95))
 
 
-def plot_foreground_metrics(frame, point):
-    """返回地块中心区各色系前景像素占比（0~1）；输入无效返回全 0。"""
-    empty = {"green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0}
+# Gate 18C-Hotfix：成熟花冠 / 深红幼苗的绝对视觉判据（严禁仅依赖全盘离群或中位数）。
+# 现场实锤：16~18 株成熟「黄色时光珀」= 高亮度 + 高饱和度 + 强花冠纹理，被旧「泥土基底
+# 包络增益」抬高阈值后整批判成空地；16/20 同为成熟花冠时多数派还会被当成「空地基准」。
+# 因此统一改为绝对判据：高亮高饱和花冠（S≥185 且 V≥195）、深红幼苗（色相 0~9/168~179
+# 且 S≥90 且 V≥45）、以及强边缘纹理，一律视为「有作物」。
+PLOT_CROWN_MIN_SAT = 185
+PLOT_CROWN_MIN_VALUE = 195
+PLOT_RED_MIN_SAT = 90
+PLOT_RED_MIN_VALUE = 45
+PLOT_STRONG_EDGE_DENSITY = 0.22
+PLOT_SOIL_HUE = (5, 32)
+PLOT_SOIL_MIN_SAT = 60
+PLOT_CANOPY_TOP = 34
+PLOT_CANOPY_BOTTOM = 12
+PLOT_CANOPY_HALF_W = 22
+PLOT_CANOPY_INSET = 2
+
+
+def plot_visual_feature(frame, point):
+    """Gate 18C-Hotfix：单格绝对视觉特征（0 额外截图，供 plot_census / plot_ledger 分群共用）。
+
+    返回 plant_fraction / flower_fraction / bright_fraction / red_fraction /
+    soil_fraction / edge_density 以及各色系占比；所有判据都是绝对色彩/纹理阈值，
+    不做全盘中位数或离群比较（防止多数派成熟花被当成空地基准）。
+    """
+    blank = {"plant_fraction": 0.0, "flower_fraction": 0.0, "bright_fraction": 0.0,
+             "red_fraction": 0.0, "soil_fraction": 0.0, "edge_density": 0.0,
+             "green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0}
     try:
         x, y = int(point[0]), int(point[1])
     except (TypeError, ValueError, IndexError):
-        return empty
-    if not isinstance(frame, np.ndarray) or frame.ndim != 3:
-        return empty
-    roi, _ = _plot_window(frame, x, y, half_w=PLOT_FOREGROUND_ROI_HALF_W,
-                          top=PLOT_FOREGROUND_ROI_TOP, bottom=PLOT_FOREGROUND_ROI_BOTTOM)
-    inset = PLOT_FOREGROUND_ROI_INSET
+        return blank
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return blank
+    roi, _ = _plot_window(frame, x, y, half_w=PLOT_CANOPY_HALF_W,
+                          top=PLOT_CANOPY_TOP, bottom=PLOT_CANOPY_BOTTOM)
+    inset = PLOT_CANOPY_INSET
     if roi.shape[0] > 2 * inset and roi.shape[1] > 2 * inset:
         roi = roi[inset:-inset, inset:-inset]
     if roi.size == 0 or roi.shape[2] < 3:
-        return empty
+        return blank
     try:
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         hue, saturation, value = cv2.split(hsv)
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(gray, 60, 160)
     except cv2.error:
-        return empty
+        return blank
     green = (hue >= 35) & (hue <= 95) & (saturation > 55) & (value > 45)
-    purple = (hue >= 115) & (hue <= 170) & (saturation > 45) & (value > 55)
-    # 橙黄色花苗：高饱和 + 高亮（比同格泥土基底更鲜艳更亮）；泥土高光/反光被洗白后
-    # 饱和度掉出下限，因此不会被当成橙色花苗（Gate 18B：泥土基底色排除）
-    orange = ((hue >= 5) & (hue <= 40)
-              & (saturation > PLOT_FOREGROUND_ORANGE_MIN_SAT)
-              & (value > PLOT_FOREGROUND_ORANGE_MIN_VALUE))
-    envelope = _plot_soil_envelope(frame, x, y)
-    if envelope is not None:
-        soil_value, soil_saturation = envelope
-        value_floor = max(float(PLOT_FOREGROUND_ORANGE_MIN_VALUE),
-                          soil_value * PLOT_FOREGROUND_ORANGE_VAL_GAIN)
-        sat_floor = max(float(PLOT_FOREGROUND_ORANGE_MIN_SAT),
-                        soil_saturation * PLOT_FOREGROUND_ORANGE_SAT_GAIN)
-        orange = orange & (value > value_floor) & (saturation > sat_floor)
-    white = (saturation < 70) & (value > 225)
-    total = float(orange.size) or 1.0
+    purple = (hue >= 100) & (hue <= 170) & (saturation > 45) & (value > 55)
+    white = (saturation < 70) & (value > 215)
+    # 深红幼苗：色相贴近 0/179 的红紫段（与泥土 5~32 明显分离）
+    red = ((hue <= 9) | (hue >= 168)) & (saturation >= PLOT_RED_MIN_SAT) & (value >= PLOT_RED_MIN_VALUE)
+    # 高亮高饱和花冠（金黄/亮橙/粉/蓝/白）：泥土高光被洗白后饱和度掉到 185 以下，不命中
+    bright = (saturation >= PLOT_CROWN_MIN_SAT) & (value >= PLOT_CROWN_MIN_VALUE)
+    crop = green | purple | white | red | bright
+    soil = ((hue >= PLOT_SOIL_HUE[0]) & (hue <= PLOT_SOIL_HUE[1])
+            & (saturation >= PLOT_SOIL_MIN_SAT) & (saturation <= 190)
+            & (value >= 40) & (value <= 200) & ~crop)
+    total = float(roi.shape[0] * roi.shape[1]) or 1.0
+    plant = float(np.count_nonzero(crop)) / total
     return {
+        "plant_fraction": plant,
+        "flower_fraction": float(np.count_nonzero(bright)) / total,
+        "bright_fraction": float(np.count_nonzero(bright)) / total,
+        "red_fraction": float(np.count_nonzero(red)) / total,
+        "soil_fraction": float(np.count_nonzero(soil)) / total,
+        "edge_density": float(np.count_nonzero(edges)) / total,
         "green": float(np.count_nonzero(green)) / total,
         "purple": float(np.count_nonzero(purple)) / total,
         "white": float(np.count_nonzero(white)) / total,
-        "orange": float(np.count_nonzero(orange)) / total,
+        "orange": float(np.count_nonzero(bright)) / total,
     }
 
 
+def plot_foreground_metrics(frame, point):
+    """返回地块中心区前景像素占比（0~1）；改为 Gate 18C-Hotfix 的绝对视觉判据。"""
+    feature = plot_visual_feature(frame, point)
+    return {"green": feature["green"], "purple": feature["purple"],
+            "white": feature["white"], "orange": feature["orange"],
+            "red": feature["red_fraction"], "plant": feature["plant_fraction"],
+            "edge_density": feature["edge_density"]}
+
+
 def _structural_plant_score(metrics):
-    return float(metrics["green"] + metrics["purple"] + metrics["white"])
+    return float(metrics["green"] + metrics["purple"] + metrics["white"]
+                 + metrics.get("red", 0.0))
 
 
 def plot_foreground_score(frame, point):
-    """单点前景分（绝对判据，保持 17D-Hotfix 语义）：结构性色系优先，其次橙色花苗。"""
-    metrics = plot_foreground_metrics(frame, point)
-    structural = _structural_plant_score(metrics)
+    """单点前景分（Gate 18C-Hotfix 绝对判据）：结构色系 / 高亮花冠 / 深红幼苗 / 强纹理。"""
+    feature = plot_visual_feature(frame, point)
+    structural = _structural_plant_score(feature)
     if structural >= PLOT_FOREGROUND_PLANT_SCORE:
         return structural
-    return float(metrics["orange"])
+    if feature["plant_fraction"] >= PLOT_FOREGROUND_PLANT_SCORE:
+        return max(feature["plant_fraction"], feature["flower_fraction"])
+    if feature["edge_density"] >= PLOT_STRONG_EDGE_DENSITY:
+        return feature["edge_density"]
+    return 0.0
 
 
 def plot_foreground_scores(frame, points):
-    """Gate 18B：批量前景分 = 结构性色系绝对判据 + 橙色花苗「泥土基底排除 + 相对离群度」。
+    """Gate 18C-Hotfix：批量前景分 = 纯绝对视觉判据（不再用全盘中位数/离群度）。
 
-    同一画面的纯空土橙色占比高度集中（残余高光/阴影），带苗地块明显离群；因此当多数地块
-    都不带橙色花苗（中位数 < .10）时，橙色占比必须超过「2.5× 中位数 + .005」才算前景；
-    若中位数本身 ≥ .10（多数地块都有橙色花苗），直接使用绝对下限，避免整盘误判为空地。
+    旧实现把「多数地块都有成熟金花」当成高基线甚至把多数派当空地基准，导致 16/20 块
+    成熟「黄色时光珀」整批判为空地 → 连点 19 次点穿到「我的背包」。现在每格独立按
+    绝对特征（高亮高饱和花冠 / 深红幼苗 / 结构色系 / 强边缘纹理）判定，互不影响。
     """
-    metrics = [plot_foreground_metrics(frame, point) for point in points]
-    oranges = [item["orange"] for item in metrics]
-    median = float(np.median(oranges)) if oranges else 0.0
-    if median >= PLOT_FOREGROUND_ORANGE_MEDIAN_SATURATION:
-        orange_threshold = PLOT_FOREGROUND_PLANT_SCORE
-    else:
-        orange_threshold = max(PLOT_FOREGROUND_PLANT_SCORE,
-                               median * PLOT_FOREGROUND_ORANGE_MULTIPLIER + PLOT_FOREGROUND_ORANGE_FLOOR)
     scores: list[float] = []
-    for item in metrics:
-        structural = _structural_plant_score(item)
+    for point in points:
+        feature = plot_visual_feature(frame, point)
+        structural = _structural_plant_score(feature)
         if structural >= PLOT_FOREGROUND_PLANT_SCORE:
             scores.append(structural)
-        elif item["orange"] >= orange_threshold:
-            scores.append(float(item["orange"]))
+        elif (feature["flower_fraction"] >= PLOT_FOREGROUND_PLANT_SCORE
+              or feature["plant_fraction"] >= PLOT_FOREGROUND_PLANT_SCORE
+              or feature["edge_density"] >= PLOT_STRONG_EDGE_DENSITY):
+            scores.append(max(feature["plant_fraction"], feature["flower_fraction"],
+                              feature["red_fraction"]))
         else:
             scores.append(0.0)
     return scores
@@ -1890,6 +1932,12 @@ class FarmRunner:
         self._ledger_mode = 'off'
         self._ledger_probe_cell = None
         self._ledger_convergence_logged = False
+        # Gate 18C-Hotfix：抽查目标子集 / 异构成熟子批 / 补种目标格
+        self._probe_target_cells = None
+        self._hetero_target_cells = None
+        self._replant_target_cells = None
+        self._last_probe_cell = None
+        self._supplement_mature_found = None
 
     def navigation(self, frame, name):
         template = getattr(self.vision, name)
@@ -1962,7 +2010,12 @@ class FarmRunner:
         return fingerprint or "default"
 
     def _ledger_feature_states(self, image):
-        """单帧视觉分群特征（0 额外截图）：优先使用外部注入的分群结果（便于离线仿真/测试）。"""
+        """单帧视觉分群特征（0 额外截图）：优先使用外部注入的分群结果（便于离线仿真/测试）。
+
+        Gate 18C-Hotfix：不再直接信任 classify_plots 的 empty/plant 二值结论（它会把成熟
+        金花判成空地），改为逐格提取绝对视觉特征（plot_visual_feature）再交给
+        plot_ledger.classify_visual_feature 分群；classify_plots 仅作为非真实视觉时的回退。
+        """
         injected = getattr(self, "_ledger_states", None)
         grid = [tuple(point) for point in (getattr(self.vision, "grid", None) or [])]
         if isinstance(injected, dict) and injected:
@@ -1972,22 +2025,16 @@ class FarmRunner:
         try:
             frame = self.vision.bgr(image)
             points = self.vision.plot_points(image, grid)
-            classified = self.vision.classify_plots(frame, points)
         except Exception:  # noqa: BLE001 - 分群失败按未知处理
             return grid, {}
         features: dict[str, dict[str, object]] = {}
-        for cell, item in zip(grid, classified):
-            if isinstance(item, tuple) and len(item) >= 1:
-                state = str(item[0])
-            else:
-                state = str(item)
+        for cell, point in zip(grid, points):
             key = f"{int(cell[0])},{int(cell[1])}"
-            if state == "empty":
-                features[key] = {"state": "empty"}
-            elif state == "plant":
-                features[key] = {"state": "growing"}
-            else:
-                features[key] = {"state": "unknown"}
+            try:
+                feature = plot_visual_feature(frame, point)
+            except Exception:  # noqa: BLE001 - 单格异常按未知处理
+                feature = {}
+            features[key] = feature
         return grid, features
 
     def observe_plot_ledger(self, image, *, now=None):
@@ -1995,6 +2042,9 @@ class FarmRunner:
         mode, convergence_minutes = self._ledger_policy()
         self._ledger_mode = mode
         if mode == "off":
+            self._ledger = None
+            self._ledger_plan = None
+            self._ledger_probe_cell = None
             return None
         from . import plot_ledger as ledger_mod
 
@@ -2061,11 +2111,13 @@ class FarmRunner:
         return True
 
     def _ledger_mark_harvested(self, count=None):
-        if not self._ledger_active() or getattr(self, "_ledger", None) is None:
+        if getattr(self, "_ledger", None) is None:
             return
         try:
             plan = getattr(self, "_ledger_plan", None) or {}
-            cells = list(plan.get("harvest_cells") or [])
+            target = getattr(self, "_hetero_target_cells", None)
+            cells = ([f"{int(c[0])},{int(c[1])}" for c in target] if target
+                     else list(plan.get("harvest_cells") or []))
             if count is not None and count > 0:
                 cells = cells[:int(count)]
             if cells:
@@ -2075,11 +2127,16 @@ class FarmRunner:
             self.log(f"地块台账收获回写跳过（忽略）：{type(exc).__name__}: {exc}")
 
     def _ledger_mark_replanted(self, count):
-        if not self._ledger_active() or getattr(self, "_ledger", None) is None:
+        if getattr(self, "_ledger", None) is None:
             return
         try:
             plan = getattr(self, "_ledger_plan", None) or {}
-            cells = list(plan.get("replant_cells") or [])
+            target = getattr(self, "_replant_target_cells", None)
+            cells = []
+            if target:
+                cells = [f"{int(c[0])},{int(c[1])}" for c in target]
+            if not cells:
+                cells = list(plan.get("replant_cells") or [])
             if not cells:
                 cells = [f"{int(r)},{int(c)}" for r, c in (getattr(self.vision, "grid", None) or [])[:int(count)]]
             if count is not None and count > 0:
@@ -2103,6 +2160,166 @@ class FarmRunner:
             self.log(f"地块台账最小堆唤醒：最早批次将在 {int(max(0, int(deadline) - int(time.time())))} 秒后成熟，提前于默认等待 {default_seconds} 秒。")
             return wait
         return default_seconds
+
+    # ---------------------------------------------------------------- Gate 18C-Hotfix：异构代表格复核
+    @staticmethod
+    def _cell_key(value):
+        if isinstance(value, (tuple, list)) and len(value) >= 2:
+            return (int(value[0]), int(value[1]))
+        try:
+            row, col = str(value).split(",", 1)
+            return (int(row), int(col))
+        except (TypeError, ValueError):
+            return None
+
+    def _hetero_mature_from_hit(self, cell, basket, frame):
+        """把一次命中 mature 的回执换算成「同视觉特征成熟子批」的格集合。"""
+        target = self._cell_key(cell)
+        plan = getattr(self, "_ledger_plan", None) or {}
+        groups = [group for group in (plan.get("groups") or []) if group.get("cells")]
+        groups.sort(key=lambda item: 0 if str(item.get("state") or "") == "mature" else 1)
+        for group in groups:
+            keys = [self._cell_key(item) for item in (group.get("cells") or [])]
+            keys = [key for key in keys if key is not None]
+            if target in keys:
+                return keys
+        return [target] if target else []
+
+    def sync_ledger_deadline(self):
+        """Gate 18C-Hotfix：把台账最小堆最早成熟时间合并进 observed_maturity_at（按最早批次休眠）。"""
+        ledger = getattr(self, "_ledger", None)
+        if ledger is None:
+            return None
+        try:
+            deadline = ledger.next_maturity_deadline()
+        except Exception:  # noqa: BLE001
+            return None
+        if not deadline:
+            return None
+        plan = getattr(self, "_ledger_plan", None)
+        if isinstance(plan, dict):
+            plan["next_deadline"] = deadline
+        current = getattr(self, "observed_maturity_at", None)
+        try:
+            self.observed_maturity_at = (float(deadline) if current is None
+                                         else min(float(current), float(deadline)))
+        except (TypeError, ValueError):
+            self.observed_maturity_at = float(deadline)
+        return deadline
+
+    def note_ledger_probe(self, cell, state, remaining=None):
+        """Gate 18C-Hotfix：主抽查回执写入台账（把状态/剩余时间推进到同群全部格子）。"""
+        ledger = getattr(self, "_ledger", None)
+        key = self._cell_key(cell)
+        if ledger is None or key is None:
+            return
+        try:
+            plan = getattr(self, "_ledger_plan", None) or {}
+            group_cells = None
+            for group in plan.get("groups") or []:
+                keys = [self._cell_key(item) for item in (group.get("cells") or [])]
+                if key in keys:
+                    group_cells = [item for item in keys if item is not None]
+                    break
+            ledger.observe_probe(
+                key, state=state, remaining_seconds=remaining,
+                crop=str(getattr(self, "crop_name", "") or ""),
+                total_minutes=float(getattr(self, "minutes", 0) or 0),
+                group_cells=group_cells or [key])
+            ledger.save()
+            self.sync_ledger_deadline()
+        except Exception as exc:  # noqa: BLE001 - 台账写入失败不影响主流程
+            self.log(f"台账主抽查回写跳过（忽略）：{type(exc).__name__}: {exc}")
+
+    def hetero_probe_groups(self, image, *, probed_state="growing", probed_cell=None):
+        """Gate 18C-Hotfix：首帧视觉分群 2+ 群时逐群抽查 1 个代表格（最多再点 1 格 = 共 ≤2 次）。
+
+        · 主抽查命中的群不再重复点；其余群取 1 个代表格点击，按点击回执反向覆盖该群状态；
+        · 任一代表格命中 mature（收获篮）→ 返回成熟子批格集合，调用方立即定向收获，
+          绝不丢弃发现去按幼苗倒计时休眠 3 小时；
+        · 台账/最早成熟时间同步推进（min(maturity_at) 最小堆语义）。
+        """
+        mode = getattr(self, "_ledger_mode", "off")
+        if mode == "off":
+            return None
+        plan = getattr(self, "_ledger_plan", None) or {}
+        groups = [group for group in (plan.get("groups") or []) if group.get("cells")]
+        if len(groups) < 2:
+            return None
+        grid = [tuple(item) for item in (getattr(self.vision, "grid", None) or [])]
+        if not grid:
+            return None
+        probed_key = self._cell_key(probed_cell)
+        ledger = getattr(self, "_ledger", None)
+        mature_cells = []
+        basket = None
+        frame = image
+        extra_probes = 0
+        for group in groups:
+            cells = [self._cell_key(item) for item in (group.get("cells") or [])]
+            cells = [cell for cell in cells if cell is not None]
+            if not cells or probed_key in cells:
+                continue
+            if extra_probes >= 1:
+                break
+            extra_probes += 1
+            rep = cells[0]
+            try:
+                index = grid.index(rep)
+            except ValueError:
+                continue
+            try:
+                points = self.probe_points(frame)
+                state, response, response_basket = self.probe_plot(
+                    points, index, "异构代表格复核", "inspect")
+            except PlotResponseUnconfirmed:
+                continue
+            except FarmStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 复核失败不影响主流程
+                self.log(f"异构代表格复核异常（忽略）：{type(exc).__name__}: {exc}")
+                continue
+            if response is not None:
+                frame = response
+            if ledger is not None:
+                try:
+                    ledger.observe_probe(
+                        rep, state=state,
+                        remaining_seconds=getattr(self, "_last_probe_remaining", None),
+                        crop=str(getattr(self, "crop_name", "") or ""),
+                        total_minutes=float(getattr(self, "minutes", 0) or 0),
+                        group_cells=cells)
+                    ledger.save()
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"异构台账回写跳过（忽略）：{type(exc).__name__}: {exc}")
+            if state == "mature":
+                mature_cells = list(cells)
+                basket = response_basket
+                self.log(f"异构代表格复核：第 {index + 1} 块命中收获篮（成熟），"
+                         f"同视觉特征成熟子批 {len(cells)} 格，立即定向收获。")
+                break
+            if state == "growing":
+                remaining = getattr(self, "_last_probe_remaining", None)
+                detail = f"剩余 {int(remaining)} 秒" if isinstance(remaining, (int, float)) else "未读到倒计时"
+                self.log(f"异构代表格复核：第 {index + 1} 块仍在生长（{detail}），该群 {len(cells)} 格保持不动。")
+            elif state == "empty":
+                self.log(f"异构代表格复核：第 {index + 1} 块为空地，该群 {len(cells)} 格可补种。")
+        # 最小堆：本轮结束按所有 growing 批次的最早成熟时间休眠
+        try:
+            if ledger is not None:
+                ledger.save()
+            self.sync_ledger_deadline()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"异构最早成熟时间合并跳过（忽略）：{type(exc).__name__}: {exc}")
+        if not mature_cells:
+            return None
+        if mode != "active":
+            self.log(f"[异构兜底] 主抽查为{probed_state}，但代表格命中成熟（收获篮），"
+                     f"仅收获同视觉特征成熟子批 {len(mature_cells)} 格，其余地块保持不动。")
+        else:
+            self.log(f"异构核查闭环：仅收获成熟子批 {len(mature_cells)} 格，其余生长中地块保持不动。")
+        return {"mature_cells": mature_cells, "basket": basket, "frame": frame,
+                "matched": True}
 
     # ---------------------------------------------------------------- Gate 19C：成长阶段自动采集
     def observe_crop_stage(self, frame, point, state, remaining=None):
@@ -3932,17 +4149,27 @@ class FarmRunner:
         if isinstance(self.vision, FarmVision):
             self.vision.clear_normalization_capture()
         if self.live_setting('device_batch', self.device_batch):
-            for offset in range(0, count, MAX_DEVICE_BATCH):
+            # Gate 18C-Hotfix：播种分段落点（每段 ≤4 次），段间复查作物栏是否仍展开；
+            # 种完最后一块空地后作物栏自动收起 → 立即停手，绝不对下方「我的背包」继续点击。
+            chunk_size = min(MAX_DEVICE_BATCH, SOW_SAFE_CHUNK) if self.phase == 'sow' else MAX_DEVICE_BATCH
+            sent = 0
+            for offset in range(0, count, chunk_size):
                 if offset:
                     image = self.screenshot()
                     if self.phase == 'sow':
                         target = self.confirm_seed(image)
+                        if target is None:
+                            self.log(f'批量播种：作物栏已收起（空地已全部种完），提前结束本次播种：'
+                                     f'已触摸 {sent}/{count} 次，不再对下方按钮点击。')
+                            return sent
                     else:
                         target = self.vision.basket_position(image)
                     if target is None or abs(target[0]-pos[0]) > 12 or abs(target[1]-pos[1]) > 12:
                         raise FarmStopped('批量点击中界面或目标发生变化，请检查手机。')
-                self.click_batch_on_device(pos, min(MAX_DEVICE_BATCH, count-offset), on_attempt)
-            return count
+                step = min(chunk_size, count - offset)
+                self.click_batch_on_device(pos, step, on_attempt)
+                sent += step
+            return sent
         durations = []; starts = []
         try:
             for index in range(count):
@@ -4325,7 +4552,17 @@ class FarmRunner:
             elif state == 'plant':
                 result['growing'] += 1
             else:
-                result['unknown'] += 1
+                # Gate 18C-Hotfix：classify_plots 判 unknown 的格子再用绝对特征补判 ——
+                # 成熟金花（高亮高饱和花冠）/ 深红幼苗 / 强纹理边缘一律算「有作物」，
+                # 绝不让成熟作物落入未知或空地，导致空点数虚高点穿「我的背包」。
+                feature = plot_visual_feature(frame, point)
+                occupied = (feature['plant_fraction'] >= PLOT_FOREGROUND_PLANT_SCORE
+                            or feature['flower_fraction'] >= PLOT_FOREGROUND_PLANT_SCORE
+                            or feature['edge_density'] >= PLOT_STRONG_EDGE_DENSITY)
+                if occupied:
+                    result['growing'] += 1
+                else:
+                    result['unknown'] += 1
         return result
 
     def log_plot_census(self, census):
@@ -4484,6 +4721,17 @@ class FarmRunner:
             panel_opened()
             state, response, _basket = self.probe_plot(points, index, '空地补种检查', 'inspect')
             panel_opened(response)
+            if state == 'mature':
+                # Gate 18C-Hotfix：补种探针亲眼点出收获篮（成熟）——绝不丢弃该发现去睡 3 小时，
+                # 记录成熟子批交回主循环执行「异构兜底」定向收种。
+                self._supplement_mature_found = {
+                    'cell': cell,
+                    'cells': self._hetero_mature_from_hit(cell, _basket, response),
+                    'basket': _basket,
+                    'frame': response,
+                }
+                self.log(f'空地补种检查：第 {index + 1} 块命中收获篮（成熟），转交异构兜底定向收种。')
+                return 0
             if state != 'empty':
                 self.log(f'空地补种检查：第 {index + 1} 块并非空地（{state}），本轮不补种。')
                 return 0
@@ -4508,6 +4756,8 @@ class FarmRunner:
             self._confirmed_seed = (self.crop_name, position)
             self.phase = 'sow'
             empty_count = len(empty_cells)
+            self._probe_target_cells = [tuple(c) for c in empty_cells]
+            self._replant_target_cells = [tuple(c) for c in empty_cells]
             self.log(f'已确认预选种子，按实际空地数 {empty_count} 块补种：{self.crop_name}。')
             planted = self.click_batch(position, empty_count)
             panel_opened(image)
@@ -4911,6 +5161,11 @@ class FarmRunner:
             index, point = verified
             self.log('原落点未通过；用两张新图重新确认 24 块地及本次落点，未使用旧坐标。')
         self.log(f'{label}：点击第 {index+1}/{len(points)} 块地，坐标 {point}。')
+        try:
+            grid = [tuple(item) for item in (getattr(self.vision, 'grid', None) or [])]
+            self._last_probe_cell = grid[index] if 0 <= index < len(grid) else None
+        except Exception:  # noqa: BLE001 - 仅诊断用
+            self._last_probe_cell = None
         pre_frame = getattr(self, 'last_image', None)
         self.click(point)
         self.wait(.8)
@@ -5189,6 +5444,11 @@ class FarmRunner:
         receipt_confirmed = (isinstance(self.vision, FarmVision) and sent == count == receipt
                              and count > 0 and self.pending_phase == batch)
         target = self.quick_batch_target(image, count) if receipt_confirmed else None
+        targets = [self._cell_key(c) for c in (getattr(self, '_probe_target_cells', None) or [])]
+        if target is not None and targets and tuple(target[0]) not in set(targets):
+            # Gate 18C-Hotfix：单点快路径落在目标子集之外（如未收获幼苗格）→ 改走受限抽查
+            self.log(f'{batch}后单点抽查候选格 {tuple(target[0])} 不在本次操作子集内，改用目标子集抽查。')
+            target = None
         if receipt_confirmed and target is None and count == MAX_DEVICE_BATCH:
             capture = getattr(self, '_probe_capture', None)
             reference = getattr(self, '_batch_probe_reference', None)
@@ -5253,19 +5513,27 @@ class FarmRunner:
             label = PHASE_LABELS[phase]
             valid = ('empty',) if batch == '收获' else ('growing', 'mature')
         preparation_label = batch or '恢复抽查'
-        sample_count = min(sample_limit, len(expected))
+        # Gate 18C-Hotfix：收获/播种后抽查必须只在本次实际操作的格集合（target_cells）里选点，
+        # 绝不去点未参与操作的幼苗格（否则误判 FarmBatchConflict 熔断）。
+        targets = [self._cell_key(c) for c in (getattr(self, '_probe_target_cells', None) or [])]
+        targets = [cell for cell in targets if cell is not None]
+        allowed = [i for i, cell in enumerate(expected) if tuple(cell) in set(targets)] if targets else []
+        if not allowed:
+            allowed = list(range(len(expected)))
+        sample_count = min(sample_limit, len(allowed)) if targets else min(sample_limit, len(expected))
+        sample_count = max(1, sample_count)
         self.phase = phase
         if first_probe is None:
             points = self.prepare_batch_probe(image, preparation_label, expected)
             cx = sum(x for x, _ in points) / len(points)
             cy = sum(y for _, y in points) / len(points)
-            by_center = sorted(range(len(points)), key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
+            by_center = sorted(allowed, key=lambda i: (points[i][0]-cx)**2 + (points[i][1]-cy)**2)
             first = by_center[0]
         else:
             first = expected.index(first_probe[0])
-            by_center = sorted(range(len(expected)), key=lambda i: (expected[i][0]-2.5)**2 + (expected[i][1]-1.5)**2)
+            by_center = sorted(allowed, key=lambda i: (expected[i][0]-2.5)**2 + (expected[i][1]-1.5)**2)
         indices = [first]
-        if sample_count == 2:
+        if sample_count == 2 and len(by_center) > 1:
             row, col = expected[first]
             # Prefer a separation of at least two grid steps without favoring the corners.
             indices.append(max((i for i in by_center if i != first), key=lambda i: min(
@@ -5583,6 +5851,12 @@ class FarmRunner:
         self.seedbar_before_slide = None
         self._pending_batch_recenter_grid = None
         self.confirmed_seedbar_response = None
+        # Gate 18C-Hotfix：每轮重置抽查/收获/补种子集与异构标志
+        self._probe_target_cells = None
+        self._hetero_target_cells = None
+        self._replant_target_cells = None
+        self._last_probe_cell = None
+        self._supplement_mature_found = None
         # Gate 9B：每轮开始前检查最新作物配置（只挂起切换，不打断生长中的旧作物）
         self.refresh_live_crop(before_sow=False)
         pending_path = self.data / 'farm_pending.json'
@@ -5653,17 +5927,48 @@ class FarmRunner:
             state, image, basket = self.inspect_plot(image, '检查本批状态')
         if state == 'growing':
             self.finish_countdown(image)
-            if self._ledger_defer_replant():
-                self.log('本轮尚未成熟且触发齐步收敛，暂不零散补种。')
-                return 0, 0
-            # Gate 17D：混合状态（部分地块生长中 + 新解锁空地）→ 只对空地补种，
-            # 保留已生长作物的最早成熟调度，不重复点击已种地块。
-            supplemented = self.supplement_empty_plots(image, confirmed_growing=True)
-            if supplemented:
-                self.log(f'本批其余地块尚未成熟，本轮只补种 {supplemented} 块空地并保留原成熟调度。')
-                return 0, supplemented
-            self.log('本批尚未成熟，本轮只读取游戏剩余时间，不收获或播种。')
-            return 0, 0
+            # 主抽查回执先写入台账（状态与剩余时间按视觉群扩散），再由代表格复核补齐其余群
+            self.note_ledger_probe(getattr(self, '_last_probe_cell', None), 'growing',
+                                   getattr(self, '_last_probe_remaining', None))
+            # Gate 18C-Hotfix：异构双群代表格核验 —— 主抽查命中生长中时仍逐群复核其余代表格；
+            # 任一代表格命中 mature（收获篮）→ 立即定向收获成熟子批，绝不按幼苗倒计时睡 3 小时。
+            hetero = None
+            if not self._ledger_defer_replant():
+                hetero = self.hetero_probe_groups(
+                    image, probed_state='growing',
+                    probed_cell=getattr(self, '_last_probe_cell', None))
+            if hetero and hetero.get('mature_cells'):
+                state = 'mature'
+                basket = hetero.get('basket')
+                image = hetero.get('frame') or image
+                self._hetero_target_cells = [tuple(c) for c in hetero['mature_cells']]
+                self._probe_target_cells = list(self._hetero_target_cells)
+                self._replant_target_cells = list(self._hetero_target_cells)
+            else:
+                if self._ledger_defer_replant():
+                    self.log('本轮尚未成熟且触发齐步收敛，暂不零散补种。')
+                    return 0, 0
+                # Gate 17D：混合状态（部分地块生长中 + 新解锁空地）→ 只对空地补种，
+                # 保留已生长作物的最早成熟调度，不重复点击已种地块。
+                supplemented = self.supplement_empty_plots(image, confirmed_growing=True)
+                mature_hit = getattr(self, '_supplement_mature_found', None)
+                if mature_hit:
+                    cells = [self._cell_key(c) for c in (mature_hit.get('cells') or [])]
+                    cells = [c for c in cells if c]
+                    self.log(f'[异构兜底] 补种探针命中成熟（收获篮），'
+                             f'仅收获同视觉特征成熟子批 {len(cells)} 格。')
+                    state = 'mature'
+                    basket = mature_hit.get('basket')
+                    image = mature_hit.get('frame') or image
+                    self._hetero_target_cells = cells
+                    self._probe_target_cells = list(cells)
+                    self._replant_target_cells = list(cells)
+                elif supplemented:
+                    self.log(f'本批其余地块尚未成熟，本轮只补种 {supplemented} 块空地并保留原成熟调度。')
+                    return 0, supplemented
+                else:
+                    self.log('本批尚未成熟，本轮只读取游戏剩余时间，不收获或播种。')
+                    return 0, 0
         harvested = planted = 0
         if state == 'mature':
             self.phase = 'harvest'
@@ -5681,9 +5986,22 @@ class FarmRunner:
             basket = harvest_point
             # Gate 17D：若画面已明确区分出「空置的已解锁格」（如新解锁第 5 排 4 块空土），
             # 只按实际有作物的数量收获，避免对空土重复点收获篮。
-            if self._ledger_active() and (self._ledger_plan or {}).get('harvest_cells'):
+            # Gate 18C-Hotfix：异构场景只收「已确认成熟子批」，绝不把幼苗/幽灵格算进收获次数
+            plan = getattr(self, '_ledger_plan', None) or {}
+            target_cells = [tuple(c) for c in (getattr(self, '_hetero_target_cells', None) or [])]
+            if not target_cells and getattr(self, '_ledger_mode', 'off') != 'off':
+                mature_keys = [self._cell_key(key) for key in (plan.get('harvest_cells') or [])]
+                mature_keys = [key for key in mature_keys if key is not None]
+                if 0 < len(mature_keys) < count:
+                    target_cells = mature_keys
+            if target_cells:
+                self._hetero_target_cells = target_cells
+                self._probe_target_cells = list(target_cells)
+                self._replant_target_cells = list(target_cells)
+                harvest_count = min(count, len(target_cells))
+            elif self._ledger_active() and plan.get('harvest_cells'):
                 # Gate 18C：active 模式按台账成熟子集数量收获（如催熟 5 株只收 5 株），绝不误触未熟地块
-                harvest_count = min(count, len(self._ledger_plan['harvest_cells']))
+                harvest_count = min(count, len(plan['harvest_cells']))
             else:
                 harvest_count = harvest_click_count(getattr(self, '_plot_census', None), count)
             if harvest_count != count:
@@ -5710,7 +6028,12 @@ class FarmRunner:
             census_before = getattr(self, '_plot_census', None) or {}
             known_unknown = int(census_before.get('unknown') or 0)
             known_empty = int(census_before.get('empty') or 0)
-            if census_before and known_unknown <= count // 4 and known_empty + harvested > 0:
+            # Gate 18C-Hotfix：异构收种只补回「本次实际收获的空地」（成熟子批），
+            # 绝不对未参与收获的幼苗格或幽灵锚点格多发播种点击（防点穿「我的背包」）。
+            replant_targets = [tuple(c) for c in (getattr(self, '_replant_target_cells', None) or [])]
+            if replant_targets:
+                sow_count = min(count, len(replant_targets))
+            elif census_before and known_unknown <= count // 4 and known_empty + harvested > 0:
                 sow_count = min(count, known_empty + harvested)
             elif census_before:
                 sow_count = sow_click_count(census_before, count)
@@ -5760,6 +6083,10 @@ class FarmRunner:
                 except OSError as exc:
                     self.log(f'保存作物栏位置缓存失败，本轮继续：{exc}')
             self._ledger_mark_replanted(planted or sow_count)
+            self.sync_ledger_deadline()
+            self._replant_target_cells = None
+            self._hetero_target_cells = None
+            self._probe_target_cells = None
             self.record_planting(confirmed=True)
             self.clear_pending()
             self._crop_switched_recently = False
