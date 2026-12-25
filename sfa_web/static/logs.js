@@ -6,8 +6,12 @@
   'use strict';
 
   var cursor = 0;
+  var lastSeq = 0;          // Gate 20D：已渲染的最大日志 seq，严格去重防止整段重复追加
   var paused = false;
   var buffer = [];
+  var polling = false;      // Gate 20D：单飞闸门，避免慢响应并发轮询用同一 cursor 重复回放
+  var pendingPoll = false;
+  var started = false;      // Gate 20D：单实例初始化，防止重复绑定定时器
 
   function $(id) { return document.getElementById(id); }
 
@@ -38,15 +42,30 @@
   }
 
   function pollLogs() {
+    if (polling) { pendingPoll = true; return; }
+    polling = true;
     api('/api/v1/logs?cursor=' + cursor).then(function (d) {
       if (!d || !d.ok) { return; }
       var lines = d.lines || [];
-      if (!lines.length) { return; }
-      lines.forEach(function (l) { buffer.push(l); });
-      if (buffer.length > 500) { buffer = buffer.slice(-500); }
-      cursor = d.cursor || cursor;
-      if (!paused) { paint(); }
-    }).catch(function () {});
+      var fresh = [];
+      lines.forEach(function (l) {
+        var seq = Number(l && l.seq) || 0;
+        if (seq && seq <= lastSeq) { return; }   // 已渲染过的 seq 绝不重复追加
+        if (seq > lastSeq) { lastSeq = seq; }
+        fresh.push(l);
+      });
+      if (fresh.length) {
+        fresh.forEach(function (l) { buffer.push(l); });
+        if (buffer.length > 500) { buffer = buffer.slice(-500); }
+        if (!paused) { paint(); }
+      }
+      var next = Number(d.cursor) || 0;
+      if (next > cursor) { cursor = next; }
+      if (next > lastSeq) { lastSeq = next; }
+    }).catch(function () {}).then(function () {
+      polling = false;
+      if (pendingPoll) { pendingPoll = false; pollLogs(); }
+    });
   }
 
   /* Gate 10A：顶部状态条每秒按绝对时间戳 wake_at 刷新倒计时 */
@@ -147,6 +166,8 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    if (started) { return; }
+    started = true;
     $('btn-log-pause').addEventListener('click', function () {
       paused = !paused;
       // Gate 11B：纯图标按钮，用 aria-pressed + title/aria-label 表达暂停/继续状态
@@ -167,6 +188,7 @@
             }
             buffer = [];
             cursor = Number(d.cursor) || 0;
+            lastSeq = cursor;
             paint();
             toast('已清空全部运行日志', 'ok');
           }).catch(function () {

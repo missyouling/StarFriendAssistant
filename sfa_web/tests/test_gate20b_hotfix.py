@@ -91,7 +91,7 @@ def _frame(white=(), orange=(), pink=(), locked=LOCKED_4):
 
 class FakeVision:
     def __init__(self, frame, unlocked=GRID_20):
-        self.frame = frame
+        self.frame = frame.copy() if hasattr(frame, "copy") else frame
         self.grid = [tuple(cell) for cell in unlocked]
         self.calibrated_board = SimpleNamespace(layout=LAYOUT)
         self.verified_garden_frame = None
@@ -110,7 +110,8 @@ class FakeVision:
 
 class FakeRunner:
     def __init__(self, tmp_path, frame, *, responses=None, cloud=None, unlocked=GRID_20,
-                 minutes=10, crop_name="黄色时光珀", fingerprint="fp-hotfix", user_id=7):
+                 minutes=10, crop_name="黄色时光珀", fingerprint="fp-hotfix", user_id=7,
+                 harvest_close_after=None, harvest_cells=(), sow_close_after=None):
         self.data = Path(tmp_path)
         self.owner_user_id = user_id
         self.logs = []
@@ -139,6 +140,11 @@ class FakeRunner:
         self.cloud = cloud
         self.settings = {"cloud_vlm_assist": True, "grid_model_beta": False,
                          "slow_mode": False}
+        self.harvest_close_after = harvest_close_after
+        self.harvest_cells = tuple(harvest_cells)
+        self.sow_close_after = sow_close_after
+        self.harvest_sent = 0
+        self.sow_sent = 0
 
     def transition_screenshot(self, *args, **kwargs):
         self.screenshots += 1
@@ -157,10 +163,32 @@ class FakeRunner:
             self.vision.seedbar = True
             self.seed_ready = False
 
+    def _paint_empty(self, cell):
+        x, y = LAYOUT.point(*cell)
+        self.vision.frame[y - 34:y + 12, x - 22:x + 22] = _hsv_bgr(*SOIL)
+
     def click_batch(self, point, count, on_attempt=None, *, harvest=False):
-        self.batches.append({"point": tuple(point), "count": int(count),
-                             "harvest": bool(harvest)})
-        return int(count)
+        count = int(count)
+        if harvest:
+            self.harvest_sent += count
+            self.last_image = Image.new("RGB", (852, 1920),
+                                        (30, 60, (30 + self.harvest_sent) % 200))
+            actual = count
+            if self.harvest_close_after is not None \
+                    and self.harvest_sent >= self.harvest_close_after:
+                actual = max(1, count - (self.harvest_sent - self.harvest_close_after))
+                self.harvest_sent = self.harvest_close_after
+                self.vision.basket = False
+                for cell in self.harvest_cells:
+                    self._paint_empty(cell)
+            self.batches.append({"point": tuple(point), "count": actual,
+                                 "harvest": True})
+            return actual
+        self.sow_sent += count
+        if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
+            self.vision.seedbar = False
+        self.batches.append({"point": tuple(point), "count": count, "harvest": False})
+        return count
 
     def read_plot_response(self, *, max_frames=3):
         if self._responses:
@@ -259,7 +287,7 @@ def test_white_mature_and_orange_buds_split_into_two_groups_and_harvest_white(
     runner = FakeRunner(tmp_path, frame, responses=[
         ("mature", None, (450, 1700)),
         ("growing", 3061, None),
-    ])
+    ], harvest_close_after=4, harvest_cells=white, sow_close_after=4)
     engine = be.BlueprintEngine(runner, clock=lambda: NOW)
     harvested, planted = engine.run_cycle(runner.last_image)
     final = engine.blueprint
@@ -322,7 +350,7 @@ def test_stage4_mature_receipt_reverses_into_harvest_and_sow(env, blueprint_poli
     runner = FakeRunner(tmp_path, frame, responses=[
         ("growing", 3061, None),      # 第 1 群（16 株）代表格读秒
         ("mature", None, (450, 1700)),  # 第 2 群（4 株）代表格弹出收获篮
-    ])
+    ], harvest_close_after=4, harvest_cells=unknown, sow_close_after=4)
     engine = be.BlueprintEngine(runner, clock=lambda: NOW)
     harvested, planted = engine.run_cycle(runner.last_image)
     blueprint = engine.blueprint

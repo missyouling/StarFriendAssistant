@@ -74,7 +74,7 @@ def _frame(white=(), orange=(), locked=LOCKED_4):
 
 class FakeVision:
     def __init__(self, frame, unlocked=GRID_20):
-        self.frame = frame
+        self.frame = frame.copy() if hasattr(frame, "copy") else frame
         self.grid = [tuple(cell) for cell in unlocked]
         self.calibrated_board = SimpleNamespace(layout=LAYOUT)
         self.verified_garden_frame = None
@@ -96,7 +96,8 @@ class FakeRunner:
 
     def __init__(self, tmp_path, frame, *, responses=None, cloud=None, unlocked=GRID_20,
                  minutes=10, crop_name="黄色时光珀", fingerprint="fp-gate20c",
-                 sow_opens_seedbar=False, harvest_expected=0, auto_seedbar_after_harvest=True):
+                 sow_opens_seedbar=False, harvest_expected=0, auto_seedbar_after_harvest=True,
+                 sow_close_after=None):
         self.data = Path(tmp_path)
         self.owner_user_id = 7
         self.logs = []
@@ -129,6 +130,8 @@ class FakeRunner:
         self.sow_opens_seedbar = bool(sow_opens_seedbar)
         self.harvest_expected = int(harvest_expected)
         self.harvest_sent = 0
+        self.sow_sent = 0
+        self.sow_close_after = sow_close_after
         self.auto_seedbar_after_harvest = bool(auto_seedbar_after_harvest)
 
     def transition_screenshot(self, *args, **kwargs):
@@ -149,17 +152,27 @@ class FakeRunner:
             self.seed_ready = False
 
     def click_batch(self, point, count, on_attempt=None, *, harvest=False):
-        self.batches.append({"point": tuple(point), "count": int(count),
-                             "harvest": bool(harvest)})
+        count = int(count)
         if harvest:
-            self.harvest_sent += int(count)
-            if (self.harvest_expected and self.harvest_sent >= self.harvest_expected
-                    and self.auto_seedbar_after_harvest):
-                # 游戏语义：收完最后 1 格后收获篮自动收起、作物栏自动弹出
-                self.vision.basket = False
-                self.vision.seedbar = True
-                self.sow_opens_seedbar = True
-        return int(count)
+            self.harvest_sent += count
+            self.last_image = Image.new("RGB", (852, 1920),
+                                        (30, 60, (30 + self.harvest_sent) % 200))
+            actual = count
+            if self.harvest_expected and self.harvest_sent >= self.harvest_expected:
+                actual = max(1, count - (self.harvest_sent - self.harvest_expected))
+                self.harvest_sent = self.harvest_expected
+                if self.auto_seedbar_after_harvest:
+                    self.vision.basket = False
+                    self.vision.seedbar = True
+                    self.sow_opens_seedbar = True
+            self.batches.append({"point": tuple(point), "count": actual, "harvest": True})
+            return actual
+        self.sow_sent += count
+        if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
+            self.sow_sent = self.sow_close_after
+            self.vision.seedbar = False
+        self.batches.append({"point": tuple(point), "count": count, "harvest": False})
+        return count
 
     def read_plot_response(self, *, max_frames=3):
         if self._responses:
@@ -295,6 +308,7 @@ def test_stage3_empty_click_returns_basket_harvests_and_sows_in_one_round(
         responses=[("mature", None, (450, 1700))],
         harvest_expected=20,
         auto_seedbar_after_harvest=True,
+        sow_close_after=20,
     )
     engine = be.BlueprintEngine(runner, clock=lambda: NOW)
     harvested, planted = engine.run_cycle(runner.last_image)
@@ -362,7 +376,8 @@ def test_stage3_empty_click_returns_countdown_corrects_growing_and_sleeps_measur
 def test_stage3_seedbar_open_retries_once_after_unknown_receipt(env, blueprint_policy,
                                                                 tmp_path):
     frame = _frame()
-    runner = FakeRunner(tmp_path, frame, responses=[("unknown", None, None)])
+    runner = FakeRunner(tmp_path, frame, responses=[("unknown", None, None)],
+                        sow_close_after=20)
     # 第 1 次点空地未开栏；unknown 回执后间隔 0.5s 重试 1 次，第 2 次打开作物栏
     original_click = runner.click
     click_count = {"n": 0}
@@ -430,7 +445,7 @@ def test_sow_picks_lowest_crop_ratio_bare_soil_first(env, blueprint_policy, tmp_
         (c.row, c.col, c.state) for c in blueprint.cells]
     assert len(blueprint.by_state("locked")) == 4
 
-    runner = FakeRunner(tmp_path, frame, sow_opens_seedbar=True)
+    runner = FakeRunner(tmp_path, frame, sow_opens_seedbar=True, sow_close_after=20)
     engine = be.BlueprintEngine(runner, clock=lambda: NOW)
     harvested, planted = engine.run_cycle(runner.last_image)
     assert harvested == 0
@@ -463,7 +478,7 @@ def test_sow_continues_to_next_empty_group_after_countdown_receipt(
     assert len(groups) == 2, f"纯裸土与带纹理空地必须是 2 个视觉群：{groups}"
 
     runner = FakeRunner(tmp_path, frame, responses=[("growing", 813, None)],
-                        sow_opens_seedbar=False)
+                        sow_opens_seedbar=False, sow_close_after=16)
     original_click = runner.click
     click_count = {"n": 0}
 
@@ -514,7 +529,8 @@ def test_convergence_skipped_when_empty_majority_and_kept_when_growing_majority(
     )
     runner_a = FakeRunner(tmp_path / "majority_empty", frame_a,
                           responses=[("growing", 813, None)],
-                          fingerprint="fp-gate20c", sow_opens_seedbar=True)
+                          fingerprint="fp-gate20c", sow_opens_seedbar=True,
+                          sow_close_after=16)
     engine_a = be.BlueprintEngine(runner_a, clock=lambda: NOW)
     _harvested_a, planted_a = engine_a.run_cycle(runner_a.last_image)
     assert planted_a == 16, runner_a.logs

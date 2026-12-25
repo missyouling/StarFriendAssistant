@@ -72,7 +72,7 @@ def _image():
 
 class FakeVision:
     def __init__(self, frame, unlocked=GRID_20):
-        self.frame = frame
+        self.frame = frame.copy() if hasattr(frame, "copy") else frame
         self.grid = [tuple(cell) for cell in unlocked]
         self.calibrated_board = SimpleNamespace(layout=LAYOUT)
         self.verified_garden_frame = None
@@ -94,7 +94,8 @@ class FakeRunner:
 
     def __init__(self, tmp_path, frame, *, minutes=10, crop_name="黄色时光珀",
                  responses=None, unlocked=GRID_20, empty_cells=(),
-                 fingerprint="fp-blueprint", user_id=7, cloud=None, settings=None):
+                 fingerprint="fp-blueprint", user_id=7, cloud=None, settings=None,
+                 harvest_close_after=None, harvest_cells=(), sow_close_after=None):
         self.data = Path(tmp_path)
         self.owner_user_id = user_id
         self.logs = []
@@ -123,6 +124,12 @@ class FakeRunner:
         self.seed_ready = False
         self.harvest_point = (450, 1700)
         self.cloud = cloud
+        # Gate 20D：面板自终止 mock —— 收获篮/作物栏在触摸达阈值后自动消失
+        self.harvest_close_after = harvest_close_after
+        self.harvest_cells = tuple(harvest_cells)
+        self.sow_close_after = sow_close_after
+        self.harvest_sent = 0
+        self.sow_sent = 0
         self.settings = {"cloud_vlm_assist": True, "grid_model_beta": False,
                          "slow_mode": False}
         if settings:
@@ -157,10 +164,34 @@ class FakeRunner:
             self.vision.seedbar = True
             self.seed_ready = False
 
+    def _paint_empty(self, cell):
+        x, y = LAYOUT.point(*cell)
+        self.vision.frame[y - 34:y + 12, x - 22:x + 22] = _hsv_bgr(*SOIL)
+
     def click_batch(self, point, count, on_attempt=None, *, harvest=False):
-        self.batches.append({"point": tuple(point), "count": int(count),
-                             "harvest": bool(harvest)})
-        return int(count)
+        count = int(count)
+        if harvest:
+            self.harvest_sent += count
+            self.last_image = Image.new("RGB", (852, 1920),
+                                        (30, 60, (30 + self.harvest_sent) % 200))
+            actual = count
+            if self.harvest_close_after is not None \
+                    and self.harvest_sent >= self.harvest_close_after:
+                # 模拟批内最后一下收完后收获篮自动消失
+                actual = max(1, count - (self.harvest_sent - self.harvest_close_after))
+                self.harvest_sent = self.harvest_close_after
+                self.vision.basket = False
+                for cell in self.harvest_cells:
+                    self._paint_empty(cell)
+            self.batches.append({"point": tuple(point), "count": actual,
+                                 "harvest": True})
+            return actual
+        self.sow_sent += count
+        if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
+            self.vision.seedbar = False
+        self.batches.append({"point": tuple(point), "count": count,
+                             "harvest": False})
+        return count
 
     # ---- 回执
     def read_plot_response(self, *, max_frames=3):
@@ -249,7 +280,9 @@ def _seed_previous_blueprint(tmp_path, growing_maturity, *, unlocked=GRID_20,
 def test_full_mature_harvest_20_then_sow_20(env, blueprint_policy, tmp_path):
     states = {cell: "mature" for cell in GRID_20}
     runner = FakeRunner(tmp_path, _frame(states), empty_cells=GRID_20,
-                        responses=[("mature", None, (450, 1700))])
+                        responses=[("mature", None, (450, 1700))],
+                        harvest_close_after=20, harvest_cells=GRID_20,
+                        sow_close_after=20)
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (20, 20)
     blueprint = engine.blueprint
@@ -290,7 +323,8 @@ def test_all_growing_only_probes_one_representative(env, blueprint_policy, tmp_p
 # ================================================================ 3) 全空地
 def test_all_empty_skips_harvest_and_sows_20(env, blueprint_policy, tmp_path):
     states = {cell: "empty" for cell in GRID_20}
-    runner = FakeRunner(tmp_path, _frame(states), empty_cells=GRID_20)
+    runner = FakeRunner(tmp_path, _frame(states), empty_cells=GRID_20,
+                        sow_close_after=20)
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (0, 20)
     assert not [b for b in runner.batches if b["harvest"]], "全空地不得触发收获"
@@ -312,7 +346,9 @@ def test_mature_plus_growing_harvests_only_4_and_sows_only_4(env, blueprint_poli
     states = {**{c: "mature" for c in mature}, **{c: "growing" for c in seedlings}}
     runner = FakeRunner(tmp_path, _frame(states), empty_cells=GRID_20,
                         responses=[("mature", None, (450, 1700)),
-                                   ("growing", 1200, None)])
+                                   ("growing", 1200, None)],
+                        harvest_close_after=4, harvest_cells=mature,
+                        sow_close_after=4)
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (4, 4)
     assert [b["count"] for b in runner.batches if b["harvest"]] == [4]
@@ -337,7 +373,8 @@ def test_growing_plus_empty_sows_when_remaining_beyond_window(env, blueprint_pol
     empties = GRID_20[16:20]
     _seed_previous_blueprint(tmp_path, {c: NOW + 3600 for c in growing})
     states = {**{c: "growing" for c in growing}, **{c: "empty" for c in empties}}
-    runner = FakeRunner(tmp_path, _frame(states), empty_cells=empties)
+    runner = FakeRunner(tmp_path, _frame(states), empty_cells=empties,
+                        sow_close_after=4)
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (0, 4), "剩余 > 15 分钟应立即补种空地"
     assert [b["count"] for b in runner.batches if not b["harvest"]] == [4]
@@ -377,7 +414,9 @@ def test_three_state_mix_harvest_6_then_sow_10_then_read_10_seedlings(env,
               **{c: "empty" for c in empties}}
     runner = FakeRunner(tmp_path, _frame(states), empty_cells=empties,
                         responses=[("mature", None, (450, 1700)),
-                                   ("growing", 1500, None)])
+                                   ("growing", 1500, None)],
+                        harvest_close_after=6, harvest_cells=mature,
+                        sow_close_after=10)
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (6, 10)
     assert [b["count"] for b in runner.batches if b["harvest"]] == [6]
