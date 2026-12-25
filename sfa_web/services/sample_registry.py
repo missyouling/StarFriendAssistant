@@ -1551,15 +1551,49 @@ def _select_generic(category: str, name: str, *, user_id: int | None,
     return None, "none"
 
 
+def live_sample_exists(category: str, name: str, *, include_builtin: bool = False) -> bool:
+    """Gate 19C：同 (分类, 名称) 是否已存在生效或待审候选样本（防重复采集刷库）。
+
+    默认不把内置基线算作「已存在」：内置样本是待纠正的旧基线，只有非内置的
+    active / candidate 才算已采集过，避免新样式永远无法重新采集。
+    """
+    category = _validate_category(category)
+    name = _validate_name(name)
+    sql = ("SELECT id FROM sample_assets WHERE category=? AND name=?"
+           " AND status IN ('active', 'candidate')")
+    if not include_builtin:
+        sql += " AND scope != 'builtin'"
+    return db.q1(sql + " LIMIT 1", (category, name)) is not None
+
+
+def live_sample_for(category: str, name: str) -> dict[str, Any] | None:
+    """返回同 (分类, 名称) 已存在的非内置 active / candidate 记录（无则 None）。"""
+    category = _validate_category(category)
+    name = _validate_name(name)
+    row = db.q1(
+        "SELECT id FROM sample_assets WHERE category=? AND name=?"
+        " AND status IN ('active', 'candidate') AND scope != 'builtin'"
+        " ORDER BY CASE scope WHEN 'global' THEN 0 ELSE 1 END, id LIMIT 1",
+        (category, name))
+    return get_sample(int(row["id"])) if row is not None else None
+
+
 def register_auto_candidate(*, category: str, name: str, image_base64: str, source: str,
                             user_id: int | None, device_fingerprint: str = "",
                             screen_size: str = "", threshold: Any = None, roi: Any = None,
                             params: Any = None, ref_width: int = 0, ref_height: int = 0,
-                            note: str = "", actor_id: int = 0) -> dict[str, Any]:
+                            note: str = "", actor_id: int = 0,
+                            dedupe: bool = True) -> dict[str, Any]:
     """Gate 18B：登记自动采集的候选样本（status='candidate'，scope='user' 归属触发用户）。
 
     调用方必须先通过「游戏动作正向回执」验证，这里只负责落库与文件登记。
+    Gate 19C：dedupe=True 时，同一 (category, name) 已有非内置 active / candidate
+    记录直接返回既有记录，跳过重复采集（不刷爆磁盘与样本列表）。
     """
+    if dedupe:
+        existing = live_sample_for(category, name)
+        if existing is not None:
+            return existing
     return create_or_replace_sample(
         category=category, name=name, image_base64=image_base64, scope="user",
         owner_user_id=int(user_id) if user_id else None, status="candidate", source=source,

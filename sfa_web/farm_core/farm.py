@@ -1829,6 +1829,9 @@ class FarmRunner:
         self._l2_attempts = 0
         self._l2_vlm_at = 0.0
         self._tray_vlm_at = 0.0
+        # Gate 19C：控件缺失/失配自愈运行态（独立 VLM 冷却 + 待复核候选暂存）
+        self._ui_vlm_at = 0.0
+        self._ui_heal = {}
         self.vision = FarmVision(assets)
         self.data = Path(data)
         self.vision.icons = icons_api.IconLibrary(self.data, device)
@@ -1891,6 +1894,50 @@ class FarmRunner:
             x, y = location
             return score, (x + template.shape[1]//2, y + template.shape[0]//2)
         return score, None
+
+    # ---------------------------------------------------------------- Gate 19C：控件缺失自愈
+    def heal_ui_control(self, image, category, name, *, verified=False, second_frame=None):
+        """控件模板缺失/连续失配时：OCR → VLM 轻量定位（仅失败路径触发，不拖慢正常匹配）。"""
+        try:
+            from ..services import sample_autolearn as _learn
+            return _learn.heal_missing_control(
+                self, image, category, name, verified=verified, second_frame=second_frame,
+                log=self.log)
+        except Exception as exc:  # noqa: BLE001 - 自愈异常不影响原有报错/兜底路径
+            self.log(f'控件自愈定位跳过（忽略）：{type(exc).__name__}: {exc}')
+            return None
+
+    def confirm_ui_heal(self, category, name, *, verified=True):
+        """后续动作正向回执成立后，把暂存的自愈候选裁剪入库（未通过则丢弃）。"""
+        try:
+            from ..services import sample_autolearn as _learn
+            return _learn.heal_confirm(self, category, name, verified=verified, log=self.log)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f'控件自愈入库跳过（忽略）：{type(exc).__name__}: {exc}')
+            return None
+
+    def _confirm_page_heals(self, page_result, image):
+        pending = getattr(self, '_ui_heal', None)
+        if not isinstance(pending, dict) or not pending:
+            return
+        page = page_result[0] if page_result else None
+        mapping = {'go_space': 'garden', 'return_garden': 'space'}
+        for (category, name), (frame, _candidate) in list(pending.items()):
+            if frame is image or mapping.get(name) != page:
+                continue
+            self.confirm_ui_heal(category, name)
+
+    # ---------------------------------------------------------------- Gate 19C：成长阶段自动采集
+    def observe_crop_stage(self, frame, point, state, remaining=None):
+        """复用本轮已有干净花园帧采集 crop_stage 样本（0 额外截图 / 0 额外 API）。"""
+        if frame is None or point is None:
+            return
+        try:
+            from ..services import sample_autolearn as _learn
+            _learn.observe_crop_stage(self, frame, point, state=state,
+                                      remaining_seconds=remaining, log=self.log)
+        except Exception as exc:  # noqa: BLE001 - 采集异常绝不影响正常种植
+            self.log(f'成长阶段自动采集跳过（忽略）：{type(exc).__name__}: {exc}')
 
     def _verified_garden_shortcut(self, image, frame):
         """Gate 17B（P0-1）：已确认花园版面 / 已校准网格的静态快判。
@@ -1969,12 +2016,24 @@ class FarmRunner:
                     pass
                 else:
                     result = ('garden', home_score, None)
+            # Gate 19C：导航控件模板缺失/失配 → 轻量自愈定位（OCR 优先，VLM 兜底，独立冷却/配额）
+            if result[0] == 'unknown' and isinstance(image, Image.Image):
+                for key, page in (('go_space', 'garden'), ('return_garden', 'space')):
+                    healed = self.heal_ui_control(image, 'global_ui', key)
+                    if healed is None:
+                        continue
+                    result = (page, float(healed.get('similarity') or 0.0), tuple(healed['point']))
+                    how = 'OCR 找字' if healed.get('source') == 'ocr' else '云端视觉模型'
+                    self.log(f"「{healed['label']}」模板失配，已用{how}自愈定位 {healed['point']}，"
+                             f"按{page}页继续（正向回执后再入库）。")
+                    break
         if current:
             self._page_in_capture = (image, pixels, result)
         monitor.anchor(image, self.vision, 'go_space' if result[0] == 'garden' else 'return_garden', result[0])
         self.record_decision('page', image, result[0], source='navigation',
                              _monitor_ms=(time.perf_counter()-started)*1000,
                              score=float(result[1]), point=result[2])
+        self._confirm_page_heals(result, image)
         return result
 
     def return_from_space(self, first=None, *, leaving_garden=False, page_only=False):
@@ -4665,9 +4724,14 @@ class FarmRunner:
             index, point = verified
             self.log('原落点未通过；用两张新图重新确认 24 块地及本次落点，未使用旧坐标。')
         self.log(f'{label}：点击第 {index+1}/{len(points)} 块地，坐标 {point}。')
+        pre_frame = getattr(self, 'last_image', None)
         self.click(point)
         self.wait(.8)
-        return self.read_plot_response()
+        state, response, basket = self.read_plot_response()
+        # Gate 19C：成长阶段采样只用「点击前干净花园帧」+ 本次点击回执真值，0 额外截图/API
+        self.observe_crop_stage(pre_frame, point, state,
+                                getattr(self, '_last_probe_remaining', None))
+        return state, response, basket
 
     def recover_garden_with_back(self, image, batch=None, *, attempts=2, delay=1.2):
         """Gate 9D 第一层：批量后误开覆盖页（如探索日志）时，最多 2 次 Back 回园，零重启。
@@ -4978,6 +5042,10 @@ class FarmRunner:
                 if batch == '收获':
                     capture = self._batch_probe_reference[3]
                     self._batch_probe_reference = (image, layout, tuple(self.vision.grid), capture)
+                else:
+                    # Gate 19C：播后抽查拿到 growing 回执 → 从播后干净花园帧采集「幼苗」阶段样本
+                    self.observe_crop_stage(image, point, state,
+                                            getattr(self, '_last_probe_remaining', None))
                 return response
             if batch == '播种' and state == 'mature':
                 # 播种后抽查已成熟（极短周期或误判）：2 秒后复查，标记为占位值
@@ -5113,6 +5181,7 @@ class FarmRunner:
         self.confirmed_countdown_frame = None
         self.confirmed_harvest_frame = None
         self.confirmed_seedbar_response = None
+        self._last_probe_remaining = None
         last_ocr_error = None
         for attempt in range(max_frames):
             capture_start = time.perf_counter()
@@ -5190,6 +5259,7 @@ class FarmRunner:
             if remaining is not None:
                 if clock >= .80:
                     self.confirmed_countdown_frame = image
+                self._last_probe_remaining = remaining
                 self.observed_maturity_at = observed_at + remaining + 2
                 self.maturity_placeholder = False
                 self.record_decision('structure', image, 'growing', _monitor_ms=timer_ms, **response_proof,
@@ -5305,6 +5375,8 @@ class FarmRunner:
             return False
         if state != 'growing':
             return False
+        self.observe_crop_stage(image, point, state,
+                                getattr(self, '_last_probe_remaining', None))
         self.finish_countdown(response)
         self.log_plot_census(census)
         return True
@@ -5408,9 +5480,12 @@ class FarmRunner:
             # 「铲除确认」弹窗；确认不了底部收获篮就拒绝批量点击。
             harvest_point = self.safe_batch_harvest_point(image, basket)
             if harvest_point is None:
+                # Gate 19C：收获篮模板缺失/失配 → 轻量自愈定位（仅记录候选，待后续成功收获回执再入库）
+                self.heal_ui_control(image, 'global_ui', 'basket')
                 self.log('未确认底部收获篮有效安全坐标（仅气泡小铲子不用于批量收获），'
                          '本轮拒绝批量点击，避免误触铲除确认。')
                 raise FarmNeedsReview('未确认底部收获篮安全坐标，未执行批量收获，请关闭气泡后重试。')
+            self.confirm_ui_heal('global_ui', 'basket')
             basket = harvest_point
             # Gate 17D：若画面已明确区分出「空置的已解锁格」（如新解锁第 5 排 4 块空土），
             # 只按实际有作物的数量收获，避免对空土重复点收获篮。

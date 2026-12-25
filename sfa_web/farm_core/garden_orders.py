@@ -938,6 +938,26 @@ class GardenOrders:
     def tap(self, pos):
         self.runner.click(pos, reference=REFERENCE_SIZE)
 
+    # ---------------------------------------------------------------- Gate 19C：订单 UI 缺失自愈
+    def _heal_control(self, name):
+        helper = getattr(self.runner, 'heal_ui_control', None)
+        image = self.last_image
+        if image is None or not callable(helper):
+            return None
+        try:
+            return helper(image, 'order_ui', name)
+        except Exception:  # noqa: BLE001 - 自愈异常不影响原有报错路径
+            return None
+
+    def _confirm_control(self, name):
+        confirmer = getattr(self.runner, 'confirm_ui_heal', None)
+        if not callable(confirmer):
+            return None
+        try:
+            return confirmer('order_ui', name)
+        except Exception:  # noqa: BLE001
+            return None
+
     def sync_positions(self):
         device = self.runner.device
         if isinstance(getattr(device, 'screen_size', None), tuple) and callable(getattr(device, 'page_positions', None)):
@@ -989,14 +1009,18 @@ class GardenOrders:
         for attempt in range(3):
             frame, _ = self.capture()
             if self.vision.panel(frame):
+                self._confirm_control('panel')
                 return frame
             if attempt < 2:
                 self.runner.wait(.2)
+        self._heal_control('panel')
         raise OrderPanelBlocked('打开花园订单后无法确认面板，请检查手机画面。')
 
     def close_panel(self, frame):
         close = self.vision.close(frame)
         if not self.vision.panel(frame) or close is None:
+            if self.vision.panel(frame):
+                self._heal_control('close')
             raise OrderPanelBlocked('未能确认订单面板的关闭按钮。')
         self.tap(self.center(close))
         for attempt in range(3):
@@ -1006,6 +1030,7 @@ class GardenOrders:
             elif self.vision.last_title is not None:
                 reason = '点击关闭后仍识别到订单标题，面板可能被遮挡'
             elif self.vision.home_layout(frame):
+                self._confirm_control('close')
                 return frame, started
             else:
                 reason = '点击关闭后未识别到订单面板，自己的花园尚未确认'
@@ -1147,7 +1172,9 @@ class GardenOrders:
                 raise OrderPanelBlocked('已识别花园订单标题，暂未确认关闭按钮和列表区域。')
             entry = self.vision.entry(frame)
             if entry is None:
+                self._heal_control('entry')
                 raise OrderEntryUnavailable('未确认花园订单入口。请在手机上打开订单面板、关闭其他弹窗，再点「手动清点订单」。')
+            self._confirm_control('entry')
             self.tap(self.center(entry))
             frame = self.panel_after_open()
         try:
@@ -1305,7 +1332,9 @@ class GardenOrders:
         if state != 'ready':
             if not self.vision.home_layout(frame):
                 raise OrderViewUnavailable('未确认自己的花园。请回到自己的花园并关闭遮挡。')
+            self._heal_control('ready')
             raise OrderViewUnavailable('未能确认花园订单气泡。请关闭遮挡，或打开订单面板手动清点。')
+        self._confirm_control('ready')
         self.due = time.monotonic()
         self.order_deadlines = [item for item in self.order_deadlines if item > self.due]
         if manual or not can_submit():
@@ -1328,5 +1357,7 @@ class GardenOrders:
             raise OrderPanelBlocked(f'订单连点结果未确认：{exc}') from exc
         state, position, started = self.verify_submission()
         if state != 'timer':
+            self._heal_control('submit')
             raise FarmStopped('订单连点后未确认进入刷新，复查仍有绿勾，下次先核对可提交数量。')
+        self._confirm_control('submit')
         return self.set_timer(started, position)

@@ -326,9 +326,16 @@
         return;
       }
       state.detailSample = d.sample;
-      fillDetail(d.sample);
-      setHint('sampleDetailHint', '已保存修改', 'ok');
-      load();
+      // Gate 19C：保存成功 → 自动关闭详情弹窗并刷新样本列表与统计（失败时保留弹窗展示错误）
+      if ($('sampleDetailModal')) { $('sampleDetailModal').hidden = true; }
+      state.detailId = null;
+      var savedName = (d.sample && d.sample.name) || payload.name || '样本';
+      load().then(function () {
+        var summary = $('sampleListSummary');
+        if (summary) {
+          summary.textContent = '已保存修改：' + savedName + '；' + summary.textContent;
+        }
+      });
     }).catch(function () {
       if (btn) { btn.disabled = false; }
       setHint('sampleDetailHint', '网络异常，保存未完成', 'err');
@@ -731,7 +738,12 @@
       });
     }
     if ($('sampleDetailClose')) { $('sampleDetailClose').addEventListener('click', function () { $('sampleDetailModal').hidden = true; }); }
-    if ($('btnSampleDetailCancel')) { $('btnSampleDetailCancel').addEventListener('click', function () { $('sampleDetailModal').hidden = true; }); }
+    // Gate 19C：底部「关闭」按钮已删除；Esc 键与点击遮罩仍可关闭详情弹窗
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape' && ev.key !== 'Esc') { return; }
+      if ($('sampleDetailModal') && !$('sampleDetailModal').hidden) { $('sampleDetailModal').hidden = true; }
+      if ($('sampleUploadModal') && !$('sampleUploadModal').hidden) { $('sampleUploadModal').hidden = true; }
+    });
     if ($('btnSampleDetailSave')) { $('btnSampleDetailSave').addEventListener('click', saveDetail); }
     if ($('btnSamplePromote')) { $('btnSamplePromote').addEventListener('click', promoteDetail); }
     if ($('btnSampleDeviceOnly')) {
