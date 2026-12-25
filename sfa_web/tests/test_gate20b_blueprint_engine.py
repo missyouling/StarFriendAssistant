@@ -187,6 +187,8 @@ class FakeRunner:
                                  "harvest": True})
             return actual
         self.sow_sent += count
+        self.last_image = Image.new("RGB", (852, 1920),
+                                    (30, 60, (30 + self.sow_sent) % 200))
         if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
             self.vision.seedbar = False
         self.batches.append({"point": tuple(point), "count": count,
@@ -291,12 +293,12 @@ def test_full_mature_harvest_20_then_sow_20(env, blueprint_policy, tmp_path):
     assert len(blueprint.by_state("locked")) == 4
     assert all(cell.state == "growing" and cell.maturity_at == NOW + 600
                for cell in blueprint.by_state("growing"))
-    # 收获按 HARVEST_SAFE_CHUNK=6 分段连点；播种按 SOW_SAFE_CHUNK=4 分段
+    # Gate 20E：满盘到期一次性连收 [20] + 确切空地一次性连播 [20]；末株齐熟 +10s 缓冲
     harvest = [b for b in runner.batches if b["harvest"]]
-    assert [b["count"] for b in harvest] == [6, 6, 6, 2]
+    assert [b["count"] for b in harvest] == [20]
     sow = [b for b in runner.batches if not b["harvest"]]
-    assert [b["count"] for b in sow] == [4, 4, 4, 4, 4]
-    assert runner.observed_maturity_at == NOW + 600
+    assert [b["count"] for b in sow] == [20]
+    assert runner.observed_maturity_at == NOW + 610
     assert any("[蓝图引擎] 24格感知：未解锁 4 / 成熟 20 / 未成熟 0 / 空地 0" in line
                for line in runner.logs), runner.logs
     path = be.blueprint_path(tmp_path, 7, "fp-blueprint")
@@ -316,7 +318,7 @@ def test_all_growing_only_probes_one_representative(env, blueprint_policy, tmp_p
     assert runner.cleaned >= 1, "读完倒计时必须在 finally 关闭残留面板"
     blueprint = engine.blueprint
     assert all(cell.maturity_at == NOW + 900 for cell in blueprint.by_state("growing"))
-    assert runner.observed_maturity_at == NOW + 900
+    assert runner.observed_maturity_at == NOW + 910
     assert not runner.batches
 
 
@@ -363,7 +365,7 @@ def test_mature_plus_growing_harvests_only_4_and_sows_only_4(env, blueprint_poli
     maturity = sorted(cell.maturity_at for cell in blueprint.by_state("growing"))
     assert maturity.count(NOW + 1200) == 16
     assert maturity.count(NOW + 600) == 4
-    assert runner.observed_maturity_at == NOW + 600, "休眠取 min(16 幼苗, 4 新播)"
+    assert runner.observed_maturity_at == NOW + 610, "异构双批取 min(16 幼苗, 4 新播) + 10s 缓冲"
 
 
 # ================================================================ 5) 未熟 + 空地：普通补种 vs 齐步收敛
@@ -425,7 +427,8 @@ def test_three_state_mix_harvest_6_then_sow_10_then_read_10_seedlings(env,
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (6, 10)
     assert [b["count"] for b in runner.batches if b["harvest"]] == [6]
-    assert [b["count"] for b in runner.batches if not b["harvest"]] == [4, 4, 2]
+    # Gate 20E：确切收获 6 格 → 先一次性 6 连播，作物栏仍开（还有 4 个视觉空地）→ 每次 1 下补尾到 10
+    assert [b["count"] for b in runner.batches if not b["harvest"]] == [6, 1, 1, 1, 1]
     blueprint = engine.blueprint
     assert len(blueprint.by_state("growing")) == 20
     assert len(blueprint.by_state("empty")) == 0
@@ -433,7 +436,7 @@ def test_three_state_mix_harvest_6_then_sow_10_then_read_10_seedlings(env,
     maturity = sorted(cell.maturity_at for cell in blueprint.by_state("growing"))
     assert maturity.count(NOW + 1500) == 10, "10 株幼苗由 1 次代表格读秒回填整群"
     assert maturity.count(NOW + 600) == 10, "合并 10 空地统一播种，同一成熟时间"
-    assert runner.observed_maturity_at == NOW + 600
+    assert runner.observed_maturity_at == NOW + 610
     assert be.blueprint_path(tmp_path, 7, "fp-blueprint").is_file()
 
 
@@ -588,7 +591,7 @@ def test_blueprint_persisted_and_inherited_next_round(env, blueprint_policy, tmp
     assert second.cleaned >= 1
     assert all(c.maturity_at == NOW + 1800
                for c in engine2.blueprint.by_state("growing"))
-    assert second.observed_maturity_at == NOW + 1800
+    assert second.observed_maturity_at == NOW + 1810
     # 损坏文件自动重建，不抛异常
     saved_path.write_text("{broken json", encoding="utf-8")
     corrupted = be.Blueprint.load(saved_path)

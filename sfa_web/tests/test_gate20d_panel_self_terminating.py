@@ -153,6 +153,8 @@ class FakeRunner:
                                  "harvest": True})
             return actual
         self.sow_sent += count
+        self.last_image = Image.new("RGB", (852, 1920),
+                                    (30, 60, (30 + self.sow_sent) % 200))
         if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
             self.sow_sent = self.sow_close_after
             self.vision.seedbar = False
@@ -236,9 +238,9 @@ def test_visual_guess_6_but_actually_20_mature_harvests_all_then_sows_20(
     assert any("未解锁 4 / 成熟 6 / 未成熟 13 / 空地 1" in line
                for line in runner.logs), runner.logs
 
-    # 2) 以收获篮消失为唯一完成信号：6+6+6+2=20 一把收清，不提前停在 6
+    # 2) 满盘到期一次性 20 连收一把收清，不提前停在 6
     harvest = [b for b in runner.batches if b["harvest"]]
-    assert [b["count"] for b in harvest] == [6, 6, 6, 2], runner.batches
+    assert [b["count"] for b in harvest] == [20], runner.batches
     assert harvested == 20
     assert any("全盘收获完成：共触摸 20 次（收获篮已自动关闭）" in line
                for line in runner.logs), runner.logs
@@ -247,7 +249,7 @@ def test_visual_guess_6_but_actually_20_mature_harvests_all_then_sows_20(
     last_harvest = max(i for i, b in enumerate(runner.batches) if b["harvest"])
     assert last_harvest < first_sow, runner.batches
     sow = [b for b in runner.batches if not b["harvest"]]
-    assert [b["count"] for b in sow] == [4, 4, 4, 4, 4], runner.batches
+    assert [b["count"] for b in sow] == [20], runner.batches
     assert planted == 20
     # 3) 蓝图无残花：20 格全部 growing（按作物周期休眠），0 成熟 / 0 空地
     assert len(blueprint.by_state("mature")) == 0
@@ -259,25 +261,26 @@ def test_visual_guess_6_but_actually_20_mature_harvests_all_then_sows_20(
     # 全部种满已精确知道成熟时间 → 跳过 Stage 4 无意义读秒点击
     assert _inspect_clicks(runner) == []
     assert runner.observed_maturity_at is not None
-    assert abs(runner.observed_maturity_at - (NOW + 600)) < 1
+    assert abs(runner.observed_maturity_at - (NOW + 610)) < 1
 
 
 # ================================================================ 2) 安全硬上限保护
 def test_harvest_stops_at_max_taps_when_basket_never_closes(env, blueprint_policy,
                                                             tmp_path):
     frame = _frame({cell: "mature" for cell in GRID_20})
-    # 收获篮永不关闭（harvest_close_after=None）：硬上限 max_taps=20 强停
+    # 收获篮永不关闭（harvest_close_after=None）：满盘一次性 20 连收 + 安全补尾，
+    # Gate 20E 硬上限 max_taps = unlocked+4 = 24 强停
     runner = FakeRunner(tmp_path, frame,
                         responses=[("mature", None, (450, 1700))],
                         harvest_close_after=None)
     engine = be.BlueprintEngine(runner, clock=lambda: NOW)
     harvested, planted = engine.run_cycle(runner.last_image)
     harvest = [b for b in runner.batches if b["harvest"]]
-    assert sum(b["count"] for b in harvest) == 20
-    assert [b["count"] for b in harvest] == [6, 6, 6, 2]
-    assert len(harvest) == 4, "硬上限 20 次后必须停止，不得无限循环"
-    assert harvested == 20
-    assert any("安全退出" in line and "硬上限" in line for line in runner.logs), runner.logs
+    assert sum(b["count"] for b in harvest) == 24
+    assert [b["count"] for b in harvest] == [20, 4]
+    assert len(harvest) == 2, "硬上限 24 次后必须停止，不得无限循环"
+    assert harvested == 24
+    assert any("安全退出" in line and "硬上限 24" in line for line in runner.logs), runner.logs
     # 收获篮仍开着 → 严禁切去播种/关面板
     assert planted == 0
     assert [b for b in runner.batches if not b["harvest"]] == []
@@ -317,7 +320,7 @@ def test_full_sow_skips_stage4_probe_and_sleeps_crop_minutes(env, blueprint_poli
     assert len(runner.clicks) == 1, "只应有一次点空地开作物栏"
     assert any("跳过 Stage 4" in line for line in runner.logs), runner.logs
     assert runner.observed_maturity_at is not None
-    assert abs(runner.observed_maturity_at - (NOW + 600)) < 1
+    assert abs(runner.observed_maturity_at - (NOW + 610)) < 1
     blueprint = engine.blueprint
     assert len(blueprint.by_state("growing")) == 20
     assert all(abs(c.maturity_at - (NOW + 600)) < 1
@@ -460,7 +463,7 @@ def test_truly_unripe_garden_takes_one_probe_countdown_then_stops(
     assert len(growing) == 20
     assert all(abs(c.maturity_at - (NOW + 219)) < 1 for c in growing)
     assert runner.observed_maturity_at is not None
-    assert abs(runner.observed_maturity_at - (NOW + 219)) < 1
+    assert abs(runner.observed_maturity_at - (NOW + 229)) < 1
     # Stage 4 不再重复抽查（倒计时已知）
     inspect_clicks = _inspect_clicks(runner)
     assert len(inspect_clicks) == 1, "只应有探针这 1 次点击，无 Stage 4 重复抽检"

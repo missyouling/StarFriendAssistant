@@ -49,6 +49,21 @@ ORDER_VIEW_FIRST_RETRY_SECONDS = 20.0
 ORDER_VIEW_BACKOFF_SECONDS = 300.0
 
 
+def wake_lead_seconds(runner: Any) -> float:
+    """Gate 20E：按执行引擎返回唤醒提前量（蓝图 12 秒，老引擎保持原 25 秒）。"""
+    try:
+        from .power import BLUEPRINT_WAKE_LEAD_SECONDS, WAKE_LEAD_SECONDS
+    except Exception:  # noqa: BLE001
+        BLUEPRINT_WAKE_LEAD_SECONDS, WAKE_LEAD_SECONDS = 12.0, 25.0
+    try:
+        mode_fn = getattr(runner, "_blueprint_engine_mode", None)
+        if callable(mode_fn) and mode_fn():
+            return float(BLUEPRINT_WAKE_LEAD_SECONDS)
+    except Exception:  # noqa: BLE001 - 判定失败按老引擎提前量
+        pass
+    return float(WAKE_LEAD_SECONDS)
+
+
 def build_wake_sender(device: Any, stop_event: Any, log: Callable[[str], None]):
     """Gate 20A：构造周期唤醒发送器（ScreenAwake 的 send 回调）。
 
@@ -1017,7 +1032,8 @@ class TaskManager:
                 runner.set_phase_hook(phase_hook)
 
             # 按需亮熄屏：执行期常亮，等待期真实熄屏省电，到点前自动唤醒
-            from .power import WAKE_LEAD_SECONDS, PowerManager
+            from .power import PowerManager
+            wake_lead_sec = wake_lead_seconds(runner)
             power = PowerManager(device, session.log, awake=awake)
             star_bundle = getattr(farm, "STAR_BUNDLE",
                                   "com.atomicservice.6917586830203553346")
@@ -1658,7 +1674,7 @@ class TaskManager:
                     planned_wait = float(next_wait) + jitter
                     # Gate 9B：统一唤醒时间戳 —— wake_delay 即「从现在起真正唤醒/检查」的秒数，
                     # 熄屏日志、错峰日志与状态文案共用它，不再出现 893 与 823+45 自相矛盾。
-                    wake_lead = max(2.0, float(next_wait) - WAKE_LEAD_SECONDS)
+                    wake_lead = max(2.0, float(next_wait) - wake_lead_sec)
                     wake_delay = wake_lead + jitter
                     wake_at = time.monotonic() + wake_delay
                     wake_clock = time.strftime("%H:%M:%S", time.localtime(time.time() + wake_delay))
@@ -1724,7 +1740,7 @@ class TaskManager:
                             maturity_left = (observed_now - time.time()) if observed_now else 0.0
                             if observed_now is not None and maturity_left > 2:
                                 wake_at = (time.monotonic()
-                                           + max(2.0, maturity_left - WAKE_LEAD_SECONDS)
+                                           + max(2.0, maturity_left - wake_lead_sec)
                                            + scheduler_mod.wake_jitter_delay())
                                 session.log(f"订单处理结束，作物尚未成熟，继续"
                                             f"{'熄屏' if star_closed else '亮屏'}等待剩余 "
@@ -1737,7 +1753,7 @@ class TaskManager:
                                                else "保持亮屏，等待下次自动检查")
                             remaining_wake = max(0.0, wake_at - time.monotonic())
                             session.wake_at = int(time.time() + remaining_wake)
-                            power.enter_wait(remaining_wake + WAKE_LEAD_SECONDS,
+                            power.enter_wait(remaining_wake + wake_lead_sec,
                                              close_star=star_closed, star_bundle=star_bundle,
                                              wake_seconds=remaining_wake)
                             continue

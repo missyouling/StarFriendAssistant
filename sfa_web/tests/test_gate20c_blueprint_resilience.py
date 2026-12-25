@@ -168,6 +168,8 @@ class FakeRunner:
             self.batches.append({"point": tuple(point), "count": actual, "harvest": True})
             return actual
         self.sow_sent += count
+        self.last_image = Image.new("RGB", (852, 1920),
+                                    (30, 60, (30 + self.sow_sent) % 200))
         if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
             self.sow_sent = self.sow_close_after
             self.vision.seedbar = False
@@ -319,11 +321,11 @@ def test_stage3_empty_click_returns_basket_harvests_and_sows_in_one_round(
     assert engine.harvested == 20 and engine.planted == 20
     harvest_batches = [b for b in runner.batches if b["harvest"]]
     assert sum(b["count"] for b in harvest_batches) == 20
-    assert [b["count"] for b in harvest_batches] == [6, 6, 6, 2]  # HARVEST_SAFE_CHUNK=6
+    assert [b["count"] for b in harvest_batches] == [20]  # Gate 20E 满盘一次性连收
     assert all(b["point"] == (450, 1700) for b in harvest_batches)
     sow_batches = [b for b in runner.batches if not b["harvest"]]
     assert sum(b["count"] for b in sow_batches) == 20
-    assert [b["count"] for b in sow_batches] == [4, 4, 4, 4, 4]  # SOW_SAFE_CHUNK=4
+    assert [b["count"] for b in sow_batches] == [20]  # Gate 20E 确切空地一次性连播
     # 首次点击必须落在第 1 个空地（回执为收获篮）
     assert runner.clicks[0] == _cell_center((0, 0))
     # 蓝图固化：20 格全部转为 growing（播种默认周期 minutes*60），0 empty / 0 mature
@@ -362,12 +364,13 @@ def test_stage3_empty_click_returns_countdown_corrects_growing_and_sleeps_measur
     assert runner.vision.seedbar is False
     # 按实测倒计时休眠（不再 90 秒盲醒）
     assert runner.observed_maturity_at is not None
-    assert abs(runner.observed_maturity_at - (NOW + 480)) < 1
-    assert runner._blueprint_remaining_seconds == 480
+    assert abs(runner.observed_maturity_at - (NOW + 490)) < 1
+    assert runner._blueprint_remaining_seconds == 490
     assert any("空地点击回执命中倒计时" in line for line in runner.logs), runner.logs
     assert any("空地点击回执命中倒计时" in line and "480 秒" in line
                for line in runner.logs), runner.logs
-    assert any("下一轮唤醒：约 480 秒后" in line for line in runner.logs), runner.logs
+    assert any("下一轮唤醒：约 490 秒后" in line and "末株齐熟" in line
+               for line in runner.logs), runner.logs
     # 不播种：没有非 harvest 的 click_batch
     assert [b for b in runner.batches if not b["harvest"]] == []
 

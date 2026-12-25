@@ -49,6 +49,10 @@ CONFIDENCES = ("visual", "vlm", "receipt")
 HARVEST_SAFE_CHUNK = 6
 SOW_SAFE_CHUNK = 4
 MAX_PROBE_GROUPS = 4
+# Gate 20E：满盘到期一次性连收/连播 + 末株齐熟对齐
+ALL_MATURE_BUFFER_S = 10
+ALL_MATURE_SPAN_SECONDS = 120
+BURST_EXTRA_TAPS = 4
 VLM_TIMEOUT_SECONDS = 12.0
 VLM_MAX_TOKENS = 600
 VLM_IMAGE_WIDTH = 640
@@ -700,6 +704,8 @@ class BlueprintEngine:
         # Gate 20D-Hotfix：最大花冠 1 击探针状态
         self._harvest_confirmed = False
         self._receipt_groups: set[int] = set()
+        # Gate 20E：收获篮关闭帧复用（全盘收清后直接交给 Stage 3 开栏，免多截 1 张图）
+        self._fresh_image_for_sow = False
 
     # ---------------------------------------------------------------- 工具
     def _now(self) -> float:
@@ -788,6 +794,7 @@ class BlueprintEngine:
         self._harvest_panel_open = False
         self._harvest_confirmed = False
         self._receipt_groups = set()
+        self._fresh_image_for_sow = False
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
@@ -800,7 +807,8 @@ class BlueprintEngine:
         # Gate 20D：收获篮未关闭（硬上限/画面无变化/异常）时绝不切去播种
         if not self._harvest_panel_open:
             if blueprint.by_state("empty"):
-                image = self.sow_empty(image, blueprint)
+                image = self.sow_empty(image, blueprint,
+                                       image_is_fresh=self._fresh_image_for_sow)
         if not self._harvest_panel_open:
             if self._stage4_needed(blueprint):
                 self.fill_unknown_countdowns(image, blueprint)
@@ -827,6 +835,25 @@ class BlueprintEngine:
                 pass
         unlocked = sum(1 for cell in blueprint.cells if cell.state != "locked")
         return max(1, unlocked)
+
+    def _harvest_plan(self, blueprint: Blueprint) -> tuple[int, int]:
+        """Gate 20E：满盘到期/全熟场景返回 (burst_taps, max_taps)。
+
+        当前无已知未过期的未来 growing 格（全熟或到期/未知倒计时）→ 满盘一次性连收：
+        首轮 1 条批量指令触摸 unlocked_count 次，补尾硬上限 unlocked_count + 4；
+        存在已知未过期 growing（明确混批）→ 保持 HARVEST_SAFE_CHUNK=6 安全分段。
+        """
+        unlocked = sum(1 for cell in blueprint.cells if cell.state != "locked")
+        if unlocked <= 0:
+            return 0, self._max_taps(blueprint)
+        now = self._now()
+        future_growing = [cell for cell in blueprint.by_state("growing")
+                          if cell.maturity_at is not None and cell.maturity_at > now]
+        if future_growing:
+            return 0, self._max_taps(blueprint)
+        if getattr(self, "max_taps", None) is not None:
+            return unlocked, self._max_taps(blueprint)
+        return unlocked, unlocked + BURST_EXTRA_TAPS
 
     def _crown_representative(self, image: Any, cells: list[BlueprintCell]) -> BlueprintCell:
         """Gate 20D-Hotfix：视觉群代表格优先选 (crown_area_ratio, crop_ratio) 最高的格子。"""
@@ -897,17 +924,18 @@ class BlueprintEngine:
                 if point is None:
                     self._say("未确认底部收获篮安全坐标，跳过批量收获，避免误触铲除确认。")
                     return response
-                max_taps = self._max_taps(blueprint)
-                total, closed, reason = self._harvest_until_panel_closes(point, max_taps)
+                burst_taps, max_taps = self._harvest_plan(blueprint)
+                total, closed, reason, closing_image = self._harvest_until_panel_closes(
+                    point, max_taps, burst_taps=burst_taps)
                 self.harvested += total
                 if not closed:
                     self._harvest_panel_open = True
                     self._say(f"收获篮在 {total} 次触摸后仍未关闭（{reason}），"
                               f"本轮安全退出收获：不关闭收获篮、不切去播种（硬上限 {max_taps} 次）。")
-                    return response
+                    return closing_image or response
                 self._recent_harvested = total
-                self._sync_after_harvest(response, blueprint, total)
-                return response
+                self._sync_after_harvest(closing_image or response, blueprint, total)
+                return closing_image or response
             if state == "growing":
                 remaining = self._last_remaining()
                 maturity = None if remaining is None else now + remaining
@@ -948,39 +976,48 @@ class BlueprintEngine:
             return None
         return None
 
-    def _harvest_until_panel_closes(self, point: Any, max_taps: int):
-        """Gate 20D：循环分段连点收获篮，直到收获篮从画面消失或触发安全退出。
+    def _harvest_until_panel_closes(self, point: Any, max_taps: int, *,
+                                    burst_taps: int = 0):
+        """Gate 20D/20E：连点收获篮直到收获篮从画面消失或触发安全退出。
 
-        返回 (total_tapped, closed, reason)。
+        burst_taps > 0（满盘到期）：首轮 1 条批量指令触摸 burst_taps 次，完成后截 1 张图复查；
+        仍开着则切为安全补尾（每次 min(4, 剩余上限)），硬上限 unlocked+4，保留画面无变化保护。
+        非满盘（明确混批）：沿用 HARVEST_SAFE_CHUNK=6 安全分段。
+        返回 (total_tapped, closed, reason, latest_image)。
         """
         total = 0
         last_signature = None
         unchanged = 0
+        image = None
+        first = True
         while total < max_taps:
-            step = min(HARVEST_SAFE_CHUNK, max_taps - total)
+            if first and burst_taps > 0:
+                step = min(int(burst_taps), max_taps)
+            elif burst_taps > 0:
+                step = min(4, max_taps - total)
+            else:
+                step = min(HARVEST_SAFE_CHUNK, max_taps - total)
+            first = False
             try:
                 self.runner.phase = "harvest"
                 result = self.runner.click_batch(point, step, harvest=True)
             except Exception as exc:  # noqa: BLE001 - 点击异常立即安全退出
-                return total, False, f"点击异常 {type(exc).__name__}: {str(exc)[:80]}"
+                return total, False, f"点击异常 {type(exc).__name__}: {str(exc)[:80]}", image
             tapped = result if isinstance(result, int) and 0 < result <= step else step
             total += tapped
             image = self._fresh(None)
             visible = self._basket_open_state(image)
             if visible is not True:
-                return total, True, ""
+                return total, True, "", image
             signature = self._image_signature(image)
             if signature is not None and signature == last_signature:
                 unchanged += 1
                 if unchanged >= 2:
-                    return total, False, "连续 2 批点击画面完全无变化"
+                    return total, False, "连续 2 批点击画面完全无变化", image
             else:
                 unchanged = 0
             last_signature = signature
-        visible = self._basket_open_state(self._fresh(None))
-        if visible is not True:
-            return total, True, ""
-        return total, False, f"达到安全硬上限 {max_taps} 次"
+        return total, False, f"达到安全硬上限 {max_taps} 次", image
 
     def _sync_after_harvest(self, image: Any, blueprint: Blueprint,
                             total_tapped: int) -> None:
@@ -995,6 +1032,7 @@ class BlueprintEngine:
                 cell.confidence = "receipt"
                 cell.maturity_at = None
                 cell.crop = ""
+            self._fresh_image_for_sow = True
             self._say(f"全盘收获完成：共触摸 {total_tapped} 次（收获篮已自动关闭）。")
             return
         fresh_image = self._fresh(image)
@@ -1068,19 +1106,20 @@ class BlueprintEngine:
                     self._harvest_panel_open = True
                     self._say("最大花冠探针命中收获篮但未确认底部安全坐标，本轮不切播种。")
                     return response
-                max_taps = self._max_taps(blueprint)
-                total, closed, reason = self._harvest_until_panel_closes(point, max_taps)
+                burst_taps, max_taps = self._harvest_plan(blueprint)
+                total, closed, reason, closing_image = self._harvest_until_panel_closes(
+                    point, max_taps, burst_taps=burst_taps)
                 self.harvested += total
                 if not closed:
                     self._harvest_panel_open = True
                     self._say(f"最大花冠探针命中收获篮，但收获篮在 {total} 次触摸后仍未关闭"
                               f"（{reason}），安全退出本轮收获，不切播种。")
-                    return response
+                    return closing_image or response
                 self._recent_harvested = total
                 self._say(f"最大花冠探针命中收获篮：第 {cell.index + 1} 格为全盘最大花冠"
                           f"（crown={_crown:.3f}），全盘收获 {total} 次（收获篮已自动关闭）。")
-                self._sync_after_harvest(response, blueprint, total)
-                return response
+                self._sync_after_harvest(closing_image or response, blueprint, total)
+                return closing_image or response
             if state == "growing":
                 now = self._now()
                 remaining = self._last_remaining()
@@ -1248,7 +1287,7 @@ class BlueprintEngine:
 
     def sow_empty(self, image: Any, blueprint: Blueprint, *,
                   only_cells: list[BlueprintCell] | None = None,
-                  _recovered: bool = False) -> Any:
+                  _recovered: bool = False, image_is_fresh: bool = False) -> Any:
         """Stage 3：分段安全播种空地（only_cells 非空时只补种指定格，Stage 4 反手补种用）。
 
         Gate 20C：点空地打开作物栏时读取完整点击回执 —— 见收获篮即整群升格 mature 并
@@ -1263,7 +1302,9 @@ class BlueprintEngine:
             return image
         now = self._now()
         growing = blueprint.by_state("growing")
-        unlocked = len(all_empties) + len(growing) + len(blueprint.by_state("mature"))
+        unlocked_total = sum(1 for cell in blueprint.cells if cell.state != "locked")
+        unlocked = unlocked_total or (len(all_empties) + len(growing)
+                                      + len(blueprint.by_state("mature")))
         window_minutes = self._convergence_minutes()
         wait_seconds = self._convergence_wait(growing, now)
         if (window_minutes > 0 and wait_seconds is not None
@@ -1277,7 +1318,8 @@ class BlueprintEngine:
             if len(growing) and len(all_empties) >= len(growing):
                 self._say(f"空地占多数（空地 {len(all_empties)} ≥ 未成熟 {len(growing)}），"
                           f"跳过齐步收敛直接补种。")
-        image = self._fresh(image)
+        if not image_is_fresh:
+            image = self._fresh(image)
         opened = self._seedbar_open(image)
         tried_groups: set[int] = set()
         if not opened:
@@ -1307,7 +1349,8 @@ class BlueprintEngine:
                     next_scope = None if only_cells is None else [
                         cell for cell in only_cells if cell.state == "empty"]
                     return self.sow_empty(image, blueprint, only_cells=next_scope,
-                                          _recovered=True)
+                                          _recovered=True,
+                                          image_is_fresh=self._fresh_image_for_sow)
                 if outcome == "growing":
                     remaining_after = [cell for cell in blueprint.by_state("empty")
                                        if allowed is None or cell.index in allowed]
@@ -1330,23 +1373,48 @@ class BlueprintEngine:
         pos, image = self._seed_position(image)
         if pos is None:
             return image
-        # Gate 20D：预估空地数 = max(当前 empty 格数, 本轮刚收获数)，上限已解锁格数
+        # Gate 20D/20E：预估空地数 = max(当前 empty 格数, 本轮刚收获数)，上限已解锁格数；
+        # 本轮有确切收获 H 格时，已知至少 H 块地为空地（known_empty），可一次性批量连播。
+        recent = int(getattr(self, "_recent_harvested", 0) or 0)
         est_empty = len(empties)
         if allowed is None:
-            est_empty = max(est_empty, int(getattr(self, "_recent_harvested", 0) or 0))
-        est_empty = max(1, min(unlocked, est_empty))
-        max_taps = self._max_taps(blueprint)
-        sent = self._sow_until_panel_closes(pos, est_empty, max_taps)
+            est_empty = max(est_empty, recent)
+        est_empty = max(1, min(unlocked_total, est_empty))
+        known_empty = min(unlocked_total, recent) if (allowed is None and recent > 0) else 0
+        if known_empty > 0:
+            burst_taps = known_empty
+            max_taps = (max(1, int(self.max_taps)) if getattr(self, "max_taps", None) is not None
+                        else unlocked_total + BURST_EXTRA_TAPS)
+        else:
+            burst_taps = 0
+            max_taps = self._max_taps(blueprint)
+        sent, closed = self._sow_until_panel_closes(pos, est_empty, max_taps,
+                                                   burst_taps=burst_taps)
         self.planted += sent
-        maturity = self._now() + self._default_minutes() * 60
+        # Gate 20E：以作物栏收起后的落种结束时刻 t_sow_end 为统一计时锚点
+        t_sow_end = self._now()
+        maturity = t_sow_end + self._default_minutes() * 60
         crop = str(getattr(self.runner, "crop_name", "") or "")
+        if closed and sent >= unlocked_total:
+            # Gate 20E：播满全盘统一回写全部已解锁格（修复 06:39:45「播 20 只标 6」缺口）
+            for cell in blueprint.cells:
+                if cell.state == "locked":
+                    continue
+                cell.state = "growing"
+                cell.crop = crop
+                cell.maturity_at = maturity
+                cell.confidence = "receipt"
+            self._say(f"全盘播种完成：共触摸 {sent} 次（作物栏已自动收起），"
+                      f"全部 {unlocked_total} 格标记为 growing（成熟时刻锚定落种结束 + {int(maturity - t_sow_end)} 秒）。")
+            return image
         for cell in empties[:sent]:
             cell.state = "growing"
             cell.crop = crop
             cell.maturity_at = maturity
             cell.confidence = "receipt"
         early = "（作物栏已收起，已停手）" if sent < est_empty else ""
-        self._say(f"空地播种：预估 {est_empty} 格，按 {SOW_SAFE_CHUNK} 格批量 + 安全补尾连点作物栏，"
+        mode_text = "一次性连播" if burst_taps else f"{SOW_SAFE_CHUNK} 格批量 + 安全补尾"
+        self._say(f"空地播种：预估 {est_empty} 格，{mode_text}连点作物栏，"
                   f"已触摸 {sent} 次{early}。")
         return image
 
@@ -1372,26 +1440,40 @@ class BlueprintEngine:
         self._say("未确认预选作物位置，本轮不播种。")
         return None, image
 
-    def _sow_until_panel_closes(self, point: Any, est_empty: int, max_taps: int) -> int:
-        """Gate 20D：批量 4 下 + 安全补尾（1 下/次）直到作物栏收起或达到硬上限。"""
+    def _sow_until_panel_closes(self, point: Any, est_empty: int, max_taps: int, *,
+                                burst_taps: int = 0):
+        """Gate 20D/20E：连点作物栏直到作物栏收起或达到硬上限。
+
+        burst_taps > 0（空地有确切下界）：首轮 1 条批量指令触摸 burst_taps 次，完成后截 1 张图复查；
+        作物栏仍开着则切为每次 1 下安全补尾直到收起（保留画面无变化保护）。
+        返回 (total_tapped, closed)。
+        """
         total = 0
         tail_announced = False
+        last_signature = None
+        unchanged = 0
+        first = True
         while total < max_taps:
             remaining = est_empty - total
-            if remaining >= SOW_SAFE_CHUNK:
+            if first and burst_taps > 0:
+                step = min(int(burst_taps), max_taps)
+            elif burst_taps > 0:
+                step = 1
+            elif remaining >= SOW_SAFE_CHUNK:
                 step = SOW_SAFE_CHUNK
             elif remaining > 0:
                 step = remaining
             else:
                 step = 1
             step = min(step, max_taps - total)
+            first = False
             try:
                 self.runner.phase = "sow"
                 result = self.runner.click_batch(point, step)
             except Exception as exc:  # noqa: BLE001 - 点击异常立即安全退出
                 self._say(f"批量播种点击异常，已安全退出（已触摸 {total} 次）："
                           f"{type(exc).__name__}: {exc}")
-                break
+                return total, False
             tapped = result if isinstance(result, int) and 0 < result <= step else step
             total += tapped
             image = self._fresh(None)
@@ -1401,12 +1483,23 @@ class BlueprintEngine:
                 still_open = False
             if not still_open:
                 self._say(f"播种复查：作物栏已收起，停手（已触摸 {total} 次）。")
-                break
-            if remaining <= SOW_SAFE_CHUNK and not tail_announced:
+                return total, True
+            if burst_taps > 0:
+                signature = self._image_signature(image)
+                if signature is not None and signature == last_signature:
+                    unchanged += 1
+                    if unchanged >= 2:
+                        self._say("播种安全补尾：连续 2 批画面无变化，安全停止避免死循环。")
+                        return total, False
+                else:
+                    unchanged = 0
+                last_signature = signature
+            if not tail_announced and ((burst_taps > 0 and total >= int(burst_taps))
+                                       or remaining <= SOW_SAFE_CHUNK):
                 self._say(f"播种安全补尾：已触摸 {total} 次（预估 {est_empty} 格），"
                           f"作物栏仍开着，切换为每次 1 下试探直到收起。")
                 tail_announced = True
-        return total
+        return total, False
 
     # ---------------------------------------------------------------- Stage 4：读秒固化
     def fill_unknown_countdowns(self, image: Any, blueprint: Blueprint) -> int:
@@ -1420,9 +1513,23 @@ class BlueprintEngine:
             if cell.group_id not in groups:
                 groups.append(cell.group_id)
         probed = 0
+        features = (self._empty_features(image, unknown) if not self.harvested else {})
         for group_id in groups[:MAX_PROBE_GROUPS]:
             group_unknown = [cell for cell in unknown if cell.group_id == group_id]
-            rep = self._crown_representative(image, group_unknown)
+            if not self.harvested:
+                # Gate 20E：重启/中途接管读未知倒计时优先点群内最晚种植/最嫩格
+                # （crop_ratio 从低到高，再按地块序号从大到小），不影响 Stage 2 最大花冠收获探针。
+                def _tender_key(cell: BlueprintCell):
+                    feature = features.get(cell.index) or {}
+                    crown = self._feature_value(feature, "crown_area_ratio")
+                    crop = max(crown, self._feature_value(feature, "plant_fraction"),
+                               self._feature_value(feature, "bright_fraction"),
+                               self._feature_value(feature, "red_fraction"))
+                    return (crop, -cell.index)
+
+                rep = min(group_unknown, key=_tender_key)
+            else:
+                rep = self._crown_representative(image, group_unknown)
             self.runner.phase = "inspect"
             response = None
             try:
@@ -1487,18 +1594,30 @@ class BlueprintEngine:
 
     def _schedule(self, blueprint: Blueprint) -> None:
         now = self._now()
-        earliest = blueprint.earliest_maturity(now)
+        future = [float(cell.maturity_at) for cell in blueprint.by_state("growing")
+                  if cell.maturity_at is not None and cell.maturity_at > now]
+        target = None
+        mode_text = "min growing.maturity_at"
+        if future:
+            t_min = min(future)
+            t_max = max(future)
+            if t_max - t_min <= ALL_MATURE_SPAN_SECONDS:
+                target = t_max + ALL_MATURE_BUFFER_S
+                mode_text = f"按末株齐熟对齐（最晚成熟 +{ALL_MATURE_BUFFER_S}s 缓冲）"
+            else:
+                target = t_min + ALL_MATURE_BUFFER_S
+                mode_text = f"异构双批按先熟批次（最早成熟 +{ALL_MATURE_BUFFER_S}s 缓冲）"
         try:
-            self.runner.observed_maturity_at = earliest
+            self.runner.observed_maturity_at = target
         except Exception:  # noqa: BLE001
             pass
-        remaining = max(0.0, earliest - now) if earliest is not None else None
+        remaining = max(0.0, target - now) if target is not None else None
         try:
-            # Gate 20B-Hotfix：把实测最小剩余交给外层空转熔断（避免 0 收 0 播 2 秒死循环）
+            # Gate 20B-Hotfix：把实测剩余交给外层空转熔断（避免 0 收 0 播 2 秒死循环）
             self.runner._blueprint_remaining_seconds = remaining
         except Exception:  # noqa: BLE001
             pass
-        if earliest is None:
+        if target is None:
             self._say("下一轮唤醒：暂无未成熟倒计时（按默认节奏）。")
         else:
-            self._say(f"下一轮唤醒：约 {int(remaining)} 秒后（min growing.maturity_at）。")
+            self._say(f"下一轮唤醒：约 {int(remaining)} 秒后（{mode_text}）。")

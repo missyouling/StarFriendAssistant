@@ -19,6 +19,9 @@ from typing import Any
 MIN_SLEEP_SECONDS = 20
 # 到点前多久开始唤醒（要留足解锁 + 拉起星空 + 定位花园的时间）
 WAKE_LEAD_SECONDS = 25
+# Gate 20E：蓝图引擎已校准单帧感知/东京中转传图 0.8-1.0s，唤醒提前量收窄到 12 秒，
+# 使「唤醒 ~10s + 检查前台 ~2s + 首帧截图 ~1.6s」后首帧稳稳落在末株成熟 + 缓冲之后。
+BLUEPRINT_WAKE_LEAD_SECONDS = 12.0
 
 
 class PowerManager:

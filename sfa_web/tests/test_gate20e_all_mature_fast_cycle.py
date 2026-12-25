@@ -1,0 +1,429 @@
+"""Gate 20E：蓝图引擎「末株齐熟唤醒」+「一次性连收连播（5 图极速闭环）」+ 蓝图全盘回写。
+
+真机通宵证据：
+  1. 外层提前 ~24 秒早醒，进园首点「剩余 1 秒」，白耗 20 秒 + 3 张图；
+  2. 满盘 20/20 收获按 6+6+6+2、播种按 4×5 拆得太碎，整轮 13 张图 ~63 秒；
+  3. 播满 20 格后蓝图只回写 6 格 growing，多跑 80 秒无效 Stage 4 抽查。
+"""
+from __future__ import annotations
+
+import threading
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+from sfa_web.adapter import power
+from sfa_web.adapter.runner import wake_lead_seconds
+from sfa_web.farm_core import blueprint_engine as be
+from sfa_web.farm_core.farm_board import BoardLayout
+from sfa_web.services import sample_registry
+
+LAYOUT = BoardLayout(520.0, 1127.0, 90.0, 42.0, manual=True)
+GRID_20 = [(row, col) for row in range(5) for col in range(4)]
+LOCKED_4 = [(5, col) for col in range(4)]
+NOW = 1_800_000_000.0
+
+
+def _hsv_bgr(h, s, v):
+    return tuple(int(x) for x in cv2.cvtColor(np.uint8([[[h, s, v]]]),
+                                              cv2.COLOR_HSV2BGR)[0, 0])
+
+
+SOIL = (15, 130, 130)
+GRASS = (60, 140, 120)
+GOLD = (22, 220, 240)
+RED = (2, 180, 110)
+
+
+def _frame(states, locked=LOCKED_4):
+    frame = np.zeros((1920, 852, 3), np.uint8)
+    frame[:, :] = _hsv_bgr(*SOIL)
+    for cell in locked:
+        x, y = LAYOUT.point(*cell)
+        frame[y - 34:y + 12, x - 22:x + 22] = _hsv_bgr(*GRASS)
+    for cell, state in states.items():
+        x, y = LAYOUT.point(*cell)
+        if state == "mature":
+            frame[y - 30:y + 8, x - 18:x + 18] = _hsv_bgr(*GOLD)
+        elif state == "growing":
+            frame[y - 16:y + 2, x - 9:x + 9] = _hsv_bgr(*RED)
+    return frame
+
+
+class FakeVision:
+    def __init__(self, frame, unlocked=GRID_20):
+        self.frame = frame.copy() if hasattr(frame, "copy") else frame
+        self.grid = [tuple(cell) for cell in unlocked]
+        self.calibrated_board = SimpleNamespace(layout=LAYOUT)
+        self.verified_garden_frame = None
+        self.seedbar = False
+        self.basket = True
+
+    def bgr(self, image):
+        return self.frame
+
+    def seedbar_visible(self, image, normalized_frame=None):
+        return bool(self.seedbar)
+
+    def basket_position(self, image, normalized_frame=None):
+        return (450, 1700) if self.basket else None
+
+
+class FakeRunner:
+    """Gate 20E 面板自终止 mock：面板按真实触摸序号消失，支持吞点击与时钟推进。"""
+
+    def __init__(self, tmp_path, frame, *, responses=None, harvest_close_after=None,
+                 harvest_cells=(), sow_close_after=None, sow_opens_seedbar=False,
+                 auto_seedbar_after_harvest=False, advance_on_sow=0.0,
+                 fingerprint="fp-gate20e", minutes=10, crop_name="黄色时光珀"):
+        self.data = Path(tmp_path)
+        self.owner_user_id = 7
+        self.logs = []
+        self.log = self.logs.append
+        self.crop_name = crop_name
+        self.minutes = minutes
+        self.stop = threading.Event()
+        self.phase = "idle"
+        self.retry_soon = False
+        self.observed_maturity_at = None
+        self.maturity_placeholder = False
+        self._blueprint_remaining_seconds = None
+        self.device = SimpleNamespace(device="dev-1", verified_fingerprint=fingerprint)
+        self.vision = FakeVision(frame)
+        self.last_image = Image.new("RGB", (852, 1920), (30, 60, 30))
+        self._last_probe_remaining = None
+        self._responses = deque(responses or [])
+        self.clicks = []
+        self.click_phases = []
+        self.batches = []
+        self.waits = []
+        self.screenshots = 0
+        self.cleaned = 0
+        self.crop_position_calls = 0
+        self.seed_pos = (430, 1700)
+        self.seed_ready = False
+        self.harvest_point = (450, 1700)
+        self.harvest_close_after = harvest_close_after
+        self.harvest_cells = tuple(harvest_cells)
+        self.sow_close_after = sow_close_after
+        self.sow_opens_seedbar = bool(sow_opens_seedbar)
+        self.auto_seedbar_after_harvest = bool(auto_seedbar_after_harvest)
+        self.advance_on_sow = float(advance_on_sow)
+        self.clock_ref = {"t": NOW}
+        self.harvest_sent = 0
+        self.sow_sent = 0
+        self._seq = 0
+        self.settings = {"cloud_vlm_assist": True, "grid_model_beta": False,
+                         "slow_mode": False}
+
+    def _paint_empty(self, cell):
+        x, y = LAYOUT.point(*cell)
+        self.vision.frame[y - 34:y + 12, x - 22:x + 22] = _hsv_bgr(*SOIL)
+
+    def _next_image(self):
+        self._seq += 1
+        self.last_image = Image.new("RGB", (852, 1920),
+                                    (30, 60, (30 + self._seq) % 220))
+        return self.last_image
+
+    def transition_screenshot(self, *args, **kwargs):
+        self.screenshots += 1
+        return self.last_image
+
+    def screenshot(self, *args, **kwargs):
+        self.screenshots += 1
+        return self.last_image
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+
+    def click(self, point, reference=None):
+        self.clicks.append(tuple(point))
+        self.click_phases.append(self.phase)
+        if self.phase == "sow" and self.sow_opens_seedbar:
+            self.vision.seedbar = True
+            self.seed_ready = False
+
+    def click_batch(self, point, count, on_attempt=None, *, harvest=False):
+        count = int(count)
+        if harvest:
+            self.harvest_sent += count
+            self._next_image()
+            actual = count
+            if self.harvest_close_after is not None \
+                    and self.harvest_sent >= self.harvest_close_after:
+                actual = max(1, count - (self.harvest_sent - self.harvest_close_after))
+                self.harvest_sent = self.harvest_close_after
+                self.vision.basket = False
+                for cell in self.harvest_cells:
+                    self._paint_empty(cell)
+                if self.auto_seedbar_after_harvest:
+                    self.vision.seedbar = True
+                    self.sow_opens_seedbar = True
+            self.batches.append({"point": tuple(point), "count": actual,
+                                 "harvest": True})
+            return actual
+        self.sow_sent += count
+        self._next_image()
+        if self.advance_on_sow:
+            self.clock_ref["t"] += self.advance_on_sow
+        actual = count
+        if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
+            actual = max(1, count - (self.sow_sent - self.sow_close_after))
+            self.sow_sent = self.sow_close_after
+            self.vision.seedbar = False
+        self.batches.append({"point": tuple(point), "count": actual, "harvest": False})
+        return actual
+
+    def read_plot_response(self, *, max_frames=3):
+        if self._responses:
+            state, remaining, basket = self._responses.popleft()
+        else:
+            state, remaining, basket = ("growing", 600, None)
+        self._last_probe_remaining = remaining
+        return state, self.last_image, basket
+
+    def safe_batch_harvest_point(self, image, basket):
+        return self.harvest_point
+
+    def confirm_seed(self, image):
+        if self.vision.seedbar and self.seed_ready:
+            return self.seed_pos
+        return None
+
+    def crop_position(self, image):
+        self.crop_position_calls += 1
+        self.seed_ready = True
+        return self.seed_pos, image
+
+    def _supplement_panel_cleanup(self, frame=None, label=""):
+        self.cleaned += 1
+        self.vision.seedbar = False
+        self.vision.basket = True
+        return True
+
+    def dismiss_garden_overlay(self, **kwargs):
+        self.cleaned += 1
+        self.vision.seedbar = False
+        return self.last_image
+
+    def live_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def _cloud_model_endpoint(self):
+        return None
+
+    def daily_grid_identity(self):
+        return {"fingerprint": self.device.verified_fingerprint}
+
+
+@pytest.fixture()
+def blueprint_policy(env):
+    sample_registry.update_policy({"farm_engine_mode": "blueprint",
+                                   "hetero_convergence_minutes": 15})
+    yield
+
+
+def _inspect_clicks(runner):
+    return [p for p, phase in zip(runner.clicks, runner.click_phases, strict=True)
+            if phase == "inspect"]
+
+
+# ================================================================ 1) 满盘一次性 20 连收 + 20 连播
+def test_full_garden_burst_harvest_20_and_burst_sow_20_reusing_closing_frame(
+        env, blueprint_policy, tmp_path):
+    frame = _frame({cell: "mature" for cell in GRID_20})
+    runner = FakeRunner(
+        tmp_path, frame,
+        responses=[("mature", None, (450, 1700))],
+        harvest_close_after=20, harvest_cells=GRID_20, sow_close_after=20,
+        sow_opens_seedbar=True,
+    )
+    engine = be.BlueprintEngine(runner, clock=lambda: runner.clock_ref["t"])
+    harvested, planted = engine.run_cycle(runner.last_image)
+    blueprint = engine.blueprint
+
+    harvest = [b for b in runner.batches if b["harvest"]]
+    sow = [b for b in runner.batches if not b["harvest"]]
+    assert [b["count"] for b in harvest] == [20], "满盘到期应 1 条批量指令 20 连收"
+    assert [b["count"] for b in sow] == [20], "确切空地应 1 条批量指令 20 连播"
+    assert len(runner.batches) == 2, f"全轮核心仅 2 条批量触摸指令：{runner.batches}"
+    assert (harvested, planted) == (20, 20)
+    # 复用收获篮关闭帧：收获1张 + 开栏1张 + 播种复查1张 = 3 张（不再额外多截）
+    assert runner.screenshots == 3, f"应复用收获关闭帧，实际截图 {runner.screenshots} 张"
+    # 蓝图：20 格全部 growing（落种结束时刻 + minutes*60），0 空/0 熟，跳过 Stage 4
+    assert len(blueprint.by_state("growing")) == 20
+    assert len(blueprint.by_state("empty")) == 0
+    assert len(blueprint.by_state("mature")) == 0
+    assert all(abs(c.maturity_at - (NOW + 600)) < 1
+               for c in blueprint.by_state("growing"))
+    assert _inspect_clicks(runner) == []
+    assert any("全盘收获完成：共触摸 20 次" in line for line in runner.logs), runner.logs
+    assert any("全盘播种完成：共触摸 20 次" in line for line in runner.logs), runner.logs
+    assert any("跳过 Stage 4" in line for line in runner.logs), runner.logs
+    # 末株齐熟缓冲：observed = max(maturity) + 10s
+    assert abs(runner.observed_maturity_at - (NOW + 610)) < 1
+
+
+# ================================================================ 2) 吞点击自动安全补尾
+def test_burst_swallowed_taps_auto_safe_tail_and_hard_cap(env, blueprint_policy,
+                                                           tmp_path):
+    frame = _frame({cell: "mature" for cell in GRID_20})
+    # 20 击连收后吞 2 击（第 22 下才关闭）；20 击连播后吞 1 击（第 21 下才关闭）
+    runner = FakeRunner(
+        tmp_path / "swallow", frame,
+        responses=[("mature", None, (450, 1700))],
+        harvest_close_after=22, harvest_cells=GRID_20, sow_close_after=21,
+        sow_opens_seedbar=True,
+    )
+    engine = be.BlueprintEngine(runner, clock=lambda: runner.clock_ref["t"])
+    harvested, planted = engine.run_cycle(runner.last_image)
+
+    harvest = [b for b in runner.batches if b["harvest"]]
+    sow = [b for b in runner.batches if not b["harvest"]]
+    assert [b["count"] for b in harvest] == [20, 2], runner.batches
+    assert harvested == 22
+    assert runner.harvest_sent == 22
+    assert runner.vision.basket is False
+    assert [b["count"] for b in sow] == [20, 1], runner.batches
+    assert planted == 21
+    assert runner.sow_sent == 21
+    assert runner.vision.seedbar is False
+    assert any("全盘播种完成" in line for line in runner.logs), runner.logs
+    assert len(engine.blueprint.by_state("growing")) == 20
+
+    # 作物栏卡死永不关闭：20 连播 + 每次 1 下安全补尾，硬上限 = unlocked+4 = 24
+    runner2 = FakeRunner(
+        tmp_path / "cap", frame,
+        responses=[("mature", None, (450, 1700))],
+        harvest_close_after=20, harvest_cells=GRID_20, sow_close_after=None,
+        sow_opens_seedbar=True,
+    )
+    engine2 = be.BlueprintEngine(runner2, clock=lambda: runner2.clock_ref["t"])
+    engine2.run_cycle(runner2.last_image)
+    sow2 = [b for b in runner2.batches if not b["harvest"]]
+    assert [b["count"] for b in sow2] == [20, 1, 1, 1, 1], runner2.batches
+    assert sum(b["count"] for b in sow2) == 24, "硬上限 len(unlocked)+4 = 24"
+    assert engine2.planted == 24
+
+
+# ================================================================ 3) 纯视觉空地仍保守 4 击分段
+def test_visual_estimated_empties_stay_conservative_4_tap_chunks(
+        env, blueprint_policy, tmp_path):
+    empty = GRID_20[:12]
+    growing = GRID_20[12:20]
+    states = {**{c: "empty" for c in empty}, **{c: "growing" for c in growing}}
+    frame = _frame(states)
+    runner = FakeRunner(tmp_path, frame,
+                        responses=[("growing", 600, None)],
+                        sow_opens_seedbar=True, sow_close_after=12)
+    engine = be.BlueprintEngine(runner, clock=lambda: runner.clock_ref["t"])
+    harvested, planted = engine.run_cycle(runner.last_image)
+    sow = [b for b in runner.batches if not b["harvest"]]
+    assert (harvested, planted) == (0, 12)
+    assert [b["count"] for b in sow] == [4, 4, 4], "纯视觉估算空地必须保守 4 击分段"
+    assert not any("一次性连播" in line for line in runner.logs), runner.logs
+
+
+# ================================================================ 4) 播满 20 格全盘蓝图回写
+def test_stage3_harvest_then_full_sow_writes_back_all_20_growing(env, blueprint_policy,
+                                                                 tmp_path):
+    # 初始全空地被误判为「空地」，点第 1 格却弹出收获篮 → 反手收清 20 → 播满 20
+    frame = _frame({cell: "empty" for cell in GRID_20})
+    runner = FakeRunner(
+        tmp_path, frame,
+        responses=[("mature", None, (450, 1700))],
+        harvest_close_after=20, harvest_cells=GRID_20,
+        auto_seedbar_after_harvest=True, sow_close_after=20,
+    )
+    engine = be.BlueprintEngine(runner, clock=lambda: runner.clock_ref["t"])
+    harvested, planted = engine.run_cycle(runner.last_image)
+    blueprint = engine.blueprint
+
+    assert (harvested, planted) == (20, 20)
+    assert [b["count"] for b in runner.batches if b["harvest"]] == [20]
+    assert [b["count"] for b in runner.batches if not b["harvest"]] == [20]
+    # 关键：全部 20 个已解锁格均写为 growing（不留 6 growing / 14 empty）
+    growing = blueprint.by_state("growing")
+    assert len(growing) == 20
+    assert len(blueprint.by_state("empty")) == 0
+    assert len(blueprint.by_state("mature")) == 0
+    assert len(blueprint.by_state("locked")) == 4
+    assert all(abs(c.maturity_at - (NOW + 600)) < 1 for c in growing)
+    assert all(c.confidence == "receipt" and c.crop == "黄色时光珀" for c in growing)
+    assert _inspect_clicks(runner) == [], "播满 20 格不得再触发 Stage 4 空点"
+    assert any("全盘播种完成：共触摸 20 次" in line for line in runner.logs), runner.logs
+
+
+# ================================================================ 5) 末株齐熟对齐 + 落种结束锚定
+def _growing_blueprint(maturities):
+    cells = []
+    for index in range(24):
+        row, col = divmod(index, 4)
+        cell = be.BlueprintCell(index=index, row=row, col=col,
+                                center=tuple(int(round(v)) for v in LAYOUT.point(row, col)))
+        if (row, col) in GRID_20:
+            cell.state = "growing"
+            cell.group_id = 1
+            cell.crop = "黄色时光珀"
+            cell.maturity_at = maturities.get((row, col), NOW + 1000)
+            cell.confidence = "receipt"
+        else:
+            cell.state = "locked"
+        cells.append(cell)
+    return be.Blueprint(cells=cells, identity="fp-gate20e", updated_at=NOW)
+
+
+def test_last_plant_alignment_and_sow_end_time_anchor(env, blueprint_policy, tmp_path):
+    frame = _frame({cell: "empty" for cell in GRID_20})
+    # (a) 同轮跨度 25 秒 → 按最晚成熟 +10s 对齐
+    runner_a = FakeRunner(tmp_path / "a", frame)
+    engine_a = be.BlueprintEngine(runner_a, clock=lambda: NOW)
+    maturities_a = {cell: NOW + 1000 + (i * 25 // 19)
+                    for i, cell in enumerate(GRID_20)}  # 1000..1025（跨度 25 秒）
+    engine_a._schedule(_growing_blueprint(maturities_a))
+    assert abs(runner_a.observed_maturity_at - (NOW + 1025 + 10)) < 1
+    assert abs(runner_a._blueprint_remaining_seconds - 1035) < 1
+    assert any("按末株齐熟对齐（最晚成熟 +10s 缓冲）" in line
+               for line in runner_a.logs), runner_a.logs
+
+    # (b) 异构双批跨度 300 秒 → 只对先熟批次 min +10s 唤醒
+    runner_b = FakeRunner(tmp_path / "b", frame)
+    engine_b = be.BlueprintEngine(runner_b, clock=lambda: NOW)
+    maturities_b = {cell: (NOW + 200 if i < 4 else NOW + 500)
+                    for i, cell in enumerate(GRID_20)}
+    engine_b._schedule(_growing_blueprint(maturities_b))
+    assert abs(runner_b.observed_maturity_at - (NOW + 200 + 10)) < 1
+    assert any("最早成熟 +10s 缓冲" in line for line in runner_b.logs), runner_b.logs
+
+    # (c) 落种结束时刻锚定：播种过程推进 100 秒，maturity 必须基于 t_sow_end 而非开播前
+    runner_c = FakeRunner(tmp_path / "c", frame, sow_close_after=20,
+                          sow_opens_seedbar=True,
+                          advance_on_sow=20.0)  # 5 批 × 20s = +100s
+    engine_c = be.BlueprintEngine(runner_c, clock=lambda: runner_c.clock_ref["t"])
+    harvested, planted = engine_c.run_cycle(runner_c.last_image)
+    assert (harvested, planted) == (0, 20)
+    assert runner_c.clock_ref["t"] == NOW + 100
+    growing = engine_c.blueprint.by_state("growing")
+    assert len(growing) == 20
+    assert all(abs(c.maturity_at - (NOW + 100 + 600)) < 1 for c in growing), \
+        "maturity_at 必须锚定作物栏收起后的落种结束时刻 t_sow_end"
+
+
+# ================================================================ 6) 唤醒提前量校准
+def test_blueprint_wake_lead_is_12_seconds_not_24(env, blueprint_policy):
+    blueprint_runner = SimpleNamespace(_blueprint_engine_mode=lambda: True)
+    legacy_runner = SimpleNamespace(_blueprint_engine_mode=lambda: False)
+    assert power.BLUEPRINT_WAKE_LEAD_SECONDS == 12.0
+    lead = wake_lead_seconds(blueprint_runner)
+    assert lead == 12.0 and lead <= 12.0, f"蓝图模式提前量必须 ≤12 秒，实际 {lead}"
+    assert wake_lead_seconds(legacy_runner) == power.WAKE_LEAD_SECONDS
+    # 蓝图模式不再提前 22-24 秒早醒：120 秒倒计时下提前量应恰为 12 秒而非 24 秒
+    next_wait = 120.0
+    wake_lead = max(2.0, next_wait - wake_lead_seconds(blueprint_runner))
+    assert next_wait - wake_lead == 12.0
+    assert next_wait - wake_lead < 22.0

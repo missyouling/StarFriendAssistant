@@ -185,6 +185,8 @@ class FakeRunner:
                                  "harvest": True})
             return actual
         self.sow_sent += count
+        self.last_image = Image.new("RGB", (852, 1920),
+                                    (30, 60, (30 + self.sow_sent) % 200))
         if self.sow_close_after is not None and self.sow_sent >= self.sow_close_after:
             self.vision.seedbar = False
         self.batches.append({"point": tuple(point), "count": count, "harvest": False})
@@ -388,7 +390,7 @@ def test_stage4_mature_receipt_reverses_into_harvest_and_sow(env, blueprint_poli
     saved = json.loads(saved_path.read_text(encoding="utf-8"))
     assert sum(1 for cell in saved["cells"] if cell["state"] == "growing") == 20
     assert runner.observed_maturity_at is not None
-    assert abs(runner.observed_maturity_at - (NOW + 600)) < 1
+    assert abs(runner.observed_maturity_at - (NOW + 610)) < 1
     assert runner.cleaned >= 1, "读完代表格必须在 finally 关闭残留面板"
 
 
@@ -512,7 +514,7 @@ def test_idle_fuse_and_blueprint_expired_timestamps_cleared(env, blueprint_polic
     # 探针实测 480s 覆盖僵尸值；另一群未获倒计时仍带 -20355s → 过期清理置空
     assert all(abs(cell_states[cell].maturity_at - (NOW + 480)) < 1 for cell in orange)
     assert all(cell_states[cell].maturity_at is None for cell in pink)
-    assert fresh.observed_maturity_at == pytest.approx(NOW + 480, abs=2)
+    assert fresh.observed_maturity_at == pytest.approx(NOW + 490, abs=2)
     assert all(value is None or value > NOW
                for value in (c.maturity_at for c in blueprint.by_state("growing")))
     assert any("过期倒计时" in line for line in fresh.logs), fresh.logs
