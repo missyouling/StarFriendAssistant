@@ -202,6 +202,22 @@ class PlotLedger:
             self.updated_at = stamp
         return added
 
+    def prune_to_grid(self, cells: Iterable[Any]) -> list[str]:
+        """Gate 18C-Hotfix：清理不在当前网格内的幽灵槽位/批次格（锚点收缩后同步收敛）。"""
+        keep = {_cell_key(cell) for cell in cells if _cell_key(cell)}
+        if not keep:
+            return []
+        removed = sorted((key for key in self.slots if key not in keep), key=_cell_sort)
+        for key in removed:
+            self.slots.pop(key, None)
+        for batch in self.batches:
+            cells_now = [cell for cell in (batch.get("cells") or []) if cell in keep]
+            if len(cells_now) != len(batch.get("cells") or []):
+                batch["cells"] = cells_now
+                if not cells_now:
+                    batch["state"] = "empty"
+        return removed
+
     # ---------------------------------------------------------------- 槽位 / 批次
     def set_slot(self, cell: Any, state: str, *, crop: str = "", planted_at: int = 0,
                  maturity_at: int = 0, batch_id: str = "", source: str = "visual",

@@ -2056,6 +2056,9 @@ class FarmRunner:
         path = ledger_mod.ledger_path(getattr(self, "data", "."), getattr(self, "owner_user_id", 0), fingerprint)
         ledger = ledger_mod.PlotLedger(path, fingerprint, now=stamp)
         ledger.ensure_grid(grid, fingerprint=fingerprint, now=stamp)
+        pruned = ledger.prune_to_grid(grid)
+        if pruned:
+            self.log(f"地块台账收敛：已移除 {len(pruned)} 个不在当前网格内的幽灵槽位。")
         groups = ledger_mod.group_features(grid, features)
         for group in groups:
             if group["state"] not in ("empty", "mature"):

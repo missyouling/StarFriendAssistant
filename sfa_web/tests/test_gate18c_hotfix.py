@@ -149,6 +149,16 @@ def test_anchor_auto_shrinks_22_ghost_anchor_to_20(tmp_path):
     assert real.count == 22, "多余锚点土面复核成立（真土）时不得收缩"
 
 
+def test_ledger_prunes_ghost_slots_after_anchor_shrink(tmp_path):
+    path = pl.ledger_path(tmp_path, 7, "fp")
+    ledger = pl.PlotLedger(path, "fp", now=100)
+    ledger.ensure_grid(GRID_20 + [(5, 0), (5, 2)], now=100)
+    assert len(ledger.slots) == 22
+    removed = ledger.prune_to_grid(GRID_20)
+    assert sorted(removed) == ["5,0", "5,2"]
+    assert len(ledger.slots) == 20
+
+
 # ================================================================ 2) 成熟金花 + 幼苗双算法不误判空地
 def test_mature_golden_flowers_and_red_seedlings_never_counted_empty(env):
     golden = set(GRID_20[:16])
