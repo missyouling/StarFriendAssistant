@@ -38,11 +38,12 @@ SEEDLING_PLANT_MAX = 0.28     # 小苗前景占比上限（再大归入 growing�
 # 绝不以「全盘相对离群或中位数」判空地（16/20 块同为成熟金花时多数派会被当成空地基准）
 BRIGHT_CROWN_MIN = 0.05       # 高亮高饱和花冠（金黄/亮橙/粉/蓝）像素占比 ≥5% → 有作物
 STRONG_EDGE_MIN = 0.22        # 强边缘纹理（花冠/叶片）占比 ≥22% → 有作物
-# Gate 20B-Hotfix：高亮低饱和白花冠（白色初心蕊等白/浅色成熟大花）判据 ——
+# Gate 20B-Hotfix / 20C：高亮低饱和白花冠（白色初心蕊等白/浅色成熟大花）判据 ——
 # white_crown_ratio（V≥195 & S≤80 像素占比）+ crown_area_ratio（冠幅）达标且边缘纹理
-# 明显（白花苞冠幅虽大但纹理弱/边缘低，不误判成熟）。
-WHITE_CROWN_MATURE_MIN = 0.22
-WHITE_CROWN_EDGE_MIN = 0.075
+# 明显（白花苞为实心圆、边缘密度 <0.05，不误判成熟）。20C 放宽冠幅/边缘下限，
+# 保证真机 20 株盛开白花在纯本地（VLM 关闭）模式下稳定识别为 mature。
+WHITE_CROWN_MATURE_MIN = 0.12
+WHITE_CROWN_EDGE_MIN = 0.06
 # Gate 20B-Hotfix：同一时间窗口（±120 秒）的读数复用既有 batch_id，遏制批次数膨胀。
 BATCH_MERGE_WINDOW_SECONDS = 120
 

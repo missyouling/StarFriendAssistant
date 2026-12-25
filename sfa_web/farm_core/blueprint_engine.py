@@ -5,15 +5,16 @@
 
   Stage 1  单帧 24 格感知：固定 6×4=24 槽位（索引 0..23 ↔ (row, col)），坐标由已校准
            BoardLayout 一次映射；共享单次 bgr / soil_pixels / plot_visual_feature 四分类
-           （locked / empty / mature / growing）并按视觉特征分群；可选 VLM 单帧结构化校核
-           （混合有作物群或边界不确定格才触发，max_tokens=600、硬超时 12 秒、绝不回退
-           74 秒备用慢通道；本地强特征 locked/empty 不被推翻）。
+           （locked / empty / mature / growing）并按视觉特征分群。Gate 20C 起默认关闭
+           VLM 24 格状态覆写（BLUEPRINT_VLM_ENABLED=False），纯本地 21ms 初稿交由点击回执纠偏；
+           如需灰度开启仍保留 12 秒硬超时单帧结构化校核（不回退 74 秒备用慢通道）。
   Stage 2  收获成熟子批：1 格真值核验 → 收获篮确认 → 分段连点（HARVEST_SAFE_CHUNK=6，
            段间查收获篮是否收起 / 作物栏是否弹出，收起即停）；若点出倒计时面板 → 该视觉群
            全部格修正为 growing（零报错、不误收、不抛 FarmBatchConflict），继续检查其余成熟群。
   Stage 3  播种空地子批：齐步收敛（growing 距今 ≤ hetero_convergence_minutes 且空地未满盘
            → 暂不零散补种）→ 分段连点（SOW_SAFE_CHUNK=4，段间复查 confirm_seed，作物栏
-           一收起立即停手，严防点穿「我的背包」）。
+           一收起立即停手，严防点穿「我的背包」）。Gate 20C 起点击空地开栏时读取完整回执：
+           见收获篮即整群升格 mature 当场反手收完再播；见倒计时即整群修正 growing 并关面板。
   Stage 4  补齐未知倒计时：每个视觉群最多 1 个代表格（上限 4 群），读完在 finally 必关
            残留面板并确认回花园；蓝图原子落盘（同目录 .tmp + os.replace，损坏自动重建），
            下一轮继承未过期的 maturity_at，避免反复点击读秒。
@@ -51,6 +52,11 @@ VLM_TIMEOUT_SECONDS = 12.0
 VLM_MAX_TOKENS = 600
 VLM_IMAGE_WIDTH = 640
 VLM_ENDPOINT_TIMEOUT_CAP = 12.0
+# Gate 20C：默认关闭 Stage 1 的 VLM 24 格状态覆写（真机 glm-4v-flash 曾把满盘 20 株
+# 成熟白花连续 3 轮改写成「空地 20」）。本地 21ms 6 维视觉特征 + 分群作为蓝图初稿，
+# 交由后续「单格真实点击回执」做 100% 准确纠偏；VLM 仍保留用于作物栏 L2 找种子。
+# 如需灰度开启，可在 runner 侧设置 live_setting("blueprint_vlm_enabled", True)。
+BLUEPRINT_VLM_ENABLED = False
 
 # 视觉四分类阈值（与 plot_ledger 同一套绝对判据，不复用全盘中位数/离群）
 EMPTY_PLANT_MAX = ledger_mod.EMPTY_PLANT_MAX
@@ -427,7 +433,19 @@ def _inherit_maturity(blueprint: Blueprint, previous: Blueprint | None, *, now: 
     return inherited
 
 
+def _vlm_override_enabled(runner: Any) -> bool:
+    """Gate 20C：默认关闭 24 格 VLM 状态覆写（常量或 runner 设置显式开启才生效）。"""
+    if BLUEPRINT_VLM_ENABLED:
+        return True
+    try:
+        return bool(runner.live_setting("blueprint_vlm_enabled", False))
+    except Exception:  # noqa: BLE001 - 读取失败按关闭处理
+        return False
+
+
 def _vlm_should_run(runner: Any, blueprint: Blueprint, features: dict[int, dict[str, Any]]) -> bool:
+    if not _vlm_override_enabled(runner):
+        return False
     try:
         if not runner.live_setting("cloud_vlm_assist", True):
             return False
@@ -789,16 +807,19 @@ class BlueprintEngine:
     # ---------------------------------------------------------------- Stage 2：收获
     def harvest_mature(self, image: Any, blueprint: Blueprint, *,
                        group_ids: list[int] | None = None,
+                       target_cells: list[BlueprintCell] | None = None,
                        confirmed: tuple[Any, Any] | None = None) -> Any:
         """Stage 2：收获成熟子批。
 
         group_ids 非空时只收这些视觉群的格子（Stage 4 反手收种用）；
+        target_cells 非空时只收指定格（Stage 3 点击回执命中收获篮的反手收获用）；
         confirmed=(response_image, basket) 表示该群成熟已由调用方代表格点击确认，
         跳过重复真值核验，直接按 HARVEST_SAFE_CHUNK 分段连点。
         """
         scope = set(group_ids) if group_ids is not None else None
-        mature_all = [cell for cell in blueprint.by_state("mature")
-                      if scope is None or cell.group_id in scope]
+        pool = list(target_cells) if target_cells is not None else blueprint.by_state("mature")
+        mature_all = [cell for cell in pool if cell.state == "mature"
+                      and (scope is None or cell.group_id in scope)]
         groups: list[int] = []
         for cell in mature_all:
             if cell.group_id not in groups:
@@ -808,7 +829,7 @@ class BlueprintEngine:
             if not targets:
                 continue
             rep = targets[0]
-            if confirmed is not None and len(groups) == 1:
+            if confirmed is not None and group_id == groups[0]:
                 response, basket = confirmed
                 state = "mature"
             else:
@@ -821,8 +842,8 @@ class BlueprintEngine:
                 if point is None:
                     self._say("未确认底部收获篮安全坐标，跳过批量收获，避免误触铲除确认。")
                     return response
-                mature_cells = [cell for cell in blueprint.by_state("mature")
-                                if scope is None or cell.group_id in scope]
+                mature_cells = [cell for cell in pool if cell.state == "mature"
+                                and (scope is None or cell.group_id in scope)]
                 sent = self._click_harvest_chunks(point, len(mature_cells))
                 self.harvested += sent
                 for cell in mature_cells:
@@ -890,9 +911,81 @@ class BlueprintEngine:
             return None
         return min(deadlines) - now
 
+    def _open_seedbar_receipt(self, image: Any, blueprint: Blueprint,
+                              empties: list[BlueprintCell]):
+        """Gate 20C：点空地后读完整点击回执（作物栏 / 收获篮 / 倒计时）全状态自适应。
+
+        返回 (image, opened, outcome, response)：
+          outcome == ""          → opened 表示作物栏是否已打开；
+          outcome == "growing"   → 已把该视觉群修正为 growing 并关闭残留面板，本轮不播种；
+          outcome == "harvested" → 已反手收完该视觉群成熟格（蓝图内变 empty），调用方接着播种。
+        """
+        anchor = empties[0]
+        response = None
+        for attempt in range(2):
+            try:
+                self.runner.phase = "sow"
+                self._click(anchor.center)
+                self.runner.wait(0.8)
+                image = self._fresh(image)
+            except Exception as exc:  # noqa: BLE001 - 点击失败按本轮不播种处理
+                self._say(f"点击空地打开作物栏失败（忽略）：{type(exc).__name__}: {exc}")
+                return image, False, "", None
+            if self._seedbar_open(image):
+                return image, True, "", None
+            # 未检测到作物栏 → 读取完整点击回执（收获篮 / 倒计时 / 作物栏）
+            state, response, basket = "", None, None
+            try:
+                state, response, basket = self._read_response()
+            except Exception as exc:  # noqa: BLE001 - 回执识别失败按未确认重试一次
+                self._say(f"空地点击回执识别失败（忽略）：{type(exc).__name__}: {exc}")
+            if state == "empty" or self._seedbar_open(
+                    response if response is not None else image):
+                return (response if response is not None else image), True, "", response
+            related = [cell for cell in empties if cell.group_id == anchor.group_id] \
+                or [anchor]
+            if state == "mature":
+                now = self._now()
+                for cell in related:
+                    cell.state = "mature"
+                    cell.maturity_at = now
+                    cell.confidence = "receipt"
+                self._say(f"空地点击回执命中收获篮：第 {anchor.index + 1} 格实际已成熟，"
+                          f"该视觉群 {len(related)} 格修正为成熟，立即反手收获并补种。")
+                image = self.harvest_mature(image, blueprint, target_cells=related,
+                                            confirmed=(response, basket))
+                return image, False, "harvested", response
+            if state == "growing":
+                now = self._now()
+                remaining = self._last_remaining()
+                maturity = (now + remaining if remaining is not None
+                            else now + self._default_minutes() * 60)
+                for cell in related:
+                    cell.state = "growing"
+                    cell.maturity_at = maturity
+                    cell.confidence = "receipt"
+                remaining_text = "未知（按作物周期估算）" if remaining is None \
+                    else f"{int(remaining)} 秒"
+                self._say(f"空地点击回执命中倒计时：第 {anchor.index + 1} 格实际未成熟，"
+                          f"该视觉群 {len(related)} 格修正为未成熟（剩余 {remaining_text}），"
+                          f"本轮不播种。")
+                self._close_panel(response if response is not None else image)
+                return image, False, "growing", response
+            # 未确认回执：间隔 0.5 秒最多重试 1 次
+            if attempt == 0:
+                self.runner.wait(0.5)
+                continue
+        return image, False, "", response
+
     def sow_empty(self, image: Any, blueprint: Blueprint, *,
-                  only_cells: list[BlueprintCell] | None = None) -> Any:
-        """Stage 3：分段安全播种空地（only_cells 非空时只补种指定格，Stage 4 反手补种用）。"""
+                  only_cells: list[BlueprintCell] | None = None,
+                  _recovered: bool = False) -> Any:
+        """Stage 3：分段安全播种空地（only_cells 非空时只补种指定格，Stage 4 反手补种用）。
+
+        Gate 20C：点空地打开作物栏时读取完整点击回执 —— 见收获篮即整群升格 mature 并
+        当场反手收完紧接着播种（单轮一次完成收 N + 播 N）；见倒计时即整群修正 growing
+        并按实测倒计时休眠；见作物栏才正常分段播种。
+        """
         all_empties = blueprint.by_state("empty")
         allowed = {cell.index for cell in only_cells} if only_cells is not None else None
         empties = [cell for cell in all_empties
@@ -911,16 +1004,20 @@ class BlueprintEngine:
                       f"（≤{window_minutes} 分钟），本次暂不零散补种，待整盘成熟后统一满种 {unlocked} 块。")
             return image
         image = self._fresh(image)
-        if not self._seedbar_open(image):
-            opened = False
-            try:
-                self.runner.phase = "sow"
-                self._click(empties[0].center)
-                self.runner.wait(0.8)
-                image = self._fresh(image)
-                opened = self._seedbar_open(image)
-            except Exception as exc:  # noqa: BLE001 - 打开作物栏失败按本轮不播种处理
-                self._say(f"点击空地打开作物栏失败（忽略）：{type(exc).__name__}: {exc}")
+        opened = self._seedbar_open(image)
+        if not opened:
+            image, opened, outcome, _response = self._open_seedbar_receipt(
+                image, blueprint, empties)
+            if outcome == "growing":
+                return image
+            if outcome == "harvested":
+                if _recovered:
+                    return image
+                # 收完最后 1 格：作物栏已自动打开则直接播；未弹则允许再点 1 次空地重试
+                next_scope = None if only_cells is None else [
+                    cell for cell in only_cells if cell.state == "empty"]
+                return self.sow_empty(image, blueprint, only_cells=next_scope,
+                                      _recovered=True)
             if not opened:
                 self._say("未确认作物栏已打开，本轮不播种。")
                 return image

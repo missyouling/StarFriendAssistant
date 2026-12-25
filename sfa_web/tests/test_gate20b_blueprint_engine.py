@@ -467,6 +467,7 @@ def test_vlm_mixed_groups_single_json_request_and_protection(env, blueprint_poli
               **{c: "purple" for c in purple},
               **{c: "empty" for c in empties}}
     runner = FakeRunner(tmp_path, _frame(states), cloud=VLM_CLOUD)
+    runner.settings["blueprint_vlm_enabled"] = True
     blueprint, source, _elapsed = be.perceive_blueprint(
         runner, runner.last_image, now=NOW, log=runner.log, clock=lambda: NOW)
     assert source == "local+vlm"
@@ -509,6 +510,7 @@ def test_vlm_timeout_degrades_to_local_and_never_uses_fallback(env, blueprint_po
     runner = FakeRunner(tmp_path, _frame(states), cloud=VLM_CLOUD,
                         responses=[("growing", 700, None),
                                    ("growing", 700, None)])
+    runner.settings["blueprint_vlm_enabled"] = True
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (0, 0)
     assert len(engine.blueprint.by_state("growing")) == 20

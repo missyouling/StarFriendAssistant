@@ -301,6 +301,7 @@ def test_white_mature_and_orange_buds_split_into_two_groups_and_harvest_white(
     monkeypatch_target._post_vlm_json = fake_post
     try:
         vlm_runner = FakeRunner(tmp_path / "vlm", frame, cloud=VLM_CLOUD)
+        vlm_runner.settings["blueprint_vlm_enabled"] = True
         vlm_blueprint, source, _elapsed = be.perceive_blueprint(
             vlm_runner, vlm_runner.last_image, now=NOW, log=vlm_runner.log, clock=lambda: NOW)
     finally:
