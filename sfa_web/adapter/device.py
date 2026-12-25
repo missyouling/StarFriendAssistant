@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from PIL import Image
@@ -49,6 +50,16 @@ E000004_BACKOFF = (1.5, 2.5, 3.5, 4.5)   # 初始 1 次 + 4 次重试 = 最多 5
 # `[Fail]Connect failed` 甚至客户端异常退出（空输出）；有限次退避重试 + `hdc start`
 # 重拉守护进程可恢复，绝不让一次瞬时失败把自动种植直接判死。
 TCONN_RETRY_BACKOFF = (0.5, 1.0, 2.0)    # 初始 1 次 + 3 次重试 = 最多 4 次尝试
+
+# Gate 20A：周期唤醒的活跃静默窗口——距上次成功 hdc 命令不足该秒数时，设备已处于
+# 活跃通信状态，唤醒线程直接让路（不阻塞、不排队、不报超时）。
+WAKE_QUIET_SECONDS = 2.5
+WAKE_SENT = "sent"
+WAKE_SKIPPED_BUSY = "busy"
+WAKE_SKIPPED_RECENT = "recent"
+WAKE_SKIPPED_STOPPED = "stopped"
+# 区分「会话内显式绑定的目标」与「尚未绑定」的哨兵
+_UNSET = object()
 
 
 def _returncode_text(returncode: int | None) -> str:
@@ -144,6 +155,12 @@ class Device:
         self.log = log
         self.env = {**os.environ, **(env or {})}
         self.lock = lock or threading.RLock()
+        # Gate 20A：会话级可重入锁，覆盖完整的 hdc 命令（Popen + communicate）以及
+        # connect / 重连 / hdc start，杜绝多线程并发执行 hdc 与并发 hdc start。
+        self._session_lock = threading.RLock()
+        self._session_local = threading.local()
+        # 任意主命令结束（成功或失败）时刷新，唤醒线程据此让路。
+        self.last_activity_at = 0.0
         # Gate 9B：同一 Device 实例的 tconn 重连串行锁，避免主线程与屏幕唤醒线程
         # 并发竞争 hdc tconn；thread-local 防止 command()→connect()→command() 递归重连。
         self._reconnect_lock = threading.RLock()
@@ -163,6 +180,71 @@ class Device:
     # ------------------------------------------------------------------ 基础
     def _interrupted(self) -> bool:
         return self.stop.is_set()
+
+    def _session_state(self) -> threading.local:
+        """线程局部会话态：持锁深度 + 显式目标绑定 + connect 待定尺寸。"""
+        local = getattr(self, "_session_local", None)
+        if local is None:
+            local = threading.local()
+            self._session_local = local
+        return local
+
+    @contextmanager
+    def _session_guard(self):
+        """Gate 20A：会话级互斥上下文（同线程可重入，跨线程串行）。
+
+        覆盖完整的 hdc 命令执行期（Popen + communicate + 退出码判断）、connect()、
+        重连与 hdc start。唤醒线程用 try_wakeup_command 非阻塞尝试，拿不到锁直接让路。
+        """
+        lock = getattr(self, "_session_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._session_lock = lock
+        local = self._session_state()
+        depth = getattr(local, "depth", 0)
+        lock.acquire()
+        local.depth = depth + 1
+        try:
+            yield lock
+        finally:
+            local.depth = depth
+            lock.release()
+
+    def _session_holds_lock(self) -> bool:
+        local = getattr(self, "_session_local", None)
+        return bool(local is not None and getattr(local, "depth", 0) > 0)
+
+    def _last_activity(self) -> float:
+        return float(getattr(self, "last_activity_at", 0.0) or 0.0)
+
+    def try_wakeup_command(self, *, timeout: float = 5.0,
+                           quiet_seconds: float = WAKE_QUIET_SECONDS) -> str:
+        """唤醒线程专用：主命令在途或设备刚活跃时直接让路，绝不排队/阻塞。
+
+        返回 WAKE_SENT / WAKE_SKIPPED_BUSY / WAKE_SKIPPED_RECENT / WAKE_SKIPPED_STOPPED。
+        """
+        if self._interrupted():
+            return WAKE_SKIPPED_STOPPED
+        if time.monotonic() - self._last_activity() < quiet_seconds:
+            return WAKE_SKIPPED_RECENT
+        lock = getattr(self, "_session_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._session_lock = lock
+        if not lock.acquire(blocking=False):
+            return WAKE_SKIPPED_BUSY
+        local = self._session_state()
+        depth = getattr(local, "depth", 0)
+        local.depth = depth + 1
+        try:
+            # 拿到锁后再确认一次：在途命令可能刚刚结束（设备仍在活跃通信窗口内）
+            if time.monotonic() - self._last_activity() < quiet_seconds:
+                return WAKE_SKIPPED_RECENT
+            self.command("shell", "power-shell", "wakeup", timeout=timeout)
+            return WAKE_SENT
+        finally:
+            local.depth = depth
+            lock.release()
 
     # 需要自动重连的错误特征：hdc server 重启后不会保留 tconn 状态
     # Gate 9B：明确把 `[Fail]Device not founded or connected` 与
@@ -216,7 +298,7 @@ class Device:
         saved_positions = dict(getattr(self, "_page_positions", {}) or {})
         guard.active = True
         try:
-            with lock:
+            with self._session_guard(), lock:
                 self._note(note or f"检测到连接失效，自动重连 {self.address}")
                 self.connect(verify_screenshot=False)
                 return True
@@ -260,47 +342,54 @@ class Device:
             from ..farm_core.hdc_guard import validate_hdc_args
 
             validate_hdc_args(args, user_id=int(getattr(self, "user_id", 0) or 0))
-        cmd = [executable or self.hdc]
-        if self.target:
-            cmd += ["-t", self.target]
-        cmd += [str(arg) for arg in args]
-        with self.lock:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    env=self.env)
-            self._children.add(proc)
-        try:
+        # Gate 20A：整条命令（Popen + communicate + 退出码判断）都在会话锁内完成，
+        # 唤醒线程与非等待方不再能并发插入 hdc；重试递归同线程可重入。
+        with self._session_guard():
+            bound = getattr(self._session_state(), "target", _UNSET)
+            target = self.target if bound is _UNSET else bound
+            cmd = [executable or self.hdc]
+            if target:
+                cmd += ["-t", target]
+            cmd += [str(arg) for arg in args]
+            with self.lock:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        env=self.env)
+                self._children.add(proc)
             try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise TimeoutError(f"hdc 命令超时 {timeout}s：{' '.join(args)}") from None
-        finally:
-            self._children.discard(proc)
-        stdout_text = stdout.decode("utf-8", "replace").strip()
-        stderr_text = stderr.decode("utf-8", "replace").strip()
-        # 始终合并 stdout + stderr，失败信息里两者都保留，绝不再吞掉 stderr
-        output = "\n".join(part for part in (stdout_text, stderr_text) if part).strip()
-        detail = _command_failure_detail(args, proc.returncode, stdout_text, stderr_text)
-        if re.search(r"\bConnect server failed\b", output, re.I):
-            raise HdcServerUnavailable(detail)
-        # Gate 10B：rc=0 但 stdout 含 `[Fail]` 也判为失败（并触发一次透明重连重试）
-        # Gate 12D：即使不带 `[Fail]` 前缀，命中 device not founded / not connected 也立即重连重试。
-        stdout_fail = "[fail]" in (stdout_text or "").lower()
-        connection_lost = self._is_connection_loss(output)
-        failed = (bool(proc.returncode)
-                  or stdout_fail
-                  or connection_lost
-                  or bool(check_output and ERROR_WORDS.search(
-                      re.sub("No Error", "", output, flags=re.I)))
-                  or _channel_pending(output))
-        if failed and _retry and self._maybe_reconnect(output):
-            # 重连成功，原命令重试一次
-            return self.command(*args, timeout=timeout, check_output=check_output,
-                                executable=executable, _retry=False)
-        if failed:
-            raise RuntimeError(detail)
-        return output
+                try:
+                    stdout, stderr = proc.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    raise TimeoutError(f"hdc 命令超时 {timeout}s：{' '.join(args)}") from None
+            finally:
+                self._children.discard(proc)
+                # Gate 20A：任意主命令结束（含失败/超时）都刷新活跃时间，唤醒线程据此让路
+                self.last_activity_at = time.monotonic()
+            stdout_text = stdout.decode("utf-8", "replace").strip()
+            stderr_text = stderr.decode("utf-8", "replace").strip()
+            # 始终合并 stdout + stderr，失败信息里两者都保留，绝不再吞掉 stderr
+            output = "\n".join(part for part in (stdout_text, stderr_text) if part).strip()
+            detail = _command_failure_detail(args, proc.returncode, stdout_text, stderr_text)
+            if re.search(r"\bConnect server failed\b", output, re.I):
+                raise HdcServerUnavailable(detail)
+            # Gate 10B：rc=0 但 stdout 含 `[Fail]` 也判为失败（并触发一次透明重连重试）
+            # Gate 12D：即使不带 `[Fail]` 前缀，命中 device not founded / not connected 也立即重连重试。
+            stdout_fail = "[fail]" in (stdout_text or "").lower()
+            connection_lost = self._is_connection_loss(output)
+            failed = (bool(proc.returncode)
+                      or stdout_fail
+                      or connection_lost
+                      or bool(check_output and ERROR_WORDS.search(
+                          re.sub("No Error", "", output, flags=re.I)))
+                      or _channel_pending(output))
+            if failed and _retry and self._maybe_reconnect(output):
+                # 重连成功，原命令重试一次
+                return self.command(*args, timeout=timeout, check_output=check_output,
+                                    executable=executable, _retry=False)
+            if failed:
+                raise RuntimeError(detail)
+            return output
 
     def close(self) -> None:
         """停任务时调用：杀掉仍在跑的子进程，避免 hdc 僵尸累积。"""
@@ -313,7 +402,31 @@ class Device:
 
     # ------------------------------------------------------------------ 连接
     def _ensure_hdc_server(self, reason: str) -> None:
-        """tconn 失败时用 `hdc start` 重拉本机 hdc 守护进程（同 env/HOME）。"""
+        """tconn 失败时用 `hdc start` 重拉本机 hdc 守护进程（同 env/HOME）。
+
+        Gate 20A：`hdc start` 会清掉现有 tconn 会话，绝不允许在其它线程有主命令在途时
+        执行。只有已持有会话锁（本调用链内）或确认当前无人持锁时才放行。
+        """
+        if self._session_holds_lock():
+            self._start_hdc_server()
+            return
+        lock = getattr(self, "_session_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._session_lock = lock
+        if not lock.acquire(blocking=False):
+            self._note("检测到有主命令在途，跳过 hdc start 以免中断在途会话")
+            return
+        local = self._session_state()
+        depth = getattr(local, "depth", 0)
+        local.depth = depth + 1
+        try:
+            self._start_hdc_server()
+        finally:
+            local.depth = depth
+            lock.release()
+
+    def _start_hdc_server(self) -> None:
         try:
             out = self.command("start", timeout=8, check_output=False, _retry=False)
             detail = f"（{out.strip()[:160]}）" if out.strip() else ""
@@ -414,37 +527,72 @@ class Device:
             f"设备通信通道未就绪（{(last or CHANNEL_PENDING_CODE)[:120]}），请稍后重试")
 
     def connect(self, *, verify_screenshot: bool = True) -> str:
-        self.target = None
-        self.screen_size = None
-        self._page_positions.clear()
+        """连接设备并原子更新会话状态。
+
+        Gate 20A：禁止在开头清空状态。先用局部变量完成 tconn / 目标探测 / 屏幕尺寸
+        读取，全部成功后再一次性写回 self.target 与 self.screen_size；任何一步失败都
+        保留旧值，不破坏其它线程/在途命令的会话。只有尺寸真的变化才清空页面位置缓存。
+        """
         if self.address and not TCP_ADDRESS.fullmatch(self.address):
             raise DeviceNotReady("TCP 地址格式应为主机:端口，例如 127.0.0.1:15555")
+        with self._session_guard():
+            local = self._session_state()
+            saved_binding = getattr(local, "target", _UNSET)
+            # 探测阶段不带旧 -t（也绝不改写 self.target 供其它线程误用）
+            local.target = None
+            local.connecting = True
+            local.pending_size = None
+            try:
+                if self.address:
+                    self._note(f"连接目标 {self.address}")
+                    self._connect_tunnel()
+                    # Gate 8C：tconn 成功不等于通道就绪；用 shell echo ok 轻量探针轮询，
+                    # 遇到 E000004 退避等待（至多 12 秒），避免开任务 5 秒就炸。
+                    self._wait_channel_ready(CHANNEL_READY_TIMEOUT)
 
-        if self.address:
-            self._note(f"连接目标 {self.address}")
-            self._connect_tunnel()
-            # Gate 8C：tconn 成功不等于通道就绪；用 shell echo ok 轻量探针轮询，
-            # 遇到 E000004 退避等待（至多 12 秒），避免开任务 5 秒就炸。
-            self._wait_channel_ready(CHANNEL_READY_TIMEOUT)
+                output = self.command("list", "targets")
+                targets = [line.strip() for line in output.splitlines()
+                           if line.strip() and "[Empty]" not in line]
+                if self.address:
+                    if self.address not in targets:
+                        raise DeviceNotReady(f"目标 {self.address} 未出现在设备列表，未切换到其它设备")
+                    targets = [self.address]
+                if not targets:
+                    raise DeviceNotReady("未发现已授权的手机，请检查调试授权与隧道")
+                if len(targets) != 1:
+                    raise DeviceNotReady(f"需要恰好一台已授权手机，当前 {len(targets)} 台")
 
-        output = self.command("list", "targets")
-        targets = [line.strip() for line in output.splitlines()
-                   if line.strip() and "[Empty]" not in line]
-        if self.address:
-            if self.address not in targets:
-                raise DeviceNotReady(f"目标 {self.address} 未出现在设备列表，未切换到其它设备")
-            targets = [self.address]
-        if not targets:
-            raise DeviceNotReady("未发现已授权的手机，请检查调试授权与隧道")
-        if len(targets) != 1:
-            raise DeviceNotReady(f"需要恰好一台已授权手机，当前 {len(targets)} 台")
-
-        self.target = targets[0]
-        self._note(f"已连接 {self.target}")
-        if verify_screenshot:
-            image = self.screenshot("connection", raw=True)
-            self.set_screen_size(image.size)
-        return self.target
+                candidate = targets[0]
+                # 后续截图命令显式绑定到新目标（仍不提前改写 self.target）
+                local.target = candidate
+                self._note(f"已连接 {candidate}")
+                previous_size = self.screen_size
+                new_size = previous_size
+                if verify_screenshot:
+                    image = self.screenshot("connection", raw=True)
+                    measured = local.pending_size or image.size
+                    if measured[0] >= measured[1]:
+                        raise DeviceNotReady(
+                            f"当前截图 {measured[0]}×{measured[1]}，请切换到竖屏后重试")
+                    new_size = measured
+                # 全部成功 → 原子写回
+                self.target = candidate
+                if new_size is not None:
+                    self.screen_size = new_size
+                if (previous_size is not None and new_size is not None
+                        and previous_size != new_size):
+                    self._page_positions.clear()
+                return candidate
+            finally:
+                if saved_binding is _UNSET:
+                    try:
+                        del local.target
+                    except AttributeError:
+                        pass
+                else:
+                    local.target = saved_binding
+                local.connecting = False
+                local.pending_size = None
 
     @property
     def device(self) -> str:
@@ -457,6 +605,11 @@ class Device:
     def set_screen_size(self, size: tuple[int, int]) -> None:
         if size[0] >= size[1]:
             raise DeviceNotReady(f"当前截图 {size[0]}×{size[1]}，请切换到竖屏后重试")
+        local = getattr(self, "_session_local", None)
+        if local is not None and getattr(local, "connecting", False):
+            # Gate 20A：connect() 期间暂存实测尺寸，由 connect 统一原子写回
+            local.pending_size = size
+            return
         if self.screen_size is not None and self.screen_size != size:
             raise DeviceNotReady(f"画面尺寸从 {self.screen_size} 变为 {size}，需重新连接")
         self.screen_size = size
@@ -540,7 +693,12 @@ class Device:
 
         5G 隧道上 `cat` 大 JSON 会被截断（实测 12:51 报「前台窗口信息无法解析」），
         改为 `file recv` 传回本地读取，并对整个流程重试（与 screenshot 同一套思路）。
+        Gate 20A：dumpLayout + file recv 整组命令独占会话锁，周期唤醒不会插进传输中途。
         """
+        with self._session_guard():
+            return self._window_layout_locked()
+
+    def _window_layout_locked(self) -> dict:
         last: Exception | None = None
         for attempt in range(3):
             try:
@@ -690,6 +848,12 @@ class Device:
 
     # ------------------------------------------------------------------ 截图与 OCR
     def screenshot(self, label: str, *, raw: bool = False, timeout_for=None) -> Image.Image:
+        # Gate 20A：整轮截图（snapshot + file recv + 解码 + 重试）独占会话锁，
+        # 周期唤醒在此期间拿不到锁直接让路，不再与截图互踩。
+        with self._session_guard():
+            return self._screenshot_locked(label, raw=raw, timeout_for=timeout_for)
+
+    def _screenshot_locked(self, label: str, *, raw: bool = False, timeout_for=None) -> Image.Image:
         self.last_screenshot_timing = None
         started = time.perf_counter()
         remote = "/data/local/tmp/sfa_capture.jpeg"

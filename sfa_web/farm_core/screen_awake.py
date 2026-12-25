@@ -72,8 +72,12 @@ class ScreenAwake:
                 if self.stopping:
                     return
                 generation = self.generation
+            delay = None
             try:
-                send()
+                # Gate 20A：send 可返回正数，表示本轮之后改用该秒数等待（唤醒失败退避）
+                result = send()
+                if isinstance(result, (int, float)) and not isinstance(result, bool) and result > 0:
+                    delay = float(result)
                 if failed:
                     self.log('屏幕唤醒命令已恢复。')
                 elif not announced:
@@ -84,10 +88,11 @@ class ScreenAwake:
                 if not failed:
                     self.log(f'屏幕唤醒失败，将按间隔重试：{exc}')
                 failed = True
+            timeout = delay if delay is not None else self.interval
             with self.condition:
                 if not self.stopping and self.enabled and generation == self.generation:
                     self.condition.wait_for(lambda: self.stopping or not self.enabled or
-                                            self.generation != generation, timeout=self.interval)
+                                            self.generation != generation, timeout=timeout)
 
 
 def acquire(device_key, log, *, enabled, interval, send):

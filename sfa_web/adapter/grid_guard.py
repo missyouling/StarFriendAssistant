@@ -280,22 +280,40 @@ def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> 
             if type(exc).__name__ != "ProbeLandingUnconfirmed":
                 raise
             live = current_layout()
-            # ---- 第一级：换一个土面可验证的格子 ----
-            try:
-                frame = runner.vision.bgr(runner.last_image)
-                soil = farm_board.soil_pixels(frame)
-                grid = getattr(runner.vision, "grid", None) or []
-                order = sorted(range(len(grid)), key=lambda i: abs(i - index))
-                for candidate in order:
-                    cell = tuple(grid[candidate])
-                    if farm_board.probe_tile_supported(frame, live, cell, soil=soil):
-                        runner._probe_selected_index = candidate
-                        log(f"抽查落点换格：第 {index + 1} 格土面不可验，"
-                            f"改用第 {candidate + 1} 格（土面可验）")
-                        return live.point(*cell)
-            except Exception as inner:  # noqa: BLE001
-                log(f"抽查换格失败：{type(inner).__name__}: {inner}")
-            # ---- 第二级：满作物兜底放行 ----
+            grid = getattr(runner.vision, "grid", None) or []
+            phase = getattr(runner, "phase", None)
+            strict = bool(phase != "inspect" or _pending_batch_exists(runner))
+            scope = _probe_scope_cells(runner)
+            if scope is not None:
+                # 目标子集内才允许换格（verify 阶段也只在本轮操作子集内部挑可验格）
+                allowed = [i for i, cell in enumerate(grid) if tuple(cell) in scope]
+            elif strict:
+                # verify 阶段且无目标子集：没有「本轮参与操作的格」可换，禁止跨格
+                allowed = []
+            else:
+                allowed = list(range(len(grid)))
+            order = sorted(allowed, key=lambda i: abs(i - index))
+            # ---- 第一级：换一个土面可验证的格子（严格限定在允许集合内） ----
+            if order:
+                try:
+                    frame = runner.vision.bgr(runner.last_image)
+                    soil = farm_board.soil_pixels(frame)
+                    for candidate in order:
+                        cell = tuple(grid[candidate])
+                        if farm_board.probe_tile_supported(frame, live, cell, soil=soil):
+                            runner._probe_selected_index = candidate
+                            log(f"抽查落点换格：第 {index + 1} 格土面不可验，"
+                                f"改用第 {candidate + 1} 格（土面可验）")
+                            return live.point(*cell)
+                except Exception as inner:  # noqa: BLE001
+                    log(f"抽查换格失败：{type(inner).__name__}: {inner}")
+            if strict:
+                # Gate 20A：verify 阶段 / 存在待确认批次时，目标子集内无可验格就直接
+                # 向上抛出 ProbeLandingUnconfirmed，交 inspect_batch_samples 走原定
+                # 恢复/重试逻辑；绝不静默换格，也不做越界兜底放行。
+                log(f"抽查落点换格被拒绝（phase={phase} 目标子集内无可验格），按 main 原逻辑交恢复/重试")
+                raise
+            # ---- 第二级：满作物兜底放行（仅 inspect 且无待确认批次） ----
             allowed, reason = _probe_fallback_check(runner, live, index, anchor)
             if not allowed:
                 log(f"满作物兜底未放行（{reason}），按 main 原逻辑中止")
@@ -308,6 +326,33 @@ def guard_probe(runner: Any, positions: Any, log: Any, data_dir: Any = None) -> 
     runner.checked_probe_point = guarded
     log("抽查落点已启用分级放行（优先土面可验，满作物兜底交点击响应）")
     return True
+
+
+def _probe_scope_cells(runner: Any) -> set[tuple[int, int]] | None:
+    """本轮操作目标子集（cells）。返回 None 表示没有任何子集限制记录。"""
+    targets = getattr(runner, "_probe_target_cells", None)
+    if not targets:
+        return None
+    scope: set[tuple[int, int]] = set()
+    for item in targets:
+        try:
+            scope.add((int(item[0]), int(item[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return scope or None
+
+
+def _pending_batch_exists(runner: Any) -> bool:
+    """是否存在未确认的批量操作记录（farm_pending.json）。"""
+    data = getattr(runner, "data", None)
+    if data is None:
+        return False
+    try:
+        from pathlib import Path
+
+        return (Path(data) / "farm_pending.json").exists()
+    except Exception:  # noqa: BLE001 - 读不到按无 pending 处理
+        return False
 
 
 def _probe_fallback_check(runner: Any, layout: Any, index: int,
@@ -328,7 +373,9 @@ def _probe_fallback_check(runner: Any, layout: Any, index: int,
         return False, f"{tuple(grid[index])} 不在锚点内"
     try:
         farm = _farm_module()
-        fg = runner.device.foreground_bundles()
+        # Gate 20A：优先用 runner 的短周期前台缓存，避免兜底路径反复触发 30s dumpLayout
+        cached = getattr(runner, "foreground_bundles", None)
+        fg = cached() if callable(cached) else runner.device.foreground_bundles()
         if fg != {farm.STAR_BUNDLE}:
             return False, f"前台是 {fg}"
         frame = vision.bgr(image)

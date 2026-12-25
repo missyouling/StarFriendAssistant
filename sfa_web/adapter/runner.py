@@ -49,6 +49,43 @@ ORDER_VIEW_FIRST_RETRY_SECONDS = 20.0
 ORDER_VIEW_BACKOFF_SECONDS = 300.0
 
 
+def build_wake_sender(device: Any, stop_event: Any, log: Callable[[str], None]):
+    """Gate 20A：构造周期唤醒发送器（ScreenAwake 的 send 回调）。
+
+    三条约束（对应现场「每 5~10 秒硬抢 hdc 把主命令拖死」）：
+      1. 任务停止中绝不再发唤醒命令（含设备已 close 的窗口期）；
+      2. 主命令在途（会话锁被占）或设备刚活跃（2.5 秒内成功通信）→ 直接让路，
+         不阻塞、不排队、不报超时；
+      3. 连续失败按 10 → 20 → 30 秒退避（最多 30 秒），成功后重置。
+    返回值：None 表示本轮正常结束；正数表示下一次等待沿用该秒数。
+    """
+    state = {"failures": 0}
+
+    def _wake() -> float | None:
+        if stop_event.is_set():
+            return None
+        try:
+            try_send = getattr(device, "try_wakeup_command", None)
+            if callable(try_send):
+                status = try_send(timeout=5)
+                if status in ("busy", "recent", "stopped"):
+                    return None
+                state["failures"] = 0
+                return None
+            device.command("shell", "power-shell", "wakeup", timeout=5)
+            state["failures"] = 0
+            return None
+        except Exception as exc:  # noqa: BLE001 - 唤醒失败退避重试，不阻断主流程
+            failures = state["failures"] + 1
+            state["failures"] = failures
+            delay = min(30.0, 10.0 * failures)
+            log(f"屏幕唤醒失败（连续第 {failures} 次），{delay:.0f} 秒后重试："
+                f"{type(exc).__name__}: {str(exc)[:160]}")
+            return delay
+
+    return _wake
+
+
 def canonical_cells(*groups: Any) -> list[tuple[int, int]]:
     """Gate 18A：把多组格子按 (row, col) 规范化排序去重（不改变集合语义）。"""
     merged: set[tuple[int, int]] = set()
@@ -959,16 +996,12 @@ class TaskManager:
             awake_key = str(getattr(device, "device", "") or session.user_id)
             try:
                 awake_module = core.load("screen_awake")
-
-                def _wake() -> None:
-                    # 停止中绝不再发唤醒命令（含设备已 close 的窗口期）
-                    if session.stop.is_set():
-                        return
-                    device.command("shell", "power-shell", "wakeup", timeout=5)
-
+                # Gate 20A：主命令在途/设备刚活跃直接让路，连续失败 10→20→30 秒退避；
+                # 唤醒线程不再与主线程/hdc 重连互踩（详见 build_wake_sender）。
                 awake = awake_module.acquire(
                     awake_key, session.log,
-                    enabled=True, interval=10, send=_wake)
+                    enabled=True, interval=10,
+                    send=build_wake_sender(device, session.stop, session.log))
                 session.log("已启动屏幕唤醒线程（每 10 秒）")
             except Exception as exc:  # noqa: BLE001 - 唤醒失败不阻断主流程
                 session.log(f"屏幕唤醒线程启动失败：{type(exc).__name__}: {exc}")

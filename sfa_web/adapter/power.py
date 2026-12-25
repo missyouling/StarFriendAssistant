@@ -36,8 +36,22 @@ class PowerManager:
 
     # ------------------------------------------------------------------ 基础动作
     def wake(self) -> bool:
-        """亮屏。返回是否成功发出命令。"""
+        """亮屏。返回是否成功发出命令。
+
+        Gate 20A：显式唤醒不套用「刚活跃就跳过」窗口（熄屏后 tconn 探针也会刷新活跃
+        时间，若照搬周期唤醒的静默窗口会漏发 wakeup），但会先走会话锁的非阻塞尝试：
+        能在锁内直接发出就发，锁被其它命令占用则等待锁后再发，避免并发 hdc。
+        """
         try:
+            try_send = getattr(self.device, "try_wakeup_command", None)
+            if callable(try_send):
+                status = try_send(timeout=6, quiet_seconds=0.0)
+                if status == "stopped":
+                    return False
+                if status == "sent":
+                    self.asleep = False
+                    self.last_wake = time.time()
+                    return True
             self.device.command("shell", "power-shell", "wakeup", timeout=6)
             self.asleep = False
             self.last_wake = time.time()

@@ -3,7 +3,10 @@ import hashlib
 import json
 import re
 import statistics
+import threading
 import time
+import zlib
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -53,6 +56,56 @@ SEEDBAR_AREA = (0, 1510, 852, 1840)
 SEEDBAR_ICON_BAND = (60, 1618, 792, 1752)
 SEEDBAR_STATIC_DIFF = 1.2
 SEEDBAR_STATIC_STREAK = 2
+# Gate 20A：归一化帧缓存容量（最近 4 帧）与前台包名短周期缓存 TTL
+BGR_CACHE_CAPACITY = 4
+FOREGROUND_CACHE_TTL = 10.0
+FOREGROUND_ERROR_TTL = 2.0
+
+
+class _BgrFrameCache:
+    """最近 N 帧归一化 BGR 的小容量 LRU（Gate 20A）。
+
+    键 = 图像对象身份 + 尺寸 + 模式 + RGB 字节摘要：同一张截图在
+    garden_page / clear_garden_frame / checked_probe_point / plot_census 中反复取帧时
+    不再重复做 PIL LANCZOS 缩放（实测约 45ms/次）。命中返回独立副本，
+    调用方原地修改不会污染缓存；摘要只存 4 字节（CRC32），不额外保留整帧像素。
+    """
+
+    def __init__(self, capacity=BGR_CACHE_CAPACITY):
+        self.capacity = max(1, int(capacity))
+        self._entries = []
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _digest(image):
+        try:
+            return zlib.crc32(image.tobytes())
+        except Exception:
+            return None
+
+    def get(self, image, compute):
+        digest = self._digest(image)
+        if digest is not None:
+            with self._lock:
+                for index, (cached, size, mode, cached_digest, frame) in enumerate(self._entries):
+                    if (cached is image and size == image.size and mode == image.mode
+                            and cached_digest == digest):
+                        self._entries.append(self._entries.pop(index))
+                        return frame.copy()
+        frame = compute(image)
+        if digest is not None:
+            with self._lock:
+                self._entries.append((image, image.size, image.mode, digest, frame))
+                if len(self._entries) > self.capacity:
+                    del self._entries[:-self.capacity]
+        return frame.copy()
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+
+
+_BGR_CACHE = _BgrFrameCache()
 
 
 def _scaled_band(size, area=SEEDBAR_ICON_BAND):
@@ -1507,7 +1560,21 @@ class FarmVision:
 
     @staticmethod
     def bgr(image):
+        """归一化到 VIRTUAL 尺寸的 BGR 帧。
+
+        Gate 20A：最近 4 帧小容量缓存（见 _BgrFrameCache）。同一张截图会在
+        garden_page / clear_garden_frame / checked_probe_point / plot_census 里被反复
+        取帧，缓存命中后只做字节摘要校验 + 副本拷贝，不再重复 PIL LANCZOS 缩放。
+        """
+        return _BGR_CACHE.get(image, FarmVision._normalize_bgr)
+
+    @staticmethod
+    def _normalize_bgr(image):
         return cv2.cvtColor(np.asarray(image.convert('RGB').resize(VIRTUAL, Image.Resampling.LANCZOS)), cv2.COLOR_RGB2BGR)
+
+    @staticmethod
+    def clear_bgr_cache():
+        _BGR_CACHE.clear()
 
     def bind_normalization_capture(self, image):
         """Memoize only this runner capture, never layout/recognition evidence.
@@ -1525,16 +1592,9 @@ class FarmVision:
         self._normalization_value = None
 
     def _capture_bgr(self, image):
-        if image is not self._normalization_image or image.mode != 'RGB':
-            return FarmVision.bgr(image)
-        pixels = image.tobytes()
-        cached = self._normalization_value
-        if cached is None or cached[0] != image.size or cached[1] != pixels:
-            frame = FarmVision.bgr(image)
-            self._normalization_value = (image.size, pixels, frame)
-        else:
-            frame = cached[2]
-        return frame.copy()
+        # Gate 20A：归一化缓存统一由 FarmVision.bgr 提供（容量 4、返回独立副本），
+        # 这里不再维护第二份整帧像素快照，避免同帧双份内存与二次拷贝。
+        return FarmVision.bgr(image)
 
     def load(self, filename):
         with Image.open(self.assets / filename) as image:
@@ -1938,6 +1998,56 @@ class FarmRunner:
         self._replant_target_cells = None
         self._last_probe_cell = None
         self._supplement_mature_found = None
+        # Gate 20A：前台包名短周期缓存（TTL 10 秒）+ 抽查流程固定标记
+        self._foreground_cache = None
+        self._foreground_pinned = False
+
+    # ---------------------------------------------------------------- Gate 20A：前台缓存
+    def invalidate_foreground_cache(self):
+        """进园/切前台/异常恢复时主动失效，不沿用切换前的旧前台判定。"""
+        self._foreground_cache = None
+
+    def refresh_foreground_bundles(self):
+        """强制失效后重新查询前台包名（仅用于进园/启动/回园等切换动作之后）。"""
+        self.invalidate_foreground_cache()
+        return self.foreground_bundles()
+
+    def foreground_bundles(self):
+        """当前前台应用包名（Gate 20A：短周期缓存）。
+
+        真机上每次 foreground_bundles() 都要 `uitest dumpLayout` + `file recv`（最长 30 秒
+        超时），抽查紧循环里反复调用能把单帧拖到 31 秒。这里缓存 10 秒；失败结果只缓存
+        2 秒，避免锁屏/弹窗时连续重试把主流程拖死。抽查流程内再用 foreground_cache_pin()
+        固定一次判定，同一流程最多触发一次 dumpLayout。
+        """
+        cache = getattr(self, '_foreground_cache', None)
+        now = time.monotonic()
+        pinned = bool(getattr(self, '_foreground_pinned', False))
+        if cache is not None:
+            value, at, ttl, error = cache
+            if pinned or now - at < ttl:
+                if error is not None:
+                    kind, args = error
+                    raise kind(*args)
+                return set(value)
+        try:
+            bundles = frozenset(self.device.foreground_bundles())
+        except Exception as exc:
+            self._foreground_cache = (None, now, FOREGROUND_ERROR_TTL,
+                                      (type(exc), exc.args))
+            raise
+        self._foreground_cache = (bundles, now, FOREGROUND_CACHE_TTL, None)
+        return set(bundles)
+
+    @contextmanager
+    def foreground_cache_pin(self):
+        """抽查流程内固定前台判定（同一流程最多一次 dumpLayout，不随 TTL 过期）。"""
+        previous = getattr(self, '_foreground_pinned', False)
+        self._foreground_pinned = True
+        try:
+            yield
+        finally:
+            self._foreground_pinned = previous
 
     def navigation(self, frame, name):
         template = getattr(self.vision, name)
@@ -2405,6 +2515,10 @@ class FarmRunner:
             board_layout 兜底路径，行为与改造前完全一致。
         快判绝不改变任何阈值，也不替代任何安全判定（verify_open_layout 内部仍是
         main 原版的接缝强度 / 露土覆盖率 / 落点安全判据）。
+
+        Gate 20A：补上「无阻塞弹窗」门控 —— 已校准布局通过静态对齐后，还必须确认
+        当前帧没有收获篮 / 作物栏 / 倒计时面板遮挡（overlay_scores 是固定 ROI 小模板，
+        毫秒级）。有遮挡时不短路，交回原全屏导航/兜底分支按原逻辑处理。
         """
         vision = self.vision
         if type(vision) is not FarmVision:
@@ -2419,11 +2533,28 @@ class FarmRunner:
             candidates.append(layout)
         for candidate in candidates:
             try:
-                if verify_open_layout(frame, candidate, confirmed=True):
-                    return candidate
+                if not verify_open_layout(frame, candidate, confirmed=True):
+                    continue
+                if not self._verified_garden_clear(image, frame):
+                    continue
+                return candidate
             except Exception:  # noqa: BLE001 - 快判异常一律回退原全屏匹配
                 continue
         return None
+
+    def _verified_garden_clear(self, image, frame):
+        """快判门控：无收获篮/作物栏遮挡（固定 ROI 小模板，实测约 5ms）。
+
+        倒计时面板会盖住整片地块，verify_open_layout 已因缺接缝/露土证据不通过，
+        因此这里只查 overlay_scores，不调用耗时的 countdown_popup_score（实测约 107ms）。
+        """
+        try:
+            if not isinstance(image, Image.Image):
+                return True
+            basket, bar = self.vision.overlay_scores(image, normalized_frame=frame)
+            return basket < .80 and bar < .72
+        except Exception:  # noqa: BLE001 - 判定异常按「不短路」处理，回退原逻辑
+            return False
 
     def garden_page(self, image, *, normalized_frame=None):
         """Return an unambiguous visible page, independently of the grid."""
@@ -3492,7 +3623,7 @@ class FarmRunner:
         after = witness(fresh)
         if (after is None or before[0] != after[0]
                 or not any(same_plot_centers(a, b, 7) for a in before[1] for b in after[1])
-                or self.stop.is_set() or self.device.foreground_bundles() != {STAR_BUNDLE}):
+                or self.stop.is_set() or self.foreground_bundles() != {STAR_BUNDLE}):
             return None
         self._pending_batch_recenter_grid = list(map(tuple, grid))
         self.log(f'{batch}待确认：两张独立截图证实同一边的地块中心出屏；仅回园复位一次，随后抽查，不重发{batch}。')
@@ -3610,7 +3741,7 @@ class FarmRunner:
         def foreground():
             if self.stop.is_set():
                 raise FarmStopped('已暂停。')
-            if set(self.device.foreground_bundles()) != {STAR_BUNDLE}:
+            if set(self.foreground_bundles()) != {STAR_BUNDLE}:
                 if self.pending_phase:
                     raise recovery_error('未确认星空独占前台，保留待核对批次，不发送返回键。')
                 raise FarmForegroundUnavailable('未确认星空独占前台；不发送返回键，交由恢复流程重新进入。')
@@ -3769,7 +3900,7 @@ class FarmRunner:
         before, after = witnesses
         if (before[0] != after[0]
                 or not any(same_plot_centers(a, b, 7) for a in before[1] for b in after[1])
-                or self.stop.is_set() or self.device.foreground_bundles() != {STAR_BUNDLE}):
+                or self.stop.is_set() or self.foreground_bundles() != {STAR_BUNDLE}):
             return None
         self._edge_margin_recentered = True
         self.log('两张独立截图确认同侧边角地块安全余量不足；仅回园复位一次，再按新画面定位，不点击边角地块。')
@@ -3970,7 +4101,8 @@ class FarmRunner:
                 self.log(f'悬浮窗临时隐藏未确认：{exc}；继续检查鸿蒙星空。')
         if self.auto_open:
             try:
-                current = self.device.foreground_bundles()
+                # Gate 20A：进园/切前台前先失效前台缓存，避免沿用上一轮旧判定
+                current = self.refresh_foreground_bundles()
             except FarmDeviceLocked:
                 raise
             except Exception as exc:
@@ -3987,6 +4119,8 @@ class FarmRunner:
                 except FarmDeviceLocked:
                     raise
                 except Exception as exc: self.log(f'直接启动未成功，将检查桌面卡片：{exc}')
+                # Gate 20A：刚拉起/切换前台，前台判定必须重新查询（不复用切换前缓存）
+                self.invalidate_foreground_cache()
                 current = None
             else:
                 self.log('已检测到鸿蒙星空在前台。')
@@ -3997,7 +4131,8 @@ class FarmRunner:
             while time.monotonic() < deadline:
                 if current is None:
                     try:
-                        current = self.device.foreground_bundles()
+                        # Gate 20A：等待前台切换期间每次重新查询，不复用旧缓存
+                        current = self.refresh_foreground_bundles()
                     except FarmDeviceLocked:
                         raise
                     except Exception as exc:
@@ -4053,7 +4188,7 @@ class FarmRunner:
                             self.device.command('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
                             self.wait(1)
                             card = self.device.desktop_star_card()
-                        if card and 'com.ohos.sceneboard.desktop' in self.device.foreground_bundles():
+                        if card and 'com.ohos.sceneboard.desktop' in self.foreground_bundles():
                             self.log('已确认桌面上的鸿蒙星空卡片，尝试打开。')
                             self.device.click(*card)
                         elif not card:
@@ -5011,7 +5146,7 @@ class FarmRunner:
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
         current_startup = startup_probe and getattr(self, '_prepared_foreground_frame', None) is image
-        if (not current_startup and self.device.foreground_bundles() != {STAR_BUNDLE}) or not current():
+        if (not current_startup and self.foreground_bundles() != {STAR_BUNDLE}) or not current():
             return None
         source = '命中已保存校准且无视角变化' if (
             from_profile and self.vision.verified_unchanged_outfit_pose) else '已通过本轮网格复核'
@@ -5073,7 +5208,7 @@ class FarmRunner:
                                and capture[3] == self.daily_grid_identity()
                                and capture[4] is self.vision.positions)
                 if (chosen is not None and same_device and self.last_image is fresh and not self.stop.is_set()
-                        and self.device.foreground_bundles() == {STAR_BUNDLE}):
+                        and self.foreground_bundles() == {STAR_BUNDLE}):
                     self._probe_selected_index = chosen
                     self.log('当前两帧网格与逐格露土一致，仅使用共识安全抽查点，边角不点击。')
                     return fresh_layout.point(*self.vision.grid[chosen])
@@ -5092,7 +5227,7 @@ class FarmRunner:
                 if (list(map(tuple, paired[2])) == list(self.vision.grid)
                         and nearby_plot_centers(layout, fresh_layout, horizontal=.18, vertical=.22)
                         and chosen is not None
-                        and self.device.foreground_bundles() == {STAR_BUNDLE}
+                        and self.foreground_bundles() == {STAR_BUNDLE}
                         and self.last_image is fresh and not self.stop.is_set()):
                     self._probe_selected_index = chosen
                     elapsed['verify'] += time.perf_counter() - begun
@@ -5133,7 +5268,7 @@ class FarmRunner:
                         and getattr(self, 'phase', None) == 'inspect'
                         and not (self.data / 'farm_pending.json').exists()
                         and probe_tile_supported(frame, aligned, cell)
-                        and self.device.foreground_bundles() == {STAR_BUNDLE}
+                        and self.foreground_bundles() == {STAR_BUNDLE}
                         and self.last_image is fresh and not self.stop.is_set()):
                     self.log('地块两侧静态边缘已对齐；只复核抽查这一格，不重扫整盘。')
                     elapsed['verify'] += time.perf_counter() - begun
@@ -5194,10 +5329,14 @@ class FarmRunner:
         nearby = sorted(range(len(grid)), key=lambda i:
                         (layout.point(*grid[i])[0]-cx)**2 + (layout.point(*grid[i])[1]-cy)**2)
         candidates = nearby[:6] if allow_alternate else (index,)
+        # Gate 20A：遍历多格前统一预计算两帧露土掩膜，避免每格重复 soil_pixels（10ms/次）
+        soil_frame = soil_pixels(frame)
+        soil_earlier = soil_pixels(earlier)
         for candidate in candidates:
             cell = grid[candidate]
-            if probe_tile_supported(frame, layout, cell) and probe_tile_supported(earlier, layout, cell):
-                if self.device.foreground_bundles() != {STAR_BUNDLE}:
+            if (probe_tile_supported(frame, layout, cell, soil=soil_frame)
+                    and probe_tile_supported(earlier, layout, cell, soil=soil_earlier)):
+                if self.foreground_bundles() != {STAR_BUNDLE}:
                     return None
                 return candidate, layout.point(*cell)
         return None
@@ -5212,16 +5351,18 @@ class FarmRunner:
     def probe_plot(self, points, index, label, phase, *, allow_alternate=False):
         self.phase = phase
         self._probe_selected_index = index
-        try:
-            point = self.checked_probe_point(points, index) if isinstance(self.vision, FarmVision) else points[index]
-            index = self._probe_selected_index
-        except ProbeLandingUnconfirmed as exc:
-            may_switch = allow_alternate and not (self.data / 'farm_pending.json').exists()
-            verified = self.recheck_probe_landing(points, index, exc.witnesses, allow_alternate=may_switch)
-            if verified is None:
-                raise
-            index, point = verified
-            self.log('原落点未通过；用两张新图重新确认 24 块地及本次落点，未使用旧坐标。')
+        # Gate 20A：同一抽查流程内固定前台判定（最多一次 dumpLayout，不随 TTL 过期重查）
+        with self.foreground_cache_pin():
+            try:
+                point = self.checked_probe_point(points, index) if isinstance(self.vision, FarmVision) else points[index]
+                index = self._probe_selected_index
+            except ProbeLandingUnconfirmed as exc:
+                may_switch = allow_alternate and not (self.data / 'farm_pending.json').exists()
+                verified = self.recheck_probe_landing(points, index, exc.witnesses, allow_alternate=may_switch)
+                if verified is None:
+                    raise
+                index, point = verified
+                self.log('原落点未通过；用两张新图重新确认 24 块地及本次落点，未使用旧坐标。')
         self.log(f'{label}：点击第 {index+1}/{len(points)} 块地，坐标 {point}。')
         try:
             grid = [tuple(item) for item in (getattr(self.vision, 'grid', None) or [])]
@@ -5247,7 +5388,7 @@ class FarmRunner:
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
         try:
-            bundles = self.device.foreground_bundles()
+            bundles = self.foreground_bundles()
         except Exception:
             return None
         if set(bundles) != {STAR_BUNDLE}:
@@ -5273,12 +5414,14 @@ class FarmRunner:
             if self.stop.is_set():
                 raise FarmStopped('已暂停。')
             try:
-                if set(self.device.foreground_bundles()) != {STAR_BUNDLE}:
+                if set(self.foreground_bundles()) != {STAR_BUNDLE}:
                     return None
             except Exception:
                 return None
             self.log(f'{label}未见收获篮/作物栏/倒计时，判定为覆盖页；发送第 {attempt}/{attempts} 次系统返回键（Back）回园。')
             self.garden_input((), 'shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+            # Gate 20A：发送系统返回键后前台可能变化，立刻失效缓存
+            self.invalidate_foreground_cache()
             self.wait(delay)
             try:
                 if self.stop.is_set():
@@ -5384,7 +5527,7 @@ class FarmRunner:
                     continue
                 if self.stop.is_set():
                     raise FarmStopped('已暂停。')
-                if self.device.foreground_bundles() == {STAR_BUNDLE} and current():
+                if self.foreground_bundles() == {STAR_BUNDLE} and current():
                     return cell, aligned
                 return None
             return None
@@ -5408,8 +5551,10 @@ class FarmRunner:
                                     else nearby_plot_centers(layout, aligned)):
             cx, cy = aligned.point(2.5, 1.5)
             cells = sorted(grid, key=lambda rc: sum((a-b)**2 for a, b in zip(aligned.point(*rc), (cx, cy))))
+            # Gate 20A：24 格遍历共享同一帧露土掩膜（此前每格重算 soil_pixels）
+            soil = soil_pixels(frame)
             candidate = next(((cell, aligned) for cell in cells
-                              if probe_tile_supported(frame, aligned, cell)), None)
+                              if probe_tile_supported(frame, aligned, cell, soil=soil)), None)
         if candidate is None and count == MAX_DEVICE_BATCH:
             candidate = self.clipped_cache_batch_target(frame, layout, grid)
             if candidate is None:
@@ -5420,7 +5565,7 @@ class FarmRunner:
             return None
         if self.stop.is_set():
             raise FarmStopped('已暂停。')
-        return candidate if self.device.foreground_bundles() == {STAR_BUNDLE} and current() else None
+        return candidate if self.foreground_bundles() == {STAR_BUNDLE} and current() else None
 
     @staticmethod
     def read_clipped_cache(frame, record, samples, reference):
@@ -5919,6 +6064,8 @@ class FarmRunner:
         self._replant_target_cells = None
         self._last_probe_cell = None
         self._supplement_mature_found = None
+        # Gate 20A：每轮重新核对前台，不沿用上一轮（可能已切到桌面/其它应用）的缓存
+        self.invalidate_foreground_cache()
         # Gate 9B：每轮开始前检查最新作物配置（只挂起切换，不打断生长中的旧作物）
         self.refresh_live_crop(before_sow=False)
         pending_path = self.data / 'farm_pending.json'
