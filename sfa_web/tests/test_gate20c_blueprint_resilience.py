@@ -381,3 +381,170 @@ def test_stage3_seedbar_open_retries_once_after_unknown_receipt(env, blueprint_p
     assert 0.5 in runner.waits
     assert click_count["n"] == 2
     assert len(engine.blueprint.by_state("growing")) == 20
+
+
+# ================================================================ 5) Gate 20C-Hotfix：最裸土优先选点
+def _paint_sprout(frame, cell, *, radius=4):
+    """画一株很小的两叶嫩芽（体积小到仍被本地判为 empty，但 crop_ratio 高于纯裸土）。"""
+    x, y = LAYOUT.point(*cell)
+    color = _hsv_bgr(60, 140, 120)
+    cv2.circle(frame, (x, y - 9), radius, color, -1)
+    cv2.rectangle(frame, (x - 1, y - 9), (x + 1, y + 2), color, -1)
+
+
+def _write_previous_blueprint(tmp_path, growing_maturity, *, empty=(), fingerprint="fp-gate20c"):
+    cells = []
+    for index, (row, col) in enumerate([(r, c) for r in range(6) for c in range(4)]):
+        center = tuple(int(round(v)) for v in LAYOUT.point(row, col))
+        cell = be.BlueprintCell(index=index, row=row, col=col, center=center)
+        if (row, col) in growing_maturity:
+            cell.state = "growing"
+            cell.group_id = 1
+            cell.crop = "黄色时光珀"
+            cell.maturity_at = growing_maturity[(row, col)]
+            cell.confidence = "receipt"
+        elif (row, col) in empty:
+            cell.state = "empty"
+        else:
+            cell.state = "locked"
+        cells.append(cell)
+    blueprint = be.Blueprint(cells=cells, identity=fingerprint, updated_at=NOW, source="local")
+    blueprint.save(be.blueprint_path(tmp_path, 7, fingerprint))
+    return blueprint
+
+
+def test_sow_picks_lowest_crop_ratio_bare_soil_first(env, blueprint_policy, tmp_path):
+    """4 格高 crop_ratio 伪空地（嫩芽）+ 16 格低 crop_ratio 纯裸土 → 首点必须落在纯裸土。"""
+    sprouts = GRID_20[:4]
+    bare = GRID_20[4:20]
+    frame = _frame()
+    for cell in sprouts:
+        _paint_sprout(frame, cell, radius=4)
+    # 先确认合成帧本地感知确实把 20 格都判 empty（嫩芽因体积极小被误判为空地）
+    perception_runner = FakeRunner(tmp_path / "perceive", frame)
+    blueprint, source, _elapsed = be.perceive_blueprint(
+        perception_runner, perception_runner.last_image, now=NOW,
+        log=perception_runner.log, clock=lambda: NOW)
+    assert source == "local"
+    assert len(blueprint.by_state("empty")) == 20, [
+        (c.row, c.col, c.state) for c in blueprint.cells]
+    assert len(blueprint.by_state("locked")) == 4
+
+    runner = FakeRunner(tmp_path, frame, sow_opens_seedbar=True)
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    harvested, planted = engine.run_cycle(runner.last_image)
+    assert harvested == 0
+    assert planted == 20
+    assert len(runner.clicks) == 1, "纯裸土首点即打开作物栏，无需重试"
+    first_click = runner.clicks[0]
+    bare_centers = {_cell_center(cell) for cell in bare}
+    sprout_centers = {_cell_center(cell) for cell in sprouts}
+    assert first_click in bare_centers, f"首点必须落在纯裸土，实际 {first_click}"
+    assert first_click not in sprout_centers
+    assert any("最小" in line or "纯裸土" in line or "crop" in line.lower()
+               for line in runner.logs), runner.logs
+
+
+# ================================================================ 6) 首群倒计时 → 跨群续播
+def test_sow_continues_to_next_empty_group_after_countdown_receipt(
+        env, blueprint_policy, tmp_path):
+    """第 1 个空地群命中倒计时 813s → 修正该群 growing 后继续点击第 2 群并播满 16 格。"""
+    group_a = GRID_20[:4]     # 纯裸土群（crop_ratio 最低，先被点）
+    group_b = GRID_20[4:20]   # 带微小纹理的空地群（crop_ratio 略高，次之）
+    frame = _frame()
+    for cell in group_b:
+        _paint_sprout(frame, cell, radius=3)
+    perception_runner = FakeRunner(tmp_path / "perceive", frame)
+    blueprint, _source, _elapsed = be.perceive_blueprint(
+        perception_runner, perception_runner.last_image, now=NOW,
+        log=perception_runner.log, clock=lambda: NOW)
+    assert len(blueprint.by_state("empty")) == 20
+    groups = {cell.group_id for cell in blueprint.by_state("empty")}
+    assert len(groups) == 2, f"纯裸土与带纹理空地必须是 2 个视觉群：{groups}"
+
+    runner = FakeRunner(tmp_path, frame, responses=[("growing", 813, None)],
+                        sow_opens_seedbar=False)
+    original_click = runner.click
+    click_count = {"n": 0}
+
+    def click_second_opens_seedbar(point, reference=None):
+        original_click(point, reference)
+        click_count["n"] += 1
+        if click_count["n"] == 2 and runner.phase == "sow":
+            runner.vision.seedbar = True
+            runner.seed_ready = False
+
+    runner.click = click_second_opens_seedbar
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    harvested, planted = engine.run_cycle(runner.last_image)
+    final = engine.blueprint
+
+    assert harvested == 0
+    assert planted == 16, runner.logs
+    assert len(runner.clicks) == 2, f"应先后点击 2 个空集群各一次：{runner.clicks}"
+    assert runner.clicks[0] in {_cell_center(cell) for cell in group_a}
+    assert runner.clicks[1] in {_cell_center(cell) for cell in group_b}
+    # 第 1 群整群修正为 growing(now+813) 且关闭倒计时面板
+    corrected = {(c.row, c.col): c for c in final.by_state("growing")}
+    assert runner.cleaned >= 1, "命中倒计时后必须关闭残留面板"
+    for cell in group_a:
+        assert cell in corrected
+        assert abs(corrected[cell].maturity_at - (NOW + 813)) < 1
+    # 第 2 群 16 格完成分段播种（SOW_SAFE_CHUNK=4 → 4×4）
+    sow_batches = [b for b in runner.batches if not b["harvest"]]
+    assert [b["count"] for b in sow_batches] == [4, 4, 4, 4], runner.batches
+    for cell in group_b:
+        assert cell in corrected
+        assert abs(corrected[cell].maturity_at - (NOW + 600)) < 1
+    assert any("空地点击回执命中倒计时" in line for line in runner.logs), runner.logs
+    assert any("续播" in line or "下一" in line for line in runner.logs), runner.logs
+
+
+# ================================================================ 7) 齐步收敛多数空地保护
+def test_convergence_skipped_when_empty_majority_and_kept_when_growing_majority(
+        env, blueprint_policy, tmp_path):
+    # (a) 4 株 growing（剩余 813s ≤ 15 分钟窗口）+ 16 格空地 → 空地占多数，不暂缓直接补种
+    growing_cells = GRID_20[:4]
+    empty_cells = GRID_20[4:20]
+    frame_a = _frame(orange=growing_cells)
+    _write_previous_blueprint(
+        tmp_path / "majority_empty",
+        {cell: NOW + 813 for cell in growing_cells},
+        empty=empty_cells,
+    )
+    runner_a = FakeRunner(tmp_path / "majority_empty", frame_a,
+                          responses=[("growing", 813, None)],
+                          fingerprint="fp-gate20c", sow_opens_seedbar=True)
+    engine_a = be.BlueprintEngine(runner_a, clock=lambda: NOW)
+    _harvested_a, planted_a = engine_a.run_cycle(runner_a.last_image)
+    assert planted_a == 16, runner_a.logs
+    assert any("空地占多数" in line and "跳过齐步收敛" in line
+               for line in runner_a.logs), runner_a.logs
+    assert any("触发齐步收敛" not in line for line in runner_a.logs), runner_a.logs
+    final_a = engine_a.blueprint
+    grows = {(c.row, c.col): c for c in final_a.by_state("growing")}
+    assert all(abs(grows[cell].maturity_at - (NOW + 600)) < 1 for cell in empty_cells)
+    assert all(abs(grows[cell].maturity_at - (NOW + 813)) < 1 for cell in growing_cells)
+
+    # (b) 16 株 growing（剩余 200s ≤ 15 分钟窗口）+ 4 格空地 → 保持齐步收敛，暂缓补种
+    growing_b = GRID_20[:16]
+    empty_b = GRID_20[16:20]
+    frame_b = _frame(orange=growing_b)
+    _write_previous_blueprint(
+        tmp_path / "majority_growing",
+        {cell: NOW + 200 for cell in growing_b},
+        empty=empty_b,
+        fingerprint="fp-gate20c",
+    )
+    runner_b = FakeRunner(tmp_path / "majority_growing", frame_b,
+                          responses=[("growing", 200, None)],
+                          fingerprint="fp-gate20c", sow_opens_seedbar=True)
+    engine_b = be.BlueprintEngine(runner_b, clock=lambda: NOW)
+    _harvested_b, planted_b = engine_b.run_cycle(runner_b.last_image)
+    assert planted_b == 0
+    assert [b for b in runner_b.batches if not b["harvest"]] == [], "齐步收敛不得播种"
+    assert any("触发齐步收敛" in line for line in runner_b.logs), runner_b.logs
+    final_b = engine_b.blueprint
+    assert len(final_b.by_state("growing")) == 16
+    assert len(final_b.by_state("empty")) == 4, "齐步收敛：4 格空地暂缓补种保留 empty"
+    assert all(abs(c.maturity_at - (NOW + 200)) < 1 for c in final_b.by_state("growing"))

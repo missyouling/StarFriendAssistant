@@ -911,16 +911,78 @@ class BlueprintEngine:
             return None
         return min(deadlines) - now
 
+    @staticmethod
+    def _feature_value(feature: Any, *keys: str) -> float:
+        data = feature if isinstance(feature, dict) else {}
+        for key in keys:
+            try:
+                value = data.get(key)
+                if value is not None:
+                    return float(value)
+            except (TypeError, ValueError):
+                continue
+        return 0.0
+
+    def _empty_features(self, image: Any, cells: list[BlueprintCell]) -> dict[int, dict[str, Any]]:
+        """Gate 20C-Hotfix：按当前帧重算候选空地的单格视觉特征（用于挑最像纯裸土的代表格）。"""
+        features: dict[int, dict[str, Any]] = {}
+        vision = getattr(self.runner, "vision", None)
+        if vision is None or not callable(getattr(vision, "bgr", None)):
+            return features
+        try:
+            frame = vision.bgr(image)
+        except Exception:  # noqa: BLE001 - 取帧失败按无特征（纯裸土）处理
+            return features
+        if frame is None:
+            return features
+        for cell in cells:
+            try:
+                features[cell.index] = farm_mod.plot_visual_feature(frame, cell.center)
+            except Exception:  # noqa: BLE001 - 单格异常按零特征处理
+                features[cell.index] = {}
+        return features
+
+    def _empty_group_plan(self, image: Any, empties: list[BlueprintCell]):
+        """Gate 20C-Hotfix：空地视觉群按「平均 crop_ratio → 平均 edge_density → 首格索引」排序。
+
+        每个视觉群内代表格取该群 crop_ratio 最低（其次 edge_density 最低）的格子，
+        确保优先点在最干净的纯裸土上，避开刚发芽的两叶小嫩芽（高 crop_ratio 伪空地）。
+        返回 [(avg_crop, avg_edge, rep_index, group_id, rep, group_cells)]。
+        """
+        features = self._empty_features(image, empties)
+        groups: dict[int, list[BlueprintCell]] = {}
+        for cell in empties:
+            groups.setdefault(cell.group_id, []).append(cell)
+        plans = []
+        for group_id, cells in groups.items():
+            scored = []
+            for cell in cells:
+                feature = features.get(cell.index) or {}
+                crop = max(self._feature_value(feature, "plant_fraction"),
+                           self._feature_value(feature, "crown_area_ratio"),
+                           self._feature_value(feature, "bright_fraction"),
+                           self._feature_value(feature, "red_fraction"))
+                edge = self._feature_value(feature, "edge_density")
+                scored.append((crop, edge, cell.index, cell))
+            scored.sort(key=lambda item: (item[0], item[1], item[2]))
+            count = len(scored) or 1
+            avg_crop = sum(item[0] for item in scored) / count
+            avg_edge = sum(item[1] for item in scored) / count
+            rep = scored[0][3]
+            plans.append((avg_crop, avg_edge, rep.index, group_id, rep, cells))
+        plans.sort(key=lambda item: (item[0], item[1], item[2]))
+        return plans
+
     def _open_seedbar_receipt(self, image: Any, blueprint: Blueprint,
-                              empties: list[BlueprintCell]):
+                              anchor: BlueprintCell,
+                              group_cells: list[BlueprintCell] | None = None):
         """Gate 20C：点空地后读完整点击回执（作物栏 / 收获篮 / 倒计时）全状态自适应。
 
         返回 (image, opened, outcome, response)：
           outcome == ""          → opened 表示作物栏是否已打开；
-          outcome == "growing"   → 已把该视觉群修正为 growing 并关闭残留面板，本轮不播种；
+          outcome == "growing"   → 已把该视觉群修正为 growing 并关闭残留面板；
           outcome == "harvested" → 已反手收完该视觉群成熟格（蓝图内变 empty），调用方接着播种。
         """
-        anchor = empties[0]
         response = None
         for attempt in range(2):
             try:
@@ -942,8 +1004,9 @@ class BlueprintEngine:
             if state == "empty" or self._seedbar_open(
                     response if response is not None else image):
                 return (response if response is not None else image), True, "", response
-            related = [cell for cell in empties if cell.group_id == anchor.group_id] \
-                or [anchor]
+            related = list(group_cells) if group_cells else [
+                cell for cell in blueprint.by_state("empty")
+                if cell.group_id == anchor.group_id] or [anchor]
             if state == "mature":
                 now = self._now()
                 for cell in related:
@@ -968,7 +1031,7 @@ class BlueprintEngine:
                     else f"{int(remaining)} 秒"
                 self._say(f"空地点击回执命中倒计时：第 {anchor.index + 1} 格实际未成熟，"
                           f"该视觉群 {len(related)} 格修正为未成熟（剩余 {remaining_text}），"
-                          f"本轮不播种。")
+                          f"已关闭倒计时面板。")
                 self._close_panel(response if response is not None else image)
                 return image, False, "growing", response
             # 未确认回执：间隔 0.5 秒最多重试 1 次
@@ -998,29 +1061,64 @@ class BlueprintEngine:
         window_minutes = self._convergence_minutes()
         wait_seconds = self._convergence_wait(growing, now)
         if (window_minutes > 0 and wait_seconds is not None
-                and 0 < wait_seconds <= window_minutes * 60
-                and len(empties) < unlocked):
-            self._say(f"触发齐步收敛：剩余批次将在 {int(wait_seconds)} 秒后成熟"
-                      f"（≤{window_minutes} 分钟），本次暂不零散补种，待整盘成熟后统一满种 {unlocked} 块。")
-            return image
+                and 0 < wait_seconds <= window_minutes * 60):
+            # Gate 20C-Hotfix：仅当空地是少数派（等待大部队成熟）时才齐步收敛；
+            # 空地占多数（如 16 块空地 vs 4 株刚种小苗）必须直接补满，不能整轮弃种。
+            if len(all_empties) < len(growing) and len(empties) < unlocked:
+                self._say(f"触发齐步收敛：剩余批次将在 {int(wait_seconds)} 秒后成熟"
+                          f"（≤{window_minutes} 分钟），本次暂不零散补种，待整盘成熟后统一满种 {unlocked} 块。")
+                return image
+            if len(growing) and len(all_empties) >= len(growing):
+                self._say(f"空地占多数（空地 {len(all_empties)} ≥ 未成熟 {len(growing)}），"
+                          f"跳过齐步收敛直接补种。")
         image = self._fresh(image)
         opened = self._seedbar_open(image)
+        tried_groups: set[int] = set()
         if not opened:
-            image, opened, outcome, _response = self._open_seedbar_receipt(
-                image, blueprint, empties)
-            if outcome == "growing":
-                return image
-            if outcome == "harvested":
-                if _recovered:
+            for attempt in range(3):
+                remaining = [cell for cell in blueprint.by_state("empty")
+                             if allowed is None or cell.index in allowed]
+                if not remaining:
                     return image
-                # 收完最后 1 格：作物栏已自动打开则直接播；未弹则允许再点 1 次空地重试
-                next_scope = None if only_cells is None else [
-                    cell for cell in only_cells if cell.state == "empty"]
-                return self.sow_empty(image, blueprint, only_cells=next_scope,
-                                      _recovered=True)
+                plans = [item for item in self._empty_group_plan(image, remaining)
+                         if item[3] not in tried_groups]
+                if not plans:
+                    break
+                avg_crop, _avg_edge, _rep_index, group_id, rep, group_cells = plans[0]
+                tried_groups.add(group_id)
+                self._say(f"空地选点：优先点击第 {rep.index + 1} 格（视觉群 {group_id}，"
+                          f"视觉群平均 crop_ratio={avg_crop:.3f}，最接近纯裸土）。")
+                image, opened, outcome, _response = self._open_seedbar_receipt(
+                    image, blueprint, rep, group_cells)
+                if opened:
+                    break
+                if outcome == "harvested":
+                    if _recovered:
+                        return image
+                    # 收完最后 1 格：作物栏已自动打开则直接播；未弹则允许再点 1 次空地重试
+                    next_scope = None if only_cells is None else [
+                        cell for cell in only_cells if cell.state == "empty"]
+                    return self.sow_empty(image, blueprint, only_cells=next_scope,
+                                          _recovered=True)
+                if outcome == "growing":
+                    remaining_after = [cell for cell in blueprint.by_state("empty")
+                                       if allowed is None or cell.index in allowed]
+                    if remaining_after and attempt < 2:
+                        self._say(f"该视觉群已修正为未成熟，继续尝试下一 empty 视觉群续播"
+                                  f"（剩余空地 {len(remaining_after)} 格）。")
+                        image = self._fresh(image)
+                        continue
+                    self._say("所有候选空地视觉群已修正为未成熟或达到 3 群尝试上限，本轮不播种。")
+                    return image
+                break
             if not opened:
                 self._say("未确认作物栏已打开，本轮不播种。")
                 return image
+        # 修正倒计时群后重新统计真正剩余的空地（跨群续播时只播未被修正的格子）
+        empties = [cell for cell in blueprint.by_state("empty")
+                   if allowed is None or cell.index in allowed]
+        if not empties:
+            return image
         pos, image = self._seed_position(image)
         if pos is None:
             return image
