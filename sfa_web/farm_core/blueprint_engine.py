@@ -697,6 +697,9 @@ class BlueprintEngine:
         self._recent_harvested = 0
         self._harvest_panel_open = False
         self.max_taps: int | None = None
+        # Gate 20D-Hotfix：最大花冠 1 击探针状态
+        self._harvest_confirmed = False
+        self._receipt_groups: set[int] = set()
 
     # ---------------------------------------------------------------- 工具
     def _now(self) -> float:
@@ -783,11 +786,17 @@ class BlueprintEngine:
         now = self._now()
         self._recent_harvested = 0
         self._harvest_panel_open = False
+        self._harvest_confirmed = False
+        self._receipt_groups = set()
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
         if blueprint.by_state("mature"):
             image = self.harvest_mature(image, blueprint)
+        # Gate 20D-Hotfix：Stage 2 未确认收获（无成熟候选或成熟候选点击未命中收获篮）时，
+        # 无论持久化蓝图里 growing 是否已有未来 maturity_at，都必须做 1 次最大花冠探针。
+        if not self._harvest_panel_open and not self._harvest_confirmed:
+            image = self._probe_largest_crown_for_harvest(image, blueprint)
         # Gate 20D：收获篮未关闭（硬上限/画面无变化/异常）时绝不切去播种
         if not self._harvest_panel_open:
             if blueprint.by_state("empty"):
@@ -818,6 +827,23 @@ class BlueprintEngine:
                 pass
         unlocked = sum(1 for cell in blueprint.cells if cell.state != "locked")
         return max(1, unlocked)
+
+    def _crown_representative(self, image: Any, cells: list[BlueprintCell]) -> BlueprintCell:
+        """Gate 20D-Hotfix：视觉群代表格优先选 (crown_area_ratio, crop_ratio) 最高的格子。"""
+        if len(cells) <= 1:
+            return cells[0]
+        features = self._empty_features(image, cells)
+
+        def score(cell: BlueprintCell):
+            feature = features.get(cell.index) or {}
+            crown = self._feature_value(feature, "crown_area_ratio")
+            crop = max(crown, self._feature_value(feature, "plant_fraction"),
+                       self._feature_value(feature, "bright_fraction"),
+                       self._feature_value(feature, "red_fraction"))
+            edge = self._feature_value(feature, "edge_density")
+            return (crown, crop, edge, -cell.index)
+
+        return max(cells, key=score)
 
     def _clear_expired_maturity(self, blueprint: Blueprint) -> int:
         """Gate 20B-Hotfix：把 growing 格里 maturity_at <= now 的过期僵尸值清空。"""
@@ -856,7 +882,7 @@ class BlueprintEngine:
             targets = [cell for cell in mature_all if cell.group_id == group_id]
             if not targets:
                 continue
-            rep = targets[0]
+            rep = self._crown_representative(image, targets)
             if confirmed is not None and group_id == groups[0]:
                 response, basket = confirmed
                 state = "mature"
@@ -866,6 +892,7 @@ class BlueprintEngine:
                 state, response, basket = self._read_response()
             now = self._now()
             if state == "mature":
+                self._harvest_confirmed = True
                 point = self.runner.safe_batch_harvest_point(response, basket)
                 if point is None:
                     self._say("未确认底部收获篮安全坐标，跳过批量收获，避免误触铲除确认。")
@@ -891,6 +918,7 @@ class BlueprintEngine:
                     cell.confidence = "receipt"
                     corrected += 1
                 remaining_text = "未知" if remaining is None else f"{int(remaining)} 秒"
+                self._receipt_groups.add(group_id)
                 self._say(f"成熟校验命中倒计时面板：第 {rep.index + 1} 格实际未成熟，"
                           f"该群 {corrected} 格修正为未成熟（剩余 {remaining_text}），不误收获。")
                 self._close_panel(response)
@@ -984,6 +1012,101 @@ class BlueprintEngine:
                   f"重新感知 未解锁 {counts['locked']} / 成熟 {counts['mature']} / "
                   f"未成熟 {counts['growing']} / 空地 {counts['empty']}"
                   f"（耗时 {elapsed_ms:.0f} ms）。")
+
+    # ------------------------------------------------ Stage 2 兜底：全盘最大花冠 1 击探针
+    def _probe_largest_crown_for_harvest(self, image: Any,
+                                         blueprint: Blueprint) -> Any:
+        """Gate 20D-Hotfix：颜色无关的全盘最大花冠 1 击探针。
+
+        Stage 2 未确认收获时（无成熟候选 / 成熟候选点击未命中收获篮），即使持久化蓝图里
+        所有 growing 都带未来 maturity_at，也必须按当前帧重算特征、点击全盘最大花冠格 1 次：
+          命中收获篮 → 走 _harvest_until_panel_closes 把全盘成熟花一把收光并刷新蓝图；
+          命中倒计时 → 回填该视觉群 maturity_at 并关闭面板；
+          未确认     → 忽略，若次大花冠属于不同视觉群最多顺延试 1 次。
+        """
+        cells = [cell for cell in blueprint.cells if cell.state != "locked"]
+        if not cells:
+            return image
+        features = self._empty_features(image, cells)
+        candidates = []
+        for cell in cells:
+            feature = features.get(cell.index) or {}
+            crown = self._feature_value(feature, "crown_area_ratio")
+            crop = max(crown, self._feature_value(feature, "plant_fraction"),
+                       self._feature_value(feature, "bright_fraction"),
+                       self._feature_value(feature, "red_fraction"))
+            if crop <= 0.08:
+                continue
+            if cell.group_id in self._receipt_groups:
+                continue  # 本轮 Stage 2 刚用真实回执修正过的群不再重复点击
+            edge = self._feature_value(feature, "edge_density")
+            candidates.append((crown, crop, edge, cell))
+        if not candidates:
+            return image
+        candidates.sort(key=lambda item: (item[0], item[1], item[2], -item[3].index),
+                        reverse=True)
+        tried_groups = set(self._receipt_groups)
+        for attempt in range(2):
+            pick = next((item for item in candidates
+                         if item[3].group_id not in tried_groups), None)
+            if pick is None:
+                break
+            _crown, _crop, _edge, cell = pick
+            tried_groups.add(cell.group_id)
+            self.runner.phase = "inspect"
+            response = None
+            try:
+                self._click(cell.center)
+                state, response, basket = self._read_response()
+            except Exception as exc:  # noqa: BLE001 - 探针异常不阻塞主流程
+                self._say(f"最大花冠探针点击失败（忽略）：{type(exc).__name__}: {exc}")
+                return image
+            if state == "mature":
+                self._harvest_confirmed = True
+                point = self.runner.safe_batch_harvest_point(response, basket)
+                if point is None:
+                    self._harvest_panel_open = True
+                    self._say("最大花冠探针命中收获篮但未确认底部安全坐标，本轮不切播种。")
+                    return response
+                max_taps = self._max_taps(blueprint)
+                total, closed, reason = self._harvest_until_panel_closes(point, max_taps)
+                self.harvested += total
+                if not closed:
+                    self._harvest_panel_open = True
+                    self._say(f"最大花冠探针命中收获篮，但收获篮在 {total} 次触摸后仍未关闭"
+                              f"（{reason}），安全退出本轮收获，不切播种。")
+                    return response
+                self._recent_harvested = total
+                self._say(f"最大花冠探针命中收获篮：第 {cell.index + 1} 格为全盘最大花冠"
+                          f"（crown={_crown:.3f}），全盘收获 {total} 次（收获篮已自动关闭）。")
+                self._sync_after_harvest(response, blueprint, total)
+                return response
+            if state == "growing":
+                now = self._now()
+                remaining = self._last_remaining()
+                maturity = (now + remaining if remaining is not None
+                            else now + self._default_minutes() * 60)
+                related = [item for item in blueprint.cells
+                           if item.group_id == cell.group_id
+                           and item.state in ("growing", "empty")]
+                if not related:
+                    related = [cell]
+                for item in related:
+                    item.state = "growing"
+                    item.maturity_at = maturity
+                    item.confidence = "receipt"
+                remaining_text = "未知（按作物周期估算）" if remaining is None                     else f"{int(remaining)} 秒"
+                self._say(f"最大花冠探针命中倒计时：第 {cell.index + 1} 格（全盘最大花冠"
+                          f" crown={_crown:.3f}）实际未成熟，剩余 {remaining_text}，"
+                          f"已回填该群 {len(related)} 格并关闭面板。")
+                self._close_panel(response if response is not None else image)
+                return response
+            self._say(f"最大花冠探针第 {attempt + 1} 次未确认回执（state={state}），忽略。")
+            try:
+                self._close_panel(response if response is not None else image)
+            except Exception:  # noqa: BLE001
+                pass
+        return image
 
     # ---------------------------------------------------------------- Stage 3：播种
     def _convergence_wait(self, growing: list[BlueprintCell], now: float) -> float | None:
@@ -1298,7 +1421,8 @@ class BlueprintEngine:
                 groups.append(cell.group_id)
         probed = 0
         for group_id in groups[:MAX_PROBE_GROUPS]:
-            rep = next(cell for cell in unknown if cell.group_id == group_id)
+            group_unknown = [cell for cell in unknown if cell.group_id == group_id]
+            rep = self._crown_representative(image, group_unknown)
             self.runner.phase = "inspect"
             response = None
             try:

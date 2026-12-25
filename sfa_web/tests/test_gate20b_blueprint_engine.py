@@ -374,7 +374,8 @@ def test_growing_plus_empty_sows_when_remaining_beyond_window(env, blueprint_pol
     _seed_previous_blueprint(tmp_path, {c: NOW + 3600 for c in growing})
     states = {**{c: "growing" for c in growing}, **{c: "empty" for c in empties}}
     runner = FakeRunner(tmp_path, _frame(states), empty_cells=empties,
-                        sow_close_after=4)
+                        sow_close_after=4,
+                        responses=[("growing", 3600, None)])  # Gate 20D-H: 最大花冠探针实测
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (0, 4), "剩余 > 15 分钟应立即补种空地"
     assert [b["count"] for b in runner.batches if not b["harvest"]] == [4]
@@ -392,11 +393,15 @@ def test_growing_plus_empty_defers_sow_within_convergence_window(env, blueprint_
     empties = GRID_20[16:20]
     _seed_previous_blueprint(tmp_path, {c: NOW + 600 for c in growing})
     states = {**{c: "growing" for c in growing}, **{c: "empty" for c in empties}}
-    runner = FakeRunner(tmp_path, _frame(states), empty_cells=empties)
+    runner = FakeRunner(tmp_path, _frame(states), empty_cells=empties,
+                        responses=[("growing", 600, None)])  # Gate 20D-H: 最大花冠探针实测
     engine, (harvested, planted) = _run(runner)
     assert (harvested, planted) == (0, 0), "剩余 ≤ 15 分钟必须齐步收敛、暂不补种"
     assert any("[蓝图引擎] 触发齐步收敛" in line for line in runner.logs), runner.logs
-    assert not runner.batches and runner.clicks == []
+    # Gate 20D-Hotfix：即使已继承 future maturity，仍强制 1 次最大花冠探针（不播种、不批量）
+    assert not runner.batches and len(runner.clicks) == 1
+    assert runner.clicks[0] in {LAYOUT.point(*cell) for cell in growing}
+    assert any("最大花冠探针命中倒计时" in line for line in runner.logs), runner.logs
     blueprint = engine.blueprint
     assert len(blueprint.by_state("empty")) == 4
     assert all(c.maturity_at == NOW + 600 for c in blueprint.by_state("growing"))
@@ -574,12 +579,13 @@ def test_blueprint_persisted_and_inherited_next_round(env, blueprint_policy, tmp
     assert all(c.maturity_at == NOW + 1800
                for c in engine1.blueprint.by_state("growing"))
 
-    # 第 2 轮（100 秒后）：继承未过期倒计时，不再重复点击读秒
-    second = FakeRunner(tmp_path, frame, responses=[])
+    # 第 2 轮（100 秒后）：Gate 20D-Hotfix 起即使已继承未来倒计时，仍必须做 1 次最大花冠探针
+    # （防止上一轮过时/误标的 growing 倒计时静默压制真实成熟花），实测剩余 1700s 与继承值一致
+    second = FakeRunner(tmp_path, frame, responses=[("growing", 1700, None)])
     engine2, (harvested, planted) = _run(second, now=NOW + 100)
     assert (harvested, planted) == (0, 0)
-    assert second.clicks == [], "已继承的幼苗群不得再次点击读秒"
-    assert second.cleaned == 0
+    assert len(second.clicks) == 1, "继承后仍必须执行 1 次最大花冠探针"
+    assert second.cleaned >= 1
     assert all(c.maturity_at == NOW + 1800
                for c in engine2.blueprint.by_state("growing"))
     assert second.observed_maturity_at == NOW + 1800

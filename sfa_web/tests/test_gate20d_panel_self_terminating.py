@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 from collections import deque
 from pathlib import Path
@@ -357,3 +358,119 @@ def test_web_log_cursor_and_frontend_dedupe_contract(tmp_path):
     assert js.count("setInterval(pollLogs") == 1
     assert js.count("addEventListener('DOMContentLoaded'") == 1
     assert "EventSource" not in js
+
+
+# ================================================================ Gate 20D-Hotfix
+PINK = (150, 200, 220)
+
+
+def _draw_pink_bloom(frame, cell, radius):
+    """颜色无关最大花冠：高饱和粉紫大/小花（crown_area 明显但 flower<0.55 → 本地判 growing）。"""
+    x, y = LAYOUT.point(*cell)
+    cv2.circle(frame, (x, y - 10), radius, _hsv_bgr(*PINK), -1)
+
+
+def _pink_frame(big_cells=(), bud_cells=(), big_radius=11, bud_radius=8):
+    frame = np.zeros((1920, 852, 3), np.uint8)
+    frame[:, :] = _hsv_bgr(*SOIL)
+    for cell in LOCKED_4:
+        x, y = LAYOUT.point(*cell)
+        frame[y - 34:y + 12, x - 22:x + 22] = _hsv_bgr(*GRASS)
+    for cell in bud_cells:
+        _draw_pink_bloom(frame, cell, bud_radius)
+    for cell in big_cells:
+        _draw_pink_bloom(frame, cell, big_radius)
+    return frame
+
+
+def _seed_growing_blueprint(tmp_path, maturity, *, identity="fp-gate20d"):
+    cells = []
+    for index, (row, col) in enumerate([(r, c) for r in range(6) for c in range(4)]):
+        center = tuple(int(round(v)) for v in LAYOUT.point(row, col))
+        cell = be.BlueprintCell(index=index, row=row, col=col, center=center)
+        if (row, col) in GRID_20:
+            cell.state = "growing"
+            cell.group_id = 1
+            cell.crop = "粉色初心蕊"
+            cell.maturity_at = maturity
+            cell.confidence = "receipt"
+        else:
+            cell.state = "locked"
+        cells.append(cell)
+    blueprint = be.Blueprint(cells=cells, identity=identity, updated_at=NOW, source="local")
+    blueprint.save(be.blueprint_path(tmp_path, 7, identity))
+    return blueprint
+
+
+def test_color_agnostic_largest_crown_probe_hits_basket_despite_future_maturity(
+        env, blueprint_policy, tmp_path):
+    """6 朵高 crown 成熟粉花 + 14 朵低 crown 粉花苞：即使蓝图 growing 全是未来 219s，
+    仍必须点击最大花冠格，命中收获篮后一把收清 6 朵。"""
+    big = GRID_20[:6]
+    buds = GRID_20[6:20]
+    frame = _pink_frame(big, buds)
+    # 上一轮误标：全部 growing 且带未来 maturity_at=NOW+219
+    _seed_growing_blueprint(tmp_path, NOW + 219)
+
+    runner = FakeRunner(
+        tmp_path, frame,
+        responses=[("mature", None, (450, 1700))],
+        harvest_close_after=6, harvest_cells=big,
+    )
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    harvested, planted = engine.run_cycle(runner.last_image)
+    blueprint = engine.blueprint
+
+    # 感知初稿全部为 growing（颜色无关：成熟粉花不靠颜色阈值）
+    assert any("成熟 0" in line for line in runner.logs), runner.logs
+    # 必须仍执行最大花冠探针并点中 6 朵大粉花之一
+    assert len(runner.clicks) >= 1
+    first_click = runner.clicks[0]
+    big_centers = {LAYOUT.point(*cell) for cell in big}
+    assert first_click in big_centers, f"首次探针必须落在最大花冠格，实际 {first_click}"
+    # 命中收获篮 → 一把收清 6 朵
+    harvest = [b for b in runner.batches if b["harvest"]]
+    assert sum(b["count"] for b in harvest) == 6, runner.batches
+    assert harvested == 6
+    assert any("最大花冠探针命中收获篮" in line for line in runner.logs), runner.logs
+    assert any("收获篮已自动关闭" in line for line in runner.logs), runner.logs
+    # 6 格收后变空（齐步收敛 6<14 且剩余 219s≤15 分钟，暂缓补种），14 花苞保留倒计时
+    assert len(blueprint.by_state("mature")) == 0
+    assert len(blueprint.by_state("empty")) == 6
+    growing = blueprint.by_state("growing")
+    assert {(c.row, c.col) for c in growing} == set(buds)
+    assert all(abs(c.maturity_at - (NOW + 219)) < 1 for c in growing)
+
+
+def test_truly_unripe_garden_takes_one_probe_countdown_then_stops(
+        env, blueprint_policy, tmp_path):
+    """20 格全是未熟粉色花苞：只点 1 次最大花冠格拿 219s 倒计时，关面板，不误收不反复抽检。"""
+    frame = _pink_frame((), GRID_20)
+    runner = FakeRunner(tmp_path, frame, responses=[("growing", 219, None)])
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    harvested, planted = engine.run_cycle(runner.last_image)
+    blueprint = engine.blueprint
+
+    assert (harvested, planted) == (0, 0)
+    assert len(runner.clicks) == 1, f"全未熟只允许 1 次最大花冠探针：{runner.clicks}"
+    assert runner.batches == []
+    assert runner.cleaned >= 1, "命中倒计时后必须关闭面板"
+    assert any("最大花冠探针命中倒计时" in line for line in runner.logs), runner.logs
+    growing = blueprint.by_state("growing")
+    assert len(growing) == 20
+    assert all(abs(c.maturity_at - (NOW + 219)) < 1 for c in growing)
+    assert runner.observed_maturity_at is not None
+    assert abs(runner.observed_maturity_at - (NOW + 219)) < 1
+    # Stage 4 不再重复抽查（倒计时已知）
+    inspect_clicks = _inspect_clicks(runner)
+    assert len(inspect_clicks) == 1, "只应有探针这 1 次点击，无 Stage 4 重复抽检"
+
+
+def test_logs_js_template_has_non_empty_version_query(client, helpers):
+    helpers.register(client, "g20dh-logs@example.com")
+    html = client.get("/app/logs").text
+    match = re.search(r'<script src="/static/logs\.js\?v=([^"]+)"', html)
+    assert match is not None, f"logs.js 引用缺少 ?v= 版本参数：{html[-400:]}"
+    version = match.group(1)
+    assert version.strip() not in ("", "{{ asset_ver }}")
+    assert "20d2" in version or len(version) >= 6

@@ -496,21 +496,22 @@ def test_idle_fuse_and_blueprint_expired_timestamps_cleared(env, blueprint_polic
         cells.append(cell)
     be.Blueprint(cells=cells, identity="fp-hotfix", updated_at=NOW).save(
         be.blueprint_path(tmp_path, 7, "fp-hotfix"))
-    # 16 橙花苞（先查，回执未确认倒计时 → 保留过期值） + 4 未知粉花（第二轮读秒 480s）
+    # Gate 20D-Hotfix：Stage 2 无成熟候选时先做 1 次最大花冠探针（橙花苞 crown 最高）
+    # 探针命中倒计时 480s 回填橙花苞群；过期粉花在 Stage 4 未获倒计时后由过期清理置空
     orange = GRID_20[:16]
     pink = GRID_20[16:20]
     frame = _frame(orange=orange, pink=pink)
     fresh = FakeRunner(tmp_path, frame, responses=[
-        ("empty", None, None),
         ("growing", 480, None),
+        ("empty", None, None),
     ])
     engine = be.BlueprintEngine(fresh, clock=lambda: NOW)
     engine.run_cycle(fresh.last_image)
     blueprint = engine.blueprint
     cell_states = {(c.row, c.col): c for c in blueprint.by_state("growing")}
-    # 过期的 16 格不再保留 -20355s 僵尸值，统一清空（下一轮重新读取）
-    assert all(cell_states[cell].maturity_at is None for cell in orange)
-    assert all(abs(cell_states[cell].maturity_at - (NOW + 480)) < 1 for cell in pink)
+    # 探针实测 480s 覆盖僵尸值；另一群未获倒计时仍带 -20355s → 过期清理置空
+    assert all(abs(cell_states[cell].maturity_at - (NOW + 480)) < 1 for cell in orange)
+    assert all(cell_states[cell].maturity_at is None for cell in pink)
     assert fresh.observed_maturity_at == pytest.approx(NOW + 480, abs=2)
     assert all(value is None or value > NOW
                for value in (c.maturity_at for c in blueprint.by_state("growing")))
