@@ -5,7 +5,7 @@
   function $(id) { return document.getElementById(id); }
 
   var STEP_COUNT = 5;
-  var state = { mode: 'usb', info: null, running: false, logs: [], lastErrorKind: '' };
+  var state = { mode: 'usb', info: null, running: false, logs: [], lastErrorKind: '', lastRun: null };
 
   /* ---------------------------------------------------------------- 主题（跟随系统 + 手动切换） */
   function applyTheme(theme) {
@@ -159,6 +159,7 @@
       (res.hap_path ? '\n安装包：' + res.hap_path : '') +
       (res.sha256 ? '\nSHA256：' + res.sha256 : '');
     $('btnOpenDownloads').hidden = false;
+    $('btnResultDiagnostics').hidden = true;
     $('btnRetry').hidden = true;
     $('btnCloseApp').hidden = false;
     $('runTitle').textContent = '安装完成';
@@ -177,8 +178,12 @@
     else if (err.kind === 'checksum') { title = '安装包校验失败'; }
     else if (err.kind === 'udid') { title = '读取手机 UDID 失败'; }
     $('resultTitle').textContent = title;
-    $('resultMsg').textContent = err.message || '未知错误';
+    var msg = err.message || '未知错误';
+    // Gate 19A-Installer-Hotfix：完整透出 hdc stdout/stderr + 鸿蒙错误码中文排查提示
+    if (err.hint && msg.indexOf('排查建议') < 0) { msg += '\n排查建议：' + err.hint; }
+    $('resultMsg').textContent = msg;
     $('btnOpenDownloads').hidden = true;
+    $('btnResultDiagnostics').hidden = false;
     $('btnRetry').hidden = false;
     $('btnCloseApp').hidden = false;
     $('runActions').hidden = false;
@@ -283,6 +288,28 @@
   }
 
   /* ---------------------------------------------------------------- 开始安装 */
+  function launchInstall(mode, address, code) {
+    $('btnStart').disabled = true;
+    call('StartInstall', mode, address, code).then(function () {
+      state.running = true;
+      showRunView();
+      $('btnStart').disabled = false;
+    }).catch(function (err) {
+      state.running = false;
+      $('btnStart').disabled = false;
+      var msg = String((err && err.message) || err || '启动失败');
+      if ($('runView') && !$('runView').hidden) {
+        handleError({ step: 5, kind: 'install', message: msg });
+        return;
+      }
+      if (msg.indexOf('接入码') >= 0) {
+        $('codeInput').classList.add('invalid');
+        $('codeInput').focus();
+      }
+      setHint('codeHint', msg, 'err');
+    });
+  }
+
   function startInstall() {
     if (state.running) { return; }
     var code = String($('codeInput').value || '').trim();
@@ -293,23 +320,25 @@
       return;
     }
     $('codeInput').classList.remove('invalid');
-    $('btnStart').disabled = true;
     resetRunUi();
     setHint('codeHint', '', '');
-    call('StartInstall', state.mode, currentAddress(), code).then(function () {
-      state.running = true;
+    var mode = state.mode;
+    var address = currentAddress();
+    state.lastRun = { mode: mode, address: address, code: code };
+    launchInstall(mode, address, code);
+  }
+
+  function retryInstall() {
+    // Gate 19A-Installer-Hotfix：第 5 步安装失败后「重试」直接复用已校验本地 .hap，
+    // 跳过重新签发与重新下载，几秒内完成「重连 hdc → 侧载安装」。
+    var last = state.lastRun;
+    if (state.lastErrorKind === 'install' && last && last.code) {
+      resetRunUi();
       showRunView();
-      $('btnStart').disabled = false;
-    }).catch(function (err) {
-      state.running = false;
-      $('btnStart').disabled = false;
-      var msg = String((err && err.message) || err || '启动失败');
-      if (msg.indexOf('接入码') >= 0) {
-        $('codeInput').classList.add('invalid');
-        $('codeInput').focus();
-      }
-      setHint('codeHint', msg, 'err');
-    });
+      launchInstall(last.mode, last.address, last.code);
+      return true;
+    }
+    return false;
   }
 
   /* ---------------------------------------------------------------- 初始化与事件绑定 */
@@ -334,6 +363,7 @@
     if ($('btnRetry')) {
       $('btnRetry').addEventListener('click', function () {
         state.running = false;
+        if (retryInstall()) { return; }
         showSetupView();
         if (state.lastErrorKind === 'unauthorized') {
           $('codeInput').classList.add('invalid');
@@ -356,11 +386,12 @@
         });
       });
     }
-    if ($('btnDiagnostics')) {
-      $('btnDiagnostics').addEventListener('click', function () {
+    function bindCopyDiagnostics(buttonId) {
+      var btn = $(buttonId);
+      if (!btn) { return; }
+      btn.addEventListener('click', function () {
         call('CopyDiagnostics').then(function (text) {
           return copyText(String(text || '')).then(function () {
-            var btn = $('btnDiagnostics');
             var old = btn.textContent;
             btn.textContent = '已复制诊断日志';
             setTimeout(function () { btn.textContent = old; }, 1800);
@@ -370,6 +401,8 @@
         });
       });
     }
+    bindCopyDiagnostics('btnDiagnostics');
+    bindCopyDiagnostics('btnResultDiagnostics');
     if ($('advToggle')) {
       $('advToggle').addEventListener('click', function () {
         $('advPanel').hidden = !$('advPanel').hidden;
@@ -387,7 +420,7 @@
     }
     call('GetInfo').then(function (info) {
       state.info = info || {};
-      if ($('versionText')) { $('versionText').textContent = 'v' + (info.version || '1.0.0'); }
+      if ($('versionText')) { $('versionText').textContent = 'v' + (info.version || '1.0.1'); }
       if (info.helper_code) { $('codeInput').value = info.helper_code; }
       if (info.code_from_filename) {
         $('codeBadge').hidden = false;

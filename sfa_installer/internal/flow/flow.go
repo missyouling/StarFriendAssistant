@@ -3,8 +3,12 @@ package flow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,7 +23,9 @@ const TotalSteps = 5
 // Device 抽象 hdc 设备操作（测试可替换）。
 type Device interface {
 	PrepareDevice(ctx context.Context, mode, address string) (*hdc.DeviceInfo, error)
+	Reconnect(ctx context.Context, mode, target string) error
 	Install(ctx context.Context, target, hapPath string) (string, error)
+	InstallRobust(ctx context.Context, target, hapPath string, log func(string)) (string, error)
 }
 
 // Backend 抽象安装助手 HTTP API（*api.Client 满足）。
@@ -76,6 +82,7 @@ type UserError struct {
 	Step    int
 	Kind    string // udid / unauthorized / need_confirm / submit / timeout / failed / download / checksum / install
 	Message string
+	Hint    string // 中文排查建议（由 hdc 错误码/关键字翻译而来）
 	Cause   error
 }
 
@@ -129,6 +136,7 @@ func Run(ctx context.Context, device Device, backend Backend, obs Observer, opts
 	}
 	info, err := device.PrepareDevice(ctx, opts.Mode, opts.Address)
 	if err != nil {
+		log("读取 UDID 失败（hdc 完整输出）：" + err.Error())
 		return nil, userError(1, "udid", readableUDIDError(opts.Mode, err), err)
 	}
 	log("已读取到 64 位 UDID：" + info.UDID)
@@ -232,59 +240,83 @@ func Run(ctx context.Context, device Device, backend Backend, obs Observer, opts
 	progress(Progress{Step: 4, Phase: "download", Title: "下载专属安装包并校验 SHA256",
 		Message: "正在下载…", Percent: 70, Status: "running"})
 	var downloaded *api.DownloadResult
-	var dlErr error
-	for attempt := 1; attempt <= opts.DownloadTries; attempt++ {
-		lastPercent := -1
-		downloaded, dlErr = backend.DownloadHAP(ctx, code, requestID, destDir, info.UDID,
-			signed.SHA256, func(done, total int64) {
-				if total <= 0 {
-					return
-				}
-				percent := 70 + int(done*20/total)
-				if percent != lastPercent {
-					lastPercent = percent
-					progress(Progress{Step: 4, Phase: "download",
-						Title: "下载专属安装包并校验 SHA256",
-						Message: fmt.Sprintf("已下载 %d%%", done*100/total),
-						Percent: percent, Status: "running"})
-				}
-			})
-		if dlErr == nil {
-			break
+	localPath := filepath.Join(destDir, api.HapFilename(info.UDID))
+	if sum, size, cacheErr := localHapMatches(localPath, signed.SHA256); cacheErr == nil {
+		// Gate 19A-Installer-Hotfix：第 5 步失败重试时，本地已存在且 SHA256 与本次签发一致的
+		// 安装包直接复用，跳过重新下载（几秒内即可重测）。
+		downloaded = &api.DownloadResult{Path: localPath, SHA256: sum, Size: size}
+		log(fmt.Sprintf("检测到本地已校验一致的安装包，跳过重新下载：%s（%d 字节，SHA256 %s）",
+			localPath, size, shortSum(sum)))
+		progress(Progress{Step: 4, Phase: "download", Title: "下载专属安装包并校验 SHA256",
+			Message: "复用本地已校验安装包", Percent: 90, Status: "done"})
+	} else {
+		var dlErr error
+		for attempt := 1; attempt <= opts.DownloadTries; attempt++ {
+			lastPercent := -1
+			downloaded, dlErr = backend.DownloadHAP(ctx, code, requestID, destDir, info.UDID,
+				signed.SHA256, func(done, total int64) {
+					if total <= 0 {
+						return
+					}
+					percent := 70 + int(done*20/total)
+					if percent != lastPercent {
+						lastPercent = percent
+						progress(Progress{Step: 4, Phase: "download",
+							Title: "下载专属安装包并校验 SHA256",
+							Message: fmt.Sprintf("已下载 %d%%", done*100/total),
+							Percent: percent, Status: "running"})
+					}
+				})
+			if dlErr == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				return nil, userError(4, "canceled", "已取消", ctx.Err())
+			}
+			if api.IsChecksum(dlErr) && attempt < opts.DownloadTries {
+				log("安装包 SHA256 校验不一致，正在重新下载（第 " + fmt.Sprint(attempt+1) + " 次）…")
+				continue
+			}
+			kind := "download"
+			msg := "下载失败：" + dlErr.Error()
+			if api.IsChecksum(dlErr) {
+				kind = "checksum"
+				msg = "安装包 SHA256 校验失败，已中止安装：" + dlErr.Error()
+			}
+			return nil, userError(4, kind, msg, dlErr)
 		}
-		if ctx.Err() != nil {
-			return nil, userError(4, "canceled", "已取消", ctx.Err())
-		}
-		if api.IsChecksum(dlErr) && attempt < opts.DownloadTries {
-			log("安装包 SHA256 校验不一致，正在重新下载（第 " + fmt.Sprint(attempt+1) + " 次）…")
-			continue
-		}
-		kind := "download"
-		msg := "下载失败：" + dlErr.Error()
-		if api.IsChecksum(dlErr) {
-			kind = "checksum"
-			msg = "安装包 SHA256 校验失败，已中止安装：" + dlErr.Error()
-		}
-		return nil, userError(4, kind, msg, dlErr)
+		log(fmt.Sprintf("安装包已下载并校验通过：%s（%d 字节）", downloaded.Path, downloaded.Size))
+		progress(Progress{Step: 4, Phase: "download", Title: "下载专属安装包并校验 SHA256",
+			Message: "SHA256 校验通过", Percent: 90, Status: "done"})
 	}
-	log(fmt.Sprintf("安装包已下载并校验通过：%s（%d 字节）", downloaded.Path, downloaded.Size))
-	progress(Progress{Step: 4, Phase: "download", Title: "下载专属安装包并校验 SHA256",
-		Message: "SHA256 校验通过", Percent: 90, Status: "done"})
 
 	// ---------------- 第 5 步：侧载安装
 	progress(Progress{Step: 5, Phase: "install", Title: "自动侧载安装到手机",
-		Message: "正在安装星空助手（保留数据覆盖安装）…", Percent: 94, Status: "running"})
-	log("正在执行 hdc install -r " + downloaded.Path)
-	out, installErr := device.Install(ctx, info.Target, downloaded.Path)
-	if installErr != nil {
-		detail := strings.TrimSpace(out)
-		if detail != "" && !strings.Contains(installErr.Error(), detail) {
-			log("hdc 输出：" + detail)
-		}
-		return nil, userError(5, "install", "安装失败："+installErr.Error(), installErr)
+		Message: "正在确认手机连接并安装（保留数据覆盖安装）…", Percent: 94, Status: "running"})
+	log("正在确认手机连接（无线调试会自动 tconn 保活重连）…")
+	if rcErr := device.Reconnect(ctx, opts.Mode, info.Target); rcErr != nil {
+		detail := strings.TrimSpace(rcErr.Error())
+		hint := hdc.Diagnose(detail)
+		log("安装前重连失败：" + detail)
+		return nil, &UserError{Step: 5, Kind: "install",
+			Message: "安装前重连手机失败：" + detail + "\n排查建议：" + hint, Hint: hint, Cause: rcErr}
 	}
-	if strings.TrimSpace(out) != "" {
-		log("hdc 输出：" + strings.TrimSpace(out))
+	log("正在执行 hdc 安装（优先 install -r，传输/封装异常自动回退 file send + bm install -p）：" + downloaded.Path)
+	out, installErr := device.InstallRobust(ctx, info.Target, downloaded.Path, log)
+	for _, line := range splitOutputLines(out) {
+		log("hdc 输出：" + line)
+	}
+	if installErr != nil {
+		full := strings.TrimSpace(out)
+		if full == "" {
+			full = installErr.Error()
+		} else if !strings.Contains(installErr.Error(), full) {
+			full = strings.TrimSpace(installErr.Error() + "\n" + full)
+		}
+		hint := hdc.Diagnose(full + "\n" + installErr.Error())
+		log("安装失败，hdc 完整输出：" + full)
+		return nil, &UserError{Step: 5, Kind: "install",
+			Message: "安装失败：" + full + "\n排查建议：" + hint, Hint: hint, Cause: installErr}
 	}
 	progress(Progress{Step: 5, Phase: "done", Title: "安装完成",
 		Message: "安装完成！请在手机打开『星空助手』扫描网页二维码完成绑定",
@@ -310,6 +342,53 @@ func readableUDIDError(mode string, err error) string {
 		return "未检测到已授权的手机：请确认数据线支持数据传输、已开启 USB 调试，并在手机弹窗点“始终信任”"
 	}
 	return "读取 UDID 失败：" + msg
+}
+
+// localHapMatches 校验本地已下载的 .hap 是否与本次签发 SHA256 一致（可安全复用）。
+func localHapMatches(path, expectedSHA string) (string, int64, error) {
+	want := strings.ToLower(strings.TrimSpace(expectedSHA))
+	if want == "" {
+		return "", 0, errors.New("缺少期望 SHA256，不复用本地安装包")
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 {
+		return "", 0, errors.New("本地没有可复用的安装包")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", 0, err
+	}
+	sum := hex.EncodeToString(hasher.Sum(nil))
+	if sum != want {
+		return "", 0, errors.New("本地安装包 SHA256 与本次签发不一致")
+	}
+	return sum, info.Size(), nil
+}
+
+func shortSum(sum string) string {
+	if len(sum) > 12 {
+		return sum[:12]
+	}
+	return sum
+}
+
+// splitOutputLines 把 hdc 输出按行拆开（供逐行写入实时日志）。
+func splitOutputLines(text string) []string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	var lines []string
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 func fallbackText(value, fallback string) string {

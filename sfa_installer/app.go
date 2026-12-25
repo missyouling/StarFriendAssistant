@@ -20,7 +20,7 @@ import (
 )
 
 // Version 安装器版本（与 wails.json info.productVersion 保持一致）。
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 // App 是暴露给前端（window.go.main.App.*）的应用控制器。
 type App struct {
@@ -66,6 +66,7 @@ type ErrorEvent struct {
 	Step    int    `json:"step"`
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
+	Hint    string `json:"hint"`
 }
 
 // NewApp 创建应用（baseURLOverride 为空时用默认地址）。
@@ -323,6 +324,7 @@ func (a *App) StartInstall(mode, address, code string) error {
 				event.Step = userErr.Step
 				event.Kind = userErr.Kind
 				event.Message = userErr.Message
+				event.Hint = userErr.Hint
 			} else {
 				event.Kind = "unknown"
 			}

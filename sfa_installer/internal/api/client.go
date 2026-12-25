@@ -202,7 +202,8 @@ func (c *Client) Status(ctx context.Context, code string, requestID int) (*Statu
 	return &parsed, nil
 }
 
-func hapFilename(udid string) string {
+// HapFilename 返回专属安装包文件名 sfa-<udid8>.hap（与后端 Content-Disposition 一致）。
+func HapFilename(udid string) string {
 	short := strings.TrimSpace(udid)
 	if len(short) > 8 {
 		short = short[:8]
@@ -242,8 +243,8 @@ func (c *Client) DownloadHAP(ctx context.Context, code string, requestID int, de
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建下载目录失败：%w", err)
 	}
-	tmpPath := filepath.Join(destDir, hapFilename(udid)+".part")
-	finalPath := filepath.Join(destDir, hapFilename(udid))
+	tmpPath := filepath.Join(destDir, HapFilename(udid)+".part")
+	finalPath := filepath.Join(destDir, HapFilename(udid))
 	file, err := os.Create(tmpPath)
 	if err != nil {
 		return nil, fmt.Errorf("创建安装包文件失败：%w", err)

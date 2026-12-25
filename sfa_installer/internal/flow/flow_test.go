@@ -2,7 +2,11 @@ package flow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,11 +18,15 @@ import (
 const testUDID = "61BCBFF0A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4A1B2C3D4"
 
 type fakeDevice struct {
-	info       *hdc.DeviceInfo
-	prepareErr error
-	installErr error
-	installArg string
-	installed  int
+	info           *hdc.DeviceInfo
+	prepareErr     error
+	reconnectErr   error
+	reconnectCalls int
+	installErr     error
+	installOutput  string
+	installArg     string
+	installed      int
+	robustLogs     []string
 }
 
 func (f *fakeDevice) PrepareDevice(_ context.Context, mode, address string) (*hdc.DeviceInfo, error) {
@@ -28,11 +36,35 @@ func (f *fakeDevice) PrepareDevice(_ context.Context, mode, address string) (*hd
 	return f.info, nil
 }
 
+func (f *fakeDevice) Reconnect(_ context.Context, mode, target string) error {
+	f.reconnectCalls++
+	return f.reconnectErr
+}
+
 func (f *fakeDevice) Install(_ context.Context, target, hapPath string) (string, error) {
 	f.installed++
 	f.installArg = target + "|" + hapPath
 	if f.installErr != nil {
 		return "error: install failed", f.installErr
+	}
+	return "install bundle successfully.", nil
+}
+
+func (f *fakeDevice) InstallRobust(_ context.Context, target, hapPath string, log func(string)) (string, error) {
+	f.installed++
+	f.installArg = target + "|" + hapPath
+	if f.installErr != nil {
+		out := f.installOutput
+		if out == "" {
+			out = "error: install failed"
+		}
+		if log != nil {
+			log("hdc install -r 输出异常，自动回退稳健三步安装（file send + bm install -p）…")
+		}
+		return out, f.installErr
+	}
+	if log != nil {
+		log("hdc 回退三步安装完成")
 	}
 	return "install bundle successfully.", nil
 }
@@ -280,5 +312,97 @@ func TestRunRequiresCode(t *testing.T) {
 	var uerr *UserError
 	if !errors.As(err, &uerr) || uerr.Kind != "unauthorized" {
 		t.Fatalf("缺接入码应提示：%v", err)
+	}
+}
+
+// ================================================================ Gate 19A-Installer-Hotfix
+func TestRunReusesVerifiedLocalHapOnRetry(t *testing.T) {
+	opts := baseOptions(t)
+	dest := filepath.Join(opts.WorkDir, "downloads")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("verified-hap-payload")
+	local := filepath.Join(dest, "sfa-61BCBFF0.hap")
+	if err := os.WriteFile(local, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+	back := &fakeBackend{
+		submitResult: &api.SubmitResult{OK: true, RequestID: 11, Status: "signed", Message: "已签发"},
+		statuses:     []*api.StatusResult{{OK: true, Status: "signed", SHA256: digest, Size: int64(len(content))}},
+	}
+	dev := &fakeDevice{info: &hdc.DeviceInfo{UDID: testUDID, Target: "192.168.1.5:42555"}}
+	obs := &recordObserver{}
+	res, err := Run(context.Background(), dev, back, obs, opts)
+	if err != nil {
+		t.Fatalf("复用本地安装包重试失败：%v", err)
+	}
+	if back.downloadCall != 0 {
+		t.Fatalf("本地已校验一致时不应重新下载，实际调用 %d 次", back.downloadCall)
+	}
+	if res.HAPPath != local || res.SHA256 != digest {
+		t.Fatalf("结果未指向复用的本地安装包：%+v", res)
+	}
+	if dev.reconnectCalls != 1 || dev.installed != 1 {
+		t.Fatalf("重试应执行重连 + 安装：reconnect=%d installed=%d", dev.reconnectCalls, dev.installed)
+	}
+	joined := strings.Join(obs.logs, "\n")
+	if !strings.Contains(joined, "跳过重新下载") || !strings.Contains(joined, "确认手机连接") {
+		t.Fatalf("日志缺少复用/重连说明：\n%s", joined)
+	}
+}
+
+func TestRunReconnectsBeforeInstallAndLogsFullHdcOutput(t *testing.T) {
+	back := &fakeBackend{
+		submitResult: &api.SubmitResult{OK: true, RequestID: 12, Status: "pending"},
+		statuses:     []*api.StatusResult{{OK: true, Status: "signed", SHA256: "digest"}},
+		downloads:    []*api.DownloadResult{{Path: "sfa-61BCBFF0.hap", SHA256: "digest", Size: 1}},
+	}
+	output := "error: failed to install bundle. code:9568347 error: install failed due to signature inconsistent"
+	dev := &fakeDevice{info: &hdc.DeviceInfo{UDID: testUDID, Target: "192.168.1.5:42555"},
+		installErr: errors.New("exit status 1"), installOutput: output}
+	obs := &recordObserver{}
+	_, err := Run(context.Background(), dev, back, obs, baseOptions(t))
+	var uerr *UserError
+	if !errors.As(err, &uerr) || uerr.Step != 5 || uerr.Kind != "install" {
+		t.Fatalf("预期第 5 步 install 错误：%v", err)
+	}
+	if dev.reconnectCalls != 1 {
+		t.Fatalf("安装前必须重连确认通道，实际 %d 次", dev.reconnectCalls)
+	}
+	for _, want := range []string{"9568347", "signature inconsistent", "排查建议", "卸载旧版"} {
+		if !strings.Contains(uerr.Message, want) {
+			t.Fatalf("错误信息缺少 %q：\n%s", want, uerr.Message)
+		}
+	}
+	if !strings.Contains(uerr.Hint, "卸载旧版") {
+		t.Fatalf("Hint 未映射 9568347：%q", uerr.Hint)
+	}
+	joined := strings.Join(obs.logs, "\n")
+	if !strings.Contains(joined, "hdc 输出：error: failed to install bundle. code:9568347") {
+		t.Fatalf("实时日志未逐行透出 hdc 输出：\n%s", joined)
+	}
+}
+
+func TestRunReconnectFailureGivesWirelessHint(t *testing.T) {
+	back := &fakeBackend{
+		submitResult: &api.SubmitResult{OK: true, RequestID: 13, Status: "pending"},
+		statuses:     []*api.StatusResult{{OK: true, Status: "signed", SHA256: "digest"}},
+		downloads:    []*api.DownloadResult{{Path: "p", SHA256: "digest", Size: 1}},
+	}
+	dev := &fakeDevice{info: &hdc.DeviceInfo{UDID: testUDID, Target: "192.168.1.5:42555"},
+		reconnectErr: errors.New("无线调试重连失败：hdc tconn 执行失败：Device not founded")}
+	_, err := Run(context.Background(), dev, back, &recordObserver{}, baseOptions(t))
+	var uerr *UserError
+	if !errors.As(err, &uerr) || uerr.Step != 5 || uerr.Kind != "install" {
+		t.Fatalf("预期第 5 步错误：%v", err)
+	}
+	if dev.installed != 0 {
+		t.Fatalf("重连失败后不应继续安装")
+	}
+	if !strings.Contains(uerr.Message, "无线调试连接已断开") || !strings.Contains(uerr.Hint, "无线调试") {
+		t.Fatalf("重连失败缺少中文排查提示：%s / %s", uerr.Message, uerr.Hint)
 	}
 }
