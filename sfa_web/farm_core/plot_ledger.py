@@ -409,9 +409,37 @@ def classify_visual_feature(feature: dict[str, Any] | None) -> str:
     return "growing"
 
 
+# Gate 18C-Hotfix2：亮花冠聚类容差 —— 同一批成熟金花因花冠占比在阈值附近抖动被拆成
+# 4 格 + 12 格时，把「花冠占比中位数 ≥ 该容差」的 growing/seedling 群合并进 mature 群。
+MATURE_FLOWER_MERGE_MIN = 0.30
+
+
+def _group_flower_median(keys: list[str], source: dict[Any, Any]) -> float:
+    values: list[float] = []
+    for key in keys:
+        feature = source.get(key)
+        if not isinstance(feature, dict):
+            continue
+        try:
+            value = float(feature.get("flower_fraction", feature.get("bright_fraction", 0.0)) or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        values.append(value)
+    if not values:
+        return 0.0
+    values.sort()
+    middle = len(values) // 2
+    return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2.0
+
+
 def group_features(cells: Iterable[Any], features: dict[Any, dict[str, Any]] | None = None,
                    *, default_state: str = "unknown") -> list[dict[str, Any]]:
-    """按视觉状态分群：返回 [{state, cells, count}]（固定顺序 mature→growing→seedling→empty→unknown）。"""
+    """按视觉状态分群：返回 [{state, cells, count}]。
+
+    Gate 18C-Hotfix2 排序：**高亮花冠群（mature）优先 → 群内格子数降序 → 固定状态序**，
+    确保 12 块成熟金花这类主力群永远排在最前面被代表格抽查，不再被小群挤掉。
+    同时合并「外观一致的高亮花冠」：花冠占比中位数达容差的 growing/seedling 群并入 mature。
+    """
     order = {"mature": 0, "growing": 1, "seedling": 2, "empty": 3, "unknown": 4}
     buckets: dict[str, list[str]] = {}
     source = features or {}
@@ -427,8 +455,17 @@ def group_features(cells: Iterable[Any], features: dict[Any, dict[str, Any]] | N
         else:
             state = str(feature) if str(feature) in STATES else "unknown"
         buckets.setdefault(state, []).append(key)
+    # 合并同批成熟花冠：花冠占比明显偏高的 growing/seedling 群并回 mature（减少无谓分批）
+    if "mature" in buckets:
+        for state in ("growing", "seedling"):
+            keys = buckets.get(state)
+            if keys and _group_flower_median(sorted(set(keys), key=_cell_sort), source) >= MATURE_FLOWER_MERGE_MIN:
+                buckets["mature"].extend(keys)
+                buckets.pop(state, None)
     out: list[dict[str, Any]] = []
-    for state in sorted(buckets, key=lambda item: (order.get(item, 9), item)):
+    ranked = sorted(buckets, key=lambda item: (
+        0 if item == "mature" else 1, -len(set(buckets[item])), order.get(item, 9), item))
+    for state in ranked:
         keys = sorted(set(buckets[state]), key=_cell_sort)
         out.append({"state": state, "cells": keys, "count": len(keys)})
     return out

@@ -415,13 +415,13 @@ def test_onboarding_page_exposes_oneclick_card_and_collapsed_manual(client, help
     body = client.get("/app/onboarding").text
     for token in ('id="autoInstallCard"', 'id="btnInstallExe"',
                   'href="/api/v1/tools/install-helper.exe"',
-                  "下载一键安装程序（Windows 64位 .exe）",
+                  "下载一键安装器（Windows 64位）",
                   'id="btnInstallZip"', 'href="/api/v1/tools/install-helper.zip"',
-                  "杀软拦截或需要备用版？下载批处理工具包（.zip）",
-                  'id="btnGenCode"', "单独生成 / 复制接入码",
+                  "备用批处理版 (.zip)",
+                  'id="btnGenCode"', "复制接入码",
                   'id="helperCodeRow"', 'id="helperCodeValue"',
                   'id="helperCodeCountdown"', 'id="btnCopyCode"',
-                  "一键自动签发并安装",
+                  "一键安装星空助手",
                   'id="manualUdidFold"', "手动提交 UDID（高级 / 备用）"):
         assert token in body, f"向导页缺少 {token}"
     # 手动区默认收起（details 不带 open），保留原手动功能

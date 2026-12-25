@@ -6562,3 +6562,351 @@ textarea:focus, textarea:focus-visible,
 .sample-detail-actions .btn[hidden] { display: none !important; }
 .sample-detail-actions { gap: 10px; }
 .sample-detail-actions .btn { min-width: 0; }
+
+/* ================================================================ Gate 19D
+   连接向导 Apple 极简重构：状态优先状态栏 + 安装三步时间轴 + 独立扫码卡 + 折叠手动 UDID
+   （全部令牌取自 theme.css：--bg / --surface / --accent / --label 系列，零硬编码色值） */
+.ob-visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 顶部设备状态栏（已绑定态置顶） */
+.device-status-bar {
+  padding: 0;
+  border-radius: var(--r-card);
+}
+.device-status-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 12px 20px;
+}
+.device-status-inner .spacer { flex: 1 1 auto; }
+.device-status-inner form { margin: 0; }
+.device-status-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--label);
+  letter-spacing: -0.01em;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-status-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.device-status-inner .btn.sm { padding: 6px 14px; font-size: 13px; }
+
+/* 主卡片容器：外层 channel 面板不再叠卡（最多两层表面：--bg + --surface） */
+#channelAPanel.channel-panel {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+#channelAPanel > .panel-body.onb-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+/* 主卡片：一键安装星空助手 */
+.install-card {
+  background: var(--surface-card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  box-shadow: var(--card-shadow);
+  padding: 24px;
+}
+.install-card.is-collapsed { padding: 0; }
+.install-fold-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 18px 24px;
+  border: 0;
+  border-radius: var(--r-card);
+  background: transparent;
+  color: var(--label-secondary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  cursor: pointer;
+  text-align: left;
+}
+.install-fold-bar:hover { background: var(--ctrl-bg); }
+.install-fold-bar:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.install-fold-action {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.install-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.install-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.install-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--label);
+}
+.install-rec { flex: none; }
+.install-sub {
+  font-size: 12px;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.install-steps {
+  list-style: none;
+  margin: 0 0 24px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.install-steps li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.install-steps .step-no {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.install-steps b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--label);
+  letter-spacing: -0.01em;
+}
+.install-steps .step-desc {
+  font-size: 13px;
+  color: var(--label-secondary);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.install-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.install-actions .btn { padding: 11px 22px; font-size: 15px; }
+.ob-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+}
+.ob-help:hover { color: var(--accent); border-color: var(--accent); }
+.ob-help:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.install-card .helper-code-row { margin-top: 16px; }
+.install-card .hint { margin-top: 10px; }
+.install-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--divider);
+}
+.install-foot-note {
+  font-size: 12px;
+  color: var(--label-tertiary);
+  line-height: 1.5;
+}
+.install-foot .auto-alt-link {
+  font-size: 12px;
+  color: var(--label-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.install-foot .auto-alt-link:hover { color: var(--accent); }
+@media (max-width: 760px) {
+  .install-steps { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .install-steps .step-desc { white-space: normal; }
+}
+
+/* 未绑定主线第 2 张独立卡片：扫码绑定 */
+.bind-card {
+  padding: 0;
+  border-radius: var(--r-card);
+}
+.bind-card > .panel-body { padding: 24px; }
+.bind-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.bind-card-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--label);
+}
+.bind-card-sub { font-size: 13px; color: var(--label-tertiary); }
+.bind-card .bind-qr { align-items: center; }
+.bind-qr-placeholder[hidden] { display: none; }
+
+/* 折叠手动 UDID：干净分组，取消套娃子框 */
+.manual-fold {
+  background: var(--surface-card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  box-shadow: var(--card-shadow);
+  padding: 0;
+}
+.manual-fold > summary {
+  padding: 16px 24px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--label-secondary);
+}
+.manual-fold[open] > summary { color: var(--label); }
+.manual-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 4px 24px 24px;
+}
+.manual-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.manual-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.manual-group-text { min-width: 0; }
+.manual-group-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--label);
+  letter-spacing: -0.01em;
+}
+.manual-group-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--label-tertiary);
+  line-height: 1.5;
+}
+.manual-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.manual-input-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 40px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--line-strong);
+  background-color: var(--field-bg);
+  color: var(--label);
+  padding: 0 14px;
+  font-size: 14px;
+}
+.manual-input-row .input:focus,
+.manual-input-row .input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--accent);
+}
+.manual-input-row .btn { flex: none; }
+
+/* UDID 状态机：一行轻量圆点状态条（贴在输入框正下方，去掉外层大圆角框） */
+.manual-fold .udid-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+.manual-fold .udid-status .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--label-tertiary);
+  flex: none;
+}
+.manual-fold .udid-status.udid-state-signed .status-dot,
+.manual-fold .udid-status.udid-state-whitelist .status-dot { background: var(--ok); }
+.manual-fold .udid-status.udid-state-signing .status-dot,
+.manual-fold .udid-status.udid-state-queued .status-dot,
+.manual-fold .udid-status.udid-state-queued_manual .status-dot { background: var(--gold); }
+.manual-fold .udid-status .udid-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+.manual-fold .udid-status .udid-message {
+  font-size: 12px;
+  color: var(--label-tertiary);
+  min-width: 0;
+}
+.manual-fold .udid-gate-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+.manual-fold .sign-steps { margin: 2px 0 0; }
+.manual-fold .download-row { margin-top: 4px; }
+.install-card:not(.is-collapsed) .install-fold-bar { padding: 0 0 18px; }

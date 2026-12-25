@@ -446,13 +446,36 @@
     });
   }
 
+  /* Gate 18C-Hotfix2：统一 Apple 风格站内危险确认弹窗（走全局 SfaConfirm，零浏览器原生对话框） */
+  function askDanger(opts, onOk) {
+    if (window.SfaConfirm && typeof window.SfaConfirm.open === 'function') {
+      window.SfaConfirm.open({
+        title: opts.title || '确认操作',
+        message: opts.message || '',
+        okText: opts.okText || '确认',
+        cancelText: opts.cancelText || '取消',
+        danger: true,
+        onConfirm: onOk
+      });
+      return;
+    }
+    onOk();
+  }
+
   function deleteDetail() {
     if (!state.detailId) { return; }
     var isBuiltin = state.detailSample && state.detailSample.scope === 'builtin';
-    var tip = isBuiltin
-      ? '内置样本：将从字典隐藏该记录并记入抑制列表（不删除安装包内的原始资源），可在「管理员设备校准与急救工具箱」中恢复默认内置样本。确定继续？'
+    var message = isBuiltin
+      ? '内置样本：将从字典隐藏该记录并记入抑制列表（不删除安装包内的原始资源），可在「管理员设备校准与急救工具箱」中恢复默认内置样本。此操作不可撤销。'
       : '确定删除该样本？此操作不可撤销。';
-    if (!window.confirm(tip)) { return; }
+    askDanger({ title: isBuiltin ? '隐藏内置样本' : '删除样本', message: message,
+      okText: isBuiltin ? '隐藏样本' : '确认删除' }, function () {
+      doDeleteDetail();
+    });
+  }
+
+  function doDeleteDetail() {
+    if (!state.detailId) { return; }
     api('/api/v1/admin/samples/' + state.detailId, { method: 'DELETE' })
       .then(function (r) {
         var d = r.body || {};
@@ -757,7 +780,14 @@
           ev.preventDefault();
           ev.stopPropagation();
           var action = act.getAttribute('data-sample-act');
-          if (action === 'reject' && !window.confirm('驳回将删除该候选样本与图片，确定继续？')) { return; }
+          if (action === 'reject') {
+            askDanger({ title: '驳回候选样本', message: '驳回将删除该候选样本与图片，确定继续？',
+              okText: '驳回并清理' }, function () {
+              act.disabled = true;
+              reviewSample(act.getAttribute('data-sample-id'), action, '');
+            });
+            return;
+          }
           act.disabled = true;
           reviewSample(act.getAttribute('data-sample-id'), action, '');
           return;
@@ -820,9 +850,11 @@
     if ($('btnSampleReject')) {
       $('btnSampleReject').addEventListener('click', function () {
         if (!state.detailId) { return; }
-        if (!window.confirm('驳回将删除该候选样本与图片，确定继续？')) { return; }
-        reviewSample(state.detailId, 'reject', 'sampleDetailHint').then(function (ok) {
-          if (ok) { state.detailId = null; }
+        askDanger({ title: '驳回候选样本', message: '驳回将删除该候选样本与图片，确定继续？',
+          okText: '驳回并清理' }, function () {
+          reviewSample(state.detailId, 'reject', 'sampleDetailHint').then(function (ok) {
+            if (ok) { state.detailId = null; }
+          });
         });
       });
     }
@@ -890,17 +922,20 @@
     }
     if ($('btnSampleRestoreBuiltins')) {
       $('btnSampleRestoreBuiltins').addEventListener('click', function () {
-        if (!window.confirm('恢复默认内置样本？将清空内置样本抑制列表并重新同步（不覆盖已有全局/用户样本与管理员修改）。')) { return; }
-        api('/api/v1/admin/samples/restore-builtins', { method: 'POST', body: {} }).then(function (r) {
-          var d = r.body || {};
-          if (!d.ok) {
-            setHint('sampleToolResult', '恢复失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
-            return;
-          }
-          setHint('sampleToolResult', '已恢复默认内置样本', 'ok');
-          load();
-        }).catch(function () {
-          setHint('sampleToolResult', '网络异常，恢复未完成', 'err');
+        askDanger({ title: '恢复默认内置样本',
+          message: '将清空内置样本抑制列表并重新同步（不覆盖已有全局/用户样本与管理员修改）。确定继续？',
+          okText: '恢复默认' }, function () {
+          api('/api/v1/admin/samples/restore-builtins', { method: 'POST', body: {} }).then(function (r) {
+            var d = r.body || {};
+            if (!d.ok) {
+              setHint('sampleToolResult', '恢复失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+              return;
+            }
+            setHint('sampleToolResult', '已恢复默认内置样本', 'ok');
+            load();
+          }).catch(function () {
+            setHint('sampleToolResult', '网络异常，恢复未完成', 'err');
+          });
         });
       });
     }

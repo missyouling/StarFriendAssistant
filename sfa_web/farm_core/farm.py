@@ -2099,17 +2099,37 @@ class FarmRunner:
         return getattr(self, "_ledger_mode", "off") == "active" and getattr(self, "_ledger_plan", None) is not None
 
     def _ledger_defer_replant(self):
-        """齐步收敛：active 模式下剩余批次 ≤ 窗口时暂不零散补种（返回 True 表示已阻断补种）。"""
+        """齐步收敛：active 模式下剩余批次 ≤ 窗口时暂不零散补种（返回 True 表示已阻断补种）。
+
+        Gate 18C-Hotfix2：代表格复核/收获后台账新增了更精确的批次时间线，这里实时重算 ——
+        若仍有 growing 批次将在合并窗口内成熟（如剩余白花苞 465 秒 ≤ 15 分钟），
+        即使首帧计划未判定收敛，本次也暂不零散补种，待整盘成熟后统一满种。
+        """
         if not self._ledger_active():
             return False
         plan = getattr(self, "_ledger_plan", None) or {}
-        if not plan.get("defer_replant"):
+        wait_seconds = plan.get("convergence_wait_seconds")
+        defer = bool(plan.get("defer_replant"))
+        ledger = getattr(self, "_ledger", None)
+        try:
+            window_minutes = self._ledger_policy()[1]
+        except Exception:  # noqa: BLE001
+            window_minutes = 15
+        window_seconds = int(window_minutes) * 60
+        if ledger is not None and window_seconds > 0:
+            deadline = ledger.next_maturity_deadline()
+            if deadline:
+                remaining = max(0, int(deadline - time.time()))
+                if remaining <= window_seconds:
+                    defer = True
+                    wait_seconds = remaining if wait_seconds in (None, 0) else min(
+                        int(wait_seconds), remaining)
+        if not defer:
             return False
         from . import plot_ledger as ledger_mod
         if not getattr(self, "_ledger_convergence_logged", False):
             self.log(ledger_mod.convergence_message(
-                plan.get("convergence_wait_seconds") or 0, plan.get("convergence_minutes") or 0,
-                plan.get("total_cells") or 0))
+                wait_seconds or 0, window_minutes, plan.get("total_cells") or 0))
             self._ledger_convergence_logged = True
         return True
 
@@ -2234,13 +2254,17 @@ class FarmRunner:
         except Exception as exc:  # noqa: BLE001 - 台账写入失败不影响主流程
             self.log(f"台账主抽查回写跳过（忽略）：{type(exc).__name__}: {exc}")
 
-    def hetero_probe_groups(self, image, *, probed_state="growing", probed_cell=None):
-        """Gate 18C-Hotfix：首帧视觉分群 2+ 群时逐群抽查 1 个代表格（最多再点 1 格 = 共 ≤2 次）。
+    HETERO_PROBE_MAX = 4  # Gate 18C-Hotfix2：代表格抽查总上限（含主抽查 1 次），覆盖 3+ 异质群
 
-        · 主抽查命中的群不再重复点；其余群取 1 个代表格点击，按点击回执反向覆盖该群状态；
-        · 任一代表格命中 mature（收获篮）→ 返回成熟子批格集合，调用方立即定向收获，
-          绝不丢弃发现去按幼苗倒计时休眠 3 小时；
-        · 台账/最早成熟时间同步推进（min(maturity_at) 最小堆语义）。
+    def hetero_probe_groups(self, image, *, probed_state="growing", probed_cell=None):
+        """Gate 18C-Hotfix2：3+ 视觉群全代表格复核 + 退出前关闭残留面板。
+
+        · 排序：**高亮花冠群（mature）优先 → 群内格子数降序**，12 块成熟金花这类主力群
+          永远先被抽查，不再被 2 次点击上限截断漏收；
+        · 上限：总抽查次数 ≤ `min(len(groups), 4)`（主抽查的群不再重复点）；
+          命中首个 mature 群立即返回定向收种，否则把 ≤4 群剩余时间全部写入台账并取 min 休眠；
+        · 收尾：每次点击代表格后若读到 growing/empty 面板仍打开，返回前统一关闭并确认回到
+          花园画面（避免订单巡检撞上残留倒计时面板触发 OrderViewUnavailable）。
         """
         mode = getattr(self, "_ledger_mode", "off")
         if mode == "off":
@@ -2252,61 +2276,96 @@ class FarmRunner:
         grid = [tuple(item) for item in (getattr(self.vision, "grid", None) or [])]
         if not grid:
             return None
+        def group_rank(group):
+            cells = group.get("cells") or []
+            return (0 if str(group.get("state") or "") == "mature" else 1, -len(cells))
+        groups = sorted(groups, key=group_rank)
         probed_key = self._cell_key(probed_cell)
         ledger = getattr(self, "_ledger", None)
         mature_cells = []
         basket = None
         frame = image
+        total_budget = max(1, min(len(groups), self.HETERO_PROBE_MAX))
+        extra_budget = max(0, total_budget - 1)  # 主抽查已覆盖 1 个群
         extra_probes = 0
-        for group in groups:
-            cells = [self._cell_key(item) for item in (group.get("cells") or [])]
-            cells = [cell for cell in cells if cell is not None]
-            if not cells or probed_key in cells:
-                continue
-            if extra_probes >= 1:
-                break
-            extra_probes += 1
-            rep = cells[0]
-            try:
-                index = grid.index(rep)
-            except ValueError:
-                continue
-            try:
-                points = self.probe_points(frame)
-                state, response, response_basket = self.probe_plot(
-                    points, index, "异构代表格复核", "inspect")
-            except PlotResponseUnconfirmed:
-                continue
-            except FarmStopped:
-                raise
-            except Exception as exc:  # noqa: BLE001 - 复核失败不影响主流程
-                self.log(f"异构代表格复核异常（忽略）：{type(exc).__name__}: {exc}")
-                continue
-            if response is not None:
-                frame = response
-            if ledger is not None:
+        probed_keys: set[tuple[int, int]] = {probed_key} if probed_key else set()
+        need_close = False
+        try:
+            for group in groups:
+                cells = [self._cell_key(item) for item in (group.get("cells") or [])]
+                cells = [cell for cell in cells if cell is not None]
+                if not cells or probed_key in cells:
+                    continue
+                if extra_probes >= extra_budget:
+                    break
+                rep = next((cell for cell in cells if cell not in probed_keys), None)
+                if rep is None:
+                    continue
+                extra_probes += 1
+                probed_keys.add(rep)
                 try:
-                    ledger.observe_probe(
-                        rep, state=state,
-                        remaining_seconds=getattr(self, "_last_probe_remaining", None),
-                        crop=str(getattr(self, "crop_name", "") or ""),
-                        total_minutes=float(getattr(self, "minutes", 0) or 0),
-                        group_cells=cells)
-                    ledger.save()
-                except Exception as exc:  # noqa: BLE001
-                    self.log(f"异构台账回写跳过（忽略）：{type(exc).__name__}: {exc}")
-            if state == "mature":
-                mature_cells = list(cells)
-                basket = response_basket
-                self.log(f"异构代表格复核：第 {index + 1} 块命中收获篮（成熟），"
-                         f"同视觉特征成熟子批 {len(cells)} 格，立即定向收获。")
-                break
-            if state == "growing":
-                remaining = getattr(self, "_last_probe_remaining", None)
-                detail = f"剩余 {int(remaining)} 秒" if isinstance(remaining, (int, float)) else "未读到倒计时"
-                self.log(f"异构代表格复核：第 {index + 1} 块仍在生长（{detail}），该群 {len(cells)} 格保持不动。")
-            elif state == "empty":
-                self.log(f"异构代表格复核：第 {index + 1} 块为空地，该群 {len(cells)} 格可补种。")
+                    index = grid.index(rep)
+                except ValueError:
+                    continue
+                try:
+                    points = self.probe_points(frame)
+                    state, response, response_basket = self.probe_plot(
+                        points, index, "异构代表格复核", "inspect")
+                except PlotResponseUnconfirmed:
+                    continue
+                except FarmStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 复核失败不影响主流程
+                    self.log(f"异构代表格复核异常（忽略）：{type(exc).__name__}: {exc}")
+                    continue
+                if response is not None:
+                    frame = response
+                if ledger is not None:
+                    try:
+                        ledger.observe_probe(
+                            rep, state=state,
+                            remaining_seconds=getattr(self, "_last_probe_remaining", None),
+                            crop=str(getattr(self, "crop_name", "") or ""),
+                            total_minutes=float(getattr(self, "minutes", 0) or 0),
+                            group_cells=cells)
+                        ledger.save()
+                    except Exception as exc:  # noqa: BLE001
+                        self.log(f"异构台账回写跳过（忽略）：{type(exc).__name__}: {exc}")
+                if state == "mature":
+                    mature_cells = list(cells)
+                    basket = response_basket
+                    need_close = False  # 保留收获篮面板供后续收获点击
+                    self.log(f"异构代表格复核：第 {index + 1} 块命中收获篮（成熟），"
+                             f"同视觉特征成熟子批 {len(cells)} 格，立即定向收获。")
+                    break
+                need_close = True
+                if state == "growing":
+                    remaining = getattr(self, "_last_probe_remaining", None)
+                    detail = f"剩余 {int(remaining)} 秒" if isinstance(remaining, (int, float)) else "未读到倒计时"
+                    self.log(f"异构代表格复核：第 {index + 1} 块仍在生长（{detail}），该群 {len(cells)} 格保持不动。")
+                elif state == "empty":
+                    self.log(f"异构代表格复核：第 {index + 1} 块为空地，该群 {len(cells)} 格可补种。")
+        finally:
+            # Gate 18C-Hotfix2：退出前统一关闭残留倒计时/作物栏面板，避免订单巡检撞遮挡
+            if need_close and frame is not None:
+                closed = False
+                try:
+                    self.finish_countdown(frame)
+                    closed = True
+                except FarmStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 关闭失败再兜底一次
+                    self.log(f"异构代表格复核面板关闭失败（{type(exc).__name__}: {exc}），尝试兜底关闭。")
+                if not closed:
+                    try:
+                        self._supplement_panel_cleanup(frame, label='异构代表格复核')
+                        closed = True
+                    except FarmStopped:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        self.log(f"异构代表格复核兜底关闭失败（忽略）：{type(exc).__name__}: {exc}")
+                if closed:
+                    self.log("异构代表格复核已关闭残留面板并确认回到花园画面。")
         # 最小堆：本轮结束按所有 growing 批次的最早成熟时间休眠
         try:
             if ledger is not None:

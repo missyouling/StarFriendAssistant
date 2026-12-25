@@ -9,6 +9,21 @@
   var UDID_RE = /^[0-9A-Za-z]{64}$/;
   var root = $('onboardingRoot');
 
+  /* Gate 19D：已绑定态安装引导默认收起为一行轻量展开条，点击顺滑展开 / 收起 */
+  var installToggle = $('installGuideToggle');
+  var installBody = $('autoInstallBody');
+  if (installToggle && installBody) {
+    installToggle.addEventListener('click', function () {
+      var open = installBody.hidden;
+      installBody.hidden = !open;
+      installToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      var card = $('autoInstallCard');
+      if (card) { card.classList.toggle('is-collapsed', !open); }
+      var label = $('installGuideToggleLabel');
+      if (label) { label.textContent = open ? '收起安装引导' : '展开安装引导'; }
+    });
+  }
+
   function setHint(el, text, kind) {
     if (!el) { return; }
     el.textContent = text || '';

@@ -2,7 +2,7 @@
 {% block title %}连接向导 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 10C：连接向导推倒重做 —— 顶部准备条 + 双通道二选一对比切换 + 通道 A 三步（二维码原地显隐）+ 通道 B 三步 + 底部体检通栏 #}
+{# Gate 19D：连接向导 Apple 极简重构 —— 状态优先（已绑定置顶状态栏）+ 安装→绑定两步主线 + 折叠手动 UDID #}
 <div class="onboarding-layout" id="onboardingRoot"
      data-bound="{{ '1' if bound else '0' }}"
      data-channel="{{ channel or '' }}"
@@ -17,6 +17,35 @@
      data-installer-exe-available="{{ '1' if installer_exe_available else '0' }}"
      data-installer-exe-size="{{ installer_exe_size }}"
      data-installer-exe-sha256="{{ installer_exe_sha256 }}">
+
+  {# ---------------------------------------------------------------- 已绑定：顶部 Apple 状态栏（置顶） #}
+  {% if bound %}
+  <section class="panel device-status-bar" id="bindStatus">
+    <div class="panel-body device-status-inner">
+      <span class="bind-dot" aria-hidden="true"></span>
+      <span class="device-status-name" id="bindDeviceName">{{ device_name }}</span>
+      <span class="device-status-chip" id="bindChannelBadge">{{ channel_label or ('通道 B' if channel == 'frp' else '通道 A') }}</span>
+      <span class="spacer"></span>
+      <form method="post" action="/app/rebind" id="rebindForm" data-confirm-rebind data-channel="{{ channel or '' }}">
+        <button class="btn outline sm" type="submit" id="btnRebind">重新扫码</button>
+      </form>
+      <form method="post" action="/app/unbind" id="unbindForm" data-confirm-unbind>
+        <button class="btn danger sm" type="submit" id="btnUnbind">解除绑定</button>
+      </form>
+      <span class="ob-visually-hidden" id="stepBindTitle">已绑定</span>
+    </div>
+  </section>
+  {% else %}
+  {# 未绑定：隐藏占位（解绑入口仅在已绑定状态栏可用；保留表单节点供统一确认脚本绑定） #}
+  <div id="bindStatus" hidden>
+    <form method="post" action="/app/rebind" id="rebindForm" data-confirm-rebind data-channel="{{ channel or '' }}">
+      <button class="btn outline sm" type="submit" id="btnRebind" hidden>重新扫码</button>
+    </form>
+    <form method="post" action="/app/unbind" id="unbindForm" data-confirm-unbind>
+      <button class="btn danger sm" type="submit" id="btnUnbind" hidden>解除绑定</button>
+    </form>
+  </div>
+  {% endif %}
 
   {# 顶部准备条：一行紧凑徽标（Gate 11A：悬停/聚焦/点击弹出分步操作指引气泡）
      Gate 12A：外层 panel 不再裁切悬停气泡（overflow visible + 抬升层级） #}
@@ -115,126 +144,145 @@
   {# ---------------------------------------------------------------- 通道 A 主流程 #}
   {% if show_channel_a %}
   <section class="panel channel-panel" id="channelAPanel" data-channel-panel="app">
-    <div class="panel-body">
-      {# Gate 18D：主推荐「一键自动签发并安装」——下载即内置 10 分钟接入码，脚本 5 步全自动 #}
-      <div class="auto-card" id="autoInstallCard">
-        <div class="auto-head">
-          <span class="badge online">推荐</span>
-          <h3 class="auto-title">一键自动签发并安装</h3>
-          <span class="auto-sub">全程约 1~3 分钟，无需手动复制 UDID</span>
-        </div>
-        <ol class="auto-steps">
-          <li><b>下载并双击「星空助手一键安装_接入码.exe」</b><span>无需解压；登录态下载的文件名已内置 10 分钟接入码，打开即自动识别</span></li>
-          <li><b>选择 USB 调试或无线调试连接手机</b><span>程序自动读取 64 位 UDID 并提交云端自动签发</span></li>
-          <li><b>自动签发、下载并侧载安装</b><span>实时轮询签发进度、校验 SHA256 后自动安装到手机，扫码即用</span></li>
-        </ol>
-        <div class="auto-actions">
-          <a class="btn primary-solid" href="/api/v1/tools/install-helper.exe" id="btnInstallExe" download>下载一键安装程序（Windows 64位 .exe）</a>
-          <button class="btn ghost" type="button" id="btnGenCode">单独生成 / 复制接入码</button>
-        </div>
-        <p class="auto-tip" id="installerExeTip">首次运行若弹出「Windows 已保护你的电脑」蓝框，点击「更多信息 → 仍要运行」即可。文件名已内置 10 分钟接入码，双击即用。</p>
-        <p class="auto-alt"><a class="auto-alt-link" href="/api/v1/tools/install-helper.zip" id="btnInstallZip" download>杀软拦截或需要备用版？下载批处理工具包（.zip）</a></p>
-        <div class="hint" id="installerExeHint" hidden></div>
-        <div class="helper-code-row" id="helperCodeRow" hidden>
-          <span class="helper-code-label">接入码</span>
-          <code class="helper-code mono" id="helperCodeValue">----</code>
-          <span class="helper-code-count">有效期 <span class="mono" id="helperCodeCountdown">10:00</span></span>
-          <button class="btn ghost sm" type="button" id="btnCopyCode">复制接入码</button>
-          <span class="hint" id="helperCodeHint"></span>
-        </div>
-        <p class="auto-note">接入码 10 分钟内有效，仅用于本次「提交 UDID + 轮询签发 + 下载安装包」闭环；过期后重新生成即可。</p>
-      </div>
+    <div class="panel-body onb-stack">
 
-      {# 折叠次选：保留原「手动提交 UDID」完整功能，默认收起不干扰新手 #}
-      <details class="manual-fold" id="manualUdidFold">
-        <summary>手动提交 UDID（高级 / 备用）</summary>
-        <div class="manual-fold-body">
-      <div class="flow-step">
-        <span class="flow-no">1</span>
-        <div class="flow-main">
-          <div class="flow-title">获取 UDID</div>
-          <div class="flow-desc">下载工具包并解压，双击「获取手机UDID.bat」按提示选择 USB 或无线调试</div>
-        </div>
-        <a class="btn ghost" href="/api/v1/tools/udid-helper.zip" id="btnUdidZip" download>下载 UDID 工具包</a>
-      </div>
+      {# 主卡片：一键安装星空助手（已绑定默认收起为一行轻量展开条；未绑定默认展开） #}
+      <div class="install-card{% if bound %} is-collapsed{% endif %}" id="autoInstallCard">
+        {% if bound %}
+        <button class="install-fold-bar" type="button" id="installGuideToggle" aria-expanded="false"
+                aria-controls="autoInstallBody">
+          <span class="install-fold-text">需要更新或重装星空助手 App？</span>
+          <span class="install-fold-action" id="installGuideToggleLabel">展开安装引导</span>
+        </button>
+        {% endif %}
+        <div class="install-body" id="autoInstallBody"{% if bound %} hidden{% endif %}>
+          <div class="install-head">
+            <div class="install-head-left">
+              <h3 class="install-title">一键安装星空助手</h3>
+              <span class="badge online install-rec">推荐</span>
+            </div>
+            <span class="install-sub">全程 1~3 分钟 · 自动签发侧载</span>
+          </div>
 
-      <div class="flow-step">
-        <span class="flow-no">2</span>
-        <div class="flow-main">
-          <div class="flow-title">录入 UDID 并安装</div>
-          <div class="flow-row">
-            <input class="input mono" id="udidInput" type="text" maxlength="64" autocomplete="off"
-                   spellcheck="false" placeholder="粘贴 64 位 UDID" aria-label="64 位 UDID">
-            <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交</button>
-          </div>
-          <div class="hint" id="udidHint" hidden></div>
-          {# Gate 11A：通道 A UDID 签发状态机（未提交 / 签发中 / 等待管理员签发 / 已就绪） #}
-          <div class="udid-status udid-state-{{ udid_state }}" id="udidStatus" data-state="{{ udid_state }}"
-               data-agc="{{ '1' if agc_configured else '0' }}">
-            <span class="badge {{ 'online' if udid_ready else ('waiting' if udid_state in ('signing', 'queued') else 'danger') }}" id="udidBadge">
-              {{ '已就绪' if udid_ready else ('签发中' if udid_state == 'signing' else ('等待管理员签发' if udid_state == 'queued_manual' else '未提交')) }}
-            </span>
-            <span class="udid-message" id="udidMessage">{{ udid_message }}</span>
-          </div>
-          <ol class="sign-steps" id="signSteps"{% if udid_state != 'signing' %} hidden{% endif %}>
-            <li class="sign-step done">登记设备</li>
-            <li class="sign-step active">更新 Profile</li>
-            <li class="sign-step">重签安装包</li>
+          <ol class="install-steps">
+            <li>
+              <span class="step-no mono">01</span>
+              <b>下载运行</b>
+              <span class="step-desc">双击 .exe，免解压自动识别</span>
+            </li>
+            <li>
+              <span class="step-no mono">02</span>
+              <b>连接手机</b>
+              <span class="step-desc">USB 或无线调试，自动读 UDID</span>
+            </li>
+            <li>
+              <span class="step-no mono">03</span>
+              <b>自动侧载</b>
+              <span class="step-desc">云端签发校验，装完扫码即用</span>
+            </li>
           </ol>
-          <div class="download-row" id="downloadRow"{% if not udid_ready %} hidden{% endif %}>
-            <a class="btn primary-solid" href="/api/v1/app/release/download" id="btnHapDownload" download
-               {% if not udid_ready %}aria-disabled="true"{% endif %}>
-              <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-                <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
-              </svg>
-              下载专属安装包（.hap）
-            </a>
-            <a class="btn ghost" href="/api/v1/onboarding/install-bat" id="btnBatDownload" download>
-              <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-                <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
-              </svg>
-              下载一键侧载脚本（.bat）
-            </a>
+
+          <div class="install-actions">
+            <a class="btn primary-solid" href="/api/v1/tools/install-helper.exe" id="btnInstallExe" download>下载一键安装器（Windows 64位）</a>
+            <button class="btn outline" type="button" id="btnGenCode">复制接入码</button>
+            <span class="ob-help" id="helperCodeHelp" tabindex="0" role="button"
+                  aria-label="接入码说明"
+                  data-tip="接入码 10 分钟内有效，仅用于本次自动签发与下载闭环，过期可重新生成。">?</span>
           </div>
-          <p class="udid-gate-note" id="udidGateNote"{% if udid_ready or udid_state == 'none' %} hidden{% endif %}>提交 64 位 UDID 后生成专属安装包</p>
+
+          <div class="helper-code-row" id="helperCodeRow" hidden>
+            <span class="helper-code-label">接入码</span>
+            <code class="helper-code mono" id="helperCodeValue">----</code>
+            <span class="helper-code-count">有效期 <span class="mono" id="helperCodeCountdown">10:00</span></span>
+            <button class="btn ghost sm" type="button" id="btnCopyCode">复制接入码</button>
+            <span class="hint" id="helperCodeHint"></span>
+          </div>
+          <div class="hint" id="installerExeHint" hidden></div>
+
+          {# 底部极简辅助行：极浅顶部分隔线承接，无套娃边框 #}
+          <div class="install-foot">
+            <span class="install-foot-note" id="installerExeTip">首次运行若弹出安全提示，点「更多信息 → 仍要运行」</span>
+            <a class="auto-alt-link" href="/api/v1/tools/install-helper.zip" id="btnInstallZip" download>备用批处理版 (.zip)</a>
+          </div>
         </div>
       </div>
-        </div>
-      </details>
 
-      <div class="flow-step flow-step-qr" id="stepBind">
-        <span class="flow-no">3</span>
-        <div class="flow-main">
-          <div class="flow-title" id="stepBindTitle">{{ '扫码绑定' if not bound else '已绑定' }}</div>
-
+      {# 未绑定主线第 2 张独立卡片：扫码绑定手机 #}
+      <section class="panel bind-card" id="bindCard"{% if bound %} hidden{% endif %}>
+        <div class="panel-body">
+          <div class="bind-card-head">
+            <h3 class="bind-card-title" id="stepBindTitle">扫码绑定</h3>
+            <span class="bind-card-sub">用「星空助手」扫描下方二维码完成绑定</span>
+          </div>
           {# 未绑定态：原地直接展示二维码（含倒计时与手动刷新） #}
           <div class="bind-qr" id="bindQrBox" data-expires="{{ ticket_expires }}"{% if bound or not qr_svg %} hidden{% endif %}>
             <div class="qr-box">
-              <div class="qr-plate">{{ qr_svg | safe }}</div>
+              <div class="qr-plate">{% if not bound %}{{ qr_svg | safe }}{% endif %}</div>
               <p class="qr-count">有效期 <span class="mono" id="countdown">--:--</span></p>
               <a class="qr-refresh" id="qrRefresh" href="/app/onboarding" hidden>二维码已过期，点此刷新</a>
             </div>
-            <p class="bind-qr-note">用「星空助手」扫描上方二维码完成绑定</p>
+          </div>
+          {% if bound %}
+          <div class="bind-qr-placeholder" hidden aria-hidden="true">
+            <span class="ob-visually-hidden">已绑定</span>
+          </div>
+          {% endif %}
+        </div>
+      </section>
+
+      {# 底部统一收口：手动提交 UDID（高级 / 备用） #}
+      <details class="manual-fold" id="manualUdidFold">
+        <summary>手动提交 UDID（高级 / 备用）</summary>
+        <div class="manual-fold-body">
+          <div class="manual-group">
+            <div class="manual-group-head">
+              <div class="manual-group-text">
+                <div class="manual-group-title">获取设备 UDID</div>
+                <div class="manual-group-desc">下载工具包并解压，双击「获取手机UDID.bat」按提示选择 USB 或无线调试</div>
+              </div>
+              <a class="btn outline sm" href="/api/v1/tools/udid-helper.zip" id="btnUdidZip" download>下载 UDID 工具包</a>
+            </div>
           </div>
 
-          {# 已绑定态：紧凑状态条（不留空白洞），解除绑定后二次确认再展开二维码 #}
-          <div class="bind-status" id="bindStatus"{% if not bound %} hidden{% endif %}>
-            <span class="bind-dot" aria-hidden="true"></span>
-            <span class="bind-name" id="bindDeviceName">{{ device_name }}</span>
-            <span class="badge online" id="bindChannelBadge">通道 A</span>
-            <span class="spacer"></span>
-            <div class="bind-actions">
-              {# Gate 16C：已绑定时亦可直接重新扫码绑定（原子覆盖旧设备，防 Web/App 脑裂） #}
-              <form method="post" action="/app/rebind" id="rebindForm" data-confirm-rebind data-channel="{{ channel or '' }}">
-                <button class="btn ghost sm" type="submit" id="btnRebind">重新扫码绑定</button>
-              </form>
-              <form method="post" action="/app/unbind" id="unbindForm" data-confirm-unbind>
-                <button class="btn danger sm" type="submit" id="btnUnbind">解除绑定</button>
-              </form>
+          <div class="manual-group">
+            <div class="manual-group-title">录入 UDID 并安装</div>
+            <div class="manual-input-row">
+              <input class="input mono" id="udidInput" type="text" maxlength="64" autocomplete="off"
+                     spellcheck="false" placeholder="粘贴 64 位 UDID" aria-label="64 位 UDID">
+              <button class="btn primary-solid" type="button" id="btnUdidSubmit">提交</button>
+            </div>
+            <div class="hint" id="udidHint" hidden></div>
+            {# Gate 11A：通道 A UDID 签发状态机（单行轻量圆点状态条，贴在输入框正下方） #}
+            <div class="udid-status udid-state-{{ udid_state }}" id="udidStatus" data-state="{{ udid_state }}"
+                 data-agc="{{ '1' if agc_configured else '0' }}">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span class="udid-badge" id="udidBadge">{{ '已就绪' if udid_ready else ('签发中' if udid_state == 'signing' else ('等待管理员签发' if udid_state == 'queued_manual' else '未提交')) }}</span>
+              <span class="udid-message" id="udidMessage">{{ udid_message }}</span>
+            </div>
+            <p class="udid-gate-note" id="udidGateNote"{% if udid_ready or udid_state == 'none' %} hidden{% endif %}>提交 64 位 UDID 后生成专属安装包</p>
+            <ol class="sign-steps" id="signSteps"{% if udid_state != 'signing' %} hidden{% endif %}>
+              <li class="sign-step done">登记设备</li>
+              <li class="sign-step active">更新 Profile</li>
+              <li class="sign-step">重签安装包</li>
+            </ol>
+            <div class="download-row" id="downloadRow"{% if not udid_ready %} hidden{% endif %}>
+              <a class="btn primary-solid" href="/api/v1/app/release/download" id="btnHapDownload" download
+                 {% if not udid_ready %}aria-disabled="true"{% endif %}>
+                <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                  <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
+                </svg>
+                下载专属安装包（.hap）
+              </a>
+              <a class="btn ghost" href="/api/v1/onboarding/install-bat" id="btnBatDownload" download>
+                <svg class="btn-glyph" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                  <path fill="currentColor" d="M7.2 2h1.6v6.1l2-2 1.1 1.1L8 11.2 4.1 7.1 5.2 6l2 2V2ZM2.5 12.4h11V14h-11v-1.6Z"/>
+                </svg>
+                下载一键侧载脚本（.bat）
+              </a>
             </div>
           </div>
         </div>
-      </div>
+      </details>
     </div>
   </section>
   {% endif %}

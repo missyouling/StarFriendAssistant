@@ -171,7 +171,7 @@ def test_web_rebind_button_atomic_overwrites_device(client, helpers):
     # 已绑定态同时提供「重新扫码绑定」与「解除绑定」，并带独立确认标记
     assert 'id="btnRebind"' in html and 'action="/app/rebind"' in html
     assert "data-confirm-rebind" in html and 'id="unbindForm"' in html
-    assert "重新扫码绑定" in html
+    assert "重新扫码" in html
 
     res = client.post("/app/rebind", follow_redirects=False)
     assert res.status_code == 303

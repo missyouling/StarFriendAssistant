@@ -81,7 +81,7 @@ def test_status_page_slimmed_and_qr_moved_to_onboarding(client, helpers):
     assert 'id="bindQrBox" data-expires="0" hidden' in bound
     assert 'id="stepBindTitle">已绑定' in bound
     # 已绑定页面不渲染二维码 svg（qr-plate 为空壳且容器 hidden）
-    assert "<svg" not in bound.split('id="bindQrBox"')[1].split("</div>\n\n")[0]
+    assert "<svg" not in bound.split('id="bindQrBox"')[1].split("</section>")[0]
     # 解绑路由：二次确认后回到向导未绑定态
     resp = client.post("/app/unbind", follow_redirects=False)
     assert resp.status_code == 303 and resp.headers["location"] == "/app/onboarding"

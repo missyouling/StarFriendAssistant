@@ -216,7 +216,7 @@ def test_onboarding_page_requires_login_and_renders_channels(client, helpers):
                    'id="btnFrpCopy"', 'id="btnFrpReset"', "/static/onboarding.js?v=",
                    "/api/v1/tools/udid-helper.zip"):
         assert marker in body, f"向导页缺少 {marker}"
-    for label in ("USB 数据线", "开启无线调试", "关闭锁屏密码", "获取 UDID",
+    for label in ("USB 数据线", "开启无线调试", "关闭锁屏密码", "获取设备 UDID",
                   "获取手机UDID.bat", "frp助手", "一键复制 TOML", "一键重置隧道凭证"):
         assert label in body, f"向导页缺少文案 {label}"
     # CSP：无内联脚本

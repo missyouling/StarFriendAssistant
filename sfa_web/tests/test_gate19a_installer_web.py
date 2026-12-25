@@ -100,10 +100,10 @@ def test_logged_in_exe_download_embeds_ten_minute_code_and_keeps_sha(env, client
     assert 'data-installer-exe-available="1"' in html
     assert f'data-installer-exe-size="{len(EXE_BYTES)}"' in html
     assert f'data-installer-exe-sha256="{sha}"' in html
-    # 页面文案：.exe 主按钮 + SmartScreen 提示 + .zip 备用链接
-    assert "Windows 已保护你的电脑" in html and "更多信息 → 仍要运行" in html
-    assert "文件名已内置 10 分钟接入码，双击即用" in html
-    assert 'id="btnInstallZip"' in html and "下载批处理工具包（.zip）" in html
+    # 页面文案：.exe 主按钮 + 极简安全提示行 + ? 气泡有效期说明 + .zip 备用链接
+    assert "首次运行若弹出安全提示，点「更多信息 → 仍要运行」" in html
+    assert "接入码 10 分钟内有效" in html and 'id="helperCodeHelp"' in html
+    assert 'id="btnInstallZip"' in html and "备用批处理版 (.zip)" in html
 
 
 def test_exe_path_can_be_overridden_by_env(env, client, monkeypatch, tmp_path):
