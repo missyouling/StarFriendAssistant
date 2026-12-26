@@ -354,10 +354,14 @@ def test_grid_guard_fast_path_falls_back_to_calibrated_when_native_fails(monkeyp
         raise farm_mod.GardenPositionUnavailable("原生定位出屏")
 
     vision, image, calls, logs, state = _guard_runner(monkeypatch, board, native_result=native)
-    assert vision.board_layout(image) == layout
+    # Gate 20E-Hotfix2：当前帧接缝/露土校验未通过时，已校准网格不再被盲信（防点击落空），
+    # 改为抛 GardenViewportUnsafe 交由 main 复位视角（前往星空→返回花园）。
+    with pytest.raises(Exception) as caught:
+        vision.board_layout(image)
+    assert type(caught.value).__name__ == "GardenViewportUnsafe"
     assert calls["native"] == 1
-    assert any("改用已校准网格" in line for line in logs)
-    # 快判通过后不再走原生
+    assert any("已校准网格未通过当前帧接缝/露土校验" in line for line in logs)
+    # 快判通过后直接复用已校准网格，不再走原生
     state["verified"] = True
     assert vision.board_layout(image) == layout
     assert calls["native"] == 1

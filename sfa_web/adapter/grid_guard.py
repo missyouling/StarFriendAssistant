@@ -157,6 +157,13 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                         vision._native_position_out = False
                     except Exception:  # noqa: BLE001
                         pass
+                    # Gate 20E-Hotfix2：原生定位成功时把当前帧+该布局写回 verified_garden_frame，
+                    # 否则 blueprint_engine.resolve_layout 会拿到上一轮/旧视角的过期布局 →
+                    # 检测确认 20 格但点击按旧坐标落在格缝/空处。
+                    try:
+                        vision.remember_verified_frame(image, native)
+                    except Exception:  # noqa: BLE001
+                        pass
                     return native
                 state["native_out_streak"] += 1
                 try:
@@ -177,7 +184,7 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 if state["native_out_streak"] == 1:
                     log("原生定位结果出屏，尝试标定值")
 
-            # 第二层：已校准布局（视角未变时最准）
+            # 第二层：已校准布局（必须通过当前帧接缝/露土校验，绝不盲信旧快照）
             if valid(layout):
                 tracked = None
                 try:
@@ -185,6 +192,17 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 except Exception:  # noqa: BLE001
                     tracked = None
                 chosen = tracked if valid(tracked) else layout
+                verified = False
+                try:
+                    verified = bool(farm_board.verify_open_layout(frame, chosen, confirmed=True))
+                except Exception:  # noqa: BLE001
+                    verified = False
+                if not verified:
+                    # Gate 20E-Hotfix2：08:38 现场「改用已校准网格 + 确认 20 格」后整盘点击
+                    # 3/3 落空，根因就是这里把未通过当前帧校验的标定布局照单全收（土壤采样
+                    # 宽松仍能确认 20 格，但点击落在格缝/空处）。改为交 main 复位视角。
+                    log("已校准网格未通过当前帧接缝/露土校验，交由 main 复位视角（前往星空→返回花园）")
+                    raise _viewport_error("已校准网格与当前画面不一致（当前帧接缝/露土校验未通过）。")
                 vision.remember_verified_frame(image, chosen)
                 log("改用已校准网格")
                 return chosen

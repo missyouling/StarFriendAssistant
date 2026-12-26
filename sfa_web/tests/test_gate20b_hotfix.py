@@ -167,7 +167,7 @@ class FakeRunner:
         x, y = LAYOUT.point(*cell)
         self.vision.frame[y - 34:y + 12, x - 22:x + 22] = _hsv_bgr(*SOIL)
 
-    def click_batch(self, point, count, on_attempt=None, *, harvest=False):
+    def click_batch(self, point, count, on_attempt=None, *, harvest=False, chunk_size=None):
         count = int(count)
         if harvest:
             self.harvest_sent += count

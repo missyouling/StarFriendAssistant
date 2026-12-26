@@ -936,8 +936,11 @@ def test_grid_guard_static_alignment_fast_path(monkeypatch):
     ))
     assert grid_guard.apply(runner, _FakePositions({"confirmed_board": board}), logs.append) is True
 
-    # 首次：走原生 → 失败 → 已校准布局；快路径尚未启用
-    assert vision.board_layout(image) == layout
+    # 首次：走原生 → 失败；Gate 20E-Hotfix2 起当前帧接缝/露土校验未通过时不得盲信标定布局，
+    # 抛 GardenViewportUnsafe 交由 main 复位视角（防止点击落在格缝/空处）。
+    with pytest.raises(Exception) as caught:
+        vision.board_layout(image)
+    assert type(caught.value).__name__ == "GardenViewportUnsafe"
     assert native_calls["n"] == 1
 
     # 连续出屏后：verify_open_layout 通过 → 快路径直接返回，不再调用原生
@@ -948,9 +951,11 @@ def test_grid_guard_static_alignment_fast_path(monkeypatch):
     assert native_calls["n"] == 1, "静态对齐快路径命中时不得再调用原生全量重算"
     assert verify_calls["n"] == 1
 
-    # 快路径校验失败：回退原生全量
+    # 快路径校验失败：回退原生全量（仍失败 → 继续抛 GardenViewportUnsafe，不复用未验证坐标）
     monkeypatch.setattr(farm_board, "verify_open_layout", lambda *a, **k: False)
-    assert vision.board_layout(image) == layout
+    with pytest.raises(Exception) as caught2:
+        vision.board_layout(image)
+    assert type(caught2.value).__name__ == "GardenViewportUnsafe"
     assert native_calls["n"] == 2
     assert any("静态对齐校验通过" in line for line in logs)
 

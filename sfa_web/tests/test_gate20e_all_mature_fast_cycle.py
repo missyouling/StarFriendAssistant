@@ -125,6 +125,8 @@ class FakeRunner:
         self.sow_sent = 0
         self._seq = 0
         self.raise_unconfirmed = False
+        self.unconfirmed_cells = set()
+        self._last_click_cell = None
         self.settings = {"cloud_vlm_assist": True, "grid_model_beta": False,
                          "slow_mode": False}
 
@@ -149,14 +151,24 @@ class FakeRunner:
     def wait(self, seconds):
         self.waits.append(seconds)
 
+    @staticmethod
+    def _cell_of(point):
+        point = tuple(point)
+        for row in range(6):
+            for col in range(4):
+                if all(abs(a - b) <= 3 for a, b in zip(LAYOUT.point(row, col), point, strict=True)):
+                    return (row, col)
+        return None
+
     def click(self, point, reference=None):
         self.clicks.append(tuple(point))
         self.click_phases.append(self.phase)
+        self._last_click_cell = self._cell_of(point)
         if self.phase == "sow" and self.sow_opens_seedbar:
             self.vision.seedbar = True
             self.seed_ready = False
 
-    def click_batch(self, point, count, on_attempt=None, *, harvest=False):
+    def click_batch(self, point, count, on_attempt=None, *, harvest=False, chunk_size=None):
         count = int(count)
         if harvest:
             self.harvest_sent += count
@@ -173,7 +185,7 @@ class FakeRunner:
                     self.vision.seedbar = True
                     self.sow_opens_seedbar = True
             self.batches.append({"point": tuple(point), "count": actual,
-                                 "harvest": True})
+                                 "harvest": True, "chunk": chunk_size})
             return actual
         self.sow_sent += count
         self._next_image()
@@ -184,12 +196,16 @@ class FakeRunner:
             actual = max(1, count - (self.sow_sent - self.sow_close_after))
             self.sow_sent = self.sow_close_after
             self.vision.seedbar = False
-        self.batches.append({"point": tuple(point), "count": actual, "harvest": False})
+        self.batches.append({"point": tuple(point), "count": actual,
+                             "harvest": False, "chunk": chunk_size})
         return actual
 
     def read_plot_response(self, *, max_frames=3):
         if getattr(self, "raise_unconfirmed", False):
             raise PlotResponseUnconfirmed("点击地块后无法确认倒计时、收获篮或作物栏（3/3）")
+        if self._last_click_cell in self.unconfirmed_cells:
+            raise PlotResponseUnconfirmed(
+                f"点击第 {self._last_click_cell} 格后无法确认倒计时、收获篮或作物栏（3/3）")
         if self._responses:
             state, remaining, basket = self._responses.popleft()
         else:
@@ -584,3 +600,222 @@ def test_manual_early_harvest_six_bare_soil_caps_burst_to_14(env, blueprint_poli
     sow = [b for b in runner.batches if not b["harvest"]]
     assert sow[0]["count"] == 14, runner.batches
     assert sum(b["count"] for b in sow) == 20
+
+
+# ================================================================ Gate 20E-Hotfix2
+def _paint_sprout(frame, cell, *, radius=3):
+    """画极小两叶嫩芽：体积小到本地仍判 empty，但 crop_ratio 高于纯裸土。"""
+    x, y = LAYOUT.point(*cell)
+    color = _hsv_bgr(60, 140, 120)
+    cv2.circle(frame, (x, y - 9), radius, color, -1)
+    cv2.rectangle(frame, (x - 1, y - 9), (x + 1, y + 2), color, -1)
+
+
+def test_farm_click_batch_chunk_size_reaches_single_device_batch():
+    """集成级：穿透真实 FarmRunner.click_batch —— chunk_size=20 只发 1 次 count=20 的设备批量指令。"""
+    from sfa_web.farm_core import farm as farm_mod
+
+    def build_runner(phase="sow"):
+        runner = object.__new__(farm_mod.FarmRunner)
+        runner.stop = threading.Event()
+        runner.phase = phase
+        runner.device_batch = True
+        runner.vision = None
+        runner.device = SimpleNamespace(screen_size=(1280, 2832))
+        runner.calls = []
+        runner.screenshots = 0
+        runner.clicks = []
+        runner.logs = []
+        runner.log = runner.logs.append
+        runner.is_safe_harvest_point = lambda pos: True
+        runner.live_setting = lambda key, default=None: default
+        runner.confirm_seed = lambda image: (430, 1700)
+
+        def _shot(*a, **k):
+            runner.screenshots += 1
+            return "frame"
+
+        runner.screenshot = _shot
+        runner.click_batch_on_device = (
+            lambda pos, step, on_attempt=None, **kw: runner.calls.append(step))
+        return runner
+
+    # 1) 确切空地 20 格一次性连播：1 次 count=20（不再 4×5）
+    runner = build_runner()
+    assert farm_mod.FarmRunner.click_batch(runner, (430, 1700), 20, chunk_size=20) == 20
+    assert runner.calls == [20], f"必须只发 1 条 20 次触摸的批量指令：{runner.calls}"
+    assert runner.screenshots == 0, "单批内不得插入中途截图"
+
+    # 2) 旧路径（未传 chunk_size）仍保守 4 格切分 + 段间复查
+    runner2 = build_runner()
+    assert farm_mod.FarmRunner.click_batch(runner2, (430, 1700), 20) == 20
+    assert runner2.calls == [4, 4, 4, 4, 4], runner2.calls
+    assert runner2.screenshots >= 4
+
+    # 3) 安全补尾每次 1 下
+    runner3 = build_runner()
+    assert farm_mod.FarmRunner.click_batch(runner3, (430, 1700), 2, chunk_size=1) == 2
+    assert runner3.calls == [1, 1]
+
+    # 4) 硬上限保护：单次不超过 MAX_DEVICE_BATCH
+    runner4 = build_runner()
+    farm_mod.FarmRunner.click_batch(runner4, (430, 1700), 30, chunk_size=30)
+    assert all(step <= farm_mod.MAX_DEVICE_BATCH for step in runner4.calls)
+    assert sum(runner4.calls) == 30
+
+
+def test_engine_passes_chunk_size_to_click_batch_for_burst_harvest_and_sow(
+        env, blueprint_policy, tmp_path):
+    """引擎层：满盘 20 连收 + 20 连播都必须把 chunk_size=20 透传给 runner.click_batch。"""
+    frame = _frame({cell: "mature" for cell in GRID_20})
+    runner = FakeRunner(
+        tmp_path, frame, responses=[("mature", None, (450, 1700))],
+        harvest_close_after=20, harvest_cells=GRID_20, sow_close_after=20,
+        sow_opens_seedbar=True,
+    )
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    harvested, planted = engine.run_cycle(runner.last_image)
+    assert (harvested, planted) == (20, 20)
+    harvest = [b for b in runner.batches if b["harvest"]]
+    sow = [b for b in runner.batches if not b["harvest"]]
+    assert [b["count"] for b in harvest] == [20]
+    assert [b["chunk"] for b in harvest] == [20], harvest
+    assert [b["count"] for b in sow] == [20]
+    assert [b["chunk"] for b in sow] == [20], sow
+
+
+def test_resolve_layout_prefers_current_frame_layout_over_stale_verified_frame():
+    """根因②：verified_garden_frame 属于旧帧时，不得拿旧布局点击；必须按当前帧重新定位。"""
+    stale = BoardLayout(520.0, 1127.0, 90.0, 42.0, manual=True)
+    fresh = BoardLayout(430.0, 1160.0, 90.0, 42.0, manual=True)
+
+    class _Vision:
+        verified_garden_frame = (object(), stale)
+        calibrated_board = SimpleNamespace(layout=stale)
+        calls = 0
+
+        def board_layout(self, image):
+            self.calls += 1
+            return fresh
+
+    vision = _Vision()
+    runner = SimpleNamespace(vision=vision)
+    current = object()
+    assert be.resolve_layout(runner, current) == fresh
+    assert vision.calls == 1
+    # 同一帧的 verified proof 直接采用，不重复定位
+    vision.verified_garden_frame = (current, fresh)
+    vision.calls = 0
+    assert be.resolve_layout(runner, current) == fresh
+    assert vision.calls == 0
+
+
+def test_grid_guard_native_success_writes_back_verified_frame(monkeypatch):
+    """原生定位成功时必须把 (当前帧, 新布局) 写回 verified_garden_frame。"""
+    from sfa_web.adapter import grid_guard
+    from sfa_web.farm_core import farm_board
+
+    board = [520.0, 1127.0, 90.0, 42.0]
+    layout = farm_board.BoardLayout(*board, manual=True)
+    frame = np.zeros((1920, 852, 3), dtype=np.uint8)
+
+    class _Vision:
+        verified_garden_frame = None
+
+        def bgr(self, img):
+            return frame
+
+        def board_layout(self, img, force=False, normalized_frame=None):
+            return layout
+
+        def track_confirmed_layout(self, fr, prev):
+            return None
+
+        def remember_verified_frame(self, img, chosen):
+            self.verified_garden_frame = (img, chosen)
+
+    vision = _Vision()
+    runner = SimpleNamespace(vision=vision)
+    logs = []
+    monkeypatch.setattr(grid_guard, "_board_module", lambda: SimpleNamespace(
+        BoardLayout=farm_board.BoardLayout,
+        board_centers_are_safe=farm_board.board_centers_are_safe,
+        verify_open_layout=lambda fr, lay, confirmed=False: False,
+    ))
+    positions = SimpleNamespace(values={"confirmed_board": list(board)})
+    assert grid_guard.apply(runner, positions, logs.append) is True
+    image = Image.new("RGB", (852, 1920), (10, 20, 30))
+    assert vision.board_layout(image) == layout
+    proof = vision.verified_garden_frame
+    assert proof is not None and proof[0] is image and proof[1] == layout
+
+
+def test_probe_skips_unresponsive_cell_then_tries_next_candidate(
+        env, blueprint_policy, tmp_path):
+    """最大花冠探针首格 3/3 落空 → 标记跳过并改试次高花冠格，命中收获篮一把收清。"""
+    frame = _frame({cell: "growing" for cell in GRID_20})
+    runner = FakeRunner(
+        tmp_path, frame,
+        responses=[("mature", None, (450, 1700))],
+        harvest_close_after=20, harvest_cells=GRID_20, sow_close_after=20,
+        sow_opens_seedbar=True,
+    )
+    first_cell = GRID_20[0]
+    runner.unconfirmed_cells = {first_cell}
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    harvested, _planted = engine.run_cycle(runner.last_image)
+
+    assert len(runner.clicks) >= 2
+    assert runner.clicks[0] == LAYOUT.point(*first_cell)
+    assert runner.clicks[1] != LAYOUT.point(*first_cell), "首格落空后必须换下一候选格，绝不反复点同一格"
+    assert harvested == 20, f"换格命中收获篮后应一把收清：{runner.logs}"
+    assert any("最大花冠探针点击第 1 格" in line and "第 1/2 次候选" in line
+               for line in runner.logs), runner.logs
+    assert any("最大花冠探针点击第 2 格" in line and "第 2/2 次候选" in line
+               for line in runner.logs), runner.logs
+    assert any("标记该格本轮跳过" in line for line in runner.logs), runner.logs
+
+
+def test_sow_skips_dead_empty_cell_and_plants_next_group(env, blueprint_policy, tmp_path):
+    """空地选点首群 3/3 落空 → 标记该格跳过，改试下一视觉群并播满该群。"""
+    sprouts = GRID_20[:4]
+    frame = _frame({cell: "empty" for cell in GRID_20})
+    for cell in sprouts:
+        _paint_sprout(frame, cell)
+    perception = FakeRunner(tmp_path / "perceive", frame)
+    blueprint, _src, _el = be.perceive_blueprint(
+        perception, perception.last_image, now=NOW, log=perception.log, clock=lambda: NOW)
+    assert len(blueprint.by_state("empty")) == 20
+    empty_groups = {cell.group_id for cell in blueprint.by_state("empty")}
+    assert len(empty_groups) == 2, f"需 2 个空地视觉群：{empty_groups}"
+    # 最像裸土的是 16 格纯裸土群，其代表格取 (0,0)（不在 sprouts 里）
+    plans = be.BlueprintEngine(FakeRunner(tmp_path / "plan", frame))._empty_group_plan(
+        frame, blueprint.by_state("empty"))
+    first_rep = plans[0][4]
+    second_group_rep = plans[1][4]
+
+    runner = FakeRunner(tmp_path, frame, responses=[("empty", None, None)],
+                        sow_close_after=4, sow_opens_seedbar=False)
+    runner.unconfirmed_cells = {(first_rep.row, first_rep.col)}
+    original_click = runner.click
+
+    def click_second_opens_seedbar(point, reference=None):
+        if runner.phase == "sow" and tuple(point) == LAYOUT.point(second_group_rep.row,
+                                                                 second_group_rep.col):
+            original_click(point, reference)
+            runner.vision.seedbar = True
+            runner.seed_ready = False
+            return
+        original_click(point, reference)
+
+    runner.click = click_second_opens_seedbar
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    _harvested, planted = engine.run_cycle(runner.last_image)
+
+    assert planted >= 4, runner.logs
+    assert runner.clicks[0] == LAYOUT.point(first_rep.row, first_rep.col)
+    assert runner.clicks[1] == LAYOUT.point(second_group_rep.row, second_group_rep.col)
+    assert any("空地选点：优先点击第" in line and "屏幕坐标 (" in line
+               for line in runner.logs), runner.logs
+    assert any("3/3 无面板响应" in line and "标记该格本轮跳过" in line
+               for line in runner.logs), runner.logs

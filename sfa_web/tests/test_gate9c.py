@@ -641,8 +641,11 @@ def test_grid_guard_fast_path_runs_before_native_and_logs_once(monkeypatch):
     ))
     assert grid_guard.apply(runner, _Positions(), logs.append) is True
 
-    # 第一次：原生出屏 → 只打印一次「原生定位出屏」
-    assert vision.board_layout(image) == layout
+    # 第一次：原生出屏 → 只打印一次「原生定位出屏」；当前帧校验未通过时不盲信标定布局
+    # （Gate 20E-Hotfix2：抛 GardenViewportUnsafe 交由 main 复位视角）
+    with pytest.raises(Exception) as caught:
+        vision.board_layout(image)
+    assert type(caught.value).__name__ == "GardenViewportUnsafe"
     assert native_calls["n"] == 1
     assert sum("原生定位结果出屏" in line for line in logs) == 1
 

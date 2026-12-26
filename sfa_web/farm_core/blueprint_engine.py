@@ -383,10 +383,25 @@ def unlocked_cells(runner: Any) -> set[tuple[int, int]] | None:
 
 
 def resolve_layout(runner: Any, image: Any = None) -> Any:
-    """取已校准 BoardLayout（verified_garden_frame → calibrated_board → 缓存 → 兜底重算）。"""
+    """取已校准 BoardLayout（verified_garden_frame → calibrated_board → 缓存 → 兜底重算）。
+
+    Gate 20E-Hotfix2：verified_garden_frame 必须与当前帧同一图像才可直接采用；否则
+    先用当前帧重新定位（vision.board_layout(image)），禁止拿上一轮/旧视角的布局点击
+    —— 否则会出现「检测确认 20 格但点击全落在格缝/空处」的确定性偏差。
+    """
     vision = getattr(runner, "vision", None)
     proof = getattr(vision, "verified_garden_frame", None)
     if proof is not None and len(proof) > 1 and proof[1] is not None:
+        if image is None or proof[0] is image:
+            return proof[1]
+        fresh = None
+        if callable(getattr(vision, "board_layout", None)):
+            try:
+                fresh = vision.board_layout(image)
+            except Exception:  # noqa: BLE001 - 当前帧无法定位时退回已验证布局
+                fresh = None
+        if fresh is not None:
+            return fresh
         return proof[1]
     calibrated = getattr(vision, "calibrated_board", None)
     layout = getattr(calibrated, "layout", None) if calibrated is not None else None
@@ -709,6 +724,8 @@ class BlueprintEngine:
         # Gate 20E-Hotfix：连续点击无面板响应（PlotResponseUnconfirmed）快速止损
         self._unconfirmed_click_streak = 0
         self._clicks_unresponsive = False
+        # Gate 20E-Hotfix2：本轮已落空（3/3 无面板响应）的格号；探针/空地选点/读秒跳过这些格换候选
+        self._dead_cells: set[int] = set()
 
     # ---------------------------------------------------------------- 工具
     def _now(self) -> float:
@@ -736,17 +753,20 @@ class BlueprintEngine:
     def _click(self, point: Any) -> None:
         self.runner.click(point)
 
-    def _read_response(self):
+    def _read_response(self, cell_index: int | None = None):
         try:
             state, response, basket = self.runner.read_plot_response()
         except Exception as exc:
             if self._is_plot_unconfirmed(exc):
+                if cell_index is not None:
+                    self._dead_cells.add(int(cell_index))
                 self._unconfirmed_click_streak += 1
-                if self._unconfirmed_click_streak >= 2:
+                if len(self._dead_cells) >= 2 or self._unconfirmed_click_streak >= 2:
                     self._clicks_unresponsive = True
-                tail = "立即安全收尾本轮。" if self._clicks_unresponsive else "停止继续换格空点。"
+                tail = "立即安全收尾本轮。" if self._clicks_unresponsive else "标记该格本轮跳过，改试下一候选格。"
                 self._say(f"点击回执连续未确认（{self._unconfirmed_click_streak}/2，"
-                          f"3/3 帧均无收获篮/作物栏/倒计时）：判定画面或坐标异常，{tail}")
+                          f"已落空格 {sorted(self._dead_cells)}，3/3 帧均无收获篮/作物栏/倒计时）："
+                          f"{tail}")
             raise
         self._unconfirmed_click_streak = 0
         return state, response, basket
@@ -811,6 +831,7 @@ class BlueprintEngine:
         self._fresh_image_for_sow = False
         self._unconfirmed_click_streak = 0
         self._clicks_unresponsive = False
+        self._dead_cells = set()
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
@@ -957,16 +978,17 @@ class BlueprintEngine:
                 groups.append(cell.group_id)
         for group_id in groups:
             targets = [cell for cell in mature_all if cell.group_id == group_id]
-            if not targets:
+            alive = [cell for cell in targets if cell.index not in self._dead_cells]
+            if not alive:
                 continue
-            rep = self._crown_representative(image, targets)
+            rep = self._crown_representative(image, alive)
             if confirmed is not None and group_id == groups[0]:
                 response, basket = confirmed
                 state = "mature"
             else:
                 self.runner.phase = "harvest"
                 self._click(rep.center)
-                state, response, basket = self._read_response()
+                state, response, basket = self._read_response(rep.index)
             now = self._now()
             if state == "mature":
                 self._harvest_confirmed = True
@@ -1068,7 +1090,8 @@ class BlueprintEngine:
             first = False
             try:
                 self.runner.phase = "harvest"
-                result = self.runner.click_batch(point, step, harvest=True)
+                result = self.runner.click_batch(point, step, harvest=True,
+                                                 chunk_size=step)
             except Exception as exc:  # noqa: BLE001 - 点击异常立即安全退出
                 return total, False, f"点击异常 {type(exc).__name__}: {str(exc)[:80]}", image
             tapped = result if isinstance(result, int) and 0 < result <= step else step
@@ -1153,29 +1176,35 @@ class BlueprintEngine:
             candidates.append((crown, crop, edge, cell))
         if not candidates:
             return image
+        candidates = [item for item in candidates
+                      if item[3].index not in self._dead_cells]
         candidates.sort(key=lambda item: (item[0], item[1], item[2], -item[3].index),
                         reverse=True)
-        tried_groups = set(self._receipt_groups)
+        tried_cells = set(self._dead_cells)
         for attempt in range(2):
             pick = next((item for item in candidates
-                         if item[3].group_id not in tried_groups), None)
+                         if item[3].index not in tried_cells), None)
             if pick is None:
                 break
             _crown, _crop, _edge, cell = pick
-            tried_groups.add(cell.group_id)
+            tried_cells.add(cell.index)
             self.runner.phase = "inspect"
             response = None
             px, py = self._phone_click_point(cell.center)
-            self._say(f"最大花冠探针点击第 {cell.index + 1} 格，屏幕坐标 ({px}, {py})。")
+            self._say(f"最大花冠探针点击第 {cell.index + 1} 格，屏幕坐标 ({px}, {py})"
+                      f"（第 {attempt + 1}/2 次候选）。")
             try:
                 self._click(cell.center)
-                state, response, basket = self._read_response()
+                state, response, basket = self._read_response(cell.index)
             except Exception as exc:  # noqa: BLE001 - 探针异常不阻塞主流程
                 if self._is_plot_unconfirmed(exc):
-                    self._say(f"最大花冠探针第 {cell.index + 1} 格 ({px}, {py}) 无面板响应"
-                              f"（PlotResponseUnconfirmed），停止继续换格空点。")
-                else:
-                    self._say(f"最大花冠探针点击失败（忽略）：{type(exc).__name__}: {exc}")
+                    self._say(f"最大花冠探针第 {cell.index + 1} 格 ({px}, {py}) 无面板响应，"
+                              f"标记该格本轮跳过。")
+                    if self._clicks_unresponsive:
+                        self._say("连续 2 格无面板响应，判定画面或坐标异常，停止继续换格空点。")
+                        return image
+                    continue  # 改试下一个最高置信度已解锁格
+                self._say(f"最大花冠探针点击失败（忽略）：{type(exc).__name__}: {exc}")
                 return image
             if state == "mature":
                 self._harvest_confirmed = True
@@ -1278,6 +1307,8 @@ class BlueprintEngine:
         for group_id, cells in groups.items():
             scored = []
             for cell in cells:
+                if cell.index in self._dead_cells:
+                    continue  # Gate 20E-Hotfix2：本轮已落空的格不再作为候选
                 feature = features.get(cell.index) or {}
                 crop = max(self._feature_value(feature, "plant_fraction"),
                            self._feature_value(feature, "crown_area_ratio"),
@@ -1285,6 +1316,8 @@ class BlueprintEngine:
                            self._feature_value(feature, "red_fraction"))
                 edge = self._feature_value(feature, "edge_density")
                 scored.append((crop, edge, cell.index, cell))
+            if not scored:
+                continue
             scored.sort(key=lambda item: (item[0], item[1], item[2]))
             count = len(scored) or 1
             avg_crop = sum(item[0] for item in scored) / count
@@ -1319,8 +1352,13 @@ class BlueprintEngine:
             # 未检测到作物栏 → 读取完整点击回执（收获篮 / 倒计时 / 作物栏）
             state, response, basket = "", None, None
             try:
-                state, response, basket = self._read_response()
-            except Exception as exc:  # noqa: BLE001 - 回执识别失败按未确认重试一次
+                state, response, basket = self._read_response(anchor.index)
+            except Exception as exc:  # noqa: BLE001 - 单格落空不再重复点同一格，交由调用方换候选
+                if self._is_plot_unconfirmed(exc):
+                    px, py = self._phone_click_point(anchor.center)
+                    self._say(f"空地选点第 {anchor.index + 1} 格 ({px}, {py}) 3/3 无面板响应，"
+                              f"标记该格本轮跳过并改试下一个候选格。")
+                    return image, False, "dead", None
                 self._say(f"空地点击回执识别失败（忽略）：{type(exc).__name__}: {exc}")
             if state == "empty" or self._seedbar_open(
                     response if response is not None else image):
@@ -1416,12 +1454,19 @@ class BlueprintEngine:
                     break
                 avg_crop, _avg_edge, _rep_index, group_id, rep, group_cells = plans[0]
                 tried_groups.add(group_id)
-                self._say(f"空地选点：优先点击第 {rep.index + 1} 格（视觉群 {group_id}，"
-                          f"视觉群平均 crop_ratio={avg_crop:.3f}，最接近纯裸土）。")
+                px, py = self._phone_click_point(rep.center)
+                self._say(f"空地选点：优先点击第 {rep.index + 1} 格，屏幕坐标 ({px}, {py})"
+                          f"（视觉群 {group_id}，视觉群平均 crop_ratio={avg_crop:.3f}，最接近纯裸土）。")
                 image, opened, outcome, _response = self._open_seedbar_receipt(
                     image, blueprint, rep, group_cells)
                 if opened:
                     break
+                if outcome == "dead":
+                    if self._clicks_unresponsive:
+                        self._say("连续 2 格无面板响应，判定画面或坐标异常，立即安全收尾本轮。")
+                        return image
+                    image = self._fresh(image)
+                    continue
                 if outcome == "stalled":
                     return image
                 if outcome == "harvested":
@@ -1553,7 +1598,9 @@ class BlueprintEngine:
             first = False
             try:
                 self.runner.phase = "sow"
-                result = self.runner.click_batch(point, step)
+                # Gate 20E-Hotfix2：显式 chunk_size=step 穿透到底层 click_batch，
+                # 确切空地一次性连播（如 20）不再被 farm 按 SOW_SAFE_CHUNK=4 二次切分。
+                result = self.runner.click_batch(point, step, chunk_size=step)
             except Exception as exc:  # noqa: BLE001 - 点击异常立即安全退出
                 self._say(f"批量播种点击异常，已安全退出（已触摸 {total} 次）："
                           f"{type(exc).__name__}: {exc}")
@@ -1601,7 +1648,10 @@ class BlueprintEngine:
         for group_id in groups[:MAX_PROBE_GROUPS]:
             if self._clicks_unresponsive:
                 break
-            group_unknown = [cell for cell in unknown if cell.group_id == group_id]
+            group_unknown = [cell for cell in unknown
+                             if cell.group_id == group_id and cell.index not in self._dead_cells]
+            if not group_unknown:
+                continue
             if not self.harvested:
                 # Gate 20E：重启/中途接管读未知倒计时优先点群内最晚种植/最嫩格
                 # （crop_ratio 从低到高，再按地块序号从大到小），不影响 Stage 2 最大花冠收获探针。
@@ -1622,7 +1672,7 @@ class BlueprintEngine:
             self._say(f"代表格续读点击第 {rep.index + 1} 格，屏幕坐标 ({px}, {py})。")
             try:
                 self._click(rep.center)
-                state, response, basket = self._read_response()
+                state, response, basket = self._read_response(rep.index)
                 remaining = self._last_remaining()
                 now = self._now()
                 if state == "growing":

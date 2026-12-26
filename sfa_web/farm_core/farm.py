@@ -4375,8 +4375,12 @@ class FarmRunner:
         self.log('已发送系统 Back 取消铲除确认弹窗。')
         return True
 
-    def click_batch(self, pos, count, on_attempt=None, *, harvest=False):
-        """Pace click start times; account for time spent in the HDC command."""
+    def click_batch(self, pos, count, on_attempt=None, *, harvest=False, chunk_size=None):
+        """Pace click start times; account for time spent in the HDC command.
+
+        Gate 20E-Hotfix2：chunk_size 显式指定时按调用方给定批量发送（如满盘确切空地
+        20 格一次连播 / 20 连收），底层不再二次切成 SOW_SAFE_CHUNK=4；缺省仍走原安全切分。
+        """
         if harvest and not self.is_safe_harvest_point(pos):
             raise FarmNeedsReview(
                 f'批量收获落点 {pos} 不在底部收获篮安全区域 {HARVEST_SAFE_ZONE} 内（疑似小铲子），'
@@ -4386,9 +4390,13 @@ class FarmRunner:
         if self.live_setting('device_batch', self.device_batch):
             # Gate 18C-Hotfix：播种分段落点（每段 ≤4 次），段间复查作物栏是否仍展开；
             # 种完最后一块空地后作物栏自动收起 → 立即停手，绝不对下方「我的背包」继续点击。
-            chunk_size = min(MAX_DEVICE_BATCH, SOW_SAFE_CHUNK) if self.phase == 'sow' else MAX_DEVICE_BATCH
+            if chunk_size is None:
+                chunk = (min(MAX_DEVICE_BATCH, SOW_SAFE_CHUNK)
+                         if self.phase == 'sow' else MAX_DEVICE_BATCH)
+            else:
+                chunk = max(1, min(MAX_DEVICE_BATCH, int(chunk_size)))
             sent = 0
-            for offset in range(0, count, chunk_size):
+            for offset in range(0, count, chunk):
                 if offset:
                     image = self.screenshot()
                     if self.phase == 'sow':
@@ -4401,7 +4409,7 @@ class FarmRunner:
                         target = self.vision.basket_position(image)
                     if target is None or abs(target[0]-pos[0]) > 12 or abs(target[1]-pos[1]) > 12:
                         raise FarmStopped('批量点击中界面或目标发生变化，请检查手机。')
-                step = min(chunk_size, count - offset)
+                step = min(chunk, count - offset)
                 self.click_batch_on_device(pos, step, on_attempt)
                 sent += step
             return sent

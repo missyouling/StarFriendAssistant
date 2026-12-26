@@ -151,7 +151,7 @@ class FakeRunner:
             self.vision.seedbar = True
             self.seed_ready = False
 
-    def click_batch(self, point, count, on_attempt=None, *, harvest=False):
+    def click_batch(self, point, count, on_attempt=None, *, harvest=False, chunk_size=None):
         count = int(count)
         if harvest:
             self.harvest_sent += count
