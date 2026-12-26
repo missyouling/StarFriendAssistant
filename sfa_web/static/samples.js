@@ -274,6 +274,7 @@
     }
     if ($('sampleDetailBadges')) {
       $('sampleDetailBadges').innerHTML =
+        effectBadgeHtml(sample) +
         '<span class="badge">' + esc(sample.category_label) + '</span>' +
         '<span class="badge">' + esc(sample.scope_label) + '</span>' +
         '<span class="' + badgeClass(sample) + '">' + esc(sample.status_label) + '</span>' +
@@ -319,6 +320,16 @@
     }
     setHint('sampleDetailHint', '');
     setHint('sampleReplaceHint', '');
+  }
+
+  /* Gate 20J：样本详情诚实标注运行期生效范围（crop_seed / global_ui 真正被运行期读取） */
+  function effectBadgeHtml(sample) {
+    var cat = String((sample && sample.category) || '');
+    var live = cat === 'crop_seed' || cat === 'global_ui';
+    if (live) {
+      return '<span class="badge live" title="运行期会被 FarmRunner / BlueprintEngine 读取使用">运行期生效</span>';
+    }
+    return '<span class="badge archive" title="仅归档参考，当前没有被运行期读取">仅归档参考</span>';
   }
 
   function setHint(id, text, tone) {
@@ -575,18 +586,7 @@
     var policy = (state.meta && state.meta.policy) || {};
     var collect = $('s-auto-collect');
     if (collect) { collect.checked = policy.sample_auto_collect_enabled !== false; }
-    var gridDefault = $('s-grid-model-default');
-    if (gridDefault) { gridDefault.checked = policy.farm_grid_model_beta_default !== false; }
-    var mode = policy.sample_auto_promote_mode === 'auto' ? 'auto' : 'manual';
-    var manual = $('s-promote-manual');
-    var auto = $('s-promote-auto');
-    if (manual) { manual.checked = mode === 'manual'; }
-    if (auto) { auto.checked = mode === 'auto'; }
-    var hits = $('s-auto-promote-hits');
-    if (hits) {
-      hits.value = String(Number(policy.sample_auto_promote_hits || 3));
-      hits.disabled = mode !== 'auto';
-    }
+    // Gate 20J：候选仅管理员人工审核后全局生效（旧自动转正配置后端只读兼容，不再展示占位选项）
     // Gate 20G：台账三选一 UI 已移除（旧字段仅后端只读兼容）；仅保留齐步收敛合并窗口
     // Gate 20B/20G：自动种植执行引擎（blueprint 默认，异常自动降级；legacy 兜底兼容）
     var engineMode = String(policy.farm_engine_mode || 'blueprint');
@@ -601,9 +601,9 @@
     var summary = $('samplePolicySummary');
     if (summary) {
       summary.textContent = (collect && collect.checked ? '自动采集已开启' : '自动采集已关闭') +
-        ' · ' + (mode === 'auto' ? ('命中 ' + (hits ? hits.value : '3') + ' 次自动转正') : '人工审核转正') +
-        ' · ' + ((gridDefault && gridDefault.checked) ? '地块 Beta 默认开启' : '地块 Beta 默认关闭') +
-        ' · ' + (engineLabels[engineMode] || '蓝图引擎（默认，异常自动降级）');
+        ' · 人工审核转正' +
+        ' · ' + (engineLabels[engineMode] || '蓝图引擎（默认，异常自动降级）') +
+        ' · 齐步收敛 ' + (convInput ? convInput.value : '15') + ' 分钟';
     }
     paintVlm();
   }
@@ -668,19 +668,19 @@
   }
 
   function redetectGarden() {
-    toolResult('正在重新检测地块…');
+    toolResult('正在执行当前帧地块识别诊断（只读，不修改标定）…');
     api('/api/v1/farm/detect', { method: 'POST', body: {} }).then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
-        toolResult('自动检测未成功：' + (d.msg || d.detail || ('HTTP ' + r.status)) +
-          '；可点击「手动标记四角地块中心」。', 'err');
+        toolResult('地块识别诊断未成功：' + (d.msg || d.detail || ('HTTP ' + r.status)) +
+          '（未修改标定）；可点击「手动标记四角地块中心」。', 'err');
         return;
       }
       var garden = (d.report || {}).garden || {};
       if (garden.found) {
-        toolResult('自动检测完成，地块位置已更新。', 'ok');
+        toolResult('已完成当前帧地块识别诊断（未修改标定）。', 'ok');
       } else {
-        toolResult('自动检测未确认地块，请点击「手动标记四角地块中心」。', 'err');
+        toolResult('当前帧地块识别诊断未确认地块（未修改标定），请检查画面或使用「手动标记四角地块中心」。', 'err');
       }
     }).catch(function () { toolResult('网络异常，检测未启动', 'err'); });
   }
@@ -878,28 +878,6 @@
         savePolicy({ sample_auto_collect_enabled: !!this.checked });
       });
     }
-    if ($('s-grid-model-default')) {
-      $('s-grid-model-default').addEventListener('change', function () {
-        savePolicy({ farm_grid_model_beta_default: !!this.checked });
-      });
-    }
-    ['s-promote-manual', 's-promote-auto'].forEach(function (id) {
-      var el = $(id);
-      if (el) {
-        el.addEventListener('change', function () {
-          if (!this.checked) { return; }
-          var hits = $('s-auto-promote-hits');
-          if (hits) { hits.disabled = this.value !== 'auto'; }
-          savePolicy({ sample_auto_promote_mode: this.value });
-        });
-      }
-    });
-    if ($('s-auto-promote-hits')) {
-      $('s-auto-promote-hits').addEventListener('change', function () {
-        var value = Number(this.value || 3);
-        savePolicy({ sample_auto_promote_hits: value });
-      });
-    }
     if ($('hetero-convergence-minutes')) {
       $('hetero-convergence-minutes').addEventListener('change', function () {
         var raw = String(this.value == null ? '' : this.value).trim();
@@ -945,11 +923,6 @@
     }
     if ($('btnSampleClearTray')) { $('btnSampleClearTray').addEventListener('click', clearTrayCache); }
     if ($('btnSamplePagesRedetect')) { $('btnSamplePagesRedetect').addEventListener('click', redetectPages); }
-    if ($('btnSamplePreviews')) {
-      $('btnSamplePreviews').addEventListener('click', function () {
-        if (window.SfaCalibrate) { window.SfaCalibrate.previews(); }
-      });
-    }
     if ($('btnSampleSeedCapture')) { $('btnSampleSeedCapture').addEventListener('click', captureSeed); }
   }
 

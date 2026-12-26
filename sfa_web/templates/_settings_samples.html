@@ -92,22 +92,12 @@
             <span class="toggle-track"></span>
           </label>
         </div>
-        <div class="sample-policy-block">
-          <span class="setting-row-title">候选样本转正策略</span>
-          <div class="sample-radio-row" role="radiogroup" aria-label="候选样本转正策略">
-            <label class="sample-radio">
-              <input type="radio" name="s-promote-mode" id="s-promote-manual" value="manual" checked>
-              <span>管理员人工审核后全局生效</span>
-            </label>
-            <label class="sample-radio">
-              <input type="radio" name="s-promote-mode" id="s-promote-auto" value="auto">
-              <span>连续验证命中
-                <input type="number" id="s-auto-promote-hits" min="1" max="50" step="1"
-                       value="3" class="mono sample-hits-input" aria-label="自动转正命中次数">
-                次自动转正
-              </span>
-            </label>
-          </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">候选样本转正策略</span>
+            <span class="sample-policy-desc">仅管理员人工审核后全局生效；转正后下一轮自动生效（旧自动转正配置仅保留后端只读兼容）</span>
+          </span>
+          <span class="badge">人工审核</span>
         </div>
         <div class="setting-row sample-vlm-row">
           <span class="setting-row-text">
@@ -115,16 +105,6 @@
             <span class="sample-policy-desc" id="sampleVlmStatus" role="status">读取中…</span>
           </span>
           <a class="inline-pill" href="/app/settings?tab=capability&amp;drawer=vlm">前往配置</a>
-        </div>
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">默认开启地块视觉补识别（Beta）</span>
-            <span class="sample-policy-desc">对应运行选项 grid_model_beta 的全局默认值；仅影响后续默认策略</span>
-          </span>
-          <label class="toggle" for="s-grid-model-default">
-            <input type="checkbox" id="s-grid-model-default" checked>
-            <span class="toggle-track"></span>
-          </label>
         </div>
         <div class="setting-row">
           <span class="setting-row-text">
@@ -166,13 +146,15 @@
       </div>
       <div class="drawer-body" id="sampletoolsBody" hidden>
         <div class="sample-tool-grid">
-          <button class="btn ghost" type="button" id="btnSampleRedetect">重新检测地块</button>
+          <button class="btn ghost" type="button" id="btnSampleRedetect"
+                  title="需任务运行中触发；只读诊断当前帧，不修改标定">地块识别诊断</button>
           <button class="btn ghost" type="button" id="btnSampleCorners">手动标记四角地块中心</button>
           <button class="btn ghost" type="button" id="btnSampleClearTray">清除作物栏缓存</button>
-          <button class="btn ghost" type="button" id="btnSamplePagesRedetect">页面基准重识别</button>
-          <button class="btn ghost" type="button" id="btnSamplePreviews">查看已保存框选预览</button>
+          <button class="btn ghost" type="button" id="btnSamplePagesRedetect"
+                  title="需任务运行中触发；只读比对页面基准">页面基准重识别</button>
           <button class="btn ghost" type="button" id="btnSampleRestoreBuiltins">恢复默认内置样本</button>
         </div>
+        <p class="hint sample-tool-note">「地块识别诊断」「页面基准重识别」需任务运行中触发（只读诊断，不修改标定）；样本图片统一在样本库列表中查看。</p>
         <div class="settings-field sample-seed-field">
           <label for="sample-seed-crop">手动采集播种图标（按指定作物名）</label>
           <div class="sample-seed-row">

@@ -96,10 +96,59 @@ def _safe_identity(identity: Any) -> str:
     return IDENTITY_SAFE_RE.sub("_", text)[:96] or "default"
 
 
+def _user_data_dir(data_dir: Any, user_id: Any) -> Path:
+    """统一用户数据根目录：runner.data 已是 users/<uid> 时不再重复追加（Gate 20J）。"""
+    base = Path(data_dir)
+    uid = str(int(user_id or 0))
+    if base.name == uid and base.parent.name == "users":
+        return base
+    return base / "users" / uid
+
+
 def blueprint_path(data_dir: Any, user_id: Any, identity: Any) -> Path:
-    """蓝图原子持久化路径：users/<uid>/farm_blueprint_<identity>.json。"""
-    base = Path(data_dir) / "users" / str(int(user_id or 0))
+    """Gate 20J：蓝图规范持久化路径（单层 users/<uid>/farm_blueprint_<identity>.json）。
+
+    兼容历史调用：data_dir 为数据根时仍自动拼 users/<uid>；runner.data 已处于
+    users/<uid> 时直接复用，避免 users/<uid>/users/<uid> 双重嵌套。
+    """
+    base = _user_data_dir(data_dir, user_id)
     return base / f"farm_blueprint_{_safe_identity(identity)}.json"
+
+
+def legacy_blueprint_path(data_dir: Any, user_id: Any, identity: Any) -> Path | None:
+    """Gate 20J：旧双重嵌套路径（users/<uid>/users/<uid>/farm_blueprint_*.json）只读兼容。"""
+    base = Path(data_dir)
+    uid = str(int(user_id or 0))
+    if base.name == uid and base.parent.name == "users":
+        return base / "users" / uid / f"farm_blueprint_{_safe_identity(identity)}.json"
+    return None
+
+
+def load_blueprint(data_dir: Any, user_id: Any, identity: Any) -> Blueprint | None:
+    """读取蓝图：优先规范单层路径；缺失时回退旧嵌套路径并自动平滑迁移。"""
+    canonical = blueprint_path(data_dir, user_id, identity)
+    previous = Blueprint.load(canonical)
+    legacy = legacy_blueprint_path(data_dir, user_id, identity)
+    if legacy is None or not legacy.is_file():
+        return previous
+    if previous is not None:
+        # 规范文件已存在：旧文件仅作兼容残留，读取规范版本后清理残留
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+        return previous
+    migrated = Blueprint.load(legacy)
+    if migrated is None:
+        return None
+    try:
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        if canonical.exists():
+            canonical.unlink()
+        legacy.replace(canonical)
+    except OSError:
+        pass
+    return migrated
 
 
 @dataclass
@@ -128,7 +177,7 @@ class BlueprintCell:
         }
 
     @classmethod
-    def from_dict(cls, data: Any) -> "BlueprintCell":
+    def from_dict(cls, data: Any) -> BlueprintCell:
         if not isinstance(data, dict):
             raise ValueError("cell 必须是对象")
         index = int(data["index"])
@@ -199,7 +248,7 @@ class Blueprint:
         return target
 
     @classmethod
-    def load(cls, path: Any) -> "Blueprint | None":
+    def load(cls, path: Any) -> Blueprint | None:
         """读取蓝图；文件缺失/损坏/结构非法统一返回 None（调用方自动重建）。"""
         try:
             raw = Path(path).read_text(encoding="utf-8")
@@ -656,10 +705,10 @@ def perceive_blueprint(runner: Any, image: Any, *, layout: Any = None,
     if identity is None:
         identity = identity_of(runner)
     if previous is None:
-        previous = Blueprint.load(blueprint_path(
+        previous = load_blueprint(
             getattr(runner, "data", "."),
             user_id if user_id is not None else getattr(runner, "owner_user_id", 0),
-            identity))
+            identity)
     unlocked = unlocked_cells(runner)
     features: dict[int, dict[str, Any]] = {}
     cells: list[BlueprintCell] = []
@@ -1549,9 +1598,15 @@ class BlueprintEngine:
                    if allowed is None or cell.index in allowed]
         if not empties:
             return image
+        # Gate 20J：清空上一轮残留的 L2 候选，仅当本次定位确实走过 L2 时才允许提交采集
+        try:
+            self.runner._l2_seed_candidate = None
+        except Exception:  # noqa: BLE001 - 只读替身无法挂载时忽略
+            pass
         pos, image = self._seed_position(image)
         if pos is None:
             return image
+        seed_image = image  # 保留开栏画面，供播种成功回执后裁剪 L2 种子样本
         # Gate 20D/20E：预估空地数 = max(当前 empty 格数, 本轮刚收获数)，上限已解锁格数；
         # 本轮有确切收获 H 格时，已知至少 H 块地为空地（known_empty），可一次性批量连播。
         recent = int(getattr(self, "_recent_harvested", 0) or 0)
@@ -1573,6 +1628,7 @@ class BlueprintEngine:
                                                    burst_taps=burst_taps,
                                                    capacity=unlocked_total)
         self.planted += sent
+        self._commit_l2_seed_after_sow(seed_image, closed=closed, sent=sent)
         # Gate 20E：以作物栏收起后的落种结束时刻 t_sow_end 为统一计时锚点
         t_sow_end = self._now()
         maturity = t_sow_end + self._default_minutes() * 60
@@ -1599,6 +1655,38 @@ class BlueprintEngine:
         self._say(f"空地播种：预估 {est_empty} 格，{mode_text}连点作物栏，"
                   f"已触摸 {sent} 次{early}。")
         return image
+
+    def _commit_l2_seed_after_sow(self, seed_image: Any, *, closed: bool,
+                                  sent: int) -> Any:
+        """Gate 20J：播种成功回执后提交 L2 种子候选（与经典 farm.py:6483 条件一致）。
+
+        仅当本次定位走过 L2 兜底（runner._l2_seed_candidate 存在）、作物栏已收起确认
+        播种成功且开启 auto_collect 时，调用 commit_verified_seed 写设备模板 + crop_seed 候选。
+        """
+        candidate = getattr(self.runner, "_l2_seed_candidate", None)
+        if candidate is None:
+            return None
+        try:
+            self.runner._l2_seed_candidate = None
+        except Exception:  # noqa: BLE001
+            pass
+        if not closed or int(sent or 0) < 1:
+            return None
+        try:
+            from ..services import sample_autolearn, sample_registry
+
+            if not sample_registry.get_policy().get("sample_auto_collect_enabled", True):
+                self._say("自动采集策略已关闭（sample_auto_collect_enabled=false），本次不提交种子候选。")
+                return None
+            record = sample_autolearn.commit_verified_seed(
+                self.runner, seed_image, candidate, log=self.log)
+            if record is not None:
+                self._say(f"蓝图播种成功回执已提交 L2 种子候选：id={record.get('id')}（{record.get('name')}），"
+                          "已写设备模板并登记待审候选。")
+            return record
+        except Exception as exc:  # noqa: BLE001 - 采集失败绝不影响本轮播种结果
+            self._say(f"蓝图自动采集提交失败（忽略）：{type(exc).__name__}: {exc}")
+            return None
 
     def _seed_position(self, image: Any) -> tuple[Any, Any]:
         runner = self.runner

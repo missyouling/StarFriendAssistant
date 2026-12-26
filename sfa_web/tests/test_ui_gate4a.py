@@ -160,9 +160,10 @@ def test_recognition_page_renders_sections(client, helpers):
     _db.ex("UPDATE users SET role = 'admin' WHERE email = ?", ("ui4a@example.com",))
     body = client.get("/app/settings").text
     for marker in ('id="panelSamples"', 'id="sampleCards"', 'id="sampleToolboxCard"',
-                   'id="btnSampleRedetect"', 'id="btnSampleCorners"', 'id="btnSamplePreviews"',
+                   'id="btnSampleRedetect"', 'id="btnSampleCorners"',
                    'id="sample-seed-crop"', "/static/samples.js?v="):
         assert marker in body, f"设置页样本 Tab 缺少 {marker}"
+    assert 'id="btnSamplePreviews"' not in body
     assert 'id="btn-preflight"' not in body and 'id="preflight-logs"' not in body
 
 

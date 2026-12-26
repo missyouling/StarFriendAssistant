@@ -398,17 +398,21 @@ def auto_heal_board(session: Any, runner: Any, device: Any, options: dict[str, A
         try:
             from ..services import sample_registry
 
-            buffer = io.BytesIO()
-            preview.save(buffer, format="PNG")
-            payload = base64.b64encode(buffer.getvalue()).decode("ascii")
-            record = sample_registry.register_auto_candidate(
-                category="board", name="garden_board", image_base64=payload, source="vlm",
-                user_id=session.user_id,
-                device_fingerprint=str(getattr(device, "verified_fingerprint", "") or ""),
-                screen_size=f"{image.width}x{image.height}", threshold=None, roi=[0, 0, 1, 1],
-                params={"path": "board_auto_heal"}, ref_width=image.width, ref_height=image.height,
-                note="云端 VLM 底板自愈（新装扮 / 改版触发），已通过双帧复核")
-            session.log(f"底板样本已登记为待审候选（id={record['id']}），可在「样本与识别」中转正或驳回。")
+            if not sample_registry.get_policy().get("sample_auto_collect_enabled", True):
+                session.log("自动采集策略已关闭（sample_auto_collect_enabled=false），跳过底板候选登记。")
+            else:
+                buffer = io.BytesIO()
+                preview.save(buffer, format="PNG")
+                payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+                record = sample_registry.register_auto_candidate(
+                    category="board", name="garden_board", image_base64=payload, source="vlm",
+                    user_id=session.user_id,
+                    device_fingerprint=str(getattr(device, "verified_fingerprint", "") or ""),
+                    screen_size=f"{image.width}x{image.height}", threshold=None, roi=[0, 0, 1, 1],
+                    params={"path": "board_auto_heal"}, ref_width=image.width,
+                    ref_height=image.height,
+                    note="云端 VLM 底板自愈（新装扮 / 改版触发），已通过双帧复核")
+                session.log(f"底板样本已登记为待审候选（id={record['id']}），可在「样本与识别」中转正或驳回。")
         except Exception as exc:  # noqa: BLE001 - 样本登记失败不影响已完成的校准
             session.log(f"底板候选样本登记失败（忽略）：{type(exc).__name__}: {exc}")
     return True

@@ -170,6 +170,18 @@ async def seed_save(request: Request, body: SeedIn):
     except Exception as exc:  # noqa: BLE001
         return fail(f"保存失败：{type(exc).__name__}: {exc}", 500)
     calibration.drop(session.id)
+    # Gate 20J：手动采集播种图标立即登记为当前用户 active 样本（优先级高于 builtin，热生效）
+    sample_info: dict[str, Any] | None = None
+    try:
+        from ..services import sample_registry
+
+        sample_info = sample_registry.register_captured_seed(
+            int(user["id"]), body.crop, result.get("path"),
+            click=result.get("click"), actor_id=int(user["id"]))
+    except Exception as exc:  # noqa: BLE001 - 样本登记失败不回滚已保存的 legacy 图标
+        result["sample_warning"] = f"样本登记失败（图标文件已保存）：{type(exc).__name__}: {exc}"[:200]
+    if sample_info is not None:
+        result["sample"] = sample_info
     db.audit("farm.calibrate.seed", actor_type="user", actor_id=user["id"],
              detail=body.crop)
     return ok(**result)

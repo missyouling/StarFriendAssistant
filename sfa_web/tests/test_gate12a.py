@@ -258,7 +258,7 @@ def test_farm_single_row_topbar_and_no_removed_buttons(client, helpers):
     assert "flex-wrap: nowrap" in single
     # Gate 18A：重新检测地块迁入设置页「样本与识别」工具箱
     recog = _template("_settings_samples.html")
-    assert 'id="btnSampleRedetect">重新检测地块' in recog
+    assert 'id="btnSampleRedetect"' in recog and "地块识别诊断" in recog
 
 
 def test_farm_vlm_gate_and_close_star_hint_reversed(client, helpers, monkeypatch):
@@ -306,10 +306,11 @@ def test_calibrate_previews_returns_serializable_items(client, helpers):
     for key in ("item.pixels", "item.mime", "item.title", "item.group", "showPreviews",
                 "window.SfaCalibrate"):
         assert key in js, f"calibrate.js 缺少样本查看 {key}"
-    # Gate 18A：普通用户种植页不再挂样本预览（管理员统一在设置页「样本与识别」）
+    # Gate 18A/20J：普通用户种植页不再挂样本预览；样本入口已移除，统一由样本库查看图片
     farm_js = _static("farm.js")
     assert "SfaCalibrate.previews()" not in farm_js and "SfaCalibrate.refreshSeedStatus" not in farm_js
-    assert "SfaCalibrate.previews()" in _static("samples.js")
+    assert "SfaCalibrate.previews()" not in _static("samples.js")
+    assert "查看已保存框选预览" not in _template("_settings_samples.html")
 
 
 # ================================================================ 6) 识别与定位管理页
@@ -324,8 +325,8 @@ def test_recognition_page_texts_removed_and_buttons_nowrap(client, helpers):
                  "「重新识别页面位置」会截取当前手机画面",
                  "四角校准写入 confirmed_board；样本查看复用上游 saved_previews"):
         assert gone not in partial, f"样本管理页仍残留冗余文案：{gone}"
-    assert 'id="btnSampleRedetect">重新检测地块' in partial
-    assert 'id="btnSampleCorners"' in partial and 'id="btnSamplePreviews"' in partial
+    assert 'id="btnSampleRedetect"' in partial and "地块识别诊断" in partial
+    assert 'id="btnSampleCorners"' in partial and 'id="btnSamplePreviews"' not in partial
     css = _static("app.css")
     assert ".nowrap" in css and "white-space: nowrap" in css
     assert ".recognition-actions" in css

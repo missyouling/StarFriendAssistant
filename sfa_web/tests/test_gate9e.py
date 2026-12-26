@@ -233,11 +233,12 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         # 数据与审核 Tab
         "a-s3-enabled", "a-s3-path-style", "a-chat-sensitive", "a-chat-mod-enabled",
         # 样本与识别 Tab（Gate 18A）
-        "s-auto-collect", "s-grid-model-default",
+        "s-auto-collect",
     ], toggle_rows
     # Gate 17A/17C/18A：账号 9 + 站点 5 + 能力接入 7 + 数据与审核 4 + 样本与识别 2 = 27 个 Toggle Switch
     # Gate 20I：能力接入新增中转流量守护 2 个 Toggle（共 29 个）
-    assert html.count('class="toggle"') == 29
+    # Gate 20J：移除死开关「地块视觉补识别 Beta」→ 28 个
+    assert html.count('class="toggle"') == 28
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

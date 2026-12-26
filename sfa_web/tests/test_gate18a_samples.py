@@ -449,10 +449,10 @@ def test_gate18a_ui_static_tokens():
                   "sampleKpiCandidate", "sampleCategoryChips", "sampleScopeFilter",
                   "sampleStatusFilter", "sampleSearch", "btnSampleUpload", "sampleCards",
                   "samplePolicyCard", "samplepolicyBody", "s-auto-collect",
-                  "s-auto-promote-hits", "sampleVlmStatus", "s-grid-model-default",
+                  "sampleVlmStatus",
                   "sampleToolboxCard", "sampletoolsBody", "btnSampleRedetect",
                   "btnSampleCorners", "btnSampleClearTray", "btnSamplePagesRedetect",
-                  "btnSamplePreviews", "sample-seed-crop", "btnSampleSeedCapture",
+                  "sample-seed-crop", "btnSampleSeedCapture",
                   "sampleDetailModal", "sampleDetailImg", "sampleDetailRoi",
                   "sampleDetailThreshold", "btnSamplePromote", "btnSampleDelete",
                   "sampleUploadModal", "btnSampleUploadSubmit"):

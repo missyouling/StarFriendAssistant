@@ -36,8 +36,9 @@ CATEGORY_LABELS = {
 }
 SCOPES = ("builtin", "global", "user")
 SCOPE_LABELS = {"builtin": "内置", "global": "全局共享", "user": "用户私有"}
-STATUSES = ("candidate", "active", "deprecated", "rejected")
-STATUS_LABELS = {"candidate": "待审候选", "active": "生效", "deprecated": "已停用", "rejected": "已拒绝"}
+STATUSES = ("candidate", "active", "promoted", "deprecated", "rejected")
+STATUS_LABELS = {"candidate": "待审候选", "active": "生效", "promoted": "已转正",
+                 "deprecated": "已停用", "rejected": "已拒绝"}
 SOURCES = ("builtin", "manual", "capture", "vlm", "ocr", "auto_learn")
 SOURCE_LABELS = {
     "builtin": "内置",
@@ -1384,6 +1385,13 @@ def promote_to_global(sample_id: int, *, actor_id: int = 0) -> dict[str, Any]:
                     record.get("note") or "", _now(), global_id,
                 ),
             )
+        # Gate 20J：转正成功即把原候选行归档为 promoted，待审候选计数立刻减 1，
+        # 不再需要管理员转正后再手动驳回一次。
+        if str(record.get("status") or "") == "candidate":
+            conn.execute(
+                "UPDATE sample_assets SET status='promoted', updated_at=? WHERE id=?",
+                (_now(), int(sample_id)),
+            )
     return sample_to_dict(get_sample(global_id)) or {}
 
 
@@ -1842,17 +1850,56 @@ def _pending_hits(sample_id: int) -> int:
 
 def icon_patches(category: str, name: str, *, user_id: int | None = None,
                  device_fp: str = "", screen_size: str = "") -> list[Any]:
-    """Gate 18B：把样本字典里生效的 UI 图标转成 cv2 patch 列表，供 IconLibrary 运行时热生效。
+    """Gate 18B/20J：把样本字典里生效的 UI 图标转成 cv2 patch 列表，供 IconLibrary 运行时热生效。
 
-    只返回**非内置**覆盖样本（内置图标仍走原生路径）；文件损坏或尺寸不合法的一律跳过，
-    绝不影响原生匹配。
+    Gate 20J：查询同时支持 `name == key` 与 `params.key == key`（内置/上传样本中文展示名
+    如「花园 · 前往星空」也能按 `go_space` 命中）。只返回**非内置**覆盖样本（内置图标仍走
+    原生路径）；文件损坏或尺寸不合法的一律跳过，绝不影响原生匹配。
     """
-    rows = _active_rows(category, str(name or "").strip())
+    key = str(name or "").strip()
+    if not key:
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw in db.q(
+        "SELECT * FROM sample_assets WHERE category=? AND status='active'"
+        " ORDER BY updated_at DESC, id DESC", (category,),
+    ):
+        record = _row(raw)
+        if record is None:
+            continue
+        if record["scope"] == "builtin":
+            continue
+        params = record.get("params") or {}
+        if record["name"] == key or str(params.get("key") or "") == key:
+            rows.append(record)
     if not rows:
         return []
-    record, _source = _select_generic(category, name, user_id=user_id, device_fp=device_fp,
-                                      screen_size=screen_size)
-    if record is None or record["scope"] == "builtin":
+    record = None
+    if device_fp or screen_size:
+        for item in rows:
+            if (item.get("device_fingerprint") or "") == (device_fp or "") \
+                    and (item.get("screen_size") or "") == (screen_size or "") \
+                    and _exists(item):
+                record = item
+                break
+    if record is None and user_id is not None:
+        for item in rows:
+            if (item["scope"] == "user"
+                    and int(item.get("owner_user_id") or 0) == int(user_id)
+                    and _exists(item)):
+                record = item
+                break
+    if record is None:
+        for item in rows:
+            if item["scope"] == "global" and _exists(item):
+                record = item
+                break
+    if record is None:
+        for item in rows:
+            if item["scope"] == "user" and _exists(item):
+                record = item
+                break
+    if record is None:
         return []
     try:
         import cv2
@@ -1863,6 +1910,49 @@ def icon_patches(category: str, name: str, *, user_id: int | None = None,
     except Exception:  # noqa: BLE001 - 读取/解码失败按无覆盖处理
         return []
     return [patch] if patch is not None else []
+
+
+def register_captured_seed(owner_user_id: int, crop_name: str, image_path: Any, *,
+                           click: list[Any] | None = None, actor_id: int = 0) -> dict[str, Any]:
+    """Gate 20J：手动采集播种图标后立即登记为当前用户 active 样本（无需重启容器）。
+
+    优先级高于 builtin（resolve_seed_template_info 用户样本 → 全局 → 内置），下一轮
+    刷新种植配置即可热命中；同时保留 legacy user 文件作兼容兜底。
+    """
+    uid = int(owner_user_id or 0)
+    name = str(crop_name or "").strip()
+    if uid <= 0 or not name:
+        raise ValueError("缺少用户或作物名")
+    path = Path(str(image_path or ""))
+    if not path.is_file():
+        raise ValueError("采集的作物图标文件不存在")
+    payload = base64.b64encode(path.read_bytes()).decode("ascii")
+    from ..farm_core import crops as crops_mod
+
+    preset = crops_mod.PRESETS.get(name)
+    minutes = int(preset[0]) if preset else 60
+    point = None
+    if isinstance(click, list | tuple) and len(click) >= 2:
+        try:
+            point = [int(click[0]), int(click[1])]
+        except (TypeError, ValueError):
+            point = None
+    roi: list[float] = []
+    if point:
+        half_w, half_h = 40.0, 45.0
+        roi = [round(max(0.0, min(1.0, (point[0] - half_w) / FARM_REF[0])), 4),
+               round(max(0.0, min(1.0, (point[1] - half_h) / FARM_REF[1])), 4),
+               round(max(0.0, min(1.0, (point[0] + half_w) / FARM_REF[0])), 4),
+               round(max(0.0, min(1.0, (point[1] + half_h) / FARM_REF[1])), 4)]
+    params: dict[str, Any] = {"crop": name, "minutes": minutes, "origin": "manual_capture"}
+    if point:
+        params["click"] = point
+    return create_or_replace_sample(
+        category="crop_seed", name=name, image_base64="data:image/png;base64," + payload,
+        scope="user", owner_user_id=uid, status="active", source="capture",
+        threshold=0.95, roi=roi, params=params, ref_width=FARM_REF[0],
+        ref_height=FARM_REF[1], note="管理员手动采集播种图标（立即热生效）",
+        created_by=int(actor_id or uid))
 
 
 def review_candidate(sample_id: int, action: str, *, actor_id: int = 0) -> dict[str, Any]:
