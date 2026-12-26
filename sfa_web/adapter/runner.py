@@ -745,12 +745,18 @@ class TaskManager:
                 if minutes <= 0:
                     # 未填成熟时间时沿用当前值，避免把倒计时解析的周期清零
                     minutes = int(getattr(runner, "minutes", 0) or 0)
-                runner.stage_crop_switch(
-                    crop_name=crop_name,
-                    minutes=minutes,
-                    seed_template=str(fresh.get("seed_template") or ""),
-                    custom_name=str(farm_cfg.get("custom_name") or ""),
-                )
+                args = {
+                    "crop_name": crop_name,
+                    "minutes": minutes,
+                    "seed_template": str(fresh.get("seed_template") or ""),
+                    "custom_name": str(farm_cfg.get("custom_name") or ""),
+                }
+                # Gate 20H：有热加载应用器时立即刷新（不再等空地播种）；旧假对象回退 stage
+                applier = getattr(runner, "apply_live_crop_config", None)
+                if callable(applier):
+                    applier(**args)
+                else:
+                    runner.stage_crop_switch(**args)
 
             runner._crop_refresh_hook = _crop_refresh_hook
 
@@ -1139,6 +1145,90 @@ class TaskManager:
             # Gate 17D-Hotfix：连续 OrderViewUnavailable 次数（成功巡检一次即清零）
             order_view_fail_streak = 0
 
+            def refresh_live_config() -> None:
+                """Gate 20H：每轮唤醒进入新一轮巡检前，热加载最新持久化种植配置。
+
+                覆盖：crop_name / minutes / custom_name / seed_template（含按最新作物重解析
+                内置与自定义样本模板）、order_auto_submit、order_scroll_speed、
+                close_star_after_planting 以及运行期标量设置。配置未变化时零日志零缓存清理。
+                """
+                nonlocal order_auto_submit, order_scroll
+                try:
+                    fresh = self._farm_options(session.user_id)
+                except Exception as exc:  # noqa: BLE001 - 配置读取失败不阻断本轮
+                    session.log(f"读取最新种植配置失败（忽略）：{type(exc).__name__}: {exc}")
+                    return
+                if not isinstance(fresh, dict) or "_config_error" in fresh:
+                    return
+                # 同步运行期参数缓存（options 与 dynamic_settings 的 2 秒 TTL 快照）
+                for key, value in fresh.items():
+                    if key != "_farm_config":
+                        options[key] = value
+                try:
+                    merged = dict(settings_cache.get("value") or options)
+                    merged.update(fresh)
+                    settings_cache["value"] = merged
+                    settings_cache["at"] = time.monotonic()
+                except Exception:  # noqa: BLE001 - 缓存同步失败不影响主流程
+                    pass
+                order_auto_submit = bool(fresh.get("order_auto_submit", order_auto_submit))
+                try:
+                    new_scroll = int(fresh.get("order_scroll_speed", order_scroll) or order_scroll)
+                except (TypeError, ValueError):
+                    new_scroll = order_scroll
+                if new_scroll != order_scroll:
+                    order_scroll = new_scroll
+                    if orders is not None:
+                        try:
+                            orders.scroll_speed = order_scroll
+                        except Exception:  # noqa: BLE001 - 订单对象不支持热改速度时忽略
+                            pass
+                # 运行期标量设置同步（下一轮生效）
+                try:
+                    interval_ms = int(fresh.get("click_interval_ms", 600) or 600)
+                    runner.click_interval = max(.05, min(3, interval_ms / 1000))
+                    runner.device_batch = bool(fresh.get("device_batch", getattr(runner, "device_batch", True)))
+                    runner.auto_open = bool(fresh.get("auto_open", getattr(runner, "auto_open", True)))
+                    runner.slow_mode = bool(fresh.get("slow_mode", getattr(runner, "slow_mode", False)))
+                    runner.seedbar_scroll_speed = int(
+                        fresh.get("seedbar_scroll_speed", getattr(runner, "seedbar_scroll_speed", 600)) or 600)
+                    runner.grid_model_beta = bool(
+                        fresh.get("grid_model_beta", getattr(runner, "grid_model_beta", True)))
+                except Exception:  # noqa: BLE001 - 标量同步失败不影响主流程
+                    pass
+                crop_name = str(fresh.get("crop_name") or "").strip()
+                if not crop_name:
+                    return
+                farm_cfg = fresh.get("_farm_config") or {}
+                try:
+                    minutes = int(fresh.get("minutes") or 0)
+                except (TypeError, ValueError):
+                    minutes = 0
+                if minutes <= 0:
+                    minutes = int(getattr(runner, "minutes", 0) or 0)
+                new_template = str(fresh.get("seed_template") or "")
+                old_template = str(getattr(runner, "seed_template_path", "") or "")
+                unchanged = (crop_name == str(getattr(runner, "crop_name", "") or "")
+                             and minutes == int(getattr(runner, "minutes", 0) or 0)
+                             and new_template == old_template)
+                if unchanged:
+                    return
+                warning = str(fresh.get("seed_template_warning") or "")
+                if warning and warning != getattr(runner, "_sample_warning_logged", ""):
+                    runner._sample_warning_logged = warning
+                    session.log(warning)
+                args = {"crop_name": crop_name, "minutes": minutes,
+                        "seed_template": new_template,
+                        "custom_name": str(farm_cfg.get("custom_name") or "")}
+                applier = getattr(runner, "apply_live_crop_config", None)
+                if callable(applier):
+                    applier(**args)
+                else:
+                    stage = getattr(runner, "stage_crop_switch", None)
+                    if callable(stage):
+                        stage(**args)
+
+
             def make_orders() -> Any:
                 orders_module = core.load("garden_orders")
                 assets_root = Path(self.assets).parent
@@ -1421,6 +1511,8 @@ class TaskManager:
                 # 先拿槽位（并发满时排队并展示「排队中（前方 N 位）」），再进入本轮
                 if not acquire_slot():
                     break
+                # Gate 20H：每轮唤醒进入新一轮巡检前热加载最新种植配置（未变化零开销）
+                refresh_live_config()
                 cycle_started = time.monotonic()
                 cycle_wall_started = time.time()
                 round_submitted = 0

@@ -3193,6 +3193,62 @@ class FarmRunner:
                          f'{target["minutes"]} 分钟），将在下一次空地播种时生效')
         return True
 
+    def _clear_seed_match_cache(self):
+        """Gate 20H：清空上一轮缓存的作物栏模板匹配坐标 / 预选种子 / L2 候选。"""
+        self.device_seed = (None, None, None)
+        self.confirmed_seedbar_response = None
+        self.seedbar_before_slide = None
+        self.seedbar_model_attempted = False
+        self._confirmed_seed = None
+        self._l2_seed_candidate = None
+        self._l2_attempts = 0
+        self._l2_vlm_at = 0.0
+        self._tray_vlm_at = 0.0
+        vision = getattr(self, 'vision', None)
+        if vision is not None:
+            for attr, value in (('seed_match_evidence', {}), ('seed_match_adapted', False)):
+                try:
+                    setattr(vision, attr, value)
+                except Exception:  # noqa: BLE001 - 缓存字段不存在不影响主流程
+                    pass
+
+    def apply_live_crop_config(self, *, crop_name, minutes=0, seed_template='', custom_name=''):
+        """Gate 20H：每轮唤醒前热加载最新种植配置；变化时立即生效（不再等空地播种）。
+
+        返回 True 表示目标作物 / 周期 / 模板发生变化并已刷新；配置未变化返回 False（无副作用）。
+        """
+        name = str(crop_name or '').strip()
+        if not name:
+            return False
+        try:
+            new_minutes = int(minutes or 0)
+        except (TypeError, ValueError):
+            new_minutes = 0
+        old_name = str(getattr(self, 'crop_name', '') or '')
+        old_minutes = int(getattr(self, 'minutes', 0) or 0)
+        if new_minutes <= 0:
+            new_minutes = old_minutes
+        new_template = str(seed_template or '')
+        old_template = str(getattr(self, 'seed_template_path', '') or '')
+        if name == old_name and new_minutes == old_minutes and new_template == old_template:
+            # 配置未变：顺手清掉悬而未决的旧切换目标，避免随后被旧配置覆盖
+            if getattr(self, '_pending_crop_target', None) is not None:
+                self._pending_crop_target = None
+                self._pending_crop_logged = None
+            return False
+        self.crop_name = name
+        self.minutes = new_minutes
+        self.custom_name = str(custom_name or '')
+        self.seed_template_path = new_template
+        self.seed_template = self._load_seed_template(new_template)
+        self._clear_seed_match_cache()
+        self._pending_crop_target = None
+        self._pending_crop_logged = None
+        self._crop_switched_recently = True
+        self.log(f'检测到种植配置已更新：目标作物 {old_name} → {name}'
+                 f'（周期 {old_minutes}→{new_minutes} 分钟），本轮将按新作物执行')
+        return True
+
     def apply_pending_crop_switch(self):
         """Gate 9B：空地进入播种阶段前调用，热更新目标作物并清空预选种子/预选缓存标记。"""
         pending = getattr(self, '_pending_crop_target', None)
@@ -3206,11 +3262,7 @@ class FarmRunner:
         self.seed_template_path = pending.get('seed_template', '')
         self.seed_template = self._load_seed_template(self.seed_template_path)
         # 强制清空已确认预选种子 / 预选缓存：本轮必须重新在作物栏查找并点击新作物图标
-        self.device_seed = (None, None, None)
-        self.confirmed_seedbar_response = None
-        self.seedbar_before_slide = None
-        self.seedbar_model_attempted = False
-        self._confirmed_seed = None
+        self._clear_seed_match_cache()
         self._pending_crop_target = None
         self._pending_crop_logged = None
         self._crop_switched_recently = True
