@@ -47,6 +47,8 @@ STAY_AWAKE_SECONDS = 60.0
 # Gate 17D-Hotfix：订单视图连续不可读（OrderViewUnavailable）时的短重试与强制退避
 ORDER_VIEW_FIRST_RETRY_SECONDS = 20.0
 ORDER_VIEW_BACKOFF_SECONDS = 300.0
+# Gate 20G：蓝图引擎在本任务内连续可恢复异常达到该次数 → 临时降级经典引擎兜底（不写全局配置）
+BLUEPRINT_DEGRADE_FAILURES = 3
 
 
 def wake_lead_seconds(runner: Any) -> float:
@@ -1411,6 +1413,7 @@ class TaskManager:
                 return "页面/识别/操作异常"
 
             consecutive_recoveries = 0
+            blueprint_failures = 0        # Gate 20G：蓝图引擎连续可恢复异常计数
             wake_reason = "crop"          # crop | order
             woke_star_closed = False
 
@@ -1477,6 +1480,7 @@ class TaskManager:
                         harvested, planted = farm.run_scheduled_cycle(runner)
                         recovery_attempts = 0
                         consecutive_recoveries = 0
+                        blueprint_failures = 0
                     except InterruptedError:
                         raise
                     except Exception as exc:  # noqa: BLE001
@@ -1518,6 +1522,24 @@ class TaskManager:
                             name in mro_names for name in (
                                 "PlotResponseUnconfirmed", "ProbeLandingUnconfirmed",
                                 "FarmForegroundUnavailable", "PostBatchGardenUnavailable"))
+                        # Gate 20G：蓝图引擎连续异常自动降级经典兜底（仅本任务会话内生效）
+                        blueprint_active = False
+                        try:
+                            mode_fn = getattr(runner, "_blueprint_engine_mode", None)
+                            blueprint_active = bool(mode_fn()) if callable(mode_fn) else False
+                        except Exception:  # noqa: BLE001 - 模式判定失败按非蓝图处理
+                            blueprint_active = False
+                        if blueprint_active and not only_connection:
+                            blueprint_failures += 1
+                            if blueprint_failures >= BLUEPRINT_DEGRADE_FAILURES:
+                                runner._engine_mode_override = "legacy"
+                                # 经典兜底纯单批：强制台账 off，避免旧 shadow/active 配置暗中点击
+                                runner._force_ledger_off = True
+                                clear_pending_for_recovery()
+                                blueprint_failures = 0
+                                session.log(
+                                    "蓝图引擎连续异常 3 次，本任务已临时降级经典引擎兜底"
+                                    "（纯单批模式，不覆写全局配置；下次任务启动恢复按全局配置运行）。")
                         if consecutive_recoveries <= RECOVERY_MAX_ATTEMPTS:
                             ensure_channel_ready_for_recovery()
                             if only_connection:

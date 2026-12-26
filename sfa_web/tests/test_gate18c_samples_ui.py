@@ -155,7 +155,7 @@ def test_category_labels_unique_no_duplicate_board_label(env, client, helpers):
 def test_hetero_ledger_policy_defaults_validation_and_system_settings(env, client, helpers):
     admin = _admin(client, helpers, "g18c-admin4@example.com")
     policy = admin.get("/api/v1/admin/samples/policy").json()["policy"]
-    assert policy["hetero_ledger_mode"] == "shadow"
+    assert policy["hetero_ledger_mode"] == "off"
     assert policy["hetero_convergence_minutes"] == 15
 
     # 非法值拒绝
@@ -219,9 +219,11 @@ def test_samples_frontend_static_contracts_for_gate18c():
     assert "sample.scope === 'builtin'" not in js.replace("sample.scope === 'builtin';", "")
     assert "btnSampleRestoreBuiltins" in template and "btnSampleRestoreBuiltins" in js
 
-    # 5) 策略卡片控件
-    for token in ('id="s-ledger-off"', 'id="s-ledger-shadow"', 'id="s-ledger-active"',
-                  'id="hetero-convergence-minutes"', "异构地块台账调度模式", "齐步收敛合并窗口"):
+    # 5) 策略卡片控件（Gate 20G：台账三选一 UI 已移除，仅保留齐步收敛窗口）
+    for token in ('id="hetero-convergence-minutes"', "齐步收敛合并窗口"):
         assert token in template, f"_settings_samples.html 缺少 {token}"
-    for token in ("hetero_ledger_mode", "hetero_convergence_minutes", "s-ledger-off"):
-        assert token in js, f"samples.js 缺少 {token}"
+    for token in ('id="s-ledger-off"', 'id="s-ledger-shadow"', 'id="s-ledger-active"',
+                  "异构地块台账调度模式"):
+        assert token not in template, f"_settings_samples.html 仍残留台账 UI {token}"
+    assert "hetero_convergence_minutes" in js
+    assert "s-ledger-off" not in js

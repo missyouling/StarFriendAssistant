@@ -322,7 +322,8 @@ def test_hetero_end_to_end_harvests_only_mature_group_and_waits_earliest(env, tm
     golden = set(GRID_20[:16])
     red = set(GRID_20[16:])
     frame, points = _hetero_frame(golden_cells=golden, red_cells=red)
-    sample_registry.update_policy({"hetero_ledger_mode": "active",
+    sample_registry.update_policy({"farm_engine_mode": "legacy",
+                                   "hetero_ledger_mode": "active",
                                    "hetero_convergence_minutes": 15})
     image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     runner = _hetero_cycle_runner(tmp_path, frame, points, image)

@@ -74,6 +74,8 @@ DEFAULTS: dict[str, Any] = {
     "cf_monitor_enabled": False,
     "cf_monitor_base_url": "",
     "cf_monitor_server_id": "",
+    # Gate 20G：网络中转节点（可选）—— 四网 Ping 图表与月流量取该节点；留空回退源站
+    "cf_monitor_relay_server_id": "",
     "cf_monitor_app_password": "",
     "cf_monitor_user_agent": "",
     "cf_monitor_default_hours": "0.167",
@@ -197,8 +199,8 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "smtp_host", "smtp_username", "smtp_password", "smtp_from", "donate_qr_url",
             "agc_client_id", "agc_client_secret", "agc_app_id", "agc_profile_id",
             "agc_resign_cmd", "agc_api_base", "agc_token_url",
-            "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_app_password",
-            "cf_monitor_user_agent", "cf_monitor_default_hours",
+            "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_relay_server_id",
+            "cf_monitor_app_password", "cf_monitor_user_agent", "cf_monitor_default_hours",
             "s3_provider", "s3_endpoint", "s3_region", "s3_bucket", "s3_access_key_id",
             "s3_public_base_url", "maintenance_resume_at", "maintenance_message"}
 SECRET_KEYS = ("vlm_api_key", "vision_fallback_api_key", "chat_nsfw_api_key",
@@ -558,7 +560,7 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 if text and not text.startswith(("http://", "https://")):
                     raise ValueError("监控站地址必须以 http:// 或 https:// 开头")
                 text = text.rstrip("/")
-            if key == "cf_monitor_server_id" and text:
+            if key in ("cf_monitor_server_id", "cf_monitor_relay_server_id") and text:
                 import re as _re
 
                 if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", text):

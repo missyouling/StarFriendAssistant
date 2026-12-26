@@ -587,20 +587,13 @@
       hits.value = String(Number(policy.sample_auto_promote_hits || 3));
       hits.disabled = mode !== 'auto';
     }
-    // Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口
-    var ledgerMode = String(policy.hetero_ledger_mode || 'shadow');
-    if (['off', 'shadow', 'active'].indexOf(ledgerMode) < 0) { ledgerMode = 'shadow'; }
-    ['off', 'shadow', 'active'].forEach(function (item) {
-      var el = $('s-ledger-' + item);
-      if (el) { el.checked = ledgerMode === item; }
-    });
-    var ledgerLabels = { off: '关闭', shadow: '影子观察', active: '全面接管' };
-    // Gate 20B：自动种植执行引擎灰度（legacy 经典 / blueprint 24 格蓝图引擎 v2）
-    var engineMode = String(policy.farm_engine_mode || 'legacy');
-    if (['legacy', 'blueprint'].indexOf(engineMode) < 0) { engineMode = 'legacy'; }
+    // Gate 20G：台账三选一 UI 已移除（旧字段仅后端只读兼容）；仅保留齐步收敛合并窗口
+    // Gate 20B/20G：自动种植执行引擎（blueprint 默认，异常自动降级；legacy 兜底兼容）
+    var engineMode = String(policy.farm_engine_mode || 'blueprint');
+    if (['legacy', 'blueprint'].indexOf(engineMode) < 0) { engineMode = 'blueprint'; }
     var engineSelect = $('s-farm-engine-mode');
     if (engineSelect) { engineSelect.value = engineMode; }
-    var engineLabels = { legacy: '经典引擎', blueprint: '蓝图引擎 v2' };
+    var engineLabels = { legacy: '经典引擎（兜底兼容）', blueprint: '蓝图引擎（默认，异常自动降级）' };
     var convInput = $('hetero-convergence-minutes');
     if (convInput) {
       convInput.value = String(policy.hetero_convergence_minutes == null ? 15 : policy.hetero_convergence_minutes);
@@ -610,8 +603,7 @@
       summary.textContent = (collect && collect.checked ? '自动采集已开启' : '自动采集已关闭') +
         ' · ' + (mode === 'auto' ? ('命中 ' + (hits ? hits.value : '3') + ' 次自动转正') : '人工审核转正') +
         ' · ' + ((gridDefault && gridDefault.checked) ? '地块 Beta 默认开启' : '地块 Beta 默认关闭') +
-        ' · 台账' + (ledgerLabels[ledgerMode] || '影子观察') +
-        ' · ' + (engineLabels[engineMode] || '经典引擎');
+        ' · ' + (engineLabels[engineMode] || '蓝图引擎（默认，异常自动降级）');
     }
     paintVlm();
   }
@@ -908,13 +900,6 @@
         savePolicy({ sample_auto_promote_hits: value });
       });
     }
-    ['s-ledger-off', 's-ledger-shadow', 's-ledger-active'].forEach(function (id) {
-      var el = $(id);
-      if (!el) { return; }
-      el.addEventListener('change', function () {
-        if (this.checked) { savePolicy({ hetero_ledger_mode: this.value }); }
-      });
-    });
     if ($('hetero-convergence-minutes')) {
       $('hetero-convergence-minutes').addEventListener('change', function () {
         var raw = String(this.value == null ? '' : this.value).trim();

@@ -126,25 +126,6 @@
             <span class="toggle-track"></span>
           </label>
         </div>
-        {# Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口 #}
-        <div class="sample-policy-block">
-          <span class="setting-row-title">异构地块台账调度模式</span>
-          <span class="sample-policy-desc">关闭 = 纯单批；影子观察 = 只计算分群并打印对账日志、不改变既有动作；全面接管 = 启用分批收获、精确补种与齐步收敛</span>
-          <div class="sample-radio-row" role="radiogroup" aria-label="异构地块台账调度模式">
-            <label class="sample-radio">
-              <input type="radio" name="hetero-ledger-mode" id="s-ledger-off" value="off">
-              <span>关闭</span>
-            </label>
-            <label class="sample-radio">
-              <input type="radio" name="hetero-ledger-mode" id="s-ledger-shadow" value="shadow" checked>
-              <span>影子观察（默认）</span>
-            </label>
-            <label class="sample-radio">
-              <input type="radio" name="hetero-ledger-mode" id="s-ledger-active" value="active">
-              <span>全面接管</span>
-            </label>
-          </div>
-        </div>
         <div class="setting-row">
           <span class="setting-row-text">
             <span class="setting-row-title">齐步收敛合并窗口（分钟）</span>
@@ -153,15 +134,15 @@
           <input type="number" id="hetero-convergence-minutes" min="0" max="120" step="1"
                  value="15" class="mono sample-hits-input" aria-label="齐步收敛合并窗口（分钟）">
         </div>
-        {# Gate 20B：自动种植执行引擎灰度 —— 经典引擎（默认） / 24 格蓝图引擎（v2 实验） #}
+        {# Gate 20G：自动种植执行引擎 —— 默认 24 格蓝图引擎，连续异常自动临时降级经典引擎兜底 #}
         <div class="setting-row sample-engine-row">
           <span class="setting-row-text">
             <span class="setting-row-title">自动种植执行引擎</span>
-            <span class="sample-policy-desc">经典引擎保持原有主流程；24 格蓝图引擎单帧感知整盘地块并分段安全收种（v2 实验，可随时切回）</span>
+            <span class="sample-policy-desc">24 格蓝图引擎单帧感知整盘地块并分段安全收种；本任务内连续 3 次可恢复异常会自动临时降级经典引擎兜底</span>
           </span>
           <select id="s-farm-engine-mode" class="sample-engine-select" aria-label="自动种植执行引擎">
-            <option value="legacy">经典引擎（默认）</option>
-            <option value="blueprint">24 格蓝图引擎（v2 实验）</option>
+            <option value="blueprint">24 格蓝图引擎（默认，异常自动降级经典引擎）</option>
+            <option value="legacy">经典引擎（兜底兼容）</option>
           </select>
         </div>
         <div class="settings-action-row">

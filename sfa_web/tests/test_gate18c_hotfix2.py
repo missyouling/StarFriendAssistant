@@ -173,7 +173,8 @@ def test_three_groups_harvests_mature_golden_group_of_12(env, tmp_path):
         BUDS: 465,
         SEEDLINGS: 7304,
     })
-    sample_registry.update_policy({"hetero_ledger_mode": "active",
+    sample_registry.update_policy({"farm_engine_mode": "legacy",
+                                   "hetero_ledger_mode": "active",
                                    "hetero_convergence_minutes": 15})
     harvested, planted = farm_mod.FarmRunner._run_cycle(runner)
     assert harvested == 12, runner.logs[-12:]
@@ -203,7 +204,8 @@ def test_three_groups_all_growing_probes_all_closes_panel_and_waits_min(env, tmp
         BUDS: 465,
         SEEDLINGS: 7304,
     })
-    sample_registry.update_policy({"hetero_ledger_mode": "active",
+    sample_registry.update_policy({"farm_engine_mode": "legacy",
+                                   "hetero_ledger_mode": "active",
                                    "hetero_convergence_minutes": 15})
     harvested, planted = farm_mod.FarmRunner._run_cycle(runner)
     assert (harvested, planted) == (0, 0), runner.logs[-10:]

@@ -259,7 +259,11 @@ def test_resume_pending_same_grid_mature_still_conflicts(tmp_path):
     assert (tmp_path / "farm_pending.json").exists(), "同一网格冲突必须保留待确认记录"
 
 
-def test_recenter_grid_change_clears_pending_instead_of_conflict(tmp_path):
+def test_recenter_grid_change_clears_pending_instead_of_conflict(env, tmp_path):
+    from sfa_web.services import sample_registry
+
+    # Gate 20G：默认引擎已切为 blueprint，本用例验证经典引擎的 pending 清理逻辑
+    sample_registry.update_policy({"farm_engine_mode": "legacy"})
     farm = core.load("farm")
     logs: list[str] = []
     runner = farm.FarmRunner.__new__(farm.FarmRunner)

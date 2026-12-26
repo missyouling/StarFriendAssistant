@@ -605,7 +605,9 @@ def test_blueprint_persisted_and_inherited_next_round(env, blueprint_policy, tmp
 
 # ================================================================ 10) 灰度隔离
 def test_farm_engine_mode_legacy_isolation_and_delegation(env, monkeypatch, tmp_path):
-    assert sample_registry.get_policy()["farm_engine_mode"] == "legacy"
+    # Gate 20G：默认引擎已切为 blueprint；显式选择 legacy 时仍 100% 走经典路径
+    assert sample_registry.get_policy()["farm_engine_mode"] == "blueprint"
+    sample_registry.update_policy({"farm_engine_mode": "legacy"})
     fake = SimpleNamespace()
     assert farm_mod.FarmRunner._blueprint_engine_mode(fake) is False
 
@@ -638,7 +640,7 @@ def test_farm_engine_mode_legacy_isolation_and_delegation(env, monkeypatch, tmp_
     assert farm_mod.FarmRunner._run_blueprint_cycle(delegating, sentinel) == (3, 4)
     assert calls[0][0] == "init" and ("run", sentinel) in calls
     # 恢复默认，避免污染后续用例
-    sample_registry.update_policy({"farm_engine_mode": "legacy"})
+    sample_registry.update_policy({"farm_engine_mode": "blueprint"})
 
 
 # ================================================================ 策略键 / UI 静态契约
@@ -653,7 +655,7 @@ def test_farm_engine_mode_policy_default_validation_and_system_settings(env, cli
                                                                         helpers):
     admin = _admin(client, helpers)
     policy = admin.get("/api/v1/admin/samples/policy").json()["policy"]
-    assert policy["farm_engine_mode"] == "legacy", "默认必须是 legacy（老引擎 100%）"
+    assert policy["farm_engine_mode"] == "blueprint", "默认必须是 blueprint（异常自动降级经典引擎）"
 
     assert admin.patch("/api/v1/admin/samples/policy",
                        json={"farm_engine_mode": "bogus"}).status_code == 400
@@ -680,8 +682,9 @@ def test_blueprint_ui_dropdown_static_contract():
     # 下拉框位于「自动种植识别与自进化配置」抽屉内，含经典/蓝图两个选项与 1 行说明
     drawer = template[template.index("samplePolicyCard"):template.index("sampleToolboxCard")]
     assert 'id="s-farm-engine-mode"' in drawer
-    assert '<option value="legacy"' in drawer and "经典引擎" in drawer
-    assert '<option value="blueprint"' in drawer and "24 格蓝图引擎" in drawer
+    assert '<option value="legacy"' in drawer and "经典引擎（兜底兼容）" in drawer
+    assert ('<option value="blueprint"' in drawer
+            and "24 格蓝图引擎（默认，异常自动降级经典引擎）" in drawer)
     assert "自动种植执行引擎" in drawer
     assert "farm_engine_mode" in js and "s-farm-engine-mode" in js
     # 新样式只用设计令牌，不引入硬编码色值

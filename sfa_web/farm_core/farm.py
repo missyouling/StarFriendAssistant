@@ -2127,6 +2127,9 @@ class FarmRunner:
                 minutes = int(minutes)
             except (TypeError, ValueError):
                 minutes = 15
+            if getattr(self, "_force_ledger_off", False):
+                # Gate 20G：蓝图异常自动降级经典兜底时强制纯单批，杜绝 shadow 暗中点击
+                mode = "off"
             return mode, max(0, min(120, minutes))
         except Exception:  # noqa: BLE001 - 策略读取失败按关闭处理，绝不影响种植
             return "off", 15
@@ -6134,18 +6137,27 @@ class FarmRunner:
 
     # ---------------------------------------------------------------- Gate 20B：蓝图引擎灰度
     def _blueprint_engine_mode(self):
-        """Gate 20B：自动种植执行引擎灰度开关（legacy=默认老引擎；blueprint=24 格蓝图引擎 v2）。"""
+        """Gate 20B/20G：执行引擎开关（blueprint 默认；legacy 经典兜底）。
+
+        Gate 20G：runner 在蓝图连续异常 3 次时会为本任务实例设置
+        `_engine_mode_override = "legacy"` 临时降级，不覆写全局持久化配置。
+        """
+        if getattr(self, "_engine_mode_override", None) == "legacy":
+            return False
         try:
             from ..services import sample_registry
-            mode = str(sample_registry.get_policy().get('farm_engine_mode') or 'legacy').strip().lower()
+            mode = str(sample_registry.get_policy().get('farm_engine_mode') or 'blueprint').strip().lower()
             return mode == 'blueprint'
         except Exception:  # noqa: BLE001 - 策略读取失败一律走 legacy（绝不影响既有主流程）
             return False
 
     def _run_blueprint_cycle(self, image):
-        """Gate 20B：把本轮委托给 24 格单帧蓝图引擎（仅在 farm_engine_mode=blueprint 时调用）。"""
+        """Gate 20G：把本轮委托给 24 格单帧蓝图引擎。
+
+        蓝图模式不再观察 plot_ledger（Gate 20G）：避免矛盾的 [台账接管] 日志、
+        重复 20 次视觉特征计算，以及把视觉猜测脏写进 plot_ledger_*.json。
+        """
         image = self.detect_daily_grid(image)
-        self._safe_observe_ledger(image)
         from . import blueprint_engine
         self.log('[蓝图引擎] 已接管本轮（farm_engine_mode=blueprint）')
         return blueprint_engine.BlueprintEngine(self).run_cycle(image)

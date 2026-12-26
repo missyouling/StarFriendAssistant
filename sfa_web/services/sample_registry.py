@@ -55,11 +55,11 @@ POLICY_DEFAULTS = {
     "sample_auto_promote_hits": 3,
     "farm_grid_model_beta_default": True,
     "farm_vlm_assist_default": True,
-    # Gate 18C：异构地块台账三档灰度 + 齐步收敛合并窗口（分钟，0=关闭合并）
-    "hetero_ledger_mode": "shadow",         # off | shadow | active
-    "hetero_convergence_minutes": 15,       # 0 ~ 120
-    # Gate 20B：自动种植执行引擎灰度 —— legacy=老引擎（默认，100% 原路径）| blueprint=24 格蓝图引擎 v2
-    "farm_engine_mode": "legacy",
+    # Gate 18C / 20G：旧台账三档字段仅保留只读兼容（UI 已移除）；默认 off 走纯单批
+    "hetero_ledger_mode": "off",            # off | shadow | active（旧字段兼容）
+    "hetero_convergence_minutes": 15,       # 0 ~ 120（蓝图引擎与经典兜底共用）
+    # Gate 20G：默认 24 格蓝图引擎；运行期连续异常 3 次自动临时降级经典引擎兜底
+    "farm_engine_mode": "blueprint",        # blueprint（默认）| legacy（兜底兼容）
 }
 HETERO_LEDGER_MODES = ("off", "shadow", "active")
 HETERO_CONVERGENCE_RANGE = (0, 120)

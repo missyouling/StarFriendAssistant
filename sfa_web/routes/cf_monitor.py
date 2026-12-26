@@ -39,11 +39,19 @@ async def test_cf_monitor(request: Request):
     result = await asyncio.to_thread(cf_monitor.test_connection)
     db.audit("system_settings.cf_test", actor_type="user", actor_id=admin_user["id"],
              detail=f"ok={bool(result.get('ok'))}"[:200], ip=security.client_ip(request))
+    relay_fields = {
+        "relay_configured": bool(result.get("relay_configured")),
+        "relay_online": bool(result.get("relay_online")),
+        "relay_name": str(result.get("relay_name") or ""),
+        "relay_msg": str(result.get("relay_msg") or ""),
+    }
     if not result.get("ok"):
         return _fail(str(result.get("msg") or "连接失败"), 400,
                      server_name=result.get("server_name", ""),
-                     latency_ms=int(result.get("latency_ms") or 0))
+                     latency_ms=int(result.get("latency_ms") or 0),
+                     **relay_fields)
     return _ok(server_name=result.get("server_name", ""),
                latency_ms=int(result.get("latency_ms") or 0),
                history_points=int(result.get("history_points") or 0),
-               msg=str(result.get("msg") or "连接成功"))
+               msg=str(result.get("msg") or "连接成功"),
+               **relay_fields)

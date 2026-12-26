@@ -768,8 +768,13 @@
                  spellcheck="false" autocomplete="off">
         </div>
         <div class="settings-field span2">
-          <label for="a-cf-server-id">节点 UUID（Server ID）</label>
+          <label for="a-cf-server-id">业务源站节点 UUID（CPU / 负载）</label>
           <input id="a-cf-server-id" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                 spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field span2">
+          <label for="a-cf-relay-server-id">网络中转节点 UUID（可选，替代四网 Ping 图表与月流量）</label>
+          <input id="a-cf-relay-server-id" type="text" placeholder="留空则回退源站"
                  spellcheck="false" autocomplete="off">
         </div>
         <div class="settings-field">

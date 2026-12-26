@@ -86,6 +86,70 @@
     return n.toFixed(digits === undefined ? 2 : digits);
   }
 
+  function fmtGb(value) {
+    var n = Number(value);
+    if (!isFinite(n)) { return '--'; }
+    return n >= 100 ? n.toFixed(1) : n.toFixed(2);
+  }
+
+  /* Gate 20G：双节点（源站算力 + 中转网络）角标 / 注脚 / 在线状态 / 中转月流量条 */
+  function paintRelay(payload) {
+    var relay = (payload && payload.relay) || null;
+    var snap = (payload && payload.snapshot) || {};
+    var fromRelay = !!(payload && payload.ping_source === 'relay');
+    var loadTag = $('cfLoadSource');
+    if (loadTag) { loadTag.hidden = false; }
+    var pingTag = $('cfPingSource');
+    if (pingTag) { pingTag.hidden = !fromRelay; }
+    var note = $('cfPingNote');
+    if (note) { note.hidden = !fromRelay; }
+    var extra = $('cfRelayExtra');
+    if (extra) { extra.hidden = !relay; }
+    if (!relay) { return; }
+    var originPill = $('cfNodeOrigin');
+    var originName = $('cfOriginName');
+    var originState = $('cfOriginState');
+    if (originPill) { originPill.classList.remove('is-offline'); }
+    if (originName) { originName.textContent = snap.name || '源站'; }
+    if (originState) { originState.textContent = '在线'; }
+    var relayPill = $('cfNodeRelay');
+    if (relayPill) {
+      relayPill.hidden = false;
+      relayPill.classList.toggle('is-offline', relay.online !== true);
+    }
+    var relayName = $('cfRelayName');
+    if (relayName) { relayName.textContent = relay.name || '中转'; }
+    var relayState = $('cfRelayState');
+    if (relayState) { relayState.textContent = relay.online === true ? '在线' : '离线'; }
+    var bar = $('cfTrafficBar');
+    if (!bar) { return; }
+    var limit = Number(relay.traffic_limit_gb);
+    if (!isFinite(limit) || limit <= 0 || relay.online !== true) {
+      bar.hidden = true;
+      bar.classList.remove('is-warn');
+      return;
+    }
+    var used = Number(relay.traffic_used_gb);
+    if (!isFinite(used) || used < 0) { used = 0; }
+    var pct = Number(relay.traffic_pct);
+    if (!isFinite(pct)) { pct = (used / limit) * 100; }
+    pct = Math.max(0, Math.min(100, pct));
+    bar.hidden = false;
+    bar.classList.toggle('is-warn', pct > 80);
+    var val = $('cfTrafficValue');
+    if (val) {
+      val.textContent = fmtGb(used) + ' GB / ' + fmtGb(limit) + ' GB · ' + pct.toFixed(1) + '%';
+    }
+    var fill = $('cfTrafficFill');
+    if (fill) { fill.style.width = pct.toFixed(1) + '%'; }
+    var sub = $('cfTrafficSub');
+    if (sub) {
+      var day = Number(relay.reset_day) || 1;
+      var calcLabel = { dl: '按下行计费', ul: '按上行计费', total: '按双向合计' }[relay.traffic_calc_type] || '';
+      sub.textContent = '每月 ' + day + ' 日重置' + (calcLabel ? ' · ' + calcLabel : '');
+    }
+  }
+
   function setCfActive(active) {
     state.enabled = !!active;
     state.loaded = true;
@@ -139,6 +203,7 @@
       loadVal.textContent = fmtNum(load[0], 2) + ' / ' + fmtNum(load[1], 2) + ' / ' + fmtNum(load[2], 2);
     }
     if (loadSub) { loadSub.textContent = '1 / 5 / 15 分钟'; }
+    paintRelay(payload);
   }
 
   /* ---------------------------------------------------------------- 图表通用绘制 */

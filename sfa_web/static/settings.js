@@ -874,6 +874,7 @@
     if ($('a-cf-enabled')) { $('a-cf-enabled').checked = !!s.cf_monitor_enabled; }
     if ($('a-cf-base-url')) { $('a-cf-base-url').value = s.cf_monitor_base_url || ''; }
     if ($('a-cf-server-id')) { $('a-cf-server-id').value = s.cf_monitor_server_id || ''; }
+    if ($('a-cf-relay-server-id')) { $('a-cf-relay-server-id').value = s.cf_monitor_relay_server_id || ''; }
     if ($('a-cf-app-password')) {
       $('a-cf-app-password').value = '';
       $('a-cf-app-password').placeholder = s.cf_monitor_has_app_password
@@ -892,7 +893,9 @@
     var summary = $('cfMonitorSummary');
     if (summary) {
       summary.textContent = configured
-        ? ('已启用 · ' + (s.cf_monitor_base_url || '') + (s.cf_monitor_server_id ? ' · 节点 ' + String(s.cf_monitor_server_id).slice(0, 8) + '…' : ''))
+        ? ('已启用 · ' + (s.cf_monitor_base_url || '')
+           + (s.cf_monitor_server_id ? ' · 源站 ' + String(s.cf_monitor_server_id).slice(0, 8) + '…' : '')
+           + (s.cf_monitor_relay_server_id ? ' · 中转 ' + String(s.cf_monitor_relay_server_id).slice(0, 8) + '…' : ''))
         : (enabled ? '已启用但未填完整地址 / 节点' : '未配置');
       summary.className = 'drawer-summary' + (configured ? '' : ' muted');
     }
@@ -908,11 +911,21 @@
     setHint(result, '正在请求已保存的监控配置…');
     api('/api/v1/admin/settings/cf/test', { method: 'POST', body: {} }).then(function (r) {
       var d = r.body || {};
+      var relayText = '';
+      if (d.relay_configured) {
+        relayText = ' · 中转 ' + (d.relay_online
+          ? ('在线' + (d.relay_name ? '（' + d.relay_name + '）' : ''))
+          : '离线');
+      }
       if (d.ok) {
-        setHint(result, '连接成功 · ' + (d.server_name || '未命名节点') + ' · ' + (d.latency_ms || 0) + ' ms'
-          + (d.history_points ? ' · 历史 ' + d.history_points + ' 点' : ''), 'ok');
+        setHint(result, '连接成功 · 源站 ' + (d.server_name || '未命名节点') + ' · ' + (d.latency_ms || 0) + ' ms'
+          + (d.history_points ? ' · 历史 ' + d.history_points + ' 点' : '') + relayText, 'ok');
       } else {
-        setHint(result, '连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        var detail = d.msg || d.detail || ('HTTP ' + r.status);
+        if (d.server_name && !d.relay_online && d.relay_configured) {
+          detail += ' · 源站在线（' + d.server_name + '）' + relayText;
+        }
+        setHint(result, '连接失败：' + detail, 'err');
       }
     }).catch(function () {
       setHint(result, '网络异常，测试未完成', 'err');
@@ -2114,6 +2127,7 @@
     bindAutoField('a-cf-enabled', 'cf_monitor_enabled', 'bool');
     bindAutoField('a-cf-base-url', 'cf_monitor_base_url', 'text');
     bindAutoField('a-cf-server-id', 'cf_monitor_server_id', 'text');
+    bindAutoField('a-cf-relay-server-id', 'cf_monitor_relay_server_id', 'text');
     bindAutoField('a-cf-app-password', 'cf_monitor_app_password', 'secret');
     bindAutoField('a-cf-user-agent', 'cf_monitor_user_agent', 'secret');
     bindAutoField('a-cf-default-hours', 'cf_monitor_default_hours', 'text');

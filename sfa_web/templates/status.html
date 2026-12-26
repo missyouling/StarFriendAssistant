@@ -80,6 +80,7 @@
         <div class="plot-card" id="cfLoadPanel">
           <div class="plot-head">
             <span class="plot-title">负载</span>
+            <span class="cf-source-tag" id="cfLoadSource">源站</span>
             <span class="spacer"></span>
             <span class="plot-legend" id="cfLoadLegend">
               <span class="legend-dot"><i class="dot-load1"></i>1分</span>
@@ -95,6 +96,7 @@
         <div class="plot-card" id="cfPingPanel">
           <div class="plot-head">
             <span class="plot-title">Ping</span>
+            <span class="cf-source-tag is-relay" id="cfPingSource" hidden>中转入口</span>
             <span class="spacer"></span>
             <span class="plot-legend" id="cfPingLegend">
               <span class="legend-dot" data-ping-key="ct"><i class="dot-ct"></i>电信</span>
@@ -106,6 +108,22 @@
           <div class="chart-wrap">
             <canvas id="cfPingCanvas" height="160" aria-label="四网 Ping 延时曲线"></canvas>
             <div class="chart-tip" id="cfPingTip" hidden></div>
+          </div>
+          <p class="cf-relay-note" id="cfPingNote" hidden>当前延迟取自中转入口节点（含回源内网约 11 ms）</p>
+        </div>
+        <div class="cf-relay-extra" id="cfRelayExtra" hidden>
+          <div class="cf-node-status" id="cfNodeStatus">
+            <span class="cf-node-pill" id="cfNodeOrigin"><i class="cf-node-dot"></i>源站 <b id="cfOriginName">--</b><em id="cfOriginState">在线</em></span>
+            <span class="cf-node-pill" id="cfNodeRelay"><i class="cf-node-dot"></i>中转 <b id="cfRelayName">--</b><em id="cfRelayState">在线</em></span>
+          </div>
+          <div class="cf-traffic" id="cfTrafficBar" hidden>
+            <div class="cf-traffic-head">
+              <span class="cf-traffic-title">中转月流量</span>
+              <span class="spacer"></span>
+              <span class="cf-traffic-val mono" id="cfTrafficValue">--</span>
+            </div>
+            <span class="cf-traffic-track" aria-hidden="true"><i id="cfTrafficFill" style="width:0%"></i></span>
+            <span class="cf-traffic-sub mono" id="cfTrafficSub">--</span>
           </div>
         </div>
       </div>

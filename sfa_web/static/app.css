@@ -6956,3 +6956,109 @@ textarea:focus, textarea:focus-visible,
   .sample-engine-row { flex-wrap: wrap; }
   .sample-engine-row .sample-engine-select { width: 100%; min-width: 0; }
 }
+
+/* Gate 20G：CF-Server-Monitor 双节点（源站算力 + 中转网络）—— 角标 / 注脚 / 月流量条 */
+.cf-source-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  margin-left: 6px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--label-secondary);
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+.cf-source-tag[hidden] { display: none !important; }
+.cf-source-tag.is-relay {
+  color: var(--gold);
+  background: var(--gold-soft);
+  border-color: var(--hairline);
+}
+.cf-relay-note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--label-tertiary);
+  line-height: 1.4;
+}
+.cf-relay-note[hidden] { display: none !important; }
+.cf-relay-extra {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding-top: 2px;
+}
+.cf-relay-extra[hidden] { display: none !important; }
+.cf-node-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.cf-node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--label-secondary);
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-pill);
+}
+.cf-node-pill[hidden] { display: none !important; }
+.cf-node-pill b { font-weight: 600; color: var(--label); }
+.cf-node-pill em { font-style: normal; color: var(--ok); }
+.cf-node-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.cf-node-pill.is-offline em { color: var(--danger); }
+.cf-node-pill.is-offline .cf-node-dot { background: var(--danger); }
+.cf-traffic {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-field);
+}
+.cf-traffic[hidden] { display: none !important; }
+.cf-traffic-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.cf-traffic-title { font-size: 12px; font-weight: 600; color: var(--label); }
+.cf-traffic-val { font-size: 12px; color: var(--label-secondary); }
+.cf-traffic-track {
+  display: block;
+  height: 4px;
+  width: 100%;
+  background: var(--divider);
+  border-radius: var(--r-pill);
+  overflow: hidden;
+}
+.cf-traffic-track > i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent-fill);
+  border-radius: var(--r-pill);
+  transition: width .3s ease;
+}
+.cf-traffic-sub { font-size: 11px; color: var(--label-tertiary); }
+.cf-traffic.is-warn .cf-traffic-val { color: var(--gold); }
+.cf-traffic.is-warn .cf-traffic-track > i { background: var(--gold); }
+@media (prefers-reduced-motion: reduce) {
+  .cf-traffic-track > i { transition: none; }
+}
