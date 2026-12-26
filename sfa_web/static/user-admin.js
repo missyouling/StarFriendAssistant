@@ -96,7 +96,7 @@
     order: 'desc',
     items: [],
     tree: [],
-    summary: { total: 0, online: 0, anomaly: 0, banned: 0 },
+    summary: { total: 0, online: 0, tunnel_online_count: 0, anomaly: 0, banned: 0 },
     currentDetailId: 0,
     banTarget: null,
     menuTargetId: 0,
@@ -108,6 +108,9 @@
     summary = summary || {};
     if ($('userSumTotal')) { $('userSumTotal').textContent = String(summary.total || 0); }
     if ($('userSumOnline')) { $('userSumOnline').textContent = String(summary.online || 0); }
+    if ($('userSumOnlineSub')) {
+      $('userSumOnlineSub').textContent = '含隧道在线 ' + Number(summary.tunnel_online_count || 0) + ' 人';
+    }
     if ($('userSumAnomaly')) { $('userSumAnomaly').textContent = String(summary.anomaly || 0); }
     if ($('userSumBanned')) { $('userSumBanned').textContent = String(summary.banned || 0); }
     var badge = $('userModuleBadge');
@@ -152,6 +155,17 @@
     return parts.join('');
   }
 
+  function detailOnlineBadge(d) {
+    var state = d.online_state || (d.tunnel_online ? 'tunnel' : (d.online ? 'web' : 'offline'));
+    if (state === 'tunnel') {
+      return '<span class="badge online"><span class="dot"></span>隧道在线</span>';
+    }
+    if (state === 'web') {
+      return '<span class="badge web"><span class="dot"></span>网页在线</span>';
+    }
+    return '<span class="badge">离线</span>';
+  }
+
   function statusHtml(item) {
     var parts = [];
     if (item.banned) {
@@ -159,8 +173,12 @@
       parts.push('<span class="badge danger user-ban-badge">已封禁' +
         (ban.permanent ? ' · 永久' : '') + '</span>');
     }
-    if (item.online) {
-      parts.push('<span class="badge online"><span class="dot"></span>在线</span>');
+    // Gate 20I-Hotfix：三态精准区分（隧道在线 / 仅网页在线 / 离线），与状态页、聊天绿点同源
+    var onlineState = item.online_state || (item.tunnel_online ? 'tunnel' : (item.online ? 'web' : 'offline'));
+    if (onlineState === 'tunnel') {
+      parts.push('<span class="badge online"><span class="dot"></span>隧道在线</span>');
+    } else if (onlineState === 'web') {
+      parts.push('<span class="badge web"><span class="dot"></span>网页在线</span>');
     } else if (!item.banned) {
       parts.push('<span class="badge">离线</span>');
     }
@@ -311,7 +329,9 @@
     if (node.banned) {
       dots += '<span class="node-ban-mark" title="已封禁" aria-label="已封禁"></span>';
     } else if (node.online) {
-      dots += '<span class="node-online-dot" title="在线" aria-label="在线"></span>';
+      var treeLabel = (node.online_state === 'web' || (!node.tunnel_online && node.online)) ? '网页在线' : '隧道在线';
+      dots += '<span class="node-online-dot' + (treeLabel === '网页在线' ? ' web' : '') +
+        '" title="' + treeLabel + '" aria-label="' + treeLabel + '"></span>';
     }
     return '<div class="node-tree-branch" data-depth="' + depth + '">' +
       '<button class="' + cls + '" type="button" data-tree-node="' + node.user_id + '">' +
@@ -439,7 +459,7 @@
       '<div class="ud-ident-row">' +
         '<span class="badge ' + (user.is_admin ? 'gold' : '') + '">' + (user.is_admin ? (user.is_initial_admin ? '初始管理员' : '管理员') : '普通用户') + '</span>' +
         clientBadge(client.channel, client.label) +
-        (d.online ? '<span class="badge online"><span class="dot"></span>在线</span>' : '<span class="badge">离线</span>') +
+        (detailOnlineBadge(d)) +
         (ban.banned ? '<span class="badge danger">已封禁' + (ban.permanent ? ' · 永久' : '') + '</span>' : '') +
       '</div>' +
     '</div>';

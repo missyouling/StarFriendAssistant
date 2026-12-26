@@ -7104,3 +7104,7 @@ textarea:focus, textarea:focus-visible,
   gap: var(--s2);
 }
 .relay-guard-row .btn { min-height: 34px; }
+
+/* Gate 20I-Hotfix：用户管理「网页在线」胶囊（仅网页/聊天活跃在线，语义令牌零硬编码 hex） */
+.badge.web { background: var(--accent-soft); color: var(--accent); }
+.node-online-dot.web { background: var(--accent); }

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
 from .. import chat, chat_guard, db, moderation, security
+from ..services import presence
 from . import deps
 
 router = APIRouter()
@@ -106,7 +107,7 @@ class ChatHub:
     async def broadcast_presence(self, user_id: int, online: bool) -> None:
         """Gate 15A：向其他在线用户广播上下线事件（不含本人连接），供双端实时重排与刷新绿点。"""
         payload = {"type": "presence", "user_id": int(user_id), "online": bool(online),
-                   "online_ids": sorted(chat.online_ids())}
+                   "online_ids": sorted(presence.online_user_ids())}
         async with self._lock:
             targets = [ws for uid, conns in self._conns.items()
                        if int(uid) != int(user_id) for ws in conns]
@@ -487,9 +488,9 @@ async def ws_chat(websocket: WebSocket):
             "muted": bool(mute_initial["muted"]),
             "mute": mute_initial,
             "mute_text": moderation.mute_text(mute_initial),
-            # Gate 15A：当前在线用户 ID 列表（客户端据此刷新在线绿点）
+            # Gate 15A / 20I-Hotfix：当前在线用户 ID 列表（统一 presence 口径，客户端据此刷新绿点）
             "online": True,
-            "online_ids": sorted(chat.online_ids()),
+            "online_ids": sorted(presence.online_user_ids()),
         }, ensure_ascii=False))
         if became_online:
             await hub.broadcast_presence(uid, True)

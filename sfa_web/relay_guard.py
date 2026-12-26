@@ -679,6 +679,65 @@ def poll_once(*, now: float | None = None) -> dict[str, Any]:
         return _poll_locked(now=now)
 
 
+def _store_live_snapshot(cfg: dict[str, Any], traffic: float, ecs_status: str = "", *,
+                         event: str = "", detail: str = "") -> dict[str, Any] | None:
+    """Gate 20I-Hotfix：把一次成功读取即时写入状态快照（仅守护启用且凭据齐全时）。
+
+    用途：管理员「测试连接」或保存启用后，状态页立刻切换为「阿里云 CDT 官方」并显示
+    最新 GB 数，无需等待下一个 poll_minutes（默认 10 分钟）轮询周期。
+    """
+    if not (cfg["enabled"] and cfg["aliyun_ak"] and cfg["aliyun_sk"]):
+        return None
+    with _op_lock:
+        state = _load_state()
+        stamp = int(time.time())
+        state["last_traffic_gb"] = round(float(traffic), 3)
+        if ecs_status:
+            state["ecs_status"] = str(ecs_status)
+        state["last_check_at"] = stamp
+        state["last_error"] = ""
+        if event:
+            _log_event(state, event, detail or f"即时读取官方 CDT 流量 {float(traffic):.2f} GB",
+                       at=stamp)
+        _save_state(state)
+        return state
+
+
+def refresh_snapshot() -> dict[str, Any]:
+    """Gate 20I-Hotfix：一次性轻量拉取（CDT 流量 + ECS 状态）并即时刷新快照。"""
+    cfg = _config()
+    if not (cfg["aliyun_ak"] and cfg["aliyun_sk"]):
+        return {"ok": False, "msg": "未配置阿里云 AccessKey"}
+    try:
+        traffic = float(get_cdt_traffic_gb(cfg))
+        ecs_status = str(get_ecs_status(cfg) or "") if cfg["ecs_instance_id"] else ""
+    except Exception as exc:  # noqa: BLE001 - 失败保留旧快照，等下一轮轮询
+        LOGGER.warning("relay_guard refresh_snapshot failed: %s", str(exc)[:160])
+        return {"ok": False, "msg": str(exc)[:160]}
+    state = _store_live_snapshot(
+        cfg, traffic, ecs_status, event="manual_refresh",
+        detail=f"管理员保存配置后即时刷新：官方 CDT 流量 {traffic:.2f} GB")
+    return {"ok": bool(state is not None), "traffic_gb": round(traffic, 3),
+            "ecs_status": ecs_status, "applied": state is not None}
+
+
+def schedule_refresh() -> bool:
+    """Gate 20I-Hotfix：管理员保存启用 / 凭据后异步触发一次即时轻量拉取（不阻塞请求）。"""
+    cfg = _config()
+    if not (cfg["enabled"] and cfg["aliyun_ak"] and cfg["aliyun_sk"]):
+        return False
+
+    def _worker() -> None:
+        try:
+            refresh_snapshot()
+        except Exception:  # noqa: BLE001 - 后台刷新失败不影响保存结果
+            LOGGER.warning("relay_guard schedule_refresh failed", exc_info=False)
+
+    thread = threading.Thread(target=_worker, name="sfa-relay-refresh", daemon=True)
+    thread.start()
+    return True
+
+
 def manual_action(action: str, *, actor_id: int = 0) -> dict[str, Any]:
     """管理员手动切回源站 / 手动恢复中转（同一安全顺序；演练模式拒绝执行）。"""
     if action not in ("fallback_origin", "restore_relay"):
@@ -745,6 +804,11 @@ def test_connection() -> dict[str, Any]:
             else:
                 result["aliyun"]["msg"] = "未填写 ECS 实例 ID（仅验证 CDT 流量读取）"
             result["aliyun"]["ok"] = True
+            # Gate 20I-Hotfix：测试连接成功即刻写入快照（守护启用时状态页立即切阿里云 CDT 口径）
+            _store_live_snapshot(
+                cfg, traffic, result["aliyun"]["ecs_status"], event="test_connection",
+                detail=f"测试连接成功：官方 CDT 流量 {traffic:.2f} GB"
+                       + (f"，ECS {result['aliyun']['ecs_status']}" if result["aliyun"]["ecs_status"] else ""))
         except Exception as exc:  # noqa: BLE001 - 测试连接返回可读错误
             result["aliyun"]["msg"] = str(exc)[:160]
     else:

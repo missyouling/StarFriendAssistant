@@ -245,6 +245,15 @@ async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
     except ValueError as exc:
         return fail(str(exc), 400)
     changed = [key for key in (*values, *maint_patch) if key in system_settings.DEFAULTS]
+    # Gate 20I-Hotfix：保存守护启用 / 凭据后异步即时拉取一次官方 CDT 流量，无需等下一轮轮询
+    if any(key in values for key in ("relay_guard_enabled", "relay_guard_aliyun_ak",
+                                     "relay_guard_aliyun_sk")):
+        try:
+            from .. import relay_guard
+
+            relay_guard.schedule_refresh()
+        except Exception:  # noqa: BLE001 - 后台刷新失败不影响保存结果
+            pass
     db.audit("system_settings.save", actor_type="user", actor_id=admin_user["id"],
              detail=",".join(sorted(changed)), ip=security.client_ip(request))
     return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS,

@@ -573,14 +573,16 @@ async def metrics(request: Request):
     except Exception:  # noqa: BLE001 - 时长统计失败不影响 metrics
         duration_info = {"task_session_seconds": 0, "task_total_seconds": 0,
                          "task_session_started_at": 0}
+    presence_counts = presence.counts()
     return ok(
         tunnel_online=bool(link.get("online")),
         # Gate 11B：绑定状态与通道（前端据此隐藏解绑按钮、判断通道 B 升级/保活不适用）
         tunnel_bound=bool(link.get("bound")),
         tunnel_channel=str(link.get("channel") or ""),
-        # Gate 17A：在线人数统一为全站真实在线用户去重总数（聊天 WS 在线 ∪ 活跃隧道在线），
-        # 与聊天列表在线绿点同源，不再只统计当前账号这一条隧道。
-        online_devices=len(presence.online_user_ids()),
+        # Gate 17A / 20I-Hotfix：在线人数统一为全站真实在线用户去重总数（隧道在线 ∪ 网页/聊天在线），
+        # 与用户管理「当前在线」、聊天绿点同源；并单独保留隧道在线人数供副标题展示。
+        online_devices=presence_counts["online_count"],
+        tunnel_online_count=presence_counts["tunnel_online_count"],
         tunnel_state=link.get("state", "unbound"),
         remote_port=(link.get("device") or {}).get("remote_port", 0),
         last_seen_at=last_seen,

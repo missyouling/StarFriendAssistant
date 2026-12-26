@@ -561,6 +561,10 @@ def fetch_payload(hours: str = "", *, now: float | None = None) -> dict[str, Any
             payload = dict(cached["payload"])
             payload["stale"] = False
             payload["cached"] = True
+            # Gate 20I-Hotfix：即使命中 30 秒监控缓存，也按最新守护快照重算流量口径，
+            # 保证「测试连接 / 保存启用」后状态页立刻显示阿里云 CDT 官方读数。
+            if payload.get("relay") is not None:
+                payload["relay"] = _apply_relay_guard(payload.get("relay"))
             return payload
 
     try:
@@ -608,6 +612,8 @@ def fetch_payload(hours: str = "", *, now: float | None = None) -> dict[str, Any
             payload["stale"] = True
             payload["cached"] = True
             payload["stale_reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            if payload.get("relay") is not None:
+                payload["relay"] = _apply_relay_guard(payload.get("relay"))
             return payload
         return {
             "enabled": True,

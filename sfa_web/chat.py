@@ -219,8 +219,13 @@ def _member_item(row: dict[str, Any], *, is_admin_view: bool = False,
     name = _nickname(row)
     is_admin = str(row.get("role") or "") == "admin"
     uid = int(row["id"])
-    # Gate 15A：聊天在线态（/ws/chat 已连接）—— 同时给出 online / is_online 两个字段兼容双端
-    is_on = is_online(uid) if online is None else bool(online)
+    # Gate 15A / 20I-Hotfix：聊天在线态统一走 presence（隧道在线 ∪ 网页/聊天在线）
+    if online is None:
+        from .services import presence
+
+        is_on = presence.is_online(uid)
+    else:
+        is_on = bool(online)
     item = {
         "user_id": uid,
         "nickname": name,
@@ -264,8 +269,10 @@ def room_members(user: dict[str, Any], room_key: str) -> list[dict[str, Any]]:
         )
     # Gate 14E：群成员栏自动排除已封禁成员
     rows = [r for r in rows if not moderation.is_banned(r)]
-    # Gate 15A：在线优先、离线靠后（在线组内管理员优先，其余按 user_id 稳定排序）
-    online = online_ids()
+    # Gate 15A / 20I-Hotfix：在线优先、离线靠后（统一 presence 口径：隧道在线 ∪ 网页/聊天在线）
+    from .services import presence
+
+    online = presence.online_user_ids()
     items = [_member_item(r, is_admin_view=is_admin, online=int(r["id"]) in online) for r in rows]
     # Gate 16C：总群启用智能助手时，成员列表 / @ 提及 / 群成员抽屉顶部置顶「星空小助手」
     if kind == "global" and bot_enabled():
@@ -332,16 +339,13 @@ def member_card(viewer: dict[str, Any], target_id: int, room_key: str = "") -> d
     except Exception:  # noqa: BLE001
         channel = str(row.get("active_channel") or "")
     badge = channels.client_badge(channel)
-    # Gate 16C：名片在线态与聊天页绿点统一口径 —— 共用 /ws/chat 实时在线态；
-    # 隧道在线单独输出 tunnel_online 字段，避免「头像亮绿点、名片却显示离线」。
-    online = is_online(uid)
-    tunnel_online = False
-    try:
-        from . import user_admin
+    # Gate 16C / 20I-Hotfix：名片在线态与聊天绿点、状态页、用户管理统一 presence 口径；
+    # 同时保留 tunnel_online 字段，让名片能精准区分「隧道在线 / 仅网页在线 / 离线」。
+    from .services import presence
 
-        tunnel_online = user_admin._is_online(device)  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        tunnel_online = False
+    _presence = presence.presence_fields(uid)
+    online = _presence["online"]
+    tunnel_online = _presence["tunnel_online"]
     moment = db.now()
     created = int(row.get("created_at") or 0)
     joined_days = max(1, (moment - created) // 86400 + 1) if created else 1
@@ -515,7 +519,9 @@ def rooms_for(user: dict[str, Any]) -> list[dict[str, Any]]:
     uid = int(user["id"])
     is_admin = str(user.get("role") or "") == "admin"
     total_users = int((db.q1("SELECT COUNT(*) AS n FROM users") or {}).get("n") or 0)
-    online = online_ids()
+    from .services import presence
+
+    online = presence.online_user_ids()
     entries: list[dict[str, Any]] = []
     if is_admin:
         entries.append(_room_entry(user, GLOBAL_ROOM, "星空交流总群", "global",

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import anomaly, avatar, channels, db, moderation, tunnel
+from .services import presence
 
 STATUS_FILTERS = ("all", "online", "anomaly", "banned", "app", "frp", "unbound")
 
@@ -174,14 +175,19 @@ def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
     direct, downstream = _fission_counts()
     metrics_map = _batch_metrics(moment)
     dismissed_map = anomaly.active_dismissals_map(now=moment)
+    # Gate 20I-Hotfix：与状态页 / 聊天绿点共用 presence 唯一口径（隧道在线 ∪ 网页在线）
+    tunnel_ids = presence.tunnel_online_user_ids()
+    web_ids = presence.web_online_user_ids()
+    online_counts = presence.counts(tunnel_ids=tunnel_ids, web_ids=web_ids)
     items: list[dict[str, Any]] = []
-    summary = {"total": len(rows), "online": 0, "anomaly": 0, "banned": 0}
+    summary = {"total": len(rows), "online": 0, "tunnel_online_count": 0, "anomaly": 0, "banned": 0}
     for row in rows:
         uid = int(row["id"])
         device = devices.get(uid)
         channel = _user_client_channel(row, device)
         badge = _client_badge(channel)
-        online = _is_online(device)
+        online_fields = presence.presence_fields(uid, tunnel_ids=tunnel_ids, web_ids=web_ids)
+        online = bool(online_fields["online"])
         ban = moderation.ban_info(row, now=moment)
         tags = anomaly.rule_tags_from_metrics(metrics_map.get(uid) or {"user_id": uid},
                                                dismissed=dismissed_map.get(uid))
@@ -209,6 +215,9 @@ def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
             "client_kind": badge["kind"],
             "allowed_channel": channels.allowed_channel_of(uid),
             "online": online,
+            "tunnel_online": bool(online_fields["tunnel_online"]),
+            "web_online": bool(online_fields["web_online"]),
+            "online_state": str(online_fields["online_state"]),
             "banned": ban["banned"],
             "ban": ban,
             "tags": tags,
@@ -241,6 +250,8 @@ def list_users(*, q: str = "", status: str = "all", sort_by: str = SORT_DEFAULT,
     # Gate 14C：稳定排序（数值相同按用户 ID 兜底，升/降序均确定）
     items.sort(key=lambda it: (int(it.get(sort_key) or 0), int(it["id"])),
                reverse=(order == "desc"))
+    summary["online"] = int(online_counts["online_count"])
+    summary["tunnel_online_count"] = int(online_counts["tunnel_online_count"])
     return {"items": items, "summary": summary, "filtered": len(items),
             "status": status, "q": query, "sort_by": sort_key, "order": order}
 
@@ -293,7 +304,8 @@ def user_detail(user_id: int, *, now: int | None = None) -> dict[str, Any] | Non
     )
     channel = _user_client_channel(row, device)
     badge = _client_badge(channel)
-    online = _is_online(device)
+    online_fields = presence.presence_fields(uid)
+    online = bool(online_fields["online"])
     ban = moderation.ban_info(row, now=moment)
     metrics = anomaly.gather_metrics(uid, now=moment)
     tags = anomaly.rule_tags(uid, now=moment, metrics=metrics)
@@ -340,6 +352,9 @@ def user_detail(user_id: int, *, now: int | None = None) -> dict[str, Any] | Non
         },
         "client": {"channel": channel, "label": badge["label"], "kind": badge["kind"]},
         "online": online,
+        "tunnel_online": bool(online_fields["tunnel_online"]),
+        "web_online": bool(online_fields["web_online"]),
+        "online_state": str(online_fields["online_state"]),
         "tunnel_state": str(link.get("state") or "unbound"),
         "ban": ban,
         "metrics": {
@@ -385,12 +400,15 @@ def fission_tree(*, now: int | None = None) -> dict[str, Any]:
         if child and child not in parent:
             parent[child] = owner
     direct, downstream = _fission_counts()
+    tunnel_ids = presence.tunnel_online_user_ids()
+    web_ids = presence.web_online_user_ids()
     nodes: dict[int, dict[str, Any]] = {}
     for uid, row in users.items():
         device = devices.get(uid)
         channel = _user_client_channel(row, device)
         badge = _client_badge(channel)
         ban = moderation.ban_info(row, now=moment)
+        online_fields = presence.presence_fields(uid, tunnel_ids=tunnel_ids, web_ids=web_ids)
         nodes[uid] = {
             "user_id": uid,
             "nickname": str(row.get("nickname") or ""),
@@ -402,7 +420,10 @@ def fission_tree(*, now: int | None = None) -> dict[str, Any]:
             "channel": channel,
             "client_label": badge["label"],
             "client_kind": badge["kind"],
-            "online": _is_online(device),
+            "online": bool(online_fields["online"]),
+            "tunnel_online": bool(online_fields["tunnel_online"]),
+            "web_online": bool(online_fields["web_online"]),
+            "online_state": str(online_fields["online_state"]),
             "banned": ban["banned"],
             "ban": ban,
             "registered_at": int(row.get("created_at") or 0),
