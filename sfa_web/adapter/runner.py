@@ -820,6 +820,17 @@ class TaskManager:
                         # 新解锁格只接受严格土壤证据（明确为空土/已种土）且紧邻已有锚点。
                         result = raw_detect(image, allow_uncertain=True, **kw)
                         positions, uncertain = result
+                        native_out = bool(getattr(vision, "_native_position_out", False))
+                        try:
+                            vision._native_position_out = False
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if (not allow_uncertain and grid_guard.needs_cold_start_resettle(
+                                len(positions), len(uncertain), native_out=native_out)):
+                            try:
+                                vision._cold_start_retake = True
+                            except Exception:  # noqa: BLE001
+                                pass
                         positions, uncertain, new_cells = anchor_tracker.update_from_detection(
                             positions, uncertain, allow_expand=not allow_uncertain,
                             soil_check=soil_probe_for(image), frame=image)
@@ -869,6 +880,30 @@ class TaskManager:
                     def detect_daily_aligned(image, force=False):
                         try:
                             result = raw_detect_daily(image, force=force)
+                            # Gate 20E-Hotfix：冷启动首帧未稳定（确认 0 格 / 原生定位出屏）
+                            # → 等待 1.7 秒重截 1 帧重新定位网格，避免在加载动画上瞎点落空。
+                            if getattr(vision, "_cold_start_retake", False):
+                                try:
+                                    vision._cold_start_retake = False
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                session.log(
+                                    f"冷启动首帧定位未稳定（确认 0 格/原生定位出屏），等待 "
+                                    f"{grid_guard.COLD_START_SETTLE_SECONDS} 秒重截 1 帧重新定位网格。")
+                                fresh = None
+                                try:
+                                    runner.wait(grid_guard.COLD_START_SETTLE_SECONDS)
+                                    fresh = runner.screenshot()
+                                except Exception as exc:  # noqa: BLE001
+                                    session.log(f"冷启动重截截图失败（忽略）：{type(exc).__name__}: {exc}")
+                                if fresh is not None and fresh is not image:
+                                    try:
+                                        result = raw_detect_daily(fresh, force=True)
+                                        image = fresh
+                                        retry_grid = getattr(vision, "grid", None) or []
+                                        session.log(f"冷启动重截复检完成：确认 {len(retry_grid)} 格。")
+                                    except Exception as exc:  # noqa: BLE001
+                                        session.log(f"冷启动重截复检失败（忽略）：{type(exc).__name__}: {exc}")
                             # 满作物遮挡会让 vision.grid 少于锚点（实测 9 vs 16）。
                             # 收成/播种循环用的是 vision.grid，不补全就会漏掉地块。
                             # Gate 18C-Hotfix：若缺失的锚点格经严格土面复核全部不成立（幽灵锚点/

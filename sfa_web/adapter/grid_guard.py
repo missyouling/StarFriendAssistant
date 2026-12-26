@@ -26,6 +26,19 @@ from typing import Any
 
 # main 的 VIRTUAL 基准（852×1920），用于校验 confirmed_board 合法性
 VIRTUAL = (852, 1920)
+# Gate 20E-Hotfix：刚冷启动打开元服务时首帧可能仍在加载动画/过渡，
+# 出现「确认 0 格 / 原生定位出屏」时先等待 1.7 秒再重截 1 帧重新定位网格，避免瞎点空处。
+COLD_START_SETTLE_SECONDS = 1.7
+
+
+def needs_cold_start_resettle(confirmed: int, uncertain: int, *, native_out: bool = False) -> bool:
+    """首帧定位未稳定判据：原生定位出屏，或严格检测确认 0 格但仍有大量待补证格。"""
+    try:
+        confirmed_count = int(confirmed or 0)
+        uncertain_count = int(uncertain or 0)
+    except (TypeError, ValueError):
+        return False
+    return bool(native_out or (confirmed_count == 0 and uncertain_count > 0))
 
 
 def read_confirmed_board(positions: Any) -> list[float] | None:
@@ -124,6 +137,10 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 try:
                     if farm_board.verify_open_layout(frame, layout, confirmed=True):
                         vision.remember_verified_frame(image, layout)
+                        try:
+                            vision._native_position_out = False
+                        except Exception:  # noqa: BLE001
+                            pass
                         if state.get("fast_path_logged") is not True:
                             state["fast_path_logged"] = True
                             log("已校准网格静态对齐校验通过，直接复用（跳过原生全量重算）")
@@ -136,8 +153,16 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 native = original(image, force=force, normalized_frame=frame)
                 if valid(native):
                     state["native_out_streak"] = 0
+                    try:
+                        vision._native_position_out = False
+                    except Exception:  # noqa: BLE001
+                        pass
                     return native
                 state["native_out_streak"] += 1
+                try:
+                    vision._native_position_out = True
+                except Exception:  # noqa: BLE001
+                    pass
                 # 连续出屏只提示一次，避免每帧刷屏「原生定位出屏」
                 if state["native_out_streak"] == 1:
                     log("原生定位结果出屏，尝试标定值")
@@ -145,6 +170,10 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                 if not _is_position_error(exc):
                     raise
                 state["native_out_streak"] += 1
+                try:
+                    vision._native_position_out = True
+                except Exception:  # noqa: BLE001
+                    pass
                 if state["native_out_streak"] == 1:
                     log("原生定位结果出屏，尝试标定值")
 

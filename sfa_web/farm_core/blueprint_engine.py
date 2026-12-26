@@ -706,6 +706,9 @@ class BlueprintEngine:
         self._receipt_groups: set[int] = set()
         # Gate 20E：收获篮关闭帧复用（全盘收清后直接交给 Stage 3 开栏，免多截 1 张图）
         self._fresh_image_for_sow = False
+        # Gate 20E-Hotfix：连续点击无面板响应（PlotResponseUnconfirmed）快速止损
+        self._unconfirmed_click_streak = 0
+        self._clicks_unresponsive = False
 
     # ---------------------------------------------------------------- 工具
     def _now(self) -> float:
@@ -734,7 +737,18 @@ class BlueprintEngine:
         self.runner.click(point)
 
     def _read_response(self):
-        state, response, basket = self.runner.read_plot_response()
+        try:
+            state, response, basket = self.runner.read_plot_response()
+        except Exception as exc:
+            if self._is_plot_unconfirmed(exc):
+                self._unconfirmed_click_streak += 1
+                if self._unconfirmed_click_streak >= 2:
+                    self._clicks_unresponsive = True
+                tail = "立即安全收尾本轮。" if self._clicks_unresponsive else "停止继续换格空点。"
+                self._say(f"点击回执连续未确认（{self._unconfirmed_click_streak}/2，"
+                          f"3/3 帧均无收获篮/作物栏/倒计时）：判定画面或坐标异常，{tail}")
+            raise
+        self._unconfirmed_click_streak = 0
         return state, response, basket
 
     def _last_remaining(self) -> float | None:
@@ -795,6 +809,8 @@ class BlueprintEngine:
         self._harvest_confirmed = False
         self._receipt_groups = set()
         self._fresh_image_for_sow = False
+        self._unconfirmed_click_streak = 0
+        self._clicks_unresponsive = False
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
@@ -804,12 +820,14 @@ class BlueprintEngine:
         # 无论持久化蓝图里 growing 是否已有未来 maturity_at，都必须做 1 次最大花冠探针。
         if not self._harvest_panel_open and not self._harvest_confirmed:
             image = self._probe_largest_crown_for_harvest(image, blueprint)
-        # Gate 20D：收获篮未关闭（硬上限/画面无变化/异常）时绝不切去播种
-        if not self._harvest_panel_open:
+        # Gate 20D/20E-Hotfix：收获篮未关闭或点击已连续无面板响应时，立即安全收尾本轮
+        if self._clicks_unresponsive:
+            self._say("点击连续无面板响应（上限 2 次），立即安全收尾本轮；保留既有未来倒计时调度，不再空点。")
+        if not self._harvest_panel_open and not self._clicks_unresponsive:
             if blueprint.by_state("empty"):
                 image = self.sow_empty(image, blueprint,
                                        image_is_fresh=self._fresh_image_for_sow)
-        if not self._harvest_panel_open:
+        if not self._harvest_panel_open and not self._clicks_unresponsive:
             if self._stage4_needed(blueprint):
                 self.fill_unknown_countdowns(image, blueprint)
             else:
@@ -836,11 +854,13 @@ class BlueprintEngine:
         unlocked = sum(1 for cell in blueprint.cells if cell.state != "locked")
         return max(1, unlocked)
 
-    def _harvest_plan(self, blueprint: Blueprint) -> tuple[int, int]:
-        """Gate 20E：满盘到期/全熟场景返回 (burst_taps, max_taps)。
+    def _harvest_plan(self, blueprint: Blueprint, image: Any = None) -> tuple[int, int]:
+        """Gate 20E/Hotfix：满盘到期/全熟场景返回 (burst_taps, max_taps)。
 
-        当前无已知未过期的未来 growing 格（全熟或到期/未知倒计时）→ 满盘一次性连收：
-        首轮 1 条批量指令触摸 unlocked_count 次，补尾硬上限 unlocked_count + 4；
+        当前无已知未过期的未来 growing 格（全熟或到期/未知倒计时）→ 满盘一次性连收；
+        Gate 20E-Hotfix：若当前帧本地视觉明确识别出 >=2 格纯裸土空地（用户已手动先收几株），
+        首轮连点收窄为 max(HARVEST_SAFE_CHUNK, unlocked - bare_empty)，避免盲打多点误触面板；
+        正常满花（bare_empty <= 1）仍一把 unlocked 连收，补尾硬上限 unlocked+4。
         存在已知未过期 growing（明确混批）→ 保持 HARVEST_SAFE_CHUNK=6 安全分段。
         """
         unlocked = sum(1 for cell in blueprint.cells if cell.state != "locked")
@@ -851,9 +871,39 @@ class BlueprintEngine:
                           if cell.maturity_at is not None and cell.maturity_at > now]
         if future_growing:
             return 0, self._max_taps(blueprint)
+        empty_cells = [cell for cell in blueprint.cells if cell.state == "empty"]
+        bare_empty = 0
+        if image is not None and empty_cells:
+            features = self._empty_features(image, empty_cells)
+            bare_empty = sum(1 for cell in empty_cells
+                             if _strong_empty(features.get(cell.index)))
+        elif empty_cells:
+            bare_empty = len(empty_cells)
+        burst_taps = unlocked
+        if bare_empty >= 2:
+            burst_taps = max(HARVEST_SAFE_CHUNK, unlocked - bare_empty)
         if getattr(self, "max_taps", None) is not None:
-            return unlocked, self._max_taps(blueprint)
-        return unlocked, unlocked + BURST_EXTRA_TAPS
+            return burst_taps, self._max_taps(blueprint)
+        return burst_taps, unlocked + BURST_EXTRA_TAPS
+
+    @staticmethod
+    def _is_plot_unconfirmed(exc: BaseException) -> bool:
+        return any(cls.__name__ == "PlotResponseUnconfirmed" for cls in type(exc).__mro__)
+
+    def _phone_click_point(self, point: Any) -> tuple[int, int]:
+        """把 VIRTUAL(852×1920) 坐标换算为设备屏幕坐标（供日志核对落点）。"""
+        fn = getattr(self.runner, "phone_point", None)
+        if callable(fn):
+            try:
+                mapped = fn(point)
+                if mapped is not None and len(mapped) >= 2:
+                    return (int(mapped[0]), int(mapped[1]))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            return (int(point[0]), int(point[1]))
+        except Exception:  # noqa: BLE001
+            return (0, 0)
 
     def _crown_representative(self, image: Any, cells: list[BlueprintCell]) -> BlueprintCell:
         """Gate 20D-Hotfix：视觉群代表格优先选 (crown_area_ratio, crop_ratio) 最高的格子。"""
@@ -976,6 +1026,24 @@ class BlueprintEngine:
             return None
         return None
 
+    def _has_residual_panel(self, image: Any) -> bool:
+        try:
+            if self._seedbar_open(image):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        if self._basket_open_state(image) is True:
+            return True
+        vision = getattr(self.runner, "vision", None)
+        score = getattr(vision, "countdown_popup_score", None)
+        if callable(score):
+            try:
+                if float(score(image)) >= 0.80:
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
     def _harvest_until_panel_closes(self, point: Any, max_taps: int, *,
                                     burst_taps: int = 0):
         """Gate 20D/20E：连点收获篮直到收获篮从画面消失或触发安全退出。
@@ -1035,6 +1103,10 @@ class BlueprintEngine:
             self._fresh_image_for_sow = True
             self._say(f"全盘收获完成：共触摸 {total_tapped} 次（收获篮已自动关闭）。")
             return
+        if self._has_residual_panel(image):
+            self._say("收获后复检：检测到残留面板，先关闭面板再重新感知，防止误判空地 0。")
+            self._close_panel(image)
+            image = self._fresh(image)
         fresh_image = self._fresh(image)
         refreshed, _source, elapsed_ms = perceive_blueprint(
             self.runner, fresh_image, now=self._now(), previous=blueprint,
@@ -1093,11 +1165,17 @@ class BlueprintEngine:
             tried_groups.add(cell.group_id)
             self.runner.phase = "inspect"
             response = None
+            px, py = self._phone_click_point(cell.center)
+            self._say(f"最大花冠探针点击第 {cell.index + 1} 格，屏幕坐标 ({px}, {py})。")
             try:
                 self._click(cell.center)
                 state, response, basket = self._read_response()
             except Exception as exc:  # noqa: BLE001 - 探针异常不阻塞主流程
-                self._say(f"最大花冠探针点击失败（忽略）：{type(exc).__name__}: {exc}")
+                if self._is_plot_unconfirmed(exc):
+                    self._say(f"最大花冠探针第 {cell.index + 1} 格 ({px}, {py}) 无面板响应"
+                              f"（PlotResponseUnconfirmed），停止继续换格空点。")
+                else:
+                    self._say(f"最大花冠探针点击失败（忽略）：{type(exc).__name__}: {exc}")
                 return image
             if state == "mature":
                 self._harvest_confirmed = True
@@ -1106,7 +1184,7 @@ class BlueprintEngine:
                     self._harvest_panel_open = True
                     self._say("最大花冠探针命中收获篮但未确认底部安全坐标，本轮不切播种。")
                     return response
-                burst_taps, max_taps = self._harvest_plan(blueprint)
+                burst_taps, max_taps = self._harvest_plan(blueprint, image)
                 total, closed, reason, closing_image = self._harvest_until_panel_closes(
                     point, max_taps, burst_taps=burst_taps)
                 self.harvested += total
@@ -1295,6 +1373,11 @@ class BlueprintEngine:
         并按实测倒计时休眠；见作物栏才正常分段播种。
         """
         all_empties = blueprint.by_state("empty")
+        unlocked_total = sum(1 for cell in blueprint.cells if cell.state != "locked")
+        # Gate 20E-Hotfix（修复 08:04:52）：只要本轮已确认全盘收清（含 Stage 4 定向
+        # only_cells 路径），全部已解锁格必为空地，必须忽略局部子集限定走满盘一次性连播。
+        if unlocked_total > 0 and int(getattr(self, "_recent_harvested", 0) or 0) >= unlocked_total:
+            only_cells = None
         allowed = {cell.index for cell in only_cells} if only_cells is not None else None
         empties = [cell for cell in all_empties
                    if allowed is None or cell.index in allowed]
@@ -1302,7 +1385,6 @@ class BlueprintEngine:
             return image
         now = self._now()
         growing = blueprint.by_state("growing")
-        unlocked_total = sum(1 for cell in blueprint.cells if cell.state != "locked")
         unlocked = unlocked_total or (len(all_empties) + len(growing)
                                       + len(blueprint.by_state("mature")))
         window_minutes = self._convergence_minutes()
@@ -1380,14 +1462,16 @@ class BlueprintEngine:
         if allowed is None:
             est_empty = max(est_empty, recent)
         est_empty = max(1, min(unlocked_total, est_empty))
-        known_empty = min(unlocked_total, recent) if (allowed is None and recent > 0) else 0
+        known_empty = min(unlocked_total, recent) if recent > 0 else 0
         if known_empty > 0:
             burst_taps = known_empty
             max_taps = (max(1, int(self.max_taps)) if getattr(self, "max_taps", None) is not None
                         else unlocked_total + BURST_EXTRA_TAPS)
+            self._say(f"播种模式：确切空地 {known_empty} 格，首轮一次性连播 {known_empty} 次。")
         else:
             burst_taps = 0
             max_taps = self._max_taps(blueprint)
+            self._say(f"播种模式：视觉估算空地 {est_empty} 格，保守按 {SOW_SAFE_CHUNK} 格分段补种。")
         sent, closed = self._sow_until_panel_closes(pos, est_empty, max_taps,
                                                    burst_taps=burst_taps)
         self.planted += sent
@@ -1515,6 +1599,8 @@ class BlueprintEngine:
         probed = 0
         features = (self._empty_features(image, unknown) if not self.harvested else {})
         for group_id in groups[:MAX_PROBE_GROUPS]:
+            if self._clicks_unresponsive:
+                break
             group_unknown = [cell for cell in unknown if cell.group_id == group_id]
             if not self.harvested:
                 # Gate 20E：重启/中途接管读未知倒计时优先点群内最晚种植/最嫩格
@@ -1532,6 +1618,8 @@ class BlueprintEngine:
                 rep = self._crown_representative(image, group_unknown)
             self.runner.phase = "inspect"
             response = None
+            px, py = self._phone_click_point(rep.center)
+            self._say(f"代表格续读点击第 {rep.index + 1} 格，屏幕坐标 ({px}, {py})。")
             try:
                 self._click(rep.center)
                 state, response, basket = self._read_response()
@@ -1571,7 +1659,11 @@ class BlueprintEngine:
                 else:
                     self._say(f"代表格续读未确认倒计时（state={state}），保留原状态。")
             except Exception as exc:  # noqa: BLE001 - 单群读秒失败不影响整轮
-                self._say(f"代表格续读失败（忽略）：{type(exc).__name__}: {exc}")
+                if self._is_plot_unconfirmed(exc):
+                    self._say(f"代表格续读第 {rep.index + 1} 格 ({px}, {py}) 无面板响应"
+                              f"（PlotResponseUnconfirmed）；连续无响应达到上限时立即安全收尾。")
+                else:
+                    self._say(f"代表格续读失败（忽略）：{type(exc).__name__}: {exc}")
             finally:
                 self._close_panel(response if response is not None else image)
         return probed
