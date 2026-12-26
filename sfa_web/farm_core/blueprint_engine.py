@@ -721,6 +721,9 @@ class BlueprintEngine:
         self._receipt_groups: set[int] = set()
         # Gate 20E：收获篮关闭帧复用（全盘收清后直接交给 Stage 3 开栏，免多截 1 张图）
         self._fresh_image_for_sow = False
+        # Gate 20F：探针/Stage 4 命中「作物栏已打开（state=empty）」—— 保留该帧复用已开作物栏顺势补种
+        self._preset_seedbar_image = None
+        self._seedbar_retained = False
         # Gate 20E-Hotfix：连续点击无面板响应（PlotResponseUnconfirmed）快速止损
         self._unconfirmed_click_streak = 0
         self._clicks_unresponsive = False
@@ -798,8 +801,23 @@ class BlueprintEngine:
             return False
 
     def _close_panel(self, image: Any = None) -> bool:
-        """读完倒计时必关残留面板并确认回花园（优先复用老引擎的评分门控清理）。"""
+        """读完倒计时必关残留面板并确认回花园。
+
+        Gate 20F：优先走不依赖 grid_guard/verify_open_layout 的面板评分 + 系统返回键关闭
+        （作物栏遮挡底部地块时网格校验会抛 GardenViewportUnsafe 导致关不掉面板）；
+        仅在 runner 未提供新方法时回退老引擎的评分门控清理。
+        """
         runner = self.runner
+        no_grid = getattr(runner, "dismiss_overlay_no_grid", None)
+        if callable(no_grid):
+            try:
+                closed = bool(no_grid(image))
+                self._say("残留面板已关闭（面板评分 + 系统返回键，未调用网格校验）。"
+                          if closed else "残留面板关闭未确认（面板评分仍高）。")
+                return closed
+            except Exception as exc:  # noqa: BLE001 - 清理失败只记日志
+                self._say(f"直接关闭残留面板失败（忽略）：{type(exc).__name__}: {exc}")
+                return False
         cleanup = getattr(runner, "_supplement_panel_cleanup", None)
         if callable(cleanup):
             try:
@@ -832,6 +850,8 @@ class BlueprintEngine:
         self._unconfirmed_click_streak = 0
         self._clicks_unresponsive = False
         self._dead_cells = set()
+        self._preset_seedbar_image = None
+        self._seedbar_retained = False
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
@@ -850,9 +870,22 @@ class BlueprintEngine:
                                        image_is_fresh=self._fresh_image_for_sow)
         if not self._harvest_panel_open and not self._clicks_unresponsive:
             if self._stage4_needed(blueprint):
-                self.fill_unknown_countdowns(image, blueprint)
+                image = self.fill_unknown_countdowns(image, blueprint)
             else:
                 self._say("全部已解锁格倒计时已知，跳过 Stage 4 读秒点击，直接固化蓝图。")
+        # Gate 20F：探针 / Stage 4 命中作物栏（实锤仍有空地）→ 复用已打开作物栏立即补种（≤2 轮）
+        refill_rounds = 0
+        while (self._seedbar_retained and not self._harvest_panel_open
+               and not self._clicks_unresponsive and blueprint.by_state("empty")
+               and refill_rounds < 2):
+            refill_rounds += 1
+            start_image = (self._preset_seedbar_image
+                           if self._preset_seedbar_image is not None else image)
+            self._preset_seedbar_image = None
+            self._say(f"顺势补种第 {refill_rounds}/2 轮：复用已打开作物栏继续播到自动收起"
+                      f"（剩余空地 {len(blueprint.by_state('empty'))} 格）。")
+            image = self.sow_empty(start_image, blueprint, image_is_fresh=True)
+            self._seedbar_retained = self._seedbar_open(image)
         # Gate 20B-Hotfix：本轮确认无成熟可收后，清空 <= now 的过期僵尸倒计时再固化
         self._clear_expired_maturity(blueprint)
         self.save(blueprint)
@@ -1247,6 +1280,25 @@ class BlueprintEngine:
                           f"已回填该群 {len(related)} 格并关闭面板。")
                 self._close_panel(response if response is not None else image)
                 return response
+            if state == "empty":
+                # Gate 20F：探针点开的是作物栏 —— 实锤该格（及其视觉群）是空地，绝不忽略！
+                related = [item for item in blueprint.cells
+                           if item.group_id == cell.group_id and item.state != "locked"]
+                if not related:
+                    related = [cell]
+                corrected = 0
+                for item in related:
+                    item.state = "empty"
+                    item.maturity_at = None
+                    item.crop = ""
+                    item.confidence = "receipt"
+                    corrected += 1
+                frame = response if response is not None else image
+                self._preset_seedbar_image = frame
+                self._seedbar_retained = True
+                self._say(f"最大花冠探针命中作物栏：第 {cell.index + 1} 格实为空地（作物栏已打开），"
+                          f"该视觉群 {corrected} 格修正为空地，保留作物栏直接进入补种。")
+                return frame
             self._say(f"最大花冠探针第 {attempt + 1} 次未确认回执（state={state}），忽略。")
             try:
                 self._close_panel(response if response is not None else image)
@@ -1518,7 +1570,8 @@ class BlueprintEngine:
             max_taps = self._max_taps(blueprint)
             self._say(f"播种模式：视觉估算空地 {est_empty} 格，保守按 {SOW_SAFE_CHUNK} 格分段补种。")
         sent, closed = self._sow_until_panel_closes(pos, est_empty, max_taps,
-                                                   burst_taps=burst_taps)
+                                                   burst_taps=burst_taps,
+                                                   capacity=unlocked_total)
         self.planted += sent
         # Gate 20E：以作物栏收起后的落种结束时刻 t_sow_end 为统一计时锚点
         t_sow_end = self._now()
@@ -1569,20 +1622,45 @@ class BlueprintEngine:
         self._say("未确认预选作物位置，本轮不播种。")
         return None, image
 
-    def _sow_until_panel_closes(self, point: Any, est_empty: int, max_taps: int, *,
-                                burst_taps: int = 0):
-        """Gate 20D/20E：连点作物栏直到作物栏收起或达到硬上限。
+    def _seedbar_still_open(self, image: Any) -> bool:
+        try:
+            if self.runner.confirm_seed(image) is not None:
+                return True
+        except Exception:  # noqa: BLE001 - confirm_seed 异常时退回面板评分
+            pass
+        try:
+            vision = getattr(self.runner, "vision", None)
+            scores = getattr(vision, "overlay_scores", None)
+            if callable(scores):
+                _basket, bar = scores(image)
+                if float(bar) >= .72:
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
 
+    def _sow_until_panel_closes(self, point: Any, est_empty: int, max_taps: int, *,
+                                burst_taps: int = 0, capacity: int = 0):
+        """Gate 20D/20E/20F：连点作物栏直到作物栏收起或达到硬上限。
+
+        Gate 20F：
+          · 容量上限以真实已解锁格数 capacity（unlocked_total）为准，不被视觉低估的
+            est_empty 截断（17:19:27「还有 8 格空地却在 12 次后停手」）；
+          · 复查作物栏收起时若累计触摸数 < capacity，再取一帧轻量复核，避免单帧误判提前停手。
         burst_taps > 0（空地有确切下界）：首轮 1 条批量指令触摸 burst_taps 次，完成后截 1 张图复查；
         作物栏仍开着则切为每次 1 下安全补尾直到收起（保留画面无变化保护）。
         返回 (total_tapped, closed)。
         """
+        capacity = max(int(capacity or 0), int(est_empty or 0), 1)
+        max_taps = max(int(max_taps or 0), capacity)
         total = 0
         tail_announced = False
         last_signature = None
         unchanged = 0
         first = True
         while total < max_taps:
+            # 步长仍以视觉估算 est_empty 分档（超出估算后一律 1 下/次安全补尾，防点穿背包）；
+            # 上限与停手判据用真实容量 capacity（Gate 20F）。
             remaining = est_empty - total
             if first and burst_taps > 0:
                 step = min(int(burst_taps), max_taps)
@@ -1608,13 +1686,22 @@ class BlueprintEngine:
             tapped = result if isinstance(result, int) and 0 < result <= step else step
             total += tapped
             image = self._fresh(None)
-            try:
-                still_open = self.runner.confirm_seed(image) is not None
-            except Exception:  # noqa: BLE001 - 确认异常按已收起处理，宁停勿点穿
-                still_open = False
+            still_open = self._seedbar_still_open(image)
             if not still_open:
-                self._say(f"播种复查：作物栏已收起，停手（已触摸 {total} 次）。")
-                return total, True
+                if total < capacity:
+                    # Gate 20F：单帧未检到作物栏但远未达到真实容量 → 再取一帧轻量复核
+                    recheck = self._fresh(None)
+                    if self._seedbar_still_open(recheck):
+                        self._say(f"播种复查：首帧未检到作物栏（已触摸 {total} 次 / 容量 {capacity} 格），"
+                                  f"第二帧复核确认作物栏仍开着，继续补种。")
+                        image = recheck
+                        still_open = True
+                    else:
+                        self._say(f"播种复查：两帧确认作物栏已收起，停手（已触摸 {total} 次）。")
+                        return total, True
+                else:
+                    self._say(f"播种复查：作物栏已收起，停手（已触摸 {total} 次）。")
+                    return total, True
             if burst_taps > 0:
                 signature = self._image_signature(image)
                 if signature is not None and signature == last_signature:
@@ -1633,12 +1720,12 @@ class BlueprintEngine:
         return total, False
 
     # ---------------------------------------------------------------- Stage 4：读秒固化
-    def fill_unknown_countdowns(self, image: Any, blueprint: Blueprint) -> int:
+    def fill_unknown_countdowns(self, image: Any, blueprint: Blueprint) -> Any:
         now = self._now()
         unknown = [cell for cell in blueprint.by_state("growing")
                    if cell.maturity_at is None or cell.maturity_at <= now]
         if not unknown:
-            return 0
+            return image
         groups: list[int] = []
         for cell in unknown:
             if cell.group_id not in groups:
@@ -1668,6 +1755,7 @@ class BlueprintEngine:
                 rep = self._crown_representative(image, group_unknown)
             self.runner.phase = "inspect"
             response = None
+            keep_open = False
             px, py = self._phone_click_point(rep.center)
             self._say(f"代表格续读点击第 {rep.index + 1} 格，屏幕坐标 ({px}, {py})。")
             try:
@@ -1706,6 +1794,26 @@ class BlueprintEngine:
                     targeted = [cell for cell in promoted if cell.state == "empty"]
                     if targeted:
                         image = self.sow_empty(image, blueprint, only_cells=targeted)
+                elif state == "empty":
+                    # Gate 20F：代表格续读命中作物栏 = 实锤该群是空地 → 改写并保留面板顺势补种
+                    targets = [cell for cell in blueprint.cells
+                               if cell.group_id == group_id and cell.state == "growing"]
+                    if not targets:
+                        targets = [rep]
+                    for cell in targets:
+                        cell.state = "empty"
+                        cell.maturity_at = None
+                        cell.crop = ""
+                        cell.confidence = "receipt"
+                    frame = response if response is not None else image
+                    self._preset_seedbar_image = frame
+                    self._seedbar_retained = True
+                    keep_open = True
+                    image = frame
+                    probed += 1
+                    self._say(f"代表格续读命中作物栏：第 {rep.index + 1} 格实为空地（作物栏已打开），"
+                              f"该视觉群 {len(targets)} 格修正为空地，立即顺势补种。")
+                    break
                 else:
                     self._say(f"代表格续读未确认倒计时（state={state}），保留原状态。")
             except Exception as exc:  # noqa: BLE001 - 单群读秒失败不影响整轮
@@ -1715,8 +1823,9 @@ class BlueprintEngine:
                 else:
                     self._say(f"代表格续读失败（忽略）：{type(exc).__name__}: {exc}")
             finally:
-                self._close_panel(response if response is not None else image)
-        return probed
+                if not keep_open:
+                    self._close_panel(response if response is not None else image)
+        return image
 
     def save(self, blueprint: Blueprint) -> Path | None:
         try:

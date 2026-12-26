@@ -6652,16 +6652,26 @@ textarea:focus, textarea:focus-visible,
   color: var(--label-secondary);
   font-family: var(--font-sans);
   font-size: 14px;
+  line-height: 1.4;
   cursor: pointer;
   text-align: left;
+  transition: color .16s ease;
 }
-.install-fold-bar:hover { background: var(--ctrl-bg); }
+/* Gate 20F：折叠条不再铺整块灰底（亮/暗两主题曾出现灰底色块与左对齐错位），
+   Hover 仅做文字提亮 + 动作下划线，保持 Apple 轻量头部条观感。 */
+.install-fold-bar:hover,
+.install-fold-bar:active {
+  background: transparent;
+  color: var(--label);
+}
+.install-fold-bar:hover .install-fold-action { text-decoration: underline; text-underline-offset: 3px; }
 .install-fold-bar:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .install-fold-action {
   color: var(--accent);
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  transition: color .16s ease;
 }
 .install-head {
   display: flex;
@@ -6909,7 +6919,11 @@ textarea:focus, textarea:focus-visible,
 }
 .manual-fold .sign-steps { margin: 2px 0 0; }
 .manual-fold .download-row { margin-top: 4px; }
-.install-card:not(.is-collapsed) .install-fold-bar { padding: 0 0 18px; }
+.install-card:not(.is-collapsed) .install-fold-bar {
+  padding: 0 0 16px;
+  border-radius: 0;
+  align-items: center;
+}
 
 /* ================================================================ Gate 20B
    自动种植执行引擎灰度下拉（经典 / 24 格蓝图引擎 v2）：沿用设计令牌与单线 1px 聚焦边框 */

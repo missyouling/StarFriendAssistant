@@ -505,7 +505,7 @@ def test_idle_fuse_and_blueprint_expired_timestamps_cleared(env, blueprint_polic
     frame = _frame(orange=orange, pink=pink)
     fresh = FakeRunner(tmp_path, frame, responses=[
         ("growing", 480, None),
-        ("empty", None, None),
+        ("unknown", None, None),   # Gate 20F：empty 回执现表示「作物栏打开=空地」，此处用未确认回执
     ])
     engine = be.BlueprintEngine(fresh, clock=lambda: NOW)
     engine.run_cycle(fresh.last_image)

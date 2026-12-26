@@ -4866,6 +4866,49 @@ class FarmRunner:
                          f'{type(exc2).__name__}: {exc2}），交由后续巡检继续关闭。')
                 return False
 
+    def dismiss_overlay_no_grid(self, image=None, *, max_tries: int = 2) -> bool:
+        """Gate 20F：残留面板关闭不依赖 grid_guard / verify_open_layout。
+
+        只按面板评分（收获篮 / 作物栏 / 倒计时）判断是否存在遮挡 → 发送系统 Back →
+        取图复查评分归零。作物栏遮挡底部地块时不再触发网格定位异常（GardenViewportUnsafe）。
+        返回 True 表示面板已确认关闭（或本就无面板）。
+        """
+        vision = self.vision
+
+        def panel_open(shot) -> bool:
+            if shot is None:
+                return False
+            try:
+                basket, bar = vision.overlay_scores(shot)
+                basket, bar = float(basket), float(bar)
+            except Exception:  # noqa: BLE001 - 评分失败按无面板处理
+                basket, bar = 0.0, 0.0
+            try:
+                clock = float(vision.countdown_popup_score(shot))
+            except Exception:  # noqa: BLE001
+                clock = 0.0
+            return bool(basket >= .80 or bar >= .72 or clock >= .80)
+
+        current = image if image is not None else getattr(self, 'last_image', None)
+        if current is not None and not panel_open(current):
+            return True
+        for attempt in range(max(1, int(max_tries))):
+            if self.stop.is_set():
+                raise FarmStopped('已暂停。')
+            self.garden_input((), 'shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+            for delay in (.6, 1.0):
+                self.wait(delay)
+                try:
+                    shot = self.transition_screenshot()
+                except FarmStopped:
+                    raise
+                except Exception:  # noqa: BLE001 - 取图失败继续下一帧复查
+                    shot = None
+                if shot is not None and not panel_open(shot):
+                    self.log(f'残留面板已关闭（第 {attempt + 1} 次返回键，面板评分归零）。')
+                    return True
+        return False
+
     def clear_newly_expanded_cells(self):
         """Gate 17D-Hotfix：扩增的新格信息消费完成后清理（不跨轮残留误导选点）。"""
         for target in (self, getattr(self, 'vision', None)):

@@ -210,6 +210,10 @@ class FakeRunner:
             state, remaining, basket = self._responses.popleft()
         else:
             state, remaining, basket = ("growing", 600, None)
+        if state == "empty":
+            # Gate 20F：游戏语义 —— 点开作物栏即 state=empty，作物栏进入打开态
+            self.vision.seedbar = True
+            self.seed_ready = False
         self._last_probe_remaining = remaining
         return state, self.last_image, basket
 
