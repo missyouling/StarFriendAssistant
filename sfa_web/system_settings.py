@@ -79,6 +79,21 @@ DEFAULTS: dict[str, Any] = {
     "cf_monitor_app_password": "",
     "cf_monitor_user_agent": "",
     "cf_monitor_default_hours": "0.167",
+    # Gate 20I：中转流量守护（阿里云 CDT 官方流量 + Cloudflare DNS 自动切回源站 · 方案 A）
+    "relay_guard_enabled": False,
+    "relay_guard_dry_run": True,
+    "relay_guard_aliyun_ak": "",
+    "relay_guard_aliyun_sk": "",
+    "relay_guard_aliyun_region": "ap-northeast-1",
+    "relay_guard_ecs_instance_id": "",
+    "relay_guard_threshold_gb": 190.0,
+    "relay_guard_recovery_gb": 20.0,
+    "relay_guard_poll_minutes": 10,
+    "relay_guard_cf_token": "",
+    "relay_guard_cf_zone_id": "",
+    "relay_guard_web_domain": "sky.mozuiapp.com",
+    "relay_guard_origin_cname": "67edc7ad.d52523.alidns.io",
+    "relay_guard_relay_ip": "8.211.128.11",
     # Gate 14B：S3 对象存储与聊天清理（未启用或未配置时自动降级本地 /data/chat_media/）
     "s3_enabled": False,
     "s3_provider": "bitiful",
@@ -162,7 +177,7 @@ def normalize_cf_hours(value: Any) -> str:
     return ""
 
 BOOL_KEYS = {"registration_enabled", "invite_required", "vlm_enabled", "smtp_enabled", "smtp_use_tls",
-             "cf_monitor_enabled", "s3_enabled", "s3_path_style",
+             "cf_monitor_enabled", "relay_guard_enabled", "relay_guard_dry_run", "s3_enabled", "s3_path_style",
              "maintenance_enabled", "maintenance_exempt_admin_device",
              "vision_fallback_enabled", "device_user_busy_defer_enabled",
              "chat_sensitive_enabled", "chat_image_moderation_enabled",
@@ -179,6 +194,12 @@ INT_RANGES: dict[str, tuple[int, int]] = {
     "max_parallel_tasks": (1, 50),
     "chat_bot_cooldown_seconds": (0, 3600),
     "chat_bot_daily_limit": (0, 100000),
+    "relay_guard_poll_minutes": (1, 1440),
+}
+# Gate 20I：浮点范围键（阈值 GB / 恢复阈值 GB）
+FLOAT_RANGES: dict[str, tuple[float, float]] = {
+    "relay_guard_threshold_gb": (10.0, 10000.0),
+    "relay_guard_recovery_gb": (0.0, 10000.0),
 }
 # Gate 13B：由服务端自动写入、不接受外部直接提交的字段
 INTERNAL_KEYS = {"agc_verified_at", "vlm_last_status", "vlm_last_latency_ms",
@@ -201,13 +222,18 @@ STR_KEYS = {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key",
             "agc_resign_cmd", "agc_api_base", "agc_token_url",
             "cf_monitor_base_url", "cf_monitor_server_id", "cf_monitor_relay_server_id",
             "cf_monitor_app_password", "cf_monitor_user_agent", "cf_monitor_default_hours",
+            "relay_guard_aliyun_ak", "relay_guard_aliyun_sk", "relay_guard_aliyun_region",
+            "relay_guard_ecs_instance_id", "relay_guard_cf_token", "relay_guard_cf_zone_id",
+            "relay_guard_web_domain", "relay_guard_origin_cname", "relay_guard_relay_ip",
             "s3_provider", "s3_endpoint", "s3_region", "s3_bucket", "s3_access_key_id",
             "s3_public_base_url", "maintenance_resume_at", "maintenance_message"}
 SECRET_KEYS = ("vlm_api_key", "vision_fallback_api_key", "chat_nsfw_api_key",
                "smtp_password", "agc_client_secret",
-               "cf_monitor_app_password", "cf_monitor_user_agent", "s3_secret_access_key")
+               "cf_monitor_app_password", "cf_monitor_user_agent", "s3_secret_access_key",
+               "relay_guard_aliyun_sk", "relay_guard_cf_token")
 # Gate 12E.1：个别密钥字段的独立长度上限（默认 512）
-SECRET_MAX_LEN = {"cf_monitor_user_agent": 128}
+SECRET_MAX_LEN = {"cf_monitor_user_agent": 128, "relay_guard_aliyun_sk": 256,
+                  "relay_guard_cf_token": 512}
 # 环境变量兜底（历史部署/容器 .env 兼容）
 ENV_FALLBACK = {
     "vlm_base_url": "SFA_VLM_BASE_URL",
@@ -262,6 +288,11 @@ def _decode(key: str, raw: str) -> Any:
     if key in INT_RANGES:
         try:
             return int(raw)
+        except (TypeError, ValueError):
+            return DEFAULTS.get(key)
+    if key in FLOAT_RANGES:
+        try:
+            return float(raw)
         except (TypeError, ValueError):
             return DEFAULTS.get(key)
     return raw
@@ -405,6 +436,17 @@ def public_safe(values: dict[str, Any] | None = None) -> dict[str, Any]:
         eff.get("cf_monitor_enabled")
         and str(eff.get("cf_monitor_base_url") or "").strip()
         and str(eff.get("cf_monitor_server_id") or "").strip())
+    # Gate 20I：中转流量守护密钥只返回掩码与 has_* 标记
+    rg_sk = str(eff.get("relay_guard_aliyun_sk") or "")
+    safe["relay_guard_has_aliyun_sk"] = bool(rg_sk)
+    safe["relay_guard_aliyun_sk_masked"] = mask_secret(rg_sk)
+    rg_cf = str(eff.get("relay_guard_cf_token") or "")
+    safe["relay_guard_has_cf_token"] = bool(rg_cf)
+    safe["relay_guard_cf_token_masked"] = mask_secret(rg_cf)
+    safe["relay_guard_aliyun_configured"] = bool(
+        str(eff.get("relay_guard_aliyun_ak") or "").strip() and rg_sk)
+    safe["relay_guard_cloudflare_configured"] = bool(
+        rg_cf and str(eff.get("relay_guard_cf_zone_id") or "").strip())
     # Gate 14B：S3 配置状态（Secret Access Key 只返回掩码与 has_* 标记）
     s3_secret = str(eff.get("s3_secret_access_key") or "")
     safe["s3_has_secret_access_key"] = bool(s3_secret)
@@ -485,6 +527,16 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
             if not low <= number <= high:
                 raise ValueError(f"{key} 必须在 {low}~{high} 之间")
             cleaned[key] = str(number)
+            continue
+        if key in FLOAT_RANGES:
+            try:
+                number = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} 必须是数字") from exc
+            low, high = FLOAT_RANGES[key]
+            if not low <= number <= high:
+                raise ValueError(f"{key} 必须在 {low:g}~{high:g} 之间")
+            cleaned[key] = f"{number:g}"
             continue
         if key == "chat_retention_days":
             try:
@@ -570,6 +622,28 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
                 if not normalized:
                     raise ValueError("默认时间窗仅支持 0.167 / 0.5 / 1 / 6 / 24")
                 text = normalized
+            if key == "relay_guard_aliyun_region":
+                import re as _re_rg
+
+                text = text or "ap-northeast-1"
+                if not _re_rg.fullmatch(r"[a-z0-9-]{2,32}", text):
+                    raise ValueError("阿里云地域格式不正确")
+            if key == "relay_guard_aliyun_ak" and text:
+                import re as _re_rg
+
+                if not _re_rg.fullmatch(r"[A-Za-z0-9_-]{4,64}", text):
+                    raise ValueError("阿里云 AccessKey ID 格式不正确")
+            if key in ("relay_guard_ecs_instance_id", "relay_guard_cf_zone_id") and text:
+                import re as _re_rg
+
+                if not _re_rg.fullmatch(r"[A-Za-z0-9._:-]{1,80}", text):
+                    raise ValueError("实例 / Zone 标识格式不正确")
+            if key in ("relay_guard_web_domain", "relay_guard_origin_cname",
+                       "relay_guard_relay_ip") and text:
+                import re as _re_rg
+
+                if not _re_rg.fullmatch(r"[A-Za-z0-9.\-:]{1,253}", text):
+                    raise ValueError("域名 / CNAME / IP 格式不正确")
             if key == "s3_endpoint":
                 if text and not text.startswith(("http://", "https://")):
                     raise ValueError("S3 Endpoint 必须以 http:// 或 https:// 开头")

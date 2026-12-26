@@ -906,6 +906,113 @@
     }
   }
 
+  /* Gate 20I：中转流量守护与自动切回（阿里云 CDT） */
+  function paintRelayGuard(s) {
+    s = s || {};
+    if ($('a-rg-enabled')) { $('a-rg-enabled').checked = !!s.relay_guard_enabled; }
+    if ($('a-rg-dry-run')) { $('a-rg-dry-run').checked = s.relay_guard_dry_run !== false; }
+    if ($('a-rg-aliyun-ak')) { $('a-rg-aliyun-ak').value = s.relay_guard_aliyun_ak || ''; }
+    if ($('a-rg-aliyun-sk')) {
+      $('a-rg-aliyun-sk').value = '';
+      $('a-rg-aliyun-sk').placeholder = s.relay_guard_has_aliyun_sk
+        ? maskedPh(s.relay_guard_aliyun_sk_masked, '留空保持不变') : '留空保持不变';
+    }
+    if ($('a-rg-aliyun-region')) {
+      $('a-rg-aliyun-region').value = s.relay_guard_aliyun_region || 'ap-northeast-1';
+    }
+    if ($('a-rg-ecs-instance-id')) {
+      $('a-rg-ecs-instance-id').value = s.relay_guard_ecs_instance_id || '';
+    }
+    if ($('a-rg-threshold-gb')) {
+      $('a-rg-threshold-gb').value = s.relay_guard_threshold_gb == null ? 190 : s.relay_guard_threshold_gb;
+    }
+    if ($('a-rg-recovery-gb')) {
+      $('a-rg-recovery-gb').value = s.relay_guard_recovery_gb == null ? 20 : s.relay_guard_recovery_gb;
+    }
+    if ($('a-rg-poll-minutes')) {
+      $('a-rg-poll-minutes').value = s.relay_guard_poll_minutes == null ? 10 : s.relay_guard_poll_minutes;
+    }
+    if ($('a-rg-cf-zone-id')) { $('a-rg-cf-zone-id').value = s.relay_guard_cf_zone_id || ''; }
+    if ($('a-rg-cf-token')) {
+      $('a-rg-cf-token').value = '';
+      $('a-rg-cf-token').placeholder = s.relay_guard_has_cf_token
+        ? maskedPh(s.relay_guard_cf_token_masked, '留空保持不变') : '留空保持不变';
+    }
+    if ($('a-rg-web-domain')) {
+      $('a-rg-web-domain').value = s.relay_guard_web_domain || 'sky.mozuiapp.com';
+    }
+    if ($('a-rg-origin-cname')) {
+      $('a-rg-origin-cname').value = s.relay_guard_origin_cname || '67edc7ad.d52523.alidns.io';
+    }
+    if ($('a-rg-relay-ip')) {
+      $('a-rg-relay-ip').value = s.relay_guard_relay_ip || '8.211.128.11';
+    }
+    var enabled = !!s.relay_guard_enabled;
+    var dry = s.relay_guard_dry_run !== false;
+    var summary = $('rgSummary');
+    if (summary) {
+      var sourceLabel = s.relay_guard_aliyun_configured ? ' · 阿里云 CDT' : ' · 回退 Monitor';
+      summary.textContent = !enabled
+        ? (s.relay_guard_aliyun_configured ? '已配置 · 未启用' : '未启用')
+        : (dry ? '演练模式 · 仅预警' : '守护中') + sourceLabel;
+      summary.className = 'drawer-summary' + (enabled ? '' : ' muted');
+    }
+    var badge = $('rgBadge');
+    if (badge) {
+      badge.textContent = !enabled ? '未启用' : (dry ? '演练' : '守护');
+      badge.className = 'badge ' + (!enabled ? '' : (dry ? 'gold' : 'ok'));
+    }
+  }
+
+  function testRelayGuard() {
+    var result = $('rgTestResult');
+    setHint(result, '正在测试阿里云 CDT / ECS 与 Cloudflare…');
+    api('/api/admin/relay-guard/test', { method: 'POST', body: {} }).then(function (r) {
+      var d = r.body || {};
+      var parts = [];
+      if (d.aliyun && d.aliyun.configured) {
+        parts.push('阿里云 CDT ' + (d.aliyun.ok
+          ? ('正常 · ' + (d.aliyun.traffic_gb == null ? '--' : d.aliyun.traffic_gb + ' GB')
+             + ' · ECS ' + (d.aliyun.ecs_status || '未知'))
+          : ('失败：' + (d.aliyun.msg || ''))));
+      }
+      if (d.cloudflare && d.cloudflare.configured) {
+        parts.push('Cloudflare ' + (d.cloudflare.ok
+          ? ('正常 · ' + (((d.cloudflare.records || []).length) || 0) + ' 条记录')
+          : ('失败：' + (d.cloudflare.msg || ''))));
+      }
+      if (!parts.length) { parts.push(d.msg || '未配置凭据'); }
+      setHint(result, parts.join(' · '), d.ok ? 'ok' : 'err');
+    }).catch(function () {
+      setHint(result, '网络异常，测试未完成', 'err');
+    });
+  }
+
+  function relayGuardAction(action, label, confirmText) {
+    var result = $('rgActionResult');
+    var run = function () {
+      setHint(result, '正在执行：' + label + '…');
+      api('/api/admin/relay-guard/action', { method: 'POST', body: { action: action } }).then(function (r) {
+        var d = r.body || {};
+        setHint(result, d.ok ? (d.msg || '已执行')
+          : ('失败：' + (d.msg || d.detail || ('HTTP ' + r.status))), d.ok ? 'ok' : 'err');
+        loadAdmin();
+      }).catch(function () {
+        setHint(result, '网络异常，未执行', 'err');
+      });
+    };
+    if (window.SfaConfirm && typeof window.SfaConfirm.open === 'function') {
+      window.SfaConfirm.open({
+        title: '中转流量守护',
+        message: confirmText,
+        okText: '确认执行',
+        cancelText: '取消',
+        danger: true,
+        onConfirm: run
+      });
+    }
+  }
+
   function testCf() {
     var result = $('cfTestResult');
     setHint(result, '正在请求已保存的监控配置…');
@@ -1149,6 +1256,7 @@
     paintPolicy(s);
     paintAgc(s);
     paintCf(s);
+    paintRelayGuard(s);
     paintS3(s);
     paintMaint(s);
     paintFooter(s);
@@ -1468,6 +1576,11 @@
         var n = parseInt(el.value, 10);
         if (isNaN(n)) { return; }
         var q = {}; q[key] = n; saveSystemField(q); return;
+      }
+      if (kind === 'float') {
+        var f = parseFloat(el.value);
+        if (isNaN(f)) { return; }
+        var qf = {}; qf[key] = f; saveSystemField(qf); return;
       }
       var text = el.value.trim();
       // 密钥/密码框留空失焦绝不覆盖原值
@@ -2131,6 +2244,21 @@
     bindAutoField('a-cf-app-password', 'cf_monitor_app_password', 'secret');
     bindAutoField('a-cf-user-agent', 'cf_monitor_user_agent', 'secret');
     bindAutoField('a-cf-default-hours', 'cf_monitor_default_hours', 'text');
+    // Gate 20I：中转流量守护配置自动保存
+    bindAutoField('a-rg-enabled', 'relay_guard_enabled', 'bool');
+    bindAutoField('a-rg-dry-run', 'relay_guard_dry_run', 'bool');
+    bindAutoField('a-rg-aliyun-ak', 'relay_guard_aliyun_ak', 'text');
+    bindAutoField('a-rg-aliyun-sk', 'relay_guard_aliyun_sk', 'secret');
+    bindAutoField('a-rg-aliyun-region', 'relay_guard_aliyun_region', 'text');
+    bindAutoField('a-rg-ecs-instance-id', 'relay_guard_ecs_instance_id', 'text');
+    bindAutoField('a-rg-threshold-gb', 'relay_guard_threshold_gb', 'float');
+    bindAutoField('a-rg-recovery-gb', 'relay_guard_recovery_gb', 'float');
+    bindAutoField('a-rg-poll-minutes', 'relay_guard_poll_minutes', 'int');
+    bindAutoField('a-rg-cf-zone-id', 'relay_guard_cf_zone_id', 'text');
+    bindAutoField('a-rg-cf-token', 'relay_guard_cf_token', 'secret');
+    bindAutoField('a-rg-web-domain', 'relay_guard_web_domain', 'text');
+    bindAutoField('a-rg-origin-cname', 'relay_guard_origin_cname', 'text');
+    bindAutoField('a-rg-relay-ip', 'relay_guard_relay_ip', 'text');
     // Gate 14B：S3 对象存储与聊天清理自动保存
     bindAutoField('a-s3-enabled', 's3_enabled', 'bool');
     bindAutoField('a-s3-path-style', 's3_path_style', 'bool');
@@ -2163,6 +2291,19 @@
     bindMaintenance();
     if ($('btn-chat-cleanup')) { $('btn-chat-cleanup').addEventListener('click', runChatCleanup); }
     if ($('btn-test-cf')) { $('btn-test-cf').addEventListener('click', testCf); }
+    if ($('btn-test-rg')) { $('btn-test-rg').addEventListener('click', testRelayGuard); }
+    if ($('btn-rg-fallback')) {
+      $('btn-rg-fallback').addEventListener('click', function () {
+        relayGuardAction('fallback_origin', '手动切回源站',
+          '将先把切流域名切回源站 CNAME，等待 TTL 传播后再关停东京 ECS；确认执行？');
+      });
+    }
+    if ($('btn-rg-restore')) {
+      $('btn-rg-restore').addEventListener('click', function () {
+        relayGuardAction('restore_relay', '手动恢复中转',
+          '将启动东京 ECS、探活 443/10001 通过后再把切流域名切回中转 A 记录；确认执行？');
+      });
+    }
     if ($('btn-discover-profiles')) { $('btn-discover-profiles').addEventListener('click', discoverProfiles); }
     if ($('btn-test-smtp')) { $('btn-test-smtp').addEventListener('click', testSmtp); }
     bindRuntimeEnv();

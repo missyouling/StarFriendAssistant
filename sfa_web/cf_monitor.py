@@ -499,6 +499,40 @@ def _merge_relay_history(origin_history: dict[str, Any],
     }
 
 
+def _apply_relay_guard(relay_summary: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Gate 20I：用阿里云 CDT 官方流量升级 relay 摘要；未配置时保持 Monitor 估算口径。"""
+    try:
+        from . import relay_guard
+
+        ctx = relay_guard.traffic_context()
+    except Exception:  # noqa: BLE001 - 守护模块异常不影响基础监控
+        return relay_summary
+    official = ctx.get("official_traffic_gb")
+    enabled = bool(ctx.get("enabled"))
+    if relay_summary is None and not (enabled and official is not None):
+        return relay_summary
+    summary = dict(relay_summary) if isinstance(relay_summary, dict) else {
+        "online": False, "name": "", "traffic_used_gb": None, "traffic_limit_gb": None,
+        "traffic_pct": None, "traffic_calc_type": "", "reset_day": 0,
+        "ping_latest": None, "error": "",
+    }
+    source = str(ctx.get("traffic_source") or "monitor")
+    summary["traffic_source"] = source
+    summary["guard_state"] = str(ctx.get("guard_state") or "disabled")
+    summary["ecs_status"] = str(ctx.get("ecs_status") or "")
+    summary["threshold_gb"] = ctx.get("threshold_gb")
+    if source == "aliyun_cdt" and official is not None:
+        used = round(float(official), 2)
+        summary["traffic_used_gb"] = used
+        limit = summary.get("traffic_limit_gb")
+        try:
+            if limit is not None and float(limit) > 0:
+                summary["traffic_pct"] = round(used / float(limit) * 100.0, 1)
+        except (TypeError, ValueError):
+            pass
+    return summary
+
+
 def _apply_relay_ping(snapshot: dict[str, Any],
                       relay_snapshot: dict[str, Any]) -> dict[str, Any]:
     """Gate 20G：源站快照保留算力/内存/负载，ping 与 loss 替换为中转节点实测。"""
@@ -553,6 +587,7 @@ def fetch_payload(hours: str = "", *, now: float | None = None) -> dict[str, Any
                 relay_summary = _relay_summary(None, online=False, error=relay_error)
         else:
             snapshot, history = _fetch_node(cfg, cfg["server_id"], requested)
+        relay_summary = _apply_relay_guard(relay_summary)
         payload = {
             "enabled": True,
             "hours": requested,

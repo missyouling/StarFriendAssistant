@@ -7062,3 +7062,45 @@ textarea:focus, textarea:focus-visible,
 @media (prefers-reduced-motion: reduce) {
   .cf-traffic-track > i { transition: none; }
 }
+
+/* Gate 20I：中转流量守护（阿里云 CDT 官方流量角标 / 守护状态胶囊 / 熔断阈值标记） */
+.cf-traffic-head { flex-wrap: wrap; row-gap: var(--s2); }
+.cf-guard-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ok);
+  background: var(--ok-soft);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+.cf-guard-pill[hidden] { display: none !important; }
+.cf-guard-pill.is-dry {
+  color: var(--gold);
+  background: var(--gold-soft);
+}
+.cf-guard-pill.is-warn {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.cf-traffic-track { position: relative; }
+.cf-traffic-threshold {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--gold);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.cf-traffic-threshold[hidden] { display: none !important; }
+.relay-guard-row {
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.relay-guard-row .btn { min-height: 34px; }

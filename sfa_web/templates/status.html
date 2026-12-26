@@ -119,10 +119,12 @@
           <div class="cf-traffic" id="cfTrafficBar" hidden>
             <div class="cf-traffic-head">
               <span class="cf-traffic-title">中转月流量</span>
+              <span class="cf-source-tag" id="cfTrafficSource" hidden title="Monitor 估算（未配置阿里云 CDT 凭据时回退）">阿里云 CDT 官方</span>
+              <span class="cf-guard-pill" id="cfGuardState" hidden>守护中</span>
               <span class="spacer"></span>
               <span class="cf-traffic-val mono" id="cfTrafficValue">--</span>
             </div>
-            <span class="cf-traffic-track" aria-hidden="true"><i id="cfTrafficFill" style="width:0%"></i></span>
+            <span class="cf-traffic-track" aria-hidden="true"><i id="cfTrafficFill" style="width:0%"></i><b class="cf-traffic-threshold" id="cfTrafficThreshold" hidden title="熔断阈值"></b></span>
             <span class="cf-traffic-sub mono" id="cfTrafficSub">--</span>
           </div>
         </div>

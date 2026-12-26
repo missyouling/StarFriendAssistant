@@ -121,12 +121,36 @@
     if (relayName) { relayName.textContent = relay.name || '中转'; }
     var relayState = $('cfRelayState');
     if (relayState) { relayState.textContent = relay.online === true ? '在线' : '离线'; }
+    var source = String(relay.traffic_source || 'monitor');
+    var guard = String(relay.guard_state || 'disabled');
+    var sourceTag = $('cfTrafficSource');
+    if (sourceTag) {
+      sourceTag.hidden = false;
+      sourceTag.textContent = source === 'aliyun_cdt' ? '阿里云 CDT 官方' : 'Monitor 估算';
+      sourceTag.classList.toggle('is-relay', source === 'aliyun_cdt');
+      sourceTag.title = source === 'aliyun_cdt'
+        ? '阿里云 CDT 官方流量'
+        : 'CF-Server-Monitor 估算（未配置阿里云 CDT 凭据时回退）';
+    }
+    var guardPill = $('cfGuardState');
+    if (guardPill) {
+      var guardLabels = { dry_run: '演练模式', relay_active: '守护中', fallback_origin: '已切回源站', disabled: '' };
+      var guardLabel = guardLabels[guard] || '';
+      guardPill.hidden = !guardLabel;
+      guardPill.textContent = guardLabel;
+      guardPill.className = 'cf-guard-pill'
+        + (guard === 'fallback_origin' ? ' is-warn' : (guard === 'dry_run' ? ' is-dry' : ''));
+      guardPill.title = relay.ecs_status ? ('东京 ECS：' + relay.ecs_status) : '';
+    }
     var bar = $('cfTrafficBar');
     if (!bar) { return; }
     var limit = Number(relay.traffic_limit_gb);
-    if (!isFinite(limit) || limit <= 0 || relay.online !== true) {
+    var threshold = Number(relay.threshold_gb);
+    if (!isFinite(limit) || limit <= 0 || (source !== 'aliyun_cdt' && relay.online !== true)) {
       bar.hidden = true;
       bar.classList.remove('is-warn');
+      var hiddenMarker = $('cfTrafficThreshold');
+      if (hiddenMarker) { hiddenMarker.hidden = true; }
       return;
     }
     var used = Number(relay.traffic_used_gb);
@@ -138,15 +162,31 @@
     bar.classList.toggle('is-warn', pct > 80);
     var val = $('cfTrafficValue');
     if (val) {
-      val.textContent = fmtGb(used) + ' GB / ' + fmtGb(limit) + ' GB · ' + pct.toFixed(1) + '%';
+      val.textContent = (isFinite(threshold) && threshold > 0)
+        ? ('已用 ' + fmtGb(used) + ' GB / ' + fmtGb(threshold) + ' GB 阈值（'
+           + fmtGb(limit) + ' GB 额度） · ' + pct.toFixed(1) + '%')
+        : (fmtGb(used) + ' GB / ' + fmtGb(limit) + ' GB · ' + pct.toFixed(1) + '%');
     }
     var fill = $('cfTrafficFill');
     if (fill) { fill.style.width = pct.toFixed(1) + '%'; }
+    var marker = $('cfTrafficThreshold');
+    if (marker) {
+      if (isFinite(threshold) && threshold > 0 && threshold < limit) {
+        marker.hidden = false;
+        marker.style.left = Math.max(0, Math.min(100, (threshold / limit) * 100)).toFixed(1) + '%';
+        marker.title = '熔断阈值 ' + fmtGb(threshold) + ' GB';
+      } else {
+        marker.hidden = true;
+      }
+    }
     var sub = $('cfTrafficSub');
     if (sub) {
       var day = Number(relay.reset_day) || 1;
       var calcLabel = { dl: '按下行计费', ul: '按上行计费', total: '按双向合计' }[relay.traffic_calc_type] || '';
-      sub.textContent = '每月 ' + day + ' 日重置' + (calcLabel ? ' · ' + calcLabel : '');
+      var parts = ['每月 ' + day + ' 日重置'];
+      if (calcLabel) { parts.push(calcLabel); }
+      if (relay.ecs_status) { parts.push('ECS ' + relay.ecs_status); }
+      sub.textContent = parts.join(' · ');
     }
   }
 

@@ -208,7 +208,8 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     admin_panel = html[html.index('id="panelSite"'):]
     for head in ("站点信息", "赞赏入口", "注册与邀请", "并发与调度", "系统维护",
                  "视觉模型 API", "总群智能助手", "SMTP 邮件发信", "AGC 自动签发",
-                 "CF-Server-Monitor 监控接入", "聊天存储与清理", "发言限频与敏感词",
+                 "CF-Server-Monitor 监控接入", "中转流量守护与自动切回（阿里云 CDT）",
+                 "聊天存储与清理", "发言限频与敏感词",
                  "图片内容审核", "可热改运行参数", "只读基线", "生效来源对照"):
         assert head in admin_panel, f"设置页缺少卡片 {head}"
     # Gate 12B/12E/14B/14D/13C：9 用户（含维护通知与界面显示）+ 5 管理 + CF 启用 + S3 启用 / Path-Style
@@ -227,13 +228,16 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
         "a-vlm-enabled", "a-vlm-fb-enabled",
         "a-chat-bot-enabled", "a-chat-bot-welcome",
         "a-smtp-enabled", "a-smtp-tls", "a-cf-enabled",
+        # 能力接入 Tab（Gate 20I 中转流量守护）
+        "a-rg-enabled", "a-rg-dry-run",
         # 数据与审核 Tab
         "a-s3-enabled", "a-s3-path-style", "a-chat-sensitive", "a-chat-mod-enabled",
         # 样本与识别 Tab（Gate 18A）
         "s-auto-collect", "s-grid-model-default",
     ], toggle_rows
     # Gate 17A/17C/18A：账号 9 + 站点 5 + 能力接入 7 + 数据与审核 4 + 样本与识别 2 = 27 个 Toggle Switch
-    assert html.count('class="toggle"') == 27
+    # Gate 20I：能力接入新增中转流量守护 2 个 Toggle（共 29 个）
+    assert html.count('class="toggle"') == 29
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
     # 2 个预设胶囊

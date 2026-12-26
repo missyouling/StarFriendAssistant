@@ -806,6 +806,107 @@
       </div>
       </div>
     </div>
+
+    {# Gate 20I：中转流量守护与自动切回（阿里云 CDT 官方流量 + Cloudflare DNS） #}
+    <div class="settings-card drawer" id="relayGuardBlock" data-drawer="relayguard">
+      <div class="drawer-head" data-drawer-toggle="relayguard" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="relayguardBody">
+        <h3>中转流量守护与自动切回（阿里云 CDT）</h3>
+        <span class="drawer-summary" id="rgSummary">未启用</span>
+        <span class="badge" id="rgBadge">未启用</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="relayguard" aria-expanded="false">
+          <span data-drawer-label="relayguard">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="relayguardBody" hidden>
+      <div class="settings-rows">
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">启用中转流量守护</span>
+            <span class="sample-policy-desc">按轮询间隔读取阿里云 CDT 官方流量；未配置阿里云凭据时状态页自动回退 Monitor 估算</span>
+          </span>
+          <label class="toggle" for="a-rg-enabled">
+            <input type="checkbox" id="a-rg-enabled">
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <span class="setting-row-text">
+            <span class="setting-row-title">演练模式（只读预警，不执行动作）</span>
+            <span class="sample-policy-desc">开启时达阈值仅记录日志，不切 DNS、不关停 ECS；确认读数准确后再关闭</span>
+          </span>
+          <label class="toggle" for="a-rg-dry-run">
+            <input type="checkbox" id="a-rg-dry-run" checked>
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-grid two">
+        <div class="settings-field">
+          <label for="a-rg-aliyun-ak">阿里云 AccessKey ID</label>
+          <input id="a-rg-aliyun-ak" type="text" placeholder="LTAI..." spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-aliyun-sk">阿里云 AccessKey Secret（留空保持不变）</label>
+          <input id="a-rg-aliyun-sk" type="password" placeholder="留空保持不变" autocomplete="new-password" spellcheck="false">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-aliyun-region">ECS 地域（Region）</label>
+          <input id="a-rg-aliyun-region" type="text" placeholder="ap-northeast-1" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-ecs-instance-id">东京 ECS 实例 ID</label>
+          <input id="a-rg-ecs-instance-id" type="text" placeholder="i-xxxxxxxx" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-threshold-gb">熔断阈值（GB）</label>
+          <input id="a-rg-threshold-gb" type="number" min="10" max="10000" step="0.1" value="190" class="mono">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-recovery-gb">恢复阈值（GB，连续 2 次低于此值才恢复）</label>
+          <input id="a-rg-recovery-gb" type="number" min="0" max="10000" step="0.1" value="20" class="mono">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-poll-minutes">轮询间隔（分钟）</label>
+          <input id="a-rg-poll-minutes" type="number" min="1" max="1440" step="1" value="10" class="mono">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-cf-zone-id">Cloudflare Zone ID</label>
+          <input id="a-rg-cf-zone-id" type="text" placeholder="32 位 Zone ID" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field span2">
+          <label for="a-rg-cf-token">Cloudflare API Token（DNS 编辑权限，留空保持不变）</label>
+          <input id="a-rg-cf-token" type="password" placeholder="留空保持不变" autocomplete="new-password" spellcheck="false">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-web-domain">切流域名</label>
+          <input id="a-rg-web-domain" type="text" placeholder="sky.mozuiapp.com" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field">
+          <label for="a-rg-relay-ip">中转 IP（切回 A 记录目标）</label>
+          <input id="a-rg-relay-ip" type="text" placeholder="8.211.128.11" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="settings-field span2">
+          <label for="a-rg-origin-cname">源站 CNAME（切回源站目标）</label>
+          <input id="a-rg-origin-cname" type="text" placeholder="67edc7ad.d52523.alidns.io" spellcheck="false" autocomplete="off">
+        </div>
+      </div>
+      <div class="settings-action-row relay-guard-row">
+        <button class="btn ghost" type="button" id="btn-test-rg">测试连接</button>
+        <span class="hint" id="rgTestResult" role="status" aria-live="polite"></span>
+      </div>
+      <div class="settings-action-row relay-guard-row">
+        <button class="btn ghost" type="button" id="btn-rg-fallback">手动切回源站</button>
+        <button class="btn ghost" type="button" id="btn-rg-restore">手动恢复中转</button>
+        <span class="hint" id="rgActionResult" role="status" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <span class="hint" id="rgSaveResult" role="status" aria-live="polite"></span>
+      </div>
+      </div>
+    </div>
   </section>
 
   <section class="settings-panel" id="panelData" data-settings-panel="data" hidden>

@@ -14,6 +14,13 @@ app = create_app()
 def main() -> None:
     import uvicorn
 
+    # Gate 20I：生产入口启动中转流量守护后台轮询线程（测试 create_app 不启动，保持用例确定性）
+    try:
+        from . import relay_guard
+
+        relay_guard.ensure_started()
+    except Exception:  # noqa: BLE001 - 守护线程启动失败不阻断主服务
+        pass
     host = os.environ.get("SFA_BIND_HOST", "127.0.0.1")
     port = int(os.environ.get("SFA_BIND_PORT", "8100"))
     uvicorn.run("sfa_web.run:app", host=host, port=port, proxy_headers=True,
