@@ -1,0 +1,650 @@
+"""Gate 21A：数据驱动数字孪生底座服务层。
+
+职责：
+  · `crop_catalog`：15 种标准作物档案（生长时间、星球、解锁方式、升阶阶梯）与
+    「种子 / 幼苗 / 花苞 / 成熟」四阶段样本覆盖统计；
+  · `plot_twin_state`：1~24 号地块数字孪生台账（默认 1~20 解锁、21~24 未解锁）；
+  · `order_slot_twin`：花园订单多槽位数字孪生（Gate 21B 预建底座）；
+  · `ui_theme_assets`：绿草 / 雪景双主题 8 个全局 UI 控件样本元数据。
+
+约束：只建底座与读写服务，不改动任何既有识别 / 种植主链路行为。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from .. import db
+from ..farm_core import plot_numbering
+
+WEB_ROOT = Path(__file__).resolve().parents[1]
+CROP_ICON_DIR = WEB_ROOT / "assets" / "crops"
+DEFAULT_STAGE_RATIOS: dict[str, list[float]] = {
+    "seedling": [0.0, 0.35],
+    "bud": [0.35, 0.95],
+    "mature": [0.95, 1.0],
+}
+COVERAGE_STAGES = ("seed", "seedling", "bud", "mature")
+COVERAGE_LABELS = {"seed": "种子", "seedling": "幼苗", "bud": "花苞", "mature": "成熟"}
+PLOT_STATES = ("locked", "empty", "growing", "mature", "unknown")
+DATA_SOURCES = ("server_planted", "ocr_synced", "manual", "unknown")
+ORDER_SLOT_STATUSES = ("ready", "refreshing", "locked", "unknown")
+UI_THEMES: tuple[tuple[str, str], ...] = (
+    ("default_grass", "绿草主题"),
+    ("winter_snow", "雪景主题"),
+)
+UI_CONTROLS: tuple[tuple[str, str], ...] = (
+    ("go_space", "前往星空"),
+    ("return_garden", "返回花园"),
+    ("basket", "收获篮"),
+    ("seedbar", "作物栏"),
+    ("order_entry", "订单入口"),
+    ("order_submit", "订单提交"),
+    ("countdown_icon", "倒计时图标"),
+    ("harvest_label", "可收获标签"),
+)
+_UI_CONTROL_KEYS = tuple(key for key, _label in UI_CONTROLS)
+_UI_CONTROL_LABELS = dict(UI_CONTROLS)
+_UI_THEME_LABELS = dict(UI_THEMES)
+_UI_CONTROL_ORDER = {key: index for index, key in enumerate(_UI_CONTROL_KEYS)}
+_UI_THEME_ORDER = {key: index for index, (key, _label) in enumerate(UI_THEMES)}
+
+# 双主题 8 控件默认值：asset_path 相对 sfa_web/，core_inset 为中心裁剪边距百分比（0~45），
+# match_threshold 保持各控件现行阈值（绿草主链零改动）。
+UI_THEME_SEEDS: tuple[tuple[str, str, str, int, float], ...] = (
+    ("default_grass", "go_space", "assets/farm/go_space.png", 18, 0.84),
+    ("default_grass", "return_garden", "assets/farm/return_garden.png", 18, 0.84),
+    ("default_grass", "basket", "assets/farm/basket.png", 22, 0.80),
+    ("default_grass", "seedbar", "assets/farm/seedbar.png", 14, 0.95),
+    ("default_grass", "order_entry", "assets/orders/entry.png", 14, 0.84),
+    ("default_grass", "order_submit", "assets/orders/submit.png", 14, 0.84),
+    ("default_grass", "countdown_icon", "assets/farm/countdown_clock.png", 12, 0.80),
+    ("default_grass", "harvest_label", "assets/farm/harvest_label.png", 12, 0.85),
+    ("winter_snow", "go_space", "assets/farm/go_space.png", 18, 0.84),
+    ("winter_snow", "return_garden", "assets/farm/return_garden.png", 18, 0.84),
+    ("winter_snow", "basket", "assets/farm/basket.png", 22, 0.80),
+    ("winter_snow", "seedbar", "assets/farm/seedbar.png", 14, 0.95),
+    ("winter_snow", "order_entry", "assets/orders/entry.png", 14, 0.84),
+    ("winter_snow", "order_submit", "assets/orders/submit.png", 14, 0.84),
+    ("winter_snow", "countdown_icon", "assets/farm/countdown_clock.png", 12, 0.80),
+    ("winter_snow", "harvest_label", "assets/farm/harvest_label.png", 12, 0.85),
+)
+
+# 15 种标准作物：crop_code / name / grow_minutes / planet / unlock_method / is_unlocked /
+# stage_tiers / seed_sample_key
+CROP_SEEDS: tuple[tuple[str, str, int, str, str, int, tuple[tuple[int, int, int], ...], str], ...] = (
+    ("C01", "黄色向日葵", 1, "地球", "解锁地球获取", 1,
+     ((1, 30, 5), (3, 240, 9)), "yellow"),
+    ("C02", "彩色向日葵", 3, "地球", "探索地球获取", 1,
+     ((1, 30, 5), (3, 240, 9)), "rainbow"),
+    ("C03", "白色初心蕊", 15, "扶光星", "解锁扶光星获取", 1,
+     ((1, 15, 5), (4, 210, 16)), "white_chuxin"),
+    ("C04", "粉色初心蕊", 15, "扶光星", "探索扶光星获取", 1,
+     ((4, 210, 16),), "pink_chuxin"),
+    ("C05", "粉色筑梦花", 30, "千面星", "解锁千面星获取", 1,
+     ((4, 200, 25),), "pink_zhumeng"),
+    ("C06", "蓝色筑梦花", 30, "千面星", "探索千面星获取", 1,
+     ((3, 80, 20),), "blue_zhumeng"),
+    ("C07", "紫色听海铃", 60, "枕海星", "解锁枕海星获取", 1,
+     ((3, 80, 30),), "purple_tinghai"),
+    ("C08", "蓝色听海铃", 60, "枕海星", "探索枕海星获取", 1,
+     ((3, 80, 30),), "blue_tinghai"),
+    ("C09", "珊瑚星云球", 120, "棉云星", "解锁棉云星获取", 1, (), "coral_xingyun"),
+    ("C10", "彩色星云球", 120, "棉云星", "探索棉云星获取", 1, (), "rainbow_xingyun"),
+    ("C11", "黄色时光珀", 180, "凝珀星", "解锁凝珀星获取", 1, (), "gold_butterfly"),
+    ("C12", "红色时光珀", 180, "凝珀星", "探索凝珀星获取", 0, (), "red_butterfly"),
+    ("C13", "草莓毛绒绒", 240, "织音茧", "解锁织音茧获取", 0, (), "pink_cat_flower"),
+    ("C14", "芋泥毛茸茸", 240, "织音茧", "探索织音茧获取", 0, (), ""),
+    ("C15", "霞汐水晶莲", 240, "碎晶山", "解锁碎晶山获取", 0, (), ""),
+)
+_WHITE_STAGE_KEYS = {"white_sprout": "seedling", "white_bud": "bud", "white_mature": "mature"}
+_STAGE_WORDINGS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("seedling", ("sprout", "seedling", "幼苗")),
+    ("bud", ("bud", "花苞")),
+    ("mature", ("mature", "成熟")),
+)
+
+
+def _now() -> int:
+    return db.now()
+
+
+def _tiers_json(tiers: tuple[tuple[int, int, int], ...]) -> str:
+    return json.dumps(
+        [{"tier": tier, "need_qty": need, "exp": exp} for tier, need, exp in tiers],
+        ensure_ascii=False,
+    )
+
+
+# ================================================================ 幂等播种
+
+def _seed_plots_for_user(conn: Any, user_id: int, stamp: int | None = None) -> None:
+    now = int(stamp if stamp is not None else _now())
+    for plot_no in range(1, plot_numbering.PLOT_COUNT + 1):
+        row, col = plot_numbering.plot_no_to_rc(plot_no)
+        unlocked = 1 if plot_numbering.default_unlocked(plot_no) else 0
+        conn.execute(
+            "INSERT OR IGNORE INTO plot_twin_state(user_id, plot_no, row_idx, col_idx,"
+            " is_unlocked, state, crop_code, planted_at, mature_at, data_source,"
+            " last_verified_at, updated_at) VALUES (?,?,?,?,?,?,'',NULL,NULL,'unknown',NULL,?)",
+            (int(user_id), plot_no, row, col, unlocked,
+             "unknown" if unlocked else "locked", now),
+        )
+
+
+def seed_defaults(conn: Any) -> dict[str, int]:
+    """幂等播种 15 种作物档案、16 条主题 UI 样本与存量用户 24 格地块台账。"""
+    now = _now()
+    for order, (code, name, minutes, planet, unlock_method, unlocked, tiers, sample_key) in enumerate(
+            CROP_SEEDS, 1):
+        conn.execute(
+            "INSERT OR IGNORE INTO crop_catalog(crop_code, name, grow_minutes, planet,"
+            " unlock_method, is_unlocked, current_tier, harvested_qty, stage_tiers_json,"
+            " stage_ratios_json, icon_path, seed_sample_key, sort_order, updated_at)"
+            " VALUES (?,?,?,?,?,?,1,0,?,?,?,?,?,?)",
+            (code, name, minutes, planet, unlock_method, unlocked, _tiers_json(tiers),
+             json.dumps(DEFAULT_STAGE_RATIOS, ensure_ascii=False), f"assets/crops/{code}.png",
+             sample_key, order, now),
+        )
+    for theme_id, control_key, asset_path, inset, threshold in UI_THEME_SEEDS:
+        conn.execute(
+            "INSERT OR IGNORE INTO ui_theme_assets(theme_id, control_key, asset_path,"
+            " core_inset, match_threshold, enabled, updated_at) VALUES (?,?,?,?,?,1,?)",
+            (theme_id, control_key, asset_path, inset, threshold, now),
+        )
+    users = conn.execute("SELECT id FROM users ORDER BY id").fetchall()
+    for row in users:
+        _seed_plots_for_user(conn, int(row[0]), now)
+    return {"crops": len(CROP_SEEDS), "ui_assets": len(UI_THEME_SEEDS), "users": len(users)}
+
+
+# ================================================================ 校验工具
+
+def _int_range(value: Any, label: str, low: int, high: int) -> int:
+    if value is None or isinstance(value, bool):
+        raise ValueError(f"{label}必须是 {low}~{high} 之间的整数")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise ValueError(f"{label}必须是 {low}~{high} 之间的整数")
+        try:
+            number = int(text)
+        except ValueError as exc:
+            raise ValueError(f"{label}必须是 {low}~{high} 之间的整数") from exc
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    else:
+        raise ValueError(f"{label}必须是 {low}~{high} 之间的整数")
+    if not low <= number <= high:
+        raise ValueError(f"{label}必须在 {low}~{high} 之间")
+    return number
+
+
+def _flag(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return 1
+    if text in ("0", "false", "no", "off"):
+        return 0
+    raise ValueError(f"{label}必须是布尔值或 0/1")
+
+
+def _timestamp(value: Any, label: str) -> int | None:
+    if value is None or value == "":
+        return None
+    return _int_range(value, label, 0, 10**12)
+
+
+def _normalize_tiers(value: Any) -> list[dict[str, int]]:
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            items: Any = []
+        else:
+            try:
+                items = json.loads(text)
+            except ValueError as exc:
+                raise ValueError("升阶阶梯必须是 JSON 数组") from exc
+    else:
+        items = value
+    if not isinstance(items, list):
+        raise ValueError("升阶阶梯必须是数组")
+    output: list[dict[str, int]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("升阶阶梯每项必须是对象")
+        unknown = set(item) - {"tier", "need_qty", "exp"}
+        if unknown:
+            raise ValueError(f"升阶阶梯包含未知字段：{', '.join(sorted(unknown))}")
+        output.append({
+            "tier": _int_range(item.get("tier"), "阶数", 1, 99),
+            "need_qty": _int_range(item.get("need_qty"), "所需数量", 1, 10**9),
+            "exp": _int_range(item.get("exp"), "经验奖励", 0, 10**9),
+        })
+    output.sort(key=lambda entry: entry["tier"])
+    tiers = [entry["tier"] for entry in output]
+    if len(set(tiers)) != len(tiers):
+        raise ValueError("升阶阶梯阶数不能重复")
+    return output
+
+
+def _require_user(user_id: int) -> int:
+    uid = _int_range(user_id, "用户 ID", 1, 10**12)
+    if db.q1("SELECT id FROM users WHERE id = ?", (uid,)) is None:
+        raise LookupError("用户不存在")
+    return uid
+
+
+# ================================================================ 作物档案
+
+def _safe_json(raw: Any, fallback: Any) -> Any:
+    try:
+        value = json.loads(raw) if raw else fallback
+    except (TypeError, ValueError):
+        return fallback
+    return value if isinstance(value, type(fallback)) else fallback
+
+
+def _icon_file(crop_code: str, icon_path: str) -> Path | None:
+    token = str(icon_path or "").strip()
+    if not token:
+        return None
+    candidate = (WEB_ROOT / token).resolve()
+    base = CROP_ICON_DIR.resolve()
+    if not candidate.is_relative_to(base) or not candidate.is_file():
+        return None
+    return candidate
+
+
+def _sample_rows() -> list[dict[str, Any]]:
+    return db.q(
+        "SELECT id, category, name, params_json FROM sample_assets"
+        " WHERE status = 'active' AND category IN ('crop_seed', 'crop_stage')"
+        " ORDER BY id")
+
+
+def _crop_coverage(crop: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, bool]:
+    name = str(crop["name"])
+    code = str(crop["crop_code"])
+    seed_key = str(crop.get("seed_sample_key") or "")
+    coverage = {stage: False for stage in COVERAGE_STAGES}
+    for row in rows:
+        category = row["category"]
+        sample_name = str(row["name"] or "").strip()
+        params = _safe_json(row.get("params_json"), {})
+        key = str(params.get("key") or params.get("stage_key") or "").strip()
+        file_token = str(params.get("file") or "").strip()
+        stem = Path(file_token).stem if file_token else ""
+        crop_param = str(params.get("crop") or params.get("crop_name") or "").strip()
+        code_param = str(params.get("crop_code") or "").strip()
+        if category == "crop_seed":
+            if (sample_name == name or crop_param == name
+                    or (seed_key and seed_key in (key, stem, sample_name))):
+                coverage["seed"] = True
+            continue
+        belongs = (crop_param == name or code_param == code
+                   or (name and name in sample_name))
+        if not belongs and key in _WHITE_STAGE_KEYS and "白色" in name:
+            belongs = True
+        if not belongs:
+            continue
+        stage = str(params.get("stage") or "").strip().lower()
+        if stage not in ("seedling", "bud", "mature"):
+            if key in _WHITE_STAGE_KEYS:
+                stage = _WHITE_STAGE_KEYS[key]
+            else:
+                haystack = f"{key} {sample_name}".lower()
+                stage = next(
+                    (item for item, words in _STAGE_WORDINGS if any(word in haystack for word in words)),
+                    "",
+                )
+        if stage in coverage:
+            coverage[stage] = True
+    return coverage
+
+
+def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None) -> dict[str, Any]:
+    tiers = _safe_json(row.get("stage_tiers_json"), [])
+    ratios = _safe_json(row.get("stage_ratios_json"), DEFAULT_STAGE_RATIOS)
+    icon_path = str(row.get("icon_path") or "")
+    code = str(row["crop_code"])
+    return {
+        "crop_code": code,
+        "name": str(row["name"]),
+        "grow_minutes": int(row["grow_minutes"]),
+        "planet": str(row.get("planet") or ""),
+        "unlock_method": str(row.get("unlock_method") or ""),
+        "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
+        "current_tier": int(row.get("current_tier") or 1),
+        "harvested_qty": int(row.get("harvested_qty") or 0),
+        "stage_tiers": tiers if isinstance(tiers, list) else [],
+        "stage_ratios": ratios if isinstance(ratios, dict) else dict(DEFAULT_STAGE_RATIOS),
+        "icon_path": icon_path,
+        "icon_url": f"/api/v1/admin/crops/{code}/icon",
+        "icon_exists": _icon_file(code, icon_path) is not None,
+        "seed_sample_key": str(row.get("seed_sample_key") or ""),
+        "sort_order": int(row.get("sort_order") or 0),
+        "updated_at": int(row.get("updated_at") or 0),
+        "coverage": coverage or {stage: False for stage in COVERAGE_STAGES},
+    }
+
+
+def list_crops() -> list[dict[str, Any]]:
+    rows = db.q("SELECT * FROM crop_catalog ORDER BY sort_order, crop_code")
+    samples = _sample_rows()
+    return [_crop_dict(row, _crop_coverage(row, samples)) for row in rows]
+
+
+def get_crop(crop_code: str) -> dict[str, Any] | None:
+    code = str(crop_code or "").strip().upper()
+    row = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
+    if row is None:
+        return None
+    return _crop_dict(row, _crop_coverage(row, _sample_rows()))
+
+
+def update_crop(crop_code: str, fields: dict[str, Any]) -> dict[str, Any]:
+    code = str(crop_code or "").strip().upper()
+    existing = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
+    if existing is None:
+        raise FileNotFoundError("作物不存在")
+    allowed = {"grow_minutes", "is_unlocked", "current_tier", "harvested_qty", "stage_tiers"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"不支持的字段：{', '.join(sorted(unknown))}")
+    updates: dict[str, Any] = {}
+    if "grow_minutes" in fields:
+        updates["grow_minutes"] = _int_range(fields["grow_minutes"], "生长时间（分钟）", 1, 1440)
+    if "is_unlocked" in fields:
+        updates["is_unlocked"] = _flag(fields["is_unlocked"], "解锁状态")
+    if "current_tier" in fields:
+        updates["current_tier"] = _int_range(fields["current_tier"], "当前阶数", 1, 99)
+    if "harvested_qty" in fields:
+        updates["harvested_qty"] = _int_range(fields["harvested_qty"], "已种棵数", 0, 10**9)
+    if "stage_tiers" in fields:
+        updates["stage_tiers_json"] = json.dumps(
+            _normalize_tiers(fields["stage_tiers"]), ensure_ascii=False)
+    if not updates:
+        return get_crop(code) or {}
+    updates["updated_at"] = _now()
+    assignments = ", ".join(f"{key} = ?" for key in updates)
+    db.ex(f"UPDATE crop_catalog SET {assignments} WHERE crop_code = ?",
+          (*updates.values(), code))
+    return get_crop(code) or {}
+
+
+def serve_crop_icon(crop_code: str) -> tuple[bytes, str]:
+    code = str(crop_code or "").strip().upper()
+    row = db.q1("SELECT crop_code, icon_path FROM crop_catalog WHERE crop_code = ?", (code,))
+    if row is None:
+        raise FileNotFoundError("作物不存在")
+    path = _icon_file(code, str(row.get("icon_path") or ""))
+    if path is None:
+        raise FileNotFoundError("作物图标不存在")
+    return path.read_bytes(), "image/png"
+
+
+# ================================================================ 1~24 号地块数字孪生
+
+def _plot_dict(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "user_id": int(row["user_id"]),
+        "plot_no": int(row["plot_no"]),
+        "row_idx": int(row["row_idx"]),
+        "col_idx": int(row["col_idx"]),
+        "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
+        "state": str(row.get("state") or "unknown"),
+        "crop_code": str(row.get("crop_code") or ""),
+        "planted_at": row.get("planted_at"),
+        "mature_at": row.get("mature_at"),
+        "data_source": str(row.get("data_source") or "unknown"),
+        "last_verified_at": row.get("last_verified_at"),
+        "updated_at": int(row.get("updated_at") or 0),
+    }
+
+
+def ensure_plots(user_id: int) -> None:
+    uid = _require_user(user_id)
+    with db.tx() as conn:
+        _seed_plots_for_user(conn, uid)
+
+
+def list_plots(user_id: int) -> list[dict[str, Any]]:
+    uid = _require_user(user_id)
+    ensure_plots(uid)
+    rows = db.q(
+        "SELECT * FROM plot_twin_state WHERE user_id = ? ORDER BY plot_no", (uid,))
+    return [_plot_dict(row) for row in rows]
+
+
+def update_plot(user_id: int, plot_no: int, fields: dict[str, Any]) -> dict[str, Any]:
+    uid = _require_user(user_id)
+    number = _int_range(plot_no, "地块编号", 1, plot_numbering.PLOT_COUNT)
+    ensure_plots(uid)
+    allowed = {"is_unlocked", "state", "crop_code", "planted_at", "mature_at",
+               "data_source", "last_verified_at"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"不支持的字段：{', '.join(sorted(unknown))}")
+    updates: dict[str, Any] = {}
+    if "is_unlocked" in fields:
+        updates["is_unlocked"] = _flag(fields["is_unlocked"], "解锁状态")
+    if "state" in fields:
+        state = str(fields["state"] or "").strip()
+        if state not in PLOT_STATES:
+            raise ValueError(f"地块状态只能是 {' / '.join(PLOT_STATES)}")
+        updates["state"] = state
+    if "crop_code" in fields:
+        crop_code = str(fields["crop_code"] or "").strip().upper()
+        if crop_code and db.q1(
+                "SELECT crop_code FROM crop_catalog WHERE crop_code = ?", (crop_code,)) is None:
+            raise ValueError("作物编码不存在")
+        updates["crop_code"] = crop_code
+    if "planted_at" in fields:
+        updates["planted_at"] = _timestamp(fields["planted_at"], "播种时间")
+    if "mature_at" in fields:
+        updates["mature_at"] = _timestamp(fields["mature_at"], "成熟时间")
+    if "data_source" in fields:
+        source = str(fields["data_source"] or "").strip()
+        if source not in DATA_SOURCES:
+            raise ValueError(f"数据来源只能是 {' / '.join(DATA_SOURCES)}")
+        updates["data_source"] = source
+    if "last_verified_at" in fields:
+        updates["last_verified_at"] = _timestamp(fields["last_verified_at"], "最近核对时间")
+    updates["updated_at"] = _now()
+    assignments = ", ".join(f"{key} = ?" for key in updates)
+    db.ex(f"UPDATE plot_twin_state SET {assignments} WHERE user_id = ? AND plot_no = ?",
+          (*updates.values(), uid, number))
+    row = db.q1(
+        "SELECT * FROM plot_twin_state WHERE user_id = ? AND plot_no = ?", (uid, number))
+    return _plot_dict(row) if row is not None else {}
+
+
+# ================================================================ 花园订单多槽位（预建）
+
+def _slot_dict(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "user_id": int(row["user_id"]),
+        "slot_no": int(row["slot_no"]),
+        "status": str(row.get("status") or "unknown"),
+        "ready_at": row.get("ready_at"),
+        "slot_box_json": str(row.get("slot_box_json") or ""),
+        "last_synced_at": row.get("last_synced_at"),
+        "updated_at": int(row.get("updated_at") or 0),
+    }
+
+
+def ensure_order_slots(user_id: int, count: int = 8) -> int:
+    uid = _require_user(user_id)
+    total = _int_range(count, "槽位数量", 1, 64)
+    now = _now()
+    with db.tx() as conn:
+        for slot_no in range(1, total + 1):
+            conn.execute(
+                "INSERT OR IGNORE INTO order_slot_twin(user_id, slot_no, status, ready_at,"
+                " slot_box_json, last_synced_at, updated_at) VALUES (?,?,'unknown',NULL,'',NULL,?)",
+                (uid, slot_no, now),
+            )
+    return total
+
+
+def list_order_slots(user_id: int) -> list[dict[str, Any]]:
+    uid = _require_user(user_id)
+    rows = db.q(
+        "SELECT * FROM order_slot_twin WHERE user_id = ? ORDER BY slot_no", (uid,))
+    return [_slot_dict(row) for row in rows]
+
+
+def upsert_order_slot(user_id: int, slot_no: int, fields: dict[str, Any]) -> dict[str, Any]:
+    uid = _require_user(user_id)
+    number = _int_range(slot_no, "槽位编号", 1, 64)
+    allowed = {"status", "ready_at", "slot_box_json", "last_synced_at"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"不支持的字段：{', '.join(sorted(unknown))}")
+    updates: dict[str, Any] = {}
+    if "status" in fields:
+        status = str(fields["status"] or "").strip()
+        if status not in ORDER_SLOT_STATUSES:
+            raise ValueError(f"槽位状态只能是 {' / '.join(ORDER_SLOT_STATUSES)}")
+        updates["status"] = status
+    if "ready_at" in fields:
+        updates["ready_at"] = _timestamp(fields["ready_at"], "可领取时间")
+    if "slot_box_json" in fields:
+        box = fields["slot_box_json"]
+        if isinstance(box, dict | list):
+            updates["slot_box_json"] = json.dumps(box, ensure_ascii=False)
+        else:
+            text = str(box if box is not None else "").strip()
+            if text:
+                try:
+                    json.loads(text)
+                except ValueError as exc:
+                    raise ValueError("槽位坐标框必须是合法 JSON") from exc
+            updates["slot_box_json"] = text
+    if "last_synced_at" in fields:
+        updates["last_synced_at"] = _timestamp(fields["last_synced_at"], "最近同步时间")
+    now = _now()
+    row = db.q1(
+        "SELECT * FROM order_slot_twin WHERE user_id = ? AND slot_no = ?", (uid, number))
+    if row is None:
+        updates["updated_at"] = now
+        db.ex(
+            "INSERT INTO order_slot_twin(user_id, slot_no, status, ready_at, slot_box_json,"
+            " last_synced_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            (uid, number, updates.get("status", "unknown"), updates.get("ready_at"),
+             updates.get("slot_box_json", ""), updates.get("last_synced_at"), now),
+        )
+    elif updates:
+        updates["updated_at"] = now
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        db.ex(f"UPDATE order_slot_twin SET {assignments} WHERE user_id = ? AND slot_no = ?",
+              (*updates.values(), uid, number))
+    fresh = db.q1(
+        "SELECT * FROM order_slot_twin WHERE user_id = ? AND slot_no = ?", (uid, number))
+    return _slot_dict(fresh) if fresh is not None else {}
+
+
+# ================================================================ 多主题全局 UI 样本
+
+def _asset_exists(asset_path: str) -> bool:
+    token = str(asset_path or "").strip()
+    if not token or token.startswith("/") or ".." in Path(token).parts:
+        return False
+    candidate = (WEB_ROOT / token).resolve()
+    return candidate.is_relative_to(WEB_ROOT) and candidate.is_file()
+
+
+def _ui_asset_dict(row: dict[str, Any]) -> dict[str, Any]:
+    theme_id = str(row["theme_id"])
+    control_key = str(row["control_key"])
+    asset_path = str(row.get("asset_path") or "")
+    return {
+        "id": int(row["id"]),
+        "theme_id": theme_id,
+        "theme_label": _UI_THEME_LABELS.get(theme_id, theme_id),
+        "control_key": control_key,
+        "control_label": _UI_CONTROL_LABELS.get(control_key, control_key),
+        "asset_path": asset_path,
+        "asset_exists": _asset_exists(asset_path),
+        "core_inset": int(row.get("core_inset") or 0),
+        "match_threshold": float(row.get("match_threshold") or 0.84),
+        "enabled": bool(int(row.get("enabled") or 0)),
+        "updated_at": int(row.get("updated_at") or 0),
+    }
+
+
+def list_ui_theme_assets() -> list[dict[str, Any]]:
+    rows = db.q("SELECT * FROM ui_theme_assets ORDER BY id")
+    grouped: dict[str, list[dict[str, Any]]] = {theme_id: [] for theme_id, _ in UI_THEMES}
+    for row in rows:
+        grouped.setdefault(str(row["theme_id"]), []).append(_ui_asset_dict(row))
+    themes: list[dict[str, Any]] = []
+    for theme_id in sorted(grouped, key=lambda key: _UI_THEME_ORDER.get(key, 999)):
+        controls = sorted(
+            grouped[theme_id],
+            key=lambda item: (_UI_CONTROL_ORDER.get(item["control_key"], 999), item["control_key"]),
+        )
+        themes.append({
+            "theme_id": theme_id,
+            "label": _UI_THEME_LABELS.get(theme_id, theme_id),
+            "controls": controls,
+            "total": len(controls),
+            "enabled_count": sum(1 for item in controls if item["enabled"]),
+            "covered_count": sum(1 for item in controls if item["enabled"] and item["asset_exists"]),
+        })
+    return themes
+
+
+def get_ui_theme_asset(theme_id: str, control_key: str) -> dict[str, Any] | None:
+    row = db.q1(
+        "SELECT * FROM ui_theme_assets WHERE theme_id = ? AND control_key = ?",
+        (str(theme_id or "").strip(), str(control_key or "").strip()),
+    )
+    return _ui_asset_dict(row) if row is not None else None
+
+
+def update_ui_theme_asset(theme_id: str, control_key: str, fields: dict[str, Any]) -> dict[str, Any]:
+    theme = str(theme_id or "").strip()
+    control = str(control_key or "").strip()
+    if theme not in _UI_THEME_LABELS:
+        raise FileNotFoundError("主题不存在")
+    if control not in _UI_CONTROL_LABELS:
+        raise FileNotFoundError("控件不存在")
+    allowed = {"asset_path", "core_inset", "match_threshold", "enabled"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"不支持的字段：{', '.join(sorted(unknown))}")
+    updates: dict[str, Any] = {}
+    if "asset_path" in fields:
+        path = str(fields["asset_path"] or "").strip()
+        if path and (path.startswith("/") or ".." in Path(path).parts):
+            raise ValueError("资源路径必须是相对 sfa_web/ 的安全路径")
+        updates["asset_path"] = path
+    if "core_inset" in fields:
+        updates["core_inset"] = _int_range(fields["core_inset"], "核心裁剪边距", 0, 45)
+    if "match_threshold" in fields:
+        raw = fields["match_threshold"]
+        try:
+            threshold = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("匹配阈值必须是 0~1 之间的小数") from exc
+        if not 0.0 < threshold <= 1.0:
+            raise ValueError("匹配阈值必须在 0~1 之间")
+        updates["match_threshold"] = round(threshold, 4)
+    if "enabled" in fields:
+        updates["enabled"] = _flag(fields["enabled"], "启用状态")
+    if not updates:
+        return get_ui_theme_asset(theme, control) or {}
+    updates["updated_at"] = _now()
+    assignments = ", ".join(f"{key} = ?" for key in updates)
+    db.ex(f"UPDATE ui_theme_assets SET {assignments} WHERE theme_id = ? AND control_key = ?",
+          (*updates.values(), theme, control))
+    return get_ui_theme_asset(theme, control) or {}

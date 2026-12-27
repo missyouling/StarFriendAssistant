@@ -68,6 +68,36 @@
       <div class="sample-cards" id="sampleCards" aria-live="polite"></div>
     </div>
 
+    {# Gate 21A：数据驱动数字孪生底座 —— 15 种作物档案样本矩阵 + 1~24 号地块编号参考与多主题 UI 样本 #}
+    <div class="settings-card dt-card" id="digitalTwinCard">
+      <div class="settings-card-head">
+        <h3>数字孪生底座</h3>
+        <span class="badge" id="dtSummaryBadge">读取中…</span>
+      </div>
+      <div class="dt-tabs" role="tablist" aria-label="数字孪生视图">
+        <button class="dt-tab on" type="button" role="tab" aria-selected="true"
+                data-dt-tab="crops" id="dtTabCrops" aria-controls="dtPaneCrops">作物档案与样本矩阵</button>
+        <button class="dt-tab" type="button" role="tab" aria-selected="false"
+                data-dt-tab="plots" id="dtTabPlots" aria-controls="dtPanePlots">地块编号与主题 UI 样本</button>
+      </div>
+      <div class="dt-pane" id="dtPaneCrops" data-dt-pane="crops" role="tabpanel"
+           aria-labelledby="dtTabCrops">
+        <p class="hint dt-pane-desc" id="dtCropSummary" role="status" aria-live="polite">正在读取标准作物档案…</p>
+        <div class="dt-crop-grid" id="dtCropGrid" aria-live="polite"></div>
+      </div>
+      <div class="dt-pane" id="dtPanePlots" data-dt-pane="plots" role="tabpanel"
+           aria-labelledby="dtTabPlots" hidden>
+        <p class="hint dt-pane-desc">1 号 = 最上方右侧顶点，按固定行列顺次递增，24 号 = 左下角最底格；21~24 号为未解锁排。</p>
+        <div class="dt-plots-layout">
+          <div class="dt-board-wrap">
+            <div class="dt-board" id="dtBoard" role="list" aria-label="1~24 号地块编号参考"></div>
+            <div class="dt-board-legend" id="dtBoardLegend"></div>
+          </div>
+          <div class="dt-themes" id="dtThemeList" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="settings-card drawer" id="samplePolicyCard" data-drawer="samplepolicy">
       <div class="drawer-head" data-drawer-toggle="samplepolicy" role="button" tabindex="0"
            aria-expanded="false" aria-controls="samplepolicyBody">
@@ -332,6 +362,59 @@
         <button class="btn ghost" type="button" id="btnSampleUploadCancel">取消</button>
         <button class="btn primary" type="button" id="btnSampleUploadSubmit">上传并保存</button>
       </div>
+    </div>
+  </div>
+</div>
+
+{# Gate 21A：标准作物档案编辑弹窗（自定义弹窗，禁止原生 prompt/confirm/alert） #}
+<div class="modal-mask" id="dtCropModal" hidden role="dialog" aria-modal="true"
+     aria-labelledby="dtCropModalTitle">
+  <div class="modal-card modal-small dt-crop-modal">
+    <div class="modal-head">
+      <h2 id="dtCropModalTitle">编辑作物档案</h2>
+      <button class="modal-close" type="button" id="dtCropModalClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="dt-crop-modal-head">
+        <img id="dtCropModalIcon" class="dt-crop-icon" src="" alt="" width="52" height="52" hidden>
+        <div class="dt-crop-modal-meta">
+          <b id="dtCropModalName">—</b>
+          <span class="hint" id="dtCropModalSub">—</span>
+        </div>
+      </div>
+      <div class="settings-grid two">
+        <div class="settings-field">
+          <label for="dtCropMinutes">生长时间（分钟）</label>
+          <input id="dtCropMinutes" type="number" min="1" max="1440" step="1" class="mono"
+                 inputmode="numeric">
+        </div>
+        <div class="settings-field">
+          <label for="dtCropUnlocked">解锁状态</label>
+          <select id="dtCropUnlocked">
+            <option value="1">已解锁</option>
+            <option value="0">未解锁</option>
+          </select>
+        </div>
+        <div class="settings-field">
+          <label for="dtCropTier">当前阶数</label>
+          <input id="dtCropTier" type="number" min="1" max="99" step="1" class="mono" inputmode="numeric">
+        </div>
+        <div class="settings-field">
+          <label for="dtCropHarvested">已种棵数</label>
+          <input id="dtCropHarvested" type="number" min="0" max="1000000000" step="1" class="mono"
+                 inputmode="numeric">
+        </div>
+        <div class="settings-field span2">
+          <label for="dtCropTiers">升阶阶梯 JSON（tier / need_qty / exp）</label>
+          <textarea id="dtCropTiers" class="mono" rows="4" spellcheck="false"
+                    placeholder='[{"tier":1,"need_qty":30,"exp":5}]'></textarea>
+        </div>
+      </div>
+      <p class="hint" id="dtCropModalHint" role="status" aria-live="polite"></p>
+    </div>
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" id="dtCropModalCancel">取消</button>
+      <button class="btn primary" type="button" id="dtCropModalSave">保存修改</button>
     </div>
   </div>
 </div>

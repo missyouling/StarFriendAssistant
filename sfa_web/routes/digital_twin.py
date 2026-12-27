@@ -1,0 +1,162 @@
+"""Gate 21A：管理员数据驱动数字孪生底座 API。
+
+全部接口强制管理员权限；写操作做同源校验；审计动作统一 `digital_twin.*` 前缀。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from .. import db, security
+from ..farm_core import plot_numbering
+from ..services import digital_twin
+from . import deps
+from .v1 import fail, ok
+
+router = APIRouter(prefix="/api/v1/admin")
+
+
+def _admin(request: Request, *, write: bool = False) -> dict[str, Any]:
+    user = deps.require_admin(request)
+    if write:
+        deps.browser_guard(request)
+    return user
+
+
+class CropPatchIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    grow_minutes: Any = None
+    is_unlocked: Any = None
+    current_tier: Any = None
+    harvested_qty: Any = None
+    stage_tiers: Any = None
+
+
+class PlotPatchIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    user_id: Any = None
+    is_unlocked: Any = None
+    state: Any = None
+    crop_code: Any = None
+    planted_at: Any = None
+    mature_at: Any = None
+    data_source: Any = None
+    last_verified_at: Any = None
+
+
+def _numbering_meta() -> dict[str, Any]:
+    return {
+        "rows": plot_numbering.ROWS,
+        "cols": plot_numbering.COLS,
+        "plot_count": plot_numbering.PLOT_COUNT,
+        "unlocked_plots": plot_numbering.UNLOCKED_PLOTS,
+        "description": "1 号 = 最上方右侧顶点，按固定行列顺次递增，24 号 = 左下角最底格；21~24 号为未解锁排",
+        "key_points": plot_numbering.direction_summary(),
+    }
+
+
+@router.get("/crops")
+async def list_crops(request: Request) -> JSONResponse:
+    _admin(request)
+    crops = digital_twin.list_crops()
+    summary = {
+        "total": len(crops),
+        "unlocked": sum(1 for item in crops if item["is_unlocked"]),
+        "locked": sum(1 for item in crops if not item["is_unlocked"]),
+        "coverage": {
+            stage: sum(1 for item in crops if item["coverage"].get(stage))
+            for stage in digital_twin.COVERAGE_STAGES
+        },
+    }
+    return ok(crops=crops, total=len(crops), summary=summary,
+              stages=[{"key": key, "label": digital_twin.COVERAGE_LABELS[key]}
+                      for key in digital_twin.COVERAGE_STAGES])
+
+
+@router.get("/crops/{crop_code}")
+async def get_crop(request: Request, crop_code: str) -> JSONResponse:
+    _admin(request)
+    crop = digital_twin.get_crop(crop_code)
+    if crop is None:
+        return fail("作物不存在", 404)
+    return ok(crop=crop)
+
+
+@router.get("/crops/{crop_code}/icon")
+async def get_crop_icon(request: Request, crop_code: str) -> Response:
+    _admin(request)
+    try:
+        payload, mime = digital_twin.serve_crop_icon(crop_code)
+    except FileNotFoundError as exc:
+        return JSONResponse({"ok": False, "msg": str(exc)}, status_code=404)
+    return Response(content=payload, media_type=mime,
+                    headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.put("/crops/{crop_code}")
+async def update_crop(request: Request, crop_code: str, body: CropPatchIn) -> JSONResponse:
+    user = _admin(request, write=True)
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        crop = digital_twin.update_crop(crop_code, fields)
+    except FileNotFoundError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.crop.update", actor_type="user", actor_id=int(user["id"]),
+             target=str(crop.get("crop_code") or crop_code),
+             detail=",".join(sorted(fields)), ip=security.client_ip(request))
+    return ok(crop=crop)
+
+
+@router.get("/twin/plots")
+async def list_plots(request: Request, user_id: int = 0) -> JSONResponse:
+    user = _admin(request)
+    target = int(user_id) if user_id else int(user["id"])
+    try:
+        plots = digital_twin.list_plots(target)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    return ok(plots=plots, total=len(plots), user_id=target,
+              numbering=_numbering_meta(),
+              summary={"unlocked": sum(1 for item in plots if item["is_unlocked"]),
+                       "locked": sum(1 for item in plots if not item["is_unlocked"])})
+
+
+@router.put("/twin/plots/{plot_no}")
+async def update_plot(request: Request, plot_no: int,
+                      body: PlotPatchIn) -> JSONResponse:
+    user = _admin(request, write=True)
+    fields = body.model_dump(exclude_unset=True)
+    raw_user = fields.pop("user_id", None)
+    if raw_user in (None, ""):
+        target = int(user["id"])
+    else:
+        try:
+            target = int(raw_user)
+        except (TypeError, ValueError):
+            return fail("用户 ID 必须是正整数", 400)
+    try:
+        plot = digital_twin.update_plot(target, plot_no, fields)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.plot.update", actor_type="user", actor_id=int(user["id"]),
+             target=f"{target}:{plot_no}", detail=",".join(sorted(fields)),
+             ip=security.client_ip(request))
+    return ok(plot=plot, user_id=target)
+
+
+@router.get("/theme-ui-assets")
+async def list_theme_ui_assets(request: Request) -> JSONResponse:
+    _admin(request)
+    themes = digital_twin.list_ui_theme_assets()
+    return ok(themes=themes, total=sum(int(theme["total"]) for theme in themes))

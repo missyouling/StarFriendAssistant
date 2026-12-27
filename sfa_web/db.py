@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -385,6 +385,68 @@ CREATE TABLE IF NOT EXISTS install_helper_tokens (
     last_used_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_install_helper_tokens_user ON install_helper_tokens(user_id, id);
+
+-- Gate 21A v20：标准作物档案（15 种花 + 可扩展 C16+）
+CREATE TABLE IF NOT EXISTS crop_catalog (
+    crop_code         TEXT    PRIMARY KEY,
+    name              TEXT    NOT NULL UNIQUE,
+    grow_minutes      INTEGER NOT NULL,
+    planet            TEXT    NOT NULL DEFAULT '',
+    unlock_method     TEXT    NOT NULL DEFAULT '',
+    is_unlocked       INTEGER NOT NULL DEFAULT 1,
+    current_tier      INTEGER NOT NULL DEFAULT 1,
+    harvested_qty     INTEGER NOT NULL DEFAULT 0,
+    stage_tiers_json  TEXT    NOT NULL DEFAULT '[]',
+    stage_ratios_json TEXT    NOT NULL DEFAULT '{"seedling":[0.0,0.35],"bud":[0.35,0.95],"mature":[0.95,1.0]}',
+    icon_path         TEXT    NOT NULL DEFAULT '',
+    seed_sample_key   TEXT    NOT NULL DEFAULT '',
+    sort_order        INTEGER NOT NULL DEFAULT 0,
+    updated_at        INTEGER NOT NULL
+);
+
+-- Gate 21A v20：1~24 号地块数字孪生台账（每用户 24 行，1 号最上方右侧顶点 → 24 号左下角最底格）
+CREATE TABLE IF NOT EXISTS plot_twin_state (
+    user_id          INTEGER NOT NULL,
+    plot_no          INTEGER NOT NULL,
+    row_idx          INTEGER NOT NULL,
+    col_idx          INTEGER NOT NULL,
+    is_unlocked      INTEGER NOT NULL DEFAULT 1,
+    state            TEXT    NOT NULL DEFAULT 'unknown',
+    crop_code        TEXT    NOT NULL DEFAULT '',
+    planted_at       INTEGER,
+    mature_at        INTEGER,
+    data_source      TEXT    NOT NULL DEFAULT 'unknown',
+    last_verified_at INTEGER,
+    updated_at       INTEGER NOT NULL,
+    PRIMARY KEY (user_id, plot_no)
+);
+CREATE INDEX IF NOT EXISTS ix_plot_twin_state_user ON plot_twin_state(user_id, plot_no);
+
+-- Gate 21A v20：花园订单多槽位数字孪生（为 Gate 21B 预建底座，支持 1~8 槽动态扩展）
+CREATE TABLE IF NOT EXISTS order_slot_twin (
+    user_id        INTEGER NOT NULL,
+    slot_no        INTEGER NOT NULL,
+    status         TEXT    NOT NULL DEFAULT 'unknown',
+    ready_at       INTEGER,
+    slot_box_json  TEXT    NOT NULL DEFAULT '',
+    last_synced_at INTEGER,
+    updated_at     INTEGER NOT NULL,
+    PRIMARY KEY (user_id, slot_no)
+);
+CREATE INDEX IF NOT EXISTS ix_order_slot_twin_user ON order_slot_twin(user_id, slot_no);
+
+-- Gate 21A v20：多主题全局 UI 样本元数据（绿草 / 雪景 × 8 控件）
+CREATE TABLE IF NOT EXISTS ui_theme_assets (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    theme_id        TEXT    NOT NULL,
+    control_key     TEXT    NOT NULL,
+    asset_path      TEXT    NOT NULL DEFAULT '',
+    core_inset      INTEGER NOT NULL DEFAULT 0,
+    match_threshold REAL    NOT NULL DEFAULT 0.84,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    updated_at      INTEGER NOT NULL,
+    UNIQUE(theme_id, control_key)
+);
 """
 
 
@@ -682,6 +744,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
             (row[0], row[1], row[2], row[3], row[4], row[5] or "", row[6] or 0,
              row[7] or 0, row[8]),
         )
+    # Gate 21A v20：数据驱动数字孪生底座（15 种作物档案 + 1~24 号地块台账 + 多主题 UI 样本，
+    # 全部 INSERT OR IGNORE 幂等播种，不动管理员后续自定义修改）
+    from .services import digital_twin as _digital_twin
+
+    _digital_twin.seed_defaults(conn)
 
 
 def _backfill_nicknames(conn: sqlite3.Connection) -> None:

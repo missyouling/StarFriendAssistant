@@ -7113,3 +7113,327 @@ textarea:focus, textarea:focus-visible,
 .badge.live { background: var(--ok-soft); color: var(--ok); }
 .badge.archive { background: var(--surface-sunken); color: var(--label-tertiary); }
 .sample-tool-note { margin: 8px 0 0; color: var(--label-tertiary); }
+
+/* ==========================================================================
+   Gate 21A · 数字孪生底座：标准作物档案矩阵 + 1~24 号地块编号 + 多主题 UI 样本
+   全部使用 theme.css 语义 Token，零硬编码色值；输入框沿用 1px 单线聚焦边框。
+   ========================================================================== */
+.dt-card { gap: 12px; }
+.dt-tabs {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px;
+  gap: 3px;
+  border-radius: var(--r-pill);
+  background: var(--seg-track);
+  overflow-x: auto;
+}
+.dt-tab {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--label-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .16s ease, color .16s ease;
+}
+.dt-tab:hover { color: var(--label); }
+.dt-tab.on {
+  background: var(--seg-thumb);
+  color: var(--label);
+  box-shadow: var(--card-shadow);
+}
+.dt-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.dt-pane { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dt-pane[hidden] { display: none; }
+.dt-pane-desc { margin: 0; }
+
+.dt-crop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(252px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+.dt-crop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.dt-crop-card:hover { border-color: var(--hairline-strong); box-shadow: var(--card-shadow); }
+.dt-crop-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dt-crop-icon {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--hairline);
+}
+.dt-crop-icon-lg { width: 52px; height: 52px; }
+.dt-icon-missing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--label-tertiary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+.dt-crop-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.dt-crop-code {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--label-tertiary);
+  letter-spacing: .02em;
+}
+.dt-crop-name {
+  font-size: 13.5px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dt-crop-planet { font-size: 11.5px; color: var(--label-tertiary); }
+.dt-crop-top .badge { flex: none; }
+.dt-crop-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.dt-crop-tiers {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dt-crop-coverage { display: flex; flex-wrap: wrap; gap: 5px; }
+.dt-cov {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.dt-cov i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.dt-cov.on { background: var(--ok-soft); color: var(--ok); }
+.dt-cov.off { background: var(--ctrl-bg); color: var(--label-tertiary); }
+.dt-crop-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 2px;
+}
+.dt-crop-unlock {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.dt-crop-actions .btn { flex: none; }
+
+.dt-plots-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.dt-board-wrap { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.dt-board {
+  --dt-iso-step: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  max-width: 440px;
+  min-width: 0;
+}
+.dt-board-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  min-width: 0;
+}
+.dt-board-row.dt-row-r0 { margin-left: calc(var(--dt-iso-step) * 5); }
+.dt-board-row.dt-row-r1 { margin-left: calc(var(--dt-iso-step) * 4); }
+.dt-board-row.dt-row-r2 { margin-left: calc(var(--dt-iso-step) * 3); }
+.dt-board-row.dt-row-r3 { margin-left: calc(var(--dt-iso-step) * 2); }
+.dt-board-row.dt-row-r4 { margin-left: var(--dt-iso-step); }
+.dt-board-row.dt-row-r5 { margin-left: 0; }
+.dt-plot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.dt-plot.locked {
+  border-style: dashed;
+  border-color: var(--hairline-strong);
+  background: var(--surface-nested);
+  color: var(--label-tertiary);
+}
+.dt-plot-no { font-size: 14px; line-height: 1.2; font-weight: 650; }
+.dt-plot-rc {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--label-tertiary);
+}
+.dt-plot-state {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.dt-plot.locked .dt-plot-state { color: var(--label-tertiary); }
+.dt-board-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--label-tertiary);
+}
+.dt-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.dt-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dt-dot.on { background: var(--accent); }
+.dt-dot.locked { background: var(--label-tertiary); }
+
+.dt-themes { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dt-theme-card {
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  overflow: hidden;
+}
+.dt-theme-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--divider);
+}
+.dt-theme-head b { font-size: 13px; font-weight: 600; color: var(--label); }
+.dt-theme-head .hint { font-size: 11.5px; text-align: right; }
+.dt-theme-controls { display: flex; flex-direction: column; }
+.dt-theme-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--hairline);
+  min-width: 0;
+}
+.dt-theme-row:first-child { border-top: 0; }
+.dt-theme-main { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.dt-theme-main b { font-size: 12.5px; font-weight: 550; color: var(--label); white-space: nowrap; }
+.dt-theme-key {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dt-theme-sub {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 11px;
+  color: var(--label-tertiary);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.dt-theme-path {
+  font-family: var(--font-mono);
+  color: var(--label-secondary);
+  overflow-wrap: anywhere;
+}
+.dt-theme-file.ok { color: var(--ok); }
+.dt-theme-file.missing { color: var(--danger); }
+
+/* 作物档案编辑弹窗：沿用既有 modal 体系 + 单线 1px 聚焦边框 */
+.dt-crop-modal { width: min(560px, 100%); }
+.dt-crop-modal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; min-width: 0; }
+.dt-crop-modal-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dt-crop-modal-meta b { font-size: 14px; font-weight: 600; color: var(--label); }
+.dt-crop-modal-meta .hint { font-size: 11.5px; overflow-wrap: anywhere; }
+.dt-crop-modal .settings-field.span2 { grid-column: 1 / -1; }
+.dt-crop-modal textarea {
+  width: 100%;
+  min-height: 92px;
+  padding: 9px 10px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--line-strong);
+  background: var(--field-bg);
+  color: var(--label);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.dt-crop-modal input:focus,
+.dt-crop-modal select:focus,
+.dt-crop-modal textarea:focus,
+.dt-crop-modal input:focus-visible,
+.dt-crop-modal select:focus-visible,
+.dt-crop-modal textarea:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+
+@media (max-width: 860px) {
+  .dt-plots-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .dt-crop-grid { grid-template-columns: minmax(0, 1fr); }
+  .dt-board { --dt-iso-step: 8px; }
+  .dt-crop-modal .settings-grid.two { grid-template-columns: minmax(0, 1fr); }
+  .dt-tab { padding: 0 12px; }
+}

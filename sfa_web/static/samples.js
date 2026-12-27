@@ -43,7 +43,20 @@
     filters: { category: '', scope: '', status: '', q: '' },
     detailId: null,
     detailSample: null,
-    uploadImage: ''
+    uploadImage: '',
+    dt: {
+      loaded: false,
+      crops: [],
+      stages: [],
+      summary: {},
+      plots: [],
+      numbering: {},
+      themes: [],
+      tab: 'crops',
+      editCode: null,
+      editCrop: null,
+      flash: ''
+    }
   };
 
   /* ---------------------------------------------------------------- 数据加载 */
@@ -69,6 +82,7 @@
       renderCategoryOptions();
       renderCards();
       paintPolicy();
+      loadDigitalTwin();
     }).catch(function () {
       if (summary) { summary.textContent = '网络异常，样本字典读取失败'; }
     });
@@ -733,10 +747,366 @@
     }
   }
 
+  /* ---------------------------------------------------------------- Gate 21A：数字孪生底座 */
+  function loadDigitalTwin() {
+    var summary = $('dtCropSummary');
+    if (summary && !state.dt.loaded) { summary.textContent = '正在读取标准作物档案…'; }
+    return Promise.all([
+      api('/api/v1/admin/crops'),
+      api('/api/v1/admin/twin/plots'),
+      api('/api/v1/admin/theme-ui-assets')
+    ]).then(function (results) {
+      var cropsBody = (results[0] && results[0].body) || {};
+      var plotsBody = (results[1] && results[1].body) || {};
+      var themesBody = (results[2] && results[2].body) || {};
+      if (cropsBody.ok) {
+        state.dt.crops = cropsBody.crops || [];
+        state.dt.stages = cropsBody.stages || [];
+        state.dt.summary = cropsBody.summary || {};
+      }
+      if (plotsBody.ok) {
+        state.dt.plots = plotsBody.plots || [];
+        state.dt.numbering = plotsBody.numbering || {};
+      }
+      if (themesBody.ok) { state.dt.themes = themesBody.themes || []; }
+      state.dt.loaded = true;
+      renderDigitalTwin();
+    }).catch(function () {
+      if ($('dtCropSummary')) { $('dtCropSummary').textContent = '数字孪生底座读取失败，请稍后重试'; }
+    });
+  }
+
+  function renderDigitalTwin() {
+    renderCropMatrix();
+    renderPlotBoard();
+    renderThemeAssets();
+    var badge = $('dtSummaryBadge');
+    if (badge) {
+      badge.textContent = state.dt.crops.length + ' 种作物 · ' + state.dt.plots.length + ' 格地块';
+    }
+  }
+
+  function cropIconHtml(crop, big) {
+    var cls = big ? 'dt-crop-icon dt-crop-icon-lg' : 'dt-crop-icon';
+    var size = big ? 52 : 44;
+    var name = esc(crop.name || crop.crop_code || '');
+    if (crop.icon_exists && crop.icon_url) {
+      return '<img class="' + cls + '" src="' + esc(crop.icon_url) + '" alt="' + name +
+        '" width="' + size + '" height="' + size + '" loading="lazy">';
+    }
+    return '<span class="' + cls + ' dt-icon-missing" aria-hidden="true">' +
+      esc(String(crop.crop_code || '').slice(1) || '?') + '</span>';
+  }
+
+  function coverageHtml(crop) {
+    var stages = state.dt.stages.length ? state.dt.stages : [
+      { key: 'seed', label: '种子' }, { key: 'seedling', label: '幼苗' },
+      { key: 'bud', label: '花苞' }, { key: 'mature', label: '成熟' }
+    ];
+    var coverage = crop.coverage || {};
+    return '<div class="dt-crop-coverage" aria-label="' + esc(crop.name) + ' 四阶段样本覆盖">' +
+      stages.map(function (stage) {
+        var on = !!coverage[stage.key];
+        return '<span class="dt-cov ' + (on ? 'on' : 'off') + '" title="' +
+          esc(stage.label) + '样本：' + (on ? '已覆盖' : '未覆盖') + '" aria-label="' +
+          esc(stage.label) + (on ? '已覆盖' : '未覆盖') + '"><i aria-hidden="true"></i>' +
+          esc(stage.label) + '</span>';
+      }).join('') + '</div>';
+  }
+
+  function tiersText(crop) {
+    var tiers = crop.stage_tiers || [];
+    if (!tiers.length) { return '无阶梯参数'; }
+    return tiers.map(function (item) {
+      return '阶' + item.tier + ' ' + item.need_qty + '棵/+' + item.exp + 'exp';
+    }).join(' · ');
+  }
+
+  function renderCropMatrix() {
+    var grid = $('dtCropGrid');
+    if (!grid) { return; }
+    var crops = state.dt.crops || [];
+    var summary = state.dt.summary || {};
+    var summaryEl = $('dtCropSummary');
+    if (summaryEl) {
+      summaryEl.textContent = '共 ' + (summary.total || crops.length) + ' 种标准作物 · 已解锁 ' +
+        (summary.unlocked == null ? 0 : summary.unlocked) + ' · 未解锁 ' +
+        (summary.locked == null ? 0 : summary.locked) +
+        ' · 点击「编辑档案」维护生长时间 / 解锁状态 / 升阶阶梯' +
+        (state.dt.flash ? (' · ' + state.dt.flash) : '');
+    }
+    if (!crops.length) {
+      grid.innerHTML = '<div class="sample-empty hint">尚未读取到作物档案</div>';
+      return;
+    }
+    grid.innerHTML = crops.map(function (crop) {
+      var code = String(crop.crop_code || '');
+      var unlocked = !!crop.is_unlocked;
+      return '<article class="dt-crop-card" data-crop-code="' + esc(code) + '">' +
+        '<div class="dt-crop-top">' +
+          cropIconHtml(crop, false) +
+          '<div class="dt-crop-title">' +
+            '<span class="dt-crop-code mono">' + esc(code) + '</span>' +
+            '<b class="dt-crop-name">' + esc(crop.name || '') + '</b>' +
+            '<span class="hint dt-crop-planet">' + esc(crop.planet || '—') + ' · ' +
+              esc(crop.grow_minutes) + ' 分钟</span>' +
+          '</div>' +
+          '<span class="badge ' + (unlocked ? 'ok' : '') + '">' +
+            (unlocked ? '已解锁' : '未解锁') + '</span>' +
+        '</div>' +
+        '<div class="dt-crop-meta">' +
+          '<span>当前阶 ' + esc(crop.current_tier) + '</span>' +
+          '<span>已种 ' + esc(crop.harvested_qty) + '</span>' +
+          '<span class="dt-crop-tiers" title="' + esc(tiersText(crop)) + '">' +
+            esc(tiersText(crop)) + '</span>' +
+        '</div>' +
+        coverageHtml(crop) +
+        '<div class="dt-crop-actions">' +
+          '<span class="hint dt-crop-unlock">' + esc(crop.unlock_method || '—') + '</span>' +
+          '<button class="btn ghost sm" type="button" data-dt-edit="' + esc(code) + '">编辑档案</button>' +
+        '</div>' +
+      '</article>';
+    }).join('');
+  }
+
+  var PLOT_STATE_LABELS = {
+    locked: '未解锁', empty: '空地', growing: '生长中', mature: '成熟', unknown: '待核对'
+  };
+
+  function renderPlotBoard() {
+    var board = $('dtBoard');
+    if (!board) { return; }
+    var plots = state.dt.plots || [];
+    if (!plots.length) {
+      board.innerHTML = '<div class="sample-empty hint">尚未读取到地块台账</div>';
+      return;
+    }
+    var rows = [];
+    for (var row = 0; row < 6; row += 1) {
+      var cells = plots.filter(function (plot) { return Number(plot.row_idx) === row; });
+      cells.sort(function (a, b) { return Number(a.col_idx) - Number(b.col_idx); });
+      rows.push(cells);
+    }
+    board.innerHTML = rows.map(function (cells, rowIndex) {
+      return '<div class="dt-board-row dt-row-r' + rowIndex + '" role="presentation">' +
+        cells.map(function (plot) {
+          var unlocked = !!plot.is_unlocked;
+          var stateLabel = unlocked
+            ? (PLOT_STATE_LABELS[plot.state] || plot.state || '待核对')
+            : '未解锁';
+          return '<div class="dt-plot ' + (unlocked ? 'on' : 'locked') + '" role="listitem" ' +
+            'data-plot-no="' + esc(plot.plot_no) + '" title="' + esc(plot.plot_no) + ' 号地块 · (' +
+            esc(plot.row_idx) + ',' + esc(plot.col_idx) + ') · ' + esc(stateLabel) + '">' +
+            '<b class="dt-plot-no">' + (Number(plot.plot_no) < 10 ? '0' : '') + esc(plot.plot_no) + '</b>' +
+            '<small class="dt-plot-rc">(' + esc(plot.row_idx) + ',' + esc(plot.col_idx) + ')</small>' +
+            '<span class="dt-plot-state">' + esc(stateLabel) + '</span>' +
+          '</div>';
+        }).join('') +
+      '</div>';
+    }).join('');
+    var legend = $('dtBoardLegend');
+    if (legend) {
+      var unlockedCount = plots.filter(function (plot) { return !!plot.is_unlocked; }).length;
+      legend.innerHTML = '<span class="dt-legend-item"><i class="dt-dot on" aria-hidden="true"></i>' +
+        unlockedCount + ' 格已解锁</span>' +
+        '<span class="dt-legend-item"><i class="dt-dot locked" aria-hidden="true"></i>' +
+        (plots.length - unlockedCount) + ' 格未解锁</span>' +
+        '<span class="dt-legend-item">1 号顶右 → 24 号底左</span>';
+    }
+  }
+
+  function renderThemeAssets() {
+    var host = $('dtThemeList');
+    if (!host) { return; }
+    var themes = state.dt.themes || [];
+    if (!themes.length) {
+      host.innerHTML = '<div class="sample-empty hint">尚未读取到主题 UI 样本</div>';
+      return;
+    }
+    host.innerHTML = themes.map(function (theme) {
+      var controls = theme.controls || [];
+      return '<section class="dt-theme-card" data-theme-id="' + esc(theme.theme_id) + '">' +
+        '<div class="dt-theme-head">' +
+          '<b>' + esc(theme.label || theme.theme_id) + '</b>' +
+          '<span class="hint">' + esc(theme.covered_count == null ? 0 : theme.covered_count) +
+            '/' + esc(theme.total == null ? controls.length : theme.total) + ' 控件样本就绪</span>' +
+        '</div>' +
+        '<div class="dt-theme-controls">' +
+        controls.map(function (item) {
+          var enabled = !!item.enabled;
+          var exists = !!item.asset_exists;
+          return '<div class="dt-theme-row">' +
+            '<div class="dt-theme-main">' +
+              '<b>' + esc(item.control_label || item.control_key) + '</b>' +
+              '<code class="dt-theme-key">' + esc(item.control_key) + '</code>' +
+            '</div>' +
+            '<span class="badge ' + (enabled ? 'ok' : '') + '">' + (enabled ? '启用' : '停用') + '</span>' +
+            '<div class="dt-theme-sub">' +
+              '<span class="dt-theme-path" title="' + esc(item.asset_path || '') + '">' +
+                esc(item.asset_path || '—') + '</span>' +
+              '<span>内缩 ' + esc(item.core_inset) + '%</span>' +
+              '<span>阈值 ' + Number(item.match_threshold || 0).toFixed(2) + '</span>' +
+              '<span class="dt-theme-file ' + (exists ? 'ok' : 'missing') + '">' +
+                (exists ? '资源就绪' : '缺少资源') + '</span>' +
+            '</div>' +
+          '</div>';
+        }).join('') +
+        '</div>' +
+      '</section>';
+    }).join('');
+  }
+
+  function switchDtTab(name) {
+    if (name !== 'crops' && name !== 'plots') { return; }
+    state.dt.tab = name;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-dt-tab]'), function (tab) {
+      var on = tab.getAttribute('data-dt-tab') === name;
+      tab.classList.toggle('on', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-dt-pane]'), function (pane) {
+      pane.hidden = pane.getAttribute('data-dt-pane') !== name;
+    });
+  }
+
+  function openCropModal(code) {
+    var crop = null;
+    (state.dt.crops || []).forEach(function (item) {
+      if (String(item.crop_code) === String(code)) { crop = item; }
+    });
+    if (!crop) { return; }
+    state.dt.editCode = crop.crop_code;
+    state.dt.editCrop = crop;
+    if ($('dtCropModalName')) { $('dtCropModalName').textContent = crop.name || crop.crop_code; }
+    if ($('dtCropModalSub')) {
+      $('dtCropModalSub').textContent = crop.crop_code + ' · ' + (crop.planet || '—') + ' · ' +
+        (crop.unlock_method || '—');
+    }
+    var icon = $('dtCropModalIcon');
+    if (icon) {
+      if (crop.icon_exists && crop.icon_url) {
+        icon.src = crop.icon_url;
+        icon.alt = crop.name || crop.crop_code;
+        icon.hidden = false;
+      } else {
+        icon.hidden = true;
+        icon.removeAttribute('src');
+      }
+    }
+    if ($('dtCropMinutes')) { $('dtCropMinutes').value = String(crop.grow_minutes); }
+    if ($('dtCropUnlocked')) { $('dtCropUnlocked').value = crop.is_unlocked ? '1' : '0'; }
+    if ($('dtCropTier')) { $('dtCropTier').value = String(crop.current_tier); }
+    if ($('dtCropHarvested')) { $('dtCropHarvested').value = String(crop.harvested_qty); }
+    if ($('dtCropTiers')) { $('dtCropTiers').value = JSON.stringify(crop.stage_tiers || []); }
+    setHint('dtCropModalHint', '', '');
+    if ($('dtCropModal')) { $('dtCropModal').hidden = false; }
+  }
+
+  function closeCropModal() {
+    if ($('dtCropModal')) { $('dtCropModal').hidden = true; }
+    state.dt.editCode = null;
+    state.dt.editCrop = null;
+  }
+
+  function readDtInt(id, label, min, max) {
+    var el = $(id);
+    var raw = el ? String(el.value == null ? '' : el.value).trim() : '';
+    if (!/^\d+$/.test(raw)) { return { error: label + '必须是整数' }; }
+    var value = parseInt(raw, 10);
+    if (value < min || value > max) {
+      return { error: label + '必须在 ' + min + '～' + max + ' 之间' };
+    }
+    return { value: value };
+  }
+
+  function saveCropModal() {
+    var code = state.dt.editCode;
+    if (!code) { return; }
+    var minutes = readDtInt('dtCropMinutes', '生长时间（分钟）', 1, 1440);
+    if (minutes.error) { setHint('dtCropModalHint', minutes.error, 'err'); return; }
+    var tier = readDtInt('dtCropTier', '当前阶数', 1, 99);
+    if (tier.error) { setHint('dtCropModalHint', tier.error, 'err'); return; }
+    var harvested = readDtInt('dtCropHarvested', '已种棵数', 0, 1000000000);
+    if (harvested.error) { setHint('dtCropModalHint', harvested.error, 'err'); return; }
+    var rawTiers = $('dtCropTiers') ? String($('dtCropTiers').value || '').trim() : '';
+    var tiers = [];
+    if (rawTiers) {
+      try { tiers = JSON.parse(rawTiers); } catch (e) {
+        setHint('dtCropModalHint', '升阶阶梯不是合法 JSON 数组', 'err');
+        return;
+      }
+      if (!Array.isArray(tiers)) {
+        setHint('dtCropModalHint', '升阶阶梯必须是 JSON 数组', 'err');
+        return;
+      }
+      var bad = false;
+      tiers = tiers.map(function (item) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) { bad = true; return null; }
+        var t = Number(item.tier); var n = Number(item.need_qty); var e = Number(item.exp);
+        if (!isFinite(t) || !isFinite(n) || !isFinite(e) ||
+            Math.floor(t) !== t || Math.floor(n) !== n || Math.floor(e) !== e ||
+            t < 1 || t > 99 || n < 1 || e < 0) { bad = true; }
+        return { tier: t, need_qty: n, exp: e };
+      });
+      if (bad) {
+        setHint('dtCropModalHint', '每项阶梯需为整数对象：tier 1~99、need_qty ≥1、exp ≥0', 'err');
+        return;
+      }
+    }
+    var payload = {
+      grow_minutes: minutes.value,
+      is_unlocked: $('dtCropUnlocked') ? $('dtCropUnlocked').value === '1' : false,
+      current_tier: tier.value,
+      harvested_qty: harvested.value,
+      stage_tiers: tiers
+    };
+    var saveBtn = $('dtCropModalSave');
+    if (saveBtn) { saveBtn.disabled = true; }
+    setHint('dtCropModalHint', '正在保存…', '');
+    api('/api/v1/admin/crops/' + encodeURIComponent(code), {
+      method: 'PUT', body: payload
+    }).then(function (r) {
+      if (saveBtn) { saveBtn.disabled = false; }
+      var d = r.body || {};
+      if (!d.ok) {
+        setHint('dtCropModalHint', '保存失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+        return;
+      }
+      if (d.crop) {
+        state.dt.crops = state.dt.crops.map(function (item) {
+          return String(item.crop_code) === String(d.crop.crop_code) ? d.crop : item;
+        });
+      }
+      state.dt.flash = '已保存 ' + code;
+      closeCropModal();
+      renderCropMatrix();
+    }).catch(function () {
+      if (saveBtn) { saveBtn.disabled = false; }
+      setHint('dtCropModalHint', '网络异常，保存未完成', 'err');
+    });
+  }
+
   /* ---------------------------------------------------------------- 事件绑定 */
   function bind() {
     var root = $('samplesRoot');
     if (!root) { return; }
+    var dtCard = $('digitalTwinCard');
+    if (dtCard) {
+      dtCard.addEventListener('click', function (ev) {
+        var tab = ev.target && ev.target.closest ? ev.target.closest('[data-dt-tab]') : null;
+        if (tab) { switchDtTab(tab.getAttribute('data-dt-tab')); return; }
+        var edit = ev.target && ev.target.closest ? ev.target.closest('[data-dt-edit]') : null;
+        if (edit) { openCropModal(edit.getAttribute('data-dt-edit')); }
+      });
+    }
+    if ($('dtCropModalClose')) { $('dtCropModalClose').addEventListener('click', closeCropModal); }
+    if ($('dtCropModalCancel')) { $('dtCropModalCancel').addEventListener('click', closeCropModal); }
+    if ($('dtCropModalSave')) { $('dtCropModalSave').addEventListener('click', saveCropModal); }
+    if ($('dtCropModal')) {
+      $('dtCropModal').addEventListener('click', function (ev) {
+        if (ev.target === $('dtCropModal')) { closeCropModal(); }
+      });
+    }
     var chips = $('sampleCategoryChips');
     if (chips) {
       chips.addEventListener('click', function (ev) {
@@ -834,6 +1204,7 @@
       if (ev.key !== 'Escape' && ev.key !== 'Esc') { return; }
       if ($('sampleDetailModal') && !$('sampleDetailModal').hidden) { $('sampleDetailModal').hidden = true; }
       if ($('sampleUploadModal') && !$('sampleUploadModal').hidden) { $('sampleUploadModal').hidden = true; }
+      if ($('dtCropModal') && !$('dtCropModal').hidden) { closeCropModal(); }
     });
     if ($('btnSampleDetailSave')) { $('btnSampleDetailSave').addEventListener('click', saveDetail); }
     if ($('btnSamplePromote')) { $('btnSamplePromote').addEventListener('click', promoteDetail); }
@@ -929,6 +1300,7 @@
   window.SfaSamples = {
     ensureLoaded: ensureLoaded,
     reload: load,
+    reloadDigitalTwin: loadDigitalTwin,
     openDetail: openDetail
   };
 
