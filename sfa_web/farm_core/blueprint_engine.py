@@ -42,6 +42,16 @@ from . import plot_ledger as ledger_mod
 from . import farm_board
 from .farm_board import soil_pixels
 
+
+def _reraise_if_stopped(exc: BaseException) -> None:
+    """Gate 20K-Hotfix5：FarmStopped / InterruptedError 是用户暂停/任务停止信号。
+
+    必须原样上抛给调度层立即结束本轮，绝不能被“忽略异常后继续/本轮不播种”的兜底吞掉，
+    再空跑顺势补种循环（13:15:43 实测暂停后仍跑 2/2 轮补种）。
+    """
+    if isinstance(exc, (farm_mod.FarmStopped, InterruptedError)):
+        raise exc
+
 ROWS = 6
 COLS = 4
 CELL_COUNT = ROWS * COLS
@@ -1217,6 +1227,7 @@ class BlueprintEngine:
                 result = self.runner.click_batch(point, step, harvest=True,
                                                  chunk_size=step)
             except Exception as exc:  # noqa: BLE001 - 点击异常立即安全退出
+                _reraise_if_stopped(exc)
                 return total, False, f"点击异常 {type(exc).__name__}: {str(exc)[:80]}", image
             tapped = result if isinstance(result, int) and 0 < result <= step else step
             total += tapped
@@ -1321,6 +1332,7 @@ class BlueprintEngine:
                 self._click(cell.center)
                 state, response, basket = self._read_response(cell.index)
             except Exception as exc:  # noqa: BLE001 - 探针异常不阻塞主流程
+                _reraise_if_stopped(exc)
                 if self._is_plot_unconfirmed(exc):
                     self._say(f"最大花冠探针第 {cell.index + 1} 格 ({px}, {py}) 无面板响应，"
                               f"标记该格本轮跳过。")
@@ -1488,6 +1500,7 @@ class BlueprintEngine:
                 self.runner.wait(0.8)
                 image = self._fresh(image)
             except Exception as exc:  # noqa: BLE001 - 点击失败按本轮不播种处理
+                _reraise_if_stopped(exc)
                 self._say(f"点击空地打开作物栏失败（忽略）：{type(exc).__name__}: {exc}")
                 return image, False, "", None
             if self._seedbar_open(image):
@@ -1497,6 +1510,7 @@ class BlueprintEngine:
             try:
                 state, response, basket = self._read_response(anchor.index)
             except Exception as exc:  # noqa: BLE001 - 单格落空不再重复点同一格，交由调用方换候选
+                _reraise_if_stopped(exc)
                 if self._is_plot_unconfirmed(exc):
                     px, py = self._phone_click_point(anchor.center)
                     self._say(f"空地选点第 {anchor.index + 1} 格 ({px}, {py}) 3/3 无面板响应，"
@@ -1643,6 +1657,8 @@ class BlueprintEngine:
         # Gate 20J：清空上一轮残留的 L2 候选，仅当本次定位确实走过 L2 时才允许提交采集
         try:
             self.runner._l2_seed_candidate = None
+            self.runner._l2_seed_anchor = None
+            self.runner._l2_recheck_logged = False
         except Exception:  # noqa: BLE001 - 只读替身无法挂载时忽略
             pass
         pos, image = self._seed_position(image)
@@ -1710,6 +1726,8 @@ class BlueprintEngine:
             return None
         try:
             self.runner._l2_seed_candidate = None
+            self.runner._l2_seed_anchor = None
+            self.runner._l2_recheck_logged = False
         except Exception:  # noqa: BLE001
             pass
         if not closed or int(sent or 0) < 1:
@@ -1727,6 +1745,7 @@ class BlueprintEngine:
                           "已写设备模板并登记待审候选。")
             return record
         except Exception as exc:  # noqa: BLE001 - 采集失败绝不影响本轮播种结果
+            _reraise_if_stopped(exc)
             self._say(f"蓝图自动采集提交失败（忽略）：{type(exc).__name__}: {exc}")
             return None
 
@@ -1735,7 +1754,8 @@ class BlueprintEngine:
         pos = None
         try:
             pos = runner.confirm_seed(image)
-        except Exception:  # noqa: BLE001 - 预选态确认失败退回完整定位
+        except Exception as exc:  # noqa: BLE001 - 预选态确认失败退回完整定位
+            _reraise_if_stopped(exc)
             pos = None
         if pos is not None:
             return pos, image
@@ -1747,6 +1767,7 @@ class BlueprintEngine:
                     fresh = result[1] if len(result) > 1 and result[1] is not None else image
                     return result[0], fresh
             except Exception as exc:  # noqa: BLE001 - 定位失败本轮不播种
+                _reraise_if_stopped(exc)
                 self._say(f"定位目标作物失败（本轮不播种）：{type(exc).__name__}: {exc}")
                 return None, image
         self._say("未确认预选作物位置，本轮不播种。")
@@ -1756,8 +1777,8 @@ class BlueprintEngine:
         try:
             if self.runner.confirm_seed(image) is not None:
                 return True
-        except Exception:  # noqa: BLE001 - confirm_seed 异常时退回面板评分
-            pass
+        except Exception as exc:  # noqa: BLE001 - confirm_seed 异常时退回面板评分
+            _reraise_if_stopped(exc)
         try:
             vision = getattr(self.runner, "vision", None)
             scores = getattr(vision, "overlay_scores", None)
@@ -1765,7 +1786,8 @@ class BlueprintEngine:
                 _basket, bar = scores(image)
                 if float(bar) >= .72:
                     return True
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            _reraise_if_stopped(exc)
             pass
         return False
 
@@ -1810,6 +1832,7 @@ class BlueprintEngine:
                 # 确切空地一次性连播（如 20）不再被 farm 按 SOW_SAFE_CHUNK=4 二次切分。
                 result = self.runner.click_batch(point, step, chunk_size=step)
             except Exception as exc:  # noqa: BLE001 - 点击异常立即安全退出
+                _reraise_if_stopped(exc)
                 self._say(f"批量播种点击异常，已安全退出（已触摸 {total} 次）："
                           f"{type(exc).__name__}: {exc}")
                 return total, False
@@ -1947,6 +1970,7 @@ class BlueprintEngine:
                 else:
                     self._say(f"代表格续读未确认倒计时（state={state}），保留原状态。")
             except Exception as exc:  # noqa: BLE001 - 单群读秒失败不影响整轮
+                _reraise_if_stopped(exc)
                 if self._is_plot_unconfirmed(exc):
                     self._say(f"代表格续读第 {rep.index + 1} 格 ({px}, {py}) 无面板响应"
                               f"（PlotResponseUnconfirmed）；连续无响应达到上限时立即安全收尾。")

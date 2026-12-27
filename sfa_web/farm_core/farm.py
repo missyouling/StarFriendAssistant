@@ -169,6 +169,26 @@ BASKET_THEME_ROI = (180, 1600, 650, 1820)
 BASKET_THEME_CORE_INSET = 22
 BASKET_THEME_SCORE_MIN = .82
 BASKET_THEME_WARM_MIN = .55
+# Gate 20K-Hotfix5：作物栏 L1 跨主题核心兜底 —— 原 80×90 整图模板含四角绿色底板/选中框边距，
+# 雪景/换肤后半透明底框与背景色变化会让整图匹配远低于 .95 阈值（13:17 真机雪景双方向
+# 13~19 步全失配）。裁中心 52×62 花朵本体（去 14px 外圈边距）只匹配不透明花冠，并要求
+# 颜色一致（高饱和区色相/饱和度一致占比 >=.82、中位色相差 <=10）+ 非重叠唯一性 margin >=.06，
+# 防止把黄色向日葵误匹配成彩色向日葵等外形相近图标；仅在原整图模板未命中后兜底。
+SEED_CORE_INSET = 14
+SEED_CORE_SCORE_MIN = .88
+SEED_CORE_MARGIN_MIN = .06
+SEED_CORE_COLOR_MIN = .82
+SEED_CORE_HUE_MED_MAX = 10.0
+SEED_CORE_SAT_MIN = 80
+SEED_CORE_VAL_MIN = 70
+# Gate 20K-Hotfix5：L2 语义复核局部裁片缓存（VLM 冷却期间未翻页复核直接复用，不再重复调 VLM）
+L2_RECHECK_HALF_W = 40
+L2_RECHECK_HALF_H = 45
+L2_RECHECK_INSET = 12
+L2_RECHECK_SCORE_MIN = .82
+L2_RECHECK_COLOR_MIN = .82
+L2_RECHECK_HUE_MAX = 12.0
+L2_RECHECK_MAX_AGE = 180.0
 # Gate 12C：铲除确认弹窗关键词（OCR 命中即视为误触，立刻发系统 Back 取消，绝不点确认）。
 UPROOT_CONFIRM_KEYWORDS = ('铲除', '移除作物', '确认铲除', '确定铲除')
 PHASE_LABELS = {
@@ -656,6 +676,32 @@ def run_scheduled_cycle(runner):
             runner.log('成熟状态仍不明确，2 秒后重新检查。')
             runner.wait(2)
     raise FarmStopped('成熟状态多次复查仍不明确，定时任务已暂停，请检查手机。')
+
+def _seed_color_consistency(template_patch, candidate_patch):
+    """Gate 20K-Hotfix5：严格颜色一致 —— 在模板高饱和花冠像素上核对候选的色相/饱和度/明度。
+
+    返回 (一致像素占比, 中位色相环差)。彩色向日葵与黄色向日葵外形几乎一致但花瓣多色，
+    色相一致占比只有 ~0.66，会被 >=0.82 门槛拦截；同色花冠亮暗/选中高亮基本线性，
+    色相与饱和度仍一致。
+    """
+    try:
+        hsv_t = cv2.cvtColor(template_patch, cv2.COLOR_BGR2HSV).astype(np.int16)
+        hsv_p = cv2.cvtColor(candidate_patch, cv2.COLOR_BGR2HSV).astype(np.int16)
+    except cv2.error:
+        return 0.0, 180.0
+    if hsv_t.shape != hsv_p.shape:
+        return 0.0, 180.0
+    mask = (hsv_t[..., 1] >= SEED_CORE_SAT_MIN) & (hsv_t[..., 2] >= SEED_CORE_VAL_MIN)
+    total = int(mask.sum())
+    if total < 30:
+        return 1.0, 0.0
+    hue_diff = np.abs(hsv_t[..., 0] - hsv_p[..., 0])
+    hue_diff = np.minimum(hue_diff, 180 - hue_diff)
+    sat_diff = np.abs(hsv_t[..., 1] - hsv_p[..., 1])
+    val_diff = np.abs(hsv_t[..., 2] - hsv_p[..., 2])
+    agree = mask & (hue_diff <= 12) & (sat_diff <= 75) & (val_diff <= 90)
+    return float(agree.sum() / total), float(np.median(hue_diff[mask]))
+
 
 class FarmVision:
     def __init__(self, assets, positions=None):
@@ -2080,6 +2126,7 @@ class FarmVision:
 
     def seed_position(self, image, template):
         self.seed_match_adapted = False
+        self.seed_match_core = False
         self.seed_match_evidence = {}
         frame = self.bgr(image)
         tray = self.saved_seedbar(frame)
@@ -2108,6 +2155,16 @@ class FarmVision:
                 hit = locate_template(frame, template, bar, .95, scales, evidence=evidence)
                 self.seed_match_adapted = hit is not None
         if hit is None:
+            # Gate 20K-Hotfix5：原整图模板未命中（雪景/换肤后外圈底框变色）→ 核心花朵本体
+            # 跨主题兜底；要求颜色一致 + 唯一性 margin，命中即首帧锁定，不再盲滑整条作物栏。
+            core_hit = self._seed_core_match(frame, template, bar, scales)
+            if core_hit is not None:
+                score, box, detail = core_hit
+                self.seed_match_core = True
+                self.seed_match_evidence = dict(roi=bar, box=box, score=float(score),
+                                                threshold=SEED_CORE_SCORE_MIN, core_match=True,
+                                                **detail)
+                return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
             candidate_score = evidence.get('score')
             self.seed_match_evidence = dict(roi=bar, threshold=.95, box=evidence.get('box'),
                                             score=float(candidate_score) if candidate_score is not None else None,
@@ -2116,6 +2173,79 @@ class FarmVision:
         score, (left, top, right, bottom) = hit
         self.seed_match_evidence = dict(roi=bar, box=(left, top, right, bottom), score=float(score), threshold=.95)
         return (left + right) // 2, (top + bottom) // 2
+
+    def _seed_core_match(self, frame, template, bar, scales):
+        """Gate 20K-Hotfix5：作物栏核心花朵本体颜色匹配（跨主题兜底）。
+
+        只取模板中心（去 14px 外圈底框/边距）的不透明花冠，在图标行 ROI 内按既有尺度搜索；
+        每处命中先过「高饱和区色相/饱和度一致」严格颜色校验，再要求与次优非重叠候选
+        至少差 SEED_CORE_MARGIN_MIN，宁可不选也绝不选错相近作物。
+        """
+        if not isinstance(template, np.ndarray) or template.ndim != 3:
+            return None
+        height, width = template.shape[:2]
+        inset = SEED_CORE_INSET
+        if height <= 2 * inset + 8 or width <= 2 * inset + 8:
+            return None
+        core = template[inset:height - inset, inset:width - inset]
+        try:
+            left, top, right, bottom = (int(v) for v in bar)
+        except (TypeError, ValueError):
+            return None
+        if left < 0 or top < 0 or right > frame.shape[1] or bottom > frame.shape[0] or right <= left:
+            return None
+        roi = frame[top:bottom, left:right]
+        if not isinstance(roi, np.ndarray) or roi.ndim != 3 or roi.size == 0:
+            return None
+        candidates = list(scales) + [(1., 1.), (.96, .96), (1.04, 1.04), (.92, .92), (1.08, 1.08)]
+        hits = []
+        seen = set()
+        for scale in candidates:
+            factors = scale if isinstance(scale, tuple) else (scale, scale)
+            key = (round(float(factors[0]), 3), round(float(factors[1]), 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                piece = core if key == (1.0, 1.0) else cv2.resize(
+                    core, None, fx=key[0], fy=key[1], interpolation=cv2.INTER_LINEAR)
+            except cv2.error:
+                continue
+            piece_h, piece_w = piece.shape[:2]
+            if piece_h > roi.shape[0] or piece_w > roi.shape[1]:
+                continue
+            try:
+                scores = cv2.matchTemplate(roi, piece, cv2.TM_CCOEFF_NORMED)
+            except cv2.error:
+                continue
+            for _ in range(3):
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                if score < SEED_CORE_SCORE_MIN:
+                    break
+                patch = roi[y:y + piece_h, x:x + piece_w]
+                agree, hue_med = _seed_color_consistency(piece, patch)
+                if agree >= SEED_CORE_COLOR_MIN and hue_med <= SEED_CORE_HUE_MED_MAX:
+                    box = (x + left, y + top, x + left + piece_w, y + top + piece_h)
+                    hits.append((float(score), box, (float(agree), float(hue_med))))
+                scores[max(0, y - piece_h // 2):y + piece_h // 2 + 1,
+                       max(0, x - piece_w // 2):x + piece_w // 2 + 1] = -1
+        if not hits:
+            return None
+        hits.sort(key=lambda item: item[0], reverse=True)
+        best = hits[0]
+        best_cx = (best[1][0] + best[1][2]) / 2.0
+        best_cy = (best[1][1] + best[1][3]) / 2.0
+        for score, box, _color in hits[1:]:
+            cx = (box[0] + box[2]) / 2.0
+            cy = (box[1] + box[3]) / 2.0
+            if (abs(cx - best_cx) <= core.shape[1] * .7
+                    and abs(cy - best_cy) <= core.shape[0] * .7):
+                continue
+            if best[0] - score < SEED_CORE_MARGIN_MIN:
+                return None
+            break
+        return best[0], best[1], dict(color_agreement=round(best[2][0], 3),
+                                       hue_median=round(best[2][1], 2))
 
     def visibly_inconsistent_plants(self, image, plots):
         """Detect clearly different plants; this is a safeguard, not a crop classifier."""
@@ -2168,6 +2298,9 @@ class FarmRunner:
         # Gate 18B：自动采集样本归属用户 + L2/L3 运行态（不跨轮留存）
         self.owner_user_id = int(owner_user_id or 0)
         self._l2_seed_candidate = None
+        # Gate 20K-Hotfix5：L2 刚定位点的局部图标裁片缓存（未翻页复核用，关闭/翻页即清）
+        self._l2_seed_anchor = None
+        self._l2_recheck_logged = False
         self._l2_attempts = 0
         self._l2_vlm_at = 0.0
         self._tray_vlm_at = 0.0
@@ -3517,6 +3650,8 @@ class FarmRunner:
         self.seedbar_model_attempted = False
         self._confirmed_seed = None
         self._l2_seed_candidate = None
+        self._l2_seed_anchor = None
+        self._l2_recheck_logged = False
         self._l2_attempts = 0
         self._l2_vlm_at = 0.0
         self._tray_vlm_at = 0.0
@@ -4995,32 +5130,158 @@ class FarmRunner:
                                  **getattr(self.vision, 'seed_match_evidence', {}))
         return point
 
+    def _seed_icon_patch(self, image, point):
+        """Gate 20K-Hotfix5：按 L2 定位点裁剪 80×90 局部图标裁片（VIRTUAL 坐标）。"""
+        try:
+            frame = self.vision.bgr(image)
+        except Exception:  # noqa: BLE001 - 取帧失败按无缓存处理
+            return None
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+            return None
+        try:
+            cx, cy = int(point[0]), int(point[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        x0, y0 = cx - L2_RECHECK_HALF_W, cy - L2_RECHECK_HALF_H
+        x1, y1 = cx + L2_RECHECK_HALF_W, cy + L2_RECHECK_HALF_H
+        if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
+            return None
+        return frame[y0:y1, x0:x1]
+
+    def _remember_l2_seed_anchor(self, image, candidate):
+        """缓存 L2 定位点的灰度裁片（短时有效；翻页/关闭作物栏/换作物即清空）。"""
+        point = candidate.get('point') if isinstance(candidate, dict) else None
+        patch = self._seed_icon_patch(image, point) if point is not None else None
+        if patch is None or patch.size == 0:
+            self._l2_seed_anchor = None
+            return
+        self._l2_seed_anchor = {
+            'point': (int(point[0]), int(point[1])),
+            'crop': str(candidate.get('crop') or self.crop_name),
+            'at': time.monotonic(),
+            'gray': cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).copy(),
+            'bgr': patch.copy(),
+        }
+
+    def _clear_l2_seed_anchor(self):
+        self._l2_seed_anchor = None
+        self._l2_recheck_logged = False
+
+    def _l2_seed_recheck(self, image):
+        """Gate 20K-Hotfix5：未翻页语义复核 —— 比对当前帧同位置裁片与 L2 缓存裁片。
+
+        4 格分段播种后作物栏仍开着、未滑动、未换作物时，同一位置局部图标的灰度结构
+        与缓存裁片高度一致（选中高亮带来的整体亮度变化对 CCOEFF 归一化不敏感），
+        直接判复核通过；不再调用 locate_seed 撞云端 VLM 120 秒冷却。
+        """
+        anchor = getattr(self, '_l2_seed_anchor', None)
+        candidate = getattr(self, '_l2_seed_candidate', None)
+        if not isinstance(anchor, dict) or not isinstance(candidate, dict):
+            return False
+        cached = anchor.get('gray')
+        if not isinstance(cached, np.ndarray) or cached.size == 0 or cached.ndim != 2:
+            return False
+        if anchor.get('crop') and str(anchor['crop']) != str(candidate.get('crop') or self.crop_name):
+            return False
+        try:
+            if time.monotonic() - float(anchor.get('at', 0.0)) > L2_RECHECK_MAX_AGE:
+                self._clear_l2_seed_anchor()
+                return False
+            point = (int(candidate['point'][0]), int(candidate['point'][1]))
+            anchor_point = (int(anchor['point'][0]), int(anchor['point'][1]))
+        except (KeyError, TypeError, ValueError, IndexError):
+            return False
+        if abs(point[0] - anchor_point[0]) > 2 or abs(point[1] - anchor_point[1]) > 2:
+            return False
+        try:
+            frame = self.vision.bgr(image)
+        except Exception:  # noqa: BLE001 - 取帧失败按复核未通过处理
+            return False
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+            return False
+        height, width = cached.shape[:2]
+        inset = L2_RECHECK_INSET
+        if height <= 2 * inset + 4 or width <= 2 * inset + 4:
+            return False
+        core = cached[inset:height - inset, inset:width - inset]
+        pad = 8
+        x0 = anchor_point[0] - L2_RECHECK_HALF_W + inset - pad
+        y0 = anchor_point[1] - L2_RECHECK_HALF_H + inset - pad
+        x1 = anchor_point[0] + L2_RECHECK_HALF_W - inset + pad
+        y1 = anchor_point[1] + L2_RECHECK_HALF_H - inset + pad
+        if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
+            return False
+        try:
+            area = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+            result = cv2.matchTemplate(area, core, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(result)
+        except cv2.error:
+            return False
+        if float(score) < L2_RECHECK_SCORE_MIN:
+            return False
+        # 形状之外必须颜色一致：防止滑到相邻外形几乎相同的彩色向日葵（灰度结构相似 ~0.87）
+        # 时仅凭灰度误判复核通过；选中态高亮只改明度/轻微饱和度，色相仍一致。
+        left = x0 + int(x)
+        top = y0 + int(y)
+        cached_bgr = anchor.get('bgr')
+        if isinstance(cached_bgr, np.ndarray) and cached_bgr.shape[:2] == (height, width):
+            current_bgr = frame[top:top + core.shape[0], left:left + core.shape[1]]
+            cached_bgr_core = cached_bgr[inset:height - inset, inset:width - inset]
+            if current_bgr.shape != cached_bgr_core.shape:
+                return False
+            agree, hue_med = _seed_color_consistency(cached_bgr_core, current_bgr)
+            if agree < L2_RECHECK_COLOR_MIN or hue_med > L2_RECHECK_HUE_MAX:
+                return False
+        # 命中后刷新缓存裁片（选中态高亮/后续帧以当前外观为基准），翻页后位置改变自然失配
+        current_core = area[int(y):int(y) + core.shape[0], int(x):int(x) + core.shape[1]]
+        borders = (inset, height - inset - current_core.shape[0],
+                   inset, width - inset - current_core.shape[1])
+        anchor['gray'] = cv2.copyMakeBorder(current_core, *borders, cv2.BORDER_REPLICATE)
+        if isinstance(cached_bgr, np.ndarray) and cached_bgr.shape[:2] == (height, width):
+            current_bgr = frame[top:top + core.shape[0], left:left + core.shape[1]]
+            anchor['bgr'] = cv2.copyMakeBorder(current_bgr, *borders, cv2.BORDER_REPLICATE)
+        anchor['at'] = time.monotonic()
+        self._l2_recheck_score = round(float(score), 3)
+        return True
+
     def confirm_seed(self, image):
-        if self.vision.seedbar_visible(image):
-            pos = self.selected_seed(image)
-            if pos is not None:
-                return pos
-            # Gate 18B：L1 模板尚未就绪（本轮由 L2 定位）时，用同一次语义定位做
-            # 「预选态复核」——新截图上必须仍能在同一位置找到该作物，才允许播种。
-            candidate = getattr(self, '_l2_seed_candidate', None)
-            if candidate is None:
-                return None
-            try:
-                from ..services import sample_autolearn as _learn
-            except Exception:  # noqa: BLE001
-                return None
-            fresh = _learn.locate_seed(self, image, self.crop_name, log=self.log)
-            if fresh is None:
-                self.log('语义复核未在新截图再次定位到目标作物，本轮不播种。')
-                return None
-            if any(abs(a - b) > 8 for a, b in zip(fresh['point'], candidate['point'])):
-                self.log('语义复核位置与首次定位不一致（>8 像素），本轮不播种。')
-                return None
-            candidate.update(point=fresh['point'], box=fresh['box'],
-                             source=fresh.get('source') or candidate.get('source'),
-                             text=fresh.get('text') or candidate.get('text') or '')
-            return fresh['point']
-        return None
+        if not self.vision.seedbar_visible(image):
+            self._clear_l2_seed_anchor()
+            return None
+        pos = self.selected_seed(image)
+        if pos is not None:
+            self._clear_l2_seed_anchor()
+            return pos
+        # Gate 18B：L1 模板尚未就绪（本轮由 L2 定位）时，用同一次语义定位做
+        # 「预选态复核」——新截图上必须仍能在同一位置找到该作物，才允许播种。
+        candidate = getattr(self, '_l2_seed_candidate', None)
+        if candidate is None:
+            return None
+        # Gate 20K-Hotfix5：4 格分段播种后未翻页语义复核 —— 局部图标裁片缓存仍与新截图
+        # 同位置高度一致即判复核通过；不再重复调 locate_seed 撞 120 秒 VLM 冷却误报未定位。
+        if self._l2_seed_recheck(image):
+            if not getattr(self, '_l2_recheck_logged', False):
+                self._l2_recheck_logged = True
+                self.log(f'语义复核命中 L2 局部裁片缓存（灰度相似度 '
+                         f'{getattr(self, "_l2_recheck_score", 0):.2f}，未翻页），'
+                         f'沿用定位 {candidate["point"]}。')
+            return candidate['point']
+        try:
+            from ..services import sample_autolearn as _learn
+        except Exception:  # noqa: BLE001
+            return None
+        fresh = _learn.locate_seed(self, image, self.crop_name, log=self.log)
+        if fresh is None:
+            self.log('语义复核未在新截图再次定位到目标作物，本轮不播种。')
+            return None
+        if any(abs(a - b) > 8 for a, b in zip(fresh['point'], candidate['point'])):
+            self.log('语义复核位置与首次定位不一致（>8 像素），本轮不播种。')
+            return None
+        candidate.update(point=fresh['point'], box=fresh['box'],
+                         source=fresh.get('source') or candidate.get('source'),
+                         text=fresh.get('text') or candidate.get('text') or '')
+        self._remember_l2_seed_anchor(image, candidate)
+        return fresh['point']
 
     def crop_position(self, image):
         # Search the current page first, then both directions. Never guess an icon.
@@ -5029,6 +5290,8 @@ class FarmRunner:
         # Gate 18B：每轮重开 L2 语义兜底预算与候选（避免上一轮残留）
         self._l2_attempts = 0
         self._l2_seed_candidate = None
+        self._l2_seed_anchor = None
+        self._l2_recheck_logged = False
         scanned = 0
         # Gate 19A-Hotfix：沿用原版「当前页 → 单向 → 反向」的滑动方向与坐标（17D 起已验证稳定），
         # 只在图标滚动带连续 2 次滑动无变化（MAD ≤ 阈值）时提前结束本方向；
@@ -5121,6 +5384,9 @@ class FarmRunner:
             self.log(f'L2 语义兜底未定位到『{self.crop_name}』（OCR 与云端视觉模型均未命中）。')
             return None
         _learn.selection_track(self, candidate)
+        # Gate 20K-Hotfix5：记住 VLM/OCR 定位点的图标局部裁片，后续分段播种复核免重复调 VLM
+        self._remember_l2_seed_anchor(image, candidate)
+        self._l2_recheck_logged = False
         how = 'OCR 找字' if candidate.get('source') == 'ocr' else '云端视觉模型'
         detail = f"（识别到『{candidate.get('text')}』）" if candidate.get('text') else ''
         self.log(f'模板匹配未命中，已用{how}语义兜底定位作物栏『{self.crop_name}』{detail}；'
@@ -6812,6 +7078,7 @@ class FarmRunner:
                 except Exception as exc:  # noqa: BLE001 - 采集失败不影响本轮播种结果
                     self.log(f'自动采集入库失败（忽略）：{type(exc).__name__}: {exc}')
             self._l2_seed_candidate = None
+            self._l2_seed_anchor = None
             self.finish_countdown(image)
         self.clear_newly_expanded_cells()
         self.log(f'本轮结束：收获触摸 {harvested} 次，播种触摸 {planted} 次；结果按同批次抽查。')

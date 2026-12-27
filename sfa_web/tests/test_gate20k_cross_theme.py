@@ -885,3 +885,218 @@ def test_snow_garden_orders_rejects_non_garden_frame(monkeypatch):
     frame[1990:2844, 756:1260] = bg
     monkeypatch.setattr(vision, "panel", lambda fr: None)  # 跳过 15s 面板全屏扫描
     assert vision.home_layout(frame) is None
+
+
+# ================================================================ 8) Gate 20K-Hotfix5：作物栏 L1 核心兜底 / L2 裁片复核 / 停止透传
+def _icon_rgb(name):
+    with Image.open(ASSETS / f"{name}.png") as source:
+        return np.asarray(source.convert("RGB"))
+
+
+def _icon_bgr(name):
+    return cv2.cvtColor(_icon_rgb(name), cv2.COLOR_RGB2BGR)
+
+
+def _icon_fg_mask(icon_rgb):
+    """去绿色底板：以四角底色为背景，只保留不透明花冠/叶片前景（模拟雪景主题图标渲染）。"""
+    corners = np.concatenate([icon_rgb[:8, :8].reshape(-1, 3), icon_rgb[:8, -8:].reshape(-1, 3),
+                              icon_rgb[-8:, :8].reshape(-1, 3), icon_rgb[-8:, -8:].reshape(-1, 3)])
+    background = np.median(corners, axis=0)
+    distance = np.linalg.norm(icon_rgb.astype(np.float32) - background, axis=2)
+    mask = (distance > 38).astype(np.uint8) * 255
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+
+def _snow_seedbar_frame(icons, centers):
+    """合成雪景半透明作物栏帧：冷白雪底 + 浅灰条 + 亮边框线，图标去底板后贴入。"""
+    frame = np.empty((1920, 852, 3), np.uint8)
+    frame[:, :] = (240, 228, 238)                       # RGB 雪景底
+    frame[1620:1801, 95:756] = (206, 200, 205)          # 半透明灰底作物栏
+    frame[1620:1624, 100:751] = (250, 250, 250)         # 上亮边线（供 _locate_seedbar）
+    frame[1797:1801, 100:751] = (250, 250, 250)         # 下亮边线
+    out = frame.copy()
+    for icon, (cx, cy) in zip(icons, centers, strict=True):
+        mask = _icon_fg_mask(icon).astype(np.float32) / 255.0
+        height, width = icon.shape[:2]
+        x0, y0 = cx - width // 2, cy - height // 2
+        for channel in range(3):
+            out[y0:y0 + height, x0:x0 + width, channel] = (
+                icon[..., channel] * mask
+                + out[y0:y0 + height, x0:x0 + width, channel] * (1 - mask)).astype(np.uint8)
+    return Image.fromarray(out)
+
+
+def test_snow_seedbar_l1_core_match_first_frame_not_swipe(env):
+    """雪景作物栏：整图模板失配（<0.95），核心花朵本体首帧直中黄色向日葵，不盲滑。"""
+    yellow, rainbow, pink, white = (_icon_rgb(n) for n in
+                                    ("yellow", "rainbow", "pink_chuxin", "white_chuxin"))
+    centers = [(158, 1664), (318, 1664), (478, 1664), (638, 1664)]
+    frame = _snow_seedbar_frame([yellow, rainbow, pink, white], centers)
+    vision = farm_mod.FarmVision(ASSETS)
+    bgr_frame = vision.bgr(frame)
+    bar = vision._locate_seedbar(bgr_frame)[1]
+    assert bar is not None
+    full_roi = bgr_frame[bar[1]:bar[3], bar[0]:bar[2]]
+    full_score = float(cv2.matchTemplate(full_roi, _icon_bgr("yellow"), cv2.TM_CCOEFF_NORMED).max())
+    assert full_score < .95, f"合成雪景整图模板应失配：{full_score:.3f}"
+
+    point = vision.seed_position(frame, _icon_bgr("yellow"))
+    assert point is not None, vision.seed_match_evidence
+    assert abs(point[0] - 158) <= 2 and abs(point[1] - 1664) <= 2, point
+    evidence = vision.seed_match_evidence
+    assert vision.seed_match_core is True and evidence.get("core_match") is True, evidence
+    assert evidence["score"] >= .88 and evidence["color_agreement"] >= .82, evidence
+    assert evidence["hue_median"] <= 10, evidence
+
+
+def test_snow_seedbar_l1_core_rejects_distractors_and_duplicates(env):
+    """相似干扰花朵（彩色向日葵）与同分重复图标：颜色一致/margin 拦截，绝不误选。"""
+    rainbow, pink, white = (_icon_rgb(n) for n in ("rainbow", "pink_chuxin", "white_chuxin"))
+    centers = [(158, 1664), (318, 1664), (478, 1664), (638, 1664)]
+    # 1) 只有彩色向日葵/粉花/白花（无黄色向日葵）：结构相似也不得误命中
+    frame = _snow_seedbar_frame([rainbow, pink, white, pink], centers)
+    vision = farm_mod.FarmVision(ASSETS)
+    assert vision.seed_position(frame, _icon_bgr("yellow")) is None, vision.seed_match_evidence
+    # 2) 两个完全相同的黄色向日葵（并列最高分，无唯一性 margin）→ 拒绝而不乱选
+    yellow = _icon_rgb("yellow")
+    dup = _snow_seedbar_frame([yellow, yellow, pink, white], centers)
+    vision2 = farm_mod.FarmVision(ASSETS)
+    assert vision2.seed_position(dup, _icon_bgr("yellow")) is None, vision2.seed_match_evidence
+
+
+def _l2_patch_frame(icon_bgr, point):
+    frame = np.full((1920, 852, 3), (240, 230, 242), np.uint8)
+    height, width = icon_bgr.shape[:2]
+    x0, y0 = point[0] - width // 2, point[1] - height // 2
+    frame[y0:y0 + height, x0:x0 + width] = icon_bgr
+    return frame
+
+
+def test_l2_semantic_recheck_uses_patch_cache_without_vlm_cooldown(env, monkeypatch):
+    """L2 VLM 定位后 5 秒内冷却期：未翻页分段复核命中局部裁片缓存，不再撞冷却失败。"""
+    point = (238, 1664)
+    yellow = _icon_bgr("yellow")
+    hsv = cv2.cvtColor(yellow, cv2.COLOR_BGR2HSV).astype(np.int16)
+    hsv[..., 1] = np.clip(hsv[..., 1] * .82, 0, 255)      # 选中态高亮：偏亮、饱和度略降
+    hsv[..., 2] = np.clip(hsv[..., 2] * 1.06, 0, 255)
+    selected = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+    frames = {
+        "first": _l2_patch_frame(yellow, point),
+        "selected": _l2_patch_frame(selected, point),
+        "scrolled": _l2_patch_frame(_icon_bgr("rainbow"), point),
+    }
+    visibility = {"first": True, "selected": True, "scrolled": True}
+    images = {idx: object() for idx in frames}
+    by_id = {id(images[idx]): frames[idx] for idx in frames}
+    vis_by_id = {id(images[idx]): visibility[idx] for idx in frames}
+
+    runner = farm_mod.FarmRunner.__new__(farm_mod.FarmRunner)
+    logs: list[str] = []
+    runner.log = logs.append
+    runner.crop_name = "黄色向日葵"
+    runner.seed_template = None
+    runner.seed_template_path = ""
+    runner.device_seed = (None, None, None)
+    runner._l2_attempts = 0
+    runner._l2_seed_candidate = None
+    runner._l2_seed_anchor = None
+    runner._l2_recheck_logged = False
+    runner.vision = SimpleNamespace(
+        bgr=lambda image: by_id[id(image)],
+        seedbar_visible=lambda image: vis_by_id[id(image)],
+    )
+    calls: list[str] = []
+
+    def fake_locate(runner_, image, crop_name, log=None):
+        calls.append(crop_name)
+        if len(calls) == 1:
+            return {"crop": crop_name, "point": point,
+                    "box": (point[0] - 40, point[1] - 45, point[0] + 40, point[1] + 45),
+                    "source": "vlm", "text": "", "similarity": 0.0}
+        return None  # 模拟冷却期 VLM 无法再定位
+
+    monkeypatch.setattr(sample_autolearn, "locate_seed", fake_locate)
+    assert runner.semantic_seed_position(images["first"]) == point
+    assert calls == ["黄色向日葵"] and runner._l2_seed_anchor is not None
+    # 4 格播种后（冷却 113 秒内）未翻页复核：命中局部裁片缓存，不再调 locate_seed
+    assert runner.confirm_seed(images["selected"]) == point
+    assert calls == ["黄色向日葵"], f"冷却期不得重复触发 locate_seed：{calls}"
+    assert any("局部裁片缓存" in line and "未翻页" in line for line in logs), logs
+    # 相邻同形不同色图标（彩色向日葵）出现：颜色一致拦截 → 回落 locate_seed（冷却失败）→ 拒播
+    assert runner.confirm_seed(images["scrolled"]) is None
+    assert len(calls) == 2
+    assert any("语义复核未在新截图再次定位到目标作物" in line for line in logs), logs
+    # 作物栏关闭 → 清理缓存，之后不再命中
+    vis_by_id[id(images["selected"])] = False
+    assert runner.confirm_seed(images["selected"]) is None
+    assert runner._l2_seed_anchor is None
+    assert len(calls) == 2
+
+
+def test_blueprint_engine_propagates_stop_signals_and_skips_refill(env, monkeypatch):
+    """蓝图引擎定位作物遇到 FarmStopped / InterruptedError 必须立刻上抛，绝不吞掉再跑顺势补种。"""
+    layout = BoardLayout(515.0, 1050.0, 90.0, 42.0)
+    logs: list[str] = []
+    stopped = farm_mod.FarmStopped("已暂停。")
+    interrupted = InterruptedError("任务已停止")
+
+    class _StopRunner:
+        def __init__(self, exc):
+            self.exc = exc
+            self.phase = "inspect"
+            self.log = logs.append
+            self.vision = SimpleNamespace(bgr=lambda image: np.zeros((1920, 852, 3), np.uint8),
+                                          seedbar_visible=lambda image: True,
+                                          overlay_scores=lambda image: (None, 1.0))
+
+        def confirm_seed(self, image):
+            raise self.exc
+
+        def crop_position(self, image):
+            raise self.exc
+
+    for exc in (stopped, interrupted):
+        engine = be.BlueprintEngine(_StopRunner(exc), clock=lambda: NOW)
+        image = Image.new("RGB", (852, 1920), (20, 30, 40))
+        with pytest.raises(type(exc)):
+            engine._seed_position(image)
+        with pytest.raises(type(exc)):
+            engine._seedbar_still_open(image)
+        assert not any("定位目标作物失败" in line for line in logs), logs
+
+    class _BatchStopRunner:
+        phase = "sow"
+        log = staticmethod(logs.append)
+
+        def click_batch(self, *args, **kwargs):
+            raise stopped
+
+    engine = be.BlueprintEngine(_BatchStopRunner(), clock=lambda: NOW)
+    with pytest.raises(farm_mod.FarmStopped):
+        engine._sow_until_panel_closes((158, 1664), 20, 20, burst_taps=0, capacity=20)
+
+    # 暂停发生在 sow_empty 定位阶段：run_cycle 立即中断，不再空跑顺势补种 1/2、2/2 轮
+    cells = []
+    for index in range(24):
+        row, col = divmod(index, 4)
+        cells.append(be.BlueprintCell(index=index, row=row, col=col, center=layout.point(row, col),
+                                      state="empty" if row < 5 else "locked",
+                                      group_id=1 if row < 5 else 0))
+    blueprint = be.Blueprint(cells=cells, identity="stop-test", updated_at=NOW, source="local")
+    logs.clear()
+    engine = be.BlueprintEngine(_StopRunner(stopped), clock=lambda: NOW)
+    monkeypatch.setattr(be, "perceive_blueprint", lambda *a, **k: (blueprint, "local", 1.0))
+
+    def _probe(image, blueprint_, *args, **kwargs):
+        engine._seedbar_retained = True
+        return image
+
+    engine._probe_largest_crown_for_harvest = _probe
+
+    def _sow_stopped(image, blueprint_, **kwargs):
+        raise farm_mod.FarmStopped("已暂停。")
+
+    engine.sow_empty = _sow_stopped
+    with pytest.raises(farm_mod.FarmStopped):
+        engine.run_cycle(Image.new("RGB", (852, 1920), (20, 30, 40)))
+    assert not any("顺势补种" in line for line in logs), logs
