@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -446,6 +446,16 @@ CREATE TABLE IF NOT EXISTS ui_theme_assets (
     enabled         INTEGER NOT NULL DEFAULT 1,
     updated_at      INTEGER NOT NULL,
     UNIQUE(theme_id, control_key)
+);
+-- Gate 21E v21：用户智能种植策略（默认 single_crop 100% 兼容单一作物循环）
+CREATE TABLE IF NOT EXISTS user_planting_policy (
+    user_id            INTEGER PRIMARY KEY,
+    mode               TEXT    NOT NULL DEFAULT 'single_crop',
+    day_start          TEXT    NOT NULL DEFAULT '08:30',
+    day_end            TEXT    NOT NULL DEFAULT '22:00',
+    day_min_minutes    INTEGER NOT NULL DEFAULT 120,
+    custom_plan_json   TEXT    NOT NULL DEFAULT '{}',
+    updated_at         INTEGER NOT NULL
 );
 """
 

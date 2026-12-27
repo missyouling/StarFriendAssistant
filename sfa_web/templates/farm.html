@@ -118,6 +118,82 @@
     </div>
   </section>
 
+  {# Gate 21E：智能种植策略与拼积木配田（所有登录用户可见） #}
+  <section class="panel strategy-panel" id="strategyCard" aria-labelledby="strategyTitle">
+    <div class="panel-head">
+      <h2 id="strategyTitle">种植策略</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="strategyBadge">读取中…</span>
+    </div>
+    <div class="panel-body strategy-body">
+      <div class="strategy-seg" id="strategyModeSeg" role="tablist" aria-label="种植策略模式">
+        <button class="strategy-seg-btn on" type="button" role="tab" aria-selected="true"
+                data-strategy-mode="single_crop" id="strategyModeSingle">单作物循环</button>
+        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
+                data-strategy-mode="day_night" id="strategyModeDay">昼夜分时</button>
+        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
+                data-strategy-mode="fast_leveling" id="strategyModeFast">极速冲级</button>
+        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
+                data-strategy-mode="custom_blocks" id="strategyModeCustom">拼积木配田</button>
+      </div>
+      <p class="hint strategy-summary" id="strategySummary" role="status" aria-live="polite">正在读取种植策略…</p>
+
+      <div class="strategy-pane" id="strategyPaneSingle">
+        <p class="hint strategy-note">沿用上方「循环作物」与成熟时间设置，全部已解锁空地按单一作物顺序补种；默认策略与旧版行为 100% 一致。</p>
+      </div>
+
+      <div class="strategy-pane" id="strategyPaneDayNight" hidden>
+        <div class="strategy-day-grid">
+          <label class="strategy-field" for="strategyDayStart">
+            <span>白天开始（HH:MM）</span>
+            <input id="strategyDayStart" type="text" inputmode="numeric" maxlength="5"
+                   class="mono" autocomplete="off" spellcheck="false" placeholder="08:30">
+          </label>
+          <label class="strategy-field" for="strategyDayEnd">
+            <span>白天结束（HH:MM）</span>
+            <input id="strategyDayEnd" type="text" inputmode="numeric" maxlength="5"
+                   class="mono" autocomplete="off" spellcheck="false" placeholder="22:00">
+          </label>
+          <label class="strategy-field" for="strategyDayMin">
+            <span>白天最短成熟时长</span>
+            <select id="strategyDayMin">
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
+              <option value="120" selected>120 分钟</option>
+              <option value="180">180 分钟</option>
+              <option value="240">240 分钟</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint strategy-day-phase" id="strategyDayPhase" role="status" aria-live="polite">—</p>
+        <p class="hint strategy-note">支持跨午夜（如 22:00 ~ 08:30）；白天只种满足最短成熟时长的长周期作物，夜间自动切换全量极速冲级。</p>
+      </div>
+
+      <div class="strategy-pane" id="strategyPaneFast" hidden>
+        <div class="strategy-fast-rank" id="strategyFastRank" role="list" aria-label="极速冲级推荐顺位前 3 名"></div>
+        <p class="hint strategy-note">按「升下一阶总耗时」排序并扣除正在生长中的同种花（防溢出配额），满阶后顺延下一位。</p>
+      </div>
+
+      <div class="strategy-pane" id="strategyPaneCustom" hidden>
+        <div class="strategy-brush" id="strategyBrushBar" role="group" aria-label="花种画笔栏"></div>
+        <div class="strategy-board-wrap">
+          <div class="strategy-board" id="strategyBoard" role="list" aria-label="1 到 24 号地块拼积木画板"></div>
+        </div>
+        <div class="strategy-board-actions">
+          <button class="btn ghost sm" type="button" id="strategyFillAll">用当前画笔一键填满</button>
+          <button class="btn ghost sm" type="button" id="strategyClearPlan">清空方案</button>
+          <span class="hint" id="strategyPaintHint" role="status" aria-live="polite"></span>
+        </div>
+        <p class="hint strategy-note">1 号在右上、24 号在左下；点击已解锁地块涂上当前画笔花种，未解锁格锁定不可涂；保存后下一轮按块独立续种。</p>
+      </div>
+
+      <div class="strategy-save-row">
+        <button class="btn primary" type="button" id="strategySave">保存策略</button>
+        <span class="hint" id="strategySaveHint" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+
   {# 区块 3：运行选项（7 项 Toggle Switch） #}
   <section class="panel">
     <div class="panel-head">

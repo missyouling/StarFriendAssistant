@@ -827,6 +827,9 @@ class BlueprintEngine:
         self._twin_active = False
         self._twin_rows: list[twin_scheduler.PlotTwin] = []
         self._twin_plan: twin_scheduler.PlotActionPlan | None = None
+        # Gate 21E：智能种植策略决策（single_crop / day_night / fast_leveling / custom_blocks）
+        self._strategy_plan: dict[int, str] = {}
+        self._strategy_decision: Any = None
 
     # ---------------------------------------------------------------- 工具
     def _now(self) -> float:
@@ -963,6 +966,8 @@ class BlueprintEngine:
         self._twin_active = False
         self._twin_rows = []
         self._twin_plan = None
+        self._strategy_plan = {}
+        self._strategy_decision = None
         # Gate 21C：台账完整（1~24 号地块状态全部确定）时走数字孪生驱动调度；
         # 否则沿用原视觉流水线并在收尾将观测结果 bootstrap 回写台账。
         if self._twin_cycle(image, now):
@@ -1035,6 +1040,8 @@ class BlueprintEngine:
         self._twin_active = True
         self._twin_rows = rows
         layout = resolve_layout(self.runner, image)
+        # Gate 21E：进入数字孪生收种前先按用户策略（昼夜/极速冲级/拼积木）规划本盘选种
+        self._plan_strategy_for_rows(rows, now)
         # Gate 21D：收获/补种前在净帧上自动采集三阶段真值候选（异常隔离）
         self._auto_capture_twin_samples(image, now, layout=layout, rows=rows)
         try:
@@ -1042,6 +1049,38 @@ class BlueprintEngine:
         finally:
             self._twin_active = False
         return True
+
+    def _plan_strategy_for_rows(self, rows: list[twin_scheduler.PlotTwin], now: float,
+                                *, announce: bool = True) -> None:
+        """Gate 21E：读取 user_planting_policy 并生成当前空地的作物分配计划。"""
+        uid = self._twin_uid or self._twin_uid_of(self.runner)
+        if uid <= 0:
+            self._strategy_plan = {}
+            self._strategy_decision = None
+            return
+        try:
+            from ..services import planting_policy
+
+            fallback = self._default_twin_crop_code()
+            decision = planting_policy.decision_for_cycle(
+                uid, fallback, plots=rows, now=now)
+        except Exception as exc:  # noqa: BLE001 - 策略服务异常回退单作物兜底
+            _reraise_if_stopped(exc)
+            self._strategy_plan = {}
+            self._strategy_decision = None
+            if announce:
+                self._say(f"[蓝图引擎] 策略规划回退单作物：{type(exc).__name__}: {exc}")
+            return
+        self._strategy_decision = decision
+        self._strategy_plan = dict(decision.plot_crop_plan)
+        if announce:
+            self._say(f"[蓝图引擎] 策略规划（{decision.active_phase}）：{decision.summary_text}")
+
+    def _effective_twin_crop_plan(self) -> dict[int, str]:
+        """策略计划 + runner 运行期显式覆盖（Gate 21C 测试/扩展接口）合并。"""
+        merged = dict(getattr(self, "_strategy_plan", {}) or {})
+        merged.update(self._twin_crop_plan())
+        return merged
 
     def _auto_capture_twin_samples(self, image: Any, now: float, *,
                                    layout: Any = None,
@@ -1175,7 +1214,7 @@ class BlueprintEngine:
                         layout: Any, now: float) -> None:
         from ..services import digital_twin
         uid = self._twin_uid
-        crop_plan = self._twin_crop_plan()
+        crop_plan = self._effective_twin_crop_plan()
         default_code = self._default_twin_crop_code()
         plan = self._plan_twin(rows, now, crop_plan, default_code)
         self._twin_plan = plan
@@ -1189,7 +1228,11 @@ class BlueprintEngine:
             fresh_rows = digital_twin.plot_twins(uid)
         except Exception:  # noqa: BLE001 - 回读失败沿用本轮内存行
             fresh_rows = rows
-        fresh_plan = self._plan_twin(fresh_rows, self._now(), crop_plan, default_code)
+        fresh_now = self._now()
+        # 收获后空地集合变化：按最新台账重新计算策略配额（静默，不重复刷策略日志）
+        self._plan_strategy_for_rows(fresh_rows, fresh_now, announce=False)
+        crop_plan = self._effective_twin_crop_plan()
+        fresh_plan = self._plan_twin(fresh_rows, fresh_now, crop_plan, default_code)
         self._twin_plan = fresh_plan
         if (fresh_plan.empty_plots and not self._harvest_panel_open
                 and not self._clicks_unresponsive):

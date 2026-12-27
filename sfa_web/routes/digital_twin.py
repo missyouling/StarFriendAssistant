@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .. import db, security
 from ..farm_core import plot_numbering
-from ..services import digital_twin
+from ..services import digital_twin, planting_policy
 from . import deps
 from .v1 import fail, ok
 
@@ -47,6 +47,17 @@ class PlotPatchIn(BaseModel):
     mature_at: Any = None
     data_source: Any = None
     last_verified_at: Any = None
+
+
+class PlantingPolicyIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    mode: Any = None
+    day_start: Any = None
+    day_end: Any = None
+    day_min_minutes: Any = None
+    custom_plan: Any = None
+    custom_plan_json: Any = None
 
 
 def _numbering_meta() -> dict[str, Any]:
@@ -180,3 +191,61 @@ async def my_plots(request: Request) -> JSONResponse:
     user = deps.require_user(request)
     board = digital_twin.plot_board(int(user["id"]))
     return ok(**board)
+
+
+# ================================================================ Gate 21E：用户智能种植策略
+@orders_router.get("/crops/{crop_code}/icon")
+async def my_crop_icon(request: Request, crop_code: str) -> Response:
+    """登录用户可读的作物缩略图（拼积木画笔栏使用）。"""
+    deps.require_user(request)
+    try:
+        payload, mime = digital_twin.serve_crop_icon(crop_code)
+    except FileNotFoundError as exc:
+        return JSONResponse({"ok": False, "msg": str(exc)}, status_code=404)
+    return Response(content=payload, media_type=mime,
+                    headers={"Cache-Control": "private, max-age=3600"})
+
+
+@orders_router.get("/policy")
+async def get_planting_policy(request: Request) -> JSONResponse:
+    user = deps.require_user(request)
+    try:
+        state = planting_policy.policy_state(int(user["id"]))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    return ok(**state)
+
+
+@orders_router.put("/policy")
+async def update_planting_policy(request: Request, body: PlantingPolicyIn) -> JSONResponse:
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        planting_policy.update_policy(int(user["id"]), fields)
+        state = planting_policy.policy_state(int(user["id"]))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    saved = state.get("policy") or {}
+    db.audit("digital_twin.planting_policy.update", actor_type="user",
+             actor_id=int(user["id"]), target=str(user["id"]),
+             detail=f"mode={saved.get('mode')}",
+             ip=security.client_ip(request))
+    return ok(**state)
+
+
+@orders_router.post("/policy/preview")
+async def preview_planting_policy(request: Request, body: PlantingPolicyIn) -> JSONResponse:
+    user = deps.require_user(request)
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        state = planting_policy.preview_policy_state(int(user["id"]), fields)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    return ok(**state)

@@ -1,0 +1,410 @@
+"""Gate 21E：用户智能种植策略配置服务层（DB CRUD + 实时预览）。
+
+存储于 SQLite v21 `user_planting_policy`（每用户一行，默认 single_crop）；
+算法完全委托 `farm_core.planting_strategy`，本模块只做校验、持久化与视图拼装。
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from .. import db
+from ..farm_core import planting_strategy
+
+PLANTING_MODES = planting_strategy.PLANTING_MODES
+MODE_LABELS = planting_strategy.MODE_LABELS
+DAY_MIN_MINUTES_CHOICES = planting_strategy.DAY_MIN_MINUTES_CHOICES
+DEFAULT_POLICY = {
+    "mode": "single_crop",
+    "day_start": planting_strategy.DEFAULT_DAY_START,
+    "day_end": planting_strategy.DEFAULT_DAY_END,
+    "day_min_minutes": planting_strategy.DEFAULT_DAY_MIN_MINUTES,
+    "custom_plan": {},
+}
+
+
+def _now() -> int:
+    return db.now()
+
+
+def _require_user(user_id: int) -> int:
+    if isinstance(user_id, bool):
+        raise ValueError("用户 ID 必须是正整数")
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("用户 ID 必须是正整数") from exc
+    if uid <= 0:
+        raise ValueError("用户 ID 必须是正整数")
+    if db.q1("SELECT id FROM users WHERE id = ?", (uid,)) is None:
+        raise LookupError("用户不存在")
+    return uid
+
+
+def _safe_plan(raw: Any) -> dict[str, str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            raw = {}
+    if not isinstance(raw, dict):
+        return {}
+    plan: dict[str, str] = {}
+    for key, value in raw.items():
+        try:
+            number = int(str(key).strip())
+        except (TypeError, ValueError):
+            continue
+        code = str(value or "").strip().upper()
+        if 1 <= number <= 24 and code:
+            plan[str(number)] = code
+    return {str(number): plan[str(number)] for number in sorted(int(k) for k in plan)}
+
+
+def _policy_dict(row: dict[str, Any]) -> dict[str, Any]:
+    mode = str(row.get("mode") or "single_crop").strip()
+    if mode not in PLANTING_MODES:
+        mode = "single_crop"
+    day_min = int(row.get("day_min_minutes") or 120)
+    if day_min not in DAY_MIN_MINUTES_CHOICES:
+        day_min = 120
+    plan = _safe_plan(row.get("custom_plan_json"))
+    return {
+        "user_id": int(row["user_id"]),
+        "mode": mode,
+        "mode_label": MODE_LABELS.get(mode, mode),
+        "day_start": str(row.get("day_start") or "08:30"),
+        "day_end": str(row.get("day_end") or "22:00"),
+        "day_min_minutes": day_min,
+        "custom_plan": plan,
+        "custom_plan_json": json.dumps(plan, ensure_ascii=False),
+        "updated_at": int(row.get("updated_at") or 0),
+    }
+
+
+def get_policy(user_id: int) -> dict[str, Any]:
+    uid = _require_user(user_id)
+    row = db.q1("SELECT * FROM user_planting_policy WHERE user_id = ?", (uid,))
+    if row is None:
+        db.ex(
+            "INSERT OR IGNORE INTO user_planting_policy(user_id, mode, day_start,"
+            " day_end, day_min_minutes, custom_plan_json, updated_at)"
+            " VALUES (?, 'single_crop', '08:30', '22:00', 120, '{}', ?)",
+            (uid, _now()),
+        )
+        row = db.q1("SELECT * FROM user_planting_policy WHERE user_id = ?", (uid,))
+    if row is None:
+        return _policy_dict({
+            "user_id": uid, "mode": "single_crop", "day_start": "08:30",
+            "day_end": "22:00", "day_min_minutes": 120,
+            "custom_plan_json": "{}", "updated_at": 0,
+        })
+    return _policy_dict(row)
+
+
+def _validate_time(value: Any, label: str) -> str:
+    minutes = planting_strategy.parse_hhmm(value, label)
+    return planting_strategy.format_hhmm(minutes)
+
+
+def _normalize_custom_plan(raw: Any) -> dict[str, str]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            decoded = json.loads(text)
+        except ValueError as exc:
+            raise ValueError("自定义配田方案必须是合法 JSON 对象") from exc
+        raw = decoded
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("自定义配田方案必须是对象（格号 → 作物编码）")
+    valid_codes = {
+        str(row["crop_code"]).strip().upper()
+        for row in db.q("SELECT crop_code FROM crop_catalog")
+    }
+    plan: dict[str, str] = {}
+    for key, value in raw.items():
+        if isinstance(key, bool):
+            raise ValueError("自定义配田格号必须是 1~24 的整数")
+        key_text = str(key).strip()
+        if not key_text.isdigit():
+            raise ValueError("自定义配田格号必须是 1~24 的整数")
+        number = int(key_text)
+        if not 1 <= number <= 24:
+            raise ValueError("自定义配田格号必须在 1~24 之间")
+        if value is None or str(value).strip() == "":
+            continue
+        code = str(value).strip().upper()
+        if code not in valid_codes:
+            raise ValueError(f"作物编码不存在：{code}")
+        plan[str(number)] = code
+    return {str(number): plan[str(number)] for number in sorted(int(k) for k in plan)}
+
+
+def _merge_policy(current: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(fields, dict):
+        raise ValueError("策略配置必须是对象")
+    allowed = {"mode", "day_start", "day_end", "day_min_minutes",
+               "custom_plan", "custom_plan_json"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"不支持的策略字段：{', '.join(sorted(unknown))}")
+    merged = {
+        "user_id": int(current["user_id"]),
+        "mode": str(current.get("mode") or "single_crop"),
+        "day_start": str(current.get("day_start") or "08:30"),
+        "day_end": str(current.get("day_end") or "22:00"),
+        "day_min_minutes": int(current.get("day_min_minutes") or 120),
+        "custom_plan": dict(current.get("custom_plan") or {}),
+        "updated_at": int(current.get("updated_at") or 0),
+    }
+    if "mode" in fields:
+        mode = str(fields["mode"] or "").strip()
+        if mode not in PLANTING_MODES:
+            raise ValueError(f"策略模式只能是 {' / '.join(PLANTING_MODES)}")
+        merged["mode"] = mode
+    if "day_start" in fields:
+        merged["day_start"] = _validate_time(fields["day_start"], "白天开始时间")
+    if "day_end" in fields:
+        merged["day_end"] = _validate_time(fields["day_end"], "白天结束时间")
+    if "day_min_minutes" in fields:
+        raw = fields["day_min_minutes"]
+        if isinstance(raw, bool):
+            raise ValueError("白天最短成熟时长必须是整数")
+        try:
+            if isinstance(raw, float) and not raw.is_integer():
+                raise ValueError
+            value = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("白天最短成熟时长必须是整数") from exc
+        if value not in DAY_MIN_MINUTES_CHOICES:
+            raise ValueError("白天最短成熟时长只能是 30 / 60 / 120 / 180 / 240 分钟")
+        merged["day_min_minutes"] = value
+    if "custom_plan" in fields or "custom_plan_json" in fields:
+        raw = fields.get("custom_plan", fields.get("custom_plan_json"))
+        merged["custom_plan"] = _normalize_custom_plan(raw)
+    return merged
+
+
+def update_policy(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
+    uid = _require_user(user_id)
+    current = get_policy(uid)
+    merged = _merge_policy(current, fields)
+    changed_keys = [key for key in ("mode", "day_start", "day_end",
+                                    "day_min_minutes", "custom_plan")
+                    if merged[key] != current.get(key)]
+    if not changed_keys:
+        return get_policy(uid)
+    now = _now()
+    db.ex(
+        "UPDATE user_planting_policy SET mode=?, day_start=?, day_end=?,"
+        " day_min_minutes=?, custom_plan_json=?, updated_at=? WHERE user_id=?",
+        (merged["mode"], merged["day_start"], merged["day_end"],
+         int(merged["day_min_minutes"]),
+         json.dumps(merged["custom_plan"], ensure_ascii=False), now, uid),
+    )
+    return get_policy(uid)
+
+
+def crop_strategy_catalog() -> list[dict[str, Any]]:
+    rows = db.q(
+        "SELECT crop_code, name, grow_minutes, planet, unlock_method, is_unlocked,"
+        " current_tier, harvested_qty, stage_tiers_json, sort_order"
+        " FROM crop_catalog ORDER BY sort_order, crop_code")
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            tiers = json.loads(row.get("stage_tiers_json") or "[]")
+        except (TypeError, ValueError):
+            tiers = []
+        out.append({
+            "crop_code": str(row["crop_code"]),
+            "name": str(row["name"]),
+            "grow_minutes": int(row["grow_minutes"] or 0),
+            "planet": str(row.get("planet") or ""),
+            "unlock_method": str(row.get("unlock_method") or ""),
+            "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
+            "current_tier": int(row.get("current_tier") or 1),
+            "harvested_qty": int(row.get("harvested_qty") or 0),
+            "stage_tiers": tiers if isinstance(tiers, list) else [],
+            "sort_order": int(row.get("sort_order") or 0),
+        })
+    return out
+
+
+def _resolve_crop_code(crops: list[dict[str, Any]], value: Any) -> str:
+    token = str(value or "").strip()
+    if not token:
+        return ""
+    upper = token.upper()
+    for crop in crops:
+        if crop["crop_code"].upper() == upper or str(crop.get("name") or "") == token:
+            return crop["crop_code"]
+    return ""
+
+
+def default_fallback_crop_code(user_id: int, crops: list[dict[str, Any]] | None = None
+                              ) -> str:
+    uid = _require_user(user_id)
+    items = crops if crops is not None else crop_strategy_catalog()
+    unlocked = [crop for crop in items if crop.get("is_unlocked")]
+    try:
+        rows = db.q(
+            "SELECT id FROM devices WHERE user_id = ? AND revoked_at = 0"
+            " ORDER BY id DESC LIMIT 1", (uid,))
+        if rows:
+            from .. import config_store, farm_config
+
+            record = config_store.get(int(rows[0]["id"]), "farm", farm_config.DEFAULTS)
+            name = farm_config.effective_crop_name(record.value)
+            code = _resolve_crop_code(unlocked, name)
+            if code:
+                return code
+    except Exception:  # noqa: BLE001 - 设备配置不可读时使用首个已解锁作物
+        pass
+    if unlocked:
+        return str(unlocked[0]["crop_code"])
+    if items:
+        return str(items[0]["crop_code"])
+    return ""
+
+
+def decision_for_cycle(user_id: int, fallback_crop_code: str = "", *,
+                       plots: Any = None, now: Any = None):
+    """蓝图引擎接线：读取策略并返回当前整盘选种决策。"""
+    policy = get_policy(user_id)
+    crops = crop_strategy_catalog()
+    if plots is None:
+        from . import digital_twin
+
+        plots = digital_twin.plot_twins(user_id)
+    fallback = str(fallback_crop_code or "").strip().upper()
+    if not fallback:
+        fallback = default_fallback_crop_code(user_id, crops)
+    return planting_strategy.select_plot_crop_plan(
+        policy, crops, plots, fallback, planting_strategy.coerce_now_dt(now))
+
+
+def _available_crops(crops: list[dict[str, Any]], unlocked_plots: int) -> list[dict[str, Any]]:
+    available: list[dict[str, Any]] = []
+    for crop in crops:
+        if not crop.get("is_unlocked"):
+            continue
+        gap = planting_strategy.next_tier_gap(crop, unlocked_plots)
+        available.append({
+            "crop_code": crop["crop_code"],
+            "name": crop["name"],
+            "grow_minutes": int(crop["grow_minutes"]),
+            "planet": crop.get("planet") or "",
+            "current_tier": gap["current_tier"],
+            "harvested_qty": gap["harvested_qty"],
+            "remaining_qty": gap["remaining_qty"],
+            "is_maxed": gap["is_maxed"],
+            "exp": gap["exp"],
+            "exp_reward": gap["exp_reward"],
+            "rounds": gap["rounds"],
+            "total_minutes": gap["total_minutes"],
+            "tier_need_qty": gap["tier_need_qty"],
+            "tier_count": gap["tier_count"],
+        })
+    return available
+
+
+def policy_state(user_id: int, *, now: Any = None,
+                 policy_override: dict[str, Any] | None = None) -> dict[str, Any]:
+    """返回策略配置 + 已解锁作物缺口 + 当前实时分配预览（GET/PUT/POST preview 共用）。"""
+    uid = _require_user(user_id)
+    stored = get_policy(uid)
+    policy = dict(stored)
+    if policy_override:
+        policy.update(policy_override)
+        policy["mode_label"] = MODE_LABELS.get(policy.get("mode"), policy.get("mode"))
+    crops = crop_strategy_catalog()
+    from . import digital_twin
+
+    plots = digital_twin.plot_twins(uid)
+    unlocked_nos = [plot.plot_no for plot in plots if plot.is_unlocked]
+    unlocked_count = max(1, len(unlocked_nos))
+    fallback = default_fallback_crop_code(uid, crops)
+    now_dt = planting_strategy.coerce_now_dt(now)
+    decision = planting_strategy.select_plot_crop_plan(
+        policy, crops, plots, fallback, now_dt)
+    available = _available_crops(crops, unlocked_count)
+    crop_names = {crop["crop_code"]: crop["name"] for crop in crops}
+    crop_by_code = {crop["crop_code"]: crop for crop in crops}
+    plan = decision.plot_crop_plan
+    preview_plots: list[dict[str, Any]] = []
+    for plot in plots:
+        code = plan.get(plot.plot_no)
+        planned_flag = code is not None
+        if code is None:
+            if plot.is_unlocked:
+                code = (plot.crop_code
+                        if plot.state in ("growing", "mature") and plot.crop_code
+                        else fallback)
+            else:
+                code = ""
+        preview_plots.append({
+            "plot_no": plot.plot_no,
+            "row_idx": plot.row,
+            "col_idx": plot.col,
+            "is_unlocked": bool(plot.is_unlocked),
+            "state": plot.state,
+            "crop_code": plot.crop_code,
+            "planned_crop_code": code or "",
+            "planned_crop_name": crop_names.get(code or "", ""),
+            "planned": planned_flag,
+        })
+    decision_by_code = {entry["crop_code"]: entry for entry in decision.ranked_crops}
+    ranked = []
+    for entry in decision.ranked_crops[:3]:
+        ranked.append(dict(entry))
+    for item in ranked:
+        current = decision_by_code.get(item["crop_code"]) or {}
+        item["allocated_qty"] = int(current.get("allocated_qty", item.get("allocated_qty", 0)))
+    preview = {
+        "mode": policy.get("mode") or "single_crop",
+        "mode_label": policy.get("mode_label") or MODE_LABELS.get(policy.get("mode"), ""),
+        "active_phase": decision.active_phase,
+        "summary_text": decision.summary_text,
+        "is_daytime": decision.is_daytime,
+        "fallback_crop_code": fallback,
+        "fallback_crop_name": crop_names.get(fallback, ""),
+        "plot_crop_plan": {str(number): plan[number] for number in sorted(plan)},
+        "plots": preview_plots,
+        "ranked_crops": ranked,
+        "ranked_total": len(decision.ranked_crops),
+        "empty_plot_nos": list(decision.empty_plot_nos),
+        "in_flight": decision.in_flight,
+        "allocated_counts": decision.allocated_counts,
+        "now_hhmm": now_dt.strftime("%H:%M"),
+        "now_local": now_dt.strftime("%Y-%m-%d %H:%M"),
+    }
+    return {
+        "policy": policy,
+        "available_crops": available,
+        "preview": preview,
+        "plots": preview_plots,
+        "crops_by_code": {
+            code: {"name": crop["name"], "grow_minutes": crop["grow_minutes"],
+                   "planet": crop.get("planet") or "", "is_unlocked": crop["is_unlocked"]}
+            for code, crop in crop_by_code.items()
+        },
+        "modes": [{"value": mode, "label": MODE_LABELS[mode]} for mode in PLANTING_MODES],
+        "day_min_choices": list(DAY_MIN_MINUTES_CHOICES),
+        "timezone": "Asia/Shanghai",
+        "server_now": int(time.time()),
+    }
+
+
+def preview_policy_state(user_id: int, fields: dict[str, Any] | None = None, *,
+                         now: Any = None) -> dict[str, Any]:
+    """仅计算预览，不持久化（供 Web 切换模式/调整参数时的实时预览）。"""
+    uid = _require_user(user_id)
+    current = get_policy(uid)
+    merged = _merge_policy(current, fields or {})
+    return policy_state(uid, now=now, policy_override=merged)
