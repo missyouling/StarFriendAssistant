@@ -730,8 +730,19 @@ class FarmVision:
             # 做一次灰度匹配兜底；只有唯一强命中且超过阈值才采用，绝不降低原有阈值。
             hit = self._center_cropped_navigation(frame, name)
         if hit:
-            score, (left, top, right, bottom) = hit
-            return score, ((left + right)//2, (top + bottom)//2)
+            score, payload = hit
+            # Gate 20K-Hotfix：locate_template 返回 4 元组框 (l,t,r,b)，中心裁剪兜底返回
+            # 2 元组中心点 (cx, cy)。两种契约统一兼容，杜绝 ValueError 解包崩溃。
+            if isinstance(payload, (tuple, list)) and len(payload) == 4:
+                left, top, right, bottom = payload
+                point = ((left + right)//2, (top + bottom)//2)
+            elif isinstance(payload, (tuple, list)) and len(payload) == 2:
+                point = (int(payload[0]), int(payload[1]))
+            else:
+                point = None
+            if point is None:
+                return score, None
+            return score, point
         return score, None
 
     def _center_cropped_navigation(self, frame, name):
@@ -2148,7 +2159,25 @@ class FarmRunner:
 
     # ---------------------------------------------------------------- Gate 19C：控件缺失自愈
     def heal_ui_control(self, image, category, name, *, verified=False, second_frame=None):
-        """控件模板缺失/连续失配时：OCR → VLM 轻量定位（仅失败路径触发，不拖慢正常匹配）。"""
+        """控件模板缺失/连续失配时：OCR → VLM 轻量定位（仅失败路径触发，不拖慢正常匹配）。
+
+        Gate 20K-Hotfix：进入 OCR/VLM 之前先查 5 分钟短时自愈缓存 —— 同一控件刚被 VLM
+        定位成功（即便暂未取得正向回执入库）后，VLM 进入 101 秒冷却期间再次查找必须直接
+        复用坐标，避免重复 OCR 乱码 + 冷却降级导致 GardenReturnRequired。
+        """
+        cached = self.cached_ui_heal(category, name)
+        if isinstance(cached, dict) and cached.get('point'):
+            point = tuple(int(v) for v in cached['point'][:2])
+            self.log(f"控件自愈『{cached.get('label') or name}』命中 5 分钟内复用缓存 "
+                     f"{point}（来源 {cached.get('source') or 'cache'}），本次不再触发 OCR/VLM。")
+            return {
+                'category': category, 'name': name,
+                'label': str(cached.get('label') or name),
+                'source': str(cached.get('source') or 'cache'),
+                'point': point, 'similarity': float(cached.get('similarity') or 0.0),
+                'box': None, 'text': '', 'ref': None, 'cached': True,
+                'verified': False, 'committed': None,
+            }
         try:
             from ..services import sample_autolearn as _learn
             result = _learn.heal_missing_control(
@@ -2227,7 +2256,12 @@ class FarmRunner:
             except Exception:  # noqa: BLE001
                 hit = None
             if hit:
-                return tuple(hit[1]), max(float(score), float(hit[0]))
+                payload = hit[1]
+                if isinstance(payload, (tuple, list)) and len(payload) == 4:
+                    point = ((payload[0] + payload[2]) // 2, (payload[1] + payload[3]) // 2)
+                else:
+                    point = tuple(int(v) for v in payload[:2])
+                return point, max(float(score), float(hit[0]))
         return None, score
 
     def confirm_ui_heal(self, category, name, *, verified=True):

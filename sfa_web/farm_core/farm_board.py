@@ -615,39 +615,99 @@ THEME_PLOT_SUPPORT_MIN = 18
 
 
 def _board_probes(layout):
-    """棋盘外围背景采样点（相对布局归一化，避开顶部按钮区与底部托盘）。"""
+    """棋盘外围背景采样点（相对布局归一化，避开顶部按钮区与底部托盘）。
+
+    Gate 20K-Hotfix：原 8 点环在真实雪景上容易落到立体白雪包边/小屋/装饰/底部按钮，
+    补强为 16 点双层环 + 中位数聚类，宁可跳过纹理点也绝不让少数装饰污染背景主色。
+    """
     x, y, dx, dy = layout.x, layout.y, layout.dx, layout.dy
     left, right = x - 5 * dx, x + 3 * dx
     top, bottom = y - dy, y + 9 * dy
     return (
-        (left - 0.55 * dx, top + 1.6 * dy), (left - 0.60 * dx, top + 4.6 * dy),
-        (right + 0.45 * dx, top + 1.6 * dy), (right + 0.50 * dx, top + 4.6 * dy),
-        (x - 2.2 * dx, top - 0.55 * dy), (x + 0.4 * dx, top - 0.55 * dy),
-        (x - 1.5 * dx, bottom + 0.55 * dy), (x + 1.1 * dx, bottom + 0.55 * dy),
+        (left - 0.45 * dx, top + 1.2 * dy), (left - 0.45 * dx, top + 3.4 * dy),
+        (left - 0.45 * dx, top + 5.6 * dy), (left - 0.45 * dx, top + 7.4 * dy),
+        (right + 0.35 * dx, top + 1.2 * dy), (right + 0.35 * dx, top + 3.4 * dy),
+        (right + 0.35 * dx, top + 5.6 * dy), (right + 0.35 * dx, top + 7.4 * dy),
+        (x - 3.5 * dx, top - 0.45 * dy), (x - 1.4 * dx, top - 0.45 * dy),
+        (x + 0.6 * dx, top - 0.45 * dy), (x + 2.4 * dx, top - 0.45 * dy),
+        (x - 3.5 * dx, bottom + 0.45 * dy), (x - 1.4 * dx, bottom + 0.45 * dy),
+        (x + 0.6 * dx, bottom + 0.45 * dy), (x + 2.4 * dx, bottom + 0.45 * dy),
     )
 
 
+def _flat_patch_color(frame, ix, iy, *, radius=4, max_std=95.0):
+    height, width = frame.shape[:2]
+    if not (radius <= ix < width - radius and radius <= iy < height - radius):
+        return None
+    patch = frame[iy - radius:iy + radius + 1, ix - radius:ix + radius + 1].reshape(-1, 3)
+    patch = patch.astype(np.float32)
+    if float(patch.std(axis=0).max()) > max_std:
+        return None
+    return patch.mean(axis=0)
+
+
+def _exterior_flat_color(frame, layout):
+    """兜底：棋盘外矩形带内低梯度平坦像素的逐通道中位数（容忍大面积装饰）。"""
+    height, width = frame.shape[:2]
+    x, y, dx, dy = layout.x, layout.y, layout.dx, layout.dy
+    left = max(0, int(round(x - 6.2 * dx)))
+    right = min(width, int(round(x + 4.2 * dx)))
+    top = max(0, int(round(y - 1.8 * dy)))
+    bottom = min(height, int(round(y + 10.2 * dy)))
+    if right - left < 20 or bottom - top < 20:
+        return None
+    band = frame[top:bottom, left:right]
+    # 排除棋盘菱形包围盒内部，只保留棋盘外围背景区域
+    gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    smooth = cv2.magnitude(gx, gy) < 30.0
+    bh, bw = band.shape[:2]
+    yy, xx = np.mgrid[:bh, :bw]
+    fx = xx + left - x
+    fy = yy + top - y
+    inside = (np.abs(fx) / (5.35 * dx) + np.abs(fy - 4.0 * dy) / (4.55 * dy)) < 1.0
+    keep = smooth & ~inside
+    pixels = band[keep]
+    if pixels.shape[0] < 200:
+        return None
+    sample = pixels[::max(1, pixels.shape[0] // 4000)].astype(np.float32)
+    median = np.median(sample, axis=0)
+    return tuple(float(v) for v in median)
+
+
 def theme_background(frame, layout):
-    """采样棋盘外围当前主题背景主色（返回 {'bgr': (b,g,r), 'spread': float}；不可靠返回 None）。"""
+    """采样棋盘外围当前主题背景主色（返回 {'bgr': (b,g,r), 'spread': float}；不可靠返回 None）。
+
+    Gate 20K-Hotfix：多采样点 + 中位数聚类 + 低梯度平坦像素兜底，真实雪景（立体白雪包边、
+    粉色雪地、树木/小屋/按钮装饰共存）也能稳定拿到背景主色。
+    """
     if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
         return None
-    height, width = frame.shape[:2]
     samples = []
     for px, py in _board_probes(layout):
-        ix, iy = int(round(px)), int(round(py))
-        if not (5 <= ix < width - 5 and 5 <= iy < height - 5):
-            continue
-        patch = frame[iy - 4:iy + 5, ix - 4:ix + 5].reshape(-1, 3).astype(np.float32)
-        if patch.std(axis=0).max() > 55:
-            continue  # 明显不是纯背景（图标/装饰/文字）
-        samples.append(patch.mean(axis=0))
-    if len(samples) < 3:
-        return None
+        color = _flat_patch_color(frame, int(round(px)), int(round(py)))
+        if color is not None:
+            samples.append(color)
+    if len(samples) < 2:
+        fallback = _exterior_flat_color(frame, layout)
+        if fallback is None:
+            return None
+        return {"bgr": fallback, "spread": 0.0}
     colors = np.asarray(samples, dtype=np.float32)
     median = np.median(colors, axis=0)
-    spread = float(np.median(np.linalg.norm(colors - median, axis=1)))
-    if spread > THEME_BG_SPREAD_MAX:
-        return None
+    distances = np.linalg.norm(colors - median, axis=1)
+    inliers = colors[distances <= 80.0]
+    if len(inliers) >= 3:
+        median = np.median(inliers, axis=0)
+        spread = float(np.median(np.linalg.norm(inliers - median, axis=1)))
+    else:
+        spread = float(np.median(distances))
+    if spread > 120.0:
+        fallback = _exterior_flat_color(frame, layout)
+        if fallback is None:
+            return None
+        return {"bgr": fallback, "spread": 0.0}
     return {"bgr": tuple(float(v) for v in median), "spread": spread}
 
 
@@ -656,13 +716,14 @@ def theme_plot_support(frame, layout, *, background=None):
 
     棕土耕地与任意作物（花冠/幼苗）都与主题背景存在明显色差；未解锁格与主题背景同色，
     不会被计入。因此绿草/白雪/樱花/深蓝夜色只影响背景采样值，不影响已解锁格计数。
+    Gate 20K-Hotfix：额外以「棕色耕地像素占比」作为独立支撑信号，背景采样受装饰干扰时
+    仍能可靠统计 20 格已解锁耕地。
     """
     if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
         return 0
     profile = background if isinstance(background, dict) else theme_background(frame, layout)
-    if not profile:
-        return 0
-    bg = np.asarray(profile["bgr"], dtype=np.float32)
+    bg = np.asarray(profile["bgr"], dtype=np.float32) if profile else None
+    soil = soil_pixels(frame)
     height, width = frame.shape[:2]
     supported = 0
     for row in range(6):
@@ -675,6 +736,11 @@ def theme_plot_support(frame, layout, *, background=None):
             y0, y1 = max(0, y - top), min(height, y + bottom)
             if x1 - x0 < 6 or y1 - y0 < 6:
                 continue
+            if float(soil[y0:y1, x0:x1].mean()) >= 0.30:
+                supported += 1
+                continue
+            if bg is None:
+                continue
             patch = frame[y0:y1, x0:x1].astype(np.float32)
             distance = np.linalg.norm(patch - bg, axis=2)
             if float((distance >= THEME_PLOT_CONTENT_DELTA).mean()) >= THEME_PLOT_CONTENT_MIN:
@@ -682,12 +748,26 @@ def theme_plot_support(frame, layout, *, background=None):
     return supported
 
 
+def _seam_check(frame, layout):
+    """先按原始灰度做接缝校验；失败时对灰度做 CLAHE 局部对比度增强再按同一阈值复核
+    （Gate 20K-Hotfix：雪景白底低对比度不靠放宽阈值，而靠局部对比度增强）。"""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    candidate = np.array([[layout.x, layout.y, layout.dx, layout.dy]])
+    strength, support = seam_evidence(gray, candidate)
+    if strength[0] >= 16 and support[0] >= .58:
+        return True
+    try:
+        enhanced = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(gray)
+    except cv2.error:
+        return False
+    strength2, support2 = seam_evidence(enhanced, candidate)
+    return bool(strength2[0] >= 16 and support2[0] >= .58)
+
+
 def verify_open_layout(frame, layout, *, confirmed=False):
     if not board_centers_are_safe(layout, frame, clipped=not board_is_visible(layout, frame)):
         return False
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    strength, support = seam_evidence(gray, np.array([[layout.x, layout.y, layout.dx, layout.dy]]))
-    if strength[0] < 16 or support[0] < .58:
+    if not _seam_check(frame, layout):
         return False
     soil = soil_pixels(frame)
     visible_plots = soil_support(soil, layout)

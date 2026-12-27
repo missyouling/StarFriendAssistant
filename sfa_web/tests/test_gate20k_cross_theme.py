@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from sfa_web.farm_core import blueprint_engine as be
 from sfa_web.farm_core import farm as farm_mod
 from sfa_web.farm_core import farm_board
 from sfa_web.farm_core.farm_board import BoardLayout
+from sfa_web.services import sample_autolearn
 
 LAYOUT = BoardLayout(520.0, 1127.0, 90.0, 42.0, manual=True)
 GRID_20 = [(row, col) for row in range(5) for col in range(4)]
@@ -77,6 +79,44 @@ def _theme_frame(theme, states=None, *, locked=LOCKED_4, dx=90.0, dy=42.0):
             frame[y - 30:y + 8, x - 18:x + 18] = GOLD
         elif state == "growing":
             frame[y - 16:y + 2, x - 9:x + 9] = RED
+    return frame
+
+
+def _realistic_snow_frame(states=None):
+    """Gate 20K-Hotfix：真机雪景特征重建（4 格白雪未解锁 + 20 格棕色耕地幼苗 +
+    立体白雪包边 + 粉白雪地 + 周边小屋/装饰/按钮覆盖多处背景采样点）。"""
+    frame = _theme_frame("snow", states or {}).copy()
+    pink = _hsv_bgr(170, 18, 250)
+    snow_white = _hsv_bgr(0, 0, 255)
+    mask = np.all(frame == np.array(THEMES["snow"], np.uint8), axis=2)
+    frame[mask] = pink
+    for row in range(6):
+        for col in range(4):
+            cx, cy = LAYOUT.point(row, col)
+            cv2.polylines(frame, [_diamond(cx, cy, 89, 41)], True, snow_white, 14)
+    # 外围立体积雪包边与平滑装饰（旧 8 点采样会被污染成 None）
+    frame[1000:1072, 250:650] = _hsv_bgr(25, 70, 130)       # 上方小屋/装饰
+    frame[1080:1350, 0:46] = _hsv_bgr(80, 90, 90)           # 左侧树木（不侵入最左格）
+    frame[1080:1200, 816:852] = _hsv_bgr(15, 130, 170)      # 右侧装饰（不侵入最右格）
+    return frame
+
+
+def _realistic_snow_frame(states=None):
+    """Gate 20K-Hotfix：真机雪景特征重建（4 格白雪未解锁 + 20 格棕色耕地幼苗 +
+    立体白雪包边 + 粉白雪地 + 周边小屋/装饰/按钮覆盖多处背景采样点）。"""
+    frame = _theme_frame("snow", states or {}).copy()
+    pink = _hsv_bgr(170, 18, 250)
+    snow_white = _hsv_bgr(0, 0, 255)
+    mask = np.all(frame == np.array(THEMES["snow"], np.uint8), axis=2)
+    frame[mask] = pink
+    for row in range(6):
+        for col in range(4):
+            cx, cy = LAYOUT.point(row, col)
+            cv2.polylines(frame, [_diamond(cx, cy, 89, 41)], True, snow_white, 14)
+    # 外围立体积雪包边与平滑装饰（旧 8 点采样会被污染成 None）
+    frame[1000:1072, 250:650] = _hsv_bgr(25, 70, 130)       # 上方小屋/装饰
+    frame[1080:1350, 0:46] = _hsv_bgr(80, 90, 90)           # 左侧树木（不侵入最左格）
+    frame[1080:1200, 816:852] = _hsv_bgr(15, 130, 170)      # 右侧装饰（不侵入最右格）
     return frame
 
 
@@ -252,3 +292,117 @@ def test_center_cropped_navigation_ignores_theme_border():
     score, point = hit
     assert score >= 0.84
     assert abs(point[0] - 230) <= 3 and abs(point[1] - 320) <= 3, point
+
+
+# ================================================================ 4) Gate 20K-Hotfix 回归
+def test_builtin_navigation_accepts_center_crop_point_without_unpack_crash():
+    """P0：_builtin_navigation 兼容 locate_template 的 4 元组框与中心裁剪的 2 元组点。"""
+    frame = _theme_frame("snow", {tuple(cell): "growing" for cell in GRID_20})
+    template = np.zeros((40, 60, 3), np.uint8)
+    template[:, :] = _hsv_bgr(60, 140, 120)  # 外围旧绿草边 → 整图模板失配
+    template[10:30, 15:45] = _hsv_bgr(0, 0, 235)
+    cv2.rectangle(template, (20, 16), (24, 24), (30, 30, 30), -1)
+    cv2.rectangle(template, (32, 16), (36, 24), (30, 30, 30), -1)
+    # 只粘贴模板中心裁剪区（去掉主题背景边），使整图模板失配、中心裁剪命中
+    inset_y, inset_x = int(40 * 0.18), int(60 * 0.18)
+    crop = template[inset_y:40 - inset_y, inset_x:60 - inset_x]
+    frame[300:300 + crop.shape[0], 215:215 + crop.shape[1]] = crop
+    vision = object.__new__(farm_mod.FarmVision)
+    vision.go_space = template
+    vision._center_cropped_navigation = types.MethodType(
+        farm_mod.FarmVision._center_cropped_navigation, vision)
+    score, point = farm_mod.FarmVision._builtin_navigation(
+        vision, frame, "go_space", 0.84, (0, 0))
+    assert isinstance(point, tuple) and len(point) == 2, point
+    expect = (215 + crop.shape[1] // 2, 300 + crop.shape[0] // 2)
+    assert abs(point[0] - expect[0]) <= 4 and abs(point[1] - expect[1]) <= 4, point
+    assert score >= 0.84
+
+
+def test_reset_garden_center_crop_fallback_does_not_crash(monkeypatch):
+    image = _image()
+    frame = _theme_frame("snow", {tuple(cell): "growing" for cell in GRID_20})
+    template = np.zeros((40, 60, 3), np.uint8)
+    template[:, :] = _hsv_bgr(60, 140, 120)
+    template[10:30, 15:45] = _hsv_bgr(0, 0, 235)
+    cv2.rectangle(template, (20, 16), (24, 24), (30, 30, 30), -1)
+    cv2.rectangle(template, (32, 16), (36, 24), (30, 30, 30), -1)
+    inset_y, inset_x = int(40 * 0.18), int(60 * 0.18)
+    crop = template[inset_y:40 - inset_y, inset_x:60 - inset_x]
+    frame[300:300 + crop.shape[0], 215:215 + crop.shape[1]] = crop
+    runner = _farm_runner_stub(monkeypatch, navigation_result=(0.84, None), healed=None)
+    vision = SimpleNamespace(bgr=lambda img: frame,
+                             overlay_scores=lambda img, normalized_frame=None: (0.1, 0.1),
+                             go_space=template, return_garden=None)
+    vision._center_cropped_navigation = types.MethodType(
+        farm_mod.FarmVision._center_cropped_navigation, vision)
+    runner.vision = vision
+    assert runner.reset_garden(image) == "returned"
+    assert len(runner.clicks) == 1
+    cx, cy = runner.clicks[0]
+    expect = (215 + crop.shape[1] // 2, 300 + crop.shape[0] // 2)
+    assert abs(cx - expect[0]) <= 4 and abs(cy - expect[1]) <= 4, runner.clicks
+
+
+def test_realistic_snow_negatives_remain_rejected():
+    """真实雪景同底色下：弹窗遮挡 / 非花园 / 网格偏移出屏 3 个负例必须继续拒绝。"""
+    base = _realistic_snow_frame({tuple(cell): "growing" for cell in GRID_20})
+    covered = base.copy()
+    covered[1050:1560, 40:820] = _hsv_bgr(0, 0, 245)
+    assert not farm_board.verify_open_layout(covered, LAYOUT, confirmed=True)
+
+    other = np.zeros((1920, 852, 3), np.uint8)
+    other[:, :] = _hsv_bgr(210, 90, 60)
+    assert not farm_board.verify_open_layout(other, LAYOUT, confirmed=True)
+
+    shifted = BoardLayout(360.0, 1127.0, 90.0, 42.0, manual=True)
+    assert not farm_board.verify_open_layout(base, shifted, confirmed=True)
+
+
+def test_realistic_snow_frame_passes_verify_with_decorated_background():
+    frame = _realistic_snow_frame({tuple(cell): "growing" for cell in GRID_20})
+    profile = farm_board.theme_background(frame, LAYOUT)
+    assert profile is not None, "立体雪边+装饰背景下仍应拿到主题背景主色"
+    assert farm_board.theme_plot_support(frame, LAYOUT, background=profile) >= 20
+    assert farm_board.verify_open_layout(frame, LAYOUT, confirmed=True)
+
+
+def test_realistic_snow_perceive_keeps_locked_four():
+    frame = _realistic_snow_frame({tuple(cell): "growing" for cell in GRID_20})
+    runner = FakeRunner(Path("."), frame, unlocked=())
+    blueprint, _source, _elapsed = be.perceive_blueprint(
+        runner, runner.last_image, now=NOW, log=runner.log, clock=lambda: NOW)
+    counts = {state: len(blueprint.by_state(state)) for state in be.STATES}
+    assert counts["locked"] == 4, counts
+
+
+def test_heal_ui_control_reuses_short_cache_during_vlm_cooldown(monkeypatch):
+    """P1：VLM 定位一次后进入冷却，17 秒内再次 heal_ui_control 直接命中 5 分钟缓存。"""
+    image = _image()
+    calls = []
+
+    def fake_heal(runner, image, category, name, **kwargs):
+        calls.append((category, name))
+        return {"label": "花园 · 前往星空", "point": (416, 470), "source": "vlm",
+                "similarity": 0.0, "category": category, "name": name}
+
+    monkeypatch.setattr(sample_autolearn, "heal_missing_control", fake_heal)
+    runner = _farm_runner_stub(monkeypatch, navigation_result=(0.84, None), healed=None)
+    for attr in ("heal_ui_control", "remember_ui_heal", "cached_ui_heal"):
+        setattr(runner, attr, types.MethodType(getattr(farm_mod.FarmRunner, attr), runner))
+    runner._control_heal_cache = {}
+
+    first = runner.heal_ui_control(image, "global_ui", "go_space")
+    assert first["point"] == (416, 470)
+    assert len(calls) == 1
+
+    # 模拟 VLM 冷却 101 秒：第二次若再走上游会返回 None/报错；必须命中缓存
+    monkeypatch.setattr(sample_autolearn, "heal_missing_control",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应再次调用 OCR/VLM")))
+    second = runner.heal_ui_control(image, "global_ui", "go_space")
+    assert second["point"] == (416, 470)
+    assert second.get("cached") is True
+    assert len(calls) == 1
+    # 复位链路同样复用缓存坐标完成点击，不再 GardenReturnRequired
+    assert runner.reset_garden(image) == "returned"
+    assert runner.clicks == [(416, 470)]
