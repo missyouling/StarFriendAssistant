@@ -39,6 +39,7 @@ from PIL import Image, ImageDraw
 
 from . import farm as farm_mod
 from . import plot_ledger as ledger_mod
+from . import farm_board
 from .farm_board import soil_pixels
 
 ROWS = 6
@@ -75,6 +76,10 @@ STRONG_EMPTY_PLANT_MAX = 0.02
 LOCKED_GREEN_MIN = 0.55
 LOCKED_SOIL_MAX = 0.08
 LOCKED_FLOWER_MAX = 0.05
+# Gate 20K：未解锁格去绿草化 —— 与当前主题背景同色（雪白/粉樱/黄沙/夜色/绿草）且无耕地/作物
+LOCKED_BACKGROUND_MIN = 0.55
+LOCKED_BG_SOIL_MAX = 0.25
+LOCKED_BG_PLANT_MAX = 0.10
 GROUP_SIGNATURE_MIN = 0.02
 IDENTITY_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -295,13 +300,23 @@ def classify_cell_feature(feature: Any) -> str:
 
 
 def _looks_locked(feature: Any) -> bool:
+    """Gate 20K：未解锁格判定不再假设「绿草皮」。
+
+    优先看「与当前主题背景主色同色占比」（background_ratio），绿草主题下保留 green 判据兼容；
+    白雪/樱花/黄沙/深蓝夜色下的未解锁格与主题背景一致，同样稳定判为 locked。
+    """
     data = feature if isinstance(feature, dict) else {}
     try:
         green = float(data.get("green", 0.0) or 0.0)
         soil = float(data.get("soil_fraction", 0.0) or 0.0)
         flower = float(data.get("flower_fraction", 0.0) or 0.0)
+        plant = float(data.get("plant_fraction", 0.0) or 0.0)
+        background = float(data.get("background_ratio", 0.0) or 0.0)
     except (TypeError, ValueError):
         return False
+    if (background >= LOCKED_BACKGROUND_MIN and soil <= LOCKED_BG_SOIL_MAX
+            and flower <= LOCKED_FLOWER_MAX and plant <= LOCKED_BG_PLANT_MAX):
+        return True
     return green >= LOCKED_GREEN_MIN and soil <= LOCKED_SOIL_MAX and flower <= LOCKED_FLOWER_MAX
 
 
@@ -709,6 +724,14 @@ def perceive_blueprint(runner: Any, image: Any, *, layout: Any = None,
             getattr(runner, "data", "."),
             user_id if user_id is not None else getattr(runner, "owner_user_id", 0),
             identity)
+    # Gate 20K：采样当前主题棋盘外背景主色，供单格特征剔除背景干扰与未解锁格自适应判定
+    theme_bg = None
+    if frame is not None:
+        try:
+            profile = farm_board.theme_background(frame, layout)
+            theme_bg = profile["bgr"] if profile else None
+        except Exception:  # noqa: BLE001 - 背景采样失败按原绝对判据
+            theme_bg = None
     unlocked = unlocked_cells(runner)
     features: dict[int, dict[str, Any]] = {}
     cells: list[BlueprintCell] = []
@@ -718,7 +741,7 @@ def perceive_blueprint(runner: Any, image: Any, *, layout: Any = None,
         feature: dict[str, Any] = {}
         if frame is not None:
             try:
-                feature = farm_mod.plot_visual_feature(frame, center)
+                feature = farm_mod.plot_visual_feature(frame, center, background=theme_bg)
             except Exception:  # noqa: BLE001 - 单格异常按未知处理
                 feature = {}
         features[index] = feature

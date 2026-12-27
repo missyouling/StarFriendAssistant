@@ -229,9 +229,12 @@ def fit_open_board(frame, *, front_only=False):
             if front_only and not front_edges_match(soil, layout):
                 continue
             if clipped:
-                if soil_support(soil, layout) >= 23:
+                if soil_support(soil, layout) >= 23 or (
+                        theme_plot_support(frame, layout) >= 20):
                     yield layout, True
-            elif board_is_visible(layout, frame) and soil_support(soil, layout) >= 21:
+            elif board_is_visible(layout, frame) and (
+                    soil_support(soil, layout) >= 21
+                    or theme_plot_support(frame, layout) >= 20):
                 yield layout, False
 
 
@@ -600,6 +603,85 @@ def front_edges_match(soil, layout):
     return True
 
 
+# Gate 20K：跨主题背景自适应 —— 棋盘外背景可能是绿草/白雪/樱花/黄沙/深蓝夜色，
+# 不能让「露土棕色 + 绿草底色」成为放行布局的唯一前提。这里采样棋盘外围背景主色，
+# 再只看棋盘内部格区是否与背景存在颜色/纹理差异（耕地、作物均显著区别于背景），
+# 配合原有等轴测菱形格缝几何（seam_evidence，主题无关）共同放行。
+THEME_BG_COLOR_DELTA = 44.0
+THEME_BG_SPREAD_MAX = 96.0
+THEME_PLOT_CONTENT_DELTA = 40.0
+THEME_PLOT_CONTENT_MIN = 0.45
+THEME_PLOT_SUPPORT_MIN = 18
+
+
+def _board_probes(layout):
+    """棋盘外围背景采样点（相对布局归一化，避开顶部按钮区与底部托盘）。"""
+    x, y, dx, dy = layout.x, layout.y, layout.dx, layout.dy
+    left, right = x - 5 * dx, x + 3 * dx
+    top, bottom = y - dy, y + 9 * dy
+    return (
+        (left - 0.55 * dx, top + 1.6 * dy), (left - 0.60 * dx, top + 4.6 * dy),
+        (right + 0.45 * dx, top + 1.6 * dy), (right + 0.50 * dx, top + 4.6 * dy),
+        (x - 2.2 * dx, top - 0.55 * dy), (x + 0.4 * dx, top - 0.55 * dy),
+        (x - 1.5 * dx, bottom + 0.55 * dy), (x + 1.1 * dx, bottom + 0.55 * dy),
+    )
+
+
+def theme_background(frame, layout):
+    """采样棋盘外围当前主题背景主色（返回 {'bgr': (b,g,r), 'spread': float}；不可靠返回 None）。"""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return None
+    height, width = frame.shape[:2]
+    samples = []
+    for px, py in _board_probes(layout):
+        ix, iy = int(round(px)), int(round(py))
+        if not (5 <= ix < width - 5 and 5 <= iy < height - 5):
+            continue
+        patch = frame[iy - 4:iy + 5, ix - 4:ix + 5].reshape(-1, 3).astype(np.float32)
+        if patch.std(axis=0).max() > 55:
+            continue  # 明显不是纯背景（图标/装饰/文字）
+        samples.append(patch.mean(axis=0))
+    if len(samples) < 3:
+        return None
+    colors = np.asarray(samples, dtype=np.float32)
+    median = np.median(colors, axis=0)
+    spread = float(np.median(np.linalg.norm(colors - median, axis=1)))
+    if spread > THEME_BG_SPREAD_MAX:
+        return None
+    return {"bgr": tuple(float(v) for v in median), "spread": spread}
+
+
+def theme_plot_support(frame, layout, *, background=None):
+    """主题无关的棋盘内部支撑格数：统计与背景主色显著不同的格区数量（0~24）。
+
+    棕土耕地与任意作物（花冠/幼苗）都与主题背景存在明显色差；未解锁格与主题背景同色，
+    不会被计入。因此绿草/白雪/樱花/深蓝夜色只影响背景采样值，不影响已解锁格计数。
+    """
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return 0
+    profile = background if isinstance(background, dict) else theme_background(frame, layout)
+    if not profile:
+        return 0
+    bg = np.asarray(profile["bgr"], dtype=np.float32)
+    height, width = frame.shape[:2]
+    supported = 0
+    for row in range(6):
+        for column in range(4):
+            x, y = layout.point(row, column)
+            half_w = max(6, round(0.30 * layout.dx))
+            top = max(4, round(0.55 * layout.dy))
+            bottom = max(4, round(0.20 * layout.dy))
+            x0, x1 = max(0, x - half_w), min(width, x + half_w)
+            y0, y1 = max(0, y - top), min(height, y + bottom)
+            if x1 - x0 < 6 or y1 - y0 < 6:
+                continue
+            patch = frame[y0:y1, x0:x1].astype(np.float32)
+            distance = np.linalg.norm(patch - bg, axis=2)
+            if float((distance >= THEME_PLOT_CONTENT_DELTA).mean()) >= THEME_PLOT_CONTENT_MIN:
+                supported += 1
+    return supported
+
+
 def verify_open_layout(frame, layout, *, confirmed=False):
     if not board_centers_are_safe(layout, frame, clipped=not board_is_visible(layout, frame)):
         return False
@@ -614,7 +696,13 @@ def verify_open_layout(frame, layout, *, confirmed=False):
         return True
     # A crop can hide a near-center soil patch without hiding the front rim.
     # This evidence can revalidate an existing grid, but cannot initialize one.
-    return confirmed and visible_plots >= 16 and front_edges_match(soil, layout)
+    if confirmed and visible_plots >= 16 and front_edges_match(soil, layout):
+        return True
+    # Gate 20K：主题自适应兜底 —— 未解锁格变成白雪/粉樱/黄沙/夜色会让露土格数从 24 降到
+    # 20（<21），但棋盘内部格区与背景主色的差异 + 已有格缝几何仍然成立。仅在已确认布局
+    # （confirmed=True，冷启动拟合不放宽）下按内部支撑格数放行；遮挡/非花园/严重偏移仍因
+    # 格缝证据或屏幕边界校验失败而被拦截。
+    return bool(confirmed and theme_plot_support(frame, layout) >= THEME_PLOT_SUPPORT_MIN)
 
 
 MANUAL_CORNERS = ((0, 0), (0, 3), (5, 3), (5, 0))  # top, right, bottom, left

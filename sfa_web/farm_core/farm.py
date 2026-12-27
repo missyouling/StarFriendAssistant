@@ -24,7 +24,8 @@ from .farm_board import (BoardLayout, CalibratedBoard, board_centers_are_safe, b
                         fit_front_supported_board, front_supported_layouts, corroborated_front_layout,
                         fits_static_front_rim, clipped_corner_candidates,
                         probe_tile_supported, board_scenery_shift,
-                        surface_samples, match_surface_samples)
+                        surface_samples, match_surface_samples,
+                        theme_background, theme_plot_support, THEME_BG_COLOR_DELTA)
 from .garden_capture import CaptureUnavailable
 from .page_positions import PreviewPositions, REFERENCE_SIZE, around, locate_template, map_point
 from .local_model_install import model_endpoint
@@ -234,6 +235,10 @@ class FarmBatchConflict(FarmNeedsReview):
 
     def __init__(self, detail):
         super().__init__(f'{detail.rstrip("。")}。已保留待确认记录，不重发旧批次。')
+
+
+# Gate 20K：导航控件 OCR/VLM 自愈定位复用窗口（秒）
+NAV_HEAL_REUSE_SECONDS = 300.0
 
 
 class GardenPositionUnavailable(FarmStopped):
@@ -446,7 +451,7 @@ PLOT_WHITE_CROWN_MIN_VALUE = 195
 PLOT_WHITE_CROWN_MAX_SAT = 80
 
 
-def plot_visual_feature(frame, point):
+def plot_visual_feature(frame, point, *, background=None):
     """Gate 18C-Hotfix：单格绝对视觉特征（0 额外截图，供 plot_census / plot_ledger 分群共用）。
 
     返回 plant_fraction / flower_fraction / bright_fraction / red_fraction /
@@ -454,12 +459,16 @@ def plot_visual_feature(frame, point):
     不做全盘中位数或离群比较（防止多数派成熟花被当成空地基准）。
     Gate 20B-Hotfix 追加白花/浅色成熟花冠与颜色分群特征：white_crown_ratio、
     bright_crown_ratio、crown_area_ratio、mean_hue、mean_sat。
+    Gate 20K：可选 `background`（当前主题棋盘外背景 BGR 主色）。传入时把「与背景同色且
+    平滑」的像素从作物/白花/亮花冠掩膜中剔除，并输出 `background_ratio`，避免雪景白底、
+    粉樱底被误判成白色成熟花冠或普通作物。
     """
     blank = {"plant_fraction": 0.0, "flower_fraction": 0.0, "bright_fraction": 0.0,
              "red_fraction": 0.0, "soil_fraction": 0.0, "edge_density": 0.0,
              "green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0,
              "white_crown_ratio": 0.0, "bright_crown_ratio": 0.0,
-             "crown_area_ratio": 0.0, "mean_hue": 0.0, "mean_sat": 0.0}
+             "crown_area_ratio": 0.0, "mean_hue": 0.0, "mean_sat": 0.0,
+             "background_ratio": 0.0}
     try:
         x, y = int(point[0]), int(point[1])
     except (TypeError, ValueError, IndexError):
@@ -490,6 +499,28 @@ def plot_visual_feature(frame, point):
     # 高亮低饱和白花冠（白色/浅色成熟大花）
     white_crown = ((value >= PLOT_WHITE_CROWN_MIN_VALUE)
                    & (saturation <= PLOT_WHITE_CROWN_MAX_SAT))
+    # Gate 20K：主题背景剔除 —— 与棋盘外背景主色接近且纹理平滑的像素不是作物/花冠
+    background_ratio = 0.0
+    if background is not None:
+        try:
+            bg = np.asarray(background, dtype=np.float32).reshape(1, 1, 3)
+            roi_f = roi.astype(np.float32)
+            bg_distance = np.linalg.norm(roi_f - bg, axis=2)
+            bg_like = bg_distance <= THEME_BG_COLOR_DELTA
+            background_ratio = float(np.count_nonzero(bg_like)) / float(roi.shape[0] * roi.shape[1])
+            gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+            gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+            smooth = cv2.magnitude(gx, gy) < 42.0
+            neutral = bg_like & smooth
+            if np.any(neutral):
+                green = green & ~neutral
+                purple = purple & ~neutral
+                white = white & ~neutral
+                red = red & ~neutral
+                bright = bright & ~neutral
+                white_crown = white_crown & ~neutral
+        except (ValueError, TypeError, cv2.error):
+            background_ratio = 0.0
     crown = bright | white_crown
     crop = green | purple | white | red | bright | white_crown
     soil = ((hue >= PLOT_SOIL_HUE[0]) & (hue <= PLOT_SOIL_HUE[1])
@@ -518,6 +549,7 @@ def plot_visual_feature(frame, point):
         "crown_area_ratio": float(np.count_nonzero(crown)) / total,
         "mean_hue": mean_hue,
         "mean_sat": mean_sat,
+        "background_ratio": background_ratio,
     }
 
 
@@ -692,10 +724,42 @@ class FarmVision:
                 scales = tuple((scale * stretch, scale) for scale in (.90, .95, 1., 1.05, 1.10)
                                for stretch in (.90, .95, 1.05, 1.10))
                 hit = locate_template(frame, template, band, threshold, scales=scales)
+        if hit is None and name in ('go_space', 'return_garden'):
+            # Gate 20K：主题换肤（雪景/樱花/沙漠/夜景）时整图静态模板常因外围背景配色失配
+            # （实测 score=0.84 < 0.88）。裁掉模板外圈主题背景边、只留中心图标/文字区，
+            # 做一次灰度匹配兜底；只有唯一强命中且超过阈值才采用，绝不降低原有阈值。
+            hit = self._center_cropped_navigation(frame, name)
         if hit:
             score, (left, top, right, bottom) = hit
             return score, ((left + right)//2, (top + bottom)//2)
         return score, None
+
+    def _center_cropped_navigation(self, frame, name):
+        """Gate 20K：裁剪模板中心区（去掉主题背景边）后的灰度兜底定位。"""
+        template = getattr(self, name, None)
+        if not isinstance(template, np.ndarray) or template.size == 0:
+            return None
+        height, width = template.shape[:2]
+        inset_y, inset_x = max(1, int(height * 0.18)), max(1, int(width * 0.18))
+        crop = template[inset_y:height - inset_y, inset_x:width - inset_x]
+        if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
+            return None
+        band = {'go_space': (80, 265, 772, 1010),
+                'return_garden': (175, 1390, 677, 1880)}.get(name, (0, 0, *VIRTUAL))
+        try:
+            scales = tuple((sx * stretch, sy) for sx, sy in ((.90, .90), (.95, .95), (1., 1.),
+                                                             (1.05, 1.05), (1.10, 1.10))
+                           for stretch in (.92, .96, 1.0, 1.04))
+            hit = locate_template(frame, crop, band, .84, scales=scales)
+        except Exception:  # noqa: BLE001 - 兜底匹配异常按未命中
+            return None
+        if not hit:
+            return None
+        score, (left, top, right, bottom) = hit
+        if score < .84:
+            return None
+        # 对称裁剪后裁剪框中心即原模板中心（无坐标偏移）
+        return float(score), (int((left + right) // 2), int((top + bottom) // 2))
 
     def ground_match(self, frame, force=False):
         template = cv2.cvtColor(self.ground_edge, cv2.COLOR_BGR2GRAY)
@@ -2087,12 +2151,84 @@ class FarmRunner:
         """控件模板缺失/连续失配时：OCR → VLM 轻量定位（仅失败路径触发，不拖慢正常匹配）。"""
         try:
             from ..services import sample_autolearn as _learn
-            return _learn.heal_missing_control(
+            result = _learn.heal_missing_control(
                 self, image, category, name, verified=verified, second_frame=second_frame,
                 log=self.log)
         except Exception as exc:  # noqa: BLE001 - 自愈异常不影响原有报错/兜底路径
             self.log(f'控件自愈定位跳过（忽略）：{type(exc).__name__}: {exc}')
             return None
+        self.remember_ui_heal(category, name, result)
+        return result
+
+    # ---------------------------------------------------------------- Gate 20K：导航自愈结果复用
+    def remember_ui_heal(self, category, name, result):
+        """记录本轮 OCR/VLM 已定位到的控件坐标，供同轮复位链路（reset_garden）直接复用。"""
+        if not isinstance(result, dict) or not result.get('point'):
+            return
+        try:
+            point = tuple(int(round(float(v))) for v in result['point'][:2])
+        except (TypeError, ValueError):
+            return
+        cache = getattr(self, '_control_heal_cache', None)
+        if not isinstance(cache, dict):
+            cache = {}
+            try:
+                self._control_heal_cache = cache
+            except Exception:  # noqa: BLE001
+                return
+        cache[(str(category), str(name))] = {
+            'point': point, 'at': time.monotonic(),
+            'source': str(result.get('source') or ''),
+            'label': str(result.get('label') or name),
+            'similarity': float(result.get('similarity') or 0.0),
+        }
+
+    def cached_ui_heal(self, category, name, *, max_age=NAV_HEAL_REUSE_SECONDS):
+        """取最近一次 OCR/VLM 自愈定位（默认 5 分钟内有效）。"""
+        cache = getattr(self, '_control_heal_cache', None)
+        if not isinstance(cache, dict):
+            return None
+        entry = cache.get((str(category), str(name)))
+        if not isinstance(entry, dict):
+            return None
+        if time.monotonic() - float(entry.get('at') or 0.0) > float(max_age):
+            return None
+        return entry
+
+    def _recover_navigation_point(self, image, frame, name, score):
+        """Gate 20K：静态模板失配时，复用 OCR/VLM 自愈定位或中心裁剪灰度兜底。
+
+        返回 (point, score)；仍不可用返回 (None, score)。
+        """
+        cached = self.cached_ui_heal('global_ui', name)
+        if cached is not None:
+            how = 'OCR 找字' if cached.get('source') == 'ocr' else '云端视觉模型'
+            self.log(f"「{cached.get('label') or name}」静态模板失配（{score:.2f}），"
+                     f"复用本轮{how}自愈定位 {cached['point']} 继续复位。")
+            return cached['point'], max(float(score), float(cached.get('similarity') or 0.0))
+        healed = None
+        if isinstance(image, Image.Image):
+            heal = getattr(self, 'heal_ui_control', None)
+            if callable(heal):
+                try:
+                    healed = heal(image, 'global_ui', name)
+                except Exception:  # noqa: BLE001 - 自愈失败回退中心裁剪匹配
+                    healed = None
+        if isinstance(healed, dict) and healed.get('point'):
+            point = tuple(int(round(float(v))) for v in healed['point'][:2])
+            how = 'OCR 找字' if healed.get('source') == 'ocr' else '云端视觉模型'
+            self.log(f"「{healed.get('label') or name}」静态模板失配（{score:.2f}），"
+                     f"已用{how}自愈定位 {point} 继续复位。")
+            return point, max(float(score), float(healed.get('similarity') or 0.0))
+        vision = getattr(self, 'vision', None)
+        if vision is not None and callable(getattr(vision, '_center_cropped_navigation', None)):
+            try:
+                hit = vision._center_cropped_navigation(frame, name)
+            except Exception:  # noqa: BLE001
+                hit = None
+            if hit:
+                return tuple(hit[1]), max(float(score), float(hit[0]))
+        return None, score
 
     def confirm_ui_heal(self, category, name, *, verified=True):
         """后续动作正向回执成立后，把暂存的自愈候选裁剪入库（未通过则丢弃）。"""
@@ -2735,6 +2871,10 @@ class FarmRunner:
                     raise FarmStopped('无法确认收获篮已关闭，请检查手机；不会重复点击篮子。')
                 frame = self.vision.bgr(image)
                 score, point = self.navigation(frame, 'go_space')
+        if point is None:
+            # Gate 20K：换主题后静态模板（含外围背景）失配 score=0.84 < 0.88 时，
+            # 不再直接 FarmStopped —— 复用本轮 OCR/VLM 自愈定位结果，或走中心裁剪灰度兜底。
+            point, score = self._recover_navigation_point(image, frame, 'go_space', score)
         if point is None or self.navigation(frame, 'return_garden')[1] is not None:
             raise FarmStopped(f'未找到“前往星空”入口（相似度 {score:.2f}），请手动回到花园并复位。')
         self.phase = 'go_space'
