@@ -1,10 +1,10 @@
-"""Gate 21A：数据驱动数字孪生底座服务层。
+"""Gate 21A/21B：数据驱动数字孪生底座服务层。
 
 职责：
   · `crop_catalog`：15 种标准作物档案（生长时间、星球、解锁方式、升阶阶梯）与
     「种子 / 幼苗 / 花苞 / 成熟」四阶段样本覆盖统计；
   · `plot_twin_state`：1~24 号地块数字孪生台账（默认 1~20 解锁、21~24 未解锁）；
-  · `order_slot_twin`：花园订单多槽位数字孪生（Gate 21B 预建底座）；
+  · `order_slot_twin`：花园订单多槽位数字孪生（Gate 21B：动态槽位数 + 合并唤醒）；
   · `ui_theme_assets`：绿草 / 雪景双主题 8 个全局 UI 控件样本元数据。
 
 约束：只建底座与读写服务，不改动任何既有识别 / 种植主链路行为。
@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,16 @@ COVERAGE_STAGES = ("seed", "seedling", "bud", "mature")
 COVERAGE_LABELS = {"seed": "种子", "seedling": "幼苗", "bud": "花苞", "mature": "成熟"}
 PLOT_STATES = ("locked", "empty", "growing", "mature", "unknown")
 DATA_SOURCES = ("server_planted", "ocr_synced", "manual", "unknown")
-ORDER_SLOT_STATUSES = ("ready", "refreshing", "locked", "unknown")
+ORDER_SLOT_STATUSES = ("ready", "refreshing", "locked", "unknown", "pending_crop")
+ORDER_SLOT_STATUS_LABELS = {
+    "ready": "可提交",
+    "refreshing": "刷新中",
+    "pending_crop": "等待作物",
+    "locked": "未解锁",
+    "unknown": "待同步",
+}
+ORDER_MERGE_WINDOW_SECONDS = 15.0
+ORDER_MERGE_PAD_SECONDS = 3.0
 UI_THEMES: tuple[tuple[str, str], ...] = (
     ("default_grass", "绿草主题"),
     ("winter_snow", "雪景主题"),
@@ -467,7 +477,55 @@ def update_plot(user_id: int, plot_no: int, fields: dict[str, Any]) -> dict[str,
     return _plot_dict(row) if row is not None else {}
 
 
-# ================================================================ 花园订单多槽位（预建）
+# ================================================================ 花园订单多槽位（Gate 21A 底座 / Gate 21B 闭环）
+
+def unlocked_order_slot_count(unlocked_crop_count: int) -> int:
+    """Gate 21B：花园订单槽位数量确定性公式。
+
+    · 前 5 槽：每解锁 2 种花解锁 1 槽 → ``min(5, unlocked_crop_count // 2)``；
+    · 第 6 槽：解锁 ≥13 种花时额外 +1；
+    · 0/2/4/6/8/10/11/12/13/15 → 0/1/2/3/4/5/5/5/6/6 槽。
+    """
+    if isinstance(unlocked_crop_count, bool):
+        raise ValueError("已解锁作物数必须是整数")
+    try:
+        count = int(unlocked_crop_count)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("已解锁作物数必须是整数") from exc
+    count = max(0, count)
+    slots = min(5, count // 2)
+    if count >= 13:
+        slots += 1
+    return slots
+
+
+def unlocked_crop_count() -> int:
+    return int(db.q1("SELECT count(*) AS n FROM crop_catalog WHERE is_unlocked = 1")["n"])
+
+
+def order_slot_capacity() -> int:
+    """读取 crop_catalog 已解锁数并换算当前应扫描的订单槽位数。"""
+    return unlocked_order_slot_count(unlocked_crop_count())
+
+
+def merged_wake_at(due_timestamps: list[float] | tuple[float, ...],
+                   *, now: float | None = None,
+                   merge_window: float = ORDER_MERGE_WINDOW_SECONDS,
+                   pad: float = ORDER_MERGE_PAD_SECONDS) -> int | None:
+    """Gate 21B：同批合并唤醒窗口。
+
+    以最早到期槽位为锚点，若其后 ``<= merge_window`` 秒内还有其他槽位到期，
+    将唤醒对齐到该簇最晚槽位 + ``pad`` 秒；没有未来到期项返回 None。
+    """
+    current = float(time.time() if now is None else now)
+    future = sorted(float(item) for item in due_timestamps
+                    if item is not None and float(item) > current)
+    if not future:
+        return None
+    earliest = future[0]
+    cluster = [item for item in future if item <= earliest + float(merge_window)]
+    return int(round(max(cluster) + float(pad)))
+
 
 def _slot_dict(row: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -550,6 +608,72 @@ def upsert_order_slot(user_id: int, slot_no: int, fields: dict[str, Any]) -> dic
     fresh = db.q1(
         "SELECT * FROM order_slot_twin WHERE user_id = ? AND slot_no = ?", (uid, number))
     return _slot_dict(fresh) if fresh is not None else {}
+
+
+def order_slot_board(user_id: int, *, now: int | None = None) -> dict[str, Any]:
+    """Gate 21B：登录用户多槽位订单台账视图（API / Web 卡片共用）。"""
+    uid = _require_user(user_id)
+    now_ts = int(time.time() if now is None else now)
+    unlocked = unlocked_crop_count()
+    expected = unlocked_order_slot_count(unlocked)
+    if expected > 0:
+        ensure_order_slots(uid, expected)
+    rows = [row for row in list_order_slots(uid) if int(row["slot_no"]) <= expected]
+    slots: list[dict[str, Any]] = []
+    future: list[int] = []
+    unsubmitted_ready = False
+    needs_sync = False
+    for row in rows:
+        status = str(row.get("status") or "unknown")
+        ready_at = row.get("ready_at")
+        ready_int = int(ready_at) if ready_at is not None else None
+        remaining = None
+        if status in ("refreshing", "pending_crop") and ready_int is not None:
+            remaining = max(0, ready_int - now_ts)
+            if ready_int > now_ts:
+                future.append(ready_int)
+        elif status == "ready":
+            remaining = 0
+            unsubmitted_ready = True
+        elif status in ("unknown", "locked", ""):
+            needs_sync = True
+        box: Any = None
+        raw_box = str(row.get("slot_box_json") or "")
+        if raw_box:
+            try:
+                box = json.loads(raw_box)
+            except ValueError:
+                box = None
+        slots.append({
+            "slot_no": int(row["slot_no"]),
+            "status": status,
+            "status_label": ORDER_SLOT_STATUS_LABELS.get(status, status),
+            "ready_at": ready_int,
+            "remaining_seconds": remaining,
+            "slot_box_json": raw_box,
+            "slot_box": box,
+            "last_synced_at": row.get("last_synced_at"),
+            "updated_at": int(row.get("updated_at") or 0),
+        })
+    if expected <= 0:
+        next_wake_at = None
+    elif unsubmitted_ready:
+        next_wake_at = now_ts
+    else:
+        next_wake_at = merged_wake_at(future, now=now_ts)
+        if next_wake_at is None and needs_sync:
+            next_wake_at = now_ts
+    return {
+        "user_id": uid,
+        "unlocked_crop_count": unlocked,
+        "expected_slots": expected,
+        "slots": slots,
+        "next_wake_at": next_wake_at,
+        "next_wake_in_seconds": max(0, next_wake_at - now_ts) if next_wake_at is not None else None,
+        "server_now": now_ts,
+        "merge_window_seconds": int(ORDER_MERGE_WINDOW_SECONDS),
+        "merge_padding_seconds": int(ORDER_MERGE_PAD_SECONDS),
+    }
 
 
 # ================================================================ 多主题全局 UI 样本

@@ -30,6 +30,14 @@ ORDER_SCROLL_SPEED = 500
 ORDER_SCROLL_SPEED_RANGE = (250, 1000)
 ORDER_CLICK_INTERVAL_MS = 600
 TIMER_SETTLE_SECONDS = 5
+# Gate 21B：多槽位订单弹窗数字孪生
+PENDING_CROP_BACKOFF_SECONDS = 900   # 背包作物不足无法提交 → 等待作物退避 15 分钟
+ORDER_UNKNOWN_RETRY_SECONDS = 60     # 槽位状态未识别/待同步 → 60 秒后补扫
+MANUAL_READY_DEFER_SECONDS = 10      # 手动清点不提交时，可提交槽位延后 10 秒再自动提交
+SLOT_OCR_PSM = '7'
+SLOT_OCR_WHITELIST = '0123456789:'
+SLOT_TIMER_WIDTH_RANGE = (120, 320)
+SLOT_TIMER_HEIGHT_RANGE = (26, 80)
 
 
 MATCH_LABELS = {
@@ -40,6 +48,62 @@ MATCH_LABELS = {
     'go_space': '前往星空', 'friends_button': '好友按钮', 'backpack': '背包按钮',
     'return_home': '好友花园回家按钮', 'return_home_v2': '好友花园回家按钮',
 }
+
+
+def unlocked_order_slot_count(unlocked_crop_count: int) -> int:
+    """Gate 21B：按已解锁作物数计算应扫描的花园订单槽位数（纯函数转发）。"""
+    from ..services import digital_twin
+
+    return digital_twin.unlocked_order_slot_count(unlocked_crop_count)
+
+
+def merged_wake_at(due_timestamps, *, now=None,
+                   merge_window=None, pad=None) -> int | None:
+    """Gate 21B：同批到期合并唤醒纯函数转发。"""
+    from ..services import digital_twin
+
+    options = {}
+    if merge_window is not None:
+        options['merge_window'] = merge_window
+    if pad is not None:
+        options['pad'] = pad
+    return digital_twin.merged_wake_at(list(due_timestamps), now=now, **options)
+
+
+def parse_order_timer(text) -> tuple[int, int, int] | None:
+    """解析 HH:MM:SS；分钟/秒严格 00~59，小时 0~99。"""
+    match = re.fullmatch(r'\s*(\d{1,2}):([0-5]\d):([0-5]\d)\s*', str(text or ''))
+    if not match:
+        return None
+    hours, minutes, seconds = (int(item) for item in match.groups())
+    if hours > 99:
+        return None
+    return hours, minutes, seconds
+
+
+def timer_digit_mask(crop):
+    """Gate 21B：蓝底亮青字倒计时专用掩膜。
+
+    真机实测：雪景/订单弹窗蓝底上倒计时数字 RGB≈(68,244,254)，胶囊底≈(89,132,187)，
+    面板底≈(110,147,190)。旧阈值 (g>140 & b>150 & b-r>72) 会把整块蓝底一起纳入；
+    收紧为 g≥190 & b≥200 & g-r≥60 & b-r≥70 后 5 槽/6 槽数字全部干净分离。
+    """
+    array = np.asarray(crop)
+    if array.ndim != 3 or array.shape[2] < 3:
+        return np.zeros(array.shape[:2], dtype=bool)
+    red, green, blue = (array[..., index].astype(np.int16) for index in range(3))
+    return (green >= 190) & (blue >= 200) & (green - red >= 60) & (blue - red >= 70)
+
+
+def prepare_slot_timer_image(crop):
+    """把倒计时裁片转为「白底黑字 + 3 倍放大 + 24px 白边」OCR 输入，返回 (PIL 图, 掩膜)。"""
+    mask = timer_digit_mask(crop)
+    digits = np.where(mask, 0, 255).astype(np.uint8)
+    image = Image.fromarray(digits, mode='L')
+    image = ImageOps.expand(
+        image.resize((image.width * 3, image.height * 3), Image.Resampling.BICUBIC),
+        border=24, fill=255)
+    return image, mask
 
 
 class OrderViewUnavailable(FarmStopped):
@@ -411,6 +475,132 @@ class OrderVision:
         if candidates:
             return max(candidates)[1]
         return None
+
+    # ---------------------------------------------------------------- Gate 21B：多槽位弹窗识别
+    def timer_digit_lines(self, frame):
+        """在订单弹窗内定位蓝底亮青字 HH:MM:SS 倒计时行（与卡片主题/模板无关）。
+
+        真机 15:07 / 15:33 实测：亮青数字掩膜按行投影得到 37~46px 高的连续行区间，
+        再取每行掩膜列范围（x≈516~742）作为精确倒计时框；无需 refreshing.png 模板。
+        """
+        try:
+            mask = timer_digit_mask(frame)
+        except Exception:  # noqa: BLE001 - 非法帧按无倒计时处理
+            return []
+        height, width = mask.shape[:2]
+        x1, x2 = max(0, int(width * .35)), min(width, int(width * .68))
+        y1, y2 = max(0, int(height * .15)), min(height, int(height * .88))
+        sub = mask[y1:y2, x1:x2]
+        if sub.size == 0:
+            return []
+        active = sub.sum(axis=1) >= 6
+        lines = []
+        start = None
+        for offset, flag in enumerate(active):
+            if flag and start is None:
+                start = offset
+            elif not flag and start is not None:
+                length = offset - start
+                if SLOT_TIMER_HEIGHT_RANGE[0] <= length <= SLOT_TIMER_HEIGHT_RANGE[1]:
+                    cols = np.nonzero(sub[start:offset].sum(axis=0) >= 2)[0]
+                    if cols.size:
+                        left = int(cols.min()) + x1
+                        right = int(cols.max()) + 1 + x1
+                        if SLOT_TIMER_WIDTH_RANGE[0] <= right - left <= SLOT_TIMER_WIDTH_RANGE[1]:
+                            top, bottom = start + y1, offset + y1
+                            lines.append(dict(box=(left, top, right, bottom),
+                                              y=(top + bottom) // 2))
+                start = None
+        return lines
+
+    def submit_buttons(self, frame):
+        """在订单弹窗列表区内定位「提交订单」按钮（可提交槽位），返回框与中心。"""
+        layout = self.panel_layout(frame)
+        if layout is None:
+            return []
+        try:
+            view = self.list_view(frame)
+        except Exception:  # noqa: BLE001 - 面板不可用按未命中
+            return []
+        template = self.templates['submit']
+        view_h, view_w = view.shape[:2]
+        if view_h < template.shape[0] or view_w < template.shape[1]:
+            return []
+        offset = PANEL_LIST[0]
+        x_start = max(0, min(view_w, 688 - offset))
+        x_end = max(x_start, min(view_w, 1100 - offset))
+        patch = view[:, x_start:x_end]
+        if patch.shape[0] < template.shape[0] or patch.shape[1] < template.shape[1]:
+            return []
+        scores = cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)
+        left_abs, top_abs = layout.point(*PANEL_LIST[:2])
+        right_abs, bottom_abs = layout.point(*PANEL_LIST[2:])
+        scale_x = (right_abs - left_abs) / max(1, view_w)
+        scale_y = (bottom_abs - top_abs) / max(1, view_h)
+        found = []
+        while scores.size:
+            _, score, _, (px, py) = cv2.minMaxLoc(scores)
+            if score < .87:
+                break
+            vx = x_start + px
+            vy = py
+            box = (left_abs + vx * scale_x, top_abs + vy * scale_y,
+                   left_abs + (vx + template.shape[1]) * scale_x,
+                   top_abs + (vy + template.shape[0]) * scale_y)
+            found.append(dict(box=box, score=float(score),
+                              center=((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)))
+            scores[max(0, py - ROW_HEIGHT // 3):py + ROW_HEIGHT // 3 + 1] = -1
+        return found
+
+    def garden_entry(self, frame):
+        """Gate 21B：不依赖主界面订单小气泡的跨主题「花园订单」入口定位。
+
+        先以 home_layout 确认当前是自己的花园（绿草/雪景均走既有跨主题兜底），
+        再在主界面中部区域做「花园订单」白字墨迹字形匹配（entry / entry_alt 双模板）。
+        与旧 entry() 使用同源字形模板和 .69 阈值，但不再读取或依赖订单气泡。
+        """
+        if self.home_layout(frame) is None:
+            return None
+        if self.evidence_frame is not frame:
+            self.evidence_frame = frame
+            self.evidence = {}
+            self.half_frame = None
+        height, width = frame.shape[:2]
+        x1, y1 = width // 4, int(height * .30)
+        x2, y2 = width * 9 // 10, int(height * .62)
+        if x2 <= x1 or y2 <= y1:
+            return None
+        ink = self.entry_ink(frame[y1:y2, x1:x2])
+        candidates = []
+        ambiguous = False
+        for name, glyph in self.entry_glyphs.items():
+            evidence = {}
+            hit = locate_template(ink, glyph, (0, 0, x2 - x1, y2 - y1), .69, ORDER_SCALES,
+                                  evidence=evidence, ambiguity_margin=1.)
+            evidence['roi'] = (x1, y1, x2, y2)
+            if evidence.get('box') is not None:
+                left, top, right, bottom = evidence['box']
+                evidence['box'] = (left + x1, top + y1, right + x1, bottom + y1)
+            self.evidence[name] = [evidence]
+            ambiguous |= bool(evidence.get('ambiguous'))
+            if hit:
+                candidates.append((hit[0], evidence['box']))
+        if not candidates:
+            return None
+        if len(candidates) == 2:
+            (_, first), (_, second) = candidates
+            overlap = (max(0, min(first[2], second[2]) - max(first[0], second[0]))
+                       * max(0, min(first[3], second[3]) - max(first[1], second[1])))
+            small_area = min((item[2] - item[0]) * (item[3] - item[1]) for _, item in candidates)
+            ambiguous |= overlap < .5 * small_area
+        if ambiguous:
+            for name in self.entry_glyphs:
+                self.evidence[name][-1].update(accepted=False, ambiguous=True)
+            return None
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        if len(candidates) == 1 and candidates[0][0] < .80:
+            return None
+        return candidates[0][1]
 
     def remember(self, **boxes):
         try:
@@ -909,6 +1099,9 @@ class GardenOrders:
         self.last_image = None
         self.last_frame = None
         self.scroll_failure = None
+        # Gate 21B：多槽位数字孪生唤醒时间（wall epoch）与本轮提交计数
+        self._twin_wake_wall = None
+        self.last_submitted = 0
         self.load_count()
 
     def load_count(self):
@@ -929,13 +1122,17 @@ class GardenOrders:
         return sorted({float(item) for item in self.order_deadlines if item > now})
 
     def next_deadline_in(self):
-        """距最近一条刷新中订单到期的秒数；没有有效订单返回 None。"""
+        """距最近一条订单到期的秒数；Gate 21B 优先使用多槽位台账合并唤醒时间。"""
+        twin_wake = getattr(self, '_twin_wake_wall', None)
+        if twin_wake is not None:
+            return max(0.0, float(twin_wake) - time.time())
         items = self.deadlines()
         if not items:
             return None
         return items[0] - time.monotonic()
 
     def _set_deadlines(self, values):
+        self._twin_wake_wall = None
         now = time.monotonic()
         cleaned = sorted({float(value) for value in values if value and value > now})
         self.order_deadlines = cleaned
@@ -1267,6 +1464,7 @@ class GardenOrders:
         return self.vision.bubble(frame)
 
     def set_timer(self, started, crop):
+        self._twin_wake_wall = None
         ocr_start = time.perf_counter()
         remaining = self.read_timer(crop)
         ocr_ms = round((time.perf_counter() - ocr_start)*1000)
@@ -1315,7 +1513,422 @@ class GardenOrders:
             raise OrderPanelBlocked('订单连点后无法确认已回到花园。')
         raise FarmStopped('复查后仍未识别到订单绿勾或倒计时。')
 
+    # ================================================================ Gate 21B：多槽位订单弹窗数字孪生
+    def expected_order_slots(self):
+        try:
+            from ..services import digital_twin
+
+            return int(digital_twin.order_slot_capacity())
+        except Exception:  # noqa: BLE001 - 数据层不可用时按默认 5 槽
+            return 5
+
+    def _twin_user_id(self):
+        uid = int(getattr(self.runner, 'owner_user_id', 0) or 0)
+        if uid <= 0:
+            return None
+        try:
+            from ..services import digital_twin
+
+            digital_twin.list_order_slots(uid)
+            return uid
+        except Exception:  # noqa: BLE001 - DB 未就绪/用户不存在时回退经典链路
+            return None
+
+    def _twin_apply_wake(self, wake_wall):
+        if wake_wall is None:
+            self._twin_wake_wall = None
+            self.due = time.monotonic() + 1800
+        else:
+            self._twin_wake_wall = float(wake_wall)
+            self.due = time.monotonic() + max(0.0, float(wake_wall) - time.time())
+        self.order_deadlines = [self.due]
+
+    def _twin_clock_gate(self, uid, digital_twin, *, manual=False, now_wall=None):
+        """后台时钟先判：台账完整且全部槽位未到期 → 0 开窗 / 0 OCR / 0 点击。"""
+        if manual:
+            return False
+        now = int(time.time() if now_wall is None else now_wall)
+        expected = int(digital_twin.order_slot_capacity())
+        if expected <= 0:
+            self._twin_apply_wake(now + 1800)
+            self.runner.log('花园订单时钟：当前未解锁任何槽位（需先解锁 2 种花），跳过开窗。')
+            return True
+        digital_twin.ensure_order_slots(uid, expected)
+        rows = [row for row in digital_twin.list_order_slots(uid)
+                if int(row['slot_no']) <= expected]
+        by_no = {int(row['slot_no']): row for row in rows}
+        if len(by_no) < expected:
+            return False
+        active = [by_no[number] for number in range(1, expected + 1)]
+        if not all(row.get('status') in ('refreshing', 'pending_crop')
+                   and row.get('ready_at') is not None
+                   and int(row['ready_at']) > now for row in active):
+            return False
+        wake_at = digital_twin.merged_wake_at([int(row['ready_at']) for row in active], now=now)
+        if wake_at is None:
+            return False
+        self._twin_apply_wake(wake_at)
+        earliest = min(int(row['ready_at']) for row in active)
+        refreshing = sum(1 for row in active if row['status'] == 'refreshing')
+        pending = sum(1 for row in active if row['status'] == 'pending_crop')
+        self.count = OrderCount(0, refreshing + pending)
+        clock = lambda value: datetime.fromtimestamp(value).strftime('%H:%M:%S')
+        self.runner.log(
+            f'花园订单时钟：{expected} 个槽位台账均未到期（最早 {clock(earliest)}，'
+            f'合并下次唤醒 {clock(wake_at)}），本次跳过开窗与气泡识别。')
+        self.status('前台时钟直判')
+        return True
+
+    def _twin_entry(self, frame):
+        finder = getattr(self.vision, 'garden_entry', None)
+        if callable(finder):
+            try:
+                return finder(frame)
+            except Exception:  # noqa: BLE001 - 新入口定位异常按未命中
+                return None
+        legacy = getattr(self.vision, 'entry', None)
+        if callable(legacy):
+            try:
+                return legacy(frame)
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _twin_slot_observations(self, frame):
+        try:
+            lines = list(self.vision.timer_digit_lines(frame) or [])
+        except Exception:  # noqa: BLE001 - 倒计时行识别异常按空处理
+            lines = []
+        observations = [
+            dict(status='refreshing', y=int(item['y']), timer_box=tuple(item['box']),
+                 box=tuple(item['box']))
+            for item in lines
+        ]
+        finder = getattr(self.vision, 'submit_buttons', None)
+        submits = []
+        if callable(finder):
+            try:
+                submits = list(finder(frame) or [])
+            except Exception:  # noqa: BLE001
+                submits = []
+        for item in submits:
+            box = tuple(item['box'])
+            y = (float(box[1]) + float(box[3])) / 2
+            if any(abs(y - float(existing['y'])) <= ROW_HEIGHT * .42 for existing in observations):
+                continue
+            center = item.get('center') or ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+            observations.append(dict(status='ready', y=y, box=box, submit_box=box,
+                                     submit_center=center, score=item.get('score')))
+        observations.sort(key=lambda item: float(item['y']))
+        return observations
+
+    def read_slot_timer(self, frame, box):
+        """Gate 21B：读取槽位倒计时（蓝底亮青字专用掩膜预处理 + tesseract）。"""
+        height, width = frame.shape[:2]
+        x1, y1, x2, y2 = (int(round(float(value))) for value in box)
+        pad = 6
+        left, top = max(0, x1 - pad), max(0, y1 - pad)
+        right, bottom = min(width, x2 + pad), min(height, y2 + pad)
+        if right - left < 20 or bottom - top < 12:
+            raise OrderViewUnavailable('花园订单槽位倒计时区域超出截图。')
+        crop = frame[top:bottom, left:right]
+
+        def recognize(image):
+            return self.runner.device.recognize(
+                image, 'garden_order_slot_timer', psm=SLOT_OCR_PSM,
+                whitelist=SLOT_OCR_WHITELIST)
+
+        first_text = ''
+        match = None
+        try:
+            image, _mask = prepare_slot_timer_image(crop)
+            first_text = str(recognize(image) or '')
+            match = parse_order_timer(first_text)
+        except FarmStopped:
+            raise
+        except Exception:  # noqa: BLE001 - 首选掩膜失败时走 Otsu 兜底
+            first_text = ''
+        if match is None:
+            try:
+                gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+                _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                inverted = 255 - binary
+                fallback = ImageOps.expand(
+                    Image.fromarray(inverted).resize(
+                        (inverted.shape[1] * 3, inverted.shape[0] * 3), Image.Resampling.BICUBIC),
+                    border=24, fill=255)
+                second_text = str(recognize(fallback) or '')
+                match = parse_order_timer(second_text)
+                if match is None:
+                    first_text = second_text or first_text
+            except FarmStopped:
+                raise
+            except Exception:  # noqa: BLE001 - 兜底也失败则按未确认处理
+                match = None
+        self._timer_telemetry(bool(match))
+        if match is None:
+            raise OrderViewUnavailable(
+                f'花园订单槽位倒计时未能读清（OCR：{first_text.strip()[:40]!r}）。')
+        hours, minutes, seconds = match
+        return hours * 3600 + minutes * 60 + seconds, f'{hours:02d}:{minutes:02d}:{seconds:02d}'
+
+    def _twin_process_slot(self, uid, digital_twin, slot_no, observation, frame, *,
+                           allow_submit):
+        status = observation.get('status')
+        if status == 'refreshing':
+            seconds, text = self.read_slot_timer(frame, observation['timer_box'])
+            ready_at = int(time.time() + seconds)
+            slot_box = {'row_y': int(round(float(observation['y']))),
+                        'timer_box': [int(value) for value in observation['timer_box']],
+                        'ocr': text}
+            rec = digital_twin.upsert_order_slot(uid, slot_no, {
+                'status': 'refreshing', 'ready_at': ready_at,
+                'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
+            clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
+            self.runner.log(
+                f'订单槽位 {slot_no}：刷新中，倒计时 {text}（{seconds} 秒），预计 {clock} 到期。')
+            return rec, frame, 0
+        if status == 'ready':
+            if allow_submit:
+                return self._twin_submit_slot(frame, uid, digital_twin, slot_no, observation)
+            box = observation.get('submit_box') or observation.get('box')
+            slot_box = {'row_y': int(round(float(observation['y']))),
+                        'submit_box': [round(float(value), 1) for value in box]}
+            rec = digital_twin.upsert_order_slot(uid, slot_no, {
+                'status': 'ready', 'ready_at': int(time.time()),
+                'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
+            self.runner.log(f'订单槽位 {slot_no}：检测到可提交（本轮手动清点不提交）。')
+            return rec, frame, 0
+        rec = digital_twin.upsert_order_slot(uid, slot_no, {
+            'status': 'unknown', 'ready_at': None, 'slot_box_json': '',
+            'last_synced_at': int(time.time())})
+        self.runner.log(f'订单槽位 {slot_no}：未识别出倒计时或提交按钮，标记待同步。')
+        return rec, frame, 0
+
+    def _twin_submit_slot(self, frame, uid, digital_twin, slot_no, observation):
+        box = observation.get('submit_box') or observation.get('box')
+        center = observation.get('submit_center') or self.center(box)
+        self.runner.log(
+            f'订单槽位 {slot_no}：检测到可提交，点击提交按钮坐标 '
+            f'({int(round(float(center[0])))}, {int(round(float(center[1])))}）。')
+        self.tap((int(round(float(center[0]))), int(round(float(center[1])))))
+        last = frame
+        for attempt in range(3):
+            try:
+                self.runner.wait(.8 if attempt == 0 else .6)
+            except FarmStopped:
+                raise
+            try:
+                current, _started = self.capture(stabilize=False)
+            except FarmStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise OrderPanelBlocked('订单提交后无法取得画面，请检查手机。') from exc
+            if not self.vision.panel(current):
+                last = self.last_frame if self.last_frame is not None else current
+                continue
+            last = current
+            try:
+                lines = list(self.vision.timer_digit_lines(current) or [])
+            except Exception:  # noqa: BLE001
+                lines = []
+            candidate = None
+            if lines:
+                candidate = min(lines,
+                                key=lambda item: abs(float(item['y']) - float(observation['y'])))
+                if abs(float(candidate['y']) - float(observation['y'])) > ROW_HEIGHT * .55:
+                    candidate = None
+            if candidate is None:
+                continue
+            try:
+                seconds, text = self.read_slot_timer(current, candidate['box'])
+            except OrderViewUnavailable:
+                continue
+            ready_at = int(time.time() + seconds)
+            slot_box = {'row_y': int(candidate['y']),
+                        'timer_box': [int(value) for value in candidate['box']],
+                        'ocr': text, 'submitted': True}
+            rec = digital_twin.upsert_order_slot(uid, slot_no, {
+                'status': 'refreshing', 'ready_at': ready_at,
+                'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
+            clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
+            self.runner.log(
+                f'订单槽位 {slot_no}：提交成功后回读到新倒计时 {text}，下次到期 {clock}。')
+            return rec, current, 1
+        retry_at = int(time.time() + PENDING_CROP_BACKOFF_SECONDS)
+        slot_box = {'row_y': int(round(float(observation['y']))), 'submitted': True,
+                    'retry_reason': '提交后未回读到新倒计时'}
+        rec = digital_twin.upsert_order_slot(uid, slot_no, {
+            'status': 'pending_crop', 'ready_at': retry_at,
+            'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
+        self.runner.log(
+            f'订单槽位 {slot_no}：提交后未回读到新倒计时（可能背包作物不足），已标记「等待作物」，'
+            f'{PENDING_CROP_BACKOFF_SECONDS // 60} 分钟后重试。')
+        return rec, last, 0
+
+    def _twin_scan_sixth(self, frame):
+        """expected_slots >= 6：首屏 5 槽后轻滑到底部补扫第 6 槽。"""
+        layout = self.vision.panel_layout(frame)
+        if layout is None:
+            raise OrderPanelBlocked('滚动前无法确认订单列表的位置。')
+        speed = self.scroll_speed
+        if isinstance(self.runner, FarmRunner):
+            speed = self.runner.live_setting('order_scroll_speed', speed)
+        if (type(speed) is not int
+                or not ORDER_SCROLL_SPEED_RANGE[0] <= speed <= ORDER_SCROLL_SPEED_RANGE[1]):
+            speed = ORDER_SCROLL_SPEED
+        self.runner.swipe(layout.point(627, 1960), layout.point(627, 1260), speed,
+                          reference=REFERENCE_SIZE)
+        slow_mode = isinstance(self.runner, FarmRunner) and self.runner.slow_mode_enabled()
+        if slow_mode:
+            self.runner.wait(.6)
+        for attempt in range(3):
+            if attempt:
+                self.runner.wait(.4 if slow_mode else .25)
+            try:
+                current, _started = self.capture(stabilize=False)
+            except FarmStopped:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise OrderPanelBlocked('补扫第 6 个槽位时无法取得画面。') from exc
+            if not self.vision.panel(current):
+                continue
+            observations = self._twin_slot_observations(current)
+            if observations:
+                return observations[-1], current
+        raise OrderViewUnavailable('未能确认第 6 个花园订单槽位（滚动后未识别到槽位）。')
+
+    def _twin_schedule(self, uid, digital_twin, expected, *, now_wall, manual=False):
+        now = int(now_wall)
+        if expected <= 0:
+            self._twin_apply_wake(now + 1800)
+            self.runner.log('订单槽位台账：当前无已解锁槽位，30 分钟后再检查。')
+            return
+        rows = [row for row in digital_twin.list_order_slots(uid)
+                if int(row['slot_no']) <= expected]
+        by_no = {int(row['slot_no']): row for row in rows}
+        ready_count = 0
+        known = []
+        unknown = False
+        for number in range(1, expected + 1):
+            row = by_no.get(number)
+            if row is None or row.get('status') in (None, '', 'unknown'):
+                unknown = True
+                continue
+            if row.get('status') == 'ready':
+                ready_count += 1
+                continue
+            if row.get('status') in ('refreshing', 'pending_crop') and row.get('ready_at') is not None:
+                known.append(row)
+            else:
+                unknown = True
+        future = [int(row['ready_at']) for row in known if int(row['ready_at']) > now]
+        wake_at = digital_twin.merged_wake_at(future, now=now)
+        if ready_count:
+            defer = MANUAL_READY_DEFER_SECONDS if manual else 5
+            wake_at = min(wake_at, now + defer) if wake_at is not None else now + defer
+        if unknown:
+            unknown_wake = now + ORDER_UNKNOWN_RETRY_SECONDS
+            wake_at = min(wake_at, unknown_wake) if wake_at is not None else unknown_wake
+        if wake_at is None:
+            wake_at = now + 1800
+        self._twin_apply_wake(wake_at)
+        refreshing = sum(1 for row in known if row['status'] == 'refreshing')
+        pending = len(known) - refreshing
+        self.count = OrderCount(min(ready_count, MAX_DEVICE_BATCH),
+                                min(refreshing + pending, MAX_DEVICE_BATCH))
+        clock = datetime.fromtimestamp(wake_at).strftime('%H:%M:%S')
+        summary = f'下次合并唤醒 {clock}'
+        if pending:
+            summary += f' · 等待作物 {pending}'
+        self.runner.log(
+            f'订单槽位台账已更新（{expected} 槽位，提交 {int(getattr(self, "last_submitted", 0) or 0)}）：'
+            f'{summary}。')
+        self.status(f'下次 {clock}')
+
+    def _step_twin(self, image, started, *, manual, can_submit):
+        uid = self._twin_user_id()
+        if uid is None:
+            return self._step_legacy(image, started, manual=manual, can_submit=can_submit)
+        from ..services import digital_twin
+
+        self.last_submitted = 0
+        self.scroll_failure = None
+        now_wall = time.time()
+        if self._twin_clock_gate(uid, digital_twin, manual=manual, now_wall=now_wall):
+            return True
+        if image is None:
+            frame, started = self.capture()
+        else:
+            self.sync_positions()
+            self.last_image = image
+            frame = self.last_frame = self.vision.frame(image)
+            started = time.monotonic() if started is None else started
+        expected = max(0, min(int(digital_twin.order_slot_capacity()), MAX_DEVICE_BATCH))
+        if expected > 0:
+            digital_twin.ensure_order_slots(uid, expected)
+        if not self.vision.panel(frame):
+            if self.vision.last_title is not None:
+                raise OrderPanelBlocked('已识别花园订单标题，暂未确认关闭按钮和列表区域。')
+            entry = self._twin_entry(frame)
+            if entry is None:
+                raise OrderEntryUnavailable(
+                    '未确认花园订单入口。请回到自己的花园并关闭遮挡后重试。')
+            self._confirm_control('entry')
+            self.tap(self.center(entry))
+            frame = self.panel_after_open()
+        if self.vision.panel_layout(frame) is None:
+            raise OrderPanelBlocked('未能确认订单面板的标题与关闭按钮。')
+        allow_submit = bool(can_submit()) and not manual
+        current = frame
+        submitted_total = 0
+        try:
+            observations = self._twin_slot_observations(current)
+            page_limit = min(5, expected)
+            for index in range(page_limit):
+                slot_no = index + 1
+                if index < len(observations):
+                    observation = observations[index]
+                else:
+                    observation = dict(status='unknown', y=None, box=None)
+                _rec, current, submitted = self._twin_process_slot(
+                    uid, digital_twin, slot_no, observation, current, allow_submit=allow_submit)
+                submitted_total += int(submitted or 0)
+            if expected >= 6:
+                slot_no = 6
+                try:
+                    sixth, current = self._twin_scan_sixth(current)
+                    _rec, current, submitted = self._twin_process_slot(
+                        uid, digital_twin, slot_no, sixth, current, allow_submit=allow_submit)
+                    submitted_total += int(submitted or 0)
+                except FarmStopped:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 第 6 槽不确定按待同步，不阻塞前 5 槽
+                    self.runner.log(
+                        f'订单槽位 6：补扫失败（{type(exc).__name__}: {exc}），标记待同步。')
+                    digital_twin.upsert_order_slot(uid, slot_no, {
+                        'status': 'unknown', 'ready_at': None, 'slot_box_json': '',
+                        'last_synced_at': int(time.time())})
+            current, started = self.close_panel(current)
+        except Exception:
+            try:
+                if self.last_frame is not None and self.vision.panel(self.last_frame):
+                    self.close_panel(self.last_frame)
+            except Exception:  # noqa: BLE001 - 收尾关闭失败不掩盖原始异常
+                pass
+            raise
+        self.last_submitted = submitted_total
+        self._twin_schedule(uid, digital_twin, expected, now_wall=time.time(), manual=manual)
+        return True
+
     def step(self, image=None, started=None, *, manual=False, can_submit=lambda: True):
+        # Gate 21B：order_auto_submit=True（can_submit 可用）时走多槽位弹窗数字孪生主链路；
+        # 关闭自动提交时保留原有清点/气泡只读链路，既有行为零改动。
+        if callable(can_submit) and can_submit() and self._twin_user_id() is not None:
+            return self._step_twin(image, started, manual=manual, can_submit=can_submit)
+        return self._step_legacy(image, started, manual=manual, can_submit=can_submit)
+
+    def _step_legacy(self, image=None, started=None, *, manual=False, can_submit=lambda: True):
         tick = time.perf_counter()
         self.last_image = image
         self.last_frame = None

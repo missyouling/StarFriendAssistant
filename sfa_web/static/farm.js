@@ -276,6 +276,122 @@
     badge.className = 'badge online';
   }
 
+  /* ---------------------------------------------------------------- Gate 21B：花园订单槽位孪生卡片 */
+  var orderTwinState = { data: null, offset: 0, failed: false };
+  function escHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function pad2(value) {
+    var number = Math.max(0, Math.floor(Number(value) || 0));
+    return (number < 10 ? '0' : '') + number;
+  }
+  function fmtOrderSeconds(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var rest = total % 60;
+    return pad2(hours) + ':' + pad2(minutes) + ':' + pad2(rest);
+  }
+  function fmtOrderClock(epoch) {
+    if (!epoch) { return '—'; }
+    var date = new Date(Number(epoch) * 1000);
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes()) + ':' + pad2(date.getSeconds());
+  }
+  function orderTwinNow() {
+    return Math.floor(Date.now() / 1000) + (orderTwinState.offset || 0);
+  }
+  function orderSlotView(slot, now) {
+    var status = String(slot && slot.status || 'unknown');
+    if (status === 'refreshing') {
+      var remaining = slot.ready_at ? Number(slot.ready_at) - now : Number(slot.remaining_seconds || 0);
+      return { key: 'refreshing', pill: fmtOrderSeconds(remaining), sub: '刷新冷却中' };
+    }
+    if (status === 'ready') {
+      return { key: 'ready', pill: '可提交', sub: '等待提交订单' };
+    }
+    if (status === 'pending_crop') {
+      var wait = slot.ready_at ? Math.max(0, Number(slot.ready_at) - now) : Number(slot.remaining_seconds || 0);
+      return { key: 'pending_crop', pill: '等待作物', sub: fmtOrderSeconds(wait) + ' 后重试' };
+    }
+    if (status === 'locked') {
+      return { key: 'locked', pill: '未解锁', sub: '解锁后开启' };
+    }
+    return { key: 'unknown', pill: '待同步', sub: '等待下次巡检同步' };
+  }
+  function renderOrderTwin() {
+    var host = $('orderTwinSlots');
+    if (!host) { return; }
+    var d = orderTwinState.data;
+    var badge = $('orderTwinBadge');
+    var summary = $('orderTwinSummary');
+    if (!d) {
+      if (badge) { badge.textContent = orderTwinState.failed ? '读取失败' : '读取中…'; }
+      if (summary && orderTwinState.failed) {
+        summary.textContent = '订单槽位台账暂时不可用，稍后自动重试';
+      }
+      return;
+    }
+    var expected = Number(d.expected_slots || 0);
+    if (badge) { badge.textContent = expected + ' 槽位'; }
+    var now = orderTwinNow();
+    var slots = d.slots || [];
+    var readyCount = 0;
+    var pendingCount = 0;
+    var refreshingCount = 0;
+    var html = slots.map(function (slot) {
+      var view = orderSlotView(slot, now);
+      if (view.key === 'ready') { readyCount += 1; }
+      else if (view.key === 'pending_crop') { pendingCount += 1; }
+      else if (view.key === 'refreshing') { refreshingCount += 1; }
+      return '<div class="order-slot-tile" role="listitem" data-order-slot="' + escHtml(slot.slot_no) + '">' +
+        '<span class="order-slot-label">槽位 ' + escHtml(slot.slot_no) + '</span>' +
+        '<span class="order-slot-pill status-' + view.key + '"><b class="mono order-slot-value">' +
+          escHtml(view.pill) + '</b></span>' +
+        '<span class="order-slot-sub">' + escHtml(view.sub) + '</span>' +
+      '</div>';
+    }).join('');
+    if (!slots.length) {
+      html = '<div class="order-twin-empty hint">暂无已解锁订单槽位（解锁 2 种花开启第 1 槽）</div>';
+    }
+    host.innerHTML = html;
+    if (summary) {
+      var parts = ['已解锁 ' + (d.unlocked_crop_count == null ? 0 : d.unlocked_crop_count) + ' 种花'];
+      if (refreshingCount) { parts.push('刷新中 ' + refreshingCount); }
+      if (readyCount) { parts.push('可提交 ' + readyCount); }
+      if (pendingCount) { parts.push('等待作物 ' + pendingCount); }
+      if (d.next_wake_at) {
+        var wait = Math.max(0, Number(d.next_wake_at) - now);
+        parts.push(wait <= 0 ? '即将唤醒处理'
+          : ('下次合并唤醒 ' + fmtOrderClock(d.next_wake_at) + '（' + fmtOrderSeconds(wait) + '）'));
+      } else if (expected <= 0) {
+        parts.push('暂无待处理订单槽位');
+      }
+      summary.textContent = parts.join(' · ');
+    }
+  }
+  function pollOrderTwin() {
+    api('/api/v1/twin/orders').then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        orderTwinState.failed = true;
+        renderOrderTwin();
+        return;
+      }
+      orderTwinState.failed = false;
+      orderTwinState.data = d;
+      var serverNow = Number(d.server_now || 0);
+      if (serverNow > 0) {
+        orderTwinState.offset = serverNow - Math.floor(Date.now() / 1000);
+      }
+      renderOrderTwin();
+    }).catch(function () {
+      orderTwinState.failed = true;
+      renderOrderTwin();
+    });
+  }
+
   /* Gate 10A：按绝对时间戳 wake_at 每秒刷新顶部状态条倒计时 */
   var lastLiveText = '';
   function renderLiveCountdown() {
@@ -498,15 +614,23 @@
     applyGate();
     paintLive(null);
     pollStatus();
+    pollOrderTwin();
     setInterval(function () {
       if (!document.hidden) { pollStatus(); }
     }, 3000);
     setInterval(function () {
       if (!document.hidden) { renderLiveCountdown(); }
     }, 1000);
+    setInterval(function () {
+      if (!document.hidden) { pollOrderTwin(); }
+    }, 10000);
+    setInterval(function () {
+      if (!document.hidden && orderTwinState.data) { renderOrderTwin(); }
+    }, 1000);
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { return; }
       pollStatus();
+      pollOrderTwin();
       // Gate 19B：在「样本与识别」新增/修改作物后切回本页，立即刷新下拉列表
       loadSchema();
     });

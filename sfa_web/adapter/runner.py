@@ -154,6 +154,8 @@ def postpone_orders_due(orders, delay, *, now=None):
     target = current + max(0.0, float(delay or 0.0))
     try:
         orders.due = target
+        # Gate 21B：显式延后后清除孪生时钟绝对唤醒点，避免 next_deadline_in 仍读旧值
+        orders._twin_wake_wall = None
         deadlines = [float(item) for item in (getattr(orders, "order_deadlines", None) or [])
                      if float(item) > current]
         if deadlines:
@@ -1326,6 +1328,14 @@ class TaskManager:
                                 after_ready = int(getattr(orders.count, "ready", 0) or 0)
                             if not manual and before_ready > after_ready:
                                 round_submitted += (before_ready - after_ready)
+                            # Gate 21B：多槽位数字孪生链路直接回报本轮成功提交数
+                            submitted_delta = int(getattr(orders, "last_submitted", 0) or 0)
+                            if submitted_delta:
+                                round_submitted += submitted_delta
+                                try:
+                                    orders.last_submitted = 0
+                                except Exception:  # noqa: BLE001
+                                    pass
                         except Exception:  # noqa: BLE001
                             pass
                         if order_view_fail_streak:

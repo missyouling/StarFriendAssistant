@@ -90,6 +90,20 @@
     </section>
   </div>
 
+  {# Gate 21B：花园订单多槽位数字孪生紧凑卡片（普通用户与管理员均可见，实时倒计时） #}
+  <section class="panel order-twin-panel" id="orderTwinCard" aria-labelledby="orderTwinTitle">
+    <div class="panel-head">
+      <h2 id="orderTwinTitle">花园订单槽位</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="orderTwinBadge">读取中…</span>
+    </div>
+    <div class="panel-body">
+      <p class="hint order-twin-summary" id="orderTwinSummary" role="status" aria-live="polite">正在读取订单槽位台账…</p>
+      <div class="order-twin-slots" id="orderTwinSlots" role="list" aria-label="花园订单槽位状态"></div>
+      <p class="hint order-twin-note">前 5 槽每解锁 2 种花开启 1 槽，解锁 13 种花开启第 6 槽；后台时钟按槽位到期簇合并唤醒。</p>
+    </div>
+  </section>
+
   {# 区块 3：运行选项（7 项 Toggle Switch） #}
   <section class="panel">
     <div class="panel-head">

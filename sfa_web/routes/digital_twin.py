@@ -160,3 +160,15 @@ async def list_theme_ui_assets(request: Request) -> JSONResponse:
     _admin(request)
     themes = digital_twin.list_ui_theme_assets()
     return ok(themes=themes, total=sum(int(theme["total"]) for theme in themes))
+
+
+# ================================================================ Gate 21B：登录用户订单槽位孪生
+orders_router = APIRouter(prefix="/api/v1/twin")
+
+
+@orders_router.get("/orders")
+async def my_order_slots(request: Request) -> JSONResponse:
+    """当前登录用户自己的多槽位花园订单台账（含实时剩余秒数与下次合并唤醒时间）。"""
+    user = deps.require_user(request)
+    board = digital_twin.order_slot_board(int(user["id"]))
+    return ok(**board)

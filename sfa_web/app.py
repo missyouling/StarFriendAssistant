@@ -147,6 +147,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(recognition.router)
     app.include_router(samples_routes.router)
     app.include_router(digital_twin_routes.router)
+    app.include_router(digital_twin_routes.orders_router)
     app.include_router(settings.router)
     app.include_router(runtime_env_routes.router)
     app.include_router(cf_monitor_routes.router)
