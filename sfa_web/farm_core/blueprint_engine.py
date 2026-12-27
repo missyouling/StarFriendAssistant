@@ -970,6 +970,8 @@ class BlueprintEngine:
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
+        # Gate 21D：进园净帧确认后、收获/补种前自动采集三阶段真值样本（异常隔离）
+        self._auto_capture_twin_samples(image, now)
         if blueprint.by_state("mature"):
             image = self.harvest_mature(image, blueprint)
         # Gate 20D-Hotfix：Stage 2 未确认收获（无成熟候选或成熟候选点击未命中收获篮）时，
@@ -1033,11 +1035,54 @@ class BlueprintEngine:
         self._twin_active = True
         self._twin_rows = rows
         layout = resolve_layout(self.runner, image)
+        # Gate 21D：收获/补种前在净帧上自动采集三阶段真值候选（异常隔离）
+        self._auto_capture_twin_samples(image, now, layout=layout, rows=rows)
         try:
             self._run_twin_cycle(image, rows, layout, now)
         finally:
             self._twin_active = False
         return True
+
+    def _auto_capture_twin_samples(self, image: Any, now: float, *,
+                                   layout: Any = None,
+                                   rows: list[twin_scheduler.PlotTwin] | None = None) -> None:
+        """Gate 21D：非阻塞自动采样（三阶段花朵 + 主题标记），任何异常都不影响正常收种。"""
+        uid = self._twin_uid_of(self.runner)
+        if uid <= 0:
+            return
+        vision = getattr(self.runner, "vision", None)
+        getter = getattr(vision, "bgr", None)
+        if not callable(getter):
+            return
+        try:
+            from ..services import digital_twin, twin_auto_sampler
+            if not twin_auto_sampler._enabled():
+                return
+            frame = getter(image)
+            if frame is None:
+                return
+            layout = layout or resolve_layout(self.runner, image)
+            plots = rows if rows is not None else digital_twin.plot_twins(uid)
+            crops = digital_twin.crop_catalog_map()
+            theme_id = twin_auto_sampler.detect_garden_theme(frame, layout)
+            try:
+                overlay = bool(self._harvest_panel_open or self._seedbar_open(image))
+            except Exception:  # noqa: BLE001 - 面板状态不可读时按净帧处理
+                overlay = False
+            result = twin_auto_sampler.capture_twin_crop_stages(
+                frame, layout, plots, crops, theme_id, now,
+                user_id=uid, overlay=overlay)
+            if int(result.get("captured_count") or 0) > 0:
+                names = "、".join(str((item.get("name") or item.get("id")))
+                                 for item in result.get("captured", [])[:6])
+                self._say(f"[数字孪生] 自动采样：主题 {theme_id} 下新增 "
+                          f"{result.get('captured_count')} 条三阶段真值候选（{names}）。")
+        except LookupError:
+            return
+        except Exception as exc:  # noqa: BLE001 - 采样异常隔离，绝不阻断收种
+            _reraise_if_stopped(exc)
+            self._say(f"[数字孪生] 自动采样失败（忽略，不影响本轮收种）："
+                      f"{type(exc).__name__}: {exc}")
 
     def _default_twin_crop_code(self) -> str:
         runner = self.runner

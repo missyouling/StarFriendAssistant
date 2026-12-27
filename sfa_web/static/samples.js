@@ -798,19 +798,42 @@
       esc(String(crop.crop_code || '').slice(1) || '?') + '</span>';
   }
 
+  var COVERAGE_STATUS_LABELS = { active: '已生效', candidate: '待审候选', missing: '缺失' };
+
   function coverageHtml(crop) {
     var stages = state.dt.stages.length ? state.dt.stages : [
       { key: 'seed', label: '种子' }, { key: 'seedling', label: '幼苗' },
       { key: 'bud', label: '花苞' }, { key: 'mature', label: '成熟' }
     ];
     var coverage = crop.coverage || {};
+    var states = crop.coverage_states || {};
     return '<div class="dt-crop-coverage" aria-label="' + esc(crop.name) + ' 四阶段样本覆盖">' +
       stages.map(function (stage) {
-        var on = !!coverage[stage.key];
-        return '<span class="dt-cov ' + (on ? 'on' : 'off') + '" title="' +
-          esc(stage.label) + '样本：' + (on ? '已覆盖' : '未覆盖') + '" aria-label="' +
-          esc(stage.label) + (on ? '已覆盖' : '未覆盖') + '"><i aria-hidden="true"></i>' +
+        var info = states[stage.key] || {};
+        var status = info.status || (coverage[stage.key] ? 'active' : 'missing');
+        var statusLabel = COVERAGE_STATUS_LABELS[status] || '缺失';
+        var themes = (info.themes || []).join(' / ');
+        var title = stage.label + '样本：' + statusLabel + (themes ? ('（主题：' + themes + '）') : '');
+        if (status === 'candidate') {
+          return '<button type="button" class="dt-cov candidate dt-cov-btn" data-dt-review-stage="' +
+            esc(stage.key) + '" data-dt-review-crop="' + esc(crop.name || '') + '" title="' +
+            esc(title + ' · 点击直达待审列表') + '" aria-label="' + esc(title + '，点击查看待审候选') +
+            '"><i aria-hidden="true"></i>' + esc(stage.label) + '</button>';
+        }
+        return '<span class="dt-cov ' + (status === 'active' ? 'on' : 'off') + '" title="' +
+          esc(title) + '" aria-label="' + esc(title) + '"><i aria-hidden="true"></i>' +
           esc(stage.label) + '</span>';
+      }).join('') + '</div>';
+  }
+
+  function themesHtml(crop) {
+    var themes = crop.coverage_themes || [];
+    if (!themes.length) {
+      return '<div class="dt-crop-themes"><span class="hint">覆盖主题：暂无</span></div>';
+    }
+    return '<div class="dt-crop-themes"><span class="hint">覆盖主题</span>' +
+      themes.map(function (label) {
+        return '<span class="dt-theme-tag">' + esc(label) + '</span>';
       }).join('') + '</div>';
   }
 
@@ -820,6 +843,27 @@
     return tiers.map(function (item) {
       return '阶' + item.tier + ' ' + item.need_qty + '棵/+' + item.exp + 'exp';
     }).join(' · ');
+  }
+
+  function jumpToCandidateReview(cropName) {
+    state.filters.category = '';
+    state.filters.scope = '';
+    state.filters.status = 'candidate';
+    state.filters.q = String(cropName || '').trim();
+    if ($('sampleStatusFilter')) { $('sampleStatusFilter').value = 'candidate'; }
+    if ($('sampleScopeFilter')) { $('sampleScopeFilter').value = ''; }
+    if ($('sampleSearch')) { $('sampleSearch').value = state.filters.q; }
+    var chips = $('sampleCategoryChips');
+    if (chips) {
+      Array.prototype.forEach.call(chips.querySelectorAll('.sample-chip'), function (chip) {
+        chip.classList.toggle('on',
+          chip.hasAttribute('data-sample-status') &&
+          chip.getAttribute('data-sample-status') === 'candidate');
+      });
+    }
+    var card = $('sampleListCard');
+    if (card && card.scrollIntoView) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    load();
   }
 
   function renderCropMatrix() {
@@ -832,7 +876,7 @@
       summaryEl.textContent = '共 ' + (summary.total || crops.length) + ' 种标准作物 · 已解锁 ' +
         (summary.unlocked == null ? 0 : summary.unlocked) + ' · 未解锁 ' +
         (summary.locked == null ? 0 : summary.locked) +
-        ' · 点击「编辑档案」维护生长时间 / 解锁状态 / 升阶阶梯' +
+        ' · 三态样本：绿=已生效 / 黄=待审候选 / 灰=缺失 · 点击「编辑档案」维护生长时间 / 解锁状态 / 升阶阶梯' +
         (state.dt.flash ? (' · ' + state.dt.flash) : '');
     }
     if (!crops.length) {
@@ -842,6 +886,8 @@
     grid.innerHTML = crops.map(function (crop) {
       var code = String(crop.crop_code || '');
       var unlocked = !!crop.is_unlocked;
+      var tiers = crop.stage_tiers || [];
+      var tierCount = crop.tier_count == null ? tiers.length : Number(crop.tier_count);
       return '<article class="dt-crop-card" data-crop-code="' + esc(code) + '">' +
         '<div class="dt-crop-top">' +
           cropIconHtml(crop, false) +
@@ -857,10 +903,11 @@
         '<div class="dt-crop-meta">' +
           '<span>当前阶 ' + esc(crop.current_tier) + '</span>' +
           '<span>已种 ' + esc(crop.harvested_qty) + '</span>' +
+          '<span class="dt-crop-tier-count">升阶 ' + esc(tierCount) + ' 档</span>' +
           '<span class="dt-crop-tiers" title="' + esc(tiersText(crop)) + '">' +
             esc(tiersText(crop)) + '</span>' +
         '</div>' +
-        coverageHtml(crop) +
+        '<div class="dt-crop-coverage-row">' + coverageHtml(crop) + themesHtml(crop) + '</div>' +
         '<div class="dt-crop-actions">' +
           '<span class="hint dt-crop-unlock">' + esc(crop.unlock_method || '—') + '</span>' +
           '<button class="btn ghost sm" type="button" data-dt-edit="' + esc(code) + '">编辑档案</button>' +
@@ -1095,6 +1142,12 @@
       dtCard.addEventListener('click', function (ev) {
         var tab = ev.target && ev.target.closest ? ev.target.closest('[data-dt-tab]') : null;
         if (tab) { switchDtTab(tab.getAttribute('data-dt-tab')); return; }
+        var reviewDot = ev.target && ev.target.closest ? ev.target.closest('[data-dt-review-stage]') : null;
+        if (reviewDot) {
+          ev.preventDefault();
+          jumpToCandidateReview(reviewDot.getAttribute('data-dt-review-crop') || '');
+          return;
+        }
         var edit = ev.target && ev.target.closest ? ev.target.closest('[data-dt-edit]') : null;
         if (edit) { openCropModal(edit.getAttribute('data-dt-edit')); }
       });

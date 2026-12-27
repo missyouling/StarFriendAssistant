@@ -7697,3 +7697,73 @@ textarea:focus, textarea:focus-visible,
   .plot-tile-pill { font-size: 10px; padding: 1px 6px; }
   .plot-tile-crop { font-size: 11px; }
 }
+
+/* ==========================================================================
+   Gate 21D · 样本矩阵三态覆盖（active / candidate / missing）+ 18 种花全档位
+   全部使用 theme.css 语义 Token，零硬编码色值；待审黄点可点击直达待审列表。
+   ========================================================================== */
+.dt-cov-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0;
+  font-size: 11.5px;
+}
+.dt-cov-legend-text { color: var(--label-tertiary); }
+.dt-cov.candidate {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.dt-cov-btn {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.dt-cov-btn:hover { box-shadow: var(--card-shadow); }
+.dt-cov-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.dt-crop-coverage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.dt-crop-themes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+.dt-theme-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--surface-nested);
+  border: 1px solid var(--hairline);
+  color: var(--label-secondary);
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dt-crop-tier-count {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}

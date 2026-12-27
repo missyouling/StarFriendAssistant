@@ -68,7 +68,7 @@
       <div class="sample-cards" id="sampleCards" aria-live="polite"></div>
     </div>
 
-    {# Gate 21A：数据驱动数字孪生底座 —— 15 种作物档案样本矩阵 + 1~24 号地块编号参考与多主题 UI 样本 #}
+    {# Gate 21A/21D：数据驱动数字孪生底座 —— 18 种作物档案与三态样本矩阵 + 1~24 号地块编号与多主题 UI 样本 #}
     <div class="settings-card dt-card" id="digitalTwinCard">
       <div class="settings-card-head">
         <h3>数字孪生底座</h3>
@@ -83,6 +83,13 @@
       <div class="dt-pane" id="dtPaneCrops" data-dt-pane="crops" role="tabpanel"
            aria-labelledby="dtTabCrops">
         <p class="hint dt-pane-desc" id="dtCropSummary" role="status" aria-live="polite">正在读取标准作物档案…</p>
+        {# Gate 21D：三态样本覆盖图例（绿=已生效 / 黄=待审可直达 / 灰=缺失） #}
+        <p class="hint dt-cov-legend" id="dtCoverageLegend">
+          <span class="dt-cov on"><i aria-hidden="true"></i>已生效</span>
+          <span class="dt-cov candidate"><i aria-hidden="true"></i>待审候选</span>
+          <span class="dt-cov off"><i aria-hidden="true"></i>缺失</span>
+          <span class="dt-cov-legend-text">点击「待审候选」黄点直达上方待审列表审核</span>
+        </p>
         <div class="dt-crop-grid" id="dtCropGrid" aria-live="polite"></div>
       </div>
       <div class="dt-pane" id="dtPanePlots" data-dt-pane="plots" role="tabpanel"

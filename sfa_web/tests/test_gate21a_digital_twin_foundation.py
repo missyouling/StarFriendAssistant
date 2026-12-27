@@ -42,6 +42,9 @@ EXPECTED_CROPS = [
     ("C13", "草莓毛绒绒", 240, "织音茧", "解锁织音茧获取", 0),
     ("C14", "芋泥毛茸茸", 240, "织音茧", "探索织音茧获取", 0),
     ("C15", "霞汐水晶莲", 240, "碎晶山", "解锁碎晶山获取", 0),
+    ("C16", "鎏金水晶莲", 240, "碎晶山", "探索碎晶山获取", 0),
+    ("C17", "桃汐发条葵", 240, "积木星", "解锁积木星获取", 0),
+    ("C18", "绮幻发条葵", 240, "积木星", "探索积木星获取", 0),
 ]
 
 
@@ -91,18 +94,22 @@ def test_db_v19_to_v20_migration_idempotent_and_crop_catalog(env, client):
     check.close()
 
     rows = db.q("SELECT * FROM crop_catalog ORDER BY sort_order, crop_code")
-    assert len(rows) == 15
+    assert len(rows) == 18
     assert [(row["crop_code"], row["name"], row["grow_minutes"], row["planet"],
              row["unlock_method"], row["is_unlocked"]) for row in rows] == EXPECTED_CROPS
     assert sum(1 for row in rows if row["is_unlocked"]) == 11
-    assert sum(1 for row in rows if not row["is_unlocked"]) == 4
+    assert sum(1 for row in rows if not row["is_unlocked"]) == 7
     by_code = {row["crop_code"]: row for row in rows}
-    assert json.loads(by_code["C01"]["stage_tiers_json"]) == [
-        {"tier": 1, "need_qty": 30, "exp": 5}, {"tier": 3, "need_qty": 240, "exp": 9}]
-    assert json.loads(by_code["C03"]["stage_tiers_json"]) == [
-        {"tier": 1, "need_qty": 15, "exp": 5}, {"tier": 4, "need_qty": 210, "exp": 16}]
-    assert json.loads(by_code["C05"]["stage_tiers_json"]) == [{"tier": 4, "need_qty": 200, "exp": 25}]
-    assert json.loads(by_code["C12"]["stage_tiers_json"]) == []
+    c01_tiers = json.loads(by_code["C01"]["stage_tiers_json"])
+    assert [(item["tier"], item["need_qty"], item["exp"]) for item in c01_tiers] == [
+        (1, 30, 5), (2, 90, 0), (3, 240, 9), (4, 600, 0), (5, 900, 0)]
+    c03_tiers = json.loads(by_code["C03"]["stage_tiers_json"])
+    assert [item["need_qty"] for item in c03_tiers] == [20, 40, 80, 200, 330, 450, 570, 690, 810]
+    assert (c03_tiers[0]["exp"], c03_tiers[3]["exp"]) == (5, 16)
+    c05_tiers = json.loads(by_code["C05"]["stage_tiers_json"])
+    assert [item["need_qty"] for item in c05_tiers] == [20, 40, 80, 200, 400, 600, 800, 1000, 1200]
+    assert c05_tiers[3]["exp"] == 25
+    assert len(json.loads(by_code["C12"]["stage_tiers_json"])) == 9
     assert json.loads(by_code["C01"]["stage_ratios_json"]) == {
         "seedling": [0.0, 0.35], "bud": [0.35, 0.95], "mature": [0.95, 1.0]}
     assert by_code["C01"]["icon_path"] == "assets/crops/C01.png"
@@ -136,7 +143,7 @@ def test_db_v19_to_v20_migration_idempotent_and_crop_catalog(env, client):
     digital_twin.update_crop("C01", {"grow_minutes": 7, "harvested_qty": 88})
     db.init()
     db.init()
-    assert db.q1("SELECT count(*) AS n FROM crop_catalog")["n"] == 15
+    assert db.q1("SELECT count(*) AS n FROM crop_catalog")["n"] == 18
     assert db.q1("SELECT count(*) AS n FROM ui_theme_assets")["n"] == 16
     assert db.q1("SELECT count(*) AS n FROM plot_twin_state WHERE user_id = ?", (user_id,))["n"] == 24
     c01 = digital_twin.get_crop("C01")
@@ -190,16 +197,17 @@ def test_admin_crops_api_coverage_update_validation_and_rbac(client):
     resp = admin.get("/api/v1/admin/crops")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["ok"] is True and body["total"] == 15 and len(body["crops"]) == 15
+    assert body["ok"] is True and body["total"] == 18 and len(body["crops"]) == 18
     assert body["summary"] == {
-        "total": 15, "unlocked": 11, "locked": 4,
+        "total": 18, "unlocked": 11, "locked": 7,
         "coverage": {"seed": 13, "seedling": 1, "bud": 1, "mature": 1},
     }
     crops = {item["crop_code"]: item for item in body["crops"]}
     assert crops["C01"]["coverage"] == {"seed": True, "seedling": False, "bud": False, "mature": False}
     assert crops["C03"]["coverage"] == {"seed": True, "seedling": True, "bud": True, "mature": True}
     assert crops["C14"]["coverage"] == {"seed": False, "seedling": False, "bud": False, "mature": False}
-    assert all(item["icon_exists"] is True for item in body["crops"])
+    assert all(crops[f"C{no:02d}"]["icon_exists"] is True for no in range(1, 16))
+    assert all(crops[f"C{no:02d}"]["icon_exists"] is False for no in (16, 17, 18))
     assert crops["C01"]["icon_url"] == "/api/v1/admin/crops/C01/icon"
 
     icon = admin.get("/api/v1/admin/crops/C01/icon")
@@ -419,8 +427,9 @@ def test_digital_twin_ui_contract_and_admin_only_visibility(client):
 def test_digital_twin_service_metadata_and_icon_paths(env):
     sample_registry.sync_catalog()
     crops = digital_twin.list_crops()
-    assert [crop["crop_code"] for crop in crops] == [f"C{index:02d}" for index in range(1, 16)]
-    assert all(crop["icon_exists"] for crop in crops)
+    assert [crop["crop_code"] for crop in crops] == [f"C{index:02d}" for index in range(1, 19)]
+    assert all(crop["icon_exists"] for crop in crops[:15])
+    assert not any(crop["icon_exists"] for crop in crops[15:])
     payload, mime = digital_twin.serve_crop_icon("C15")
     assert mime == "image/png" and payload.startswith(b"\x89PNG")
     try:

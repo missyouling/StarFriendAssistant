@@ -1326,6 +1326,26 @@ def replace_sample_image(sample_id: int, image_base64: str, *,
     return sample_to_dict(get_sample(sample_id)) or {}
 
 
+def _sync_theme_ui_activation(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Gate 21D：global_ui 样本转正/生效后同步回写激活 ui_theme_assets(theme, control)。"""
+    if not record or str(record.get("category") or "") != "global_ui":
+        return None
+    params = record.get("params") if isinstance(record.get("params"), dict) else {}
+    theme_id = str(params.get("theme_id") or "").strip()
+    control_key = str(params.get("control_key") or "").strip()
+    if not theme_id or not control_key:
+        return None
+    try:
+        from . import digital_twin
+        if not digital_twin.valid_ui_control(control_key):
+            return None
+        return digital_twin.activate_theme_ui_asset(
+            theme_id, control_key,
+            match_threshold=record.get("threshold"))
+    except Exception:  # noqa: BLE001 - 主题激活失败不阻断样本转正
+        return None
+
+
 def promote_to_global(sample_id: int, *, actor_id: int = 0) -> dict[str, Any]:
     record = get_sample(sample_id)
     if record is None:
@@ -1333,6 +1353,7 @@ def promote_to_global(sample_id: int, *, actor_id: int = 0) -> dict[str, Any]:
     if record["scope"] == "builtin":
         raise ValueError("内置样本无需转正")
     if record["scope"] == "global":
+        _sync_theme_ui_activation(record)
         return sample_to_dict(record) or {}
     path = resolve_file_path(record["file_path"])
     if not path.is_file():
@@ -1392,6 +1413,7 @@ def promote_to_global(sample_id: int, *, actor_id: int = 0) -> dict[str, Any]:
                 "UPDATE sample_assets SET status='promoted', updated_at=? WHERE id=?",
                 (_now(), int(sample_id)),
             )
+    _sync_theme_ui_activation(record)
     return sample_to_dict(get_sample(global_id)) or {}
 
 
@@ -1973,7 +1995,9 @@ def review_candidate(sample_id: int, action: str, *, actor_id: int = 0) -> dict[
             promoted = promote_to_global(int(sample_id), actor_id=actor_id)
             promoted["promoted_from"] = int(sample_id)
             return promoted
-        return update_sample(int(sample_id), {"status": "active"})
+        updated = update_sample(int(sample_id), {"status": "active"})
+        _sync_theme_ui_activation(get_sample(int(sample_id)))
+        return updated
     if act == "device":
         if record["scope"] == "builtin":
             raise ValueError("内置样本无需审核")

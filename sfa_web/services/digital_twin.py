@@ -1,8 +1,8 @@
-"""Gate 21A/21B：数据驱动数字孪生底座服务层。
+"""Gate 21A/21B/21C/21D：数据驱动数字孪生底座服务层。
 
 职责：
-  · `crop_catalog`：15 种标准作物档案（生长时间、星球、解锁方式、升阶阶梯）与
-    「种子 / 幼苗 / 花苞 / 成熟」四阶段样本覆盖统计；
+  · `crop_catalog`：18 种标准作物档案（生长时间、星球、解锁方式、完整升阶阶梯）与
+    「种子 / 幼苗 / 花苞 / 成熟」四阶段样本三态覆盖统计（active / candidate / missing）；
   · `plot_twin_state`：1~24 号地块数字孪生台账（默认 1~20 解锁、21~24 未解锁）；
   · `order_slot_twin`：花园订单多槽位数字孪生（Gate 21B：动态槽位数 + 合并唤醒）；
   · `ui_theme_assets`：绿草 / 雪景双主题 8 个全局 UI 控件样本元数据。
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import db
-from ..farm_core import plot_numbering, twin_scheduler
+from ..farm_core import crop_rules, plot_numbering, twin_scheduler
 
 WEB_ROOT = Path(__file__).resolve().parents[1]
 CROP_ICON_DIR = WEB_ROOT / "assets" / "crops"
@@ -59,6 +59,12 @@ _UI_CONTROL_LABELS = dict(UI_CONTROLS)
 _UI_THEME_LABELS = dict(UI_THEMES)
 _UI_CONTROL_ORDER = {key: index for index, key in enumerate(_UI_CONTROL_KEYS)}
 _UI_THEME_ORDER = {key: index for index, (key, _label) in enumerate(UI_THEMES)}
+THEME_DISPLAY_LABELS: dict[str, str] = {
+    "default_grass": "草地",
+    "winter_snow": "雪景",
+    "theme_custom": "自定义",
+}
+STAGE_COVERAGE_STATUSES = ("active", "candidate", "missing")
 
 # 双主题 8 控件默认值：asset_path 相对 sfa_web/，core_inset 为中心裁剪边距百分比（0~45），
 # match_threshold 保持各控件现行阈值（绿草主链零改动）。
@@ -81,8 +87,9 @@ UI_THEME_SEEDS: tuple[tuple[str, str, str, int, float], ...] = (
     ("winter_snow", "harvest_label", "assets/farm/harvest_label.png", 12, 0.85),
 )
 
-# 15 种标准作物：crop_code / name / grow_minutes / planet / unlock_method / is_unlocked /
-# stage_tiers / seed_sample_key
+# 18 种标准作物：crop_code / name / grow_minutes / planet / unlock_method / is_unlocked /
+# 社区经验 exp 档位（按档位保留，缺档 0） / seed_sample_key。
+# 完整 need_qty 档位曲线统一由 crop_rules.tier_curve_for_planet(planet) 生成。
 CROP_SEEDS: tuple[tuple[str, str, int, str, str, int, tuple[tuple[int, int, int], ...], str], ...] = (
     ("C01", "黄色向日葵", 1, "地球", "解锁地球获取", 1,
      ((1, 30, 5), (3, 240, 9)), "yellow"),
@@ -107,6 +114,9 @@ CROP_SEEDS: tuple[tuple[str, str, int, str, str, int, tuple[tuple[int, int, int]
     ("C13", "草莓毛绒绒", 240, "织音茧", "解锁织音茧获取", 0, (), "pink_cat_flower"),
     ("C14", "芋泥毛茸茸", 240, "织音茧", "探索织音茧获取", 0, (), ""),
     ("C15", "霞汐水晶莲", 240, "碎晶山", "解锁碎晶山获取", 0, (), ""),
+    ("C16", "鎏金水晶莲", 240, "碎晶山", "探索碎晶山获取", 0, (), ""),
+    ("C17", "桃汐发条葵", 240, "积木星", "解锁积木星获取", 0, (), ""),
+    ("C18", "绮幻发条葵", 240, "积木星", "探索积木星获取", 0, (), ""),
 )
 _WHITE_STAGE_KEYS = {"white_sprout": "seedling", "white_bud": "bud", "white_mature": "mature"}
 _STAGE_WORDINGS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -120,11 +130,82 @@ def _now() -> int:
     return db.now()
 
 
-def _tiers_json(tiers: tuple[tuple[int, int, int], ...]) -> str:
-    return json.dumps(
-        [{"tier": tier, "need_qty": need, "exp": exp} for tier, need, exp in tiers],
-        ensure_ascii=False,
-    )
+def canonical_stage_tiers(planet: str, community_tiers: tuple[tuple[int, int, int], ...] = ()
+                          ) -> list[dict[str, int]]:
+    """按星球标准曲线生成完整档位列表；保留已有社区经验 exp（缺档补 0）。
+
+    need_qty 一律取标准曲线当日每档朵数，tier 从 1 连续编号；已有同档 exp 原样保留。
+    """
+    curve = crop_rules.tier_curve_for_planet(planet)
+    exp_by_tier: dict[int, int] = {}
+    for tier, _need, exp in community_tiers:
+        try:
+            number = int(tier)
+            value = int(exp)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= number <= len(curve) and value >= 0:
+            exp_by_tier[number] = value
+    return [
+        {"tier": index, "need_qty": int(need), "exp": int(exp_by_tier.get(index, 0))}
+        for index, need in enumerate(curve, 1)
+    ]
+
+
+def _tiers_json(tiers: list[dict[str, int]] | tuple[tuple[int, int, int], ...]) -> str:
+    output: list[dict[str, int]] = []
+    for item in tiers:
+        if isinstance(item, dict):
+            output.append({
+                "tier": int(item.get("tier") or 0),
+                "need_qty": int(item.get("need_qty") or 0),
+                "exp": int(item.get("exp") or 0),
+            })
+        else:
+            tier, need, exp = item
+            output.append({"tier": int(tier), "need_qty": int(need), "exp": int(exp)})
+    return json.dumps(output, ensure_ascii=False)
+
+
+def _existing_tiers(raw: Any) -> list[dict[str, int]]:
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, int]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        try:
+            tier = int(item.get("tier"))
+            need = int(item.get("need_qty"))
+            exp = int(item.get("exp") or 0)
+        except (TypeError, ValueError):
+            continue
+        if tier >= 1 and need >= 1 and exp >= 0:
+            out.append({"tier": tier, "need_qty": need, "exp": exp})
+    out.sort(key=lambda entry: entry["tier"])
+    return out
+
+
+def _merged_full_tiers(existing: list[dict[str, int]],
+                       canonical: list[dict[str, int]]) -> list[dict[str, int]]:
+    """合并已有社区 exp 到标准完整档位（已有完整档位则不覆盖管理员自定义）。"""
+    if (len(existing) == len(canonical)
+            and [item["tier"] for item in existing] == [item["tier"] for item in canonical]
+            and all(int(item["need_qty"]) >= 1 for item in existing)):
+        return existing
+    by_tier = {int(item["tier"]): item for item in existing}
+    merged: list[dict[str, int]] = []
+    for item in canonical:
+        entry = dict(item)
+        old = by_tier.get(int(item["tier"]))
+        if old is not None and "exp" in old:
+            entry["exp"] = int(old["exp"])
+        merged.append(entry)
+    return merged
 
 
 # ================================================================ 幂等播种
@@ -144,10 +225,16 @@ def _seed_plots_for_user(conn: Any, user_id: int, stamp: int | None = None) -> N
 
 
 def seed_defaults(conn: Any) -> dict[str, int]:
-    """幂等播种 15 种作物档案、16 条主题 UI 样本与存量用户 24 格地块台账。"""
+    """幂等播种 18 种作物档案、16 条主题 UI 样本与存量用户 24 格地块台账。
+
+    Gate 21D：旧库仅 15 种作物时自动补齐 C16~C18、为全部作物补齐完整升阶档位；
+    不覆盖管理员已修改的 is_unlocked / current_tier / harvested_qty / grow_minutes。
+    """
     now = _now()
-    for order, (code, name, minutes, planet, unlock_method, unlocked, tiers, sample_key) in enumerate(
-            CROP_SEEDS, 1):
+    seeds_by_code = {item[0]: item for item in CROP_SEEDS}
+    for order, (code, name, minutes, planet, unlock_method, unlocked, community, sample_key) in (
+            enumerate(CROP_SEEDS, 1)):
+        tiers = canonical_stage_tiers(planet, community)
         conn.execute(
             "INSERT OR IGNORE INTO crop_catalog(crop_code, name, grow_minutes, planet,"
             " unlock_method, is_unlocked, current_tier, harvested_qty, stage_tiers_json,"
@@ -156,6 +243,28 @@ def seed_defaults(conn: Any) -> dict[str, int]:
             (code, name, minutes, planet, unlock_method, unlocked, _tiers_json(tiers),
              json.dumps(DEFAULT_STAGE_RATIOS, ensure_ascii=False), f"assets/crops/{code}.png",
              sample_key, order, now),
+        )
+    # 旧 v20 库（15 种花 / 残缺档位）幂等补齐：只补缺失与档位，不覆盖用户字段
+    existing_rows = conn.execute(
+        "SELECT crop_code, planet, stage_tiers_json FROM crop_catalog").fetchall()
+    existing_by_code = {str(row[0]): row for row in existing_rows}
+    for code, item in seeds_by_code.items():
+        row = existing_by_code.get(code)
+        if row is None:
+            continue
+        planet = str(row[1] or item[3])
+        community = item[6]
+        try:
+            canonical = canonical_stage_tiers(planet, community)
+        except ValueError:
+            continue
+        existing_tiers = _existing_tiers(row[2])
+        merged = _merged_full_tiers(existing_tiers, canonical)
+        if merged == existing_tiers:
+            continue
+        conn.execute(
+            "UPDATE crop_catalog SET stage_tiers_json = ?, updated_at = ? WHERE crop_code = ?",
+            (_tiers_json(merged), now, code),
         )
     for theme_id, control_key, asset_path, inset, threshold in UI_THEME_SEEDS:
         conn.execute(
@@ -604,56 +713,113 @@ def _icon_file(crop_code: str, icon_path: str) -> Path | None:
 
 def _sample_rows() -> list[dict[str, Any]]:
     return db.q(
-        "SELECT id, category, name, params_json FROM sample_assets"
-        " WHERE status = 'active' AND category IN ('crop_seed', 'crop_stage')"
+        "SELECT id, category, name, status, params_json FROM sample_assets"
+        " WHERE status IN ('active', 'candidate') AND category IN ('crop_seed', 'crop_stage')"
         " ORDER BY id")
 
 
-def _crop_coverage(crop: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, bool]:
+def theme_display_label(theme_id: Any) -> str:
+    token = str(theme_id or "").strip()
+    if not token:
+        return "通用"
+    return THEME_DISPLAY_LABELS.get(token, token)
+
+
+def _stage_coverage_details(crop: dict[str, Any],
+                            rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Gate 21D：四阶段三态覆盖（active / candidate / missing）与已覆盖主题列表。"""
     name = str(crop["name"])
     code = str(crop["crop_code"])
     seed_key = str(crop.get("seed_sample_key") or "")
-    coverage = {stage: False for stage in COVERAGE_STAGES}
+    active_seen = {stage: False for stage in COVERAGE_STAGES}
+    candidate_seen = {stage: False for stage in COVERAGE_STAGES}
+    active_themes: dict[str, set[str]] = {stage: set() for stage in COVERAGE_STAGES}
+    candidate_themes: dict[str, set[str]] = {stage: set() for stage in COVERAGE_STAGES}
     for row in rows:
         category = row["category"]
         sample_name = str(row["name"] or "").strip()
+        status = str(row.get("status") or "active").strip().lower()
         params = _safe_json(row.get("params_json"), {})
         key = str(params.get("key") or params.get("stage_key") or "").strip()
         file_token = str(params.get("file") or "").strip()
         stem = Path(file_token).stem if file_token else ""
         crop_param = str(params.get("crop") or params.get("crop_name") or "").strip()
-        code_param = str(params.get("crop_code") or "").strip()
+        code_param = str(params.get("crop_code") or "").strip().upper()
+        theme_label = theme_display_label(params.get("theme_id"))
         if category == "crop_seed":
-            if (sample_name == name or crop_param == name
-                    or (seed_key and seed_key in (key, stem, sample_name))):
-                coverage["seed"] = True
+            belongs = (sample_name == name or crop_param == name or code_param == code
+                       or (seed_key and seed_key in (key, stem, sample_name)))
+            stage = "seed" if belongs else ""
+        else:
+            belongs = (crop_param == name or code_param == code
+                       or (name and name in sample_name))
+            if not belongs and key in _WHITE_STAGE_KEYS and "白色" in name:
+                belongs = True
+            if not belongs:
+                continue
+            stage = str(params.get("stage") or "").strip().lower()
+            if stage not in ("seedling", "bud", "mature"):
+                if key in _WHITE_STAGE_KEYS:
+                    stage = _WHITE_STAGE_KEYS[key]
+                else:
+                    haystack = f"{key} {sample_name}".lower()
+                    stage = next(
+                        (item for item, words in _STAGE_WORDINGS
+                         if any(word in haystack for word in words)),
+                        "",
+                    )
+        if stage not in COVERAGE_STAGES:
             continue
-        belongs = (crop_param == name or code_param == code
-                   or (name and name in sample_name))
-        if not belongs and key in _WHITE_STAGE_KEYS and "白色" in name:
-            belongs = True
-        if not belongs:
-            continue
-        stage = str(params.get("stage") or "").strip().lower()
-        if stage not in ("seedling", "bud", "mature"):
-            if key in _WHITE_STAGE_KEYS:
-                stage = _WHITE_STAGE_KEYS[key]
-            else:
-                haystack = f"{key} {sample_name}".lower()
-                stage = next(
-                    (item for item, words in _STAGE_WORDINGS if any(word in haystack for word in words)),
-                    "",
-                )
-        if stage in coverage:
-            coverage[stage] = True
-    return coverage
+        if status == "candidate":
+            candidate_seen[stage] = True
+            candidate_themes[stage].add(theme_label)
+        elif status == "active":
+            active_seen[stage] = True
+            active_themes[stage].add(theme_label)
+    states: dict[str, dict[str, Any]] = {}
+    for stage in COVERAGE_STAGES:
+        if active_seen[stage]:
+            state = "active"
+        elif candidate_seen[stage]:
+            state = "candidate"
+        else:
+            state = "missing"
+        merged_themes = sorted(active_themes[stage] | candidate_themes[stage])
+        states[stage] = {
+            "status": state,
+            "themes": merged_themes,
+            "active_themes": sorted(active_themes[stage]),
+            "candidate_themes": sorted(candidate_themes[stage]),
+        }
+    return states
 
 
-def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None) -> dict[str, Any]:
+def _crop_coverage(crop: dict[str, Any],
+                   rows: list[dict[str, Any]]) -> dict[str, bool]:
+    states = _stage_coverage_details(crop, rows)
+    return {stage: states[stage]["status"] == "active" for stage in COVERAGE_STAGES}
+
+
+def _crop_themes(states: dict[str, dict[str, Any]]) -> list[str]:
+    themes: set[str] = set()
+    for stage in COVERAGE_STAGES:
+        themes.update(states.get(stage, {}).get("themes") or [])
+    return sorted(theme for theme in themes if theme and theme != "通用") or (
+        ["通用"] if themes else [])
+
+
+def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None,
+               coverage_states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     tiers = _safe_json(row.get("stage_tiers_json"), [])
     ratios = _safe_json(row.get("stage_ratios_json"), DEFAULT_STAGE_RATIOS)
     icon_path = str(row.get("icon_path") or "")
     code = str(row["crop_code"])
+    stages_detail = coverage_states or {
+        stage: {"status": "missing", "themes": [], "active_themes": [], "candidate_themes": []}
+        for stage in COVERAGE_STAGES
+    }
+    active_map = coverage or {
+        stage: stages_detail[stage]["status"] == "active" for stage in COVERAGE_STAGES}
     return {
         "crop_code": code,
         "name": str(row["name"]),
@@ -664,6 +830,9 @@ def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None) -> 
         "current_tier": int(row.get("current_tier") or 1),
         "harvested_qty": int(row.get("harvested_qty") or 0),
         "stage_tiers": tiers if isinstance(tiers, list) else [],
+        "tier_count": len(tiers) if isinstance(tiers, list) else 0,
+        "tier_total_qty": sum(int(item.get("need_qty") or 0) for item in tiers
+                              if isinstance(item, dict)) if isinstance(tiers, list) else 0,
         "stage_ratios": ratios if isinstance(ratios, dict) else dict(DEFAULT_STAGE_RATIOS),
         "icon_path": icon_path,
         "icon_url": f"/api/v1/admin/crops/{code}/icon",
@@ -671,14 +840,32 @@ def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None) -> 
         "seed_sample_key": str(row.get("seed_sample_key") or ""),
         "sort_order": int(row.get("sort_order") or 0),
         "updated_at": int(row.get("updated_at") or 0),
-        "coverage": coverage or {stage: False for stage in COVERAGE_STAGES},
+        "coverage": active_map,
+        "coverage_states": stages_detail,
+        "coverage_themes": _crop_themes(stages_detail),
     }
 
 
 def list_crops() -> list[dict[str, Any]]:
     rows = db.q("SELECT * FROM crop_catalog ORDER BY sort_order, crop_code")
     samples = _sample_rows()
-    return [_crop_dict(row, _crop_coverage(row, samples)) for row in rows]
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        states = _stage_coverage_details(row, samples)
+        coverage = {stage: states[stage]["status"] == "active" for stage in COVERAGE_STAGES}
+        out.append(_crop_dict(row, coverage, states))
+    return out
+
+
+def crop_catalog_map() -> dict[str, dict[str, Any]]:
+    """轻量作物档案映射（供自动采样等热路径读取名称/生长时间/星球）。"""
+    rows = db.q("SELECT crop_code, name, grow_minutes, planet, stage_tiers_json FROM crop_catalog")
+    return {str(row["crop_code"]): {
+        "crop_code": str(row["crop_code"]),
+        "name": str(row["name"]),
+        "grow_minutes": int(row["grow_minutes"]),
+        "planet": str(row.get("planet") or ""),
+    } for row in rows}
 
 
 def get_crop(crop_code: str) -> dict[str, Any] | None:
@@ -686,7 +873,9 @@ def get_crop(crop_code: str) -> dict[str, Any] | None:
     row = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
     if row is None:
         return None
-    return _crop_dict(row, _crop_coverage(row, _sample_rows()))
+    states = _stage_coverage_details(row, _sample_rows())
+    coverage = {stage: states[stage]["status"] == "active" for stage in COVERAGE_STAGES}
+    return _crop_dict(row, coverage, states)
 
 
 def update_crop(crop_code: str, fields: dict[str, Any]) -> dict[str, Any]:
@@ -1015,6 +1204,60 @@ def _asset_exists(asset_path: str) -> bool:
     return candidate.is_relative_to(WEB_ROOT) and candidate.is_file()
 
 
+def ui_control_label(control_key: str) -> str:
+    key = str(control_key or "").strip()
+    return _UI_CONTROL_LABELS.get(key, key)
+
+
+def valid_ui_control(control_key: str) -> bool:
+    return str(control_key or "").strip() in _UI_CONTROL_LABELS
+
+
+def activate_theme_ui_asset(theme_id: str, control_key: str, *,
+                            match_threshold: Any = None,
+                            asset_path: str | None = None) -> dict[str, Any]:
+    """Gate 21D：样本审核转正后同步启用 ui_theme_assets(theme_id, control_key)。"""
+    theme = str(theme_id or "").strip()
+    key = str(control_key or "").strip()
+    if not theme:
+        raise ValueError("主题标识不能为空")
+    if not valid_ui_control(key):
+        raise ValueError("控件标识无效")
+    now = _now()
+    row = db.q1(
+        "SELECT * FROM ui_theme_assets WHERE theme_id = ? AND control_key = ?", (theme, key))
+    threshold: float | None = None
+    if match_threshold not in (None, ""):
+        try:
+            raw = float(match_threshold)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("匹配阈值必须是 0~1 之间的小数") from exc
+        if 0.0 < raw <= 1.0:
+            threshold = round(raw, 4)
+    if row is None:
+        path = str(asset_path or "").strip()
+        if path and (path.startswith("/") or ".." in Path(path).parts):
+            raise ValueError("资源路径必须是相对 sfa_web/ 的安全路径")
+        db.ex(
+            "INSERT INTO ui_theme_assets(theme_id, control_key, asset_path, core_inset,"
+            " match_threshold, enabled, updated_at) VALUES (?,?,?,?,?,1,?)",
+            (theme, key, path, 14, threshold if threshold is not None else 0.84, now),
+        )
+        return get_ui_theme_asset(theme, key) or {}
+    updates: dict[str, Any] = {"enabled": 1, "updated_at": now}
+    if threshold is not None:
+        updates["match_threshold"] = threshold
+    if asset_path is not None:
+        path = str(asset_path or "").strip()
+        if path and (path.startswith("/") or ".." in Path(path).parts):
+            raise ValueError("资源路径必须是相对 sfa_web/ 的安全路径")
+        updates["asset_path"] = path
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    db.ex(f"UPDATE ui_theme_assets SET {assignments} WHERE theme_id = ? AND control_key = ?",
+          (*updates.values(), theme, key))
+    return get_ui_theme_asset(theme, key) or {}
+
+
 def _ui_asset_dict(row: dict[str, Any]) -> dict[str, Any]:
     theme_id = str(row["theme_id"])
     control_key = str(row["control_key"])
@@ -1022,7 +1265,8 @@ def _ui_asset_dict(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
         "theme_id": theme_id,
-        "theme_label": _UI_THEME_LABELS.get(theme_id, theme_id),
+        "theme_label": _UI_THEME_LABELS.get(
+            theme_id, THEME_DISPLAY_LABELS.get(theme_id, theme_id)),
         "control_key": control_key,
         "control_label": _UI_CONTROL_LABELS.get(control_key, control_key),
         "asset_path": asset_path,
