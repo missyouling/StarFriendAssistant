@@ -7550,3 +7550,150 @@ textarea:focus, textarea:focus-visible,
 @media (max-width: 560px) {
   .order-twin-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ==========================================================================
+   Gate 21C · 24 格花园数字孪生面板（紧邻订单槽位卡片，普通用户与管理员均可见）
+   Apple daylight / orbital 语义 Token，零硬编码色值；网格按 1 号右上 → 24 号左下排布。
+   ========================================================================== */
+.plot-twin-panel .panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.plot-twin-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.plot-twin-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  direction: rtl;
+  min-width: 0;
+}
+.plot-tile {
+  direction: ltr;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 9px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.plot-tile:hover {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--card-shadow);
+}
+.plot-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.plot-tile-no {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--ctrl-bg);
+  color: var(--label-secondary);
+  font-size: 10.5px;
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.plot-tile-crop {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--label);
+}
+.plot-tile-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: var(--ctrl-bg);
+  color: var(--label-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+.plot-tile.state-growing .plot-tile-no {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.plot-tile.state-growing .plot-tile-pill {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.plot-tile.state-ready {
+  border-color: var(--ok);
+  background: var(--surface);
+}
+.plot-tile.state-ready .plot-tile-no,
+.plot-tile.state-ready .plot-tile-pill {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.plot-tile.state-empty .plot-tile-crop {
+  color: var(--label-tertiary);
+  font-weight: 500;
+}
+.plot-tile.state-locked {
+  border-style: dashed;
+  background: var(--surface-sunken);
+}
+.plot-tile.state-locked .plot-tile-crop,
+.plot-tile.state-locked .plot-tile-pill {
+  color: var(--label-tertiary);
+  font-weight: 500;
+}
+.plot-tile.state-unknown .plot-tile-no,
+.plot-tile.state-unknown .plot-tile-pill {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.plot-twin-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--label-tertiary);
+}
+.plot-twin-empty {
+  grid-column: 1 / -1;
+  padding: 10px 2px;
+}
+
+@media (max-width: 560px) {
+  .plot-twin-grid { gap: 6px; }
+  .plot-tile { padding: 7px 6px; gap: 4px; }
+  .plot-tile-pill { font-size: 10px; padding: 1px 6px; }
+  .plot-tile-crop { font-size: 11px; }
+}

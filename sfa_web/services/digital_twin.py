@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import db
-from ..farm_core import plot_numbering
+from ..farm_core import plot_numbering, twin_scheduler
 
 WEB_ROOT = Path(__file__).resolve().parents[1]
 CROP_ICON_DIR = WEB_ROOT / "assets" / "crops"
@@ -250,6 +250,335 @@ def _require_user(user_id: int) -> int:
     if db.q1("SELECT id FROM users WHERE id = ?", (uid,)) is None:
         raise LookupError("用户不存在")
     return uid
+
+
+TWIN_MERGE_WINDOW_SECONDS = twin_scheduler.TWIN_MERGE_WINDOW_SECONDS
+PLOT_STATUS_LABELS = {
+    "locked": "未解锁",
+    "empty": "空地",
+    "growing": "生长中",
+    "mature": "可收获",
+    "unknown": "待同步",
+}
+
+
+def _crop_meta_map() -> dict[str, dict[str, Any]]:
+    rows = db.q("SELECT crop_code, name, grow_minutes FROM crop_catalog")
+    return {
+        str(row["crop_code"]): {
+            "name": str(row["name"]),
+            "grow_minutes": int(row["grow_minutes"] or 0),
+        }
+        for row in rows
+    }
+
+
+def resolve_crop_code(value: Any) -> str:
+    """把作物编码（C01）或作物中文名（黄色向日葵）统一解析为 crop_code。"""
+    token = str(value or "").strip()
+    if not token:
+        return ""
+    upper = token.upper()
+    row = db.q1("SELECT crop_code FROM crop_catalog WHERE crop_code = ?", (upper,))
+    if row is not None:
+        return str(row["crop_code"])
+    row = db.q1("SELECT crop_code FROM crop_catalog WHERE name = ?", (token,))
+    return str(row["crop_code"]) if row is not None else ""
+
+
+def crop_grow_minutes(crop_code: str) -> int:
+    code = str(crop_code or "").strip().upper()
+    if not code:
+        return 0
+    row = db.q1("SELECT grow_minutes FROM crop_catalog WHERE crop_code = ?", (code,))
+    return int(row["grow_minutes"] or 0) if row is not None else 0
+
+
+def plot_twins(user_id: int) -> list[twin_scheduler.PlotTwin]:
+    """读取用户 1~24 号地块并转换为纯调度数据对象（自动补齐 24 行）。"""
+    uid = _require_user(user_id)
+    rows = list_plots(uid)
+    meta = _crop_meta_map()
+    twins: list[twin_scheduler.PlotTwin] = []
+    for row in rows:
+        crop_code = str(row.get("crop_code") or "")
+        info = meta.get(crop_code) or {}
+        twins.append(twin_scheduler.PlotTwin(
+            plot_no=int(row["plot_no"]),
+            row=int(row["row_idx"]),
+            col=int(row["col_idx"]),
+            is_unlocked=bool(row.get("is_unlocked")),
+            state=str(row.get("state") or "unknown"),
+            crop_code=crop_code,
+            grow_minutes=int(info.get("grow_minutes") or 0),
+            planted_at=row.get("planted_at"),
+            mature_at=row.get("mature_at"),
+            data_source=str(row.get("data_source") or "unknown"),
+        ))
+    return twins
+
+
+def plot_board(user_id: int, *, now: float | int | None = None,
+               merge_window_sec: int = TWIN_MERGE_WINDOW_SECONDS,
+               plot_crop_plan: dict[Any, str] | None = None,
+               default_crop_code: str = "") -> dict[str, Any]:
+    """Gate 21C：1~24 号地块台账实时视图（API 与 Web 面板共用）。"""
+    uid = _require_user(user_id)
+    now_ts = int(time.time() if now is None else now)
+    rows = list_plots(uid)
+    meta = _crop_meta_map()
+    twins = plot_twins(uid)
+    plan = twin_scheduler.plan_plot_actions(
+        twins, float(now_ts), merge_window_sec=merge_window_sec,
+        plot_crop_plan=plot_crop_plan, default_crop_code=default_crop_code)
+    due_set = set(plan.due_plots)
+    plots: list[dict[str, Any]] = []
+    summary = {
+        "unlocked_total": 0,
+        "locked": 0,
+        "growing": 0,
+        "mature": 0,
+        "empty": 0,
+        "unknown": 0,
+    }
+    for row in rows:
+        number = int(row["plot_no"])
+        unlocked = bool(row.get("is_unlocked"))
+        state = str(row.get("state") or "unknown")
+        crop_code = str(row.get("crop_code") or "")
+        info = meta.get(crop_code) or {}
+        grow_minutes = int(info.get("grow_minutes") or 0)
+        mature_at = row.get("mature_at")
+        remaining: int | None = None
+        is_due = number in due_set
+        if not unlocked or state == "locked":
+            display_state = "locked"
+            remaining = None
+        elif is_due:
+            display_state = "mature"
+            remaining = 0
+        elif state == "growing":
+            display_state = "growing"
+            if mature_at is not None:
+                remaining = max(0, int(mature_at) - now_ts)
+        elif state in ("empty", "mature", "unknown"):
+            display_state = state
+            remaining = 0 if state == "mature" else None
+        else:
+            display_state = "unknown"
+        if unlocked:
+            summary["unlocked_total"] += 1
+        else:
+            summary["locked"] += 1
+        if display_state == "growing":
+            summary["growing"] += 1
+        elif display_state == "mature":
+            summary["mature"] += 1
+        elif display_state == "empty":
+            summary["empty"] += 1
+        elif display_state == "unknown":
+            summary["unknown"] += 1
+        plots.append({
+            "plot_no": number,
+            "row_idx": int(row["row_idx"]),
+            "col_idx": int(row["col_idx"]),
+            "is_unlocked": unlocked,
+            "state": state,
+            "display_state": display_state,
+            "status_label": PLOT_STATUS_LABELS.get(display_state, display_state),
+            "crop_code": crop_code,
+            "crop_name": str(info.get("name") or ""),
+            "grow_minutes": grow_minutes,
+            "planted_at": row.get("planted_at"),
+            "mature_at": mature_at,
+            "remaining_seconds": remaining,
+            "is_due": is_due,
+            "data_source": str(row.get("data_source") or "unknown"),
+            "last_verified_at": row.get("last_verified_at"),
+            "updated_at": int(row.get("updated_at") or 0),
+        })
+    summary["locked"] = sum(1 for plot in plots if not plot["is_unlocked"])
+    next_wake_at = plan.next_wakeup_at
+    return {
+        "user_id": uid,
+        "server_now": now_ts,
+        "plots": plots,
+        "total": len(plots),
+        "summary": summary,
+        "action": plan.action,
+        "due_plots": list(plan.due_plots),
+        "empty_plots": list(plan.empty_plots),
+        "unknown_plots": list(plan.unknown_plots),
+        "next_wake_at": next_wake_at,
+        "next_wake_in_seconds": (max(0, next_wake_at - now_ts)
+                                 if next_wake_at is not None else None),
+        "wakeup_reason": plan.wakeup_reason,
+        "merge_window_seconds": plan.merge_window_sec,
+        "numbering": {
+            "rows": plot_numbering.ROWS,
+            "cols": plot_numbering.COLS,
+            "plot_count": plot_numbering.PLOT_COUNT,
+            "unlocked_plots": plot_numbering.UNLOCKED_PLOTS,
+            "first_plot": "top_right",
+            "last_plot": "bottom_left",
+        },
+    }
+
+
+def _validate_plot_nos(plot_nos: Any) -> list[int]:
+    numbers: set[int] = set()
+    for item in plot_nos:
+        number = _int_range(item, "地块编号", 1, plot_numbering.PLOT_COUNT)
+        numbers.add(number)
+    return sorted(numbers)
+
+
+def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
+                         data_source: str = "server_planted") -> dict[str, Any]:
+    """Gate 21C：原子标记一批到期地块为空地，并按作物累加 harvested_qty。"""
+    uid = _require_user(user_id)
+    numbers = _validate_plot_nos(plot_nos)
+    stamp = int(now if now is not None else _now())
+    ensure_plots(uid)
+    counts: dict[str, int] = {}
+    with db.tx() as conn:
+        for number in numbers:
+            row = conn.execute(
+                "SELECT crop_code FROM plot_twin_state WHERE user_id = ? AND plot_no = ?",
+                (uid, number)).fetchone()
+            if row is None:
+                continue
+            crop_code = str(row["crop_code"] or "")
+            if crop_code:
+                counts[crop_code] = counts.get(crop_code, 0) + 1
+            conn.execute(
+                "UPDATE plot_twin_state SET state = 'empty', crop_code = '',"
+                " planted_at = NULL, mature_at = NULL, data_source = ?,"
+                " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
+                (data_source, stamp, stamp, uid, number),
+            )
+        for crop_code, qty in counts.items():
+            conn.execute(
+                "UPDATE crop_catalog SET harvested_qty = harvested_qty + ?, updated_at = ?"
+                " WHERE crop_code = ?", (qty, stamp, crop_code))
+    return {
+        "plots": numbers,
+        "harvested_total": sum(counts.values()),
+        "harvested_by_crop": counts,
+    }
+
+
+def mark_plots_planted(user_id: int, items: list[dict[str, Any]], *,
+                       now: int | None = None,
+                       data_source: str = "server_planted") -> dict[str, Any]:
+    """Gate 21C：原子写回一批已落种地块为 growing（成熟时刻 = 落种结束 + 生长分钟）。"""
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    meta = _crop_meta_map()
+    ensure_plots(uid)
+    planted: list[int] = []
+    with db.tx() as conn:
+        for item in items:
+            number = _int_range(item.get("plot_no"), "地块编号", 1, plot_numbering.PLOT_COUNT)
+            crop_code = str(item.get("crop_code") or "").strip().upper()
+            if crop_code and crop_code not in meta:
+                raise ValueError("作物编码不存在")
+            planted_at = item.get("planted_at")
+            planted_ts = int(planted_at) if planted_at is not None else stamp
+            mature_at = item.get("mature_at")
+            if mature_at is None:
+                grow = int(meta.get(crop_code, {}).get("grow_minutes") or 0)
+                mature_ts = planted_ts + max(1, grow) * 60
+            else:
+                mature_ts = int(mature_at)
+            conn.execute(
+                "UPDATE plot_twin_state SET state = 'growing', crop_code = ?,"
+                " planted_at = ?, mature_at = ?, data_source = ?,"
+                " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
+                (crop_code, planted_ts, mature_ts, data_source, stamp, stamp, uid, number),
+            )
+            planted.append(number)
+    return {"plots": planted, "planted_total": len(planted)}
+
+
+def mark_plot_drift(user_id: int, plot_no: int, *, state: str,
+                    crop_code: str | None = None, planted_at: Any = ...,
+                    mature_at: Any = ..., data_source: str = "ocr_synced",
+                    now: int | None = None) -> dict[str, Any]:
+    """Gate 21C：单格漂移自愈 —— 只修正指定地块，不触碰其他 23 格。"""
+    uid = _require_user(user_id)
+    number = _int_range(plot_no, "地块编号", 1, plot_numbering.PLOT_COUNT)
+    target = str(state or "").strip()
+    if target not in PLOT_STATES:
+        raise ValueError(f"地块状态只能是 {' / '.join(PLOT_STATES)}")
+    if data_source not in DATA_SOURCES:
+        raise ValueError(f"数据来源只能是 {' / '.join(DATA_SOURCES)}")
+    stamp = int(now if now is not None else _now())
+    ensure_plots(uid)
+    existing = db.q1(
+        "SELECT * FROM plot_twin_state WHERE user_id = ? AND plot_no = ?", (uid, number))
+    if existing is None:
+        raise LookupError("地块不存在")
+    if crop_code is None:
+        code = str(existing.get("crop_code") or "")
+    else:
+        code = str(crop_code or "").strip().upper()
+        if code and db.q1("SELECT crop_code FROM crop_catalog WHERE crop_code = ?",
+                          (code,)) is None:
+            raise ValueError("作物编码不存在")
+    if target == "empty":
+        code = ""
+        planted_ts = None
+        mature_ts = None
+    else:
+        planted_ts = (existing.get("planted_at") if planted_at is ...
+                      else _timestamp(planted_at, "播种时间"))
+        mature_ts = (existing.get("mature_at") if mature_at is ...
+                     else _timestamp(mature_at, "成熟时间"))
+    db.ex(
+        "UPDATE plot_twin_state SET state = ?, crop_code = ?, planted_at = ?, mature_at = ?,"
+        " data_source = ?, last_verified_at = ?, updated_at = ?"
+        " WHERE user_id = ? AND plot_no = ?",
+        (target, code, planted_ts, mature_ts, data_source, stamp, stamp, uid, number),
+    )
+    row = db.q1(
+        "SELECT * FROM plot_twin_state WHERE user_id = ? AND plot_no = ?", (uid, number))
+    return _plot_dict(row) if row is not None else {}
+
+
+def sync_plot_states(user_id: int, items: list[dict[str, Any]], *,
+                     now: int | None = None) -> dict[str, Any]:
+    """Gate 21C：首轮视觉 bootstrap 回写地块台账（仅填充未确定格）。"""
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    ensure_plots(uid)
+    updated: list[int] = []
+    with db.tx() as conn:
+        for item in items:
+            number = _int_range(item.get("plot_no"), "地块编号", 1, plot_numbering.PLOT_COUNT)
+            state = str(item.get("state") or "").strip()
+            if state not in PLOT_STATES:
+                continue
+            crop_code = str(item.get("crop_code") or "").strip().upper()
+            if crop_code and conn.execute(
+                    "SELECT 1 FROM crop_catalog WHERE crop_code = ?", (crop_code,)).fetchone() is None:
+                crop_code = ""
+            data_source = str(item.get("data_source") or "ocr_synced").strip()
+            if data_source not in DATA_SOURCES:
+                data_source = "ocr_synced"
+            planted_at = item.get("planted_at")
+            mature_at = item.get("mature_at")
+            conn.execute(
+                "UPDATE plot_twin_state SET state = ?, crop_code = ?, planted_at = ?,"
+                " mature_at = ?, data_source = ?, last_verified_at = ?, updated_at = ?"
+                " WHERE user_id = ? AND plot_no = ?",
+                (state, crop_code,
+                 int(planted_at) if planted_at is not None else None,
+                 int(mature_at) if mature_at is not None else None,
+                 data_source, stamp, stamp, uid, number),
+            )
+            updated.append(number)
+    return {"plots": updated, "updated_total": len(updated)}
 
 
 # ================================================================ 作物档案

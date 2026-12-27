@@ -392,6 +392,121 @@
     });
   }
 
+  /* ---------------------------------------------------------------- Gate 21C：24 格花园数字孪生面板 */
+  var plotTwinState = { data: null, offset: 0, failed: false };
+  function plotTwinNow() {
+    return Math.floor(Date.now() / 1000) + (plotTwinState.offset || 0);
+  }
+  function plotTwinView(plot, now) {
+    var unlocked = plot && plot.is_unlocked !== false;
+    var raw = String(plot && plot.state || 'unknown');
+    if (!unlocked || raw === 'locked') {
+      return { key: 'locked', label: '未解锁', pill: '未解锁' };
+    }
+    var cropLabel = String((plot && (plot.crop_name || plot.crop_code)) || '作物');
+    if (raw === 'empty') {
+      return { key: 'empty', label: '空地', pill: '空地' };
+    }
+    if (raw === 'mature') {
+      return { key: 'ready', label: cropLabel, pill: '可收获' };
+    }
+    if (raw === 'growing') {
+      var matureAt = Number((plot && plot.mature_at) || 0);
+      var remaining = matureAt > 0 ? Math.max(0, matureAt - now)
+        : Number((plot && plot.remaining_seconds) || 0);
+      if ((plot && plot.is_due) || remaining <= 0) {
+        return { key: 'ready', label: cropLabel, pill: '可收获' };
+      }
+      var seconds = Math.max(0, Math.floor(remaining));
+      return { key: 'growing', label: cropLabel, pill: fmtOrderSeconds(seconds), remaining: seconds };
+    }
+    return { key: 'unknown', label: cropLabel, pill: '待同步' };
+  }
+  function renderPlotTwin() {
+    var host = $('plotTwinGrid');
+    if (!host) { return; }
+    var d = plotTwinState.data;
+    var badge = $('plotTwinBadge');
+    var summary = $('plotTwinSummary');
+    if (!d) {
+      if (badge) { badge.textContent = plotTwinState.failed ? '读取失败' : '读取中…'; }
+      if (summary && plotTwinState.failed) {
+        summary.textContent = '地块数字孪生台账暂时不可用，稍后自动重试';
+      }
+      return;
+    }
+    var plots = d.plots || [];
+    var now = plotTwinNow();
+    var counts = { unlocked: 0, locked: 0, growing: 0, ready: 0, empty: 0, unknown: 0 };
+    var nextMatureAt = 0;
+    var html = plots.map(function (plot) {
+      var view = plotTwinView(plot, now);
+      var unlocked = plot && plot.is_unlocked !== false && view.key !== 'locked';
+      if (unlocked) { counts.unlocked += 1; } else { counts.locked += 1; }
+      if (view.key === 'growing') {
+        counts.growing += 1;
+        var mature = Number(plot.mature_at || 0);
+        if (mature > 0 && (!nextMatureAt || mature < nextMatureAt)) { nextMatureAt = mature; }
+      } else if (view.key === 'ready') {
+        counts.ready += 1;
+      } else if (view.key === 'empty') {
+        counts.empty += 1;
+      } else if (view.key === 'unknown') {
+        counts.unknown += 1;
+      }
+      var title = view.key === 'locked' ? '未解锁地块' :
+        (String(plot.crop_name || '') + (plot.crop_code ? '（' + plot.crop_code + '）' : ''));
+      return '<div class="plot-tile state-' + view.key + '" role="listitem" data-plot-no="' +
+        escHtml(plot.plot_no) + '" data-state="' + view.key + '" title="' + escHtml(title) + '">' +
+        '<div class="plot-tile-head"><span class="plot-tile-no mono">' + escHtml(plot.plot_no) +
+        '</span><span class="plot-tile-crop">' + escHtml(view.label) + '</span></div>' +
+        '<span class="plot-tile-pill">' + escHtml(view.pill) + '</span>' +
+      '</div>';
+    }).join('');
+    if (!plots.length) {
+      html = '<div class="plot-twin-empty hint">暂无地块台账数据</div>';
+    }
+    host.innerHTML = html;
+    if (badge) { badge.textContent = counts.unlocked + '/' + (plots.length || 24) + ' 已解锁'; }
+    if (summary) {
+      var parts = ['已解锁 ' + counts.unlocked + '/' + (plots.length || 24)];
+      parts.push('生长中 ' + counts.growing);
+      parts.push('可收获 ' + counts.ready);
+      parts.push('空地 ' + counts.empty);
+      if (counts.unknown) { parts.push('待同步 ' + counts.unknown); }
+      if (counts.ready > 0) {
+        parts.push('有成熟地块待收获');
+      } else if (nextMatureAt > now) {
+        parts.push('下次成熟 ' + fmtOrderSeconds(nextMatureAt - now) + ' 后');
+      } else if (counts.empty > 0) {
+        parts.push('有 ' + counts.empty + ' 块空地待补种');
+      } else {
+        parts.push('暂无待处理地块');
+      }
+      summary.textContent = parts.join(' · ');
+    }
+  }
+  function pollPlotTwin() {
+    api('/api/v1/twin/plots').then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        plotTwinState.failed = true;
+        renderPlotTwin();
+        return;
+      }
+      plotTwinState.failed = false;
+      plotTwinState.data = d;
+      var serverNow = Number(d.server_now || 0);
+      if (serverNow > 0) {
+        plotTwinState.offset = serverNow - Math.floor(Date.now() / 1000);
+      }
+      renderPlotTwin();
+    }).catch(function () {
+      plotTwinState.failed = true;
+      renderPlotTwin();
+    });
+  }
+
   /* Gate 10A：按绝对时间戳 wake_at 每秒刷新顶部状态条倒计时 */
   var lastLiveText = '';
   function renderLiveCountdown() {
@@ -615,6 +730,7 @@
     paintLive(null);
     pollStatus();
     pollOrderTwin();
+    pollPlotTwin();
     setInterval(function () {
       if (!document.hidden) { pollStatus(); }
     }, 3000);
@@ -627,10 +743,17 @@
     setInterval(function () {
       if (!document.hidden && orderTwinState.data) { renderOrderTwin(); }
     }, 1000);
+    setInterval(function () {
+      if (!document.hidden) { pollPlotTwin(); }
+    }, 10000);
+    setInterval(function () {
+      if (!document.hidden && plotTwinState.data) { renderPlotTwin(); }
+    }, 1000);
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { return; }
       pollStatus();
       pollOrderTwin();
+      pollPlotTwin();
       // Gate 19B：在「样本与识别」新增/修改作物后切回本页，立即刷新下拉列表
       loadSchema();
     });

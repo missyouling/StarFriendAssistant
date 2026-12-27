@@ -172,3 +172,11 @@ async def my_order_slots(request: Request) -> JSONResponse:
     user = deps.require_user(request)
     board = digital_twin.order_slot_board(int(user["id"]))
     return ok(**board)
+
+
+@orders_router.get("/plots")
+async def my_plots(request: Request) -> JSONResponse:
+    """Gate 21C：当前登录用户的 1~24 号地块数字孪生台账（含实时剩余秒数与下次唤醒）。"""
+    user = deps.require_user(request)
+    board = digital_twin.plot_board(int(user["id"]))
+    return ok(**board)

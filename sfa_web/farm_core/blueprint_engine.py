@@ -40,6 +40,7 @@ from PIL import Image, ImageDraw
 from . import farm as farm_mod
 from . import plot_ledger as ledger_mod
 from . import farm_board
+from . import twin_scheduler
 from .farm_board import soil_pixels
 
 
@@ -821,6 +822,11 @@ class BlueprintEngine:
         self._clicks_unresponsive = False
         # Gate 20E-Hotfix2：本轮已落空（3/3 无面板响应）的格号；探针/空地选点/读秒跳过这些格换候选
         self._dead_cells: set[int] = set()
+        # Gate 21C：1~24 号地块数字孪生驱动状态
+        self._twin_uid = 0
+        self._twin_active = False
+        self._twin_rows: list[twin_scheduler.PlotTwin] = []
+        self._twin_plan: twin_scheduler.PlotActionPlan | None = None
 
     # ---------------------------------------------------------------- 工具
     def _now(self) -> float:
@@ -953,6 +959,14 @@ class BlueprintEngine:
         self._dead_cells = set()
         self._preset_seedbar_image = None
         self._seedbar_retained = False
+        self._twin_uid = 0
+        self._twin_active = False
+        self._twin_rows = []
+        self._twin_plan = None
+        # Gate 21C：台账完整（1~24 号地块状态全部确定）时走数字孪生驱动调度；
+        # 否则沿用原视觉流水线并在收尾将观测结果 bootstrap 回写台账。
+        if self._twin_cycle(image, now):
+            return self.harvested, self.planted
         blueprint, _source, _elapsed = perceive_blueprint(
             runner, image, now=now, log=self.log, clock=self.clock)
         self.blueprint = blueprint
@@ -991,7 +1005,468 @@ class BlueprintEngine:
         self._clear_expired_maturity(blueprint)
         self.save(blueprint)
         self._schedule(blueprint)
+        # Gate 21C：首轮真实用户把视觉观测结果写入 1~24 号地块台账（仅填充 unknown 格）
+        self._bootstrap_twin_from_blueprint(blueprint, now)
         return self.harvested, self.planted
+
+    # ================================================================ Gate 21C：数字孪生地块驱动
+    @staticmethod
+    def _twin_uid_of(runner: Any) -> int:
+        try:
+            return max(0, int(getattr(runner, "owner_user_id", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _twin_cycle(self, image: Any, now: float) -> bool:
+        """台账完整时执行 1~24 号地块数字孪生闭环（否则返回 False 走原视觉流水线）。"""
+        uid = self._twin_uid_of(self.runner)
+        if uid <= 0:
+            return False
+        try:
+            from ..services import digital_twin
+            rows = digital_twin.plot_twins(uid)
+        except Exception:  # noqa: BLE001 - 无真实用户/数据库未就绪时回退原路径
+            return False
+        if not twin_scheduler.complete_for_dispatch(rows):
+            return False
+        self._twin_uid = uid
+        self._twin_active = True
+        self._twin_rows = rows
+        layout = resolve_layout(self.runner, image)
+        try:
+            self._run_twin_cycle(image, rows, layout, now)
+        finally:
+            self._twin_active = False
+        return True
+
+    def _default_twin_crop_code(self) -> str:
+        runner = self.runner
+        explicit = str(getattr(runner, "crop_code", "") or "").strip().upper()
+        if explicit:
+            return explicit
+        try:
+            from ..services import digital_twin
+            return digital_twin.resolve_crop_code(getattr(runner, "crop_name", ""))
+        except Exception:  # noqa: BLE001 - 作物解析失败按未指定处理
+            return ""
+
+    def _twin_crop_plan(self) -> dict[int, str]:
+        raw = getattr(self.runner, "plot_crop_plan", None)
+        if callable(raw):
+            try:
+                raw = raw()
+            except Exception:  # noqa: BLE001 - 配额映射读取失败按默认作物
+                return {}
+        if not isinstance(raw, dict):
+            return {}
+        plan: dict[int, str] = {}
+        for key, value in raw.items():
+            try:
+                number = int(key)
+            except (TypeError, ValueError):
+                continue
+            code = str(value or "").strip().upper()
+            if 1 <= number <= CELL_COUNT and code:
+                plan[number] = code
+        return plan
+
+    def _plan_twin(self, rows: list[twin_scheduler.PlotTwin], now: float,
+                   crop_plan: dict[int, str] | None = None,
+                   default_code: str | None = None) -> twin_scheduler.PlotActionPlan:
+        return twin_scheduler.plan_plot_actions(
+            rows, now,
+            merge_window_sec=twin_scheduler.TWIN_MERGE_WINDOW_SECONDS,
+            plot_crop_plan=(self._twin_crop_plan() if crop_plan is None else crop_plan),
+            default_crop_code=(self._default_twin_crop_code()
+                               if default_code is None else default_code),
+        )
+
+    def _blueprint_from_twin(self, rows: list[twin_scheduler.PlotTwin], layout: Any,
+                             now: float) -> Blueprint:
+        by_no = {int(row.plot_no): row for row in rows}
+        cells: list[BlueprintCell] = []
+        for index in range(CELL_COUNT):
+            row, col = divmod(index, COLS)
+            x, y = layout.point(row, col)
+            twin = by_no.get(index + 1)
+            state = "locked"
+            crop = ""
+            maturity: float | None = None
+            if twin is not None and twin.is_unlocked and twin.state != "locked":
+                crop = twin.crop_code
+                if twin.state == "mature":
+                    state, maturity = "mature", now
+                elif twin.state == "growing":
+                    if twin.mature_at is not None and float(twin.mature_at) <= now:
+                        state, maturity = "mature", now
+                    else:
+                        state = "growing"
+                        maturity = (float(twin.mature_at)
+                                    if twin.mature_at is not None else None)
+                elif twin.state == "empty":
+                    state, crop = "empty", ""
+                else:
+                    state = "growing"
+            cells.append(BlueprintCell(
+                index=index, row=row, col=col,
+                center=(int(round(x)), int(round(y))),
+                state=state, crop=crop, maturity_at=maturity, confidence="receipt"))
+        return Blueprint(cells=cells, identity=identity_of(self.runner),
+                         updated_at=now, source="twin")
+
+    @staticmethod
+    def _set_blueprint_plot(blueprint: Blueprint, plot_no: int, state: str,
+                            crop: str = "", maturity_at: float | None = None) -> None:
+        index = int(plot_no) - 1
+        if not 0 <= index < len(blueprint.cells):
+            return
+        cell = blueprint.cells[index]
+        cell.state = state
+        cell.crop = crop
+        cell.maturity_at = maturity_at
+        cell.confidence = "receipt"
+
+    def _run_twin_cycle(self, image: Any, rows: list[twin_scheduler.PlotTwin],
+                        layout: Any, now: float) -> None:
+        from ..services import digital_twin
+        uid = self._twin_uid
+        crop_plan = self._twin_crop_plan()
+        default_code = self._default_twin_crop_code()
+        plan = self._plan_twin(rows, now, crop_plan, default_code)
+        self._twin_plan = plan
+        blueprint = self._blueprint_from_twin(rows, layout, now)
+        self.blueprint = blueprint
+        self._say(f"[数字孪生] 台账驱动调度：到期 {list(plan.due_plots)} / 空地 "
+                  f"{list(plan.empty_plots)} / 待同步 {list(plan.unknown_plots)}，动作 {plan.action}。")
+        if plan.due_plots:
+            image = self._twin_harvest(image, blueprint, list(plan.due_plots), rows, now)
+        try:
+            fresh_rows = digital_twin.plot_twins(uid)
+        except Exception:  # noqa: BLE001 - 回读失败沿用本轮内存行
+            fresh_rows = rows
+        fresh_plan = self._plan_twin(fresh_rows, self._now(), crop_plan, default_code)
+        self._twin_plan = fresh_plan
+        if (fresh_plan.empty_plots and not self._harvest_panel_open
+                and not self._clicks_unresponsive):
+            self._twin_sow(image, blueprint, list(fresh_plan.empty_plots),
+                           fresh_rows, crop_plan, default_code)
+        self.save(blueprint)
+        self._twin_schedule(uid, crop_plan, default_code)
+
+    def _twin_harvest(self, image: Any, blueprint: Blueprint, due_nos: list[int],
+                      rows: list[twin_scheduler.PlotTwin], now: float) -> Any:
+        from ..services import digital_twin
+        uid = self._twin_uid
+        alive = [no for no in due_nos if (no - 1) not in self._dead_cells]
+        if not alive:
+            return image
+        anchor_no = alive[0]
+        anchor = blueprint.cells[anchor_no - 1]
+        self.runner.phase = "harvest"
+        self._click(anchor.center)
+        state, response, basket = self._read_response(anchor.index)
+        now = self._now()
+        if state == "mature":
+            self._harvest_confirmed = True
+            point = self.runner.safe_batch_harvest_point(response, basket)
+            if point is None:
+                self._say("[数字孪生] 未确认底部收获篮安全坐标，本轮不批量收获。")
+                return response
+            count = len(alive)
+            total, closed, reason, closing_image = self._harvest_until_panel_closes(
+                point, count, burst_taps=count)
+            self.harvested += total
+            if not closed:
+                self._harvest_panel_open = True
+                self._say(f"[数字孪生] 收获篮在 {total} 次触摸后仍未关闭（{reason}），"
+                          "保留台账待下轮重试，不切播种。")
+                return closing_image or response
+            self._recent_harvested = total
+            done = alive[:max(1, min(total, count))] if total > 0 else []
+            if done:
+                result = digital_twin.mark_plots_harvested(uid, done, now=int(now))
+                for number in done:
+                    self._set_blueprint_plot(blueprint, number, "empty", "", None)
+                by_crop = result.get("harvested_by_crop") or {}
+                detail = "、".join(f"{code}×{qty}" for code, qty in sorted(by_crop.items()))
+                self._say(f"[数字孪生] 精准收获 {len(done)} 格（{', '.join(map(str, done))}），"
+                          f"累计 {result.get('harvested_total', 0)} 棵已累加 crop_catalog"
+                          f"（{detail or '无作物编码'}），台账原子置为空地。")
+            return closing_image or response
+        if state == "growing":
+            row = next((item for item in rows if item.plot_no == anchor_no), None)
+            remaining = self._last_remaining()
+            grow = int(row.grow_minutes) if row is not None and row.grow_minutes else 0
+            fallback = max(1, grow or int(self._default_minutes() or 0))
+            mature_at = (now + remaining if remaining is not None
+                         else now + fallback * 60)
+            digital_twin.mark_plot_drift(
+                uid, anchor_no, state="growing",
+                crop_code=(row.crop_code if row is not None else None),
+                mature_at=int(round(mature_at)), data_source="ocr_synced",
+                now=int(now))
+            self._set_blueprint_plot(
+                blueprint, anchor_no, "growing",
+                row.crop_code if row is not None else "", mature_at)
+            remaining_text = "未知（按作物周期估算）" if remaining is None else f"{int(remaining)} 秒"
+            self._say(f"[数字孪生] 漂移自愈：第 {anchor_no} 号地块实际未成熟（剩余 {remaining_text}），"
+                      "仅修正该格台账为 growing，其他格保持不动。")
+            self._close_panel(response if response is not None else image)
+            return response if response is not None else image
+        if state == "empty":
+            digital_twin.mark_plot_drift(
+                uid, anchor_no, state="empty", crop_code="", planted_at=None,
+                mature_at=None, data_source="ocr_synced", now=int(now))
+            self._set_blueprint_plot(blueprint, anchor_no, "empty", "", None)
+            frame = response if response is not None else image
+            self._preset_seedbar_image = frame
+            self._seedbar_retained = True
+            self._say(f"[数字孪生] 漂移自愈：第 {anchor_no} 号地块实际为空地（作物栏已打开），"
+                      "仅修正该格台账为 empty，顺势补种。")
+            return frame
+        self._say(f"[数字孪生] 到期格 {anchor_no} 点击回执未确认（state={state}），保留台账待下轮重试。")
+        self._close_panel(response if response is not None else image)
+        return response if response is not None else image
+
+    def _seed_position_for_crop(self, crop_code: str, image: Any) -> tuple[Any, Any]:
+        hook = getattr(self.runner, "select_plot_crop", None)
+        if callable(hook):
+            try:
+                result = hook(crop_code, image)
+            except Exception as exc:  # noqa: BLE001 - 混种切换失败只跳过该组
+                _reraise_if_stopped(exc)
+                self._say(f"[数字孪生] 选择作物 {crop_code or '默认'} 失败："
+                          f"{type(exc).__name__}: {exc}")
+                return None, image
+            if isinstance(result, tuple) and len(result) == 2:
+                first, second = result
+                if isinstance(first, (tuple, list)) and len(first) >= 2:
+                    return first, (second if second is not None else image)
+                if first is None:
+                    return None, (second if second is not None else image)
+            if result is not None:
+                return result, image
+        current = str(getattr(self.runner, "crop_code", "") or "").strip().upper()
+        if not current:
+            try:
+                from ..services import digital_twin
+                current = digital_twin.resolve_crop_code(
+                    getattr(self.runner, "crop_name", ""))
+            except Exception:  # noqa: BLE001
+                current = ""
+        wanted = str(crop_code or "").strip().upper()
+        if wanted and current and wanted != current:
+            self._say(f"[数字孪生] 目标作物 {wanted} 与当前预选 {current} 不一致，"
+                      "尚未配置混种切换接口，跳过该组。")
+            return None, image
+        return self._seed_position(image)
+
+    def _twin_sow(self, image: Any, blueprint: Blueprint, empty_nos: list[int],
+                  rows: list[twin_scheduler.PlotTwin], crop_plan: dict[int, str],
+                  default_code: str) -> Any:
+        from ..services import digital_twin
+        uid = self._twin_uid
+        remaining = {int(no) for no in empty_nos
+                     if 0 < int(no) <= len(blueprint.cells)
+                     and blueprint.cells[int(no) - 1].state == "empty"}
+        if not remaining:
+            return image
+        opened = self._seedbar_open(image)
+        if not opened and self._preset_seedbar_image is not None:
+            candidate = self._preset_seedbar_image
+            self._preset_seedbar_image = None
+            if candidate is not None:
+                image = candidate
+                opened = self._seedbar_open(image)
+        attempts = 0
+        while not opened and attempts < 3 and remaining:
+            attempts += 1
+            anchor_no = min(remaining)
+            anchor = blueprint.cells[anchor_no - 1]
+            self.runner.phase = "sow"
+            try:
+                self._click(anchor.center)
+                self.runner.wait(0.8)
+                image = self._fresh(image)
+            except Exception as exc:  # noqa: BLE001
+                _reraise_if_stopped(exc)
+                self._say(f"[数字孪生] 点击空地打开作物栏失败：{type(exc).__name__}: {exc}")
+                return image
+            if self._seedbar_open(image):
+                opened = True
+                break
+            try:
+                state, response, _basket = self._read_response(anchor.index)
+            except Exception as exc:  # noqa: BLE001
+                _reraise_if_stopped(exc)
+                self._say(f"[数字孪生] 空地点击回执读取异常：{type(exc).__name__}: {exc}")
+                return image
+            if state == "empty" or self._seedbar_open(response):
+                image = response if response is not None else image
+                opened = True
+                break
+            if state == "growing":
+                remaining.discard(anchor_no)
+                now = self._now()
+                row = next((item for item in rows if item.plot_no == anchor_no), None)
+                grow = int(row.grow_minutes) if row is not None and row.grow_minutes else 0
+                remaining_sec = self._last_remaining()
+                fallback = max(1, grow or int(self._default_minutes() or 0))
+                mature_at = (now + remaining_sec if remaining_sec is not None
+                             else now + fallback * 60)
+                digital_twin.mark_plot_drift(
+                    uid, anchor_no, state="growing",
+                    crop_code=(row.crop_code if row is not None else None),
+                    mature_at=int(round(mature_at)), data_source="ocr_synced",
+                    now=int(now))
+                self._set_blueprint_plot(
+                    blueprint, anchor_no, "growing",
+                    row.crop_code if row is not None else "", mature_at)
+                remaining_text = ("未知（按作物周期估算）" if remaining_sec is None
+                                  else f"{int(remaining_sec)} 秒")
+                self._say(f"[数字孪生] 漂移自愈：空地选点第 {anchor_no} 号地块实际未成熟"
+                          f"（剩余 {remaining_text}），仅修正该格台账并关闭倒计时。")
+                self._close_panel(response if response is not None else image)
+                image = self._fresh(image)
+                continue
+            if state == "mature":
+                remaining.discard(anchor_no)
+                now = self._now()
+                digital_twin.mark_plot_drift(
+                    uid, anchor_no, state="mature", mature_at=int(round(now)),
+                    data_source="ocr_synced", now=int(now))
+                self._set_blueprint_plot(blueprint, anchor_no, "mature", "", now)
+                self._say(f"[数字孪生] 漂移自愈：空地选点第 {anchor_no} 号地块实际已成熟"
+                          "（收获篮已打开），修正台账待下轮精准收获。")
+                self._close_panel(response if response is not None else image)
+                return response if response is not None else image
+            self._say(f"[数字孪生] 空地选点未确认回执（state={state}），改试下一个候选。")
+            image = self._fresh(image)
+        if not opened:
+            self._say("[数字孪生] 未确认作物栏已打开，本轮不播种。")
+            return image
+        groups: dict[str, list[int]] = {}
+        for number in sorted(remaining):
+            code = str(crop_plan.get(number) or default_code or "").strip().upper()
+            groups.setdefault(code, []).append(number)
+        for code in sorted(groups):
+            nos = groups[code]
+            if self._clicks_unresponsive:
+                break
+            pos, image = self._seed_position_for_crop(code, image)
+            if pos is None:
+                continue
+            sent, closed = self._sow_until_panel_closes(
+                pos, len(nos), len(nos), burst_taps=len(nos), capacity=len(nos))
+            self.planted += sent
+            if sent <= 0:
+                continue
+            planted_nos = nos[:min(sent, len(nos))]
+            t_sow_end = self._now()
+            grow_minutes = int(digital_twin.crop_grow_minutes(code) or 0)
+            if grow_minutes <= 0:
+                grow_minutes = max(1, int(self._default_minutes() or 0))
+            mature_at = int(round(t_sow_end + grow_minutes * 60))
+            items = [{
+                "plot_no": number,
+                "crop_code": code,
+                "planted_at": int(t_sow_end),
+                "mature_at": mature_at,
+            } for number in planted_nos]
+            digital_twin.mark_plots_planted(
+                uid, items, now=int(t_sow_end), data_source="server_planted")
+            for number in planted_nos:
+                self._set_blueprint_plot(blueprint, number, "growing", code, mature_at)
+            detail = "、".join(str(number) for number in planted_nos)
+            self._say(f"[数字孪生] 精准补种 {len(planted_nos)} 格（{detail}，作物 "
+                      f"{code or '默认'}，{grow_minutes} 分钟），成熟时刻 {mature_at} 已原子写回台账"
+                      "（无需 OCR 读秒）。")
+            if not closed or self._seedbar_open(image):
+                break
+        return image
+
+    def _twin_schedule(self, uid: int, crop_plan: dict[int, str],
+                       default_code: str) -> None:
+        from ..services import digital_twin
+        try:
+            rows = digital_twin.plot_twins(uid)
+        except Exception:  # noqa: BLE001 - 回读失败按无未来唤醒处理
+            rows = []
+        now = self._now()
+        plan = self._plan_twin(rows, now, crop_plan, default_code)
+        self._twin_plan = plan
+        orders = getattr(self.runner, "orders", None)
+        order_wake = getattr(orders, "_twin_wake_wall", None) if orders is not None else None
+        if order_wake is None:
+            order_wake = getattr(self.runner, "order_twin_wake_at", None)
+        wake_at, reason = twin_scheduler.unified_wakeup_at(
+            plan.next_wakeup_at, order_wake, now=now)
+        try:
+            self.runner.observed_maturity_at = (float(wake_at) if wake_at is not None else None)
+        except Exception:  # noqa: BLE001
+            pass
+        remaining = max(0.0, float(wake_at) - now) if wake_at is not None else None
+        try:
+            self.runner._blueprint_remaining_seconds = remaining
+        except Exception:  # noqa: BLE001
+            pass
+        if wake_at is None:
+            self._say("[数字孪生] 下一轮唤醒：暂无未成熟倒计时与订单到期时间。")
+            return
+        reason_text = {"plot": "地块孪生", "order": "订单孪生"}.get(reason, reason)
+        self._say(f"[数字孪生] 下一轮唤醒：约 {int(remaining)} 秒后（统一取最早：{reason_text}；"
+                  f"plot={plan.next_wakeup_at} / order={order_wake}）。")
+
+    def _bootstrap_twin_from_blueprint(self, blueprint: Blueprint, now: float) -> None:
+        """Gate 21C：真实用户首轮视觉观测落台账（只填充未确定格，避免覆盖已有台账）。"""
+        uid = self._twin_uid_of(self.runner)
+        if uid <= 0:
+            return
+        try:
+            from ..services import digital_twin
+            rows = digital_twin.plot_twins(uid)
+            if twin_scheduler.complete_for_dispatch(rows):
+                return
+            by_no = {row.plot_no: row for row in rows}
+            default_code = self._default_twin_crop_code()
+            grow_default = max(1, int(self._default_minutes() or 0))
+            items: list[dict[str, Any]] = []
+            for cell in blueprint.cells:
+                plot_no = cell.index + 1
+                row = by_no.get(plot_no)
+                if row is not None and row.is_unlocked and row.state != "unknown":
+                    continue
+                if cell.state == "locked":
+                    items.append({"plot_no": plot_no, "state": "locked",
+                                  "crop_code": "", "data_source": "unknown"})
+                    continue
+                if cell.state == "empty":
+                    items.append({"plot_no": plot_no, "state": "empty",
+                                  "crop_code": "", "data_source": "ocr_synced"})
+                    continue
+                code = default_code
+                grow = int(digital_twin.crop_grow_minutes(code) or 0) or grow_default
+                if cell.state == "mature":
+                    items.append({"plot_no": plot_no, "state": "mature",
+                                  "crop_code": code, "planted_at": int(now - grow * 60),
+                                  "mature_at": int(now), "data_source": "ocr_synced"})
+                    continue
+                maturity = (float(cell.maturity_at) if cell.maturity_at is not None
+                            else float(now) + grow * 60)
+                items.append({
+                    "plot_no": plot_no, "state": "growing", "crop_code": code,
+                    "planted_at": int(max(0, maturity - grow * 60)),
+                    "mature_at": int(round(maturity)),
+                    "data_source": ("ocr_synced" if cell.maturity_at is not None
+                                    else "server_planted"),
+                })
+            if items:
+                result = digital_twin.sync_plot_states(uid, items, now=int(now))
+                self._say(f"[数字孪生] 首轮视觉观测已写入地块台账 {result.get('updated_total', 0)} 格"
+                          "（仅填充未确定格）。")
+        except Exception as exc:  # noqa: BLE001 - 台账回写失败不影响种植主流程
+            _reraise_if_stopped(exc)
+            self._say(f"[数字孪生] 首轮台账回写失败（忽略）：{type(exc).__name__}: {exc}")
 
     def _stage4_needed(self, blueprint: Blueprint) -> bool:
         now = self._now()

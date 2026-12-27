@@ -104,6 +104,20 @@
     </div>
   </section>
 
+  {# Gate 21C：1~24 号地块数字孪生紧凑面板（紧邻订单槽位卡片，普通用户与管理员均可见） #}
+  <section class="panel plot-twin-panel" id="plotTwinCard" aria-labelledby="plotTwinTitle">
+    <div class="panel-head">
+      <h2 id="plotTwinTitle">24 格花园数字孪生</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="plotTwinBadge">读取中…</span>
+    </div>
+    <div class="panel-body">
+      <p class="hint plot-twin-summary" id="plotTwinSummary" role="status" aria-live="polite">正在读取地块台账…</p>
+      <div class="plot-twin-grid" id="plotTwinGrid" role="list" aria-label="1 到 24 号地块实时状态"></div>
+      <p class="hint plot-twin-note">编号 1 号在右上、24 号在左下，按 6×4 等轴测棋盘排布；后台按每格成熟时间精准唤醒与补种。</p>
+    </div>
+  </section>
+
   {# 区块 3：运行选项（7 项 Toggle Switch） #}
   <section class="panel">
     <div class="panel-head">

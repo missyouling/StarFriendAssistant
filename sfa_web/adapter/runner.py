@@ -1296,6 +1296,11 @@ class TaskManager:
                 if orders is None:
                     try:
                         orders = make_orders()
+                        # Gate 21C：暴露给蓝图引擎，统一取 min(地块唤醒, 订单孪生唤醒)
+                        try:
+                            runner.orders = orders
+                        except Exception:  # noqa: BLE001
+                            pass
                     except Exception as exc:  # noqa: BLE001 - 订单不可用不拖垮种植
                         if not orders_error_logged:
                             session.log(f"花园订单服务不可用：{type(exc).__name__}: {exc}")
