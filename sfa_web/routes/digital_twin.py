@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .. import db, security
 from ..farm_core import plot_numbering
-from ..services import digital_twin, planting_policy
+from ..services import digital_twin, game_profile, planting_policy
 from . import deps
 from .v1 import fail, ok
 
@@ -58,6 +58,14 @@ class PlantingPolicyIn(BaseModel):
     day_min_minutes: Any = None
     custom_plan: Any = None
     custom_plan_json: Any = None
+
+
+class CropProgressIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    crop_code: Any = None
+    current_tier: Any = None
+    harvested_qty: Any = None
 
 
 def _numbering_meta() -> dict[str, Any]:
@@ -249,3 +257,53 @@ async def preview_planting_policy(request: Request, body: PlantingPolicyIn) -> J
     except ValueError as exc:
         return fail(str(exc), 400)
     return ok(**state)
+
+
+# ================================================================ Gate 21F：游戏个人资料 + 作物进度校准
+@orders_router.get("/profile")
+async def get_game_profile(request: Request) -> JSONResponse:
+    """当前登录用户的游戏个人资料（每日首次进园自动采集；无数据返回空占位结构）。"""
+    user = deps.require_user(request)
+    try:
+        profile = game_profile.get_profile(int(user["id"]))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    return ok(**profile)
+
+
+@orders_router.post("/profile/refresh")
+async def refresh_game_profile(request: Request) -> JSONResponse:
+    """手动标记「下次进园立即重采」：将 collected_day 置空触发下一轮采集。"""
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    try:
+        profile = game_profile.request_refresh(int(user["id"]))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.game_profile.refresh", actor_type="user",
+             actor_id=int(user["id"]), target=str(user["id"]),
+             detail="collected_day=cleared", ip=security.client_ip(request))
+    return ok(**profile)
+
+
+@orders_router.put("/crop-progress")
+async def update_crop_progress(request: Request, body: CropProgressIn) -> JSONResponse:
+    """快捷校准已解锁作物的当前阶数 / 已培育朵数，让推荐方案的缺口测算与图鉴对齐。"""
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        crop = planting_policy.update_crop_progress(int(user["id"]), fields)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.crop_progress.update", actor_type="user",
+             actor_id=int(user["id"]), target=str(crop.get("crop_code") or ""),
+             detail=f"tier={crop.get('current_tier')},qty={crop.get('harvested_qty')}",
+             ip=security.client_ip(request))
+    return ok(crop=crop)

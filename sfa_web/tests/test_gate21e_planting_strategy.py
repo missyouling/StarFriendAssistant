@@ -76,7 +76,7 @@ def test_v20_to_v21_migration_idempotent_and_policy_table(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 21
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 22
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]
     assert cols == ["user_id", "mode", "day_start", "day_end", "day_min_minutes",
                     "custom_plan_json", "updated_at"]

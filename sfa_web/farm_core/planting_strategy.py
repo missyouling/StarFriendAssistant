@@ -1,10 +1,14 @@
 """Gate 21E：智能种植策略纯算法层（零 IO，可 100% 单元测试）。
 
-支持四种模式：
+支持五种模式：
   · single_crop  — 单作物循环（默认，与旧版完全一致）；
   · day_night    — 昼夜分时：白天只种长周期防打扰，夜间切全量极速冲级；
   · fast_leveling — 极速冲级 + 防溢出混种配额（扣除正在生长中的 in_flight）；
+  · long_cycle   — 长效省电：优先高阶长周期花（≥180 分钟），降低单日唤醒次数；
   · custom_blocks — 拼积木自定义配田（按 plot_no 指定独立作物，未配置回退默认）。
+
+Gate 21F 新增 `generate_recommended_plans`：始终按已解锁满田数 U 测算 3 套系统推荐方案
+（极速升阶最优解 / 昼夜平衡 / 长效省电冲高阶），空地为 0 时依然输出非零缺口与预计耗时。
 
 约束：不访问数据库/时间系统/文件；时间统一按 Asia/Shanghai（UTC+8）解析。
 """
@@ -21,17 +25,20 @@ from typing import Any
 from . import crop_rules
 
 SHANGHAI_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
-PLANTING_MODES = ("single_crop", "day_night", "fast_leveling", "custom_blocks")
+PLANTING_MODES = ("single_crop", "day_night", "fast_leveling", "long_cycle", "custom_blocks")
 MODE_LABELS = {
     "single_crop": "单作物循环",
     "day_night": "昼夜分时",
     "fast_leveling": "极速冲级",
+    "long_cycle": "长效省电",
     "custom_blocks": "拼积木配田",
 }
 DAY_MIN_MINUTES_CHOICES = (30, 60, 120, 180, 240)
 DEFAULT_DAY_START = "08:30"
 DEFAULT_DAY_END = "22:00"
 DEFAULT_DAY_MIN_MINUTES = 120
+LONG_CYCLE_MIN_MINUTES = 180
+DEFAULT_UNLOCKED_PLOTS = 20
 
 
 @dataclass(frozen=True)
@@ -495,6 +502,37 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
             in_flight=in_flight, allocated_counts=counts,
         )
 
+    if mode == "long_cycle":
+        long_pool = [code for code in unlocked_pool
+                     if int(crop_map[code]["grow_minutes"]) >= LONG_CYCLE_MIN_MINUTES]
+        if not long_pool:
+            long_pool = list(unlocked_pool)
+        best_code = ""
+        if long_pool:
+            best_code = sorted(long_pool, key=lambda code: (
+                1 if gaps[code]["is_maxed"] else 0,
+                -int(crop_map[code]["grow_minutes"]),
+                int(gaps[code]["total_minutes"]),
+                code))[0]
+        if not best_code:
+            best_code = fallback
+        plan = {plot_no: best_code for plot_no in empty_nos} if best_code else {}
+        counts = {best_code: len(empty_nos)} if best_code and empty_nos else {}
+        best_grow = int((crop_map.get(best_code) or {}).get("grow_minutes") or 0)
+        wakeups = _wakeups_per_day(best_grow)
+        best_name = _crop_name(crop_map, best_code)
+        if empty_nos:
+            summary = (f"长效省电：{len(empty_nos)} 格 {best_name}"
+                       f"（{best_grow} 分钟/轮，单日约 {wakeups} 次唤醒）")
+        else:
+            summary = f"长效省电：当前无空地待补种（主种 {best_name}）"
+        return StrategyDecision(
+            plot_crop_plan=plan, active_phase="long", summary_text=summary,
+            mode=mode, fallback_crop_code=fallback,
+            empty_plot_nos=tuple(empty_nos), in_flight=in_flight,
+            allocated_counts=counts,
+        )
+
     # day_night
     now = coerce_now_dt(now_dt)
     day_start = str(data.get("day_start") or DEFAULT_DAY_START)
@@ -536,3 +574,308 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
         fallback_crop_code=fallback, empty_plot_nos=tuple(empty_nos),
         in_flight=in_flight, allocated_counts=counts,
     )
+
+
+# ================================================================ Gate 21F：3 套系统推荐方案
+@dataclass(frozen=True)
+class RecommendedPlan:
+    key: str
+    mode: str
+    title: str
+    tag: str
+    headline: str
+    summary: str
+    primary_crop_code: str = ""
+    primary_crop_name: str = ""
+    primary_grow_minutes: int = 0
+    secondary_crop_code: str = ""
+    secondary_crop_name: str = ""
+    secondary_grow_minutes: int = 0
+    target_tier_from: int = 0
+    target_tier_to: int = 0
+    remaining_qty: int = 0
+    rounds: int = 0
+    total_minutes: int = 0
+    total_label: str = ""
+    exp_reward: int = 0
+    wakeups_per_day: int = 0
+    days_needed: float = 0.0
+    unlocked_plots: int = 20
+    bullets: tuple[str, ...] = ()
+    plan: dict[str, str] = field(default_factory=dict)
+    policy_patch: dict[str, Any] = field(default_factory=dict)
+
+
+def humanize_minutes(minutes: Any) -> str:
+    """把分钟数转成「X 小时 Y 分钟」中文可读文案。"""
+    total = max(0, int(round(float(minutes or 0))))
+    if total <= 0:
+        return "0 分钟"
+    if total < 60:
+        return f"{total} 分钟"
+    hours, rest = divmod(total, 60)
+    if not rest:
+        return f"{hours} 小时"
+    return f"{hours} 小时 {rest} 分钟"
+
+
+def _wakeups_per_day(grow_minutes: Any) -> int:
+    grow = int(grow_minutes or 0)
+    if grow <= 0:
+        return 0
+    return max(1, 1440 // grow)
+
+
+def _window_minutes(start: str, end: str) -> int:
+    start_min = parse_hhmm(start, "白天开始时间")
+    end_min = parse_hhmm(end, "白天结束时间")
+    if start_min == end_min:
+        return 1440
+    if start_min < end_min:
+        return end_min - start_min
+    return 1440 - start_min + end_min
+
+
+def _resolve_unlocked_plots(plots: Any, profile: Any) -> int:
+    unlocked_nos, _, _ = _normalize_plots(plots)
+    if unlocked_nos:
+        return max(1, len(unlocked_nos))
+    if isinstance(profile, Mapping):
+        raw = profile.get("unlocked_plots")
+        try:
+            value = int(raw)
+            if value > 0:
+                return min(24, value)
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_UNLOCKED_PLOTS
+
+
+def _plan_fill(nos: list[int], code: str) -> dict[str, str]:
+    if not code:
+        return {}
+    return {str(no): code for no in sorted(nos)}
+
+
+def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
+                               policy: Mapping[str, Any] | None,
+                               now_dt: Any = None) -> list[RecommendedPlan]:
+    """按已解锁满田数 U 生成 3 套系统推荐方案（极速升阶 / 昼夜平衡 / 长效省电）。
+
+    与空地块数量完全解耦：即使地里 20 格全部生长中（空地 = 0），仍按 U 测算
+    下一周期升阶所需朵数、轮数与预计耗时，不会输出全 0。
+    """
+    data = dict(policy or {})
+    crop_map = _normalize_crops(crops)
+    unlocked_nos, _empty_nos, in_flight = _normalize_plots(plots)
+    unlocked_count = _resolve_unlocked_plots(plots, profile)
+    if not unlocked_nos:
+        unlocked_nos = list(range(1, unlocked_count + 1))
+    all_codes = sorted(crop_map)
+    unlocked_pool = [code for code in all_codes if crop_map[code]["is_unlocked"]]
+    if not unlocked_pool:
+        unlocked_pool = list(all_codes)
+    gaps = {code: next_tier_gap(crop_map[code], unlocked_count) for code in all_codes}
+    ranked = _ranked_entries(unlocked_pool, crop_map, gaps, in_flight)
+    eligible = [entry for entry in ranked
+                if not entry["is_maxed"] and int(entry["remaining_qty"]) > 0]
+    fallback = str((data.get("fallback_crop_code")
+                    or (profile or {}).get("fallback_crop_code") or "")).strip().upper()
+    if fallback not in crop_map:
+        fallback = (eligible[0]["crop_code"] if eligible
+                    else (ranked[0]["crop_code"] if ranked else ""))
+    plans: list[RecommendedPlan] = []
+    if not ranked:
+        return plans
+
+    # ---------- 方案 1：极速升阶最优解 ----------
+    primary = eligible[0] if eligible else ranked[0]
+    primary_code = primary["crop_code"]
+    primary_gap = gaps[primary_code]
+    primary_crop = crop_map[primary_code]
+    secondary = eligible[1] if len(eligible) > 1 else None
+    p_remaining = int(primary_gap["remaining_qty"])
+    p_rounds = int(primary_gap["rounds"])
+    p_total = int(primary_gap["total_minutes"])
+    p_grow = int(primary_crop["grow_minutes"] or 0)
+    p_exp = int(primary_gap["exp_reward"])
+    p_from = int(primary_gap["current_tier"])
+    p_to = int(primary_gap["next_tier"])
+    p_name = str(primary["name"])
+    p_wakeups = _wakeups_per_day(p_grow)
+    p_days = round(p_total / 1440, 1) if p_total > 0 else 0.0
+    fast_bullets: list[str] = []
+    fast_headline = f"主种 {p_name}"
+    if secondary is not None:
+        s_code = secondary["crop_code"]
+        s_name = str(secondary["name"])
+        s_gap = gaps[s_code]
+        fast_headline = f"主种 {p_name}，防溢出次选 {s_name}"
+        fast_bullets.append(
+            f"主种：{p_name}（{p_grow} 分钟/轮，还差 {p_remaining} 朵升 {p_to} 阶）")
+        fast_bullets.append(
+            f"防溢出次选：{s_name}（差 {int(s_gap['remaining_qty'])} 朵，"
+            f"主种满田后自动接续，零溢出）")
+    else:
+        fast_bullets.append(
+            f"主种：{p_name}（{p_grow} 分钟/轮，还差 {p_remaining} 朵升 {p_to} 阶）")
+    fast_bullets.append(
+        f"按满田 {unlocked_count} 格测算：约 {p_rounds} 轮 · {humanize_minutes(p_total)}")
+    if p_exp > 0:
+        fast_bullets.append(f"预计升阶奖励经验 +{p_exp}")
+    fast_bullets.append(f"单日约 {p_wakeups} 次唤醒（24 小时全速冲级）")
+    if primary_gap["is_maxed"]:
+        fast_summary = f"{p_name} 已满阶：按默认作物循环收获"
+    else:
+        fast_summary = (
+            f"{p_name} {p_from}阶→{p_to}阶，还差 {p_remaining} 朵 · 约 {p_rounds} 轮"
+            f" · 预计 {humanize_minutes(p_total)}")
+        if p_exp > 0:
+            fast_summary += f" · 升阶奖励 +{p_exp} 经验"
+        if secondary is not None:
+            fast_summary += f"；次选 {secondary['name']}"
+    fast_plan = _plan_fill(unlocked_nos, primary_code)
+    # 主种缺口 < 满田时仅缺口格主种、其余格让给次选（零溢出）；≥ 满田时整盘主种
+    if secondary is not None and 0 < p_remaining < unlocked_count:
+        for index, no in enumerate(sorted(unlocked_nos)):
+            fast_plan[str(no)] = (primary_code if index < p_remaining
+                                  else str(secondary["crop_code"]))
+    plans.append(RecommendedPlan(
+        key="fast_leveling", mode="fast_leveling", title="极速升阶最优解", tag="推荐",
+        headline=fast_headline, summary=fast_summary,
+        primary_crop_code=primary_code, primary_crop_name=p_name,
+        primary_grow_minutes=p_grow,
+        secondary_crop_code=str(secondary["crop_code"]) if secondary else "",
+        secondary_crop_name=str(secondary["name"]) if secondary else "",
+        secondary_grow_minutes=int(crop_map[secondary["crop_code"]]["grow_minutes"] or 0)
+        if secondary else 0,
+        target_tier_from=p_from, target_tier_to=p_to,
+        remaining_qty=p_remaining, rounds=p_rounds, total_minutes=p_total,
+        total_label=humanize_minutes(p_total), exp_reward=p_exp,
+        wakeups_per_day=p_wakeups, days_needed=p_days,
+        unlocked_plots=unlocked_count, bullets=tuple(fast_bullets),
+        plan=fast_plan, policy_patch={"mode": "fast_leveling"},
+    ))
+
+    # ---------- 方案 2：昼夜平衡 ----------
+    day_start = str(data.get("day_start") or DEFAULT_DAY_START)
+    day_end = str(data.get("day_end") or DEFAULT_DAY_END)
+    try:
+        day_min = int(data.get("day_min_minutes") or DEFAULT_DAY_MIN_MINUTES)
+    except (TypeError, ValueError):
+        day_min = DEFAULT_DAY_MIN_MINUTES
+    window = _window_minutes(day_start, day_end)
+    night_window = max(0, 1440 - window)
+    day_pool = [code for code in unlocked_pool
+                if int(crop_map[code]["grow_minutes"]) >= day_min]
+    if not day_pool and unlocked_pool:
+        longest = max(int(crop_map[code]["grow_minutes"]) for code in unlocked_pool)
+        day_pool = sorted(code for code in unlocked_pool
+                          if int(crop_map[code]["grow_minutes"]) == longest)
+    day_ranked = _ranked_entries(day_pool, crop_map, gaps, in_flight) if day_pool else []
+    day_eligible = [entry for entry in day_ranked
+                    if not entry["is_maxed"] and int(entry["remaining_qty"]) > 0]
+    day_primary = (day_eligible[0] if day_eligible
+                   else (day_ranked[0] if day_ranked else primary))
+    day_code = day_primary["crop_code"]
+    day_name = str(crop_map[day_code]["name"])
+    day_grow = int(crop_map[day_code]["grow_minutes"] or 0)
+    day_wakeups = max(1, window // day_grow) if day_grow > 0 and window > 0 else 0
+    night_code = primary_code
+    night_name = p_name
+    night_grow = p_grow
+    night_rounds = max(0, night_window // night_grow) if night_grow > 0 else 0
+    per_night = night_rounds * unlocked_count
+    if per_night > 0 and p_remaining > 0:
+        night_days = max(0.1, round(p_remaining / per_night, 1))
+    elif primary_gap["is_maxed"]:
+        night_days = 0.0
+    else:
+        night_days = round(p_rounds, 1) if p_rounds else 0.0
+    day_bullets = [
+        f"白天（{day_start}~{day_end}）主种 {day_name}（{day_grow} 分钟/轮，"
+        f"≥{day_min} 分钟），预计仅需约 {day_wakeups} 次唤醒",
+        f"夜间主种 {night_name}（{night_grow} 分钟/轮），每晚约 {per_night} 朵",
+    ]
+    if not primary_gap["is_maxed"]:
+        day_bullets.append(
+            f"夜间冲级：还差 {p_remaining} 朵升 {p_to} 阶，预计约 {night_days:g} 天完成")
+    if p_exp > 0:
+        day_bullets.append(f"预计升阶奖励经验 +{p_exp}")
+    day_summary = (
+        f"白天主种 {day_name}（{day_grow} 分钟防打扰，约 {day_wakeups} 次唤醒）；"
+        f"夜间主种 {night_name}（每晚约 {per_night} 朵，约 {night_days:g} 天升 {p_to} 阶）")
+    plans.append(RecommendedPlan(
+        key="day_night", mode="day_night", title="昼夜平衡方案", tag="防打扰",
+        headline=f"白天 {day_name} · 夜间 {night_name}", summary=day_summary,
+        primary_crop_code=day_code, primary_crop_name=day_name,
+        primary_grow_minutes=day_grow,
+        secondary_crop_code=night_code, secondary_crop_name=night_name,
+        secondary_grow_minutes=night_grow,
+        target_tier_from=p_from, target_tier_to=p_to,
+        remaining_qty=p_remaining, rounds=p_rounds, total_minutes=p_total,
+        total_label=humanize_minutes(p_total), exp_reward=p_exp,
+        wakeups_per_day=day_wakeups, days_needed=night_days,
+        unlocked_plots=unlocked_count, bullets=tuple(day_bullets),
+        plan=_plan_fill(unlocked_nos, day_code),
+        policy_patch={"mode": "day_night", "day_start": day_start,
+                      "day_end": day_end, "day_min_minutes": day_min},
+    ))
+
+    # ---------- 方案 3：长效省电冲高阶 ----------
+    long_pool = [code for code in unlocked_pool
+                 if int(crop_map[code]["grow_minutes"]) >= LONG_CYCLE_MIN_MINUTES]
+    if not long_pool:
+        long_pool = list(unlocked_pool)
+    long_code = sorted(long_pool, key=lambda code: (
+        1 if gaps[code]["is_maxed"] else 0,
+        -int(crop_map[code]["grow_minutes"]),
+        int(gaps[code]["total_minutes"]),
+        code))[0]
+    long_crop = crop_map[long_code]
+    long_gap = gaps[long_code]
+    long_name = str(long_crop["name"])
+    long_grow = int(long_crop["grow_minutes"] or 0)
+    l_remaining = int(long_gap["remaining_qty"])
+    l_rounds = int(long_gap["rounds"])
+    l_total = int(long_gap["total_minutes"])
+    l_from = int(long_gap["current_tier"])
+    l_to = int(long_gap["next_tier"])
+    l_exp = int(long_gap["exp_reward"])
+    l_wakeups = _wakeups_per_day(long_grow)
+    l_per_day = l_wakeups * unlocked_count
+    if l_per_day > 0 and l_remaining > 0:
+        l_days = max(0.1, round(l_remaining / l_per_day, 1))
+    else:
+        l_days = 0.0
+    long_bullets = []
+    if long_gap["is_maxed"]:
+        long_bullets.append(f"主种：{long_name}（{long_grow} 分钟/轮，已满阶）")
+    else:
+        long_bullets.append(
+            f"主种：{long_name}（{long_grow} 分钟/轮，还差 {l_remaining} 朵升 {l_to} 阶）")
+    long_bullets.append(
+        f"单日仅需约 {l_wakeups} 次唤醒（满田 {unlocked_count} 格约产 {l_per_day} 朵/天）")
+    long_bullets.append(
+        f"预计升阶需种 {l_remaining} 朵，约 {l_rounds} 轮 · "
+        f"{l_days:g} 天完成（累计 {humanize_minutes(l_total)}）")
+    if l_exp > 0:
+        long_bullets.append(f"预计升阶奖励经验 +{l_exp}")
+    long_summary = (
+        f"长效省电：主种 {long_name}（{long_grow} 分钟/轮），单日约 {l_wakeups} 次唤醒，"
+        f"满田 {unlocked_count} 格约 {l_days:g} 天升 {l_to} 阶"
+        + (f"（还差 {l_remaining} 朵）" if l_remaining > 0 else ""))
+    plans.append(RecommendedPlan(
+        key="long_cycle", mode="long_cycle", title="长效省电冲高阶", tag="省电",
+        headline=f"主种 {long_name}（{long_grow} 分钟/轮）", summary=long_summary,
+        primary_crop_code=long_code, primary_crop_name=long_name,
+        primary_grow_minutes=long_grow,
+        target_tier_from=l_from, target_tier_to=l_to,
+        remaining_qty=l_remaining, rounds=l_rounds, total_minutes=l_total,
+        total_label=humanize_minutes(l_total), exp_reward=l_exp,
+        wakeups_per_day=l_wakeups, days_needed=l_days,
+        unlocked_plots=unlocked_count, bullets=tuple(long_bullets),
+        plan=_plan_fill(unlocked_nos, long_code),
+        policy_patch={"mode": "long_cycle"},
+    ))
+    return plans

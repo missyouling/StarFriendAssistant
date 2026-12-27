@@ -3,7 +3,7 @@
 
 {% block content %}
 {# Gate 10G：以连接向导页为视觉标杆 —— 顶部主控卡合并实时倒计时条；
-   种植参数 / 花园订单左右等高；全部布尔项升级为 Toggle Switch；底部识别管理单行紧凑。 #}
+   种植参数 / 游戏个人资料左右等高；全部布尔项升级为 Toggle Switch；底部识别管理单行紧凑。 #}
 <div class="farm-page">
   {# Gate 12B：主控卡只留干净单行（自动种植 + 状态徽标 + 右侧开始/停止按钮）；
      倒计时/提示条移至卡片外部正下方作为独立通栏轻提示条 #}
@@ -54,16 +54,41 @@
       </div>
     </section>
 
-    {# 区块 2：花园订单 #}
-    <section class="panel">
+    {# 区块 2：Gate 21F 游戏个人资料卡（原右上角花园订单配置卡移出合并，原位替换为个人资料） #}
+    <section class="panel profile-panel" id="gameProfileCard" aria-labelledby="gameProfileTitle">
       <div class="panel-head">
-        <h2>花园订单</h2>
+        <h2 id="gameProfileTitle">游戏个人资料</h2>
         <span class="spacer"></span>
-        {# Gate 12B：移除订单手动清点按钮与无意义占位胶囊，仅运行中有真实订单数据时展示精简状态胶囊 #}
-        <span class="badge" id="order-state" hidden></span>
+        <span class="badge" id="gameProfileBadge">待首次采集</span>
+        <button class="btn ghost sm" type="button" id="gameProfileRefresh">重采</button>
       </div>
-      <div class="panel-body">
-        <div class="form-grid">
+      <div class="panel-body profile-body" id="gameProfileBody">
+        <p class="hint profile-empty">启动种植后将自动同步游戏资料。</p>
+      </div>
+    </section>
+  </div>
+
+  {# Gate 21F：合并后的「花园订单」卡片（顶栏开关 + 5/6 槽位横向卡片 + 折叠高级参数） #}
+  <section class="panel order-twin-panel order-merged-panel" id="orderTwinCard" aria-labelledby="orderTwinTitle">
+    <div class="panel-head order-merged-head">
+      <h2 id="orderTwinTitle">花园订单</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="orderTwinBadge">读取中…</span>
+      {# Gate 12B：仅运行中有真实订单数据时展示精简状态胶囊 #}
+      <span class="badge" id="order-state" hidden></span>
+      <span class="order-auto-label" id="orderAutoLabel">自动提交订单</span>
+      <label class="toggle" for="o-order-auto" title="关闭后只清点与读倒计时，不提交订单">
+        <input type="checkbox" id="o-order-auto" checked>
+        <span class="toggle-track"></span>
+      </label>
+    </div>
+    <div class="panel-body">
+      <p class="hint order-twin-summary" id="orderTwinSummary" role="status" aria-live="polite">正在读取订单槽位台账…</p>
+      <div class="order-twin-slots" id="orderTwinSlots" role="list" aria-label="花园订单槽位状态"></div>
+      <p class="hint order-twin-note">花园订单槽位前 5 槽每解锁 2 种花开启 1 槽，解锁 13 种花开启第 6 槽；后台时钟按槽位到期簇合并唤醒。</p>
+      <details class="order-adv" id="orderAdvanced">
+        <summary>高级参数（滑动速度 / 点击间隔）</summary>
+        <div class="form-grid order-adv-grid">
           <div class="field">
             <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
             <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500" class="mono">
@@ -74,33 +99,7 @@
             <span class="tip">50～3000 毫秒，默认 600</span>
           </div>
         </div>
-        <div class="farm-rows">
-          <div class="setting-row">
-            <span class="setting-row-text">
-              <span class="setting-row-title">自动提交订单</span>
-              <span class="setting-row-desc">关闭后只清点与读倒计时，不提交订单</span>
-            </span>
-            <label class="toggle" for="o-order-auto">
-            <input type="checkbox" id="o-order-auto" checked>
-            <span class="toggle-track"></span>
-          </label>
-        </div>
-        </div>
-      </div>
-    </section>
-  </div>
-
-  {# Gate 21B：花园订单多槽位数字孪生紧凑卡片（普通用户与管理员均可见，实时倒计时） #}
-  <section class="panel order-twin-panel" id="orderTwinCard" aria-labelledby="orderTwinTitle">
-    <div class="panel-head">
-      <h2 id="orderTwinTitle">花园订单槽位</h2>
-      <span class="spacer"></span>
-      <span class="badge" id="orderTwinBadge">读取中…</span>
-    </div>
-    <div class="panel-body">
-      <p class="hint order-twin-summary" id="orderTwinSummary" role="status" aria-live="polite">正在读取订单槽位台账…</p>
-      <div class="order-twin-slots" id="orderTwinSlots" role="list" aria-label="花园订单槽位状态"></div>
-      <p class="hint order-twin-note">前 5 槽每解锁 2 种花开启 1 槽，解锁 13 种花开启第 6 槽；后台时钟按槽位到期簇合并唤醒。</p>
+      </details>
     </div>
   </section>
 
@@ -118,7 +117,7 @@
     </div>
   </section>
 
-  {# Gate 21E：智能种植策略与拼积木配田（所有登录用户可见） #}
+  {# Gate 21F：智能种植策略（系统推荐 3 方案 + 自主配置 + 进度校准 + 拼积木画板） #}
   <section class="panel strategy-panel" id="strategyCard" aria-labelledby="strategyTitle">
     <div class="panel-head">
       <h2 id="strategyTitle">种植策略</h2>
@@ -128,6 +127,8 @@
     <div class="panel-body strategy-body">
       <div class="strategy-seg" id="strategyModeSeg" role="tablist" aria-label="种植策略模式">
         <button class="strategy-seg-btn on" type="button" role="tab" aria-selected="true"
+                data-strategy-mode="recommended" id="strategyModeRecommended">系统推荐方案</button>
+        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
                 data-strategy-mode="single_crop" id="strategyModeSingle">单作物循环</button>
         <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
                 data-strategy-mode="day_night" id="strategyModeDay">昼夜分时</button>
@@ -138,7 +139,17 @@
       </div>
       <p class="hint strategy-summary" id="strategySummary" role="status" aria-live="polite">正在读取种植策略…</p>
 
-      <div class="strategy-pane" id="strategyPaneSingle">
+      <div class="strategy-pane" id="strategyPaneRecommended">
+        <div class="strategy-plans" id="strategyPlans" role="list" aria-label="系统推荐种植方案"></div>
+        <details class="strategy-progress" id="strategyProgressBox">
+          <summary>作物进度校准（当前阶数 / 已培育朵数）</summary>
+          <p class="hint strategy-note">按游戏内图鉴校准后，推荐方案的「还差 N 朵 / 预计耗时」会实时重算。</p>
+          <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度校准"></div>
+        </details>
+        <p class="hint strategy-note">系统按已解锁满田数自动测算，即使当前没有空地也按下一周期精准给出升阶缺口与预计耗时。</p>
+      </div>
+
+      <div class="strategy-pane" id="strategyPaneSingle" hidden>
         <p class="hint strategy-note">沿用上方「循环作物」与成熟时间设置，全部已解锁空地按单一作物顺序补种；默认策略与旧版行为 100% 一致。</p>
       </div>
 
@@ -187,7 +198,7 @@
         <p class="hint strategy-note">1 号在右上、24 号在左下；点击已解锁地块涂上当前画笔花种，未解锁格锁定不可涂；保存后下一轮按块独立续种。</p>
       </div>
 
-      <div class="strategy-save-row">
+      <div class="strategy-save-row" id="strategySaveRow">
         <button class="btn primary" type="button" id="strategySave">保存策略</button>
         <span class="hint" id="strategySaveHint" role="status" aria-live="polite"></span>
       </div>

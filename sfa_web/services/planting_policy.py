@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import asdict
 from typing import Any
 
 from .. import db
@@ -210,6 +211,76 @@ def update_policy(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
     return get_policy(uid)
 
 
+def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
+    """Gate 21F：快捷校准任意已解锁花的当前阶数 / 已培育朵数（用于对齐图鉴进度）。"""
+    _require_user(user_id)
+    if not isinstance(fields, dict):
+        raise ValueError("作物进度校准参数必须是对象")
+    unknown = set(fields) - {"crop_code", "current_tier", "harvested_qty"}
+    if unknown:
+        raise ValueError(f"不支持的进度字段：{', '.join(sorted(unknown))}")
+    code = str(fields.get("crop_code") or "").strip().upper()
+    if not code:
+        raise ValueError("缺少作物编码 crop_code")
+    row = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
+    if row is None:
+        raise LookupError(f"作物不存在：{code}")
+    if not int(row.get("is_unlocked") or 0):
+        raise ValueError(f"作物尚未解锁，无法校准进度：{code}")
+    try:
+        tiers = json.loads(row.get("stage_tiers_json") or "[]")
+    except (TypeError, ValueError):
+        tiers = []
+    tier_numbers = [int(item.get("tier") or 0) for item in tiers
+                    if isinstance(item, dict)] or [1]
+    max_tier = max(1, max(tier_numbers))
+
+    def _as_int(raw: Any, label: str) -> int:
+        if raw is None or isinstance(raw, bool):
+            raise ValueError(f"{label}必须是整数")
+        if isinstance(raw, float) and not raw.is_integer():
+            raise ValueError(f"{label}必须是整数")
+        try:
+            return int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label}必须是整数") from exc
+
+    updates: dict[str, int] = {}
+    if "current_tier" in fields:
+        tier = _as_int(fields.get("current_tier"), "当前阶数")
+        if not 1 <= tier <= max_tier:
+            raise ValueError(f"当前阶数必须在 1~{max_tier} 之间")
+        updates["current_tier"] = tier
+        if "harvested_qty" not in fields:
+            # 切换阶数且未显式提供已培育朵数时，新阶进度从 0 重新累计
+            updates["harvested_qty"] = 0
+    if "harvested_qty" in fields:
+        qty = _as_int(fields.get("harvested_qty"), "已培育朵数")
+        if not 0 <= qty <= 10_000_000:
+            raise ValueError("已培育朵数必须在 0~10000000 之间")
+        updates["harvested_qty"] = qty
+    if not updates:
+        raise ValueError("至少需要提供 current_tier 或 harvested_qty")
+    db.ex(
+        "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?, updated_at = ?"
+        " WHERE crop_code = ?",
+        (updates.get("current_tier", int(row.get("current_tier") or 1)),
+         updates.get("harvested_qty", int(row.get("harvested_qty") or 0)),
+         _now(), code),
+    )
+    updated = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,)) or {}
+    return {
+        "crop_code": code,
+        "name": str(updated.get("name") or row.get("name") or code),
+        "grow_minutes": int(updated.get("grow_minutes") or 0),
+        "is_unlocked": bool(int(updated.get("is_unlocked") or 0)),
+        "current_tier": int(updated.get("current_tier") or 1),
+        "harvested_qty": int(updated.get("harvested_qty") or 0),
+        "max_tier": max_tier,
+        "updated_at": int(updated.get("updated_at") or 0),
+    }
+
+
 def crop_strategy_catalog() -> list[dict[str, Any]]:
     rows = db.q(
         "SELECT crop_code, name, grow_minutes, planet, unlock_method, is_unlocked,"
@@ -334,6 +405,17 @@ def policy_state(user_id: int, *, now: Any = None,
     decision = planting_strategy.select_plot_crop_plan(
         policy, crops, plots, fallback, now_dt)
     available = _available_crops(crops, unlocked_count)
+    profile = None
+    try:
+        from . import game_profile
+
+        profile = game_profile.get_profile(uid)
+    except Exception:  # noqa: BLE001 - 个人资料不可读时不影响策略推荐
+        profile = None
+    plan_input = dict(policy)
+    plan_input["fallback_crop_code"] = fallback
+    recommended = planting_strategy.generate_recommended_plans(
+        crops, plots, profile, plan_input, now_dt)
     crop_names = {crop["crop_code"]: crop["name"] for crop in crops}
     crop_by_code = {crop["crop_code"]: crop for crop in crops}
     plan = decision.plot_crop_plan
@@ -387,6 +469,7 @@ def policy_state(user_id: int, *, now: Any = None,
     return {
         "policy": policy,
         "available_crops": available,
+        "recommended_plans": [asdict(plan) for plan in recommended],
         "preview": preview,
         "plots": preview_plots,
         "crops_by_code": {

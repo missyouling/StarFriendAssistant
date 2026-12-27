@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -456,6 +456,21 @@ CREATE TABLE IF NOT EXISTS user_planting_policy (
     day_min_minutes    INTEGER NOT NULL DEFAULT 120,
     custom_plan_json   TEXT    NOT NULL DEFAULT '{}',
     updated_at         INTEGER NOT NULL
+);
+-- Gate 21F v22：游戏个人资料每日首次采集（按 user_id 严格隔离；collected_day 为东八区日期）
+CREATE TABLE IF NOT EXISTS user_game_profile (
+    user_id         INTEGER PRIMARY KEY,
+    game_nickname   TEXT    NOT NULL DEFAULT '',
+    star_id         TEXT    NOT NULL DEFAULT '',
+    explored_days   INTEGER,
+    points          INTEGER,
+    planets_count   INTEGER,
+    total_flowers   INTEGER,
+    badges_count    INTEGER,
+    total_energy    INTEGER,
+    active_badge    TEXT    NOT NULL DEFAULT '',
+    collected_day   TEXT    NOT NULL DEFAULT '',
+    updated_at      INTEGER NOT NULL
 );
 """
 

@@ -1040,6 +1040,8 @@ class BlueprintEngine:
         self._twin_active = True
         self._twin_rows = rows
         layout = resolve_layout(self.runner, image)
+        # Gate 21F：每天首次进园在干净花园页自动采集游戏个人资料（异常隔离，不影响收种）
+        self._collect_game_profile_once(image, now)
         # Gate 21E：进入数字孪生收种前先按用户策略（昼夜/极速冲级/拼积木）规划本盘选种
         self._plan_strategy_for_rows(rows, now)
         # Gate 21D：收获/补种前在净帧上自动采集三阶段真值候选（异常隔离）
@@ -1049,6 +1051,22 @@ class BlueprintEngine:
         finally:
             self._twin_active = False
         return True
+
+    def _collect_game_profile_once(self, image: Any, now: float) -> None:
+        """Gate 21F：每日首次进园自动采集游戏个人资料（弹窗 OCR，异常隔离）。"""
+        uid = self._twin_uid or self._twin_uid_of(self.runner)
+        if uid <= 0:
+            return
+        try:
+            from ..services import game_profile
+
+            result = game_profile.collect_if_due(self, image, now=now)
+        except Exception as exc:  # noqa: BLE001 - 采集失败绝不影响正常收种
+            _reraise_if_stopped(exc)
+            self._say(f"[个人资料] 采集失败（忽略，不影响本轮收种）：{type(exc).__name__}: {exc}")
+            return
+        if isinstance(result, dict) and result.get("collected"):
+            self._say(f"[个人资料] 今日首次同步完成：{result.get('summary') or ''}")
 
     def _plan_strategy_for_rows(self, rows: list[twin_scheduler.PlotTwin], now: float,
                                 *, announce: bool = True) -> None:
