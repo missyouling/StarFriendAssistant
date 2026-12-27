@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 from PIL import Image
 from sfa_web.farm_core import blueprint_engine as be
 from sfa_web.farm_core import farm as farm_mod
@@ -406,3 +407,164 @@ def test_heal_ui_control_reuses_short_cache_during_vlm_cooldown(monkeypatch):
     # 复位链路同样复用缓存坐标完成点击，不再 GardenReturnRequired
     assert runner.reset_garden(image) == "returned"
     assert runner.clicks == [(416, 470)]
+
+
+# ================================================================ 5) Gate 20K-Hotfix2：真机雪景参数回归
+REAL_SNOW_LAYOUT = BoardLayout(515.0, 1050.0, 90.0, 42.0, manual=True)
+REAL_SNOW_BG = (234, 216, 243)      # 真机雪景外圈粉白雪地实测 BGR
+REAL_LOCKED_SNOW = (238, 244, 255)  # 真机白雪未解锁块实测 BGR
+
+
+def _real_snow_frame(kind: str):
+    """按真机 Mate 80 雪景实测参数合成：格心(515,1050) dx=90 dy=42，20 格棕色耕地 +
+    4 格白雪未解锁（含第 5 行第 0 格木牌噪点）+ 立体白雪包边 + 粉白雪地。"""
+    frame = np.zeros((1920, 852, 3), np.uint8)
+    frame[:, :] = REAL_SNOW_BG
+    L = REAL_SNOW_LAYOUT
+    dx, dy = L.dx, L.dy
+    # 整盘 24 格菱形连成一体（略放大 1px 保证格与格无缝连通，贴近真机整块耕地）
+    for row in range(6):
+        for col in range(4):
+            cx, cy = L.point(row, col)
+            cv2.fillPoly(frame, [_diamond(cx, cy, dx + 1, dy + 1)], SOIL)
+    # 第 5 行 4 格为白雪未解锁地块（保留外圈棕色木框）
+    for col in range(4):
+        cx, cy = L.point(5, col)
+        cv2.fillPoly(frame, [_diamond(cx, cy, dx - 8, dy - 6)], REAL_LOCKED_SNOW)
+    # 立体白雪包边（棋盘外圈一圈白色雪边）
+    for row in range(6):
+        for col in range(4):
+            cx, cy = L.point(row, col)
+            cv2.polylines(frame, [_diamond(cx, cy, dx - 25, dy - 10)], True,
+                          _hsv_bgr(20, 110, 150), 2)
+    outer = np.array([
+        [L.x, L.y - dy],
+        [L.x + 4 * dx, L.y + 3 * dy],
+        [L.x - 2 * dx, L.y + 9 * dy],
+        [L.x - 6 * dx, L.y + 5 * dy],
+    ], np.int32).reshape(-1, 1, 2)
+    cv2.polylines(frame, [outer], True, _hsv_bgr(0, 0, 252), 11)
+    # 第 5 行第 0 格「未解锁」木牌噪点（真机 bg ratio 被压低到 ~0.42~0.54）
+    x0, y0 = L.point(5, 0)
+    cv2.rectangle(frame, (x0 - 38, y0 - 34), (x0 - 8, y0 - 12), _hsv_bgr(30, 140, 170), -1)
+    cv2.rectangle(frame, (x0 - 34, y0 - 30), (x0 - 12, y0 - 16), _hsv_bgr(120, 80, 180), -1)
+    if kind == "full":
+        for row in range(5):
+            for col in range(4):
+                x, y = L.point(row, col)
+                # 真机满花粉花冠位于格心上方约 55~67px，粉紫色高亮低饱和
+                frame[y - 72:y - 38, x - 18:x + 18] = _hsv_bgr(170, 90, 240)
+    else:
+        for row in range(5):
+            for col in range(4):
+                x, y = L.point(row, col)
+                frame[y - 16:y + 2, x - 9:x + 9] = _hsv_bgr(60, 180, 170)
+    return frame
+
+
+class _SnowRunner:
+    def __init__(self, frame, layout):
+        self.data = Path(".")
+        self.owner_user_id = 1
+        self.logs = []
+        self.settings = {}
+        self.vision = SimpleNamespace(
+            bgr=lambda image: frame, grid=[],
+            calibrated_board=SimpleNamespace(layout=layout),
+            verified_garden_frame=None)
+
+    def log(self, text):
+        self.logs.append(text)
+
+    def live_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def daily_grid_identity(self):
+        return {"fingerprint": "fp-real-snow"}
+
+
+def test_real_snow_layout_fit_verify_and_perceive():
+    """真机雪景参数：满花/幼苗两套都定位到 (515,1050) 附近，校验通过，locked=4。"""
+    expect_class = {"full": ("mature", 20), "seed": ("growing", 20)}
+    for kind, (state, count) in expect_class.items():
+        frame = _real_snow_frame(kind)
+        fit = farm_board.theme_board_fit(frame)
+        assert fit is not None, f"{kind}: 主题无关定位失败"
+        assert abs(fit.x - 515) <= 6 and abs(fit.y - 1050) <= 8, fit
+        assert abs(fit.dx - 90) <= 2 and abs(fit.dy - 42) <= 2, fit
+        ok, reason = farm_board.verify_open_layout_detail(frame, fit, confirmed=True)
+        assert ok and reason == "", (kind, reason)
+        runner = _SnowRunner(frame, fit)
+        blueprint, _source, _elapsed = be.perceive_blueprint(
+            runner, Image.new("RGB", (852, 1920)), layout=fit, now=NOW,
+            log=runner.log, clock=lambda: NOW)
+        counts = {st: len(blueprint.by_state(st)) for st in be.STATES}
+        assert counts["locked"] == 4, (kind, counts)
+        assert counts[state] == count, (kind, counts)
+        assert counts["empty"] == 0, (kind, counts)
+
+
+def test_real_snow_stale_layout_and_negatives_rejected_with_reason():
+    frame = _real_snow_frame("seed")
+    stale = BoardLayout(520.0, 1127.0, 90.0, 42.0, manual=True)
+    ok, reason = farm_board.verify_open_layout_detail(frame, stale, confirmed=True)
+    assert not ok
+    assert "seam(" in reason and "theme_soil_cells=" in reason, reason
+
+    fit = farm_board.theme_board_fit(frame)
+    assert fit is not None
+    # 弹窗遮挡：整盘盖住
+    covered = frame.copy()
+    covered[1000:1450, 40:820] = REAL_SNOW_BG
+    ok, reason = farm_board.verify_open_layout_detail(covered, fit, confirmed=True)
+    assert not ok and "seam(" in reason, reason
+    # 非花园页面
+    other = np.zeros((1920, 852, 3), np.uint8)
+    other[:, :] = _hsv_bgr(210, 90, 60)
+    ok, reason = farm_board.verify_open_layout_detail(other, fit, confirmed=True)
+    assert not ok, reason
+    # 网格明显偏移/出屏
+    shifted = BoardLayout(360.0, 1127.0, 90.0, 42.0, manual=True)
+    ok, reason = farm_board.verify_open_layout_detail(frame, shifted, confirmed=True)
+    assert not ok and "centers_outside_safe" in reason, reason
+
+
+def test_grid_guard_reject_log_includes_reason(monkeypatch):
+    from sfa_web.adapter import core, grid_guard
+
+    frame = _real_snow_frame("seed")
+    covered = frame.copy()
+    covered[1000:1450, 40:820] = REAL_SNOW_BG
+    image = Image.new("RGB", (852, 1920), (10, 20, 30))
+    farm_mod_errors = core.load("farm")
+    board = [520.0, 1127.0, 90.0, 42.0]
+
+    class _Vision:
+        verified_garden_frame = None
+
+        def bgr(self, img):
+            return covered
+
+        def board_layout(self, img, force=False, normalized_frame=None):
+            raise farm_mod_errors.GardenPositionUnavailable("原生定位出屏")
+
+        def track_confirmed_layout(self, fr, prev):
+            return None
+
+        def remember_verified_frame(self, img, chosen):
+            self.verified_garden_frame = (img, chosen)
+
+    logs: list[str] = []
+    runner = SimpleNamespace(vision=_Vision())
+    monkeypatch.setattr(grid_guard, "_board_module", lambda: farm_board)
+    assert grid_guard.apply(runner, _FakePositionsLocal({"confirmed_board": board}), logs.append)
+    with pytest.raises(Exception) as caught:
+        runner.vision.board_layout(image)
+    assert type(caught.value).__name__ == "GardenViewportUnsafe"
+    reject = [line for line in logs if "未通过当前帧接缝/露土校验" in line]
+    assert reject and "reason=" in reject[-1], logs
+
+
+class _FakePositionsLocal:
+    def __init__(self, values):
+        self.values = values

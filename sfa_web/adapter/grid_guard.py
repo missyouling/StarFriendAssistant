@@ -90,7 +90,8 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
         # Gate 9B：原生定位连续出屏计数 —— 首次仍走原生全量；连续出屏后启用
         # 轻量静态边缘对齐快路径（verify_open_layout，约 4ms），校验通过直接返回，
         # 校验失败才回退原生全量重算。
-        state = {"native_out_streak": 0, "fast_path_logged": False}
+        state = {"native_out_streak": 0, "fast_path_logged": False,
+                 "runtime_layout": None}
 
         def guarded(image, force=False, *, normalized_frame=None):
             """分层定位：原生优先 → 标定兜底 → 都失败才报错。
@@ -133,26 +134,36 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
             # 不再清零计数导致每轮批量后反复「先跑原生再失败回退」；只要存在有效
             # confirmed_board 且当前帧 verify_open_layout 通过，就直接复用已校准网格；
             # 校验未通过时自动无缝回退下方原生全量定位。
-            if (not force and valid(layout)):
-                try:
-                    if farm_board.verify_open_layout(frame, layout, confirmed=True):
-                        vision.remember_verified_frame(image, layout)
-                        try:
-                            vision._native_position_out = False
-                        except Exception:  # noqa: BLE001
-                            pass
-                        if state.get("fast_path_logged") is not True:
-                            state["fast_path_logged"] = True
-                            log("已校准网格静态对齐校验通过，直接复用（跳过原生全量重算）")
-                        return layout
-                except Exception:  # noqa: BLE001 - 快路径失败回退原生全量
-                    pass
+            # Gate 20K-Hotfix2：优先尝试本会话已由原生/主题几何校正过的运行期布局，
+            # 再回退持久化标定布局；两者都必须通过当前帧校验，绝不沿用过期坐标。
+            fast_candidates = []
+            runtime_layout = state.get("runtime_layout")
+            if runtime_layout is not None and valid(runtime_layout):
+                fast_candidates.append(runtime_layout)
+            if valid(layout) and all(runtime_layout is not item for item in (layout,)):
+                fast_candidates.append(layout)
+            if not force:
+                for candidate in fast_candidates:
+                    try:
+                        if farm_board.verify_open_layout(frame, candidate, confirmed=True):
+                            vision.remember_verified_frame(image, candidate)
+                            try:
+                                vision._native_position_out = False
+                            except Exception:  # noqa: BLE001
+                                pass
+                            if state.get("fast_path_logged") is not True:
+                                state["fast_path_logged"] = True
+                                log("已校准网格静态对齐校验通过，直接复用（跳过原生全量重算）")
+                            return candidate
+                    except Exception:  # noqa: BLE001 - 快路径失败回退原生全量
+                        continue
 
             # 第一层：main 原生检测（能自适应视角变化）
             try:
                 native = original(image, force=force, normalized_frame=frame)
                 if valid(native):
                     state["native_out_streak"] = 0
+                    state["runtime_layout"] = native
                     try:
                         vision._native_position_out = False
                     except Exception:  # noqa: BLE001
@@ -193,17 +204,26 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
                     tracked = None
                 chosen = tracked if valid(tracked) else layout
                 verified = False
+                reason = ""
                 try:
-                    verified = bool(farm_board.verify_open_layout(frame, chosen, confirmed=True))
-                except Exception:  # noqa: BLE001
+                    detail = getattr(farm_board, "verify_open_layout_detail", None)
+                    if callable(detail):
+                        verified, reason = detail(frame, chosen, confirmed=True)
+                    else:
+                        verified = bool(farm_board.verify_open_layout(frame, chosen, confirmed=True))
+                except Exception as exc:  # noqa: BLE001
                     verified = False
+                    reason = f"{type(exc).__name__}: {exc}"
                 if not verified:
                     # Gate 20E-Hotfix2：08:38 现场「改用已校准网格 + 确认 20 格」后整盘点击
                     # 3/3 落空，根因就是这里把未通过当前帧校验的标定布局照单全收（土壤采样
                     # 宽松仍能确认 20 格，但点击落在格缝/空处）。改为交 main 复位视角。
-                    log("已校准网格未通过当前帧接缝/露土校验，交由 main 复位视角（前往星空→返回花园）")
+                    # Gate 20K-Hotfix2：拒绝日志附带具体子判据原因，避免新皮肤黑盒拒判。
+                    suffix = f"；reason={reason}" if reason else ""
+                    log("已校准网格未通过当前帧接缝/露土校验，交由 main 复位视角（前往星空→返回花园）" + suffix)
                     raise _viewport_error("已校准网格与当前画面不一致（当前帧接缝/露土校验未通过）。")
                 vision.remember_verified_frame(image, chosen)
+                state["runtime_layout"] = chosen
                 log("改用已校准网格")
                 return chosen
 

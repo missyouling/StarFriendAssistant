@@ -612,6 +612,9 @@ THEME_BG_SPREAD_MAX = 96.0
 THEME_PLOT_CONTENT_DELTA = 40.0
 THEME_PLOT_CONTENT_MIN = 0.45
 THEME_PLOT_SUPPORT_MIN = 18
+# Gate 20K-Hotfix2：主题校验第二判据 —— 格内中心窗口棕色耕地占比 >=10% 的格数（白雪未解锁格为 0）
+THEME_SOIL_CELLS_MIN = 16
+THEME_CELL_SOIL_MIN = 0.10
 
 
 def _board_probes(layout):
@@ -748,41 +751,158 @@ def theme_plot_support(frame, layout, *, background=None):
     return supported
 
 
-def _seam_check(frame, layout):
-    """先按原始灰度做接缝校验；失败时对灰度做 CLAHE 局部对比度增强再按同一阈值复核
-    （Gate 20K-Hotfix：雪景白底低对比度不靠放宽阈值，而靠局部对比度增强）。"""
+def theme_soil_support(frame, layout, *, soil=None):
+    """主题无关的耕地支撑格数：统计每格中心窗口棕色耕地像素占比 >=10% 的格数（0~24）。"""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return 0
+    soil = soil_pixels(frame) if soil is None else soil
+    height, width = soil.shape
+    supported = 0
+    for row in range(6):
+        for column in range(4):
+            x, y = layout.point(row, column)
+            half_w = max(6, round(0.30 * layout.dx))
+            top = max(4, round(0.55 * layout.dy))
+            bottom = max(4, round(0.20 * layout.dy))
+            x0, x1 = max(0, x - half_w), min(width, x + half_w)
+            y0, y1 = max(0, y - top), min(height, y + bottom)
+            if x1 - x0 < 6 or y1 - y0 < 6:
+                continue
+            if float(soil[y0:y1, x0:x1].mean()) >= THEME_CELL_SOIL_MIN:
+                supported += 1
+    return supported
+
+
+def theme_board_fit(frame):
+    """Gate 20K-Hotfix2：主题无关棋盘定位（供原生 ground_edge 模板失配时兜底）。
+
+    真实雪景实测：绿色 ground_edge 模板失配（0.59 < 0.90），但棕色耕地掩膜与格子步长仍清晰：
+      1) layout_guesses(clipped=True) 给出近似轮廓猜测；
+      2) repeated_board_steps 用饱和度/亮度自相关测出精确格子步长 (dx, dy)；
+      3) 扫描猜测范围内第一段棋盘顶部土壤顶点得到原点 (x, y=top_y+dy)；
+      4) 用 theme_plot_support + theme_soil_support 双重证据校验后返回，绝不降低绿草主路径。
+    """
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return None
+    soil = soil_pixels(frame)
+    guesses = list(layout_guesses(soil, clipped=True))
+    if not guesses:
+        return None
+    guess, _span = guesses[0]
+    gx, gy, gdx, gdy = (float(v) for v in guess)
+    steps = repeated_board_steps(frame, guess, adjacent=True)
+    if steps is not None:
+        peak = steps[0]
+        dx, dy = float(peak[0]), float(peak[1])
+    else:
+        dx, dy = float(round(gdx)), float(round(gdy))
+    if not (47 <= dx <= 99 and .36 <= dy / dx <= .66):
+        return None
+    height, width = soil.shape
+    x0, x1 = max(0, int(round(gx - 1.5 * dx))), min(width, int(round(gx + 1.5 * dx)))
+    start_y = max(0, int(round(gy - gdy - 30)))
+    end_y = min(height, int(round(gy + 25)))
+    counts = {}
+    for yy in range(start_y, end_y):
+        row = np.nonzero(soil[yy, x0:x1])[0]
+        if row.size >= 6 and int(row.max() - row.min()) <= int(1.3 * dx):
+            counts[yy] = int(row.size)
+    top_y = None
+    for yy in range(start_y, end_y - 5):
+        # 连续 6 行中至少 4 行有稳定土壤像素：过滤花朵根部/阴影造成的孤立单行噪点
+        dense = sum(1 for k in range(yy, yy + 6) if counts.get(k, 0) >= 6)
+        if dense >= 4:
+            top_y = yy
+            break
+    if top_y is None:
+        return None
+    centers = []
+    for yy in range(top_y + 14, min(top_y + 30, height)):
+        row = np.nonzero(soil[yy, x0:x1])[0]
+        if row.size:
+            centers.append(float(row.mean()) + x0)
+    if not centers:
+        return None
+    # 取顶点下方第 14~30 行（菱形上段已足够对称）估算顶点 x，避开圆角噪点与花枝残留
+    layout = BoardLayout(float(np.median(centers)), float(top_y + dy),
+                         dx, dy, manual=False)
+    if not board_centers_are_safe(layout, frame,
+                                  clipped=not board_is_visible(layout, frame)):
+        return None
+    if theme_plot_support(frame, layout) < THEME_PLOT_SUPPORT_MIN:
+        return None
+    if theme_soil_support(frame, layout, soil=soil) < THEME_SOIL_CELLS_MIN:
+        return None
+    return layout
+
+
+def seam_metrics(frame, layout):
+    """返回 (通过, strength, support, 是否 CLAHE 增强)。"""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     candidate = np.array([[layout.x, layout.y, layout.dx, layout.dy]])
     strength, support = seam_evidence(gray, candidate)
     if strength[0] >= 16 and support[0] >= .58:
-        return True
+        return True, float(strength[0]), float(support[0]), False
     try:
         enhanced = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(gray)
     except cv2.error:
-        return False
+        return False, float(strength[0]), float(support[0]), False
     strength2, support2 = seam_evidence(enhanced, candidate)
-    return bool(strength2[0] >= 16 and support2[0] >= .58)
+    if strength2[0] >= 16 and support2[0] >= .58:
+        return True, float(strength2[0]), float(support2[0]), True
+    if float(strength2[0]) >= float(strength[0]):
+        return False, float(strength2[0]), float(support2[0]), True
+    return False, float(strength[0]), float(support[0]), False
 
 
-def verify_open_layout(frame, layout, *, confirmed=False):
+def _seam_check(frame, layout):
+    """先按原始灰度做接缝校验；失败时对灰度做 CLAHE 局部对比度增强再按同一阈值复核
+    （Gate 20K-Hotfix：雪景白底低对比度不靠放宽阈值，而靠局部对比度增强）。"""
+    return bool(seam_metrics(frame, layout)[0])
+
+
+def verify_open_layout_detail(frame, layout, *, confirmed=False):
+    """逐项校验并返回 (是否通过, 失败原因摘要)。原因用于日志可观测，不改变判定。"""
     if not board_centers_are_safe(layout, frame, clipped=not board_is_visible(layout, frame)):
-        return False
-    if not _seam_check(frame, layout):
-        return False
+        return False, "centers_outside_safe"
+    seam_ok, seam_strength, seam_support, _enhanced = seam_metrics(frame, layout)
     soil = soil_pixels(frame)
     visible_plots = soil_support(soil, layout)
     required = 21 if layout.manual or board_is_visible(layout, frame) else 23
-    if visible_plots >= required:
-        return True
-    # A crop can hide a near-center soil patch without hiding the front rim.
-    # This evidence can revalidate an existing grid, but cannot initialize one.
-    if confirmed and visible_plots >= 16 and front_edges_match(soil, layout):
-        return True
-    # Gate 20K：主题自适应兜底 —— 未解锁格变成白雪/粉樱/黄沙/夜色会让露土格数从 24 降到
-    # 20（<21），但棋盘内部格区与背景主色的差异 + 已有格缝几何仍然成立。仅在已确认布局
-    # （confirmed=True，冷启动拟合不放宽）下按内部支撑格数放行；遮挡/非花园/严重偏移仍因
-    # 格缝证据或屏幕边界校验失败而被拦截。
-    return bool(confirmed and theme_plot_support(frame, layout) >= THEME_PLOT_SUPPORT_MIN)
+    theme_support = None
+    theme_soil = None
+    if seam_ok:
+        if visible_plots >= required:
+            return True, ""
+        # A crop can hide a near-center soil patch without hiding the front rim.
+        # This evidence can revalidate an existing grid, but cannot initialize one.
+        if confirmed and visible_plots >= 16 and front_edges_match(soil, layout):
+            return True, ""
+        # Gate 20K：主题自适应兜底（绿草原路径之上的补充；遮挡/非花园/偏移仍被拦截）
+        theme_support = theme_plot_support(frame, layout)
+        if confirmed and theme_support >= THEME_PLOT_SUPPORT_MIN:
+            return True, ""
+        reason = (f"seam(strength={seam_strength:.0f},support={seam_support:.2f}),"
+                  f"soil_support={visible_plots}/{required},"
+                  f"theme_support={theme_support}<{THEME_PLOT_SUPPORT_MIN}")
+    else:
+        reason = (f"seam(strength={seam_strength:.0f},support={seam_support:.2f}),"
+                  f"soil_support={visible_plots}/{required}")
+    # Gate 20K-Hotfix2：雪景低对比度接缝极性不同时，用「主题背景差异格数 + 格内棕色耕地格数」
+    # 双重主题无关证据放行（仅 confirmed，且绝不跳过安全中心/遮挡/非花园校验）。
+    if confirmed:
+        if theme_support is None:
+            theme_support = theme_plot_support(frame, layout)
+        theme_soil = theme_soil_support(frame, layout, soil=soil)
+        if (theme_support >= THEME_PLOT_SUPPORT_MIN
+                and theme_soil >= THEME_SOIL_CELLS_MIN):
+            return True, ""
+        reason += f",theme_soil_cells={theme_soil}<{THEME_SOIL_CELLS_MIN}"
+    return False, reason
+
+
+def verify_open_layout(frame, layout, *, confirmed=False):
+    return bool(verify_open_layout_detail(frame, layout, confirmed=confirmed)[0])
 
 
 MANUAL_CORNERS = ((0, 0), (0, 3), (5, 3), (5, 0))  # top, right, bottom, left

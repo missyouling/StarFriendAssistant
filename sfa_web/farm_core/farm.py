@@ -25,7 +25,8 @@ from .farm_board import (BoardLayout, CalibratedBoard, board_centers_are_safe, b
                         fits_static_front_rim, clipped_corner_candidates,
                         probe_tile_supported, board_scenery_shift,
                         surface_samples, match_surface_samples,
-                        theme_background, theme_plot_support, THEME_BG_COLOR_DELTA)
+                        theme_background, theme_plot_support, theme_board_fit,
+                        THEME_BG_COLOR_DELTA)
 from .garden_capture import CaptureUnavailable
 from .page_positions import PreviewPositions, REFERENCE_SIZE, around, locate_template, map_point
 from .local_model_install import model_endpoint
@@ -449,6 +450,12 @@ PLOT_CANOPY_INSET = 2
 # 避免白色高亮花因饱和度低被漏判为普通未熟（白花苞冠幅虽大但边缘纹理弱，不误判）。
 PLOT_WHITE_CROWN_MIN_VALUE = 195
 PLOT_WHITE_CROWN_MAX_SAT = 80
+# Gate 20K-Hotfix2：真实雪景满花图实测粉花花冠（色相 150~179 / 饱和 >=50 / 明度 >=180）位于
+# 格心上方约 55~67px；标准 34px 冠幅窗口会漏判，补一个上移冠幅窗口独立估算粉色花冠占比。
+PLOT_PINK_CROWN_HUE = (150, 179)
+PLOT_PINK_CROWN_MIN_SAT = 50
+PLOT_PINK_CROWN_MIN_VALUE = 180
+PLOT_CROWN_UPPER_OFFSET = 55
 
 
 def plot_visual_feature(frame, point, *, background=None):
@@ -468,7 +475,7 @@ def plot_visual_feature(frame, point, *, background=None):
              "green": 0.0, "purple": 0.0, "white": 0.0, "orange": 0.0,
              "white_crown_ratio": 0.0, "bright_crown_ratio": 0.0,
              "crown_area_ratio": 0.0, "mean_hue": 0.0, "mean_sat": 0.0,
-             "background_ratio": 0.0}
+             "background_ratio": 0.0, "pink_crown_ratio": 0.0}
     try:
         x, y = int(point[0]), int(point[1])
     except (TypeError, ValueError, IndexError):
@@ -533,7 +540,35 @@ def plot_visual_feature(frame, point, *, background=None):
         mean_sat = float(saturation[crop].mean())
     else:
         mean_hue, mean_sat = 0.0, 0.0
+    # Gate 20K-Hotfix2：上移冠幅窗口识别高株粉色花冠（真雪景满花图实测，格心上方约 55px）
+    pink_crown_ratio = 0.0
+    try:
+        upper, _ = _plot_window(frame, x, y - PLOT_CROWN_UPPER_OFFSET, half_w=PLOT_CANOPY_HALF_W,
+                                top=PLOT_CANOPY_TOP, bottom=PLOT_CANOPY_BOTTOM)
+        if upper.shape[0] > 2 * inset and upper.shape[1] > 2 * inset:
+            upper = upper[inset:-inset, inset:-inset]
+        if upper.size and upper.shape[2] >= 3:
+            hsv_u = cv2.cvtColor(upper, cv2.COLOR_BGR2HSV)
+            hu, su, vu = cv2.split(hsv_u)
+            pink = ((hu >= PLOT_PINK_CROWN_HUE[0]) & (hu <= PLOT_PINK_CROWN_HUE[1])
+                    & (su >= PLOT_PINK_CROWN_MIN_SAT) & (vu >= PLOT_PINK_CROWN_MIN_VALUE))
+            if background is not None:
+                try:
+                    bg_u = np.asarray(background, dtype=np.float32).reshape(1, 1, 3)
+                    bg_dist_u = np.linalg.norm(upper.astype(np.float32) - bg_u, axis=2)
+                    gray_u = cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY)
+                    gu = cv2.magnitude(cv2.Sobel(gray_u, cv2.CV_32F, 1, 0, ksize=3),
+                                       cv2.Sobel(gray_u, cv2.CV_32F, 0, 1, ksize=3))
+                    neutral_u = (bg_dist_u <= THEME_BG_COLOR_DELTA) & (gu < 42.0)
+                    pink = pink & ~neutral_u
+                except (ValueError, TypeError, cv2.error):
+                    pass
+            pink_crown_ratio = float(np.count_nonzero(pink)) / float(
+                upper.shape[0] * upper.shape[1])
+    except (cv2.error, ValueError, TypeError):
+        pink_crown_ratio = 0.0
     return {
+        "pink_crown_ratio": pink_crown_ratio,
         "plant_fraction": plant,
         "flower_fraction": float(np.count_nonzero(bright)) / total,
         "bright_fraction": float(np.count_nonzero(bright)) / total,
@@ -944,6 +979,15 @@ class FarmVision:
                 if fresh is not None and nearby_plot_centers(previous, fresh):
                     self.remember_verified_frame(image, fresh)
                     return fresh
+        # Gate 20K-Hotfix2：换肤主题（雪景/樱花等）让 ground_edge 模板失配时，
+        # 用耕地轮廓 + 格缝周期 + 顶部顶点做主题无关几何定位；校验通过才采用。
+        try:
+            theme_layout = theme_board_fit(frame)
+        except Exception:  # noqa: BLE001 - 几何兜底异常回退原有报错
+            theme_layout = None
+        if theme_layout is not None and verify_open_layout(frame, theme_layout, confirmed=True):
+            self.remember_verified_frame(image, theme_layout)
+            return theme_layout
         raise GardenPositionUnavailable(
             f'无法可靠定位地块边界（相似度 {score:.3f}/0.900）。'
             '关闭引导或弹窗后点击「重新检测地块」。')

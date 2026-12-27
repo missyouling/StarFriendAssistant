@@ -77,8 +77,8 @@ LOCKED_GREEN_MIN = 0.55
 LOCKED_SOIL_MAX = 0.08
 LOCKED_FLOWER_MAX = 0.05
 # Gate 20K：未解锁格去绿草化 —— 与当前主题背景同色（雪白/粉樱/黄沙/夜色/绿草）且无耕地/作物
-LOCKED_BACKGROUND_MIN = 0.55
-LOCKED_BG_SOIL_MAX = 0.25
+LOCKED_BACKGROUND_MIN = 0.40
+LOCKED_BG_SOIL_MAX = 0.12
 LOCKED_BG_PLANT_MAX = 0.10
 GROUP_SIGNATURE_MIN = 0.02
 IDENTITY_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -314,8 +314,10 @@ def _looks_locked(feature: Any) -> bool:
         background = float(data.get("background_ratio", 0.0) or 0.0)
     except (TypeError, ValueError):
         return False
+    # Gate 20K-Hotfix2：雪景未解锁格实测（含「未解锁」木牌/白雪反光）：无棕色耕地、
+    # 无高亮成熟花冠，且大面积为当前主题背景色即可判未解锁；牌面/雪花噪点不再否决。
     if (background >= LOCKED_BACKGROUND_MIN and soil <= LOCKED_BG_SOIL_MAX
-            and flower <= LOCKED_FLOWER_MAX and plant <= LOCKED_BG_PLANT_MAX):
+            and flower <= LOCKED_FLOWER_MAX):
         return True
     return green >= LOCKED_GREEN_MIN and soil <= LOCKED_SOIL_MAX and flower <= LOCKED_FLOWER_MAX
 

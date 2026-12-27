@@ -44,6 +44,8 @@ STRONG_EDGE_MIN = 0.22        # 强边缘纹理（花冠/叶片）占比 ≥22% 
 # 保证真机 20 株盛开白花在纯本地（VLM 关闭）模式下稳定识别为 mature。
 WHITE_CROWN_MATURE_MIN = 0.12
 WHITE_CROWN_EDGE_MIN = 0.06
+# Gate 20K-Hotfix2：真实雪景满花图粉花花冠（上移冠幅窗口）判据
+PINK_CROWN_MATURE_MIN = 0.30
 # Gate 20B-Hotfix：同一时间窗口（±120 秒）的读数复用既有 batch_id，遏制批次数膨胀。
 BATCH_MERGE_WINDOW_SECONDS = 120
 
@@ -513,6 +515,7 @@ def classify_visual_feature(feature: dict[str, Any] | None) -> str:
         red = float(data.get("red_fraction", 0.0) or 0.0)
         edge = float(data.get("edge_density", 0.0) or 0.0)
         white_crown = float(data.get("white_crown_ratio", 0.0) or 0.0)
+        pink_crown = float(data.get("pink_crown_ratio", 0.0) or 0.0)
         crown = float(data.get("crown_area_ratio", 0.0) or 0.0)
     except (TypeError, ValueError):
         return "unknown"
@@ -525,6 +528,8 @@ def classify_visual_feature(feature: dict[str, Any] | None) -> str:
     if (white_crown >= WHITE_CROWN_MATURE_MIN
             and crown >= WHITE_CROWN_MATURE_MIN
             and edge >= WHITE_CROWN_EDGE_MIN):
+        return "mature"
+    if pink_crown >= PINK_CROWN_MATURE_MIN:
         return "mature"
     if plant <= EMPTY_PLANT_MAX:
         if bright >= BRIGHT_CROWN_MIN or red >= EMPTY_PLANT_MAX or edge >= STRONG_EDGE_MIN:
