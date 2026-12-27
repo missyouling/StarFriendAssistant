@@ -93,6 +93,22 @@ def apply(runner: Any, positions: Any, log: Any) -> bool:
         state = {"native_out_streak": 0, "fast_path_logged": False,
                  "runtime_layout": None}
 
+        def reset_runtime_layout():
+            """Gate 20K-Hotfix3：连续 2 格探针无响应时清空本会话运行期布局缓存。
+
+            换肤/换视角后若缓存布局失效，下一轮必须重新走原生/主题定位，不能继续沿用错位坐标。
+            """
+            state["runtime_layout"] = None
+            try:
+                vision.verified_garden_frame = None
+            except Exception:  # noqa: BLE001 - 清理缓存失败不影响定位主流程
+                pass
+
+        try:
+            runner.reset_grid_runtime_layout = reset_runtime_layout
+        except Exception:  # noqa: BLE001 - runner 不可写属性时忽略
+            pass
+
         def guarded(image, force=False, *, normalized_frame=None):
             """分层定位：原生优先 → 标定兜底 → 都失败才报错。
 

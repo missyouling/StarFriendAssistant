@@ -568,3 +568,165 @@ def test_grid_guard_reject_log_includes_reason(monkeypatch):
 class _FakePositionsLocal:
     def __init__(self, values):
         self.values = values
+
+
+# ================================================================ 6) Gate 20K-Hotfix3：落点精度与缓存清理
+def _petal_polluted_snow_frame():
+    """真实 10:05 雪景满花帧的特征复刻：顶行上方叠了「会被旧土壤掩膜误命中」的黄橙花瓣/花影。
+
+    旧 theme_board_fit 用「首段密集耕地行」当顶行顶点 → top_y 被拉高约 0.8 行（实测 34px），
+    点击落到格上沿/花冠；未解锁垫链锚点法必须完全不为此漂移。
+    """
+    frame = _real_snow_frame("seed").copy()
+    pollen = _hsv_bgr(20, 150, 170)  # 旧 soil_pixels 区间内的向日葵暗部/叶影色
+    frame[940:1006, 470:560] = pollen
+    frame[1020:1040, 610:700] = pollen
+    frame[1090:1108, 280:360] = pollen
+    return frame
+
+
+@pytest.mark.parametrize("kind", ["full", "seed", "polluted"])
+def test_theme_board_fit_click_points_centered_strict(kind):
+    """20 个已解锁格心必须命中耕地/作物、4 个未解锁格心必须落背景，且坐标按像素紧卡（<半格）。"""
+    frame = _petal_polluted_snow_frame() if kind == "polluted" else _real_snow_frame(kind)
+    fit = farm_board.theme_board_fit(frame)
+    assert fit is not None, kind
+    # 半格 dy≈21px；容差 4px（≈0.1 行），整体偏移半格以上必定失败
+    assert abs(fit.x - 515.0) <= 4.0, (kind, fit)
+    assert abs(fit.y - 1050.0) <= 4.0, (kind, fit)
+    assert abs(fit.dx - 90.0) <= 1.0 and abs(fit.dy - 42.0) <= 1.0, (kind, fit)
+    background = farm_board.theme_background(frame, fit)["bgr"]
+    precision = farm_board.theme_click_precision(frame, fit, background=background)
+    assert precision["available"] is True
+    assert precision["unlocked_hits"] == 20, (kind, precision)
+    assert precision["locked_clear"] == 4, (kind, precision)
+    # 逐格像素级核对：已解锁格心 7x7 邻域为耕地/作物，未解锁格心 7x7 邻域为垫子/背景
+    content = farm_board._theme_content_mask(frame, background)
+    for row in range(5):
+        for col in range(4):
+            x, y = fit.point(row, col)
+            patch = content[y - 3:y + 4, x - 3:x + 4]
+            assert float(patch.mean()) >= 0.70, (kind, "unlocked", row, col, float(patch.mean()))
+    for col in range(4):
+        x, y = fit.point(5, col)
+        patch = content[y - 3:y + 4, x - 3:x + 4]
+        assert float(patch.mean()) <= 0.30, (kind, "locked", col, float(patch.mean()))
+
+
+def test_hotfix3_wrong_offset_layouts_rejected_with_precision_reason():
+    """旧错位布局（上移 34px 的 518,1018,89,43 与下移 2.5 行的旧标定 520,1127）必须被拒。"""
+    frame = _real_snow_frame("full")
+    shifted_up = BoardLayout(518.0, 1018.0, 89.0, 43.0)
+    ok, reason = farm_board.verify_open_layout_detail(frame, shifted_up, confirmed=True)
+    assert not ok and "click_precision=" in reason, reason
+    stale = BoardLayout(520.0, 1127.0, 90.0, 42.0, manual=True)
+    ok, reason = farm_board.verify_open_layout_detail(frame, stale, confirmed=True)
+    assert not ok, reason
+    # 上移半行（21px≈0.5dy）同样必须被拒：未解锁行压到已解锁格上
+    shifted_half_up = BoardLayout(515.0, 1029.0, 90.0, 42.0)
+    ok, reason = farm_board.verify_open_layout_detail(frame, shifted_half_up, confirmed=True)
+    assert not ok and "click_precision=" in reason, reason
+    # 真值布局仍放行
+    fit = farm_board.theme_board_fit(frame)
+    assert fit is not None
+    ok, reason = farm_board.verify_open_layout_detail(frame, fit, confirmed=True)
+    assert ok and reason == "", reason
+
+
+def test_grid_guard_runtime_layout_cleared_after_two_unresponsive_probes(monkeypatch):
+    """连续 2 格探针无响应 → blueprint 引擎调用 reset hook 清掉 grid_guard 运行期布局缓存。"""
+    from sfa_web.adapter import core, grid_guard
+
+    frame = _real_snow_frame("seed")
+    image = Image.new("RGB", (852, 1920), (10, 20, 30))
+    farm_errors = core.load("farm")
+
+    class _Vision:
+        verified_garden_frame = None
+        calibrated_board = None
+
+        def __init__(self):
+            self.native_calls = 0
+
+        def bgr(self, img):
+            return frame
+
+        def board_layout(self, img, force=False, normalized_frame=None):
+            self.native_calls += 1
+            return farm_board.theme_board_fit(frame)
+
+        def track_confirmed_layout(self, fr, previous):
+            return None
+
+        def remember_verified_frame(self, img, layout):
+            self.verified_garden_frame = (img, layout)
+
+    vision = _Vision()
+    logs: list[str] = []
+    runner = SimpleNamespace(vision=vision)
+    monkeypatch.setattr(grid_guard, "_board_module", lambda: farm_board)
+    # 旧标定（下移 2.5 行）必须被落点精度拒绝，转而走原生/主题拟合
+    assert grid_guard.apply(runner, _FakePositionsLocal({"confirmed_board": [520.0, 1127.0, 90.0, 42.0]}),
+                            logs.append)
+    first = vision.board_layout(image)
+    assert first is not None and abs(first.y - 1050.0) <= 4.0
+    assert vision.native_calls == 1
+    # 第二次命中本会话 runtime_layout 快路径，不再重跑原生
+    second = vision.board_layout(image)
+    assert second is not None and abs(second.y - 1050.0) <= 4.0
+    assert vision.native_calls == 1
+    # 连续 2 格探针无响应 → 引擎调用 reset hook 清理缓存
+    assert callable(runner.reset_grid_runtime_layout)
+    runner.actions: list[int] = []
+    runner.log = logs.append
+    engine = be.BlueprintEngine(runner, log=logs.append, clock=lambda: NOW)
+
+    def _unconfirmed():
+        raise farm_errors.PlotResponseUnconfirmed("点击响应未确认")
+
+    runner.read_plot_response = _unconfirmed
+    for index in (0, 1):
+        with pytest.raises(farm_errors.PlotResponseUnconfirmed):
+            engine._read_response(index)
+    assert engine._clicks_unresponsive is True
+    # 缓存已清：下一帧必须重新走原生/主题定位
+    third = vision.board_layout(image)
+    assert third is not None and abs(third.y - 1050.0) <= 4.0
+    assert vision.native_calls == 2
+
+
+def test_snow_mature_bubble_recognized_when_ocr_blind():
+    """真机雪景满花：tesseract 对奶油底气泡读空/乱码，但「可收获」标签模板 0.90+ 命中应判成熟。"""
+    runner = farm_mod.FarmRunner.__new__(farm_mod.FarmRunner)
+    logs: list[str] = []
+    runner.log = logs.append
+    runner.phase = "inspect"
+    runner.crop_name = "黄色向日葵"
+    runner.minutes = 1
+    runner.wait = lambda *a, **k: None
+    runner.record_decision = lambda *a, **k: None
+    image = object()
+    runner.transition_screenshot = lambda **kwargs: image
+    runner.cancel_uproot_confirm = lambda img: False
+    runner.review_timer_panel = lambda *a, **k: None
+    runner.popup_text = lambda img: "as wer J - 量 Re wo & 2"
+    runner.popup_countdown_text = lambda img: ""
+    runner.is_reward_popup = lambda img: False
+    runner.calibrate_seedbar = lambda *a, **k: None
+    runner.vision = SimpleNamespace(
+        seedbar_visible=lambda img, **k: False,
+        basket_position=lambda img, **k: None,
+        countdown_popup_score=lambda img, **k: 0.509,
+        bgr=lambda img: img,
+        overlay_icon=lambda frame, name: ((0.909, (550, 946, 628, 977))
+                                          if name == "harvest_label" else (0.10, None)),
+    )
+    state, response, basket = runner.read_plot_response(max_frames=1)
+    assert state == "mature" and response is image
+    assert basket == (662, 957)
+    assert any("可收获" in line and "模板" in line for line in logs), logs
+    # 模板置信度 <0.88 时仍不得仅凭模板误判成熟
+    runner.vision.overlay_icon = lambda frame, name: ((0.86, (550, 946, 628, 977))
+                                                      if name == "harvest_label" else (0.10, None))
+    with pytest.raises(farm_mod.PlotResponseUnconfirmed):
+        runner.read_plot_response(max_frames=1)

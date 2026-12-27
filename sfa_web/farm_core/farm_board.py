@@ -615,6 +615,17 @@ THEME_PLOT_SUPPORT_MIN = 18
 # Gate 20K-Hotfix2：主题校验第二判据 —— 格内中心窗口棕色耕地占比 >=10% 的格数（白雪未解锁格为 0）
 THEME_SOIL_CELLS_MIN = 16
 THEME_CELL_SOIL_MIN = 0.10
+# Gate 20K-Hotfix3：主题定位落点精度 —— 20 格已解锁格心必须是耕地/作物（非主题背景），
+# 第 5 行 4 格未解锁格心必须是垫子/背景（非土非作物）。按格心 0.27dx×0.72dy 窗口内容占比判定，
+# 可拦截「整体偏高/偏低约半格」的错位布局（20/4 的格格对齐关系对平移极敏感）。
+THEME_ANCHOR_CONTENT_DELTA = 58.0
+THEME_ANCHOR_UNLOCKED_MIN = 0.40
+THEME_ANCHOR_LOCKED_MAX = 0.34
+THEME_ANCHOR_UNLOCKED_HITS_MIN = 18  # 允许 1~2 格花冠过高/浅色与背景接近，但不允许整体偏移
+THEME_ANCHOR_LOCKED_CLEAR_MIN = 4    # 4 个未解锁格心必须全部落在垫子/背景，否则必为纵向错位
+THEME_ANCHOR_WINDOW = (0.27, 0.40, 0.32)  # half_w/dx, top/dy, bottom/dy
+THEME_ANCHOR_PAD_BG_DELTA = 50.0
+THEME_ANCHOR_PAD_AREA = (2200, 9000)
 
 
 def _board_probes(layout):
@@ -773,14 +784,185 @@ def theme_soil_support(frame, layout, *, soil=None):
     return supported
 
 
+def _theme_content_mask(frame, background):
+    """与主题背景主色差异显著的像素掩膜（耕地/作物为真，未解锁垫与背景为假）。"""
+    if frame is None or background is None:
+        return None
+    try:
+        bg = np.asarray(background, dtype=np.float32).reshape(1, 1, 3)
+        distance = np.linalg.norm(frame.astype(np.float32) - bg, axis=2)
+    except (ValueError, TypeError):
+        return None
+    return distance > THEME_ANCHOR_CONTENT_DELTA
+
+
+def theme_click_precision(frame, layout, *, background=None):
+    """Gate 20K-Hotfix3：逐格核对点击落点是否在格心（返回可观测字典）。
+
+    · 20 个已解锁格（第 0~4 行）格心窗口须命中耕地/作物内容；
+    · 4 个未解锁格（第 5 行）格心窗口须是垫子/背景（无耕地、无作物）；
+    · 整体偏移约半格（±0.5dy）时第 5 行会压在已解锁格上，locked_clear 立即下降。
+    """
+    content = _theme_content_mask(frame, background)
+    if content is None:
+        return {"available": False, "unlocked_hits": 0, "locked_clear": 0,
+                "unlocked_min": 0.0, "locked_mean": 1.0, "locked_max": 1.0}
+    height, width = content.shape
+    hw_ratio, top_ratio, bottom_ratio = THEME_ANCHOR_WINDOW
+    hw = max(5, round(hw_ratio * layout.dx))
+    top = max(4, round(top_ratio * layout.dy))
+    bottom = max(4, round(bottom_ratio * layout.dy))
+    unlocked, locked = [], []
+    for row in range(6):
+        for column in range(4):
+            x, y = layout.point(row, column)
+            x0, x1 = max(0, int(x) - hw), min(width, int(x) + hw)
+            y0, y1 = max(0, int(y) - top), min(height, int(y) + bottom)
+            value = float(content[y0:y1, x0:x1].mean()) if x1 - x0 >= 2 and y1 - y0 >= 2 else 0.0
+            (locked if row == 5 else unlocked).append(value)
+    return {
+        "available": True,
+        "unlocked_hits": sum(1 for value in unlocked if value >= THEME_ANCHOR_UNLOCKED_MIN),
+        "locked_clear": sum(1 for value in locked if value <= THEME_ANCHOR_LOCKED_MAX),
+        "unlocked_min": min(unlocked) if unlocked else 0.0,
+        "locked_mean": float(np.mean(locked)) if locked else 1.0,
+        "locked_max": max(locked) if locked else 1.0,
+    }
+
+
+def theme_click_precision_ok(frame, layout, *, background=None):
+    """落点精度是否合格；背景不可采样时不否决（退回原有判据）。"""
+    if isinstance(background, dict):
+        background = background.get("bgr")
+    if background is None:
+        try:
+            profile = theme_background(frame, layout)
+        except Exception:  # noqa: BLE001 - 背景采样失败按不否决处理
+            profile = None
+        background = profile.get("bgr") if profile else None
+    if background is None:
+        return True
+    stats = theme_click_precision(frame, layout, background=background)
+    return bool(stats["unlocked_hits"] >= THEME_ANCHOR_UNLOCKED_HITS_MIN
+                and stats["locked_clear"] >= THEME_ANCHOR_LOCKED_CLEAR_MIN)
+
+
+def _theme_pad_chain_layout(frame, dx, dy, gx, gy, background):
+    """Gate 20K-Hotfix3：用第 5 行未解锁垫的几何中心反推布局锚点。
+
+    旧算法把「首段密集耕地行」当作棋盘顶行顶点（y=top_y+dy），但顶行菱形顶点常被花冠/叶影
+    遮挡，黄色向日葵阴影还会被土壤掩膜误命中 → 锚点整体偏高 0.5~1 行（真实 10:05 雪景
+    实测偏高 34px，点击落在格上沿/花冠导致无响应）。未解锁垫是贴合整行的低纹理菱形块，
+    与主题背景同色系（非土非作物）且无遮挡，质心即精确格心：反推 (x, y) 误差 <3px。
+    """
+    try:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gx_ = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy_ = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        flat = (cv2.blur(cv2.magnitude(gx_, gy_), (5, 5)) < 16.0).astype(np.uint8)
+    except cv2.error:
+        return None
+    height, width = flat.shape
+    y0 = max(0, int(round(gy + 3.0 * dy)))
+    y1 = min(height, int(round(gy + 10.0 * dy)))
+    x0 = max(0, int(round(gx - 6.5 * dx)))
+    x1 = min(width, int(round(gx + 4.5 * dx)))
+    if y1 - y0 < dy or x1 - x0 < dx:
+        return None
+    count, _labels, stats, centroids = cv2.connectedComponentsWithStats(flat[y0:y1, x0:x1], 4)
+    bg = np.asarray(background, dtype=np.float32).reshape(3)
+    points = []
+    for index in range(1, count):
+        _bx, _by, bw, bh, area = (int(value) for value in stats[index])
+        if not (THEME_ANCHOR_PAD_AREA[0] <= area <= THEME_ANCHOR_PAD_AREA[1]):
+            continue
+        if not (1.1 * dx <= bw <= 2.4 * dx and 0.65 * dy <= bh <= 2.3 * dy):
+            continue
+        cx, cy = x0 + float(centroids[index][0]), y0 + float(centroids[index][1])
+        half = max(2, min(bw, bh) // 4)
+        sample = frame[max(0, int(cy) - half):int(cy) + half + 1,
+                       max(0, int(cx) - half):int(cx) + half + 1]
+        if sample.size == 0:
+            continue
+        mean = sample.reshape(-1, 3).astype(np.float32).mean(axis=0)
+        if float(np.linalg.norm(mean - bg)) > THEME_ANCHOR_PAD_BG_DELTA:
+            continue
+        points.append((cx, cy))
+    if len(points) < 3:
+        return None
+    best = []
+    for start in points:
+        chain = [start]
+        current = start
+        for _ in range(3):
+            step = next((point for point in points
+                         if point not in chain
+                         and abs(point[0] - (current[0] + dx)) <= 0.30 * dx
+                         and abs(point[1] - (current[1] + dy)) <= 0.45 * dy), None)
+            if step is None:
+                break
+            chain.append(step)
+            current = step
+        if len(chain) > len(best):
+            best = chain
+    if len(best) < 3:
+        return None
+    # 链首列号：用粗略锚点消歧（第 0 列常被「未解锁」木牌或屏幕左缘遮挡）
+    best_fit = None
+    for start_column in range(4 - len(best) + 1):
+        xs = [best[i][0] - dx * (start_column + i - 5) for i in range(len(best))]
+        ys = [best[i][1] - dy * (start_column + i + 5) for i in range(len(best))]
+        layout = BoardLayout(float(np.median(xs)), float(np.median(ys)), dx, dy, manual=False)
+        cost = abs(layout.x - gx) / dx + abs(layout.y - gy) / dy
+        if best_fit is None or cost < best_fit[0]:
+            best_fit = (cost, layout)
+    return best_fit[1] if best_fit is not None else None
+
+
+def _theme_top_vertex_layout(frame, gx, gy, gdy, dx, dy):
+    """原顶点法兜底（收紧土壤掩膜，抑制高亮黄/橙花瓣与花影误触发）。"""
+    try:
+        hue, saturation, brightness = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    except cv2.error:
+        return None
+    soil = ((hue >= 6) & (hue < 24) & (saturation > 115)
+            & (brightness > 40) & (brightness < 205))
+    height, width = soil.shape
+    x0, x1 = max(0, int(round(gx - 1.5 * dx))), min(width, int(round(gx + 1.5 * dx)))
+    start_y = max(0, int(round(gy - gdy - 30)))
+    end_y = min(height, int(round(gy + 25)))
+    counts = {}
+    for yy in range(start_y, end_y):
+        row = np.nonzero(soil[yy, x0:x1])[0]
+        if row.size >= 6 and int(row.max() - row.min()) <= int(1.3 * dx):
+            counts[yy] = int(row.size)
+    top_y = None
+    for yy in range(start_y, end_y - 5):
+        dense = sum(1 for k in range(yy, yy + 6) if counts.get(k, 0) >= 6)
+        if dense >= 4:
+            top_y = yy
+            break
+    if top_y is None:
+        return None
+    centers = []
+    for yy in range(top_y + 14, min(top_y + 30, height)):
+        row = np.nonzero(soil[yy, x0:x1])[0]
+        if row.size:
+            centers.append(float(row.mean()) + x0)
+    if not centers:
+        return None
+    return BoardLayout(float(np.median(centers)), float(top_y + dy), dx, dy, manual=False)
+
+
 def theme_board_fit(frame):
-    """Gate 20K-Hotfix2：主题无关棋盘定位（供原生 ground_edge 模板失配时兜底）。
+    """Gate 20K-Hotfix2/3：主题无关棋盘定位（供原生 ground_edge 模板失配时兜底）。
 
     真实雪景实测：绿色 ground_edge 模板失配（0.59 < 0.90），但棕色耕地掩膜与格子步长仍清晰：
       1) layout_guesses(clipped=True) 给出近似轮廓猜测；
       2) repeated_board_steps 用饱和度/亮度自相关测出精确格子步长 (dx, dy)；
-      3) 扫描猜测范围内第一段棋盘顶部土壤顶点得到原点 (x, y=top_y+dy)；
-      4) 用 theme_plot_support + theme_soil_support 双重证据校验后返回，绝不降低绿草主路径。
+      3) Gate 20K-Hotfix3：优先用第 5 行未解锁垫质心反推 (x, y)（不受顶行花冠遮挡/花瓣色误触发），
+         垫链不足 3 块时退回收紧掩膜的顶点法；
+      4) 用 theme_plot_support + theme_soil_support + 落点精度双重证据校验后返回，绝不降低绿草主路径。
     """
     if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
         return None
@@ -798,40 +980,23 @@ def theme_board_fit(frame):
         dx, dy = float(round(gdx)), float(round(gdy))
     if not (47 <= dx <= 99 and .36 <= dy / dx <= .66):
         return None
-    height, width = soil.shape
-    x0, x1 = max(0, int(round(gx - 1.5 * dx))), min(width, int(round(gx + 1.5 * dx)))
-    start_y = max(0, int(round(gy - gdy - 30)))
-    end_y = min(height, int(round(gy + 25)))
-    counts = {}
-    for yy in range(start_y, end_y):
-        row = np.nonzero(soil[yy, x0:x1])[0]
-        if row.size >= 6 and int(row.max() - row.min()) <= int(1.3 * dx):
-            counts[yy] = int(row.size)
-    top_y = None
-    for yy in range(start_y, end_y - 5):
-        # 连续 6 行中至少 4 行有稳定土壤像素：过滤花朵根部/阴影造成的孤立单行噪点
-        dense = sum(1 for k in range(yy, yy + 6) if counts.get(k, 0) >= 6)
-        if dense >= 4:
-            top_y = yy
-            break
-    if top_y is None:
+    profile = theme_background(frame, BoardLayout(gx, gy, dx, dy))
+    background = profile["bgr"] if profile else None
+    layout = None
+    if background is not None:
+        layout = _theme_pad_chain_layout(frame, dx, dy, gx, gy, background)
+    if layout is None:
+        layout = _theme_top_vertex_layout(frame, gx, gy, gdy, dx, dy)
+    if layout is None:
         return None
-    centers = []
-    for yy in range(top_y + 14, min(top_y + 30, height)):
-        row = np.nonzero(soil[yy, x0:x1])[0]
-        if row.size:
-            centers.append(float(row.mean()) + x0)
-    if not centers:
-        return None
-    # 取顶点下方第 14~30 行（菱形上段已足够对称）估算顶点 x，避开圆角噪点与花枝残留
-    layout = BoardLayout(float(np.median(centers)), float(top_y + dy),
-                         dx, dy, manual=False)
     if not board_centers_are_safe(layout, frame,
                                   clipped=not board_is_visible(layout, frame)):
         return None
-    if theme_plot_support(frame, layout) < THEME_PLOT_SUPPORT_MIN:
+    if theme_plot_support(frame, layout, background=profile) < THEME_PLOT_SUPPORT_MIN:
         return None
     if theme_soil_support(frame, layout, soil=soil) < THEME_SOIL_CELLS_MIN:
+        return None
+    if background is not None and not theme_click_precision_ok(frame, layout, background=background):
         return None
     return layout
 
@@ -871,33 +1036,51 @@ def verify_open_layout_detail(frame, layout, *, confirmed=False):
     required = 21 if layout.manual or board_is_visible(layout, frame) else 23
     theme_support = None
     theme_soil = None
+    accepted = False
+    reason = ""
     if seam_ok:
         if visible_plots >= required:
-            return True, ""
-        # A crop can hide a near-center soil patch without hiding the front rim.
-        # This evidence can revalidate an existing grid, but cannot initialize one.
-        if confirmed and visible_plots >= 16 and front_edges_match(soil, layout):
-            return True, ""
-        # Gate 20K：主题自适应兜底（绿草原路径之上的补充；遮挡/非花园/偏移仍被拦截）
-        theme_support = theme_plot_support(frame, layout)
-        if confirmed and theme_support >= THEME_PLOT_SUPPORT_MIN:
-            return True, ""
-        reason = (f"seam(strength={seam_strength:.0f},support={seam_support:.2f}),"
-                  f"soil_support={visible_plots}/{required},"
-                  f"theme_support={theme_support}<{THEME_PLOT_SUPPORT_MIN}")
+            accepted = True
+        elif confirmed and visible_plots >= 16 and front_edges_match(soil, layout):
+            accepted = True  # A crop can hide a near-center soil patch without hiding the front rim.
+        else:
+            # Gate 20K：主题自适应兜底（绿草原路径之上的补充；遮挡/非花园/偏移仍被拦截）
+            theme_support = theme_plot_support(frame, layout)
+            if confirmed and theme_support >= THEME_PLOT_SUPPORT_MIN:
+                accepted = True
+            else:
+                reason = (f"seam(strength={seam_strength:.0f},support={seam_support:.2f}),"
+                          f"soil_support={visible_plots}/{required},"
+                          f"theme_support={theme_support}<{THEME_PLOT_SUPPORT_MIN}")
     else:
         reason = (f"seam(strength={seam_strength:.0f},support={seam_support:.2f}),"
                   f"soil_support={visible_plots}/{required}")
     # Gate 20K-Hotfix2：雪景低对比度接缝极性不同时，用「主题背景差异格数 + 格内棕色耕地格数」
     # 双重主题无关证据放行（仅 confirmed，且绝不跳过安全中心/遮挡/非花园校验）。
-    if confirmed:
+    if confirmed and not accepted:
         if theme_support is None:
             theme_support = theme_plot_support(frame, layout)
         theme_soil = theme_soil_support(frame, layout, soil=soil)
         if (theme_support >= THEME_PLOT_SUPPORT_MIN
                 and theme_soil >= THEME_SOIL_CELLS_MIN):
-            return True, ""
-        reason += f",theme_soil_cells={theme_soil}<{THEME_SOIL_CELLS_MIN}"
+            accepted = True
+        else:
+            reason += f",theme_soil_cells={theme_soil}<{THEME_SOIL_CELLS_MIN}"
+    # Gate 20K-Hotfix3：落点精度自检（仅 confirmed）——20 格已解锁格心须命中耕地/作物，
+    # 4 格未解锁格心须落在垫子/背景。可拦截「与当前画面整体错位约半格」的旧标定/缓存布局
+    # （旧校验只看格数与露土数，上移半格仍能拿到 23/24 支撑）。
+    if accepted and confirmed:
+        precision_profile = theme_background(frame, layout)
+        precision = theme_click_precision(
+            frame, layout,
+            background=precision_profile["bgr"] if precision_profile else None)
+        if precision["available"] and (
+                precision["unlocked_hits"] < THEME_ANCHOR_UNLOCKED_HITS_MIN
+                or precision["locked_clear"] < THEME_ANCHOR_LOCKED_CLEAR_MIN):
+            return False, (reason + f",click_precision=unlocked={precision['unlocked_hits']}/20,"
+                           f"locked={precision['locked_clear']}/4")
+    if accepted:
+        return True, ""
     return False, reason
 
 

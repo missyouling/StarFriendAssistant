@@ -80,6 +80,11 @@ LOCKED_FLOWER_MAX = 0.05
 LOCKED_BACKGROUND_MIN = 0.40
 LOCKED_BG_SOIL_MAX = 0.12
 LOCKED_BG_PLANT_MAX = 0.10
+# Gate 20K-Hotfix3：未解锁垫上叠放「未解锁」木牌/装饰时，牌面会带入少量土色/植物色像素；
+# 只要背景主色仍占绝对多数（>=70%），且土色/植物色均 <=20%，依然判为未解锁垫。
+LOCKED_BG_DOMINANT_MIN = 0.70
+LOCKED_BG_SOIL_HIGH_MAX = 0.20
+LOCKED_BG_PLANT_HIGH_MAX = 0.20
 GROUP_SIGNATURE_MIN = 0.02
 IDENTITY_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -318,6 +323,9 @@ def _looks_locked(feature: Any) -> bool:
     # 无高亮成熟花冠，且大面积为当前主题背景色即可判未解锁；牌面/雪花噪点不再否决。
     if (background >= LOCKED_BACKGROUND_MIN and soil <= LOCKED_BG_SOIL_MAX
             and flower <= LOCKED_FLOWER_MAX):
+        return True
+    if (background >= LOCKED_BG_DOMINANT_MIN and soil <= LOCKED_BG_SOIL_HIGH_MAX
+            and plant <= LOCKED_BG_PLANT_HIGH_MAX and flower <= LOCKED_FLOWER_MAX):
         return True
     return green >= LOCKED_GREEN_MIN and soil <= LOCKED_SOIL_MAX and flower <= LOCKED_FLOWER_MAX
 
@@ -839,6 +847,15 @@ class BlueprintEngine:
                     self._dead_cells.add(int(cell_index))
                 self._unconfirmed_click_streak += 1
                 if len(self._dead_cells) >= 2 or self._unconfirmed_click_streak >= 2:
+                    if not self._clicks_unresponsive:
+                        # Gate 20K-Hotfix3：连续 2 格探针无响应 → 清掉本会话运行期布局缓存，
+                        # 让下一轮重新定位（换肤/视角漂移后不再沿用旧坐标）。
+                        reset = getattr(self.runner, "reset_grid_runtime_layout", None)
+                        if callable(reset):
+                            try:
+                                reset()
+                            except Exception:  # noqa: BLE001 - 缓存清理异常不阻塞收尾
+                                pass
                     self._clicks_unresponsive = True
                 tail = "立即安全收尾本轮。" if self._clicks_unresponsive else "标记该格本轮跳过，改试下一候选格。"
                 self._say(f"点击回执连续未确认（{self._unconfirmed_click_streak}/2，"

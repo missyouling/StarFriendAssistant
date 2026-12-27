@@ -2058,6 +2058,31 @@ class FarmVision:
                 inconsistent.append(index + 1)
         return inconsistent
 
+def _maturity_bubble_evidence(vision, image):
+    """成熟气泡的「可收获」标签模板证据：返回 (铲子按钮坐标, 匹配分)。
+
+    「可收获」标签模板框实测：Mate 80 诊断图（farm_popup.png）上标签框
+    (468,987,546,1018)，铲子圆钮中心约 (580,998)，即相对标签右边缘 +34px、
+    垂直中心 -4px。匹配分不足 0.85 时按钮坐标返回 None，宁可重试也不乱点。
+    """
+    locate = getattr(vision, 'overlay_icon', None)
+    if not callable(locate):
+        return None, 0.0
+    try:
+        frame = vision.bgr(image)
+        score, box = locate(frame, 'harvest_label')
+    except Exception:  # noqa: BLE001 - 识别异常按未确认处理
+        return None, 0.0
+    score = float(score or 0.0)
+    if box is None or score < .85:
+        return None, score
+    x = int(box[2] + 34)
+    y = int((box[1] + box[3]) // 2 - 4)
+    if not (0 <= x < VIRTUAL[0] and 0 <= y < VIRTUAL[1]):
+        return None, score
+    return (x, y), score
+
+
 class FarmRunner:
     def __init__(self, device, assets, data, crop_name, minutes, seed_template, stop, log,
                  click_interval=BATCH_CLICK_INTERVAL, auto_open=False, device_batch=False,
@@ -6178,28 +6203,13 @@ class FarmRunner:
             raise FarmNeedsReview('恢复后地块与本轮记录不一致，需重新确认。')
         return self.probe_points(image)
 
-    def maturity_bubble_button(self, image):
-        """定位成熟气泡右侧的铲子（收获）按钮坐标（虚拟坐标系）。
+    def maturity_bubble_evidence(self, image):
+        """成熟气泡的「可收获」标签模板证据：返回 (铲子按钮坐标, 匹配分)。"""
+        return _maturity_bubble_evidence(self.vision, image)
 
-        「可收获」标签模板框实测：Mate 80 诊断图（farm_popup.png）上标签框
-        (468,987,546,1018)，铲子圆钮中心约 (580,998)，即相对标签右边缘 +34px、
-        垂直中心 -4px。匹配分不足 0.85 时返回 None，宁可重试也不乱点。
-        """
-        locate = getattr(self.vision, 'overlay_icon', None)
-        if not callable(locate):
-            return None
-        try:
-            frame = self.vision.bgr(image)
-            score, box = locate(frame, 'harvest_label')
-        except Exception:  # noqa: BLE001 - 识别异常按未确认处理
-            return None
-        if box is None or float(score) < .85:
-            return None
-        x = int(box[2] + 34)
-        y = int((box[1] + box[3]) // 2 - 4)
-        if not (0 <= x < VIRTUAL[0] and 0 <= y < VIRTUAL[1]):
-            return None
-        return (x, y)
+    def maturity_bubble_button(self, image):
+        """定位成熟气泡右侧的铲子（收获）按钮坐标（虚拟坐标系）；不足 0.85 分返回 None。"""
+        return _maturity_bubble_evidence(self.vision, image)[0]
 
     def read_plot_response(self, *, max_frames=3):
         self.confirmed_countdown_frame = None
@@ -6313,15 +6323,28 @@ class FarmRunner:
                     raise
                 except Exception:  # noqa: BLE001 - OCR 失败按原逻辑继续
                     bubble_text = ''
-                if '可收获' in bubble_text and not any(ch.isdigit() for ch in bubble_text):
-                    scoop = self.maturity_bubble_button(image)
-                    if scoop is not None:
-                        self.confirmed_harvest_frame = image
-                        self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
-                                             source='maturity_bubble', point=scoop)
-                        self.log(f'点击结果：已识别“可收获”成熟气泡，收获按钮坐标 {scoop}，判定已成熟。')
-                        return 'mature', image, scoop
+                compact = ''.join(str(bubble_text).split())
+                mature_text = ('可收获' in compact or ('成熟' in compact and '收获' in compact)) \
+                    and not any(ch.isdigit() for ch in compact)
+                scoop, label_score = self.maturity_bubble_evidence(image)
+                if mature_text and scoop is not None:
+                    self.confirmed_harvest_frame = image
+                    self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
+                                         source='maturity_bubble', point=scoop)
+                    self.log(f'点击结果：已识别“可收获”成熟气泡，收获按钮坐标 {scoop}，判定已成熟。')
+                    return 'mature', image, scoop
+                if mature_text:
                     self.log('点击结果：已识别“可收获”成熟气泡，但未定位到铲子按钮，继续重试。')
+                elif scoop is not None and label_score >= .88:
+                    # Gate 20K-Hotfix3：真实雪景满花帧实测 tesseract 对奶油底气泡整段读空/乱码
+                    # （farm_popup.png psm 11 输出 "as wer J - 量..."），但「可收获」文字模板稳定命中
+                    # 0.90+ 且铲子圆钮位置合法，属成熟气泡的直接视觉证据，不再因 OCR 失明误判无响应。
+                    self.confirmed_harvest_frame = image
+                    self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
+                                         source='maturity_bubble_template', point=scoop)
+                    self.log(f'点击结果：气泡文字 OCR 未命中，但命中“可收获”标签模板'
+                             f'（{label_score:.2f}），收获按钮坐标 {scoop}，判定已成熟。')
+                    return 'mature', image, scoop
             if attempt == 2 and not bar and basket is None and clock < .80 and self.phase != 'verify_sow':
                 refreshed = self.calibrate_seedbar(image, fallback=True)
                 if refreshed is not None:
