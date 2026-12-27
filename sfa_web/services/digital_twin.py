@@ -244,9 +244,9 @@ def seed_defaults(conn: Any) -> dict[str, int]:
              json.dumps(DEFAULT_STAGE_RATIOS, ensure_ascii=False), f"assets/crops/{code}.png",
              sample_key, order, now),
         )
-    # 旧 v20 库（15 种花 / 残缺档位）幂等补齐：只补缺失与档位，不覆盖用户字段
+    # 旧 v20 库（15 种花 / 残缺档位 / 缺图标路径）幂等补齐：只补缺失与档位，不覆盖用户字段
     existing_rows = conn.execute(
-        "SELECT crop_code, planet, stage_tiers_json FROM crop_catalog").fetchall()
+        "SELECT crop_code, planet, stage_tiers_json, icon_path FROM crop_catalog").fetchall()
     existing_by_code = {str(row[0]): row for row in existing_rows}
     for code, item in seeds_by_code.items():
         row = existing_by_code.get(code)
@@ -254,17 +254,25 @@ def seed_defaults(conn: Any) -> dict[str, int]:
             continue
         planet = str(row[1] or item[3])
         community = item[6]
+        updates: dict[str, Any] = {}
+        # Gate 21E-Polish：C16~C18 等后补作物的 icon_path 幂等补齐（已有值绝不覆盖）
+        if not str(row[3] or "").strip():
+            updates["icon_path"] = f"assets/crops/{code}.png"
         try:
             canonical = canonical_stage_tiers(planet, community)
         except ValueError:
+            canonical = None
+        if canonical is not None:
+            existing_tiers = _existing_tiers(row[2])
+            merged = _merged_full_tiers(existing_tiers, canonical)
+            if merged != existing_tiers:
+                updates["stage_tiers_json"] = _tiers_json(merged)
+        if not updates:
             continue
-        existing_tiers = _existing_tiers(row[2])
-        merged = _merged_full_tiers(existing_tiers, canonical)
-        if merged == existing_tiers:
-            continue
+        assignments = ", ".join(f"{key} = ?" for key in updates)
         conn.execute(
-            "UPDATE crop_catalog SET stage_tiers_json = ?, updated_at = ? WHERE crop_code = ?",
-            (_tiers_json(merged), now, code),
+            f"UPDATE crop_catalog SET {assignments}, updated_at = ? WHERE crop_code = ?",
+            (*updates.values(), now, code),
         )
     for theme_id, control_key, asset_path, inset, threshold in UI_THEME_SEEDS:
         conn.execute(

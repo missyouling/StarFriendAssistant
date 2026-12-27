@@ -118,14 +118,18 @@ def test_db_v19_to_v20_migration_idempotent_and_crop_catalog(env, client):
     assert by_code["C03"]["seed_sample_key"] == "white_chuxin"
     assert by_code["C15"]["seed_sample_key"] == ""
 
-    # 15 张高清缩略图：方形、≥160px、PNG 且 ≤15KB/张
-    for index in range(1, 16):
+    # Gate 21E-Polish：18 张高清缩略图（C01~C18）：方形 128×128、透明底 PNG 且 ≤15KB/张
+    for index in range(1, 19):
         path = CROPS_DIR / f"C{index:02d}.png"
         assert path.is_file(), f"缺少图标 {path.name}"
         assert path.stat().st_size <= 15 * 1024, f"{path.name} 超过 15KB"
         with Image.open(path) as icon:
             assert icon.format == "PNG"
-            assert icon.size[0] == icon.size[1] and 160 <= icon.size[0] <= 256, icon.size
+            assert icon.size == (128, 128), icon.size
+            alpha_hist = icon.convert("RGBA").getchannel("A").histogram()
+            assert alpha_hist[0] > 0 and sum(alpha_hist[7:]) > 0, f"{path.name} 应为透明底"
+    for index in range(16, 19):
+        assert by_code[f"C{index:02d}"]["icon_path"] == f"assets/crops/C{index:02d}.png"
 
     # 双主题 8 控件 UI 样本已播种
     assert db.q1("SELECT count(*) AS n FROM ui_theme_assets")["n"] == 16
@@ -207,8 +211,7 @@ def test_admin_crops_api_coverage_update_validation_and_rbac(client):
     assert crops["C01"]["coverage"] == {"seed": True, "seedling": False, "bud": False, "mature": False}
     assert crops["C03"]["coverage"] == {"seed": True, "seedling": True, "bud": True, "mature": True}
     assert crops["C14"]["coverage"] == {"seed": False, "seedling": False, "bud": False, "mature": False}
-    assert all(crops[f"C{no:02d}"]["icon_exists"] is True for no in range(1, 16))
-    assert all(crops[f"C{no:02d}"]["icon_exists"] is False for no in (16, 17, 18))
+    assert all(crops[f"C{no:02d}"]["icon_exists"] is True for no in range(1, 19))
     assert crops["C01"]["icon_url"] == "/api/v1/admin/crops/C01/icon"
 
     icon = admin.get("/api/v1/admin/crops/C01/icon")
@@ -429,10 +432,10 @@ def test_digital_twin_service_metadata_and_icon_paths(env):
     sample_registry.sync_catalog()
     crops = digital_twin.list_crops()
     assert [crop["crop_code"] for crop in crops] == [f"C{index:02d}" for index in range(1, 19)]
-    assert all(crop["icon_exists"] for crop in crops[:15])
-    assert not any(crop["icon_exists"] for crop in crops[15:])
-    payload, mime = digital_twin.serve_crop_icon("C15")
-    assert mime == "image/png" and payload.startswith(b"\x89PNG")
+    assert all(crop["icon_exists"] for crop in crops)
+    for code in ("C15", "C16", "C17", "C18"):
+        payload, mime = digital_twin.serve_crop_icon(code)
+        assert mime == "image/png" and payload.startswith(b"\x89PNG")
     try:
         digital_twin.serve_crop_icon("C99")
     except FileNotFoundError:

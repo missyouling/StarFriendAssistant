@@ -406,3 +406,51 @@ def test_gate21e_web_strategy_panel_and_board_contract(client):
         assert token in section, f"app.css 缺少 Gate 21E 样式 {token}"
     assert "#" not in section, "Gate 21E 样式不得硬编码 hex"
     assert "rgb(" not in section and "rgba(" not in section
+
+
+# ================================================================ 6) Gate 21E-Polish：C01~C18 高清图标
+def test_gate21ep_crop_icons_files_backfill_and_api(client):
+    """C01~C18 全部 18 个图标文件存在（128×128 轻量透明 PNG）、接口 200、icon_path 幂等补齐。"""
+    icon_dir = WEB / "assets" / "crops"
+    for no in range(1, 19):
+        code = f"C{no:02d}"
+        path = icon_dir / f"{code}.png"
+        assert path.is_file(), f"缺少作物图标文件 {path.name}"
+        data = path.read_bytes()
+        assert data.startswith(b"\x89PNG\r\n\x1a\n"), f"{code}.png 不是合法 PNG"
+        assert len(data) <= 15 * 1024, f"{code}.png 体积过大：{len(data)} 字节"
+        assert int.from_bytes(data[16:20], "big") == 128, f"{code}.png 宽度应为 128"
+        assert int.from_bytes(data[20:24], "big") == 128, f"{code}.png 高度应为 128"
+
+    uid = _insert_user("g21ep-icons@example.com")
+    login = _client_as(client.app, uid)
+    for no in range(1, 19):
+        code = f"C{no:02d}"
+        resp = login.get(f"/api/v1/twin/crops/{code}/icon")
+        assert resp.status_code == 200, (code, resp.status_code)
+        assert resp.headers["content-type"] == "image/png"
+        assert resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert login.get("/api/v1/twin/crops/C99/icon").status_code == 404
+    with TestClient(client.app) as anon:
+        assert anon.get("/api/v1/twin/crops/C18/icon").status_code == 401
+
+    admin_id = _insert_user("g21ep-admin@example.com", role="admin")
+    admin = _client_as(client.app, admin_id)
+    crops = {item["crop_code"]: item for item in admin.get("/api/v1/admin/crops").json()["crops"]}
+    assert all(crops[f"C{no:02d}"]["icon_exists"] is True for no in range(1, 19))
+    for no in (16, 17, 18):
+        code = f"C{no:02d}"
+        assert crops[code]["icon_path"] == f"assets/crops/{code}.png"
+        assert admin.get(f"/api/v1/admin/crops/{code}/icon").status_code == 200
+
+    # icon_path 幂等补齐：清空 C16~C18 后 db.init() 自动补回；已有自定义值不被覆盖
+    for code in ("C16", "C17", "C18"):
+        db.ex("UPDATE crop_catalog SET icon_path = '' WHERE crop_code = ?", (code,))
+    db.ex("UPDATE crop_catalog SET icon_path = 'assets/crops/C17.png' WHERE crop_code = 'C15'")
+    db.init()
+    db.init()
+    paths = {row["crop_code"]: row["icon_path"]
+             for row in db.q("SELECT crop_code, icon_path FROM crop_catalog")}
+    for code in ("C16", "C17", "C18"):
+        assert paths[code] == f"assets/crops/{code}.png"
+    assert paths["C15"] == "assets/crops/C17.png"
