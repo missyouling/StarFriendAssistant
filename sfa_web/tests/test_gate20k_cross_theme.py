@@ -723,10 +723,165 @@ def test_snow_mature_bubble_recognized_when_ocr_blind():
     )
     state, response, basket = runner.read_plot_response(max_frames=1)
     assert state == "mature" and response is image
-    assert basket == (662, 957)
+    # Gate 20K-Hotfix4：气泡里的铲子 (662,957) 只是“已成熟”证据，绝不当作收获篮坐标返回
+    assert basket is None
     assert any("可收获" in line and "模板" in line for line in logs), logs
     # 模板置信度 <0.88 时仍不得仅凭模板误判成熟
     runner.vision.overlay_icon = lambda frame, name: ((0.86, (550, 946, 628, 977))
                                                       if name == "harvest_label" else (0.10, None))
     with pytest.raises(farm_mod.PlotResponseUnconfirmed):
         runner.read_plot_response(max_frames=1)
+
+
+# ================================================================ 7) Gate 20K-Hotfix4：雪景收获篮 + 花园订单
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+ASSETS = Path(__file__).resolve().parents[1] / "assets" / "farm"
+
+
+def _snow_basket_frame(with_basket=True):
+    """12:04 真机雪景底部半透明灰底竹篮（真实裁片 480×300 嵌回 852×1920 虚拟帧）。"""
+    canvas = np.zeros((1920, 852, 3), np.uint8)
+    canvas[:, :] = (240, 225, 244)          # RGB 粉白雪地
+    if with_basket:
+        patch = np.asarray(Image.open(FIXTURES / "snow_basket_1204.jpg").convert("RGB"))
+        assert patch.shape == (300, 480, 3)
+        canvas[1560:1860, 180:660] = patch
+    return Image.fromarray(canvas)
+
+
+def _snow_mature_blueprint(layout):
+    cells = []
+    for index in range(24):
+        row, col = divmod(index, 4)
+        cells.append(be.BlueprintCell(
+            index=index, row=row, col=col, center=layout.point(row, col),
+            state="mature" if row < 5 else "locked",
+            group_id=1 if row < 5 else 0))
+    return be.Blueprint(cells=cells, identity="snow-1204", updated_at=NOW, source="local")
+
+
+def test_snow_basket_core_fallback_returns_bottom_safe_point(env):
+    """雪景白底半透明灰框：整图模板失配(<0.80)，竹篮本体核心兜底命中底部安全区 (429,1727)。"""
+    from sfa_web.farm_core import farm as farm_module
+
+    vision = farm_module.FarmVision(ASSETS)
+    frame_bgr = cv2.cvtColor(np.asarray(_snow_basket_frame()), cv2.COLOR_RGB2BGR)
+    raw_score, _box = vision.overlay_icon(frame_bgr, "basket")
+    assert raw_score < .80, f"12:04 真机整图收获篮模板本应失配，实测 {raw_score:.3f}"
+    point = vision.basket_position(_snow_basket_frame())
+    assert point is not None and point[1] >= 1550, point
+    assert abs(point[0] - 429) <= 4 and abs(point[1] - 1727) <= 4, point
+    evidence = vision.icon_evidence["basket_theme"]
+    assert evidence["accepted"] is True and evidence["score"] >= .82, evidence
+    assert evidence["warm_ratio"] >= .55, evidence
+    # 干净雪地（无竹篮）绝不误命中
+    clean = farm_module.FarmVision(ASSETS)
+    assert clean.basket_position(_snow_basket_frame(with_basket=False)) is None
+
+
+def test_snow_basket_fallback_triggers_20_tap_batch_harvest(env):
+    """蓝图引擎拿到真实安全坐标后正常触发 20 次批量收获，不再报未确认底部收获篮。"""
+    from sfa_web.farm_core import farm as farm_module
+
+    layout = BoardLayout(515.0, 1050.0, 90.0, 42.0)
+    basket_image = _snow_basket_frame(with_basket=True)
+    clean_image = _snow_basket_frame(with_basket=False)
+    vision = farm_module.FarmVision(ASSETS)
+    runner = farm_module.FarmRunner.__new__(farm_module.FarmRunner)
+    logs: list[str] = []
+    runner.vision = vision
+    runner.log = logs.append
+    runner.phase = "harvest"
+    runner.last_image = basket_image
+    state = {"tapped": 0}
+    calls: list[tuple] = []
+
+    def click_batch(point, count, on_attempt=None, *, harvest=False, chunk_size=None):
+        calls.append((tuple(point), int(count), bool(harvest), chunk_size))
+        state["tapped"] += int(count)
+        return int(count)
+
+    runner.click_batch = click_batch
+    runner.transition_screenshot = lambda *a, **k: (
+        basket_image if state["tapped"] < 20 else clean_image)
+    engine = be.BlueprintEngine(runner, clock=lambda: NOW)
+    blueprint = _snow_mature_blueprint(layout)
+    # 只给中部气泡铲子坐标 (662,1040)：安全护栏必须改用底部竹篮本体兜底坐标
+    result = engine.harvest_mature(basket_image, blueprint, confirmed=(basket_image, (662, 1040)))
+    assert result is not None
+    assert state["tapped"] == 20 and engine.harvested == 20, (state, engine.harvested)
+    assert calls == [((429, 1727), 20, True, 20)], calls
+    assert not any("未确认底部收获篮安全坐标" in line for line in logs), logs
+    assert any("全盘收获完成：共触摸 20 次" in line for line in logs), logs
+    assert len(blueprint.by_state("empty")) == 20
+
+
+def test_middle_bubble_only_never_used_as_harvest_point(env):
+    """仅有中部「可收获」气泡、无底部竹篮：状态判成熟但不返回中部坐标去点击。"""
+    from sfa_web.farm_core import farm as farm_module
+
+    runner = farm_module.FarmRunner.__new__(farm_module.FarmRunner)
+    logs: list[str] = []
+    runner.log = logs.append
+    runner.phase = "inspect"
+    runner.crop_name = "彩色向日葵"
+    runner.minutes = 1
+    runner.wait = lambda *a, **k: None
+    runner.record_decision = lambda *a, **k: None
+    image = object()
+    runner.transition_screenshot = lambda **kwargs: image
+    runner.cancel_uproot_confirm = lambda img: False
+    runner.review_timer_panel = lambda *a, **k: None
+    runner.popup_text = lambda img: "彩色向日葵 成熟期 可收获"
+    runner.popup_countdown_text = lambda img: ""
+    runner.is_reward_popup = lambda img: False
+    runner.calibrate_seedbar = lambda *a, **k: None
+    runner.vision = SimpleNamespace(
+        seedbar_visible=lambda img, **k: False,
+        basket_position=lambda img, **k: None,
+        countdown_popup_score=lambda img, **k: 0.509,
+        bgr=lambda img: img,
+        overlay_icon=lambda frame, name: ((0.94, (550, 1006, 628, 1037))
+                                          if name == "harvest_label" else (0.10, None)),
+    )
+    state, response, basket = runner.read_plot_response(max_frames=1)
+    assert state == "mature" and response is image
+    assert basket is None, f"绝不把中部气泡铲子坐标当收获篮：{basket}"
+    # 即便上游硬塞中部坐标，安全护栏也不会放行
+    assert runner.safe_batch_harvest_point(image, (662, 1040)) is None
+    assert any("底部收获篮坐标 None" in line for line in logs), logs
+
+
+def test_snow_garden_orders_home_layout_confirms_garden(monkeypatch):
+    """幼苗雪景（整图 go_space 模板 0.785<0.84）：中心裁剪灰度兜底确认自己的花园。"""
+    from sfa_web.farm_core import garden_orders as go
+
+    vision = go.OrderVision(ASSETS)
+    frame = go.OrderVision.frame(Image.open(FIXTURES / "snow_garden_home_0815.jpg"))
+    anchors = vision.home_layout(frame)
+    assert anchors is not None
+    navigation, friends = anchors
+    assert navigation is not None and friends is not None and friends[0] > navigation[2]
+    go_evidence = vision.evidence["go_space"]
+    fallback = [item for item in go_evidence if item.get("center_cropped")]
+    assert fallback and fallback[-1]["accepted"] is True, go_evidence
+    assert fallback[-1]["score"] >= .84, fallback[-1]
+    # 直连整图匹配确实全部低于阈值（证明确实走了跨主题兜底，而不是放宽原阈值）
+    direct = [item for item in go_evidence if not item.get("center_cropped")]
+    assert direct and all(item["score"] < .84 for item in direct), direct
+    assert all(item["accepted"] is not True for item in direct), direct
+    friends_evidence = vision.evidence["friends_button"]
+    assert friends_evidence[-1]["accepted"] is True
+
+
+def test_snow_garden_orders_rejects_non_garden_frame(monkeypatch):
+    """无「前往星空」与底部好友按钮的遮挡/非花园页仍准确拒绝。"""
+    from sfa_web.farm_core import garden_orders as go
+
+    vision = go.OrderVision(ASSETS)
+    frame = go.OrderVision.frame(Image.open(FIXTURES / "snow_garden_home_0815.jpg")).copy()
+    bg = frame[40, 40].copy()
+    frame[355:1279, 210:1050] = bg
+    frame[1990:2844, 756:1260] = bg
+    monkeypatch.setattr(vision, "panel", lambda fr: None)  # 跳过 15s 面板全屏扫描
+    assert vision.home_layout(frame) is None

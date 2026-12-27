@@ -161,6 +161,14 @@ MATCH_LABELS = {
 # 实测（21:48:47）：识别到「可收获」成熟气泡后按气泡右侧小铲子 (580,998) 连续点击 16 次，
 # 会误触小铲子弹出「铲除确认」框。底部收获篮是唯一确认安全的批量收获落点。
 HARVEST_SAFE_ZONE = (150, 1560, 700, 1860)
+# Gate 20K-Hotfix4：跨主题底部收获篮兜底 —— 原 100×100 整图模板含四角草地背景，雪景/换肤后
+# 竹篮置于半透明灰底面板上，整图 color 匹配实测仅 0.772 (<0.80) 被拒；裁掉外圈只保留中心
+# 56×56 竹篮本体（去背景/灰框边距）匹配 0.928、灰度 0.941，其它无篮帧 <=0.51，且暖色占比
+# >=0.55 二次校验拒绝冷色/背景误命中。仅作原整图模板未命中后的兜底，绿草主链路零改动。
+BASKET_THEME_ROI = (180, 1600, 650, 1820)
+BASKET_THEME_CORE_INSET = 22
+BASKET_THEME_SCORE_MIN = .82
+BASKET_THEME_WARM_MIN = .55
 # Gate 12C：铲除确认弹窗关键词（OCR 命中即视为误触，立刻发系统 Back 取消，绝不点确认）。
 UPROOT_CONFIRM_KEYWORDS = ('铲除', '移除作物', '确认铲除', '确定铲除')
 PHASE_LABELS = {
@@ -1820,10 +1828,75 @@ class FarmVision:
         box = (x+left, y+top, x+left+w, y+top+h)
         return self.resolved_icon(frame, name, score, box, score >= icons_api.THRESHOLDS[name])
 
+    @staticmethod
+    def warm_patch_ratio(patch):
+        """暖色（竹黄/棕）像素占比：跨主题篮子二次校验，拒绝冷色/背景误命中。"""
+        if not isinstance(patch, np.ndarray) or patch.size == 0 or patch.ndim != 3:
+            return 0.0
+        try:
+            blue, green, red = cv2.split(patch.astype(np.int16))
+        except cv2.error:
+            return 0.0
+        warm = (red > 110) & (red - blue > 40) & (green > 55) & (red >= green - 10)
+        return float(warm.mean())
+
+    def themed_basket_position(self, frame):
+        """Gate 20K-Hotfix4：雪景/换肤底部竹篮本体兜底定位（原整图模板未命中时调用）。
+
+        只在底部安全 ROI 内搜索竹篮核心模板（模板居中裁掉 22px 外圈背景边距，56×56），
+        颜色与灰度双通道取最高分，并要求命中区暖色占比达标；返回 (中心坐标, 分数, 方式)。
+        """
+        template = getattr(self, 'basket', None)
+        if not isinstance(template, np.ndarray) or template.size == 0 or template.ndim != 3:
+            return None
+        height, width = template.shape[:2]
+        inset = BASKET_THEME_CORE_INSET
+        if height <= 2 * inset + 8 or width <= 2 * inset + 8:
+            return None
+        core = template[inset:height - inset, inset:width - inset]
+        left, top, right, bottom = BASKET_THEME_ROI
+        roi = frame[top:bottom, left:right]
+        if (not isinstance(roi, np.ndarray) or roi.ndim != 3
+                or roi.shape[0] < core.shape[0] or roi.shape[1] < core.shape[1]):
+            return None
+        best = None
+        channels = (
+            ('color', roi, core),
+            ('gray', cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY),
+             cv2.cvtColor(core, cv2.COLOR_BGR2GRAY)),
+        )
+        for mode, area, piece in channels:
+            try:
+                result = cv2.matchTemplate(area, piece, cv2.TM_CCOEFF_NORMED)
+            except cv2.error:
+                continue
+            _, score, _, location = cv2.minMaxLoc(result)
+            if best is None or score > best[1]:
+                best = (mode, float(score), location)
+        if best is None or best[1] < BASKET_THEME_SCORE_MIN:
+            return None
+        mode, score, (x, y) = best
+        x, y = int(x), int(y)
+        patch = roi[y:y + core.shape[0], x:x + core.shape[1]]
+        warm = self.warm_patch_ratio(patch)
+        if warm < BASKET_THEME_WARM_MIN:
+            return None
+        cx = left + x + core.shape[1] // 2
+        cy = top + y + core.shape[0] // 2
+        box = (cx - width // 2, cy - height // 2, cx - width // 2 + width, cy - height // 2 + height)
+        self.icon_evidence['basket_theme'] = dict(
+            name='basket_theme', source='theme_core', mode=mode, score=score, box=box,
+            roi=BASKET_THEME_ROI, threshold=BASKET_THEME_SCORE_MIN,
+            warm_ratio=warm, accepted=True)
+        return (cx, cy), score, mode
+
     def basket_position(self, image, *, normalized_frame=None):
         frame = self.bgr(image) if normalized_frame is None else normalized_frame
         score, box = self.overlay_icon(frame, 'basket')
-        return icons_api.center(box) if self.icon_evidence['basket']['accepted'] else None
+        if self.icon_evidence['basket']['accepted']:
+            return icons_api.center(box)
+        themed = self.themed_basket_position(frame)
+        return themed[0] if themed is not None else None
 
     def harvest_label_score(self, image):
         return self.overlay_icon(self.bgr(image), 'harvest_label')[0]
@@ -4623,8 +4696,10 @@ class FarmRunner:
         except Exception:  # noqa: BLE001 - 识别异常按未确认处理
             bottom = None
         if bottom is not None and self.is_safe_harvest_point(bottom):
-            evidence = getattr(vision, 'icon_evidence', {}).get('basket') or {}
-            if evidence.get('accepted') is True:
+            all_evidence = getattr(vision, 'icon_evidence', {}) or {}
+            evidence = all_evidence.get('basket') or {}
+            themed = all_evidence.get('basket_theme') or {}
+            if evidence.get('accepted') is True or themed.get('accepted') is True:
                 return bottom
         if basket is not None and self.is_safe_harvest_point(basket):
             return basket
@@ -6327,24 +6402,36 @@ class FarmRunner:
                 mature_text = ('可收获' in compact or ('成熟' in compact and '收获' in compact)) \
                     and not any(ch.isdigit() for ch in compact)
                 scoop, label_score = self.maturity_bubble_evidence(image)
-                if mature_text and scoop is not None:
+                mature_bubble = (mature_text and scoop is not None) \
+                    or (scoop is not None and label_score >= .88)
+                if mature_bubble:
+                    # Gate 20K-Hotfix4：气泡里的铲子坐标只作“已成熟”证据，绝不当作批量收获落点；
+                    # 批量收获只认底部竹篮坐标（原整图模板 → 主题核心兜底），找不到就返回 None，
+                    # 由 safe_batch_harvest_point 保持未确认，严格守住不误触铲除确认的安全红线。
+                    harvest_point = None
+                    try:
+                        bottom = self.vision.basket_position(image)
+                    except Exception:  # noqa: BLE001 - 底部定位失败按未确认处理
+                        bottom = None
+                    if bottom is not None and self.is_safe_harvest_point(bottom):
+                        harvest_point = bottom
+                    source = 'maturity_bubble' if mature_text else 'maturity_bubble_template'
                     self.confirmed_harvest_frame = image
                     self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
-                                         source='maturity_bubble', point=scoop)
-                    self.log(f'点击结果：已识别“可收获”成熟气泡，收获按钮坐标 {scoop}，判定已成熟。')
-                    return 'mature', image, scoop
-                if mature_text:
+                                         source=source, point=harvest_point or scoop)
+                    if mature_text:
+                        self.log(f'点击结果：已识别“可收获”成熟气泡，收获按钮坐标 {scoop}，判定已成熟；'
+                                 f'底部收获篮坐标 {harvest_point}。')
+                    else:
+                        # Gate 20K-Hotfix3：真实雪景满花帧实测 tesseract 对奶油底气泡整段读空/乱码
+                        # （farm_popup.png psm 11 输出 "as wer J - 量..."），但「可收获」文字模板稳定
+                        # 命中 0.90+ 且铲子圆钮位置合法，属成熟气泡的直接视觉证据。
+                        self.log(f'点击结果：气泡文字 OCR 未命中，但命中“可收获”标签模板'
+                                 f'（{label_score:.2f}），收获按钮坐标 {scoop}，判定已成熟；'
+                                 f'底部收获篮坐标 {harvest_point}。')
+                    return 'mature', image, harvest_point
+                if mature_text and scoop is None:
                     self.log('点击结果：已识别“可收获”成熟气泡，但未定位到铲子按钮，继续重试。')
-                elif scoop is not None and label_score >= .88:
-                    # Gate 20K-Hotfix3：真实雪景满花帧实测 tesseract 对奶油底气泡整段读空/乱码
-                    # （farm_popup.png psm 11 输出 "as wer J - 量..."），但「可收获」文字模板稳定命中
-                    # 0.90+ 且铲子圆钮位置合法，属成熟气泡的直接视觉证据，不再因 OCR 失明误判无响应。
-                    self.confirmed_harvest_frame = image
-                    self.record_decision('structure', image, 'mature', _monitor_ms=signals_ms,
-                                         source='maturity_bubble_template', point=scoop)
-                    self.log(f'点击结果：气泡文字 OCR 未命中，但命中“可收获”标签模板'
-                             f'（{label_score:.2f}），收获按钮坐标 {scoop}，判定已成熟。')
-                    return 'mature', image, scoop
             if attempt == 2 and not bar and basket is None and clock < .80 and self.phase != 'verify_sow':
                 refreshed = self.calibrate_seedbar(image, fallback=True)
                 if refreshed is not None:

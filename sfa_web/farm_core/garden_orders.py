@@ -541,9 +541,41 @@ class OrderVision:
         box = self.match(frame, name, region, .84, HOME_CONTROL_SCALES, half_size=True)
         if box is None and not self.evidence[name][-1]['ambiguous']:
             box = self.match(frame, name, region, .84, HOME_STRETCHED_SCALES, half_size=True)
+        if box is None and not self.evidence[name][-1]['ambiguous']:
+            # Gate 20K-Hotfix4：雪景等主题换肤让整图模板外围背景变色（幼苗雪景实测 go_space
+            # 整图 0.785 < 0.84），裁掉模板外圈 18% 背景边只留中心文字/图标做灰度匹配兜底
+            # （雪景实测 0.886/0.894）；仅唯一强命中 >=0.84 才采用，绝不降低原有阈值。
+            box = self.center_cropped_home_control(frame, name, region)
         if name == 'return_home_v2':
             return box  # the shared return_home entry already covers both versions
         return self.shared_anchor(frame, name, region, box)
+
+    def center_cropped_home_control(self, frame, name, region):
+        """主题无关花园页控件兜底：中心裁剪灰度匹配（去背景边距），返回参考分辨率框。"""
+        template = self.templates.get(name)
+        if not isinstance(template, np.ndarray) or template.size == 0:
+            return None
+        height, width = template.shape[:2]
+        inset_y, inset_x = max(1, int(height * .18)), max(1, int(width * .18))
+        core = template[inset_y:height - inset_y, inset_x:width - inset_x]
+        if core.size == 0 or core.shape[0] < 8 or core.shape[1] < 8:
+            return None
+        if self.half_frame is None:
+            self.half_frame = cv2.resize(frame, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+        search = tuple(edge // 2 for edge in region)
+        evidence = {}
+        try:
+            locate_template(cv2.cvtColor(self.half_frame, cv2.COLOR_RGB2GRAY),
+                            cv2.cvtColor(core, cv2.COLOR_RGB2GRAY),
+                            search, .84, HOME_CONTROL_SCALES, evidence=evidence)
+        except Exception:  # noqa: BLE001 - 兜底匹配异常按未命中
+            return None
+        evidence['roi'] = region
+        evidence['center_cropped'] = True
+        self.evidence.setdefault(name, []).append(evidence)
+        if not evidence.get('accepted') or evidence.get('box') is None:
+            return None
+        return tuple(edge * 2 for edge in evidence['box'])
 
     def bubble(self, frame):
         if self.bubble_frame is not frame or self.evidence_frame is not frame:
