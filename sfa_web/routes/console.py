@@ -262,7 +262,10 @@ async def farm_page(request: Request):
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return ui.render(request, "farm.html", user=user, active="farm")
+    from .. import avatar as _avatar
+
+    return ui.render(request, "farm.html", user=user, active="farm",
+                     me_avatar_seed=_avatar.seed_for(user))
 
 
 @router.post("/reconnect")

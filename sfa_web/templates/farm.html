@@ -17,7 +17,8 @@
   </section>
   <div class="farm-status-bar" id="live" role="status" aria-live="polite">正在读取服务端状态…</div>
 
-  <section class="panel profile-panel farm-block" id="gameProfileCard" aria-labelledby="gameProfileTitle">
+  <section class="panel profile-panel farm-block" id="gameProfileCard" aria-labelledby="gameProfileTitle"
+           data-avatar-seed="{{ me_avatar_seed }}">
     <div class="panel-head">
       <h2 id="gameProfileTitle">游戏个人资料</h2>
       <span class="spacer"></span>
@@ -26,7 +27,6 @@
         <input type="checkbox" id="profileSharePlaza">
         <span>同步广场</span>
       </label>
-      <button class="btn ghost sm" type="button" id="gameProfileRefresh">重采</button>
     </div>
     <div class="panel-body profile-body" id="gameProfileBody">
       <p class="hint profile-empty">启动种植后将自动同步游戏资料。</p>
@@ -86,23 +86,11 @@
     <div class="panel-head">
       <h2 id="strategyTitle">种植策略</h2>
       <span class="spacer"></span>
+      <span class="hint strategy-save-hint" id="strategySaveHint" role="status" aria-live="polite"></span>
       <span class="badge" id="seed-state">请选择作物</span>
       <span class="badge" id="strategyBadge">读取中…</span>
     </div>
     <div class="panel-body strategy-body">
-      <div class="strategy-base-grid">
-        <div class="field">
-          <label for="f-crop">循环作物</label>
-          <select id="f-crop">
-            <option value="">请选择作物</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="f-minutes">成熟时间（分钟）</label>
-          <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
-        </div>
-      </div>
-
       <div class="strategy-seg" id="strategyModeSeg" role="tablist" aria-label="种植策略模式">
         <button class="strategy-seg-btn on" type="button" role="tab" aria-selected="true"
                 data-strategy-mode="recommended" id="strategyModeRecommended">系统推荐方案</button>
@@ -116,10 +104,33 @@
       <p class="hint strategy-summary" id="strategySummary" role="status" aria-live="polite">正在读取种植策略…</p>
 
       <div class="strategy-pane" id="strategyPaneRecommended">
-        <div class="strategy-plans" id="strategyPlans" role="list" aria-label="系统推荐种植方案"></div>
+        <div class="strategy-plan-grid" id="strategyPlanGrid" role="list" aria-label="种植方案">
+          <article class="strategy-plan-card strategy-single-card" role="listitem" tabindex="0"
+                   id="strategySingleCard" data-plan-key="single_crop" data-adopt-plan="single_crop">
+            <div class="strategy-plan-head">
+              <span class="strategy-plan-tag">单作物</span>
+              <h3 class="strategy-plan-title">单作物种植</h3>
+              <span class="strategy-plan-state" id="strategySingleState" hidden>已选用</span>
+            </div>
+            <p class="strategy-plan-headline"><span>选择一种花循环种植；选定作物自动带出成熟时间，变更或失焦即保存生效。</span></p>
+            <div class="strategy-single-fields">
+              <label class="strategy-field" for="f-crop">
+                <span>循环作物</span>
+                <select id="f-crop">
+                  <option value="">请选择作物</option>
+                </select>
+              </label>
+              <label class="strategy-field" for="f-minutes">
+                <span>成熟时间（分钟）</span>
+                <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
+              </label>
+            </div>
+          </article>
+          <div class="strategy-plans" id="strategyPlans" role="list" aria-label="系统推荐种植方案"></div>
+        </div>
         <details class="strategy-progress" id="strategyProgressBox">
           <summary>作物进度与库存保底</summary>
-          <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度校准"></div>
+          <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度与库存保底"></div>
         </details>
       </div>
 
@@ -175,7 +186,15 @@
         </div>
       </div>
 
-      <div class="strategy-align-row">
+    </div>
+  </section>
+
+  <section class="panel farm-block" id="farmOptionsCard">
+    <div class="panel-head">
+      <h2>运行选项</h2>
+    </div>
+    <div class="panel-body">
+      <div class="strategy-align-row farm-align-row" id="strategyAlignRow">
         <span class="strategy-align-label">批次进度对齐</span>
         <label class="toggle" for="strategyBatchAlign" title="开启后空地补种会等待最近一批生长中地块成熟，统一整批种植">
           <input type="checkbox" id="strategyBatchAlign">
@@ -185,20 +204,8 @@
           <span>最大等待间隔（分钟）</span>
           <input type="number" id="strategyBatchWait" min="0" max="180" step="1" value="15" class="mono">
         </label>
+        <span class="hint" id="strategyAlignHint" role="status" aria-live="polite"></span>
       </div>
-
-      <div class="strategy-save-row" id="strategySaveRow">
-        <button class="btn primary" type="button" id="strategySave">保存策略</button>
-        <span class="hint" id="strategySaveHint" role="status" aria-live="polite"></span>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel farm-block">
-    <div class="panel-head">
-      <h2>运行选项</h2>
-    </div>
-    <div class="panel-body">
       <div class="farm-rows farm-rows-grid">
         <div class="setting-row">
           <span class="setting-row-text">
@@ -279,5 +286,5 @@
 {% endblock %}
 
 {% block script %}
-<script src="/static/farm.js?v={{ asset_ver }}-21j"></script>
+<script src="/static/farm.js?v={{ asset_ver }}-21k"></script>
 {% endblock %}

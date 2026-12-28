@@ -145,14 +145,16 @@ def test_gate21j_farm_page_apple_full_width_layout_and_button_semantics(client):
     assert ".farm-j .farm-head .action-controls .btn.primary" in css
     assert "var(--accent-fill)" in css and "var(--on-accent)" in css
 
-    # 2.3 个人资料横向信息带：无边框指标 + 轻量元信息行 + 顶部同步日期/同步广场/重采
+    # 2.3 个人资料横向信息带：无边框指标 + 轻量元信息行 + 顶部同步日期/同步广场（重采已移除）
     profile = html[html.index('id="gameProfileCard"'):html.index('id="plotTwinCard"')]
     for marker in ('id="gameProfileBadge"', 'id="profileSharePlaza"', "同步广场",
-                   'id="gameProfileRefresh"', "重采", 'id="gameProfileBody"'):
+                   'data-avatar-seed=', 'id="gameProfileBody"'):
         assert marker in profile, f"个人资料带缺少 {marker}"
-    for token in ("profile-band", "profile-id-col", "profile-meta-line", "profile-meta-item"):
+    assert 'id="gameProfileRefresh"' not in profile and "重采" not in profile
+    for token in ("profile-band", "profile-id-col", "profile-meta-line", "profile-meta-item",
+                  "/api/v1/avatar/", "profile-avatar-img"):
         assert token in js, f"farm.js 缺少资料信息带标记 {token}"
-    assert "profile-chips" not in js
+    assert "profile-chips" not in js and "最近同步" not in js
     assert ".farm-j .profile-band" in css and ".farm-j .profile-metrics" in css
     assert ".farm-j .profile-metric" in css and "background: transparent" in css
     assert "border-left: 1px solid var(--divider-subtle)" in css

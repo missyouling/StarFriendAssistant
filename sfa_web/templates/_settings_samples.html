@@ -145,14 +145,6 @@
           </span>
           <a class="inline-pill" href="/app/settings?tab=capability&amp;drawer=vlm">前往配置</a>
         </div>
-        <div class="setting-row">
-          <span class="setting-row-text">
-            <span class="setting-row-title">齐步收敛合并窗口（分钟）</span>
-            <span class="sample-policy-desc">剩余批次成熟时间 ≤ 该窗口时暂不零散补种，待整盘成熟后统一满种；0 表示关闭合并、永远立刻补种（0～120）</span>
-          </span>
-          <input type="number" id="hetero-convergence-minutes" min="0" max="120" step="1"
-                 value="15" class="mono sample-hits-input" aria-label="齐步收敛合并窗口（分钟）">
-        </div>
         {# Gate 20G：自动种植执行引擎 —— 默认 24 格蓝图引擎，连续异常自动临时降级经典引擎兜底 #}
         <div class="setting-row sample-engine-row">
           <span class="setting-row-text">

@@ -903,12 +903,15 @@ class BlueprintEngine:
             return 0.0
 
     def _convergence_minutes(self) -> int:
+        # Gate 21K：唯一配置源 = /app/farm「运行选项」批次进度对齐（用户策略）；
+        # 无用户上下文时回退旧 system_settings 兼容读取。
         try:
-            from ..services import sample_registry
-            policy = sample_registry.get_policy()
-            value = int(policy.get("hetero_convergence_minutes", 15))
-        except Exception:  # noqa: BLE001 - 策略读取失败按默认 15 分钟
-            value = 15
+            from ..services import planting_policy
+
+            uid = int(getattr(self.runner, "owner_user_id", 0) or 0) or int(self._twin_uid or 0)
+            value = int(planting_policy.convergence_window_minutes(uid or None))
+        except Exception:  # noqa: BLE001 - 策略读取失败按关闭收敛处理
+            value = 0
         return max(0, min(120, value))
 
     def _seedbar_open(self, image: Any) -> bool:

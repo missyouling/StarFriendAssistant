@@ -594,22 +594,28 @@ def test_gate21f_web_workbench_contract(client):
     login = _client_as(client.app, uid)
     html = login.get("/app/farm").text
     for marker in (
-        'id="gameProfileCard"', 'id="gameProfileBadge"', 'id="gameProfileRefresh"',
-        'id="gameProfileBody"', "游戏个人资料", "重采",
+        'id="gameProfileCard"', 'id="gameProfileBadge"', "data-avatar-seed=",
+        'id="gameProfileBody"', "游戏个人资料",
         'id="orderAdvanced"', "高级参数", 'id="orderTwinSlots"',
         'id="strategyPlans"', 'id="strategyProgressList"', 'id="strategyPaneRecommended"',
         'data-strategy-mode="recommended"', "系统推荐方案",
     ):
         assert marker in html, f"自动种植页缺少 Gate 21F 标记 {marker}"
+    # Gate 21K：重采按钮移除，头像复用系统聊天头像
+    assert 'id="gameProfileRefresh"' not in html and "重采" not in html
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
     for token in (
-        "/api/v1/twin/profile", "/api/v1/twin/profile/refresh", "/api/v1/twin/crop-progress",
-        "renderGameProfile", "loadGameProfile", "refreshGameProfile", "copyStarId",
+        "/api/v1/twin/profile", "/api/v1/twin/crop-progress",
+        "/api/v1/avatar/", "profile-avatar-img",
+        "renderGameProfile", "loadGameProfile", "copyStarId",
         "renderStrategyPlans", "adoptStrategyPlan", "renderStrategyProgressList",
-        "saveCropProgress", "plotProgressPct", "data-adopt-plan", "data-save-progress",
+        "saveCropProgress", "plotProgressPct", "data-adopt-plan",
+        "commitStrategyPolicy", "scheduleCustomAutoSave",
         "data-copy-star-id", "strategy-plan-card",
     ):
         assert token in js, f"farm.js 缺少 Gate 21F 逻辑 {token}"
+    for removed_token in ("refreshGameProfile", "data-save-progress", "最近同步"):
+        assert removed_token not in js, f"farm.js 不应再包含 {removed_token}"
     for forbidden in ("window.confirm", "window.alert", "window.prompt",
                       "prompt(", "confirm(", "alert("):
         assert forbidden not in js, f"farm.js 不得使用原生弹窗：{forbidden}"

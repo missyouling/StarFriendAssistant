@@ -249,10 +249,12 @@ def test_policy_ui_removes_ledger_radios_and_keeps_convergence_window():
         assert token not in template, f"_settings_samples.html 仍残留台账控件 {token}"
     assert "s-ledger-off" not in js
 
-    # 保留齐步收敛合并窗口，供蓝图引擎继续使用
-    assert 'id="hetero-convergence-minutes"' in template
-    assert "齐步收敛合并窗口" in template
-    assert "hetero_convergence_minutes" in js
+    # Gate 21K：设置页重复的合并窗口入口移除，唯一配置入口为 /app/farm 运行选项「批次进度对齐」
+    assert 'id="hetero-convergence-minutes"' not in template
+    assert "齐步收敛合并窗口" not in template
+    assert "hetero_convergence_minutes" not in js
+    farm_tpl = (ROOT / "sfa_web" / "templates" / "farm.html").read_text(encoding="utf-8")
+    assert 'id="farmOptionsCard"' in farm_tpl and 'id="strategyBatchAlign"' in farm_tpl
 
     # 引擎下拉与文案：默认蓝图 + 自动降级 + 经典兜底
     drawer = template[template.index("samplePolicyCard"):template.index("sampleToolboxCard")]

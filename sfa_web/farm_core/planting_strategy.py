@@ -189,17 +189,58 @@ def _normalize_tiers(crop: Mapping[str, Any]) -> list[dict[str, int]]:
     return []
 
 
+def normalize_tier_state(crop: Mapping[str, Any], *,
+                         current_tier: int | None = None,
+                         harvested_qty: int | None = None) -> tuple[int, int]:
+    """Gate 21K：满档自动进阶（stage += 1; grown_count -= current_tier_need，循环处理跨档）。
+
+    给定作物档位曲线与当前阶数 / 已培育朵数，若 grown_count >= 当前阶门槛且未满阶，
+    自动进阶并扣除门槛，直至归入正确档位或达到满阶（满阶后已培育朵数归 0）。
+    返回归一化后的 ``(current_tier, harvested_qty)``；无档位曲线时原样返回。
+    """
+    tiers = _normalize_tiers(crop)
+    base_tier = current_tier if current_tier is not None else int(crop.get("current_tier") or 1)
+    base_grown = harvested_qty if harvested_qty is not None else int(crop.get("harvested_qty") or 0)
+    tier = max(1, int(base_tier or 1))
+    grown = max(0, int(base_grown or 0))
+    if not tiers:
+        return tier, grown
+    needs = {int(item["tier"]): int(item["need_qty"]) for item in tiers}
+    max_tier = max(needs)
+    if tier > max_tier:
+        tier = max_tier
+        grown = 0
+        return tier, grown
+    guard = 0
+    while tier < max_tier and guard < 64:
+        guard += 1
+        need = needs.get(tier)
+        if not need:
+            nxt = min((item for item in needs if item > tier), default=max_tier)
+            tier = nxt
+            continue
+        if grown >= need:
+            grown -= need
+            tier += 1
+            continue
+        break
+    if tier >= max_tier:
+        tier = max_tier
+        grown = 0
+    return tier, grown
+
+
 def next_tier_gap(crop: Mapping[str, Any], unlocked_plots: int | None = None) -> dict[str, Any]:
     """计算当前作物距离下一阶的缺口与耗时估算。
 
     字段：current_tier / tier_need_qty / harvested_qty / remaining_qty / is_maxed /
     exp（本阶升阶奖励经验）/ rounds / total_minutes / grow_minutes / tier_count。
     rounds = ceil(remaining_qty / U)，U 为当前已解锁地块数；total_minutes = rounds * grow_minutes。
+    Gate 21K：计算前先做满档自动进阶归一化（历史已满档数据无需手工修改即可归入正确档位）。
     """
     code = str(crop.get("crop_code") or "").strip().upper()
-    current_tier = int(crop.get("current_tier") or 1)
+    current_tier, harvested = normalize_tier_state(crop)
     current_tier = max(1, current_tier)
-    harvested = max(0, int(crop.get("harvested_qty") or 0))
     grow_minutes = max(0, int(crop.get("grow_minutes") or 0))
     tiers = _normalize_tiers(crop)
     if not tiers:

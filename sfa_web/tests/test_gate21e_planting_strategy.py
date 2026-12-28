@@ -380,7 +380,7 @@ def test_gate21e_web_strategy_panel_and_board_contract(client):
         'data-strategy-mode="custom_blocks"', 'id="strategyDayStart"',
         'id="strategyDayEnd"', 'id="strategyDayMin"', 'id="strategyDayPhase"',
         'id="strategyFastRank"', 'id="strategyBrushBar"', 'id="strategyBoard"',
-        'id="strategyFillAll"', 'id="strategyClearPlan"', 'id="strategySave"',
+        'id="strategyFillAll"', 'id="strategyClearPlan"',
         "系统推荐方案", "昼夜分时", "极速冲级", "拼积木配田",
         "用当前画笔一键填满", "清空方案",
     ):
@@ -392,7 +392,7 @@ def test_gate21e_web_strategy_panel_and_board_contract(client):
     for token in (
         "/api/v1/twin/policy", "/api/v1/twin/policy/preview", "/api/v1/twin/crops/",
         "loadStrategy", "renderStrategy", "renderStrategyBoard", "renderStrategyFast",
-        "bindStrategyEvents", "saveStrategy", "data-strategy-mode", "data-brush-crop",
+        "bindStrategyEvents", "commitStrategyPolicy", "data-strategy-mode", "data-brush-crop",
         "custom_plan", "day_min_minutes", "strategyDayStart", "strategyBoard",
     ):
         assert token in js, f"farm.js 缺少策略面板逻辑 {token}"

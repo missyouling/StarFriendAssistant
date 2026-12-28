@@ -122,6 +122,28 @@ def get_policy(user_id: int) -> dict[str, Any]:
     return _policy_dict(row)
 
 
+def convergence_window_minutes(user_id: int | None = None) -> int:
+    """Gate 21K：齐步收敛合并窗口唯一配置源 —— 读取用户策略的批次进度对齐设置。
+
+    ``batch_align_enabled`` 开启时返回 ``batch_align_max_wait_min``（0 表示关闭合并）；
+    关闭时返回 0。缺失用户上下文或策略不可读时回退旧 system_settings 的
+    ``hetero_convergence_minutes``（仅后端兼容读取，不再有前端重复入口）。
+    """
+    if user_id:
+        try:
+            enabled, wait = planting_strategy.normalize_batch_align(get_policy(int(user_id)))
+            return int(wait) if enabled else 0
+        except Exception:  # noqa: BLE001 - 用户策略不可读时回落旧配置
+            pass
+    try:
+        from . import sample_registry
+
+        value = int(sample_registry.get_policy().get("hetero_convergence_minutes", 15))
+    except Exception:  # noqa: BLE001
+        value = 15
+    return max(0, min(120, value))
+
+
 def _validate_time(value: Any, label: str) -> str:
     minutes = planting_strategy.parse_hhmm(value, label)
     return planting_strategy.format_hhmm(minutes)
@@ -340,11 +362,21 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
         updates["reserve_action"] = reserve_action_value
     if not updates:
         raise ValueError("至少需要提供 current_tier / harvested_qty / stock_qty / reserve_min_qty / reserve_action")
+    tier_value = updates.get("current_tier", int(row.get("current_tier") or 1))
+    harvested_value = updates.get("harvested_qty", int(row.get("harvested_qty") or 0))
+    # Gate 21K：手动校准后同样执行满档自动进阶（如 6 阶 600 朵 → 7 阶 0 朵）
+    raw_crop = dict(row)
+    raw_crop["current_tier"] = tier_value
+    raw_crop["harvested_qty"] = harvested_value
+    norm_tier, norm_grown = planting_strategy.normalize_tier_state(raw_crop)
+    if norm_tier != tier_value or norm_grown != harvested_value:
+        tier_value, harvested_value = norm_tier, norm_grown
+        updates["current_tier"] = tier_value
+        updates["harvested_qty"] = harvested_value
     db.ex(
         "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?, stock_qty = ?,"
         " reserve_min_qty = ?, reserve_action = ?, updated_at = ? WHERE crop_code = ?",
-        (updates.get("current_tier", int(row.get("current_tier") or 1)),
-         updates.get("harvested_qty", int(row.get("harvested_qty") or 0)),
+        (tier_value, harvested_value,
          updates.get("stock_qty", int(row.get("stock_qty") or 0)),
          updates.get("reserve_min_qty", int(row.get("reserve_min_qty") or 0)),
          updates.get("reserve_action",
@@ -380,6 +412,21 @@ def crop_strategy_catalog() -> list[dict[str, Any]]:
             tiers = json.loads(row.get("stage_tiers_json") or "[]")
         except (TypeError, ValueError):
             tiers = []
+        crop_row = dict(row)
+        current_tier = int(row.get("current_tier") or 1)
+        harvested_qty = int(row.get("harvested_qty") or 0)
+        # Gate 21K：兼容修正历史已满档数据（读目录时顺带归一化并持久化）
+        norm_tier, norm_grown = planting_strategy.normalize_tier_state(crop_row)
+        if norm_tier != current_tier or norm_grown != harvested_qty:
+            current_tier, harvested_qty = norm_tier, norm_grown
+            try:
+                db.ex(
+                    "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?,"
+                    " updated_at = ? WHERE crop_code = ?",
+                    (current_tier, harvested_qty, _now(), str(row["crop_code"])),
+                )
+            except Exception:  # noqa: BLE001 - 修正落库失败不阻断目录读取
+                pass
         out.append({
             "crop_code": str(row["crop_code"]),
             "name": str(row["name"]),
@@ -387,8 +434,8 @@ def crop_strategy_catalog() -> list[dict[str, Any]]:
             "planet": str(row.get("planet") or ""),
             "unlock_method": str(row.get("unlock_method") or ""),
             "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
-            "current_tier": int(row.get("current_tier") or 1),
-            "harvested_qty": int(row.get("harvested_qty") or 0),
+            "current_tier": current_tier,
+            "harvested_qty": harvested_qty,
             "stock_qty": int(row.get("stock_qty") or 0),
             "reserve_min_qty": int(row.get("reserve_min_qty") or 0),
             "reserve_action": planting_strategy.normalize_reserve_action(

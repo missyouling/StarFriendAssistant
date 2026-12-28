@@ -177,7 +177,9 @@
   function renderSamplePager(total, totalPages, page) {
     var pager = $('samplePager');
     if (!pager) { return; }
-    pager.hidden = String(state.view || 'samples') !== 'samples';
+    // Gate 21K：档案/地块主题视图与总页数 <= 1 时完全隐藏分页条
+    pager.hidden = (String(state.view || 'samples') !== 'samples') ||
+      total <= 0 || totalPages <= 1;
     var info = $('samplePageInfo');
     if (info) { info.textContent = '第 ' + page + ' / ' + totalPages + ' 页'; }
     var prev = $('samplePagePrev');
@@ -211,6 +213,8 @@
     if (filters) { filters.hidden = view !== 'samples'; }
     host.hidden = view !== 'samples';
     if (view === 'archive' || view === 'plots') {
+      var pager = $('samplePager');
+      if (pager) { pager.hidden = true; }
       host.innerHTML = '';
       if (summary) {
         summary.textContent = view === 'archive' ? '作物种子 / 作物档案' : '地块编号与主题 UI 样本';
@@ -654,23 +658,19 @@
     var collect = $('s-auto-collect');
     if (collect) { collect.checked = policy.sample_auto_collect_enabled !== false; }
     // Gate 20J：候选仅管理员人工审核后全局生效（旧自动转正配置后端只读兼容，不再展示占位选项）
-    // Gate 20G：台账三选一 UI 已移除（旧字段仅后端只读兼容）；仅保留齐步收敛合并窗口
+    // Gate 20G：台账三选一 UI 已移除（旧字段仅后端只读兼容）
+    // Gate 21K：旧合并窗口入口已移除，统一由自动种植页「运行选项 · 批次进度对齐」配置
     // Gate 20B/20G：自动种植执行引擎（blueprint 默认，异常自动降级；legacy 兜底兼容）
     var engineMode = String(policy.farm_engine_mode || 'blueprint');
     if (['legacy', 'blueprint'].indexOf(engineMode) < 0) { engineMode = 'blueprint'; }
     var engineSelect = $('s-farm-engine-mode');
     if (engineSelect) { engineSelect.value = engineMode; }
     var engineLabels = { legacy: '经典引擎（兜底兼容）', blueprint: '蓝图引擎（默认，异常自动降级）' };
-    var convInput = $('hetero-convergence-minutes');
-    if (convInput) {
-      convInput.value = String(policy.hetero_convergence_minutes == null ? 15 : policy.hetero_convergence_minutes);
-    }
     var summary = $('samplePolicySummary');
     if (summary) {
       summary.textContent = (collect && collect.checked ? '自动采集已开启' : '自动采集已关闭') +
         ' · 人工审核转正' +
-        ' · ' + (engineLabels[engineMode] || '蓝图引擎（默认，异常自动降级）') +
-        ' · 齐步收敛 ' + (convInput ? convInput.value : '15') + ' 分钟';
+        ' · ' + (engineLabels[engineMode] || '蓝图引擎（默认，异常自动降级）');
     }
     paintVlm();
   }
@@ -1352,18 +1352,6 @@
     if ($('s-auto-collect')) {
       $('s-auto-collect').addEventListener('change', function () {
         savePolicy({ sample_auto_collect_enabled: !!this.checked });
-      });
-    }
-    if ($('hetero-convergence-minutes')) {
-      $('hetero-convergence-minutes').addEventListener('change', function () {
-        var raw = String(this.value == null ? '' : this.value).trim();
-        var value = parseInt(raw, 10);
-        if (raw === '' || isNaN(value) || String(value) !== raw || value < 0 || value > 120) {
-          setHint('samplePolicyHint', '齐步收敛合并窗口请输入 0～120 之间的整数（分钟）', 'err');
-          paintPolicy();
-          return;
-        }
-        savePolicy({ hetero_convergence_minutes: value });
       });
     }
     if ($('s-farm-engine-mode')) {

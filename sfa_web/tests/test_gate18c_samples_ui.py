@@ -219,11 +219,10 @@ def test_samples_frontend_static_contracts_for_gate18c():
     assert "sample.scope === 'builtin'" not in js.replace("sample.scope === 'builtin';", "")
     assert "btnSampleRestoreBuiltins" in template and "btnSampleRestoreBuiltins" in js
 
-    # 5) 策略卡片控件（Gate 20G：台账三选一 UI 已移除，仅保留齐步收敛窗口）
-    for token in ('id="hetero-convergence-minutes"', "齐步收敛合并窗口"):
-        assert token in template, f"_settings_samples.html 缺少 {token}"
-    for token in ('id="s-ledger-off"', 'id="s-ledger-shadow"', 'id="s-ledger-active"',
-                  "异构地块台账调度模式"):
-        assert token not in template, f"_settings_samples.html 仍残留台账 UI {token}"
-    assert "hetero_convergence_minutes" in js
+    # 5) 策略卡片控件（Gate 20G 台账 UI 移除；Gate 21K 齐步收敛入口统一迁至 /app/farm 运行选项）
+    for token in ('id="hetero-convergence-minutes"', "齐步收敛合并窗口", 'id="s-ledger-off"',
+                  'id="s-ledger-shadow"', 'id="s-ledger-active"', "异构地块台账调度模式"):
+        assert token not in template, f"_settings_samples.html 仍残留重复配置项 {token}"
+    assert "hetero_convergence_minutes" not in js
+    assert "齐步收敛" not in js
     assert "s-ledger-off" not in js

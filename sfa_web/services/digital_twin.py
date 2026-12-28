@@ -582,10 +582,21 @@ def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
             )
         for crop_code, qty in counts.items():
             # Gate 21G：精准收获同时累加实时库存 stock_qty（用户可在进度校准区手动修正）
+            crop_row = conn.execute(
+                "SELECT current_tier, harvested_qty, stage_tiers_json, stock_qty"
+                " FROM crop_catalog WHERE crop_code = ?", (crop_code,)).fetchone()
+            if crop_row is None:
+                continue
+            # Gate 21K：累加收获数后满档自动进阶（stage += 1; grown -= need，循环跨档）
+            from ..farm_core import planting_strategy as _strategy
+
+            tier_after, grown_after = _strategy.normalize_tier_state(
+                dict(crop_row), current_tier=int(crop_row["current_tier"] or 1),
+                harvested_qty=int(crop_row["harvested_qty"] or 0) + int(qty))
             conn.execute(
-                "UPDATE crop_catalog SET harvested_qty = harvested_qty + ?,"
-                " stock_qty = stock_qty + ?, updated_at = ?"
-                " WHERE crop_code = ?", (qty, qty, stamp, crop_code))
+                "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?,"
+                " stock_qty = stock_qty + ?, updated_at = ? WHERE crop_code = ?",
+                (tier_after, grown_after, qty, stamp, crop_code))
     return {
         "plots": numbers,
         "harvested_total": sum(counts.values()),

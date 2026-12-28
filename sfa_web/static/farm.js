@@ -117,6 +117,8 @@
     }
     if ($('seed-state')) { $('seed-state').textContent = opt.value; }
     save();
+    ensureSingleCropMode();
+    renderStrategySummary();
   }
 
   /* ---------------------------------------------------------------- 表单读写 */
@@ -569,7 +571,12 @@
       return;
     }
     var nick = String(d.game_nickname || '未识别昵称');
-    var initial = nick ? nick.slice(0, 1) : '星';
+    var card = $('gameProfileCard');
+    var avatarSeed = card ? String(card.getAttribute('data-avatar-seed') || '') : '';
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(avatarSeed)) { avatarSeed = 'guest'; }
+    var avatarHtml = '<span class="profile-avatar" aria-hidden="true">' +
+      '<img class="chat-avatar chat-avatar-img profile-avatar-img" src="/api/v1/avatar/' +
+      encodeURIComponent(avatarSeed) + '.svg" alt=""></span>';
     var starId = String(d.star_id || '');
     var badgeText = String(d.active_badge || '');
     var metrics = [
@@ -597,7 +604,7 @@
       '<div class="profile-band">' +
         '<div class="profile-id-col">' +
           '<div class="profile-identity">' +
-            '<span class="profile-avatar" aria-hidden="true">' + escHtml(initial) + '</span>' +
+            avatarHtml +
             '<span class="profile-id-block">' +
               '<span class="profile-nick">' + escHtml(nick) + '</span>' +
               '<span class="profile-id-row"><span class="profile-id-label">星空专属 ID</span>' +
@@ -611,7 +618,6 @@
           '<div class="profile-meta-line">' + meta.join('') + '</div>' +
         '</div>' +
         '<div class="profile-metrics">' + metrics + '</div>' +
-        '<p class="hint profile-synced">最近同步：' + escHtml(d.collected_day || '—') + '</p>' +
       '</div>';
   }
   function loadGameProfile() {
@@ -661,30 +667,6 @@
     } catch (e) { /* 忽略降级 */ }
     fallbackCopyStarId(value, done);
   }
-  function refreshGameProfile() {
-    if (profileState.refreshing) { return; }
-    profileState.refreshing = true;
-    var btn = $('gameProfileRefresh');
-    if (btn) { btn.disabled = true; btn.textContent = '标记中…'; }
-    api('/api/v1/twin/profile/refresh', { method: 'POST', body: {} }).then(function (r) {
-      profileState.refreshing = false;
-      if (btn) { btn.disabled = false; btn.textContent = '重采'; }
-      var d = r.body || {};
-      if (!d.ok) {
-        toast((d.msg || d.error) || '标记重采失败', 'err');
-        return;
-      }
-      profileState.failed = false;
-      profileState.data = d;
-      renderGameProfile();
-      toast('已标记下次进园立即重采游戏资料', 'ok');
-    }).catch(function () {
-      profileState.refreshing = false;
-      if (btn) { btn.disabled = false; btn.textContent = '重采'; }
-      toast('网络异常，重采标记未提交', 'err');
-    });
-  }
-
   function saveProfileShare(checked) {
     var next = !!checked;
     api('/api/v1/twin/profile', {
@@ -900,9 +882,9 @@
     };
   }
 
-  /* ---------------------------------------------------------------- Gate 21F：智能种植策略（系统推荐 3 方案 + 自主配置 + 进度校准） */
+  /* ---------------------------------------------------------------- Gate 21F：智能种植策略（系统推荐 3 方案 + 自主配置 + 进度与库存） */
   var STRATEGY_LABELS = {
-    recommended: '系统推荐方案', single_crop: '单作物循环', day_night: '昼夜分时',
+    recommended: '系统推荐方案', single_crop: '单作物种植', day_night: '昼夜分时',
     fast_leveling: '极速冲级', long_cycle: '长效省电', custom_blocks: '拼积木配田'
   };
   var STRATEGY_CONFIG_MODES = ['day_night', 'fast_leveling', 'custom_blocks'];
@@ -920,9 +902,13 @@
     draftMode: 'recommended', dayStart: '08:30', dayEnd: '22:00', dayMin: 120,
     customPlan: {}, brush: '', paintHint: '', previewError: '',
     previewTimer: null, previewSeq: 0, saving: false, adopting: '',
-    planHint: '', planHintKind: '', progressSaving: '',
+    planHint: '', planHintKind: '',
     batchAlignEnabled: false, batchAlignWait: 15, batchAlignSaving: false, batchAlignPending: false,
-    presetKey: ''
+    presetKey: '',
+    // Gate 21K：全局失焦/变更自动保存（防抖合并 + 单飞待提交队列）与短暂已保存反馈
+    autoTimer: null, autoSaving: false, autoPending: null, autoPendingOpts: null, saveHintTimer: null,
+    progressTimers: {}, progressBusy: {}, progressPending: {},
+    lastProgressPayload: {}
   };
 
   function strategyPayload() {
@@ -935,9 +921,7 @@
       day_start: strategyState.dayStart,
       day_end: strategyState.dayEnd,
       day_min_minutes: Number(strategyState.dayMin) || 120,
-      low_stock_action: String(policy.low_stock_action || 'plant_first'),
-      batch_align_enabled: !!strategyState.batchAlignEnabled,
-      batch_align_max_wait_min: Number(strategyState.batchAlignWait) || 15
+      low_stock_action: String(policy.low_stock_action || 'plant_first')
     };
     if (mode === 'custom_blocks') {
       payload.custom_plan = strategyState.customPlan;
@@ -1024,7 +1008,9 @@
     var d = strategyState.data || {};
     var policy = d.policy || {};
     var mode = String(policy.mode || 'single_crop');
-    if (mode === 'fast_leveling' || mode === 'day_night' || mode === 'long_cycle') {
+    // Gate 21K：单作物种植与 3 套推荐方案共 4 张方案卡严格互斥
+    if (mode === 'single_crop' || mode === 'fast_leveling' ||
+        mode === 'day_night' || mode === 'long_cycle') {
       return mode;
     }
     return '';
@@ -1042,6 +1028,7 @@
 
   function applyStrategyState(d, resetDraft, keepTab) {
     strategyState.data = d || {};
+    strategyState.adopting = '';
     var policy = strategyState.data.policy || {};
     if (resetDraft || !strategyState.initialized) {
       strategyState.dayStart = policy.day_start || '08:30';
@@ -1059,6 +1046,12 @@
       }
       if (!strategyState.initialized) { strategyState.draftMode = 'recommended'; }
       strategyState.initialized = true;
+    } else {
+      // Gate 21K：自动保存回执保留当前 Tab 与编辑中的本地草稿，仅刷新服务端数据与推荐/排序
+      var availableList = strategyState.data.available_crops || [];
+      if (strategyState.brush && !strategyCropInfo(strategyState.brush)) {
+        strategyState.brush = availableList.length ? String(availableList[0].crop_code || '') : '';
+      }
     }
     if (!keepTab && STRATEGY_CONFIG_MODES.indexOf(strategyState.draftMode) < 0) {
       strategyState.draftMode = 'recommended';
@@ -1067,7 +1060,7 @@
     renderStrategy();
   }
 
-  function loadStrategy(keepTab) {
+  function loadStrategy(keepTab, preserveDraft) {
     return api('/api/v1/twin/policy').then(function (r) {
       var d = r.body || {};
       if (!d.ok) {
@@ -1078,7 +1071,7 @@
         }
         return;
       }
-      applyStrategyState(d, true, !!keepTab);
+      applyStrategyState(d, !preserveDraft, !!keepTab);
     }).catch(function () {
       if ($('strategyBadge')) { $('strategyBadge').textContent = '读取失败'; }
       if ($('strategySummary')) { $('strategySummary').textContent = '种植策略暂时不可用，稍后自动重试'; }
@@ -1148,24 +1141,28 @@
     if (badge) { badge.textContent = STRATEGY_LABELS[mode] || mode; }
     if (!summary) { return; }
     if (mode === 'recommended') {
-      if (strategyState.planHint) {
+      if (strategyState.planHint && strategyState.planHintKind === 'err') {
         summary.textContent = strategyState.planHint;
-        summary.className = 'hint strategy-summary' +
-          (strategyState.planHintKind === 'err' ? ' err' : (strategyState.planHintKind === 'ok' ? ' ok' : ''));
+        summary.className = 'hint strategy-summary err';
         return;
       }
       summary.className = 'hint strategy-summary';
       var adopted = strategyAdoptedPlan();
       if (adopted) {
         summary.textContent = adopted.summary || '';
+      } else if (strategyAdoptedKey() === 'single_crop') {
+        var cropSel = $('f-crop');
+        var cropName = cropSel ? String(cropSel.value || '') : '';
+        var minEl = $('f-minutes');
+        var mins = minEl ? String(minEl.value || '').trim() : '';
+        summary.textContent = cropName
+          ? ('单作物种植：' + cropName + (mins ? ' · 约 ' + mins + ' 分钟/轮' : '') +
+            ' · 点击任一方案卡可即时切换生效')
+          : '请选择循环作物，选定即自动保存生效';
       } else {
         var pm = (d.policy || {}).mode || 'single_crop';
-        if (pm === 'single_crop') {
-          summary.textContent = '点击采用任一系统推荐方案，或切换 Tab 保存生效';
-        } else {
-          summary.textContent = '当前使用自定义策略「' + (STRATEGY_LABELS[pm] || pm) +
-            '」；可直接点选下方系统推荐方案一键采用。';
-        }
+        summary.textContent = '当前使用「' + (STRATEGY_LABELS[pm] || pm) +
+          '」；可直接点选下方任一方案卡即时切换生效。';
       }
       return;
     }
@@ -1187,6 +1184,18 @@
     var host = $('strategyPlans');
     if (!host) { return; }
     var d = strategyState.data;
+    var singleCard = $('strategySingleCard');
+    var singleState = $('strategySingleState');
+    var adoptedKey = strategyAdoptedKey();
+    if (singleCard) {
+      singleCard.classList.toggle('is-adopted', adoptedKey === 'single_crop');
+      singleCard.classList.toggle('is-saving', strategyState.adopting === 'single_crop');
+      singleCard.setAttribute('aria-pressed', adoptedKey === 'single_crop' ? 'true' : 'false');
+    }
+    if (singleState) {
+      singleState.hidden = adoptedKey !== 'single_crop';
+      singleState.textContent = strategyState.adopting === 'single_crop' ? '保存中…' : '已选用';
+    }
     if (!d) {
       host.innerHTML = '<div class="strategy-empty hint">正在生成系统推荐方案…</div>';
       return;
@@ -1196,11 +1205,10 @@
       host.innerHTML = '<div class="strategy-empty hint">暂无可测算的已解锁作物</div>';
       return;
     }
-    var adoptedKey = strategyAdoptedKey();
-    var savingKey = strategyState.adopting;
     host.innerHTML = plans.map(function (plan) {
       var key = String(plan.key || '');
       var adopted = key === adoptedKey;
+      var saving = strategyState.adopting === key;
       var tierText = (plan.target_tier_from && plan.target_tier_to)
         ? (plan.target_tier_from + '阶 → ' + plan.target_tier_to + '阶') : '—';
       var metricPairs;
@@ -1235,23 +1243,20 @@
       var bullets = (plan.bullets || []).map(function (line) {
         return '<li>' + escHtml(line) + '</li>';
       }).join('');
-      var btnLabel = savingKey === key ? '正在采用…' : (adopted ? '重新采用' : '采用此方案');
       return '<article class="strategy-plan-card' + (adopted ? ' is-adopted' : '') +
-        '" role="listitem" data-plan-key="' + escHtml(key) + '">' +
+        (saving ? ' is-saving' : '') + '" role="listitem" tabindex="0" data-plan-key="' +
+        escHtml(key) + '" data-adopt-plan="' + escHtml(key) +
+        '" aria-pressed="' + (adopted ? 'true' : 'false') + '">' +
         '<div class="strategy-plan-head">' +
           '<span class="strategy-plan-tag">' + escHtml(plan.tag || '推荐') + '</span>' +
           '<h3 class="strategy-plan-title">' + escHtml(plan.title || key) + '</h3>' +
-          (adopted ? '<span class="strategy-plan-state">已采用</span>' : '') +
+          ((adopted || saving) ? '<span class="strategy-plan-state">' +
+            (saving ? '保存中…' : '已选用') + '</span>' : '') +
         '</div>' +
         '<p class="strategy-plan-headline">' + strategyIconHtml(plan.primary_crop_code, 18) +
           '<span>' + escHtml(plan.headline || '') + '</span></p>' +
         '<div class="strategy-plan-metrics">' + metrics + '</div>' +
         '<ul class="strategy-plan-bullets">' + bullets + '</ul>' +
-        '<div class="strategy-plan-actions">' +
-          '<button type="button" class="btn sm ' + (adopted ? 'ghost' : 'primary') +
-            '" data-adopt-plan="' + escHtml(key) + '"' + (savingKey ? ' disabled' : '') + '>' +
-            escHtml(btnLabel) + '</button>' +
-        '</div>' +
       '</article>';
     }).join('');
   }
@@ -1262,7 +1267,7 @@
     var d = strategyState.data || {};
     var crops = d.available_crops || [];
     if (!crops.length) {
-      host.innerHTML = '<div class="strategy-empty hint">暂无可校准的已解锁作物</div>';
+      host.innerHTML = '<div class="strategy-empty hint">暂无可维护的已解锁作物</div>';
       return;
     }
     host.innerHTML = crops.map(function (crop) {
@@ -1284,32 +1289,35 @@
         return '<option value="' + value + '"' + (value === reserveAction ? ' selected' : '') +
           '>' + RESERVE_ACTION_LABELS[value] + '</option>';
       }).join('');
-      var busy = strategyState.progressSaving === code;
+      var busy = !!strategyState.progressBusy[code];
       var meta = isMaxed ? '已满阶'
         : ('还差 ' + Number(crop.remaining_qty || 0) + ' 朵 · ' + Number(crop.rounds || 0) + ' 轮');
-      return '<div class="strategy-progress-row" role="listitem" data-progress-code="' + escHtml(code) +
+      return '<div class="strategy-progress-row' + (busy ? ' is-saving' : '') +
+        '" role="listitem" data-progress-code="' + escHtml(code) +
         '" data-max-tier="' + maxTier + '">' +
-        '<span class="strategy-progress-name">' + strategyIconHtml(code, 18) +
-          '<b>' + escHtml(crop.name || code) + '</b>' +
-          '<span class="strategy-progress-gap">' + escHtml(meta) + '</span></span>' +
-        '<label class="strategy-progress-field">当前阶数' +
+        '<span class="strategy-progress-name" data-col="name">' + strategyIconHtml(code, 18) +
+          '<span class="strategy-progress-title"><b>' + escHtml(crop.name || code) + '</b>' +
+          '<span class="strategy-progress-gap">' + escHtml(meta) + '</span></span></span>' +
+        '<label class="strategy-progress-field" data-col="tier"><span>当前阶数</span>' +
           '<select data-progress-tier aria-label="' + escHtml((crop.name || code) + ' 当前阶数') + '">' +
           options + '</select></label>' +
-        '<span class="strategy-progress-maxed" data-progress-maxed' + (isMaxed ? '' : ' hidden') + '>已满阶</span>' +
-        '<label class="strategy-progress-field" data-progress-qty-field' + (isMaxed ? ' hidden' : '') + '>已培育朵数' +
-          '<input type="number" class="mono" data-progress-qty min="0" step="1" value="' +
-          Number(crop.harvested_qty || 0) + '"></label>' +
-        '<label class="strategy-progress-field">实时库存' +
+        '<div class="strategy-progress-qty-col" data-col="qty">' +
+          '<label class="strategy-progress-field" data-progress-qty-field' + (isMaxed ? ' hidden' : '') +
+            '><span>已培育朵数</span>' +
+            '<input type="number" class="mono" data-progress-qty min="0" step="1" value="' +
+            Number(crop.harvested_qty || 0) + '"></label>' +
+          '<span class="strategy-progress-maxed" data-progress-maxed' + (isMaxed ? '' : ' hidden') +
+            '>已满阶</span>' +
+        '</div>' +
+        '<label class="strategy-progress-field" data-col="stock"><span>实时库存</span>' +
           '<input type="number" class="mono" data-progress-stock min="0" step="1" value="' +
           Number(crop.stock_qty || 0) + '"></label>' +
-        '<label class="strategy-progress-field">保底数量' +
+        '<label class="strategy-progress-field" data-col="reserve"><span>保底数量</span>' +
           '<input type="number" class="mono" data-progress-reserve min="0" step="1" value="' +
           Number(crop.reserve_min_qty || 0) + '"></label>' +
-        '<label class="strategy-progress-field">保底方式' +
+        '<label class="strategy-progress-field" data-col="reserve-action"><span>保底方式</span>' +
           '<select data-progress-reserve-action aria-label="' + escHtml((crop.name || code) + ' 保底方式') + '">' +
           actionOptions + '</select></label>' +
-        '<button type="button" class="btn ghost sm" data-save-progress' +
-          (busy ? ' disabled' : '') + '>' + (busy ? '保存中…' : '校准') + '</button>' +
       '</div>';
     }).join('');
   }
@@ -1449,6 +1457,7 @@
     strategyState.paintHint = '已应用像素画模板「' + preset.name + '」';
     renderStrategy();
     scheduleStrategyPreview(140);
+    scheduleCustomAutoSave();
   }
 
   function renderStrategyBatchAlign() {
@@ -1460,13 +1469,6 @@
     if (chk && document.activeElement !== chk) {
       chk.checked = !!strategyState.batchAlignEnabled;
     }
-  }
-
-  function setStrategySaveHint(text, kind) {
-    var hint = $('strategySaveHint');
-    if (!hint) { return; }
-    hint.textContent = text || '';
-    hint.className = 'hint' + (kind ? ' ' + kind : '');
   }
 
   function saveStrategyBatchAlign() {
@@ -1505,7 +1507,7 @@
       strategyState.batchAlignWait = saved.batch_align_max_wait_min == null
         ? 15 : Number(saved.batch_align_max_wait_min);
       renderStrategyBatchAlign();
-      setStrategySaveHint('已保存', 'ok');
+      flashStrategySaved();
     }).catch(function () {
       strategyState.batchAlignSaving = false;
       if (strategyState.batchAlignPending) {
@@ -1519,30 +1521,67 @@
     });
   }
 
+  function computeFastRanking() {
+    // Gate 21K：前端实时重算未满阶作物升阶缺口 / 轮数 / 耗时并排序（过滤已满阶）
+    var d = strategyState.data || {};
+    var crops = d.available_crops || [];
+    var unlocked = Math.max(1, strategyUnlockedNos().length || 20);
+    var preview = d.preview || {};
+    var prevByCode = {};
+    (preview.ranked_crops || []).forEach(function (entry) {
+      if (entry && entry.crop_code) { prevByCode[String(entry.crop_code)] = entry; }
+    });
+    var rows = [];
+    crops.forEach(function (crop) {
+      var maxTier = Math.max(1, Number(crop.tier_count || 0));
+      var tier = Number(crop.current_tier || 1);
+      var isMaxed = !!crop.is_maxed || tier >= maxTier;
+      if (isMaxed) { return; }
+      var need = Number(crop.tier_need_qty || 0);
+      var grown = Math.max(0, Number(crop.harvested_qty || 0));
+      var remaining = Math.max(0, need - grown);
+      var grow = Math.max(0, Number(crop.grow_minutes || 0));
+      var rounds = remaining > 0 ? Math.ceil(remaining / unlocked) : 0;
+      var prev = prevByCode[String(crop.crop_code)] || {};
+      rows.push({
+        crop_code: String(crop.crop_code || ''),
+        name: String(crop.name || crop.crop_code || ''),
+        grow_minutes: grow,
+        current_tier: tier,
+        harvested_qty: grown,
+        tier_need_qty: need,
+        remaining_qty: remaining,
+        is_maxed: false,
+        rounds: rounds,
+        total_minutes: rounds * grow,
+        in_flight: Number(prev.in_flight || 0),
+        allocated_qty: Number(prev.allocated_qty || 0)
+      });
+    });
+    rows.sort(function (a, b) {
+      if (a.total_minutes !== b.total_minutes) { return a.total_minutes - b.total_minutes; }
+      if (a.remaining_qty !== b.remaining_qty) { return a.remaining_qty - b.remaining_qty; }
+      if (a.grow_minutes !== b.grow_minutes) { return a.grow_minutes - b.grow_minutes; }
+      return a.crop_code < b.crop_code ? -1 : (a.crop_code > b.crop_code ? 1 : 0);
+    });
+    return rows;
+  }
+
   function renderStrategyFast() {
     var host = $('strategyFastRank');
     if (!host) { return; }
-    var d = strategyState.data || {};
-    var preview = d.preview || {};
-    if (preview.mode !== 'fast_leveling' && preview.mode !== 'day_night' &&
-        preview.mode !== 'long_cycle') {
-      host.innerHTML = '<div class="strategy-empty hint">正在计算极速冲级推荐顺位…</div>';
-      return;
-    }
-    var ranked = preview.ranked_crops || [];
+    var ranked = computeFastRanking();
     if (!ranked.length) {
       host.innerHTML = '<div class="strategy-empty hint">暂无可参与冲级的未满阶作物（可能全部满阶或暂无可补种地块）</div>';
       return;
     }
     host.innerHTML = ranked.slice(0, 3).map(function (item, index) {
       var code = String(item.crop_code || '');
-      var maxed = !!item.is_maxed;
-      var sub = maxed ? '已满阶' : ('差 ' + Number(item.remaining_qty || 0) + ' 朵升阶');
+      var sub = '差 ' + Number(item.remaining_qty || 0) + ' 朵升阶';
       if (Number(item.in_flight || 0) > 0) { sub += ' · 在田 ' + Number(item.in_flight) + ' 朵'; }
       sub += ' · 本次分配 ' + Number(item.allocated_qty || 0) + ' 格';
-      var metric = maxed
-        ? '已满阶'
-        : ('预计 ' + Number(item.rounds || 0) + ' 轮 · ' + formatStrategyDuration(item.total_minutes));
+      var metric = '预计 ' + Number(item.rounds || 0) + ' 轮 · ' +
+        formatStrategyDuration(item.total_minutes);
       return '<div class="strategy-fast-row" role="listitem" data-ranked-code="' + escHtml(code) + '">' +
         '<span class="strategy-rank-no mono">' + (index + 1) + '</span>' +
         '<span class="strategy-fast-icon">' + strategyIconHtml(code, 22) + '</span>' +
@@ -1636,7 +1675,6 @@
     Object.keys(panes).forEach(function (key) {
       if (panes[key]) { panes[key].hidden = key !== mode; }
     });
-    if ($('strategySaveRow')) { $('strategySaveRow').hidden = mode === 'recommended'; }
     renderStrategySummary();
     if (!d) { return; }
     setStrategyInput('strategyDayStart', strategyState.dayStart);
@@ -1679,38 +1717,124 @@
     }
   }
 
+  function setStrategySaveHint(text, kind) {
+    var hint = $('strategySaveHint');
+    if (hint) {
+      hint.textContent = text || '';
+      hint.className = 'hint strategy-save-hint' + (kind ? ' ' + kind : '');
+    }
+    var alignHint = $('strategyAlignHint');
+    if (alignHint) {
+      alignHint.textContent = text || '';
+      alignHint.className = 'hint' + (kind ? ' ' + kind : '');
+    }
+  }
+
+  function flashStrategySaved() {
+    setStrategySaveHint('已保存', 'ok');
+    if (strategyState.saveHintTimer) { clearTimeout(strategyState.saveHintTimer); }
+    strategyState.saveHintTimer = setTimeout(function () {
+      strategyState.saveHintTimer = null;
+      setStrategySaveHint('', '');
+    }, 1800);
+  }
+
+  function commitStrategyPolicy(patch, opts) {
+    opts = opts || {};
+    if (!strategyState.data || !patch) { return; }
+    if (strategyState.autoSaving) {
+      strategyState.autoPending = Object.assign({}, strategyState.autoPending || {}, patch);
+      strategyState.autoPendingOpts = opts;
+      return;
+    }
+    strategyState.autoSaving = true;
+    api('/api/v1/twin/policy', { method: 'PUT', body: patch }).then(function (r) {
+      strategyState.autoSaving = false;
+      var d = r.body || {};
+      if (r.status < 400 && d.ok) {
+        strategyState.previewError = '';
+        strategyState.planHint = '';
+        strategyState.planHintKind = '';
+        if (opts.onSuccess) { opts.onSuccess(d); } else { applyStrategyState(d, false, true); }
+        flashStrategySaved();
+      } else {
+        strategyState.planHint = '保存失败：' + (d.msg || d.error || ('HTTP ' + r.status));
+        strategyState.planHintKind = 'err';
+        setStrategySaveHint('保存失败', 'err');
+        if (opts.onError) { opts.onError(d); } else { renderStrategy(); }
+      }
+      if (strategyState.autoPending) {
+        var next = strategyState.autoPending;
+        var nextOpts = strategyState.autoPendingOpts || {};
+        strategyState.autoPending = null;
+        strategyState.autoPendingOpts = null;
+        commitStrategyPolicy(next, nextOpts);
+      }
+    }).catch(function () {
+      strategyState.autoSaving = false;
+      setStrategySaveHint('网络异常，未保存', 'err');
+      if (strategyState.autoPending) {
+        var next = strategyState.autoPending;
+        var nextOpts = strategyState.autoPendingOpts || {};
+        strategyState.autoPending = null;
+        strategyState.autoPendingOpts = null;
+        commitStrategyPolicy(next, nextOpts);
+      } else if (opts.onError) {
+        opts.onError({});
+      } else {
+        loadStrategy(true);
+      }
+    });
+  }
+
   function adoptStrategyPlan(key) {
     if (!strategyState.data || strategyState.adopting) { return; }
-    var plans = strategyState.data.recommended_plans || [];
     var plan = null;
-    for (var i = 0; i < plans.length; i++) {
-      if (plans[i] && plans[i].key === key) { plan = plans[i]; break; }
+    if (key !== 'single_crop') {
+      var plans = strategyState.data.recommended_plans || [];
+      for (var i = 0; i < plans.length; i++) {
+        if (plans[i] && plans[i].key === key) { plan = plans[i]; break; }
+      }
+      if (!plan) { return; }
     }
-    if (!plan) { return; }
+    var patch = key === 'single_crop'
+      ? { mode: 'single_crop' }
+      : Object.assign({}, plan.policy_patch || {});
+    if (!patch.mode) { patch.mode = key; }
     strategyState.adopting = key;
     strategyState.planHint = '';
+    strategyState.planHintKind = '';
+    if (strategyState.data.policy) { strategyState.data.policy.mode = patch.mode; }
+    strategyState.draftMode = 'recommended';
     renderStrategy();
-    var payload = Object.assign({}, plan.policy_patch || {});
-    if (!payload.mode) { payload.mode = plan.mode || key; }
-    api('/api/v1/twin/policy', { method: 'PUT', body: payload }).then(function (r) {
-      strategyState.adopting = '';
-      var d = r.body || {};
-      if (!d.ok) {
-        strategyState.planHint = '采用方案失败：' + (d.msg || d.error || ('HTTP ' + r.status));
-        strategyState.planHintKind = 'err';
-        renderStrategy();
-        return;
+    commitStrategyPolicy(patch, {
+      onSuccess: function (d) {
+        strategyState.adopting = '';
+        applyStrategyState(d, false, true);
+      },
+      onError: function () {
+        strategyState.adopting = '';
+        loadStrategy(true);
       }
-      strategyState.draftMode = 'recommended';
-      strategyState.planHint = '已采用「' + (plan.title || key) + '」，下一轮自动按此执行';
-      strategyState.planHintKind = 'ok';
-      applyStrategyState(d, true, true);
-    }).catch(function () {
-      strategyState.adopting = '';
-      strategyState.planHint = '网络异常，方案未保存';
-      strategyState.planHintKind = 'err';
-      renderStrategy();
     });
+  }
+
+  function ensureSingleCropMode() {
+    if (!strategyState.data || strategyState.adopting) { return; }
+    var mode = String((strategyState.data.policy || {}).mode || 'single_crop');
+    if (mode === 'single_crop') { return; }
+    adoptStrategyPlan('single_crop');
+  }
+
+  function scheduleCustomAutoSave(delay) {
+    if (strategyState.autoTimer) { clearTimeout(strategyState.autoTimer); }
+    strategyState.autoTimer = setTimeout(function () {
+      strategyState.autoTimer = null;
+      commitStrategyPolicy({
+        mode: 'custom_blocks',
+        custom_plan: Object.assign({}, strategyState.customPlan)
+      });
+    }, delay == null ? 500 : delay);
   }
 
   function syncProgressRowMaxed(row) {
@@ -1723,10 +1847,28 @@
     var badge = row.querySelector('[data-progress-maxed]');
     if (qtyField) { qtyField.hidden = isMaxed; }
     if (badge) { badge.hidden = !isMaxed; }
+    if (isMaxed) {
+      var qtyEl = row.querySelector('[data-progress-qty]');
+      if (qtyEl) { qtyEl.value = '0'; }
+    }
+  }
+
+  function scheduleProgressSave(row, delay) {
+    if (!row) { return; }
+    var code = String(row.getAttribute('data-progress-code') || '');
+    if (!code) { return; }
+    row.dataset.dirty = '1';
+    if (strategyState.progressTimers[code]) {
+      clearTimeout(strategyState.progressTimers[code]);
+    }
+    strategyState.progressTimers[code] = setTimeout(function () {
+      delete strategyState.progressTimers[code];
+      saveCropProgress(row);
+    }, delay == null ? 380 : delay);
   }
 
   function saveCropProgress(row) {
-    if (!row || strategyState.progressSaving) { return; }
+    if (!row || !row.parentNode) { return; }
     var code = String(row.getAttribute('data-progress-code') || '');
     if (!code) { return; }
     var tierEl = row.querySelector('[data-progress-tier]');
@@ -1739,6 +1881,7 @@
     var fail = function (message) {
       strategyState.planHint = message;
       strategyState.planHintKind = 'err';
+      setStrategySaveHint(message, 'err');
       renderStrategy();
     };
     if (tierEl && tierEl.value !== '') {
@@ -1769,51 +1912,38 @@
     if (reserveActionEl && RESERVE_ACTION_LABELS[reserveActionEl.value]) {
       body.reserve_action = reserveActionEl.value;
     }
-    strategyState.progressSaving = code;
-    renderStrategyProgressList();
+    var payloadKey = JSON.stringify(body);
+    if (row.dataset.dirty !== '1' && strategyState.lastProgressPayload[code] === payloadKey) {
+      return;
+    }
+    if (strategyState.progressBusy[code]) {
+      strategyState.progressPending[code] = true;
+      return;
+    }
+    strategyState.progressBusy[code] = true;
+    row.classList.add('is-saving');
     api('/api/v1/twin/crop-progress', { method: 'PUT', body: body }).then(function (r) {
-      strategyState.progressSaving = '';
-      var d = r.body || {};
-      if (!d.ok) {
-        fail('校准失败：' + (d.msg || d.error || ('HTTP ' + r.status)));
+      strategyState.progressBusy[code] = false;
+      row.classList.remove('is-saving');
+      if (strategyState.progressPending[code]) {
+        strategyState.progressPending[code] = false;
+        saveCropProgress(row);
         return;
       }
-      strategyState.planHint = '已保存';
-      strategyState.planHintKind = 'ok';
-      setStrategySaveHint('已保存', 'ok');
-      loadStrategy(true);
-    }).catch(function () {
-      strategyState.progressSaving = '';
-      fail('网络异常，进度与库存未校准');
-    });
-  }
-
-  function saveStrategy() {
-    if (!strategyState.data || strategyState.saving) { return; }
-    var hint = $('strategySaveHint');
-    var btn = $('strategySave');
-    strategyState.saving = true;
-    if (btn) { btn.disabled = true; }
-    if (hint) { hint.textContent = '正在保存策略…'; hint.className = 'hint'; }
-    var payload = strategyPayload();
-    payload.custom_plan = strategyState.customPlan;
-    api('/api/v1/twin/policy', { method: 'PUT', body: payload }).then(function (r) {
-      strategyState.saving = false;
-      if (btn) { btn.disabled = false; }
       var d = r.body || {};
       if (!d.ok) {
-        if (hint) {
-          hint.textContent = '保存失败：' + (d.msg || d.error || ('HTTP ' + r.status));
-          hint.className = 'hint err';
-        }
+        fail('保存失败：' + (d.msg || d.error || ('HTTP ' + r.status)));
         return;
       }
-      applyStrategyState(d, true, true);
-      setStrategySaveHint('已保存', 'ok');
+      strategyState.lastProgressPayload[code] = payloadKey;
+      row.dataset.dirty = '';
+      flashStrategySaved();
+      loadStrategy(true, true);
     }).catch(function () {
-      strategyState.saving = false;
-      if (btn) { btn.disabled = false; }
-      if (hint) { hint.textContent = '网络异常，策略未保存'; hint.className = 'hint err'; }
+      strategyState.progressBusy[code] = false;
+      row.classList.remove('is-saving');
+      strategyState.progressPending[code] = false;
+      fail('网络异常，进度未保存');
     });
   }
 
@@ -1823,7 +1953,177 @@
       .map(function (plot) { return Number(plot.plot_no); });
   }
 
+  function dayNightPayload() {
+    return {
+      mode: 'day_night',
+      day_start: strategyState.dayStart,
+      day_end: strategyState.dayEnd,
+      day_min_minutes: Number(strategyState.dayMin) || 120
+    };
+  }
+
   function bindStrategyEvents() {
+    var suppressBoardClickUntil = 0;
+    var suppressBrushClickUntil = 0;
+    var dragState = null;
+    var ghostEl = null;
+
+    function removeGhost() {
+      if (ghostEl && ghostEl.parentNode) { ghostEl.parentNode.removeChild(ghostEl); }
+      ghostEl = null;
+    }
+    function showGhost(code, x, y) {
+      removeGhost();
+      ghostEl = document.createElement('div');
+      ghostEl.className = 'strategy-drag-ghost';
+      ghostEl.textContent = code ? strategyCropName(code) : '恢复默认';
+      ghostEl.style.left = x + 'px';
+      ghostEl.style.top = y + 'px';
+      document.body.appendChild(ghostEl);
+    }
+    function moveGhost(x, y) {
+      if (!ghostEl) { return; }
+      ghostEl.style.left = x + 'px';
+      ghostEl.style.top = y + 'px';
+    }
+    function cellFromPoint(x, y) {
+      var el = document.elementFromPoint(x, y);
+      return el && el.closest ? el.closest('#strategyBoard .strategy-cell') : null;
+    }
+    function clearDragHighlights() {
+      Array.prototype.forEach.call(
+        document.querySelectorAll('#strategyBoard .strategy-cell.drag-over'),
+        function (cell) { cell.classList.remove('drag-over'); });
+    }
+    function paintPlanCell(no, code) {
+      var key = String(no || '');
+      if (!key) { return; }
+      if (code) { strategyState.customPlan[key] = code; }
+      else { delete strategyState.customPlan[key]; }
+    }
+
+    /* ---- 拼积木配田：指针拖拽（花种胶囊拖入 / 连续刷涂 / 格间互换） ---- */
+    var brushBar = $('strategyBrushBar');
+    var board = $('strategyBoard');
+    if (brushBar) {
+      brushBar.addEventListener('pointerdown', function (ev) {
+        if (ev.pointerType === 'mouse' && ev.button !== 0) { return; }
+        var pill = ev.target && ev.target.closest ? ev.target.closest('[data-brush-crop]') : null;
+        if (!pill) { return; }
+        dragState = {
+          kind: 'pill', code: String(pill.getAttribute('data-brush-crop') || ''),
+          startX: ev.clientX, startY: ev.clientY, moved: false, pointerId: ev.pointerId
+        };
+      });
+    }
+    if (board) {
+      board.addEventListener('pointerdown', function (ev) {
+        if (ev.pointerType === 'mouse' && ev.button !== 0) { return; }
+        var cell = ev.target && ev.target.closest ? ev.target.closest('.strategy-cell') : null;
+        if (!cell || cell.classList.contains('locked')) { return; }
+        var no = String(cell.getAttribute('data-plot-no') || '');
+        if (!no) { return; }
+        var chosen = String(cell.getAttribute('data-crop-code') || '');
+        dragState = {
+          kind: 'cell', fromNo: no, fromCode: chosen,
+          mode: chosen ? 'swap' : 'paint', code: strategyState.brush,
+          visited: [no], startX: ev.clientX, startY: ev.clientY,
+          moved: false, pointerId: ev.pointerId
+        };
+      });
+    }
+    window.addEventListener('pointermove', function (ev) {
+      if (!dragState) { return; }
+      if (dragState.pointerId != null && ev.pointerId !== dragState.pointerId) { return; }
+      var dx = ev.clientX - dragState.startX;
+      var dy = ev.clientY - dragState.startY;
+      if (!dragState.moved) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) { return; }
+        dragState.moved = true;
+        document.body.classList.add('strategy-dragging');
+        if (dragState.kind === 'pill') { showGhost(dragState.code, ev.clientX, ev.clientY); }
+      }
+      if (dragState.kind === 'pill') {
+        moveGhost(ev.clientX, ev.clientY);
+        if (ev.preventDefault) { ev.preventDefault(); }
+        return;
+      }
+      var cell = cellFromPoint(ev.clientX, ev.clientY);
+      if (cell && !cell.classList.contains('locked')) {
+        var no = String(cell.getAttribute('data-plot-no') || '');
+        if (no && dragState.visited.indexOf(no) < 0) { dragState.visited.push(no); }
+        // 从已配田格按下并经过 3 格以上 → 视为连续拖涂（刷子模式）；仅拖到另一格 → 互换
+        if (dragState.mode === 'swap' && dragState.visited.length >= 3) {
+          dragState.mode = 'paint';
+        }
+        if (dragState.mode === 'paint') { cell.classList.add('drag-over'); }
+      }
+      if (ev.preventDefault) { ev.preventDefault(); }
+    }, { passive: false });
+    window.addEventListener('pointerup', function (ev) {
+      if (!dragState) { return; }
+      if (dragState.pointerId != null && ev.pointerId !== dragState.pointerId) { return; }
+      var st = dragState;
+      dragState = null;
+      document.body.classList.remove('strategy-dragging');
+      removeGhost();
+      clearDragHighlights();
+      if (!st.moved) { return; }
+      var changed = false;
+      if (st.kind === 'pill') {
+        suppressBrushClickUntil = Date.now() + 350;
+        var dropCell = cellFromPoint(ev.clientX, ev.clientY);
+        if (!dropCell || dropCell.classList.contains('locked')) { return; }
+        var dropNo = String(dropCell.getAttribute('data-plot-no') || '');
+        if (!dropNo) { return; }
+        var dropCode = String(st.code || '').toUpperCase();
+        if (dropCode && !strategyCropInfo(dropCode)) { return; }
+        paintPlanCell(dropNo, dropCode);
+        strategyState.brush = dropCode;
+        strategyState.presetKey = '';
+        strategyState.paintHint = dropCode
+          ? ('已将 ' + strategyCropName(dropCode) + ' 拖入第 ' + dropNo + ' 号地块')
+          : ('第 ' + dropNo + ' 号地块已恢复默认花种');
+        changed = true;
+      } else if (st.mode === 'swap') {
+        suppressBoardClickUntil = Date.now() + 350;
+        var swapCell = cellFromPoint(ev.clientX, ev.clientY);
+        if (!swapCell || swapCell.classList.contains('locked')) { return; }
+        var toNo = String(swapCell.getAttribute('data-plot-no') || '');
+        if (!toNo || toNo === st.fromNo) { return; }
+        var toCode = String(swapCell.getAttribute('data-crop-code') || '');
+        if (toCode) { strategyState.customPlan[String(st.fromNo)] = toCode; }
+        else { delete strategyState.customPlan[String(st.fromNo)]; }
+        if (st.fromCode) { strategyState.customPlan[String(toNo)] = st.fromCode; }
+        else { delete strategyState.customPlan[String(toNo)]; }
+        strategyState.presetKey = '';
+        strategyState.paintHint = '已互换第 ' + st.fromNo + ' 号与第 ' + toNo + ' 号地块花种';
+        changed = true;
+      } else if (st.mode === 'paint') {
+        suppressBoardClickUntil = Date.now() + 350;
+        var brushCode = String(strategyState.brush || '').toUpperCase();
+        var targets = (st.visited || []).filter(Boolean);
+        if (!targets.length) { return; }
+        targets.forEach(function (no) { paintPlanCell(no, brushCode); });
+        strategyState.presetKey = '';
+        strategyState.paintHint = brushCode
+          ? ('已用 ' + strategyCropName(brushCode) + ' 连续拖涂 ' + targets.length + ' 格')
+          : ('已恢复 ' + targets.length + ' 格为默认花种');
+        changed = true;
+      }
+      if (changed) {
+        renderStrategy();
+        scheduleStrategyPreview(140);
+        scheduleCustomAutoSave();
+      }
+    });
+    window.addEventListener('pointercancel', function () {
+      dragState = null;
+      document.body.classList.remove('strategy-dragging');
+      removeGhost();
+      clearDragHighlights();
+    });
+
     var seg = $('strategyModeSeg');
     if (seg) {
       seg.addEventListener('click', function (ev) {
@@ -1835,35 +2135,63 @@
         strategyState.paintHint = '';
         strategyState.planHint = '';
         strategyState.planHintKind = '';
-        renderStrategy();
-        if (STRATEGY_CONFIG_MODES.indexOf(mode) >= 0) {
-          scheduleStrategyPreview(80);
+        if (mode === 'recommended') {
+          renderStrategy();
+          return;
         }
+        if (strategyState.data && strategyState.data.policy) {
+          strategyState.data.policy.mode = mode;
+        }
+        renderStrategy();
+        var patch = strategyPayload();
+        if (mode === 'custom_blocks') {
+          patch.custom_plan = Object.assign({}, strategyState.customPlan);
+        }
+        commitStrategyPolicy(patch);
       });
     }
-    if ($('strategyPlans')) {
-      $('strategyPlans').addEventListener('click', function (ev) {
-        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-adopt-plan]') : null;
-        if (!btn || btn.disabled) { return; }
-        adoptStrategyPlan(btn.getAttribute('data-adopt-plan') || '');
+    var planGrid = $('strategyPlanGrid');
+    if (planGrid) {
+      planGrid.addEventListener('click', function (ev) {
+        var card = ev.target && ev.target.closest ? ev.target.closest('[data-adopt-plan]') : null;
+        if (!card) { return; }
+        if (card.id === 'strategySingleCard' &&
+            ev.target.closest('select,input,label,button')) {
+          return;
+        }
+        adoptStrategyPlan(card.getAttribute('data-adopt-plan') ||
+          card.getAttribute('data-plan-key') || '');
+      });
+      planGrid.addEventListener('keydown', function (ev) {
+        if (ev.key !== 'Enter' && ev.key !== ' ') { return; }
+        var tag = (ev.target && ev.target.tagName || '').toUpperCase();
+        if (tag === 'SELECT' || tag === 'INPUT' || tag === 'BUTTON') { return; }
+        var card = ev.target && ev.target.closest ? ev.target.closest('[data-adopt-plan]') : null;
+        if (!card) { return; }
+        ev.preventDefault();
+        adoptStrategyPlan(card.getAttribute('data-adopt-plan') ||
+          card.getAttribute('data-plan-key') || '');
       });
     }
     if ($('strategyProgressList')) {
-      $('strategyProgressList').addEventListener('click', function (ev) {
-        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-save-progress]') : null;
-        if (!btn || btn.disabled) { return; }
-        saveCropProgress(btn.closest ? btn.closest('.strategy-progress-row') : null);
-      });
       $('strategyProgressList').addEventListener('change', function (ev) {
         var row = ev.target && ev.target.closest ? ev.target.closest('.strategy-progress-row') : null;
         if (!row) { return; }
         if (ev.target.closest('[data-progress-tier]')) {
           syncProgressRowMaxed(row);
-          return;
         }
-        if (ev.target.closest('[data-progress-reserve-action]')) {
-          saveCropProgress(row);
-        }
+        scheduleProgressSave(row, 60);
+      });
+      $('strategyProgressList').addEventListener('input', function (ev) {
+        var row = ev.target && ev.target.closest ? ev.target.closest('.strategy-progress-row') : null;
+        if (!row || !ev.target.matches || !ev.target.matches('input[type="number"]')) { return; }
+        row.dataset.dirty = '1';
+        scheduleProgressSave(row, 520);
+      });
+      $('strategyProgressList').addEventListener('focusout', function (ev) {
+        var row = ev.target && ev.target.closest ? ev.target.closest('.strategy-progress-row') : null;
+        if (!row) { return; }
+        scheduleProgressSave(row, 0);
       });
     }
     if ($('strategyBatchAlign')) {
@@ -1883,6 +2211,18 @@
         }
         strategyState.batchAlignWait = value;
         saveStrategyBatchAlign();
+      });
+      $('strategyBatchWait').addEventListener('blur', function () {
+        var raw = String(this.value == null ? '' : this.value).trim();
+        var value = parseInt(raw, 10);
+        if (raw === '' || isNaN(value) || String(value) !== raw || value < 0 || value > 180) {
+          this.value = String(strategyState.batchAlignWait);
+          return;
+        }
+        if (value !== Number(strategyState.batchAlignWait)) {
+          strategyState.batchAlignWait = value;
+          saveStrategyBatchAlign();
+        }
       });
     }
     if ($('strategyPixelPresets')) {
@@ -1906,16 +2246,31 @@
         renderStrategy();
         scheduleStrategyPreview(260);
       });
+      var commit = function () {
+        if (id === 'strategyDayStart') { strategyState.dayStart = String(this.value || '').trim(); }
+        else { strategyState.dayEnd = String(this.value || '').trim(); }
+        if (strategyState.data && strategyState.data.policy) {
+          strategyState.data.policy.mode = 'day_night';
+        }
+        commitStrategyPolicy(dayNightPayload());
+      };
+      el.addEventListener('change', commit);
+      el.addEventListener('blur', commit);
     });
     if ($('strategyDayMin')) {
       $('strategyDayMin').addEventListener('change', function () {
         strategyState.dayMin = Number(this.value) || 120;
+        if (strategyState.data && strategyState.data.policy) {
+          strategyState.data.policy.mode = 'day_night';
+        }
         renderStrategy();
         scheduleStrategyPreview(120);
+        commitStrategyPolicy(dayNightPayload());
       });
     }
     if ($('strategyBrushBar')) {
       $('strategyBrushBar').addEventListener('click', function (ev) {
+        if (Date.now() < suppressBrushClickUntil) { return; }
         var pill = ev.target && ev.target.closest ? ev.target.closest('[data-brush-crop]') : null;
         if (!pill) { return; }
         strategyPickBrush(pill.getAttribute('data-brush-crop') || '');
@@ -1936,9 +2291,11 @@
       }
       renderStrategy();
       scheduleStrategyPreview(140);
+      scheduleCustomAutoSave();
     }
     if ($('strategyBoard')) {
       $('strategyBoard').addEventListener('click', function (ev) {
+        if (Date.now() < suppressBoardClickUntil) { return; }
         paintCell(ev.target && ev.target.closest ? ev.target.closest('.strategy-cell') : null);
       });
       $('strategyBoard').addEventListener('keydown', function (ev) {
@@ -1964,6 +2321,7 @@
         strategyState.paintHint = '已用 ' + strategyCropName(brush) + ' 一键填满全部已解锁地块';
         renderStrategy();
         scheduleStrategyPreview(140);
+        scheduleCustomAutoSave();
       });
     }
     if ($('strategyClearPlan')) {
@@ -1973,9 +2331,9 @@
         strategyState.paintHint = '已清空方案，全部已解锁地块将使用默认花种';
         renderStrategy();
         scheduleStrategyPreview(140);
+        scheduleCustomAutoSave();
       });
     }
-    if ($('strategySave')) { $('strategySave').addEventListener('click', saveStrategy); }
   }
 
   /* ---------------------------------------------------------------- 初始化 */
@@ -1985,8 +2343,20 @@
     ['f-minutes', 'f-interval', 'f-scroll', 'f-order-scroll', 'f-order-interval'].forEach(function (id) {
       var el = $(id);
       if (!el) { return; }
-      el.addEventListener('change', function () { save(); });
-      el.addEventListener('blur', function () { save(); });
+      el.addEventListener('change', function () {
+        save();
+        if (id === 'f-minutes') {
+          ensureSingleCropMode();
+          renderStrategySummary();
+        }
+      });
+      el.addEventListener('blur', function () {
+        save();
+        if (id === 'f-minutes') {
+          ensureSingleCropMode();
+          renderStrategySummary();
+        }
+      });
     });
     ['o-device-batch', 'o-auto-open', 'o-auto-recover', 'o-close-star',
      'o-slow-mode', 'o-order-auto', 'o-grid-beta', 'o-cloud-vlm'].forEach(function (id) {
@@ -2003,9 +2373,6 @@
     applyVlmGate(false);
 
     $('btn-toggle').addEventListener('click', toggleRun);
-    if ($('gameProfileRefresh')) {
-      $('gameProfileRefresh').addEventListener('click', refreshGameProfile);
-    }
     if ($('gameProfileBody')) {
       $('gameProfileBody').addEventListener('click', function (ev) {
         var btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy-star-id]') : null;
@@ -2047,12 +2414,19 @@
     setInterval(function () {
       if (!document.hidden) { loadGameProfile(); }
     }, 15000);
+    // Gate 21K：定期同步孪生/进度变化并实时重算极速冲级（编辑输入框或保存中暂不打断）
+    setInterval(function () {
+      if (document.hidden || strategyState.autoSaving || strategyState.adopting) { return; }
+      if (activeElementIsInput()) { return; }
+      loadStrategy(true, true);
+    }, 30000);
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { return; }
       pollStatus();
       pollOrderTwin();
       pollPlotTwin();
       loadGameProfile();
+      loadStrategy(true, true);
       // Gate 19B：在「样本与识别」新增/修改作物后切回本页，立即刷新下拉列表
       loadSchema();
     });

@@ -2568,6 +2568,16 @@ class FarmRunner:
             if mode not in ("off", "shadow", "active"):
                 mode = "shadow"
             minutes = policy.get("hetero_convergence_minutes", 15)
+            # Gate 21K：唯一配置源 = 用户策略批次进度对齐（/app/farm 运行选项）；
+            # 有用户上下文时以 user_planting_policy 为准，缺失时保留旧系统设置兼容回退。
+            uid = int(getattr(self, "owner_user_id", 0) or 0)
+            if uid > 0:
+                try:
+                    from ..services import planting_policy
+
+                    minutes = planting_policy.convergence_window_minutes(uid)
+                except Exception:  # noqa: BLE001 - 用户策略不可读回落旧配置
+                    pass
             try:
                 minutes = int(minutes)
             except (TypeError, ValueError):
