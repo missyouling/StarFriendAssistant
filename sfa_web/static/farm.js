@@ -884,13 +884,17 @@
     recommended: '系统推荐方案', single_crop: '单作物循环', day_night: '昼夜分时',
     fast_leveling: '极速冲级', long_cycle: '长效省电', custom_blocks: '拼积木配田'
   };
-  var STRATEGY_CONFIG_MODES = ['single_crop', 'day_night', 'fast_leveling', 'custom_blocks'];
+  var STRATEGY_CONFIG_MODES = ['day_night', 'fast_leveling', 'custom_blocks'];
+  var LOW_STOCK_LABELS = {
+    plant_first: '优先补种', friend_harvest_first: '优先采集好友', none: '仅提醒'
+  };
   var strategyState = {
     data: null, initialized: false,
     draftMode: 'recommended', dayStart: '08:30', dayEnd: '22:00', dayMin: 120,
     customPlan: {}, brush: '', paintHint: '', previewError: '',
     previewTimer: null, previewSeq: 0, saving: false, adopting: '',
-    planHint: '', planHintKind: '', progressSaving: ''
+    planHint: '', planHintKind: '', progressSaving: '', lowStockAction: 'plant_first',
+    lowStockSaving: false
   };
 
   function strategyPayload() {
@@ -901,7 +905,8 @@
       mode: mode,
       day_start: strategyState.dayStart,
       day_end: strategyState.dayEnd,
-      day_min_minutes: Number(strategyState.dayMin) || 120
+      day_min_minutes: Number(strategyState.dayMin) || 120,
+      low_stock_action: strategyState.lowStockAction || 'plant_first'
     };
     if (mode === 'custom_blocks') {
       payload.custom_plan = strategyState.customPlan;
@@ -1012,6 +1017,7 @@
       strategyState.dayEnd = policy.day_end || '22:00';
       strategyState.dayMin = Number(policy.day_min_minutes || 120);
       strategyState.customPlan = Object.assign({}, policy.custom_plan || {});
+      strategyState.lowStockAction = String(policy.low_stock_action || 'plant_first');
       strategyState.paintHint = '';
       var available = strategyState.data.available_crops || [];
       if (!strategyState.brush || !strategyCropInfo(strategyState.brush)) {
@@ -1120,8 +1126,12 @@
         summary.textContent = adopted.summary || '';
       } else {
         var pm = (d.policy || {}).mode || 'single_crop';
-        summary.textContent = '当前使用自定义策略「' + (STRATEGY_LABELS[pm] || pm) +
-          '」；可直接点选下方系统推荐方案一键采用。';
+        if (pm === 'single_crop') {
+          summary.textContent = '当前沿用上方「种植参数 · 循环作物」设置；点击采用任一系统推荐方案，或切换 Tab 保存即覆盖。';
+        } else {
+          summary.textContent = '当前使用自定义策略「' + (STRATEGY_LABELS[pm] || pm) +
+            '」；可直接点选下方系统推荐方案一键采用。';
+        }
       }
       return;
     }
@@ -1159,15 +1169,32 @@
       var adopted = key === adoptedKey;
       var tierText = (plan.target_tier_from && plan.target_tier_to)
         ? (plan.target_tier_from + '阶 → ' + plan.target_tier_to + '阶') : '—';
-      var expText = Number(plan.exp_reward || 0) > 0
-        ? ('+' + Number(plan.exp_reward) + ' 经验') : '—';
-      var metrics = [
-        ['目标阶数', tierText],
-        ['还需种植', Number(plan.remaining_qty || 0) + ' 朵'],
-        ['预计轮数', Number(plan.rounds || 0) + ' 轮'],
-        ['预计耗时', plan.total_label || formatStrategyDuration(plan.total_minutes)],
-        ['升阶奖励', expText]
-      ].map(function (pair) {
+      var metricPairs;
+      if (key === 'day_night') {
+        var dayTier = (plan.day_tier_from && plan.day_tier_to)
+          ? (plan.day_tier_from + '阶 → ' + plan.day_tier_to + '阶') : '—';
+        var nightTier = (plan.night_tier_from && plan.night_tier_to)
+          ? (plan.night_tier_from + '阶 → ' + plan.night_tier_to + '阶') : '—';
+        metricPairs = [
+          ['白天阶数', String(plan.day_crop_name || '') + ' ' + dayTier],
+          ['白天缺口', Number(plan.day_remaining_qty || 0) + ' 朵'],
+          ['夜间阶数', String(plan.night_crop_name || '') + ' ' + nightTier],
+          ['夜间缺口', Number(plan.night_remaining_qty || 0) + ' 朵'],
+          ['夜间轮数', Number(plan.night_rounds || plan.rounds || 0) + ' 轮'],
+          ['预计耗时', plan.total_label || formatStrategyDuration(plan.total_minutes)]
+        ];
+      } else {
+        metricPairs = [
+          ['目标阶数', tierText],
+          ['还需种植', Number(plan.remaining_qty || 0) + ' 朵'],
+          ['预计轮数', Number(plan.rounds || 0) + ' 轮'],
+          ['预计耗时', plan.total_label || formatStrategyDuration(plan.total_minutes)]
+        ];
+        if (Number(plan.exp_reward || 0) > 0) {
+          metricPairs.push(['升阶奖励', '+' + Number(plan.exp_reward) + ' 经验']);
+        }
+      }
+      var metrics = metricPairs.map(function (pair) {
         return '<span class="strategy-plan-metric"><em>' + escHtml(pair[0]) +
           '</em><b>' + escHtml(pair[1]) + '</b></span>';
       }).join('');
@@ -1206,24 +1233,78 @@
     }
     host.innerHTML = crops.map(function (crop) {
       var code = String(crop.crop_code || '');
-      var maxTier = Math.max(1, Number(crop.tier_count || 12));
+      var maxTier = Math.max(1, Number(crop.tier_count || 5));
+      var current = Math.max(1, Number(crop.current_tier || 1));
+      if (current > maxTier) { current = maxTier; }
+      var isMaxed = !!crop.is_maxed || current >= maxTier;
+      var options = '';
+      for (var tier = 1; tier < maxTier; tier++) {
+        options += '<option value="' + tier + '"' + (tier === current ? ' selected' : '') +
+          '>' + tier + ' 阶</option>';
+      }
+      options += '<option value="' + maxTier + '"' + (current >= maxTier || isMaxed ? ' selected' : '') +
+        '>已满阶</option>';
       var busy = strategyState.progressSaving === code;
-      var meta = crop.is_maxed ? '已满阶'
+      var meta = isMaxed ? '已满阶'
         : ('还差 ' + Number(crop.remaining_qty || 0) + ' 朵 · ' + Number(crop.rounds || 0) + ' 轮');
-      return '<div class="strategy-progress-row" role="listitem" data-progress-code="' + escHtml(code) + '">' +
+      return '<div class="strategy-progress-row" role="listitem" data-progress-code="' + escHtml(code) +
+        '" data-max-tier="' + maxTier + '">' +
         '<span class="strategy-progress-name">' + strategyIconHtml(code, 18) +
-          '<b>' + escHtml(crop.name || code) + '</b></span>' +
+          '<b>' + escHtml(crop.name || code) + '</b>' +
+          '<span class="strategy-progress-gap">' + escHtml(meta) + '</span></span>' +
         '<label class="strategy-progress-field">当前阶数' +
-          '<input type="number" class="mono" data-progress-tier min="1" max="' + maxTier +
-          '" step="1" value="' + Number(crop.current_tier || 1) + '"></label>' +
-        '<label class="strategy-progress-field">已培育朵数' +
+          '<select data-progress-tier aria-label="' + escHtml((crop.name || code) + ' 当前阶数') + '">' +
+          options + '</select></label>' +
+        '<span class="strategy-progress-maxed" data-progress-maxed' + (isMaxed ? '' : ' hidden') + '>已满阶</span>' +
+        '<label class="strategy-progress-field" data-progress-qty-field' + (isMaxed ? ' hidden' : '') + '>已培育朵数' +
           '<input type="number" class="mono" data-progress-qty min="0" step="1" value="' +
           Number(crop.harvested_qty || 0) + '"></label>' +
-        '<span class="strategy-progress-meta">' + escHtml(meta) + '</span>' +
+        '<label class="strategy-progress-field">实时库存' +
+          '<input type="number" class="mono" data-progress-stock min="0" step="1" value="' +
+          Number(crop.stock_qty || 0) + '"></label>' +
+        '<label class="strategy-progress-field">保底数量' +
+          '<input type="number" class="mono" data-progress-reserve min="0" step="1" value="' +
+          Number(crop.reserve_min_qty || 0) + '"></label>' +
         '<button type="button" class="btn ghost sm" data-save-progress' +
           (busy ? ' disabled' : '') + '>' + (busy ? '校准中…' : '校准') + '</button>' +
       '</div>';
     }).join('');
+  }
+
+  function renderLowStockState() {
+    var d = strategyState.data || {};
+    var action = strategyState.lowStockAction || 'plant_first';
+    Array.prototype.forEach.call(document.querySelectorAll('[data-low-stock-action]'), function (btn) {
+      var on = btn.getAttribute('data-low-stock-action') === action;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    var targets = d.low_stock_targets || [];
+    var labels = LOW_STOCK_LABELS;
+    var banner = $('strategyLowStockBanner');
+    var hint = $('strategyLowStockHint');
+    if (hint) {
+      hint.textContent = targets.length
+        ? ('当前 ' + targets.length + ' 种作物低于保底 · 处理方式：' + (labels[action] || action))
+        : (d.policy ? '全部作物库存充足或未设保底' : '');
+    }
+    if (!banner) { return; }
+    if (!targets.length) {
+      banner.hidden = true;
+      banner.textContent = '';
+      return;
+    }
+    var prefix = action === 'plant_first' ? '低库存保底补种：'
+      : (action === 'friend_harvest_first' ? '低库存待好友采集：' : '低库存提醒：');
+    var parts = targets.slice(0, 4).map(function (item) {
+      return String(item.name || item.crop_code || '') + ' 库存 ' +
+        Number(item.stock_qty || 0) + '/' + Number(item.reserve_min_qty || 0) +
+        '（缺 ' + Number(item.gap || 0) + ' 朵）';
+    });
+    if (targets.length > 4) { parts.push('等 ' + targets.length + ' 种'); }
+    banner.hidden = false;
+    banner.textContent = prefix + parts.join('、');
+    banner.className = 'strategy-lowstock-banner action-' + action;
   }
 
   function renderStrategyFast() {
@@ -1337,7 +1418,7 @@
     });
     var panes = {
       recommended: $('strategyPaneRecommended'),
-      single_crop: $('strategyPaneSingle'), day_night: $('strategyPaneDayNight'),
+      day_night: $('strategyPaneDayNight'),
       fast_leveling: $('strategyPaneFast'), custom_blocks: $('strategyPaneCustom')
     };
     Object.keys(panes).forEach(function (key) {
@@ -1375,6 +1456,7 @@
     }
     renderStrategyPlans();
     renderStrategyProgressList();
+    renderLowStockState();
     renderStrategyFast();
     renderStrategyBrush();
     renderStrategyBoard();
@@ -1417,32 +1499,85 @@
     });
   }
 
+  function saveLowStockAction(value) {
+    if (!strategyState.data || strategyState.lowStockSaving) { return; }
+    var next = String(value || '').trim();
+    if (!LOW_STOCK_LABELS[next]) { return; }
+    if (next === strategyState.lowStockAction) { return; }
+    strategyState.lowStockSaving = true;
+    api('/api/v1/twin/policy', {
+      method: 'PUT', body: { low_stock_action: next }
+    }).then(function (r) {
+      strategyState.lowStockSaving = false;
+      var d = r.body || {};
+      if (!d.ok) {
+        strategyState.planHint = '保存低于保底处理方式失败：' + (d.msg || d.error || ('HTTP ' + r.status));
+        strategyState.planHintKind = 'err';
+        renderStrategy();
+        return;
+      }
+      strategyState.planHint = '低于保底处理方式已设为「' + LOW_STOCK_LABELS[next] + '」，即时生效';
+      strategyState.planHintKind = 'ok';
+      applyStrategyState(d, true, true);
+    }).catch(function () {
+      strategyState.lowStockSaving = false;
+      strategyState.planHint = '网络异常，低库存处理方式未保存';
+      strategyState.planHintKind = 'err';
+      renderStrategy();
+    });
+  }
+
+  function syncProgressRowMaxed(row) {
+    if (!row) { return; }
+    var sel = row.querySelector('[data-progress-tier]');
+    if (!sel) { return; }
+    var maxTier = Number(row.getAttribute('data-max-tier') || 0);
+    var isMaxed = Number(sel.value) >= maxTier;
+    var qtyField = row.querySelector('[data-progress-qty-field]');
+    var badge = row.querySelector('[data-progress-maxed]');
+    if (qtyField) { qtyField.hidden = isMaxed; }
+    if (badge) { badge.hidden = !isMaxed; }
+  }
+
   function saveCropProgress(row) {
     if (!row || strategyState.progressSaving) { return; }
     var code = String(row.getAttribute('data-progress-code') || '');
     if (!code) { return; }
     var tierEl = row.querySelector('[data-progress-tier]');
     var qtyEl = row.querySelector('[data-progress-qty]');
+    var stockEl = row.querySelector('[data-progress-stock]');
+    var reserveEl = row.querySelector('[data-progress-reserve]');
+    var maxTier = Number(row.getAttribute('data-max-tier') || 0);
     var body = { crop_code: code };
+    var fail = function (message) {
+      strategyState.planHint = message;
+      strategyState.planHintKind = 'err';
+      renderStrategy();
+    };
     if (tierEl && tierEl.value !== '') {
       var tier = parseInt(tierEl.value, 10);
-      if (isNaN(tier)) {
-        strategyState.planHint = '当前阶数必须是整数';
-        strategyState.planHintKind = 'err';
-        renderStrategy();
-        return;
-      }
+      if (isNaN(tier)) { fail('当前阶数必须是整数'); return; }
       body.current_tier = tier;
-    }
-    if (qtyEl && qtyEl.value !== '') {
-      var qty = parseInt(qtyEl.value, 10);
-      if (isNaN(qty)) {
-        strategyState.planHint = '已培育朵数必须是非负整数';
-        strategyState.planHintKind = 'err';
-        renderStrategy();
-        return;
+      if (maxTier > 0 && tier >= maxTier) {
+        body.harvested_qty = 0;
       }
-      body.harvested_qty = qty;
+    }
+    if (!(body.current_tier && maxTier > 0 && body.current_tier >= maxTier)) {
+      if (qtyEl && qtyEl.value !== '' && !qtyEl.hidden) {
+        var qty = parseInt(qtyEl.value, 10);
+        if (isNaN(qty)) { fail('已培育朵数必须是非负整数'); return; }
+        body.harvested_qty = qty;
+      }
+    }
+    if (stockEl && stockEl.value !== '') {
+      var stock = parseInt(stockEl.value, 10);
+      if (isNaN(stock)) { fail('实时库存必须是非负整数'); return; }
+      body.stock_qty = stock;
+    }
+    if (reserveEl && reserveEl.value !== '') {
+      var reserve = parseInt(reserveEl.value, 10);
+      if (isNaN(reserve)) { fail('保底数量必须是非负整数'); return; }
+      body.reserve_min_qty = reserve;
     }
     strategyState.progressSaving = code;
     renderStrategyProgressList();
@@ -1450,20 +1585,16 @@
       strategyState.progressSaving = '';
       var d = r.body || {};
       if (!d.ok) {
-        strategyState.planHint = '校准失败：' + (d.msg || d.error || ('HTTP ' + r.status));
-        strategyState.planHintKind = 'err';
-        renderStrategy();
+        fail('校准失败：' + (d.msg || d.error || ('HTTP ' + r.status)));
         return;
       }
       var crop = d.crop || {};
-      strategyState.planHint = '已校准 ' + (crop.name || code) + ' 的培育进度，推荐方案已重算';
+      strategyState.planHint = '已校准 ' + (crop.name || code) + ' 的阶数 / 库存 / 保底，推荐方案已重算';
       strategyState.planHintKind = 'ok';
       loadStrategy(true);
     }).catch(function () {
       strategyState.progressSaving = '';
-      strategyState.planHint = '网络异常，进度未校准';
-      strategyState.planHintKind = 'err';
-      renderStrategy();
+      fail('网络异常，进度与库存未校准');
     });
   }
 
@@ -1535,6 +1666,18 @@
         var btn = ev.target && ev.target.closest ? ev.target.closest('[data-save-progress]') : null;
         if (!btn || btn.disabled) { return; }
         saveCropProgress(btn.closest ? btn.closest('.strategy-progress-row') : null);
+      });
+      $('strategyProgressList').addEventListener('change', function (ev) {
+        var sel = ev.target && ev.target.closest ? ev.target.closest('[data-progress-tier]') : null;
+        if (!sel) { return; }
+        syncProgressRowMaxed(sel.closest ? sel.closest('.strategy-progress-row') : null);
+      });
+    }
+    if ($('strategyLowStockSeg')) {
+      $('strategyLowStockSeg').addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-low-stock-action]') : null;
+        if (!btn || btn.disabled) { return; }
+        saveLowStockAction(btn.getAttribute('data-low-stock-action') || '');
       });
     }
     ['strategyDayStart', 'strategyDayEnd'].forEach(function (id) {

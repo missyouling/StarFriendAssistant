@@ -575,14 +575,57 @@ def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
                 (data_source, stamp, stamp, uid, number),
             )
         for crop_code, qty in counts.items():
+            # Gate 21G：精准收获同时累加实时库存 stock_qty（用户可在进度校准区手动修正）
             conn.execute(
-                "UPDATE crop_catalog SET harvested_qty = harvested_qty + ?, updated_at = ?"
-                " WHERE crop_code = ?", (qty, stamp, crop_code))
+                "UPDATE crop_catalog SET harvested_qty = harvested_qty + ?,"
+                " stock_qty = stock_qty + ?, updated_at = ?"
+                " WHERE crop_code = ?", (qty, qty, stamp, crop_code))
     return {
         "plots": numbers,
         "harvested_total": sum(counts.values()),
         "harvested_by_crop": counts,
     }
+
+
+def adjust_crop_stock(user_id: int, crop_code: str, delta: int, *,
+                      now: int | None = None) -> dict[str, Any]:
+    """Gate 21G：按增量调整实时库存（不为负），返回调整后的库存。"""
+    uid = _require_user(user_id)
+    code = str(crop_code or "").strip().upper()
+    if not code:
+        raise ValueError("缺少作物编码")
+    try:
+        change = int(delta)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("库存增量必须是整数") from exc
+    stamp = int(now if now is not None else _now())
+    ensure_plots(uid)
+    row = db.q1("SELECT stock_qty FROM crop_catalog WHERE crop_code = ?", (code,))
+    if row is None:
+        raise LookupError(f"作物不存在：{code}")
+    before = int(row.get("stock_qty") or 0)
+    after = max(0, before + change)
+    db.ex("UPDATE crop_catalog SET stock_qty = ?, updated_at = ? WHERE crop_code = ?",
+          (after, stamp, code))
+    return {"crop_code": code, "before": before, "after": after, "delta": after - before}
+
+
+def on_order_submitted(user_id: int, slot_no: int, *,
+                       crop_code: str = "", now: int | None = None) -> dict[str, Any]:
+    """Gate 21G：花园订单提交成功扣减库存的预留钩子。
+
+    订单槽位识别到作物编码时按 1 朵扣减实时库存；未绑定作物编码时仅记录调用，
+    待后续接入订单作物 OCR 后直接复用本钩子，不影响提交主流程。
+    """
+    code = str(crop_code or "").strip().upper()
+    if not code:
+        return {"deducted": 0, "slot_no": int(slot_no), "crop_code": ""}
+    try:
+        result = adjust_crop_stock(user_id, code, -1, now=now)
+    except Exception:  # noqa: BLE001 - 钩子失败不影响订单提交结果
+        return {"deducted": 0, "slot_no": int(slot_no), "crop_code": code}
+    return {"deducted": 1, "slot_no": int(slot_no), "crop_code": code,
+            "stock_qty": result.get("after")}
 
 
 def mark_plots_planted(user_id: int, items: list[dict[str, Any]], *,
@@ -661,6 +704,77 @@ def mark_plot_drift(user_id: int, plot_no: int, *, state: str,
     row = db.q1(
         "SELECT * FROM plot_twin_state WHERE user_id = ? AND plot_no = ?", (uid, number))
     return _plot_dict(row) if row is not None else {}
+
+
+def downgrade_stale_mature_plots(user_id: int, *, exclude: Any = (),
+                                 now: int | None = None,
+                                 data_source: str = "ocr_synced") -> dict[str, Any]:
+    """Gate 21G：连续漂移时把其余未核验的过期 mature 格统一降级为 unknown。
+
+    用于「连续 2 轮预期 mature 实际 growing/empty」后触发一次干净的整盘重对齐，
+    避免剩余过期 mature 格被逐格空转消耗 30 秒轮次。
+    """
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    if data_source not in DATA_SOURCES:
+        data_source = "ocr_synced"
+    skip: set[int] = set()
+    for item in exclude or ():
+        try:
+            skip.add(int(item))
+        except (TypeError, ValueError):
+            continue
+    ensure_plots(uid)
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT plot_no FROM plot_twin_state WHERE user_id = ? AND is_unlocked = 1"
+            " AND state = 'mature' ORDER BY plot_no", (uid,)).fetchall()
+        targets = [int(row[0]) for row in rows if int(row[0]) not in skip]
+        for number in targets:
+            conn.execute(
+                "UPDATE plot_twin_state SET state = 'unknown', mature_at = NULL,"
+                " planted_at = NULL, data_source = ?, updated_at = ?"
+                " WHERE user_id = ? AND plot_no = ?",
+                (data_source, stamp, uid, number),
+            )
+    return {"plots": targets, "total": len(targets), "excluded": sorted(skip)}
+
+
+def sync_plots_after_legacy(user_id: int, *, observed_maturity_at: Any = None,
+                            now: int | None = None) -> dict[str, Any]:
+    """Gate 21G：经典引擎兜底完成收种后同步地块台账。
+
+    - 有可信未来 ``observed_maturity_at``：全部已解锁格统一写回 growing + 同一成熟时刻；
+    - 否则全部置为 unknown，下一轮由经典视觉观测重新对齐（清除过期 mature 时间戳）。
+    """
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    try:
+        maturity = (float(observed_maturity_at)
+                    if observed_maturity_at is not None else None)
+    except (TypeError, ValueError):
+        maturity = None
+    ensure_plots(uid)
+    if maturity is not None and maturity > stamp:
+        mature_ts = int(round(maturity))
+        with db.tx() as conn:
+            cur = conn.execute(
+                "UPDATE plot_twin_state SET state = 'growing', planted_at = ?, mature_at = ?,"
+                " data_source = 'ocr_synced', last_verified_at = ?, updated_at = ?"
+                " WHERE user_id = ? AND is_unlocked = 1 AND state != 'locked'",
+                (stamp, mature_ts, stamp, stamp, uid),
+            )
+            count = int(cur.rowcount or 0)
+        return {"mode": "growing", "plots_total": count, "mature_at": mature_ts}
+    with db.tx() as conn:
+        cur = conn.execute(
+            "UPDATE plot_twin_state SET state = 'unknown', mature_at = NULL, planted_at = NULL,"
+            " data_source = 'ocr_synced', last_verified_at = ?, updated_at = ?"
+            " WHERE user_id = ? AND is_unlocked = 1 AND state != 'locked'",
+            (stamp, stamp, uid),
+        )
+        count = int(cur.rowcount or 0)
+    return {"mode": "unknown", "plots_total": count, "mature_at": None}
 
 
 def sync_plot_states(user_id: int, items: list[dict[str, Any]], *,
@@ -891,7 +1005,8 @@ def update_crop(crop_code: str, fields: dict[str, Any]) -> dict[str, Any]:
     existing = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
     if existing is None:
         raise FileNotFoundError("作物不存在")
-    allowed = {"grow_minutes", "is_unlocked", "current_tier", "harvested_qty", "stage_tiers"}
+    allowed = {"grow_minutes", "is_unlocked", "current_tier", "harvested_qty", "stage_tiers",
+               "stock_qty", "reserve_min_qty"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"不支持的字段：{', '.join(sorted(unknown))}")
@@ -904,6 +1019,11 @@ def update_crop(crop_code: str, fields: dict[str, Any]) -> dict[str, Any]:
         updates["current_tier"] = _int_range(fields["current_tier"], "当前阶数", 1, 99)
     if "harvested_qty" in fields:
         updates["harvested_qty"] = _int_range(fields["harvested_qty"], "已种棵数", 0, 10**9)
+    if "stock_qty" in fields:
+        updates["stock_qty"] = _int_range(fields["stock_qty"], "实时库存", 0, 10**9)
+    if "reserve_min_qty" in fields:
+        updates["reserve_min_qty"] = _int_range(
+            fields["reserve_min_qty"], "保底数量", 0, 10**9)
     if "stage_tiers" in fields:
         updates["stage_tiers_json"] = json.dumps(
             _normalize_tiers(fields["stage_tiers"]), ensure_ascii=False)

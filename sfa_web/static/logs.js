@@ -9,8 +9,12 @@
   var lastSeq = 0;          // Gate 20D：已渲染的最大日志 seq，严格去重防止整段重复追加
   var paused = false;
   var buffer = [];
+  var lineLimit = 500;      // Gate 21G：日志条数上限（100~5000，默认 500，与后端缓冲 / API 同步）
+  var LINE_PRESETS = [200, 500, 1000, 2000];
+  var savingLimit = false;
   var polling = false;      // Gate 20D：单飞闸门，避免慢响应并发轮询用同一 cursor 重复回放
   var pendingPoll = false;
+  var windowGen = 0;        // Gate 21G：窗口重载代次，作废重载前仍在途的旧响应（防止 cursor 串位）
   var started = false;      // Gate 20D：单实例初始化，防止重复绑定定时器
 
   function $(id) { return document.getElementById(id); }
@@ -26,7 +30,8 @@
     return fetch(path, {
       method: opt.method || 'GET',
       headers: Object.assign({ 'Accept': 'application/json' }, opt.headers || {}),
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      body: opt.body
     }).then(function (r) { return r.json(); });
   }
 
@@ -41,11 +46,102 @@
     host.scrollTop = host.scrollHeight;
   }
 
+  /* Gate 21G：日志条数上限（预设 200/500/1000/2000 或自定义 100~5000） */
+  function normalizeLineLimit(value) {
+    var n = parseInt(value, 10);
+    if (!isFinite(n)) { return 500; }
+    if (n < 100) { n = 100; }
+    if (n > 5000) { n = 5000; }
+    return n;
+  }
+  function syncLimitControls() {
+    var sel = $('logLinesLimit');
+    var custom = $('logLinesLimitCustom');
+    if (sel) {
+      var preset = LINE_PRESETS.indexOf(lineLimit) >= 0;
+      if (preset) {
+        sel.value = String(lineLimit);
+      } else {
+        if (!document.querySelector('#logLinesLimit option[value="custom"]')) {
+          var opt = document.createElement('option');
+          opt.value = 'custom';
+          opt.textContent = '自定义';
+          sel.appendChild(opt);
+        }
+        sel.value = 'custom';
+      }
+    }
+    if (custom) {
+      custom.hidden = !(sel && sel.value === 'custom');
+      if (!custom.hidden) { custom.value = String(lineLimit); }
+    }
+  }
+  function applyLineLimit(value) {
+    var next = normalizeLineLimit(value);
+    lineLimit = next;
+    if (buffer.length > lineLimit) { buffer = buffer.slice(-lineLimit); }
+    syncLimitControls();
+    if (!paused) { paint(); }
+    return lineLimit;
+  }
+  function reloadLogsWindow() {
+    windowGen += 1;
+    buffer = [];
+    cursor = 0;
+    lastSeq = 0;
+    pendingPoll = false;
+    if (!paused) { paint(); }
+    pollLogs();
+  }
+  function saveLineLimit(value) {
+    var next = normalizeLineLimit(value);
+    if (savingLimit) { return; }
+    if (next === lineLimit) { applyLineLimit(next); return; }
+    savingLimit = true;
+    api('/api/v1/settings/user', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ log_lines_limit: next })
+    }).then(function (d) {
+      savingLimit = false;
+      if (!d || !d.ok) {
+        applyLineLimit(lineLimit);
+        toast((d && (d.msg || d.error)) || '条数上限保存失败', 'err');
+        return;
+      }
+      var saved = Number(d.settings && d.settings.log_lines_limit) || next;
+      applyLineLimit(saved);
+      reloadLogsWindow();
+      toast('日志条数上限已设为 ' + lineLimit + ' 条', 'ok');
+    }).catch(function () {
+      savingLimit = false;
+      applyLineLimit(lineLimit);
+      toast('网络异常，条数上限未保存', 'err');
+    });
+  }
+  function loadLineLimit() {
+    api('/api/v1/settings/user').then(function (d) {
+      if (!d || !d.ok || !d.settings) { syncLimitControls(); return; }
+      var saved = normalizeLineLimit(d.settings.log_lines_limit);
+      if (saved !== lineLimit) { applyLineLimit(saved); }
+      syncLimitControls();
+      // Gate 21G：按已保存上限重拉整个日志窗口，消除首次默认 500 请求与设置回填的竞态
+      reloadLogsWindow();
+    }).catch(function () { syncLimitControls(); });
+  }
+
   function pollLogs() {
     if (polling) { pendingPoll = true; return; }
     polling = true;
-    api('/api/v1/logs?cursor=' + cursor).then(function (d) {
+    var gen = windowGen;
+    api('/api/v1/logs?cursor=' + cursor + '&limit=' + lineLimit).then(function (d) {
+      if (gen !== windowGen) { return; }   // 已发起窗口重载：丢弃旧代次响应
       if (!d || !d.ok) { return; }
+      var serverLimit = Number(d.limit) || 0;
+      if (serverLimit > 0 && serverLimit !== lineLimit) {
+        lineLimit = normalizeLineLimit(serverLimit);
+        syncLimitControls();
+      }
       var lines = d.lines || [];
       var fresh = [];
       lines.forEach(function (l) {
@@ -56,7 +152,7 @@
       });
       if (fresh.length) {
         fresh.forEach(function (l) { buffer.push(l); });
-        if (buffer.length > 500) { buffer = buffer.slice(-500); }
+        if (buffer.length > lineLimit) { buffer = buffer.slice(-lineLimit); }
         if (!paused) { paint(); }
       }
       var next = Number(d.cursor) || 0;
@@ -208,6 +304,36 @@
       }
     });
     if ($('btn-log-copy')) { $('btn-log-copy').addEventListener('click', copyAll); }
+    if ($('logLinesLimit')) {
+      $('logLinesLimit').addEventListener('change', function () {
+        var value = this.value;
+        var custom = $('logLinesLimitCustom');
+        if (value === 'custom') {
+          if (custom) {
+            custom.hidden = false;
+            custom.value = String(lineLimit);
+            custom.focus();
+            if (custom.select) { custom.select(); }
+          }
+          return;
+        }
+        if (custom) { custom.hidden = true; }
+        saveLineLimit(Number(value));
+      });
+    }
+    if ($('logLinesLimitCustom')) {
+      var commitCustom = function () {
+        var next = normalizeLineLimit(this.value);
+        this.value = String(next);
+        saveLineLimit(next);
+      };
+      $('logLinesLimitCustom').addEventListener('change', commitCustom);
+      $('logLinesLimitCustom').addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); commitCustom.call(this); }
+      });
+    }
+    syncLimitControls();
+    loadLineLimit();
     pollTask();
     pollLogs();
     setInterval(pollTask, 3000);

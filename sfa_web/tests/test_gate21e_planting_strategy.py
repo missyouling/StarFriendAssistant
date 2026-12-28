@@ -76,10 +76,10 @@ def test_v20_to_v21_migration_idempotent_and_policy_table(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 22
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 23
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]
     assert cols == ["user_id", "mode", "day_start", "day_end", "day_min_minutes",
-                    "custom_plan_json", "updated_at"]
+                    "custom_plan_json", "updated_at", "low_stock_action"]
     check.close()
     policy = planting_policy.get_policy(uid)
     assert policy["mode"] == "single_crop"
@@ -372,17 +372,20 @@ def test_gate21e_web_strategy_panel_and_board_contract(client):
     uid = _insert_user("g21e-web@example.com")
     login = _client_as(client.app, uid)
     html = login.get("/app/farm").text
+    # Gate 21G：移除与上方「种植参数 · 循环作物」重复的「单作物循环」Tab，保留 4 段
     for marker in (
-        'id="strategyCard"', 'id="strategyModeSeg"', 'data-strategy-mode="single_crop"',
+        'id="strategyCard"', 'id="strategyModeSeg"', 'data-strategy-mode="recommended"',
         'data-strategy-mode="day_night"', 'data-strategy-mode="fast_leveling"',
         'data-strategy-mode="custom_blocks"', 'id="strategyDayStart"',
         'id="strategyDayEnd"', 'id="strategyDayMin"', 'id="strategyDayPhase"',
         'id="strategyFastRank"', 'id="strategyBrushBar"', 'id="strategyBoard"',
         'id="strategyFillAll"', 'id="strategyClearPlan"', 'id="strategySave"',
-        "单作物循环", "昼夜分时", "极速冲级", "拼积木配田",
+        "系统推荐方案", "昼夜分时", "极速冲级", "拼积木配田",
         "用当前画笔一键填满", "清空方案",
     ):
         assert marker in html, f"自动种植页缺少策略面板标记 {marker}"
+    assert 'data-strategy-mode="single_crop"' not in html
+    assert "单作物循环" not in html
     assert "samples.js" not in html
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
     for token in (

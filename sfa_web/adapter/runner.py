@@ -29,7 +29,7 @@ from .. import scheduler as scheduler_mod
 from . import core
 from .device import DeviceNotReady
 
-LOG_LINES = 500
+LOG_LINES = 5000  # Gate 21G：会话本地缓冲上限放到最大可配置值，实际条数由 log_ring 按用户设置裁剪
 DEFAULT_HDC_PORT_BASE = 20000
 DEFAULT_ASSETS = "assets"
 IDLE_TIMEOUT = 60.0

@@ -38,6 +38,8 @@ DEFAULTS: dict[str, Any] = {
     "show_manual_nav": True,
     # Gate 17C：界面显示 —— 管理员侧边栏是否显示「邀请码管理」（默认显示；关闭后仍可直连 /app/invites）
     "show_invites_nav": True,
+    # Gate 21G：运行日志条数上限（100~5000，默认 500；后端缓冲 / API / 前端展示三处同步）
+    "log_lines_limit": 500,
 }
 BOOL_KEYS = {
     "keep_alive_audio", "keep_alive_location", "auto_reconnect",
@@ -117,6 +119,17 @@ def _validate(raw: dict[str, Any]) -> dict[str, Any]:
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             raise ValueError("每日汇总时间超出范围（00:00~23:59）")
         cleaned["notify_daily_time"] = f"{hour:02d}:{minute:02d}"
+    if "log_lines_limit" in raw and raw["log_lines_limit"] is not None:
+        value = raw["log_lines_limit"]
+        if isinstance(value, bool):
+            raise ValueError("日志条数上限必须是 100~5000 的整数")
+        try:
+            number = int(str(value).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("日志条数上限必须是 100~5000 的整数") from exc
+        if not 100 <= number <= 5000:
+            raise ValueError("日志条数上限必须在 100~5000 之间")
+        cleaned["log_lines_limit"] = number
     if "notify_offline_seconds" in raw and raw["notify_offline_seconds"] is not None:
         value = raw["notify_offline_seconds"]
         if isinstance(value, str) and value.strip() == "":

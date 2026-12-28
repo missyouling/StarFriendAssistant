@@ -16,12 +16,15 @@ from ..farm_core import planting_strategy
 PLANTING_MODES = planting_strategy.PLANTING_MODES
 MODE_LABELS = planting_strategy.MODE_LABELS
 DAY_MIN_MINUTES_CHOICES = planting_strategy.DAY_MIN_MINUTES_CHOICES
+LOW_STOCK_ACTIONS = planting_strategy.LOW_STOCK_ACTIONS
+LOW_STOCK_LABELS = planting_strategy.LOW_STOCK_LABELS
 DEFAULT_POLICY = {
     "mode": "single_crop",
     "day_start": planting_strategy.DEFAULT_DAY_START,
     "day_end": planting_strategy.DEFAULT_DAY_END,
     "day_min_minutes": planting_strategy.DEFAULT_DAY_MIN_MINUTES,
     "custom_plan": {},
+    "low_stock_action": planting_strategy.DEFAULT_LOW_STOCK_ACTION,
 }
 
 
@@ -71,6 +74,7 @@ def _policy_dict(row: dict[str, Any]) -> dict[str, Any]:
     if day_min not in DAY_MIN_MINUTES_CHOICES:
         day_min = 120
     plan = _safe_plan(row.get("custom_plan_json"))
+    low_action = planting_strategy.normalize_low_stock_action(row.get("low_stock_action"))
     return {
         "user_id": int(row["user_id"]),
         "mode": mode,
@@ -80,6 +84,8 @@ def _policy_dict(row: dict[str, Any]) -> dict[str, Any]:
         "day_min_minutes": day_min,
         "custom_plan": plan,
         "custom_plan_json": json.dumps(plan, ensure_ascii=False),
+        "low_stock_action": low_action,
+        "low_stock_label": LOW_STOCK_LABELS.get(low_action, low_action),
         "updated_at": int(row.get("updated_at") or 0),
     }
 
@@ -99,7 +105,8 @@ def get_policy(user_id: int) -> dict[str, Any]:
         return _policy_dict({
             "user_id": uid, "mode": "single_crop", "day_start": "08:30",
             "day_end": "22:00", "day_min_minutes": 120,
-            "custom_plan_json": "{}", "updated_at": 0,
+            "custom_plan_json": "{}", "low_stock_action": "plant_first",
+            "updated_at": 0,
         })
     return _policy_dict(row)
 
@@ -150,7 +157,7 @@ def _merge_policy(current: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
     if not isinstance(fields, dict):
         raise ValueError("策略配置必须是对象")
     allowed = {"mode", "day_start", "day_end", "day_min_minutes",
-               "custom_plan", "custom_plan_json"}
+               "custom_plan", "custom_plan_json", "low_stock_action"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"不支持的策略字段：{', '.join(sorted(unknown))}")
@@ -161,8 +168,15 @@ def _merge_policy(current: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
         "day_end": str(current.get("day_end") or "22:00"),
         "day_min_minutes": int(current.get("day_min_minutes") or 120),
         "custom_plan": dict(current.get("custom_plan") or {}),
+        "low_stock_action": planting_strategy.normalize_low_stock_action(
+            current.get("low_stock_action")),
         "updated_at": int(current.get("updated_at") or 0),
     }
+    if "low_stock_action" in fields:
+        raw_action = str(fields.get("low_stock_action") or "").strip().lower()
+        if raw_action not in LOW_STOCK_ACTIONS:
+            raise ValueError(f"低库存处理方式只能是 {' / '.join(LOW_STOCK_ACTIONS)}")
+        merged["low_stock_action"] = raw_action
     if "mode" in fields:
         mode = str(fields["mode"] or "").strip()
         if mode not in PLANTING_MODES:
@@ -196,17 +210,20 @@ def update_policy(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
     current = get_policy(uid)
     merged = _merge_policy(current, fields)
     changed_keys = [key for key in ("mode", "day_start", "day_end",
-                                    "day_min_minutes", "custom_plan")
+                                    "day_min_minutes", "custom_plan",
+                                    "low_stock_action")
                     if merged[key] != current.get(key)]
     if not changed_keys:
         return get_policy(uid)
     now = _now()
     db.ex(
         "UPDATE user_planting_policy SET mode=?, day_start=?, day_end=?,"
-        " day_min_minutes=?, custom_plan_json=?, updated_at=? WHERE user_id=?",
+        " day_min_minutes=?, custom_plan_json=?, low_stock_action=?, updated_at=?"
+        " WHERE user_id=?",
         (merged["mode"], merged["day_start"], merged["day_end"],
          int(merged["day_min_minutes"]),
-         json.dumps(merged["custom_plan"], ensure_ascii=False), now, uid),
+         json.dumps(merged["custom_plan"], ensure_ascii=False),
+         merged["low_stock_action"], now, uid),
     )
     return get_policy(uid)
 
@@ -216,7 +233,8 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
     _require_user(user_id)
     if not isinstance(fields, dict):
         raise ValueError("作物进度校准参数必须是对象")
-    unknown = set(fields) - {"crop_code", "current_tier", "harvested_qty"}
+    unknown = set(fields) - {"crop_code", "current_tier", "harvested_qty",
+                             "stock_qty", "reserve_min_qty"}
     if unknown:
         raise ValueError(f"不支持的进度字段：{', '.join(sorted(unknown))}")
     code = str(fields.get("crop_code") or "").strip().upper()
@@ -259,13 +277,25 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
         if not 0 <= qty <= 10_000_000:
             raise ValueError("已培育朵数必须在 0~10000000 之间")
         updates["harvested_qty"] = qty
+    if "stock_qty" in fields:
+        stock = _as_int(fields.get("stock_qty"), "实时库存")
+        if not 0 <= stock <= 10_000_000:
+            raise ValueError("实时库存必须在 0~10000000 之间")
+        updates["stock_qty"] = stock
+    if "reserve_min_qty" in fields:
+        reserve = _as_int(fields.get("reserve_min_qty"), "保底数量")
+        if not 0 <= reserve <= 10_000_000:
+            raise ValueError("保底数量必须在 0~10000000 之间")
+        updates["reserve_min_qty"] = reserve
     if not updates:
-        raise ValueError("至少需要提供 current_tier 或 harvested_qty")
+        raise ValueError("至少需要提供 current_tier / harvested_qty / stock_qty / reserve_min_qty")
     db.ex(
-        "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?, updated_at = ?"
-        " WHERE crop_code = ?",
+        "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?, stock_qty = ?,"
+        " reserve_min_qty = ?, updated_at = ? WHERE crop_code = ?",
         (updates.get("current_tier", int(row.get("current_tier") or 1)),
          updates.get("harvested_qty", int(row.get("harvested_qty") or 0)),
+         updates.get("stock_qty", int(row.get("stock_qty") or 0)),
+         updates.get("reserve_min_qty", int(row.get("reserve_min_qty") or 0)),
          _now(), code),
     )
     updated = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,)) or {}
@@ -276,6 +306,8 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
         "is_unlocked": bool(int(updated.get("is_unlocked") or 0)),
         "current_tier": int(updated.get("current_tier") or 1),
         "harvested_qty": int(updated.get("harvested_qty") or 0),
+        "stock_qty": int(updated.get("stock_qty") or 0),
+        "reserve_min_qty": int(updated.get("reserve_min_qty") or 0),
         "max_tier": max_tier,
         "updated_at": int(updated.get("updated_at") or 0),
     }
@@ -284,7 +316,8 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
 def crop_strategy_catalog() -> list[dict[str, Any]]:
     rows = db.q(
         "SELECT crop_code, name, grow_minutes, planet, unlock_method, is_unlocked,"
-        " current_tier, harvested_qty, stage_tiers_json, sort_order"
+        " current_tier, harvested_qty, stage_tiers_json, sort_order,"
+        " stock_qty, reserve_min_qty"
         " FROM crop_catalog ORDER BY sort_order, crop_code")
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -301,6 +334,8 @@ def crop_strategy_catalog() -> list[dict[str, Any]]:
             "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
             "current_tier": int(row.get("current_tier") or 1),
             "harvested_qty": int(row.get("harvested_qty") or 0),
+            "stock_qty": int(row.get("stock_qty") or 0),
+            "reserve_min_qty": int(row.get("reserve_min_qty") or 0),
             "stage_tiers": tiers if isinstance(tiers, list) else [],
             "sort_order": int(row.get("sort_order") or 0),
         })
@@ -381,6 +416,8 @@ def _available_crops(crops: list[dict[str, Any]], unlocked_plots: int) -> list[d
             "total_minutes": gap["total_minutes"],
             "tier_need_qty": gap["tier_need_qty"],
             "tier_count": gap["tier_count"],
+            "stock_qty": int(crop.get("stock_qty") or 0),
+            "reserve_min_qty": int(crop.get("reserve_min_qty") or 0),
         })
     return available
 
@@ -477,6 +514,14 @@ def policy_state(user_id: int, *, now: Any = None,
                    "planet": crop.get("planet") or "", "is_unlocked": crop["is_unlocked"]}
             for code, crop in crop_by_code.items()
         },
+        "low_stock_action": policy.get("low_stock_action") or "plant_first",
+        "low_stock_label": LOW_STOCK_LABELS.get(
+            policy.get("low_stock_action") or "plant_first", ""),
+        "low_stock_targets": planting_strategy.low_stock_targets(crops),
+        "low_stock_actions": [
+            {"value": value, "label": LOW_STOCK_LABELS[value]}
+            for value in LOW_STOCK_ACTIONS
+        ],
         "modes": [{"value": mode, "label": MODE_LABELS[mode]} for mode in PLANTING_MODES],
         "day_min_choices": list(DAY_MIN_MINUTES_CHOICES),
         "timezone": "Asia/Shanghai",

@@ -1684,6 +1684,15 @@ class GardenOrders:
             rec = digital_twin.upsert_order_slot(uid, slot_no, {
                 'status': 'refreshing', 'ready_at': ready_at,
                 'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
+            # Gate 21G：订单提交成功扣减库存预留钩子（异常隔离，不影响提交结果）
+            try:
+                hook = digital_twin.on_order_submitted(uid, slot_no)
+                if int((hook or {}).get('deducted') or 0) > 0:
+                    self.runner.log(
+                        f"订单槽位 {slot_no}：已扣减 {hook.get('crop_code')} 实时库存 1"
+                        f"（剩余 {hook.get('stock_qty')}）。")
+            except Exception:  # noqa: BLE001
+                pass
             clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
             self.runner.log(
                 f'订单槽位 {slot_no}：刷新中，倒计时 {text}（{seconds} 秒），预计 {clock} 到期。')
@@ -1751,6 +1760,15 @@ class GardenOrders:
             rec = digital_twin.upsert_order_slot(uid, slot_no, {
                 'status': 'refreshing', 'ready_at': ready_at,
                 'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
+            # Gate 21G：订单提交成功扣减库存预留钩子（异常隔离，不影响提交结果）
+            try:
+                hook = digital_twin.on_order_submitted(uid, slot_no)
+                if int((hook or {}).get('deducted') or 0) > 0:
+                    self.runner.log(
+                        f"订单槽位 {slot_no}：已扣减 {hook.get('crop_code')} 实时库存 1"
+                        f"（剩余 {hook.get('stock_qty')}）。")
+            except Exception:  # noqa: BLE001
+                pass
             clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
             self.runner.log(
                 f'订单槽位 {slot_no}：提交成功后回读到新倒计时 {text}，下次到期 {clock}。')

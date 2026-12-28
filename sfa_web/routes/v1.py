@@ -735,9 +735,18 @@ async def task_restart(request: Request):
 # ---------------------------------------------------------------- 日志
 
 @router.get("/logs")
-async def logs(request: Request, cursor: int = 0, limit: int = 200):
+async def logs(request: Request, cursor: int = 0, limit: int | None = None):
+    """Gate 21G：日志查询上限跟随用户设置的日志条数上限（默认 500，范围 100~5000）。"""
+    from .. import log_ring
+
     user = deps.actor_user(request)
-    payload = _tasks(request).logs(user["id"], cursor, max(1, min(limit, 500)))
+    cap = log_ring.log_lines_limit_for(user["id"])
+    try:
+        wanted = int(limit) if limit is not None else cap
+    except (TypeError, ValueError):
+        wanted = cap
+    payload = _tasks(request).logs(user["id"], cursor, max(1, min(wanted, cap)))
+    payload["limit"] = cap
     return ok(**payload)
 
 

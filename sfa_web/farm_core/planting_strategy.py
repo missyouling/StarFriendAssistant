@@ -39,6 +39,13 @@ DEFAULT_DAY_END = "22:00"
 DEFAULT_DAY_MIN_MINUTES = 120
 LONG_CYCLE_MIN_MINUTES = 180
 DEFAULT_UNLOCKED_PLOTS = 20
+LOW_STOCK_ACTIONS = ("plant_first", "friend_harvest_first", "none")
+LOW_STOCK_LABELS = {
+    "plant_first": "优先补种",
+    "friend_harvest_first": "优先采集好友",
+    "none": "仅提醒",
+}
+DEFAULT_LOW_STOCK_ACTION = "plant_first"
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,9 @@ class StrategyDecision:
     empty_plot_nos: tuple[int, ...] = ()
     in_flight: dict[str, int] = field(default_factory=dict)
     allocated_counts: dict[str, int] = field(default_factory=dict)
+    low_stock_action: str = DEFAULT_LOW_STOCK_ACTION
+    low_stock_targets: tuple[dict[str, Any], ...] = ()
+    reserve_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _truthy(value: Any, default: bool = False) -> bool:
@@ -381,12 +391,14 @@ def _allocate_fast(empty_nos: list[int], pool_codes: list[str],
         order.append(code)
 
     if remaining_slots:
-        pool_set = set(pool_codes)
+        # Gate 21G：兜底补满优先未满阶作物，已满阶仅在全部满阶时作为默认兜底
+        non_maxed_pool = [code for code in pool_codes if not gaps[code]["is_maxed"]]
+        fill_candidates = non_maxed_pool or list(pool_codes)
         fill_code = ""
-        if fallback_code and fallback_code in pool_set:
+        if fallback_code and fallback_code in fill_candidates:
             fill_code = fallback_code
-        elif pool_codes:
-            fill_code = min(pool_codes,
+        elif fill_candidates:
+            fill_code = min(fill_candidates,
                             key=lambda code: (int(crops[code].get("grow_minutes") or 0), code))
         elif fallback_code:
             fill_code = fallback_code
@@ -425,9 +437,70 @@ def _fast_parts(order: list[str], counts: dict[str, int],
     return parts
 
 
+def normalize_low_stock_action(value: Any) -> str:
+    """规范化低库存处理方式（非法值回退 plant_first）。"""
+    text = str(value if value is not None else "").strip().lower()
+    return text if text in LOW_STOCK_ACTIONS else DEFAULT_LOW_STOCK_ACTION
+
+
+def low_stock_targets(crops: Any, *, only_unlocked: bool = True) -> list[dict[str, Any]]:
+    """Gate 21G：库存低于保底数量的作物清单（按缺口降序，缺口 = 保底 - 当前库存）。"""
+    targets: list[dict[str, Any]] = []
+    normalized = _normalize_crops(crops)
+    for code in sorted(normalized):
+        crop = normalized[code]
+        if only_unlocked and not crop.get("is_unlocked"):
+            continue
+        try:
+            reserve = max(0, int(crop.get("reserve_min_qty") or 0))
+            stock = max(0, int(crop.get("stock_qty") or 0))
+        except (TypeError, ValueError):
+            continue
+        if reserve <= 0 or stock >= reserve:
+            continue
+        targets.append({
+            "crop_code": code,
+            "name": str(crop.get("name") or code),
+            "stock_qty": stock,
+            "reserve_min_qty": reserve,
+            "gap": reserve - stock,
+            "grow_minutes": int(crop.get("grow_minutes") or 0),
+        })
+    targets.sort(key=lambda item: (-int(item["gap"]), str(item["crop_code"])))
+    return targets
+
+
+def _allocate_reserve_plots(empty_nos: list[int], targets: list[dict[str, Any]]
+                            ) -> tuple[dict[int, str], dict[str, int], list[int]]:
+    """按保底缺口把最前面的空地优先分给低库存作物（每格预计收获 1 朵）。"""
+    plan: dict[int, str] = {}
+    counts: dict[str, int] = {}
+    slots = list(empty_nos)
+    for target in targets:
+        if not slots:
+            break
+        code = str(target.get("crop_code") or "")
+        gap = int(target.get("gap") or 0)
+        if not code or gap <= 0:
+            continue
+        take = min(gap, len(slots))
+        for number in slots[:take]:
+            plan[number] = code
+        slots = slots[take:]
+        counts[code] = counts.get(code, 0) + take
+    return plan, counts, slots
+
+
+
 def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: Any,
                           fallback_crop_code: str, now_dt: Any) -> StrategyDecision:
-    """按策略模式为可补种空地块生成作物分配计划（纯函数）。"""
+    """按策略模式为可补种空地块生成作物分配计划（纯函数）。
+
+    Gate 21G：
+      · 已满阶作物不参与极速升阶 / 昼夜冲级（仅在全部作物满阶时按默认兜底）；
+      · low_stock_action == 'plant_first' 且存在低库存作物时，优先按缺口把最前面的空地
+        分给保底作物（即使该作物已满阶），补足后剩余空地自动回归用户原策略。
+    """
     data = dict(policy or {})
     mode = str(data.get("mode") or "single_crop").strip()
     if mode not in PLANTING_MODES:
@@ -441,24 +514,55 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
     gaps: dict[str, dict[str, Any]] = {}
     for code in all_codes:
         gaps[code] = next_tier_gap(crop_map[code], unlocked_count)
+    low_action = normalize_low_stock_action(data.get("low_stock_action"))
+    targets = low_stock_targets(crop_map)
+    reserve_plan: dict[int, str] = {}
+    reserve_counts: dict[str, int] = {}
+    work_empty = list(empty_nos)
+    if low_action == "plant_first" and targets and empty_nos:
+        reserve_plan, reserve_counts, work_empty = _allocate_reserve_plots(empty_nos, targets)
+
+    def _merge_plan(plan: dict[int, str], counts: dict[str, int]
+                    ) -> tuple[dict[int, str], dict[str, int]]:
+        merged = dict(reserve_plan)
+        merged.update(plan)
+        merged_counts = dict(reserve_counts)
+        for code, qty in counts.items():
+            merged_counts[code] = merged_counts.get(code, 0) + int(qty)
+        ordered = {number: merged[number] for number in sorted(merged)}
+        return ordered, merged_counts
+
+    def _with_reserve(summary: str) -> str:
+        if not reserve_counts:
+            return summary
+        detail = " + ".join(f"{qty} 格 {_crop_name(crop_map, code)}"
+                            for code, qty in sorted(reserve_counts.items()))
+        return f"低库存保底补种：{detail}；{summary}"
+
+    def _make(plan: dict[int, str], counts: dict[str, int], *, summary: str,
+              phase: str, **kwargs: Any) -> StrategyDecision:
+        merged_plan, merged_counts = _merge_plan(plan, counts)
+        return StrategyDecision(
+            plot_crop_plan=merged_plan, active_phase=phase,
+            summary_text=_with_reserve(summary), mode=mode,
+            fallback_crop_code=fallback, empty_plot_nos=tuple(empty_nos),
+            in_flight=in_flight, allocated_counts=merged_counts,
+            low_stock_action=low_action, low_stock_targets=tuple(targets),
+            reserve_counts=reserve_counts, **kwargs)
 
     if mode == "single_crop":
-        plan = {plot_no: fallback for plot_no in empty_nos}
-        summary = (f"单作物循环：{len(empty_nos)} 格 "
+        plan = {plot_no: fallback for plot_no in work_empty}
+        summary = (f"单作物循环：{len(work_empty)} 格 "
                    f"{_crop_name(crop_map, fallback) if fallback else '未选择作物'}")
-        return StrategyDecision(
-            plot_crop_plan=plan, active_phase="single", summary_text=summary,
-            mode=mode, fallback_crop_code=fallback,
-            empty_plot_nos=tuple(empty_nos), in_flight=in_flight,
-            allocated_counts={fallback: len(empty_nos)} if fallback and empty_nos else {},
-        )
+        counts = {fallback: len(work_empty)} if fallback and work_empty else {}
+        return _make(plan, counts, summary=summary, phase="single")
 
     if mode == "custom_blocks":
         custom = _normalize_custom_plan(data)
         plan: dict[int, str] = {}
         counts: dict[str, int] = {}
         known_codes = set(all_codes)
-        for plot_no in empty_nos:
+        for plot_no in work_empty:
             code = custom.get(plot_no) or fallback
             code = str(code or "").strip().upper()
             if code not in known_codes:
@@ -472,35 +576,27 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
             summary = f"拼积木配田：{detail}（{len(counts)} 种花混搭）"
         else:
             summary = "拼积木配田：当前无空地待补种"
-        return StrategyDecision(
-            plot_crop_plan=plan, active_phase="custom", summary_text=summary,
-            mode=mode, fallback_crop_code=fallback,
-            empty_plot_nos=tuple(empty_nos), in_flight=in_flight,
-            allocated_counts=counts,
-        )
+        return _make(plan, counts, summary=summary, phase="custom")
 
     if mode == "fast_leveling":
         plan, order, counts, ranked = _allocate_fast(
-            empty_nos, unlocked_pool, crop_map, gaps, in_flight, fallback)
+            work_empty, unlocked_pool, crop_map, gaps, in_flight, fallback)
         has_eligible = any(
             not gaps[code]["is_maxed"] and int(gaps[code]["remaining_qty"]) > 0
             for code in unlocked_pool)
-        if order and not has_eligible and empty_nos:
+        if order and not has_eligible and work_empty:
             summary = "极速冲级（全部满阶兜底）：" + " + ".join(
                 _fast_parts(order, counts, crop_map, gaps, annotate_gap=False))
         elif order:
             summary = "极速冲级：" + " + ".join(
                 _fast_parts(order, counts, crop_map, gaps, annotate_gap=True))
-        elif empty_nos:
+        elif work_empty:
             summary = "极速冲级：已全部满阶，按兜底作物分配"
         else:
             summary = "极速冲级：当前无空地待补种"
-        return StrategyDecision(
-            plot_crop_plan=plan, active_phase="fast", summary_text=summary,
-            mode=mode, ranked_crops=tuple(ranked), is_daytime=False,
-            fallback_crop_code=fallback, empty_plot_nos=tuple(empty_nos),
-            in_flight=in_flight, allocated_counts=counts,
-        )
+        ranked_out = [entry for entry in ranked if not entry["is_maxed"]] or list(ranked)
+        return _make(plan, counts, summary=summary, phase="fast",
+                     ranked_crops=tuple(ranked_out), is_daytime=False)
 
     if mode == "long_cycle":
         long_pool = [code for code in unlocked_pool
@@ -516,22 +612,17 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
                 code))[0]
         if not best_code:
             best_code = fallback
-        plan = {plot_no: best_code for plot_no in empty_nos} if best_code else {}
-        counts = {best_code: len(empty_nos)} if best_code and empty_nos else {}
+        plan = {plot_no: best_code for plot_no in work_empty} if best_code else {}
+        counts = {best_code: len(work_empty)} if best_code and work_empty else {}
         best_grow = int((crop_map.get(best_code) or {}).get("grow_minutes") or 0)
         wakeups = _wakeups_per_day(best_grow)
         best_name = _crop_name(crop_map, best_code)
-        if empty_nos:
-            summary = (f"长效省电：{len(empty_nos)} 格 {best_name}"
+        if work_empty:
+            summary = (f"长效省电：{len(work_empty)} 格 {best_name}"
                        f"（{best_grow} 分钟/轮，单日约 {wakeups} 次唤醒）")
         else:
             summary = f"长效省电：当前无空地待补种（主种 {best_name}）"
-        return StrategyDecision(
-            plot_crop_plan=plan, active_phase="long", summary_text=summary,
-            mode=mode, fallback_crop_code=fallback,
-            empty_plot_nos=tuple(empty_nos), in_flight=in_flight,
-            allocated_counts=counts,
-        )
+        return _make(plan, counts, summary=summary, phase="long")
 
     # day_night
     now = coerce_now_dt(now_dt)
@@ -546,34 +637,36 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
             longest = max(int(crop_map[code]["grow_minutes"]) for code in unlocked_pool)
             pool = sorted(code for code in unlocked_pool
                           if int(crop_map[code]["grow_minutes"]) == longest)
+        # Gate 21G：已满阶作物不参与昼夜冲级；若白天池全满阶则改用最长的未满阶作物
+        non_maxed_day = [code for code in pool if not gaps[code]["is_maxed"]]
+        if not non_maxed_day:
+            non_maxed_all = [code for code in unlocked_pool if not gaps[code]["is_maxed"]]
+            if non_maxed_all:
+                longest_nm = max(int(crop_map[code]["grow_minutes"]) for code in non_maxed_all)
+                pool = sorted(code for code in non_maxed_all
+                              if int(crop_map[code]["grow_minutes"]) == longest_nm)
         plan, order, counts, ranked = _allocate_fast(
-            empty_nos, pool, crop_map, gaps, in_flight, fallback)
+            work_empty, pool, crop_map, gaps, in_flight, fallback)
         parts = _fast_parts(order, counts, crop_map, gaps, annotate_gap=False)
         if parts:
             summary = f"白天防打扰（≥{day_minutes}分）：分配 " + " + ".join(parts)
         else:
             summary = f"白天防打扰（≥{day_minutes}分）：当前无空地待补种"
-        return StrategyDecision(
-            plot_crop_plan=plan, active_phase="day", summary_text=summary,
-            mode=mode, ranked_crops=tuple(ranked), is_daytime=True,
-            fallback_crop_code=fallback, empty_plot_nos=tuple(empty_nos),
-            in_flight=in_flight, allocated_counts=counts,
-        )
+        ranked_out = [entry for entry in ranked if not entry["is_maxed"]] or list(ranked)
+        return _make(plan, counts, summary=summary, phase="day",
+                     ranked_crops=tuple(ranked_out), is_daytime=True)
     plan, order, counts, ranked = _allocate_fast(
-        empty_nos, unlocked_pool, crop_map, gaps, in_flight, fallback)
+        work_empty, unlocked_pool, crop_map, gaps, in_flight, fallback)
     if order:
         summary = "夜间极速冲级：" + " + ".join(
             _fast_parts(order, counts, crop_map, gaps, annotate_gap=True))
-    elif empty_nos:
+    elif work_empty:
         summary = "夜间极速冲级：已全部满阶，按兜底作物分配"
     else:
         summary = "夜间极速冲级：当前无空地待补种"
-    return StrategyDecision(
-        plot_crop_plan=plan, active_phase="night", summary_text=summary,
-        mode=mode, ranked_crops=tuple(ranked), is_daytime=False,
-        fallback_crop_code=fallback, empty_plot_nos=tuple(empty_nos),
-        in_flight=in_flight, allocated_counts=counts,
-    )
+    ranked_out = [entry for entry in ranked if not entry["is_maxed"]] or list(ranked)
+    return _make(plan, counts, summary=summary, phase="night",
+                 ranked_crops=tuple(ranked_out), is_daytime=False)
 
 
 # ================================================================ Gate 21F：3 套系统推荐方案
@@ -604,6 +697,24 @@ class RecommendedPlan:
     bullets: tuple[str, ...] = ()
     plan: dict[str, str] = field(default_factory=dict)
     policy_patch: dict[str, Any] = field(default_factory=dict)
+    # Gate 21G：昼夜平衡方案分别记录白天 / 夜间作物的阶数缺口，消除 KPI 归属歧义
+    day_crop_code: str = ""
+    day_crop_name: str = ""
+    day_grow_minutes: int = 0
+    day_tier_from: int = 0
+    day_tier_to: int = 0
+    day_remaining_qty: int = 0
+    day_rounds: int = 0
+    day_total_minutes: int = 0
+    night_crop_code: str = ""
+    night_crop_name: str = ""
+    night_grow_minutes: int = 0
+    night_tier_from: int = 0
+    night_tier_to: int = 0
+    night_remaining_qty: int = 0
+    night_rounds: int = 0
+    night_total_minutes: int = 0
+    night_exp_reward: int = 0
 
 
 def humanize_minutes(minutes: Any) -> str:
@@ -689,11 +800,21 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         return plans
 
     # ---------- 方案 1：极速升阶最优解 ----------
-    primary = eligible[0] if eligible else ranked[0]
+    # Gate 21G：已满阶作物绝不参与系统推荐升阶（仅在全部满阶时作为兜底展示）
+    non_maxed_ranked = [entry for entry in ranked if not entry["is_maxed"]]
+    primary = eligible[0] if eligible else (
+        non_maxed_ranked[0] if non_maxed_ranked else ranked[0])
     primary_code = primary["crop_code"]
     primary_gap = gaps[primary_code]
     primary_crop = crop_map[primary_code]
-    secondary = eligible[1] if len(eligible) > 1 else None
+    if len(eligible) > 1:
+        secondary = eligible[1]
+    elif len(non_maxed_ranked) > 1 and non_maxed_ranked[0]["crop_code"] == primary_code:
+        secondary = non_maxed_ranked[1]
+    else:
+        secondary = None
+    if secondary is not None and secondary["crop_code"] == primary_code:
+        secondary = None
     p_remaining = int(primary_gap["remaining_qty"])
     p_rounds = int(primary_gap["rounds"])
     p_total = int(primary_gap["total_minutes"])
@@ -772,14 +893,41 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         longest = max(int(crop_map[code]["grow_minutes"]) for code in unlocked_pool)
         day_pool = sorted(code for code in unlocked_pool
                           if int(crop_map[code]["grow_minutes"]) == longest)
+    # Gate 21G：白天池已满阶作物不参与冲级；若全满阶则改用最长的未满阶已解锁作物
+    non_maxed_day_pool = [code for code in day_pool if not gaps[code]["is_maxed"]]
+    if not non_maxed_day_pool:
+        non_maxed_unlocked = [code for code in unlocked_pool if not gaps[code]["is_maxed"]]
+        if non_maxed_unlocked:
+            longest_nm = max(int(crop_map[code]["grow_minutes"]) for code in non_maxed_unlocked)
+            day_pool = sorted(code for code in non_maxed_unlocked
+                              if int(crop_map[code]["grow_minutes"]) == longest_nm)
+        elif day_pool:
+            day_pool = []      # 全部满阶时白天池交由兜底逻辑处理，不把满阶列为冲级推荐
     day_ranked = _ranked_entries(day_pool, crop_map, gaps, in_flight) if day_pool else []
-    day_eligible = [entry for entry in day_ranked
-                    if not entry["is_maxed"] and int(entry["remaining_qty"]) > 0]
-    day_primary = (day_eligible[0] if day_eligible
-                   else (day_ranked[0] if day_ranked else primary))
+    day_non_maxed = [entry for entry in day_ranked if not entry["is_maxed"]]
+    day_eligible = [entry for entry in day_non_maxed
+                    if int(entry["remaining_qty"]) > 0]
+    if day_eligible:
+        day_primary = day_eligible[0]
+    elif day_non_maxed:
+        day_primary = day_non_maxed[0]
+    elif day_ranked:
+        day_primary = day_ranked[0]
+    else:
+        day_primary = primary
     day_code = day_primary["crop_code"]
+    day_gap = gaps[day_code]
+    if day_gap["is_maxed"] and non_maxed_ranked:
+        # 防止满阶作物作为白天推荐：回退到最优未满阶作物
+        day_code = primary_code
+        day_gap = gaps[day_code]
     day_name = str(crop_map[day_code]["name"])
     day_grow = int(crop_map[day_code]["grow_minutes"] or 0)
+    day_from = int(day_gap["current_tier"])
+    day_to = int(day_gap["next_tier"])
+    day_remaining = int(day_gap["remaining_qty"])
+    day_rounds = int(day_gap["rounds"])
+    day_total = int(day_gap["total_minutes"])
     day_wakeups = max(1, window // day_grow) if day_grow > 0 and window > 0 else 0
     night_code = primary_code
     night_name = p_name
@@ -792,14 +940,20 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         night_days = 0.0
     else:
         night_days = round(p_rounds, 1) if p_rounds else 0.0
+    if day_gap["is_maxed"]:
+        day_status = f"{day_name} 已满阶"
+    else:
+        day_status = f"{day_name} {day_from}阶→{day_to}阶 · 差 {day_remaining} 朵"
+    if primary_gap["is_maxed"]:
+        night_status = f"{night_name} 已满阶"
+    else:
+        night_status = f"{night_name} {p_from}阶→{p_to}阶 · 差 {p_remaining} 朵"
     day_bullets = [
-        f"白天（{day_start}~{day_end}）主种 {day_name}（{day_grow} 分钟/轮，"
-        f"≥{day_min} 分钟），预计仅需约 {day_wakeups} 次唤醒",
-        f"夜间主种 {night_name}（{night_grow} 分钟/轮），每晚约 {per_night} 朵",
+        f"白天：{day_status}（{day_grow} 分钟/轮，约 {day_wakeups} 次唤醒）",
+        f"夜间：{night_status}（{night_grow} 分钟/轮，每晚约 {per_night} 朵）",
     ]
     if not primary_gap["is_maxed"]:
-        day_bullets.append(
-            f"夜间冲级：还差 {p_remaining} 朵升 {p_to} 阶，预计约 {night_days:g} 天完成")
+        day_bullets.append(f"夜间冲级：约 {night_days:g} 天完成升阶")
     if p_exp > 0:
         day_bullets.append(f"预计升阶奖励经验 +{p_exp}")
     day_summary = (
@@ -820,6 +974,14 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         plan=_plan_fill(unlocked_nos, day_code),
         policy_patch={"mode": "day_night", "day_start": day_start,
                       "day_end": day_end, "day_min_minutes": day_min},
+        day_crop_code=day_code, day_crop_name=day_name, day_grow_minutes=day_grow,
+        day_tier_from=day_from, day_tier_to=day_to, day_remaining_qty=day_remaining,
+        day_rounds=day_rounds, day_total_minutes=day_total,
+        night_crop_code=night_code, night_crop_name=night_name,
+        night_grow_minutes=night_grow,
+        night_tier_from=p_from, night_tier_to=p_to,
+        night_remaining_qty=p_remaining, night_rounds=p_rounds,
+        night_total_minutes=p_total, night_exp_reward=p_exp,
     ))
 
     # ---------- 方案 3：长效省电冲高阶 ----------

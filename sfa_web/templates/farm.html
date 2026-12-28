@@ -129,8 +129,6 @@
         <button class="strategy-seg-btn on" type="button" role="tab" aria-selected="true"
                 data-strategy-mode="recommended" id="strategyModeRecommended">系统推荐方案</button>
         <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
-                data-strategy-mode="single_crop" id="strategyModeSingle">单作物循环</button>
-        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
                 data-strategy-mode="day_night" id="strategyModeDay">昼夜分时</button>
         <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
                 data-strategy-mode="fast_leveling" id="strategyModeFast">极速冲级</button>
@@ -138,19 +136,28 @@
                 data-strategy-mode="custom_blocks" id="strategyModeCustom">拼积木配田</button>
       </div>
       <p class="hint strategy-summary" id="strategySummary" role="status" aria-live="polite">正在读取种植策略…</p>
+      <p class="strategy-lowstock-banner" id="strategyLowStockBanner" role="status" aria-live="polite" hidden></p>
 
       <div class="strategy-pane" id="strategyPaneRecommended">
         <div class="strategy-plans" id="strategyPlans" role="list" aria-label="系统推荐种植方案"></div>
         <details class="strategy-progress" id="strategyProgressBox">
-          <summary>作物进度校准（当前阶数 / 已培育朵数）</summary>
-          <p class="hint strategy-note">按游戏内图鉴校准后，推荐方案的「还差 N 朵 / 预计耗时」会实时重算。</p>
+          <summary>作物进度与库存保底校准（阶数 / 已培育朵数 / 实时库存 / 保底数量）</summary>
+          <p class="hint strategy-note">按游戏内图鉴校准后，推荐方案的「还差 N 朵 / 预计耗时」会实时重算；库存低于保底时按下方处理方式自动补种或输出好友采集清单。</p>
+          <div class="strategy-lowstock-bar">
+            <span class="strategy-lowstock-label">低于保底处理方式</span>
+            <div class="strategy-lowstock-seg" id="strategyLowStockSeg" role="tablist" aria-label="低于保底处理方式">
+              <button class="strategy-lowstock-btn on" type="button" role="tab" aria-selected="true"
+                      data-low-stock-action="plant_first">优先补种</button>
+              <button class="strategy-lowstock-btn" type="button" role="tab" aria-selected="false"
+                      data-low-stock-action="friend_harvest_first">优先采集好友</button>
+              <button class="strategy-lowstock-btn" type="button" role="tab" aria-selected="false"
+                      data-low-stock-action="none">仅提醒</button>
+            </div>
+            <span class="hint strategy-lowstock-hint" id="strategyLowStockHint" role="status" aria-live="polite"></span>
+          </div>
           <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度校准"></div>
         </details>
         <p class="hint strategy-note">系统按已解锁满田数自动测算，即使当前没有空地也按下一周期精准给出升阶缺口与预计耗时。</p>
-      </div>
-
-      <div class="strategy-pane" id="strategyPaneSingle" hidden>
-        <p class="hint strategy-note">沿用上方「循环作物」与成熟时间设置，全部已解锁空地按单一作物顺序补种；默认策略与旧版行为 100% 一致。</p>
       </div>
 
       <div class="strategy-pane" id="strategyPaneDayNight" hidden>

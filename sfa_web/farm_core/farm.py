@@ -6727,7 +6727,11 @@ class FarmRunner:
         except (OSError, AttributeError, TypeError, ValueError):
             pass
         maturity_path.unlink(missing_ok=True)
+        self._last_cycle_was_blueprint = False
         harvested, planted = self._run_cycle()
+        if ((harvested or planted)
+                and not getattr(self, '_last_cycle_was_blueprint', False)):
+            self._sync_twin_after_legacy_cycle(harvested, planted)
         target = getattr(self.device, 'device', None)
         if target and not self.retry_soon:
             maturity = self.observed_maturity_at
@@ -6807,6 +6811,27 @@ class FarmRunner:
         from . import blueprint_engine
         self.log('[蓝图引擎] 已接管本轮（farm_engine_mode=blueprint）')
         return blueprint_engine.BlueprintEngine(self).run_cycle(image)
+
+    def _sync_twin_after_legacy_cycle(self, harvested, planted):
+        """Gate 21G：经典引擎（含蓝图降级兜底）实际收种后同步地块台账。
+
+        防止降级前的过期 mature 时间戳残留导致恢复后「实景空地、孪生绿色可收获」错位。
+        """
+        uid = int(getattr(self, 'owner_user_id', 0) or 0)
+        if uid <= 0:
+            return
+        try:
+            from ..services import digital_twin
+            result = digital_twin.sync_plots_after_legacy(
+                uid, observed_maturity_at=getattr(self, 'observed_maturity_at', None),
+                now=int(time.time()))
+            mode = result.get('mode')
+            fallback = getattr(self, '_engine_mode_override', None) == 'legacy'
+            self.log(f"[数字孪生] 经典引擎{'兜底' if fallback else ''}完成收种"
+                     f"（收 {int(harvested or 0)} / 播 {int(planted or 0)}），"
+                     f"台账 {result.get('plots_total', 0)} 格已同步为 {mode}，清除过期 mature 时间戳。")
+        except Exception as exc:  # noqa: BLE001 - 同步失败不影响主流程
+            self.log(f"[数字孪生] 经典引擎兜底后台账同步失败（忽略）：{type(exc).__name__}: {exc}")
 
     def _run_cycle(self):
         self._decision_trace = {}

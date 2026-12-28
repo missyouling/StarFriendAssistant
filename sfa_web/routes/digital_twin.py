@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from .. import db, security
-from ..farm_core import plot_numbering
+from ..farm_core import planting_strategy, plot_numbering
 from ..services import digital_twin, game_profile, planting_policy
 from . import deps
 from .v1 import fail, ok
@@ -34,6 +34,8 @@ class CropPatchIn(BaseModel):
     current_tier: Any = None
     harvested_qty: Any = None
     stage_tiers: Any = None
+    stock_qty: Any = None
+    reserve_min_qty: Any = None
 
 
 class PlotPatchIn(BaseModel):
@@ -58,6 +60,7 @@ class PlantingPolicyIn(BaseModel):
     day_min_minutes: Any = None
     custom_plan: Any = None
     custom_plan_json: Any = None
+    low_stock_action: Any = None
 
 
 class CropProgressIn(BaseModel):
@@ -66,6 +69,8 @@ class CropProgressIn(BaseModel):
     crop_code: Any = None
     current_tier: Any = None
     harvested_qty: Any = None
+    stock_qty: Any = None
+    reserve_min_qty: Any = None
 
 
 def _numbering_meta() -> dict[str, Any]:
@@ -305,5 +310,45 @@ async def update_crop_progress(request: Request, body: CropProgressIn) -> JSONRe
     db.audit("digital_twin.crop_progress.update", actor_type="user",
              actor_id=int(user["id"]), target=str(crop.get("crop_code") or ""),
              detail=f"tier={crop.get('current_tier')},qty={crop.get('harvested_qty')}",
+             ip=security.client_ip(request))
+    return ok(crop=crop)
+
+@orders_router.get("/crops")
+async def my_crops(request: Request) -> JSONResponse:
+    """Gate 21G：当前登录用户可读的作物目录（含实时库存 / 保底数量 / 当前阶数）。"""
+    user = deps.require_user(request)
+    try:
+        policy = planting_policy.get_policy(int(user["id"]))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    crops = planting_policy.crop_strategy_catalog()
+    return ok(
+        crops=crops,
+        total=len(crops),
+        low_stock_action=policy.get("low_stock_action") or "plant_first",
+        low_stock_targets=planting_strategy.low_stock_targets(crops),
+    )
+
+
+@orders_router.put("/crops/{crop_code}")
+async def update_my_crop(request: Request, crop_code: str,
+                         body: CropProgressIn) -> JSONResponse:
+    """Gate 21G：按作物编码校准进度 / 库存 / 保底（与 /crop-progress 等价）。"""
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    fields = body.model_dump(exclude_unset=True)
+    fields["crop_code"] = crop_code
+    try:
+        crop = planting_policy.update_crop_progress(int(user["id"]), fields)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.crop_progress.update", actor_type="user",
+             actor_id=int(user["id"]), target=str(crop.get("crop_code") or ""),
+             detail=f"tier={crop.get('current_tier')},qty={crop.get('harvested_qty')},"
+                    f"stock={crop.get('stock_qty')},reserve={crop.get('reserve_min_qty')}",
              ip=security.client_ip(request))
     return ok(crop=crop)

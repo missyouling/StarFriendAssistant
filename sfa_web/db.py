@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -401,7 +401,9 @@ CREATE TABLE IF NOT EXISTS crop_catalog (
     icon_path         TEXT    NOT NULL DEFAULT '',
     seed_sample_key   TEXT    NOT NULL DEFAULT '',
     sort_order        INTEGER NOT NULL DEFAULT 0,
-    updated_at        INTEGER NOT NULL
+    updated_at        INTEGER NOT NULL,
+    stock_qty         INTEGER NOT NULL DEFAULT 0,
+    reserve_min_qty   INTEGER NOT NULL DEFAULT 0
 );
 
 -- Gate 21A v20：1~24 号地块数字孪生台账（每用户 24 行，1 号最上方右侧顶点 → 24 号左下角最底格）
@@ -455,7 +457,8 @@ CREATE TABLE IF NOT EXISTS user_planting_policy (
     day_end            TEXT    NOT NULL DEFAULT '22:00',
     day_min_minutes    INTEGER NOT NULL DEFAULT 120,
     custom_plan_json   TEXT    NOT NULL DEFAULT '{}',
-    updated_at         INTEGER NOT NULL
+    updated_at         INTEGER NOT NULL,
+    low_stock_action   TEXT    NOT NULL DEFAULT 'plant_first'
 );
 -- Gate 21F v22：游戏个人资料每日首次采集（按 user_id 严格隔离；collected_day 为东八区日期）
 CREATE TABLE IF NOT EXISTS user_game_profile (
@@ -771,6 +774,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
     # Gate 21A v20：数据驱动数字孪生底座（15 种作物档案 + 1~24 号地块台账 + 多主题 UI 样本，
     # 全部 INSERT OR IGNORE 幂等播种，不动管理员后续自定义修改）
+    # Gate 21G v23：实时库存 / 保底数量 / 低库存处理方式（幂等 ALTER，存量数据默认 0 / plant_first）
+    crop_cols = {row[1] for row in conn.execute("PRAGMA table_info(crop_catalog)").fetchall()}
+    for column, ddl in (("stock_qty", "INTEGER NOT NULL DEFAULT 0"),
+                        ("reserve_min_qty", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in crop_cols:
+            conn.execute(f"ALTER TABLE crop_catalog ADD COLUMN {column} {ddl}")
+    policy_cols = {row[1] for row in conn.execute("PRAGMA table_info(user_planting_policy)").fetchall()}
+    if "low_stock_action" not in policy_cols:
+        conn.execute(
+            "ALTER TABLE user_planting_policy ADD COLUMN low_stock_action"
+            " TEXT NOT NULL DEFAULT 'plant_first'"
+        )
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

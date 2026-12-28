@@ -18,9 +18,34 @@ import time
 from pathlib import Path
 from typing import Any
 
-MAX_LINES = 500
+MAX_LINES = 500               # 默认日志条数上限（Gate 21G：允许用户配置 100~5000）
+MIN_LINE_LIMIT = 100
+MAX_LINE_LIMIT = 5000
+DEFAULT_LINE_LIMIT = 500
+PRESET_LINE_LIMITS = (200, 500, 1000, 2000)
 RING_FILE_NAME = "logs_ring.json"
 MAX_TEXT_LEN = 2000
+
+
+def normalize_line_limit(value: Any) -> int:
+    """把日志条数上限规范到 100~5000（非法值回退默认 500）。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_LINE_LIMIT
+    if isinstance(value, bool):
+        return DEFAULT_LINE_LIMIT
+    return max(MIN_LINE_LIMIT, min(MAX_LINE_LIMIT, number))
+
+
+def log_lines_limit_for(user_id: int) -> int:
+    """读取用户设置中的日志条数上限（默认 500，异常回退默认值）。"""
+    try:
+        from . import user_settings
+        raw = user_settings.get(int(user_id))["settings"].get("log_lines_limit")
+        return normalize_line_limit(raw if raw is not None else DEFAULT_LINE_LIMIT)
+    except Exception:  # noqa: BLE001 - 设置读取失败按默认上限
+        return DEFAULT_LINE_LIMIT
 
 
 def shanghai_hms(stamp: int) -> str:
@@ -90,6 +115,17 @@ class UserLogRing:
             # 日志落盘失败不影响业务，内存日志仍然可用
             pass
 
+    def set_max_lines(self, max_lines: int) -> None:
+        """Gate 21G：运行时调整环形缓冲条数上限（放大保留历史，缩小立即裁剪最旧）。"""
+        limit = normalize_line_limit(max_lines)
+        with self._lock:
+            if limit == self.max_lines:
+                return
+            self.max_lines = limit
+            if len(self._lines) > limit:
+                self._lines = self._lines[-limit:]
+            self._save()
+
     # ------------------------------------------------------------------ 读写
     def append(self, text: str, *, at: int | None = None) -> int:
         stamp = int(time.time()) if at is None else int(at)
@@ -103,16 +139,19 @@ class UserLogRing:
             self._save()
             return seq
 
-    def tail(self, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
-        """返回 seq > max(cursor, cleared_seq) 的日志，最多 limit 条（最新优先截断）。"""
+    def tail(self, cursor: int = 0, limit: int | None = None) -> dict[str, Any]:
+        """返回 seq > max(cursor, cleared_seq) 的日志，最多 limit 条（默认使用缓冲上限）。"""
         try:
             cur = max(0, int(cursor or 0))
         except (TypeError, ValueError):
             cur = 0
-        try:
-            lim = max(1, min(int(limit or 200), self.max_lines))
-        except (TypeError, ValueError):
-            lim = 200
+        if limit is None:
+            lim = self.max_lines
+        else:
+            try:
+                lim = max(1, min(int(limit), self.max_lines))
+            except (TypeError, ValueError):
+                lim = self.max_lines
         with self._lock:
             floor = max(cur, self._cleared)
             picked = [it for it in self._lines if it[0] > floor][-lim:]
@@ -153,6 +192,11 @@ def attach_task_manager(manager: Any, data_root: Path) -> None:
                 folder = Path(data_root) / str(uid)
                 ring = UserLogRing(folder / RING_FILE_NAME)
                 rings[uid] = ring
+            # Gate 21G：实时同步用户设置的日志条数上限（后端缓冲上限）
+            try:
+                ring.set_max_lines(log_lines_limit_for(uid))
+            except Exception:  # noqa: BLE001
+                pass
             return ring
 
     def bind_session(session: Any, user_id: int) -> Any:
@@ -166,9 +210,12 @@ def attach_task_manager(manager: Any, data_root: Path) -> None:
             early = list(session._logs)  # noqa: SLF001
             original = session.log
 
-            def log(text: str, _original: Any = original, _ring: UserLogRing = ring) -> None:
+            def log(text: str, _original: Any = original, _ring: UserLogRing = ring,
+                    _uid: int = int(user_id)) -> None:
                 _original(text)
                 try:
+                    # Gate 21G：设置变更后立即同步缓冲上限（set_max_lines 相等时零开销返回）
+                    _ring.set_max_lines(log_lines_limit_for(_uid))
                     _ring.append(text)
                 except Exception:  # noqa: BLE001 - 全局日志失败绝不影响任务
                     pass
@@ -190,7 +237,7 @@ def attach_task_manager(manager: Any, data_root: Path) -> None:
     def start(user_id: int, options: dict[str, Any]) -> Any:
         return bind_session(original_start(user_id, options), user_id)
 
-    def logs(user_id: int, cursor: int = 0, limit: int = 200) -> dict[str, Any]:
+    def logs(user_id: int, cursor: int = 0, limit: int | None = None) -> dict[str, Any]:
         return ring_for(user_id).tail(cursor, limit)
 
     def clear_logs(user_id: int) -> dict[str, Any]:
