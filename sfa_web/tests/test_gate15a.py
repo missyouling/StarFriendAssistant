@@ -384,7 +384,7 @@ def test_harmony_chat_files_and_keepalive_isolation():
         assert "webSocket" not in src, f"{name} 不应内嵌聊天 WebSocket"
     index = (ets / "pages" / "Index.ets").read_text(encoding="utf-8")
     assert "ChatTab()" in index and "this.TabItem(3, 'chat', '聊天')" in index
-    # Gate 22A-fix / v0.2.27：好友采集 Tab 重新挂载为第 3 个 Tab（0-based index=2）
+    # Gate 22A-fix / v0.2.28：好友采集 Tab 重新挂载为第 3 个 Tab（0-based index=2）
     assert "CollectTab()" in index and "this.TabItem(2, 'collect', '采集')" in index
     assert "KEY_CHAT_UNREAD" in index and "this.chatUnread" in index
     # 聊天服务：指数退避重连、通知判定、头像 URL 与媒体鉴权下载
@@ -409,8 +409,8 @@ def test_harmony_chat_files_and_keepalive_isolation():
         assert token in notifier, f"ChatNotifier.ets 缺少 {token}"
     # 版本硬约束
     app = json.loads((root / "sfa_harmony" / "AppScope" / "app.json5").read_text(encoding="utf-8"))
-    assert app["app"]["versionName"] == "0.2.27"
-    assert app["app"]["versionCode"] == 1000028
+    assert app["app"]["versionName"] == "0.2.28"
+    assert app["app"]["versionCode"] == 1000029
     # 底部导航聊天图标为纯 fill SVG
     svg = (root / "sfa_harmony" / "entry" / "src" / "main" / "resources" / "base" / "media"
            / "ic_chat.svg").read_text(encoding="utf-8")

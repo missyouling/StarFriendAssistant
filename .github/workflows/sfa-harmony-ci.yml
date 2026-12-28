@@ -7,6 +7,7 @@ on:
     branches: ["sfa-harmony"]
     paths:
       - "sfa_harmony/native/**"
+      - "sfa_harmony/scripts/**"
       - ".github/workflows/sfa-harmony-ci.yml"
   workflow_dispatch:
 
@@ -24,6 +25,9 @@ jobs:
         with:
           go-version: "1.26.x"
           cache-dependency-path: sfa_harmony/native/frpcbridge/go.sum
+
+      - name: 校验 libfrpcbridge.so 鸿蒙 musl ELF 硬门禁
+        run: bash sfa_harmony/scripts/verify_frpcbridge_elf.sh sfa_harmony/native/prebuilt/arm64-v8a/libfrpcbridge.so
 
       - name: Go 单元测试
         working-directory: sfa_harmony/native/frpcbridge

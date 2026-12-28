@@ -18,13 +18,37 @@ entry/               ArkTS 应用（五 Tab：连接 / 种植 / 采集 / 聊天 
 
 ## 编译链路（CI 自动执行，本机无需 DevEco）
 
-1. `go build -buildmode=c-archive` 交叉编译 `libfrpcbridge.a`（aarch64）
-2. OHOS NDK clang `--target=aarch64-linux-ohos` 把 `bridge.cpp` + 静态库链成
-   `libfrpcbridge.so`
-3. hvigor 打包 HAP，`entry/libs/arm64-v8a/libfrpcbridge.so` 随包
+1. **优先使用已固化的原生库**：`native/prebuilt/arm64-v8a/libfrpcbridge.so`（来自 v0.2.26
+   已验证 HAP，SHA256 `c34986dfb684f0361b9dc696de204d69d303ea7b2832d5b454825520d86ec2d2`）。
+   构建前执行 `bash sfa_harmony/native/build_frpcbridge.sh`：默认复制该预编译库到
+   `entry/libs/arm64-v8a/` 并自动过 ELF 硬门禁。
+2. 如需重新编译：`go build -buildmode=c-archive`（必须 `GOOS=android GOARCH=arm64`、
+   OHOS sysroot、`-D__MUSL__`），再由 OHOS NDK clang 链成 `libfrpcbridge.so`，链接参数必须含
+   `-Wl,--no-as-needed -Wl,-soname,libfrpcbridge.so -lace_napi.z -Wl,-z,nodelete`；
+   同样必须通过 ELF 硬门禁。**禁止使用桌面 linux 目标重编本库**。
+3. hvigor 打包 HAP，`entry/libs/arm64-v8a/libfrpcbridge.so` 随包。
 
 为什么用 `c-archive` 而不是 `c-shared`：鸿蒙 musl 加载器对 c-shared 的 TLS 与
 构造段兼容性不稳定，静态库 + 自编 `.so` 能把符号与依赖完全掌握在自己手里。
+
+## ELF 发版硬门禁（v0.2.28 起，永久生效）
+
+发版前必须对最终签名 HAP（或预编译 `.so`）执行：
+
+```bash
+bash sfa_harmony/scripts/verify_frpcbridge_elf.sh sfa-harmony-signed.hap
+```
+
+四项硬约束任一不满足立即非 0 退出并中止发版：
+
+1. `NEEDED` 同时包含 `libace_napi.z.so` 与 `libc.so`；
+2. `FLAGS_1` 包含 `NODELETE`；
+3. **零 `PT_TLS` 段**、重定位表**零 TLS 类重定位**（`TLS_TPR` / `TPREL` / `TPOFF` 等）；
+4. 架构为 `AArch64` 共享库（DYN）。
+
+> 背景：v0.2.27（1000028）发版时误用 `GOOS=linux` 重编该库，缺失 `libace_napi.z.so` 且带
+> initial-exec TLS，安装后鸿蒙 musl `dlopen` 失败，frpc 隧道无法启动（App 心跳在线但
+> `127.0.0.1:10002` 不监听）。v0.2.27 已撤回；v0.2.28（1000029）恢复验证版原生库并固化上述门禁。
 
 ## 签名
 
@@ -47,7 +71,11 @@ export DEVECO_SDK_HOME=/root/ohos-cli/command-line-tools/sdk
 export PATH=/root/ohos-cli/command-line-tools/bin:$PATH
 
 cd /root/sfa_harmony
-hvigorw --mode module -p product=default assembleHap --no-daemon
+# 1) 准备原生库并过 ELF 硬门禁（默认复制 native/prebuilt 已验证版本）
+bash native/build_frpcbridge.sh
+
+# 2) Release 打包
+hvigorw --mode module -p product=default -p buildMode=release assembleHap --no-daemon
 
 SIGNTOOL=/root/ohos-cli/command-line-tools/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar
 PASS="$(cat /root/sfa-signing/pass.txt)"
@@ -62,4 +90,9 @@ java -jar "$SIGNTOOL" sign-app -mode localSign -keyAlias sfa \
 
 java -jar "$SIGNTOOL" verify-app -inFile /root/sfa_harmony/sfa-harmony-signed.hap \
   -outCertChain /tmp/chain.cer -outProfile /tmp/prof.p7b
+
+# 3) 对最终签名 HAP 运行 ELF 硬门禁（必须 PASS 才能发布）
+bash /root/sfa_harmony/scripts/verify_frpcbridge_elf.sh /root/sfa_harmony/sfa-harmony-signed.hap
 ```
+
+> 当前版本：`v0.2.28 (1000029)`。

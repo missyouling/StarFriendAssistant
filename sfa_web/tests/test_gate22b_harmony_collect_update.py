@@ -25,8 +25,8 @@ def _text(path: Path) -> str:
 def test_gate22b_harmony_version_and_manifest():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    assert app["versionName"] == "0.2.27"
-    assert app["versionCode"] == 1000028
+    assert app["versionName"] == "0.2.28"
+    assert app["versionCode"] == 1000029
     # 7 个冻结保活文件未被本次改动（不包含新增采集页引用）
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets",
                  "NetworkWatcher.ets", "PortProbe.ets", "AppLifecycle.ets", "RuntimeState.ets"):

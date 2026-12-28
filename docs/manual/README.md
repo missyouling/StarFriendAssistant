@@ -251,6 +251,12 @@
 - 时间优先取后端返回的东八区 `line.time`（`HH:MM:SS`），缺省时按固定 UTC+8 偏移兜底，不会出现 `08:00:00` 错位。
 - 错误行标红、警告行标蓝；未绑定时显示引导文案；切后台自动停止轮询，回前台恢复。
 
+### 4.6 版本与原生库发版门禁（v0.2.28+）
+
+- 当前稳定版：**v0.2.28 (1000029)**；v0.2.27 (1000028) 因原生库 `libfrpcbridge.so` 误编已撤回（VPS 版本库回滚 v0.2.26），已安装 v0.2.27 的设备需本地直连安装 v0.2.28 恢复隧道。
+- 构建前执行 `bash sfa_harmony/native/build_frpcbridge.sh`（默认复制 `native/prebuilt/arm64-v8a/libfrpcbridge.so` 已验证版本，SHA256 `c34986df…`）。
+- 签名后必须执行 `bash sfa_harmony/scripts/verify_frpcbridge_elf.sh <sfa-harmony-signed.hap>`，强制校验 `NEEDED` 含 `libace_napi.z.so` + `libc.so`、`FLAGS_1` 含 `NODELETE`、零 `PT_TLS`、零 TLS 类重定位、AArch64 DYN；任一不满足立即中止发版。
+
 ---
 
 ## 五、常见问题入口
