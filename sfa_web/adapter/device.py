@@ -165,6 +165,8 @@ class Device:
         # 并发竞争 hdc tconn；thread-local 防止 command()→connect()→command() 递归重连。
         self._reconnect_lock = threading.RLock()
         self._reconnect_guard = threading.local()
+        # Gate 22A-fix：任务收尾/建连失败清理路径置位，禁止命令失败后再次触发 tconn 自动重连
+        self._reconnect_suppressed = False
         self.stop = stop or threading.Event()
         self.target: str | None = None
         self.screen_size: tuple[int, int] | None = None
@@ -275,6 +277,10 @@ class Device:
             probe.settimeout(1.0)
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
+    def set_reconnect_suppressed(self, suppressed: bool = True) -> None:
+        """Gate 22A-fix：收尾清理期间禁止底层自动重连（避免僵尸 tconn 风暴）。"""
+        self._reconnect_suppressed = bool(suppressed)
+
     def _reconnect_locked(self, note: str = "") -> bool:
         """受锁保护的一次透明重连：tconn + 通道探针（connect(verify_screenshot=False)）。
 
@@ -282,6 +288,8 @@ class Device:
         thread-local 标志防止重连内部命令再次触发递归重连。
         成功后保留调用方已知的 target / screen_size / page_positions 对象，避免运行中断链。
         """
+        if getattr(self, "_reconnect_suppressed", False):
+            return False
         guard = getattr(self, "_reconnect_guard", None)
         if guard is None:
             self._reconnect_guard = threading.local()

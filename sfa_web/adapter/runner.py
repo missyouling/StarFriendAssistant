@@ -677,6 +677,9 @@ class TaskManager:
         star_bundle: str = ""
         power: Any = None
         close_star_enabled: Callable[[], bool] | None = None
+        # Gate 22A-fix：仅在 device.connect() 真正成功后才置 True；建连失败后的
+        # finally 清理必须跳过关星/熄屏，杜绝底层命令触发「检测到连接失效，自动重连」。
+        connected = False
         try:
             farm = core.load("farm")
             device_module = self._device_module()
@@ -700,6 +703,14 @@ class TaskManager:
             session.device = device
             session.message = "正在连接设备"
             device.connect()
+            connected = True
+            # Gate 22A-fix：真实建连成功 → 立即清零该用户对账器异步失败退避
+            try:
+                from .. import reconciler
+
+                reconciler.record_connect_success(session.user_id)
+            except Exception:  # noqa: BLE001 - 退避回写失败不影响任务
+                pass
 
             from .farm_bridge import make_runner_class
             RunnerClass = make_runner_class()
@@ -2110,6 +2121,18 @@ class TaskManager:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # Gate 22A-fix：工作线程异步建连/运行快速失败 → 回写对账器指数退避，
+            # 避免同步 start 返回后对账器每 15 秒重拉新线程并发重叠打 tconn。
+            if session.status == "failed" and not session.stop.is_set():
+                try:
+                    from .. import reconciler
+
+                    reconciler.record_async_failure(
+                        session.user_id,
+                        reason=session.error or session.message or "任务异常结束",
+                    )
+                except Exception:  # noqa: BLE001 - 退避回写失败不影响收尾
+                    pass
             # Gate 13A：任何退出路径（正常停止/异常/自然结束）都做任务时长最终结算
             try:
                 from .. import task_duration
@@ -2147,32 +2170,44 @@ class TaskManager:
             # 唤醒线程已停 → 若配置允许则 best-effort 关闭元服务 → 尽力 suspend 熄屏。
             # 清理自身全部有超时与异常保护，绝不掩盖 session.error 中的原始报错。
             if session.status == "failed" and device is not None:
-                try:
-                    close_star = False
+                if not connected:
+                    # Gate 22A-fix：建连阶段失败时设备本就不可达，任何 hdc 命令都会命中
+                    # 断线特征触发自动重连风暴 → 直接跳过关星 / 熄屏收尾，只记一条日志。
+                    session.log("连接未建立，跳过关星与熄屏收尾")
+                else:
                     try:
-                        if callable(close_star_enabled):
-                            close_star = bool(close_star_enabled())
-                        else:
-                            close_star = bool(options.get("close_star_after_planting", False))
-                    except Exception:  # noqa: BLE001 - 读取配置失败按关闭处理
                         close_star = False
-                    bundle = star_bundle
-                    if not bundle:
                         try:
-                            bundle = str(getattr(core.load("farm"), "STAR_BUNDLE",
-                                                 DEFAULT_STAR_BUNDLE))
-                        except Exception:  # noqa: BLE001
-                            bundle = DEFAULT_STAR_BUNDLE
-                    # Gate 8E 异常退出兜底：仅当勾选「等待时关闭星空」时才关闭元服务；
-                    # 无论是否勾选都 best-effort 熄屏（与等待期的「亮屏保持」不同路径）。
-                    if power is not None and hasattr(power, "emergency_sleep"):
-                        power.emergency_sleep(close_star=close_star, star_bundle=bundle)
-                    else:
-                        from .power import PowerManager
-                        PowerManager(device, session.log).emergency_sleep(
-                            close_star=close_star, star_bundle=bundle)
-                except Exception as exc:  # noqa: BLE001 - 清理失败只记日志
-                    session.log(f"异常退出清理失败：{type(exc).__name__}: {exc}")
+                            if callable(close_star_enabled):
+                                close_star = bool(close_star_enabled())
+                            else:
+                                close_star = bool(options.get("close_star_after_planting", False))
+                        except Exception:  # noqa: BLE001 - 读取配置失败按关闭处理
+                            close_star = False
+                        bundle = star_bundle
+                        if not bundle:
+                            try:
+                                bundle = str(getattr(core.load("farm"), "STAR_BUNDLE",
+                                                     DEFAULT_STAR_BUNDLE))
+                            except Exception:  # noqa: BLE001
+                                bundle = DEFAULT_STAR_BUNDLE
+                        # Gate 22A-fix：收尾清理路径禁止底层命令失败后再次自动重连
+                        suppress = getattr(device, "set_reconnect_suppressed", None)
+                        if callable(suppress):
+                            try:
+                                suppress(True)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        # Gate 8E 异常退出兜底：仅当勾选「等待时关闭星空」时才关闭元服务；
+                        # 无论是否勾选都 best-effort 熄屏（与等待期的「亮屏保持」不同路径）。
+                        if power is not None and hasattr(power, "emergency_sleep"):
+                            power.emergency_sleep(close_star=close_star, star_bundle=bundle)
+                        else:
+                            from .power import PowerManager
+                            PowerManager(device, session.log).emergency_sleep(
+                                close_star=close_star, star_bundle=bundle)
+                    except Exception as exc:  # noqa: BLE001 - 清理失败只记日志
+                        session.log(f"异常退出清理失败：{type(exc).__name__}: {exc}")
             if device is not None:
                 try:
                     device.close()

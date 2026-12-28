@@ -321,14 +321,20 @@ def test_abnormal_cleanup_failure_does_not_mask_original_error(tmp_path, monkeyp
     assert "隧道已彻底断连" in logs
 
 
-def test_device_not_ready_abnormal_exit_attempts_suspend(tmp_path, monkeypatch):
+def test_device_not_ready_skips_cleanup_to_avoid_zombie_reconnect(tmp_path, monkeypatch):
+    # Gate 22A-fix：建连阶段失败时设备不可达，绝不能再发 may-suspend/force-stop
+    # 等 hdc 命令触发底层自动重连风暴。
+    from sfa_web import reconciler
+
+    reconciler.reset_state()
+
     class Unconnected(RecordingDevice):
         def connect(self, **kwargs):
-            raise RuntimeError("设备已断开")
+            raise RuntimeError("tconn 连接隧道失败")
 
         def command(self, *args, **kwargs):
             self.calls.append(tuple(args))
-            raise RuntimeError("隧道已彻底断连")
+            raise AssertionError("建连失败后不得再执行任何设备命令")
 
     _install(monkeypatch, cycle=lambda runner: (0, 0), next_check=lambda runner, planted: 1,
              options={"auto_recover": False}, device_cls=Unconnected)
@@ -336,11 +342,12 @@ def test_device_not_ready_abnormal_exit_attempts_suspend(tmp_path, monkeypatch):
     TaskManager(data_root=tmp_path)._run(session, {"address": "127.0.0.1:10002"})
 
     assert session.status == "failed"
-    assert session.error == "RuntimeError: 设备已断开"
-    assert "隧道已彻底断连" in _logs(session)
+    assert session.error == "RuntimeError: tconn 连接隧道失败"
     device = RecordingDevice.instances[-1]
-    assert [c for c in device.calls if "suspend" in c], "连接阶段失败也应尽力尝试熄屏"
-    assert "异常退出清理：熄屏失败" in _logs(session)
+    assert device.calls == [], f"建连失败后不应再执行任何命令，实际 {device.calls}"
+    assert "连接未建立，跳过关星与熄屏收尾" in _logs(session)
+    assert reconciler.backoff_remaining(48) > 0, "异步建连失败必须回写对账器退避"
+    reconciler.reset_state()
 
 
 # ================================================================ 3) App 双独立保活静态校验

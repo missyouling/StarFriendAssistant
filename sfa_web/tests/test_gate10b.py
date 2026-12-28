@@ -152,7 +152,7 @@ def test_db_v8_expected_state_table_and_helpers(env):
 def test_reconciler_backoff_steps_and_success_reset():
     reconciler.reset_state()
     delays = [reconciler.record_failure(9001) for _ in range(5)]
-    assert delays == [15.0, 30.0, 60.0, 120.0, 120.0]
+    assert delays == [15.0, 30.0, 60.0, 120.0, 300.0]
     assert reconciler.in_backoff(9001) is True
     reconciler.record_success(9001)
     assert reconciler.in_backoff(9001) is False

@@ -232,6 +232,7 @@ def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
             pass
 
     device = None
+    connected = False
     try:
         device_module = manager._device_module()
         address = manager._tunnel_address(uid)
@@ -243,6 +244,7 @@ def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
                  {"OHOS_HDC_SERVER_PORT": str(manager.hdc_port_base + uid)}),
             stop=stop_event)
         device.connect()
+        connected = True
         remaining = friend_collect.remaining_for(uid)
         if remaining <= 0:
             _runtime_update(uid, state="done", message="今日已达上限",
@@ -260,10 +262,20 @@ def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
             _STOP_EVENTS.pop(uid, None)
             _THREADS.pop(uid, None)
         if device is not None:
-            try:
-                device.command("shell", "aa", "force-stop", STAR_BUNDLE, timeout=15)
-            except Exception:  # noqa: BLE001
-                pass
+            # Gate 22A-fix：建连失败或收尾阶段禁止底层自动重连，避免僵尸 tconn
+            suppress = getattr(device, "set_reconnect_suppressed", None)
+            if callable(suppress):
+                try:
+                    suppress(True)
+                except Exception:  # noqa: BLE001
+                    pass
+            if connected:
+                try:
+                    device.command("shell", "aa", "force-stop", STAR_BUNDLE, timeout=15)
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                log("[好友采集] 连接未建立，跳过关闭星空收尾")
             try:
                 device.close()
             except Exception:  # noqa: BLE001

@@ -38,7 +38,7 @@ def _client_as(app, user_id: int) -> TestClient:
 def test_gate21j_reconciler_backoff_exponential_cap_and_recovery_reset(monkeypatch):
     reconciler.reset_state()
     delays = [reconciler.record_failure(9301) for _ in range(6)]
-    assert delays == [15.0, 30.0, 60.0, 120.0, 120.0, 120.0]
+    assert delays == [15.0, 30.0, 60.0, 120.0, 300.0, 300.0]
     assert reconciler.in_backoff(9301) is True
     # 成功运行 / 手动启动调用 record_success 清零退避
     reconciler.record_success(9301)
@@ -233,5 +233,5 @@ def test_gate21j_samples_pagination_default_24(client):
 
 
 def test_gate21j_short_sleep_guard():
-    # 防御性：确认单测里用到的退避常量仍为 120s 封顶
-    assert reconciler.BACKOFF_STEPS == (15.0, 30.0, 60.0, 120.0)
+    # Gate 22A-fix：退避常量扩展为 300s 封顶
+    assert reconciler.BACKOFF_STEPS == (15.0, 30.0, 60.0, 120.0, 300.0)
