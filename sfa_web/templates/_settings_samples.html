@@ -30,15 +30,25 @@
     <div class="settings-card sample-list-card" id="sampleListCard">
       <div class="sample-list-head">
         <div class="sample-toolbar-row sample-toolbar-top">
-          <div class="sample-chips" id="sampleCategoryChips" role="group" aria-label="样本分类筛选">
-            <button class="sample-chip on" type="button" data-sample-cat="">全部</button>
-            <button class="sample-chip" type="button" data-sample-cat="crop_seed">作物种子</button>
-            <button class="sample-chip" type="button" data-sample-cat="crop_stage">成长阶段</button>
-            <button class="sample-chip" type="button" data-sample-cat="global_ui">全局 UI</button>
-            <button class="sample-chip" type="button" data-sample-cat="order_ui">订单 UI</button>
-            <button class="sample-chip" type="button" data-sample-cat="board,model,page">底板与模型</button>
+          {# Gate 21I：样本管理统一分段 Tab —— 作物档案与地块/主题 UI 样本合并进同一排标签页 #}
+          <div class="sample-chips" id="sampleCategoryChips" role="tablist" aria-label="样本与档案视图">
+            <button class="sample-chip on" type="button" role="tab" aria-selected="true"
+                    data-sample-view="samples" data-sample-cat="">全部</button>
+            <button class="sample-chip" type="button" role="tab" aria-selected="false"
+                    data-sample-view="archive" data-sample-cat="crop_seed" id="sampleTabCropArchive">作物种子 / 作物档案</button>
+            <button class="sample-chip" type="button" role="tab" aria-selected="false"
+                    data-sample-view="samples" data-sample-cat="crop_stage">成长阶段</button>
+            <button class="sample-chip" type="button" role="tab" aria-selected="false"
+                    data-sample-view="samples" data-sample-cat="global_ui">全局 UI</button>
+            <button class="sample-chip" type="button" role="tab" aria-selected="false"
+                    data-sample-view="samples" data-sample-cat="order_ui">订单 UI</button>
+            <button class="sample-chip" type="button" role="tab" aria-selected="false"
+                    data-sample-view="samples" data-sample-cat="board,model,page">底板与模型</button>
+            <button class="sample-chip" type="button" role="tab" aria-selected="false"
+                    data-sample-view="plots" id="sampleTabPlotsThemes">地块编号与主题 UI 样本</button>
             {# Gate 18B：待审候选快捷筛选（自动采集的 candidate 样本，一键审核） #}
-            <button class="sample-chip sample-chip-candidate" type="button" data-sample-status="candidate">
+            <button class="sample-chip sample-chip-candidate" type="button" role="tab" aria-selected="false"
+                    data-sample-view="samples" data-sample-status="candidate">
               待审候选 <b id="sampleKpiCandidateChip">0</b>
             </button>
           </div>
@@ -66,24 +76,10 @@
         </div>
       </div>
       <div class="sample-cards" id="sampleCards" aria-live="polite"></div>
-    </div>
-
-    {# Gate 21A/21D：数据驱动数字孪生底座 —— 18 种作物档案与三态样本矩阵 + 1~24 号地块编号与多主题 UI 样本 #}
-    <div class="settings-card dt-card" id="digitalTwinCard">
-      <div class="settings-card-head">
-        <h3>数字孪生底座</h3>
-        <span class="badge" id="dtSummaryBadge">读取中…</span>
-      </div>
-      <div class="dt-tabs" role="tablist" aria-label="数字孪生视图">
-        <button class="dt-tab on" type="button" role="tab" aria-selected="true"
-                data-dt-tab="crops" id="dtTabCrops" aria-controls="dtPaneCrops">作物档案与样本矩阵</button>
-        <button class="dt-tab" type="button" role="tab" aria-selected="false"
-                data-dt-tab="plots" id="dtTabPlots" aria-controls="dtPanePlots">地块编号与主题 UI 样本</button>
-      </div>
-      <div class="dt-pane" id="dtPaneCrops" data-dt-pane="crops" role="tabpanel"
-           aria-labelledby="dtTabCrops">
+      {# Gate 21I：原底部「数字孪生底座」合并进上方样本管理 Tab 体系（作物档案融入「作物种子 / 作物档案」；地块编号与主题 UI 为独立标签页） #}
+      <div class="sample-subview" id="sampleArchivePane" data-sample-pane="archive" role="tabpanel"
+           aria-labelledby="sampleTabCropArchive" hidden>
         <p class="hint dt-pane-desc" id="dtCropSummary" role="status" aria-live="polite">正在读取标准作物档案…</p>
-        {# Gate 21D：三态样本覆盖图例（绿=已生效 / 黄=待审可直达 / 灰=缺失） #}
         <p class="hint dt-cov-legend" id="dtCoverageLegend">
           <span class="dt-cov on"><i aria-hidden="true"></i>已生效</span>
           <span class="dt-cov candidate"><i aria-hidden="true"></i>待审候选</span>
@@ -92,8 +88,8 @@
         </p>
         <div class="dt-crop-grid" id="dtCropGrid" aria-live="polite"></div>
       </div>
-      <div class="dt-pane" id="dtPanePlots" data-dt-pane="plots" role="tabpanel"
-           aria-labelledby="dtTabPlots" hidden>
+      <div class="sample-subview" id="samplePlotsPane" data-sample-pane="plots" role="tabpanel"
+           aria-labelledby="sampleTabPlotsThemes" hidden>
         <p class="hint dt-pane-desc">1 号 = 最上方右侧顶点，按固定行列顺次递增，24 号 = 左下角最底格；21~24 号为未解锁排。</p>
         <div class="dt-plots-layout">
           <div class="dt-board-wrap">

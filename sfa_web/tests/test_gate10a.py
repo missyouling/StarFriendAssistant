@@ -90,7 +90,7 @@ def test_settings_vlm_and_smtp_are_collapsed_drawers(client, helpers):
     # Gate 14H：新增「站点页脚」抽屉；Gate 14I：新增「聊天安全与内容审核」抽屉（共 15 个抽屉）
     # Gate 17A/18A：6 个 Tab 共 22 张抽屉卡片（新增样本与识别策略/工具箱 2 卡）
     # Gate 20I：新增「中转流量守护与自动切回（阿里云 CDT）」抽屉（共 23 张）
-    assert html.count('class="drawer-toggle"') == 23
+    assert html.count('class="drawer-toggle"') == 24
     assert "编辑" in html and "展开" in html
     js = _static("settings.js")
     for token in ("setDrawer", "toggleDrawer", "bindDrawers", "vlmSummary", "smtpSummary",

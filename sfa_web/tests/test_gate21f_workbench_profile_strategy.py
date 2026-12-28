@@ -596,7 +596,7 @@ def test_gate21f_web_workbench_contract(client):
     for marker in (
         'id="gameProfileCard"', 'id="gameProfileBadge"', 'id="gameProfileRefresh"',
         'id="gameProfileBody"', "游戏个人资料", "重采",
-        'id="orderAdvanced"', "高级参数（滑动速度 / 点击间隔）", "花园订单槽位",
+        'id="orderAdvanced"', "高级参数", 'id="orderTwinSlots"',
         'id="strategyPlans"', 'id="strategyProgressList"', 'id="strategyPaneRecommended"',
         'data-strategy-mode="recommended"', "系统推荐方案",
     ):

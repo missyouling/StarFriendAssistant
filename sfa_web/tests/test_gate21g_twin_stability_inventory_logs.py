@@ -690,58 +690,71 @@ def test_gate21g_log_line_limit_settings_validation_and_api(env, client, helpers
 
 
 def test_gate21g_log_limit_web_contract(client):
+    # Gate 21I：日志页移除条数上限编辑入口，迁入管理员系统设置；普通用户只读跟随
     uid = _insert_user("g21g-logs-web@example.com")
     login = _client_as(client.app, uid)
     html = login.get("/app/logs").text
-    for marker in ('id="logLinesLimit"', 'id="logLinesLimitCustom"', "条数上限", 'id="logs"'):
-        assert marker in html, f"日志页缺少 {marker}"
-    for option in ('value="200"', 'value="500"', 'value="1000"',
-                   'value="2000"', 'value="custom"'):
-        assert option in html, f"日志页缺少条数预设 {option}"
+    assert 'id="logs"' in html
+    for removed in ('id="logLinesLimit"', 'id="logLinesLimitCustom"', "条数上限"):
+        assert removed not in html, f"日志页不应再渲染 {removed}"
+    for keep in ('id="btn-log-pause"', 'id="btn-log-copy"', 'id="btn-log-clear"'):
+        assert keep in html, f"日志页缺少日志操作按钮 {keep}"
     js = (WEB / "static" / "logs.js").read_text(encoding="utf-8")
-    for token in ("lineLimit", "LINE_PRESETS", "logLinesLimit", "logLinesLimitCustom",
-                  "/api/v1/settings/user", "log_lines_limit", "&limit=' + lineLimit",
-                  "buffer.length > lineLimit", "slice(-lineLimit)", "normalizeLineLimit",
-                  "saveLineLimit"):
-        assert token in js, f"logs.js 缺少 Gate 21G 逻辑 {token}"
-    css = (WEB / "static" / "app.css").read_text(encoding="utf-8")
-    section = css[css.index("Gate 21G · 策略进度校准"):]
-    for token in (".log-limit-field", ".log-limit-field select", ".log-limit-custom",
-                  ".log-limit-custom:focus", "border-color: var(--accent)", "outline: none"):
-        assert token in section, f"app.css 缺少 Gate 21G 日志样式 {token}"
-    assert "#" not in section and "rgb(" not in section and "rgba(" not in section
+    for token in ("lineLimit", "/api/v1/settings/user", "log_lines_limit",
+                  "&limit=' + lineLimit", "buffer.length > lineLimit",
+                  "slice(-lineLimit)", "normalizeLineLimit", "loadLineLimit"):
+        assert token in js, f"logs.js 缺少只读跟随逻辑 {token}"
+    for removed_token in ("LINE_PRESETS", "logLinesLimit", "logLinesLimitCustom", "saveLineLimit"):
+        assert removed_token not in js, f"logs.js 不应再包含条数上限编辑逻辑 {removed_token}"
+    admin_uid = _insert_user("g21g-logs-web-admin@example.com", role="admin")
+    admin = _client_as(client.app, admin_uid)
+    admin_html = admin.get("/app/settings").text
+    for marker in ('id="a-log-lines-limit"', 'id="btn-save-log-limit"', "运行日志条数上限"):
+        assert marker in admin_html, f"管理员系统设置缺少 {marker}"
+    normal_html = login.get("/app/settings").text
+    assert 'id="a-log-lines-limit"' not in normal_html
+    assert "运行日志条数上限" not in normal_html
+    settings_js = (WEB / "static" / "settings.js").read_text(encoding="utf-8")
+    for token in ("saveLogLimit", "loadLogLimit", "a-log-lines-limit", "log_lines_limit"):
+        assert token in settings_js, f"settings.js 缺少管理员日志上限保存逻辑 {token}"
 
 
 # ================================================================ 4) Web 契约（策略 / 进度校准）
 def test_gate21g_web_strategy_tabs_and_progress_calibration_contract(client):
+    # Gate 21I：全局低库存横条移除，改为作物进度行内 reserve_action 下拉 + 批次对齐
     uid = _insert_user("g21g-web-plant@example.com")
     login = _client_as(client.app, uid)
     html = login.get("/app/farm").text
-    for marker in ('id="strategyLowStockSeg"', 'id="strategyLowStockBanner"',
-                   'id="strategyLowStockHint"', 'data-low-stock-action="plant_first"',
-                   'data-low-stock-action="friend_harvest_first"',
-                   'data-low-stock-action="none"', "低于保底处理方式",
-                   "优先补种", "优先采集好友", "仅提醒",
-                   'data-strategy-mode="recommended"', 'data-strategy-mode="day_night"',
-                   'data-strategy-mode="fast_leveling"', 'data-strategy-mode="custom_blocks"'):
-        assert marker in html, f"自动种植页缺少 Gate 21G 标记 {marker}"
+    for removed in ('id="strategyLowStockSeg"', 'id="strategyLowStockBanner"',
+                    'id="strategyLowStockHint"', 'data-low-stock-action="plant_first"',
+                    'data-low-stock-action="friend_harvest_first"',
+                    'data-low-stock-action="none"', "低于保底处理方式"):
+        assert removed not in html, f"自动种植页不应再渲染旧低库存横条 {removed}"
+    for marker in ('data-strategy-mode="recommended"', 'data-strategy-mode="day_night"',
+                   'data-strategy-mode="fast_leveling"', 'data-strategy-mode="custom_blocks"',
+                   'id="strategyProgressList"', 'id="strategyBatchAlign"',
+                   'id="strategyBatchWait"'):
+        assert marker in html, f"自动种植页缺少 Gate 21I 标记 {marker}"
     assert 'data-strategy-mode="single_crop"' not in html
     assert "单作物循环" not in html
     assert 'id="strategyPaneSingle"' not in html
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
     for token in ("data-progress-tier", "data-progress-stock", "data-progress-reserve",
+                  "data-progress-reserve-action", "reserve_action", "RESERVE_ACTION_LABELS",
                   "data-progress-maxed", "data-progress-qty-field", "已满阶",
-                  "data-low-stock-action", "saveLowStockAction", "syncProgressRowMaxed",
-                  "renderLowStockState", "low_stock_targets", "low_stock_action",
+                  "batch_align_enabled", "batch_align_max_wait_min", "saveStrategyBatchAlign",
+                  "syncProgressRowMaxed", "low_stock_action",
                   "day_tier_from", "night_tier_from", "night_remaining_qty",
                   "day_crop_name", "night_crop_name", "stock_qty", "reserve_min_qty"):
-        assert token in js, f"farm.js 缺少 Gate 21G 逻辑 {token}"
+        assert token in js, f"farm.js 缺少 Gate 21G/21I 逻辑 {token}"
+    for removed_token in ("data-low-stock-action", "saveLowStockAction", "renderLowStockState"):
+        assert removed_token not in js, f"farm.js 不应再包含旧全局低库存逻辑 {removed_token}"
     css = (WEB / "static" / "app.css").read_text(encoding="utf-8")
-    section = css[css.index("Gate 21G · 策略进度校准"):]
-    for token in (".strategy-lowstock-banner", ".strategy-lowstock-seg",
-                  ".strategy-lowstock-btn", ".strategy-progress-row",
-                  ".strategy-progress-field select", ".strategy-progress-field select:focus",
-                  ".strategy-progress-maxed", "var(--seg-track)", "var(--seg-thumb)",
-                  "border-color: var(--accent)", "outline: none", "box-shadow: none"):
-        assert token in section, f"app.css 缺少 Gate 21G 样式 {token}"
+    section = css[css.index("Gate 21I · 自动种植页重组瘦身"):]
+    for token in (".strategy-progress-field", "data-progress-reserve-action",
+                  ".strategy-align-row", ".strategy-pixel", ".strategy-pixel-preview",
+                  ".plot-tile-bar", "height: 3px", "--twin-progress-fill",
+                  "--twin-progress-track", "border-color: var(--accent)",
+                  "outline: none", "box-shadow: none"):
+        assert token in section, f"app.css 缺少 Gate 21I 样式 {token}"
     assert "#" not in section and "rgb(" not in section and "rgba(" not in section

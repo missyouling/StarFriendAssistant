@@ -429,6 +429,32 @@
       </div>
     </div>
 
+    <div class="settings-card drawer" id="logLimitBlock" data-drawer="loglimit">
+      <div class="drawer-head" data-drawer-toggle="loglimit" role="button" tabindex="0"
+           aria-expanded="false" aria-controls="loglimitBody">
+        <h3>运行日志</h3>
+        <span class="drawer-summary" id="logLimitSummary">— 条</span>
+        <span class="badge" id="logLimitBadge">--</span>
+        <button class="drawer-toggle" type="button" data-drawer-btn="loglimit" aria-expanded="false">
+          <span data-drawer-label="loglimit">编辑</span>
+          <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6L12.8 6 8 10.8Z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="loglimitBody" hidden>
+        <div class="settings-field">
+          <label for="a-log-lines-limit">运行日志条数上限（100~5000，默认 500）</label>
+          <input id="a-log-lines-limit" type="number" min="100" max="5000" step="100"
+                 class="mono" value="{{ initial_settings.log_lines_limit or 500 }}" placeholder="500">
+        </div>
+        <div class="settings-action-row">
+          <button class="btn primary" type="button" id="btn-save-log-limit">保存</button>
+          <span class="hint" id="logLimitResult" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+    </div>
+
     <div class="settings-card drawer" id="maintBlock" data-drawer="maintenance">
       <div class="drawer-head" data-drawer-toggle="maintenance" role="button" tabindex="0"
            aria-expanded="false" aria-controls="maintenanceBody">

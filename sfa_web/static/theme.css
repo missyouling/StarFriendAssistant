@@ -64,6 +64,9 @@
   --chart-tip-bg:      #1D1D1F;
   --chart-tip-bd:      #38383A;
   --card-shadow:       0 2px 12px rgba(0, 0, 0, 0.30);
+  /* Gate 21I：数字孪生倒计时进度条（暗色低饱和柔蓝，避免高亮蓝条刺眼） */
+  --twin-progress-fill:  rgba(41, 151, 255, 0.55);
+  --twin-progress-track: rgba(255, 255, 255, 0.08);
 
   --shadow:            0 16px 40px rgba(0, 0, 0, 0.56);
   --blur:              blur(18px) saturate(140%);
@@ -128,6 +131,9 @@
   --chart-tip-bg:      #FFFFFF;
   --chart-tip-bd:      #D2D2D7;
   --card-shadow:       0 2px 12px rgba(0, 0, 0, 0.04);
+  /* Gate 21I：数字孪生倒计时进度条（亮色柔和协调） */
+  --twin-progress-fill:  rgba(0, 113, 227, 0.48);
+  --twin-progress-track: rgba(0, 0, 0, 0.06);
 
   --shadow:            0 12px 32px rgba(0, 0, 0, 0.10);
   --blur:              blur(16px) saturate(120%);

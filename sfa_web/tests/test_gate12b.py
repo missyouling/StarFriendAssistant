@@ -392,7 +392,8 @@ def test_farm_status_bar_external_and_no_count_orders(client, helpers):
     # 删除「清点订单」按钮与占位胶囊
     assert 'id="btn-count-orders"' not in html and "清点订单" not in html
     assert "订单数量尚未清点" not in html
-    assert 'id="order-state"' in html and "hidden" in html[html.index('id="order-state"'):][:80]
+    # Gate 21I：顶栏冗余订单计数徽章已移除，摘要改由订单槽位卡片单行展示
+    assert 'id="order-state"' not in html and 'id="orderTwinBadge"' not in html
     js = _static("farm.js")
     assert "countOrders" not in js and "btn-count-orders" not in js
     assert "function paintOrderState(metrics)" in js and "订单总数" in js

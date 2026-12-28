@@ -475,6 +475,10 @@ def _available_crops(crops: list[dict[str, Any]], unlocked_plots: int) -> list[d
             "tier_count": gap["tier_count"],
             "stock_qty": int(crop.get("stock_qty") or 0),
             "reserve_min_qty": int(crop.get("reserve_min_qty") or 0),
+            "reserve_action": planting_strategy.normalize_reserve_action(
+                crop.get("reserve_action")),
+            "reserve_action_label": planting_strategy.RESERVE_ACTION_LABELS.get(
+                planting_strategy.normalize_reserve_action(crop.get("reserve_action")), ""),
         })
     return available
 

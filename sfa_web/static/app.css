@@ -8743,81 +8743,6 @@ textarea:focus, textarea:focus-visible,
 /* ==========================================================================
    Gate 21G · 策略进度校准 / 低库存保底 / 日志条数上限（全部语义 Token，零硬编码色值）
    ========================================================================== */
-.strategy-lowstock-banner {
-  margin: 0;
-  padding: 6px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--hairline);
-  background: var(--gold-soft);
-  color: var(--gold);
-  font-size: 11.5px;
-  line-height: 1.45;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.strategy-lowstock-banner[hidden] { display: none; }
-.strategy-lowstock-banner.action-plant_first {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.strategy-lowstock-banner.action-friend_harvest_first {
-  background: var(--gold-soft);
-  color: var(--gold);
-}
-.strategy-lowstock-banner.action-none {
-  background: var(--surface-nested);
-  color: var(--label-secondary);
-}
-.strategy-lowstock-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-  margin-top: 8px;
-}
-.strategy-lowstock-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--label-secondary);
-  white-space: nowrap;
-}
-.strategy-lowstock-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  padding: 3px;
-  border-radius: var(--r-pill);
-  background: var(--seg-track);
-}
-.strategy-lowstock-btn {
-  flex: none;
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--label-secondary);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 550;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color .16s ease, color .16s ease;
-}
-.strategy-lowstock-btn:hover { color: var(--label); }
-.strategy-lowstock-btn.on {
-  background: var(--seg-thumb);
-  color: var(--label);
-  box-shadow: var(--card-shadow);
-}
-.strategy-lowstock-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.strategy-lowstock-hint {
-  margin: 0;
-  font-size: 11px;
-  color: var(--label-tertiary);
-}
 .strategy-progress-row {
   display: flex;
   flex-wrap: wrap;
@@ -8907,58 +8832,320 @@ textarea:focus, textarea:focus-visible,
   overflow-wrap: anywhere;
 }
 
-/* ---------- 运行日志条数上限设置 ---------- */
-.log-limit-field {
+/* ==========================================================================
+   Gate 21I · 自动种植页重组瘦身 / 行内保底 / 批次对齐 / 像素画预览
+   全部使用 theme.css 语义 Token，零硬编码色值；输入控件焦点统一 1px 单线细框。
+   ========================================================================== */
+.farm-top-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+.farm-top-left > .panel { flex: none; }
+.farm-top-row { align-items: stretch; }
+.farm-mid-row { align-items: stretch; }
+.farm-top-left .farm-status-bar { margin: 0; }
+.profile-share-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-top: 2px;
+}
+.profile-share {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 4px 0 10px;
-  border-radius: var(--r-pill);
-  background: var(--seg-track);
+  font-size: 12px;
   color: var(--label-secondary);
-  font-size: 11.5px;
-  box-sizing: border-box;
+  cursor: pointer;
+  user-select: none;
 }
-.log-limit-label {
-  white-space: nowrap;
-  color: var(--label-tertiary);
-}
-.log-limit-field select {
-  height: 24px;
-  max-width: 86px;
-  padding: 0 6px;
-  border: 1px solid transparent;
-  border-radius: var(--r-pill);
-  background: var(--seg-thumb);
-  color: var(--label);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 600;
+.profile-share input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent-fill);
   cursor: pointer;
 }
-.log-limit-field select:focus,
-.log-limit-field select:focus-visible {
+
+/* 策略卡：基础作物与高级参数折叠 */
+.strategy-base-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.strategy-base-grid .field { min-width: 0; }
+.strategy-base-grid select,
+.strategy-base-grid input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--line-strong);
+  background-color: var(--field-bg);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+.strategy-base-grid input { font-family: var(--font-mono); }
+.strategy-base-grid select:focus,
+.strategy-base-grid input:focus,
+.strategy-base-grid select:focus-visible,
+.strategy-base-grid input:focus-visible {
   border-color: var(--accent);
   outline: none;
   box-shadow: none;
 }
-.log-tools input.log-limit-custom[type="number"] {
-  width: 78px;
+.strategy-adv { margin-top: 0; }
+.strategy-adv > summary { color: var(--label-secondary); }
+
+/* 批次进度对齐 */
+.strategy-align-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.strategy-align-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--label);
+  white-space: nowrap;
+}
+.strategy-align-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--label-secondary);
+  white-space: nowrap;
+}
+.strategy-align-wait input {
+  width: 72px;
   height: 30px;
   box-sizing: border-box;
   padding: 0 8px;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-field);
   border: 1px solid var(--line-strong);
-  background: var(--field-bg);
+  background-color: var(--field-bg);
   color: var(--label);
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
-.log-tools input.log-limit-custom[hidden] { display: none; }
-.log-tools input.log-limit-custom:focus,
-.log-tools input.log-limit-custom:focus-visible {
+.strategy-align-wait input:focus,
+.strategy-align-wait input:focus-visible {
   border-color: var(--accent);
   outline: none;
   box-shadow: none;
+}
+
+/* 行内保底下拉 */
+.strategy-progress-field select[data-progress-reserve-action] {
+  width: 88px;
+}
+.strategy-progress-row {
+  gap: 6px 8px;
+}
+.strategy-progress-field input:focus,
+.strategy-progress-field select:focus,
+.strategy-progress-field input:focus-visible,
+.strategy-progress-field select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+
+/* 拼积木像素画模板 + 预览 */
+.strategy-pixel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  min-width: 0;
+}
+.strategy-pixel-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.strategy-pixel-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+}
+.strategy-pixel-btn:hover {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--card-shadow);
+}
+.strategy-pixel-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.strategy-pixel-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.strategy-pixel-mini {
+  flex: none;
+  display: grid;
+  grid-template-rows: repeat(6, 4px);
+  gap: 1px;
+  width: 19px;
+}
+.px-mini-row {
+  display: grid;
+  grid-template-columns: repeat(4, 4px);
+  gap: 1px;
+}
+.px-mini-cell {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--surface-nested);
+}
+.px-mini-cell.px-c-1 { background: var(--accent); }
+.px-mini-cell.px-c-2 { background: var(--gold); }
+.px-mini-cell.px-c-3 { background: var(--ok); }
+.strategy-pixel-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.strategy-pixel-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-nested);
+}
+.strategy-pixel-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.strategy-pixel-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label-secondary);
+  white-space: nowrap;
+}
+.strategy-pixel-preview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  direction: rtl;
+  min-width: 0;
+}
+.strategy-pixel-cell {
+  direction: ltr;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 4px 5px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.strategy-pixel-cell .strategy-crop-icon {
+  width: 16px;
+  height: 16px;
+}
+.strategy-pixel-code {
+  min-width: 0;
+  font-size: 9.5px;
+  color: var(--label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.strategy-pixel-cell.tone-0 { background: var(--accent-soft); border-color: var(--accent); }
+.strategy-pixel-cell.tone-1 { background: var(--gold-soft); border-color: var(--gold); }
+.strategy-pixel-cell.tone-2 { background: var(--ok-soft); border-color: var(--ok); }
+.strategy-pixel-cell.tone-3 { background: var(--danger-soft); border-color: var(--danger); }
+.strategy-pixel-cell.tone-4 { background: var(--surface-nested); border-color: var(--hairline-strong); }
+.strategy-pixel-cell.is-default { border-style: dashed; background: var(--surface); }
+.strategy-pixel-cell.locked {
+  justify-content: center;
+  border-style: dashed;
+  background: var(--surface-sunken);
+  color: var(--label-tertiary);
+}
+
+/* 24 格进度条统一 3px 整数高度与柔和配色（Gate 21I 彻底修复行间粗细/宽度不一致） */
+.plot-tile {
+  align-items: stretch;
+}
+.plot-tile-bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  min-height: 3px;
+  flex: 0 0 3px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--twin-progress-track);
+  overflow: hidden;
+}
+.plot-tile-bar-fill {
+  display: block;
+  height: 3px;
+  min-height: 3px;
+  border-radius: 999px;
+  background: var(--twin-progress-fill);
+  transition: width .4s ease;
+}
+.plot-tile.state-ready .plot-tile-bar-fill { background: var(--ok); }
+.plot-tile.state-empty .plot-tile-bar-fill,
+.plot-tile.state-unknown .plot-tile-bar-fill { background: var(--label-tertiary); }
+
+/* 半宽花园订单卡槽位自适应 */
+.order-merged-panel .order-twin-slots {
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+}
+
+/* 样本页合并后的档案/地块子视图 */
+.sample-subview {
+  padding: 10px 2px 2px;
+  min-width: 0;
+}
+.sample-subview[hidden] { display: none; }
+.sample-cards[hidden] { display: none; }
+.sample-filters[hidden] { display: none; }
+
+@media (max-width: 860px) {
+  .strategy-pixel { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 620px) {
+  .strategy-base-grid { grid-template-columns: minmax(0, 1fr); }
+  .strategy-pixel-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .strategy-align-wait { flex: 1 1 100%; justify-content: space-between; white-space: nowrap; }
+  .strategy-progress-field select[data-progress-reserve-action] { width: 82px; }
 }

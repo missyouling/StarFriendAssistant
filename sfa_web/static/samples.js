@@ -41,6 +41,7 @@
     meta: { policy: {}, vlm: {}, crops: [], categories: [], scopes: [], statuses: [] },
     kpi: { total: 0, crop_seed: 0, ui: 0, candidates: 0 },
     filters: { category: '', scope: '', status: '', q: '' },
+    view: 'samples',
     detailId: null,
     detailSample: null,
     uploadImage: '',
@@ -82,7 +83,6 @@
       renderCategoryOptions();
       renderCards();
       paintPolicy();
-      loadDigitalTwin();
     }).catch(function () {
       if (summary) { summary.textContent = '网络异常，样本字典读取失败'; }
     });
@@ -175,6 +175,23 @@
     var host = $('sampleCards');
     var summary = $('sampleListSummary');
     if (!host) { return; }
+    var view = String(state.view || 'samples');
+    var archivePane = $('sampleArchivePane');
+    var plotsPane = $('samplePlotsPane');
+    var filters = document.querySelector('.sample-filters');
+    if (archivePane) { archivePane.hidden = view !== 'archive'; }
+    if (plotsPane) { plotsPane.hidden = view !== 'plots'; }
+    if (filters) { filters.hidden = view !== 'samples'; }
+    host.hidden = view !== 'samples';
+    if (view === 'archive' || view === 'plots') {
+      host.innerHTML = '';
+      if (summary) {
+        summary.textContent = view === 'archive' ? '作物种子 / 作物档案' : '地块编号与主题 UI 样本';
+      }
+      if (!state.dt.loaded) { loadDigitalTwin(); }
+      else { renderDigitalTwin(); }
+      return;
+    }
     var items = filteredSamples();
     if (summary) {
       summary.textContent = '共 ' + state.samples.length + ' 个样本，当前筛选显示 ' + items.length + ' 个';
@@ -846,6 +863,7 @@
   }
 
   function jumpToCandidateReview(cropName) {
+    state.view = 'samples';
     state.filters.category = '';
     state.filters.scope = '';
     state.filters.status = 'candidate';
@@ -1003,19 +1021,6 @@
     }).join('');
   }
 
-  function switchDtTab(name) {
-    if (name !== 'crops' && name !== 'plots') { return; }
-    state.dt.tab = name;
-    Array.prototype.forEach.call(document.querySelectorAll('[data-dt-tab]'), function (tab) {
-      var on = tab.getAttribute('data-dt-tab') === name;
-      tab.classList.toggle('on', on);
-      tab.setAttribute('aria-selected', on ? 'true' : 'false');
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-dt-pane]'), function (pane) {
-      pane.hidden = pane.getAttribute('data-dt-pane') !== name;
-    });
-  }
-
   function openCropModal(code) {
     var crop = null;
     (state.dt.crops || []).forEach(function (item) {
@@ -1137,21 +1142,16 @@
   function bind() {
     var root = $('samplesRoot');
     if (!root) { return; }
-    var dtCard = $('digitalTwinCard');
-    if (dtCard) {
-      dtCard.addEventListener('click', function (ev) {
-        var tab = ev.target && ev.target.closest ? ev.target.closest('[data-dt-tab]') : null;
-        if (tab) { switchDtTab(tab.getAttribute('data-dt-tab')); return; }
-        var reviewDot = ev.target && ev.target.closest ? ev.target.closest('[data-dt-review-stage]') : null;
-        if (reviewDot) {
-          ev.preventDefault();
-          jumpToCandidateReview(reviewDot.getAttribute('data-dt-review-crop') || '');
-          return;
-        }
-        var edit = ev.target && ev.target.closest ? ev.target.closest('[data-dt-edit]') : null;
-        if (edit) { openCropModal(edit.getAttribute('data-dt-edit')); }
-      });
-    }
+    root.addEventListener('click', function (ev) {
+      var reviewDot = ev.target && ev.target.closest ? ev.target.closest('[data-dt-review-stage]') : null;
+      if (reviewDot) {
+        ev.preventDefault();
+        jumpToCandidateReview(reviewDot.getAttribute('data-dt-review-crop') || '');
+        return;
+      }
+      var edit = ev.target && ev.target.closest ? ev.target.closest('[data-dt-edit]') : null;
+      if (edit) { openCropModal(edit.getAttribute('data-dt-edit')); }
+    });
     if ($('dtCropModalClose')) { $('dtCropModalClose').addEventListener('click', closeCropModal); }
     if ($('dtCropModalCancel')) { $('dtCropModalCancel').addEventListener('click', closeCropModal); }
     if ($('dtCropModalSave')) { $('dtCropModalSave').addEventListener('click', saveCropModal); }
@@ -1168,12 +1168,20 @@
         Array.prototype.forEach.call(chips.querySelectorAll('.sample-chip'), function (el) {
           el.classList.toggle('on', el === button);
         });
+        var view = button.getAttribute('data-sample-view') || 'samples';
+        state.view = view;
+        Array.prototype.forEach.call(chips.querySelectorAll('.sample-chip'), function (el) {
+          var selected = el === button;
+          el.classList.toggle('on', selected);
+          if (el.hasAttribute('role')) { el.setAttribute('aria-selected', selected ? 'true' : 'false'); }
+        });
         if (button.hasAttribute('data-sample-status')) {
           state.filters.status = button.getAttribute('data-sample-status') || '';
           state.filters.category = '';
           if ($('sampleStatusFilter')) { $('sampleStatusFilter').value = state.filters.status; }
         } else {
-          state.filters.category = button.getAttribute('data-sample-cat') || '';
+          state.filters.category = view === 'samples'
+            ? (button.getAttribute('data-sample-cat') || '') : '';
           state.filters.status = '';
           if ($('sampleStatusFilter')) { $('sampleStatusFilter').value = ''; }
         }

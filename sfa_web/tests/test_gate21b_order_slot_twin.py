@@ -547,11 +547,14 @@ def test_order_twin_ui_card_dual_theme_and_no_native_dialogs(client):
     uid = _insert_user("g21b-ui@example.com")
     login = _client_as(client.app, uid)
     html = login.get("/app/farm").text
-    for marker in ('id="orderTwinCard"', 'id="orderTwinTitle"', 'id="orderTwinBadge"',
-                   'id="orderTwinSlots"', 'id="orderTwinSummary"', "花园订单槽位"):
+    for marker in ('id="orderTwinCard"', 'id="orderTwinTitle"',
+                   'id="orderTwinSlots"', 'id="orderTwinSummary"', "自动提交订单"):
         assert marker in html, f"自动种植页缺少订单槽位卡片标记 {marker}"
+    # Gate 21I：顶栏槽位数量/订单总数冗余徽章与长说明已移除
+    assert 'id="orderTwinBadge"' not in html and 'id="order-state"' not in html
+    assert "order-twin-note" not in html
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
-    for token in ("/api/v1/twin/orders", "orderTwinBadge", "orderTwinSlots",
+    for token in ("/api/v1/twin/orders", "orderTwinSlots", "orderTwinSummary",
                   "orderSlotView", "fmtOrderSeconds", "可提交", "等待作物", "槽位"):
         assert token in js, f"farm.js 缺少订单槽位逻辑 {token}"
     for forbidden in ("window.prompt", "window.confirm", "window.alert", "prompt(", "confirm(", "alert("):

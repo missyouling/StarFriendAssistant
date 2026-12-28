@@ -543,10 +543,12 @@ def test_plot_twin_web_panel_dual_theme_contract(env, client):
     login = _client_as(client.app, uid)
     html = login.get("/app/farm").text
     for marker in ('id="plotTwinCard"', 'id="plotTwinTitle"', 'id="plotTwinBadge"',
-                   'id="plotTwinGrid"', 'id="plotTwinSummary"', "24 格花园数字孪生"):
+                   'id="plotTwinGrid"', "24 格花园数字孪生"):
         assert marker in html, f"自动种植页缺少地块孪生面板标记 {marker}"
-    assert html.index('id="orderTwinCard"') < html.index('id="plotTwinCard"'), \
-        "24 格面板应紧邻花园订单槽位卡片之后"
+    # Gate 21I：副标题统计行与底部脚注已移除；第二层布局为「24 格数字孪生 + 花园订单」并排
+    assert 'id="plotTwinSummary"' not in html and "plot-twin-note" not in html
+    assert html.index('id="plotTwinCard"') < html.index('id="orderTwinCard"'), \
+        "第二层左侧为 24 格数字孪生面板，右侧为花园订单卡片"
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
     for token in ("/api/v1/twin/plots", "plotTwinGrid", "renderPlotTwin",
                   "plotTwinView", "pollPlotTwin", "未解锁", "可收获", "空地"):

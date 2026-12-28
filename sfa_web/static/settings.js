@@ -2162,8 +2162,65 @@
     });
   }
 
+  function paintLogLimit(value) {
+    var input = $('a-log-lines-limit');
+    if (input && document.activeElement !== input) { input.value = String(value); }
+    if ($('logLimitSummary')) { $('logLimitSummary').textContent = String(value) + ' 条'; }
+    if ($('logLimitBadge')) {
+      $('logLimitBadge').textContent = '上限';
+      $('logLimitBadge').className = 'badge';
+    }
+  }
+
+  function loadLogLimit() {
+    if (!$('a-log-lines-limit')) { return; }
+    api('/api/v1/settings/user').then(function (r) {
+      var d = r.body || {};
+      if (!d.ok || !d.settings) { return; }
+      paintLogLimit(Number(d.settings.log_lines_limit) || 500);
+    }).catch(function () {});
+  }
+
+  function saveLogLimit() {
+    var input = $('a-log-lines-limit');
+    if (!input) { return; }
+    var raw = String(input.value == null ? '' : input.value).trim();
+    var value = parseInt(raw, 10);
+    if (raw === '' || isNaN(value) || String(value) !== raw || value < 100 || value > 5000) {
+      setHint($('logLimitResult'), '请输入 100~5000 之间的整数', 'err');
+      return;
+    }
+    var btn = $('btn-save-log-limit');
+    if (btn) { btn.disabled = true; }
+    setHint($('logLimitResult'), '正在保存…');
+    api('/api/v1/settings/user', { method: 'PATCH', body: { log_lines_limit: value } }).then(function (r) {
+      if (btn) { btn.disabled = false; }
+      var d = r.body || {};
+      if (!d.ok) {
+        setHint($('logLimitResult'), (d.msg || d.error) || ('保存失败（HTTP ' + r.status + '）'), 'err');
+        return;
+      }
+      var saved = Number(d.settings && d.settings.log_lines_limit) || value;
+      paintLogLimit(saved);
+      setHint($('logLimitResult'), '已保存', 'ok');
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      setHint($('logLimitResult'), '网络异常，未保存', 'err');
+    });
+  }
+
   function bindAdmin() {
     bindDrawers();
+    // Gate 21I：运行日志条数上限（仅管理员系统设置可见）
+    if ($('btn-save-log-limit')) {
+      $('btn-save-log-limit').addEventListener('click', saveLogLimit);
+    }
+    if ($('a-log-lines-limit')) {
+      $('a-log-lines-limit').addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); saveLogLimit(); }
+      });
+      loadLogLimit();
+    }
     // Gate 16A：视觉模型双卡片 + 弹窗（配置弹窗内统一保存；启用开关仍即时保存）
     bindAutoField('a-vlm-enabled', 'vlm_enabled', 'bool');
     bindAutoField('a-vlm-fb-enabled', 'vision_fallback_enabled', 'bool');

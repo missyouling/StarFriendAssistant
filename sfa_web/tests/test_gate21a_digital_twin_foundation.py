@@ -384,27 +384,32 @@ def test_digital_twin_ui_contract_and_admin_only_visibility(client):
     normal_html = normal.get("/app/settings").text
 
     for marker in (
-        'id="digitalTwinCard"', 'id="dtCropGrid"', 'id="dtBoard"', 'id="dtThemeList"',
+        'id="sampleArchivePane"', 'id="sampleTabCropArchive"', 'id="sampleTabPlotsThemes"',
+        'id="dtCropGrid"', 'id="dtBoard"', 'id="dtThemeList"',
         'id="dtCropModal"', 'id="dtCropModalSave"', 'id="dtCropTiers"',
-        "作物档案与样本矩阵", "地块编号与主题 UI 样本",
+        "作物种子 / 作物档案", "地块编号与主题 UI 样本",
         "1 号 = 最上方右侧顶点", "24 号 = 左下角最底格",
     ):
         assert marker in admin_html, f"管理员样本页缺少 {marker}"
+    assert 'id="digitalTwinCard"' not in admin_html
     assert 'id="digitalTwinCard"' not in normal_html
+    assert 'id="sampleArchivePane"' not in normal_html
     assert 'id="dtCropModal"' not in normal_html
     assert "digitalTwinCard" not in normal_html
     assert "samples.js" not in normal_html
 
     tpl = (TEMPLATES / "_settings_samples.html").read_text(encoding="utf-8")
-    for token in ("dtTabCrops", "dtTabPlots", "role=\"tablist\"", "aria-modal=\"true\""):
+    for token in ("sampleTabCropArchive", "sampleTabPlotsThemes", "data-sample-view",
+                  "role=\"tablist\"", "aria-modal=\"true\""):
         assert token in tpl, f"_settings_samples.html 缺少 {token}"
+    assert 'id="digitalTwinCard"' not in tpl
     for forbidden in ("window.prompt", "window.confirm", "window.alert", "prompt(", "confirm(", "alert("):
         assert forbidden not in tpl, f"_settings_samples.html 不得使用原生弹窗：{forbidden}"
 
     js = (STATIC / "samples.js").read_text(encoding="utf-8")
     for token in (
         "/api/v1/admin/crops", "/api/v1/admin/twin/plots", "/api/v1/admin/theme-ui-assets",
-        "loadDigitalTwin", "data-dt-tab", "data-dt-edit", "renderCropMatrix", "renderPlotBoard",
+        "loadDigitalTwin", "data-sample-view", "data-dt-edit", "renderCropMatrix", "renderPlotBoard",
         "renderThemeAssets", "openCropModal", "saveCropModal", "stage_tiers", "is_unlocked",
         "encodeURIComponent(code)",
     ):
@@ -424,7 +429,7 @@ def test_digital_twin_ui_contract_and_admin_only_visibility(client):
     for expected in ("border-color: var(--accent)", "outline: none", "box-shadow: none"):
         assert expected in focus_block, f"输入框聚焦缺少 {expected}"
     # 不新增抽屉 / Toggle，保持既有设置页结构计数稳定
-    assert admin_html.count('class="drawer-toggle"') == 23
+    assert admin_html.count('class="drawer-toggle"') == 24
     assert admin_html.count('class="toggle"') == 28
 
 
