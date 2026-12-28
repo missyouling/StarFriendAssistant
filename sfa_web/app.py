@@ -34,6 +34,9 @@ from .routes import (
 from .routes import avatar as avatar_routes
 from .routes import cf_monitor as cf_monitor_routes
 from .routes import chat as chat_routes
+from .routes import (
+    collect as collect_routes,
+)
 from .routes import digital_twin as digital_twin_routes
 from .routes import maintenance as maintenance_routes
 from .routes import relay_guard as relay_guard_routes
@@ -148,6 +151,7 @@ def create_app(**overrides: Any) -> FastAPI:
     app.include_router(samples_routes.router)
     app.include_router(digital_twin_routes.router)
     app.include_router(digital_twin_routes.orders_router)
+    app.include_router(collect_routes.router)
     app.include_router(settings.router)
     app.include_router(runtime_env_routes.router)
     app.include_router(cf_monitor_routes.router)

@@ -10149,3 +10149,339 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   }
   .farm-j .fancy-preset-save .btn { flex: none; white-space: nowrap; }
 }
+
+/* ==========================================================================
+   Gate 22A · 好友采集工作台（Apple 极简全宽 / 吸顶 Toast / 流水分页）
+   全部使用 theme.css 语义 Token，零硬编码色值；输入控件焦点统一 1px 单线细框。
+   ========================================================================== */
+.collect-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  min-width: 0;
+}
+.collect-page .panel { margin: 0; width: 100%; box-sizing: border-box; min-width: 0; }
+.collect-toast {
+  position: sticky;
+  top: 10px;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto 12px;
+  padding: 9px 16px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity .22s ease, transform .22s ease;
+}
+.collect-toast[hidden] { display: none; }
+.collect-toast.show { opacity: 1; transform: translateY(0); }
+.collect-toast.err {
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.collect-toast.warn {
+  border-color: color-mix(in srgb, var(--gold) 26%, transparent);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+/* 顶部控制台卡 */
+.collect-head-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 20px;
+  flex-wrap: wrap;
+}
+.collect-head-main { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.collect-title-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.collect-title-line h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.02em; color: var(--label); }
+.collect-quota-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.collect-quota-sep { color: var(--label-tertiary); }
+.collect-quota-bar {
+  width: 100%;
+  max-width: 420px;
+  height: 3px;
+  border-radius: var(--r-pill);
+  background: var(--twin-progress-track);
+  overflow: hidden;
+}
+.collect-quota-fill {
+  display: block;
+  height: 3px;
+  width: 0;
+  border-radius: var(--r-pill);
+  background: var(--twin-progress-fill);
+  transition: width .35s ease;
+}
+.collect-head-actions { display: flex; align-items: center; gap: 12px; flex: none; }
+.collect-runtime { font-size: 11.5px; color: var(--label-secondary); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.collect-page .btn.primary {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.collect-page .btn.primary:hover { background: var(--accent-fill-hover); color: var(--on-accent); }
+.collect-page .btn.primary:disabled,
+.collect-page .btn.primary:disabled:hover {
+  background: var(--surface-subtle);
+  color: var(--label-tertiary);
+  border-color: transparent;
+  opacity: 1;
+}
+.collect-page .btn.collect-stop,
+.collect-page .btn.collect-stop:hover {
+  background: var(--danger-fill);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+
+/* 低库存优先目标提示带 */
+.collect-target-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.collect-target-label {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+}
+.collect-targets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.collect-target-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-pill);
+  background: var(--surface-subtle);
+  color: var(--label);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.collect-target-icon { border-radius: 5px; object-fit: cover; background: var(--surface-nested); }
+.collect-target-num { font-size: 11.5px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.collect-targets-empty { font-size: 12px; }
+
+/* 采集策略与运行参数 */
+.collect-config-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.collect-config-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.35fr) minmax(0, 180px);
+  gap: 14px 20px;
+  align-items: start;
+  min-width: 0;
+}
+.collect-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--label-tertiary);
+}
+.collect-field-label { font-size: 11.5px; color: var(--label-secondary); font-weight: 600; }
+.collect-field em { font-style: normal; font-size: 10.5px; }
+.collect-field input,
+.collect-field select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--line-strong);
+  background-color: var(--field-bg);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+.collect-field input.mono { font-family: var(--font-mono); }
+.collect-field input:focus,
+.collect-field select:focus,
+.collect-field input:focus-visible,
+.collect-field select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+.collect-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--seg-track);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.collect-seg-btn {
+  flex: 1 1 auto;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.collect-seg-btn.on {
+  background: var(--seg-thumb);
+  color: var(--label);
+  box-shadow: var(--card-shadow);
+}
+.collect-seg-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.collect-switches { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.collect-switch-row { min-height: 42px; padding: 4px 0; }
+.collect-switch-row .setting-row-desc { white-space: normal; line-height: 1.35; }
+.collect-adv {
+  border-top: 1px solid var(--divider-subtle);
+  padding-top: 8px;
+}
+.collect-adv > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--label-secondary);
+  list-style: none;
+}
+.collect-adv > summary::-webkit-details-marker { display: none; }
+.collect-adv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding-top: 10px;
+}
+
+/* 今日采集流水 */
+.collect-logs-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.collect-logs-head,
+.collect-log-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1.5fr) 96px 96px 80px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.collect-logs-head {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  color: var(--label-tertiary);
+  border-bottom: 1px solid var(--divider-subtle);
+}
+.collect-log-row {
+  padding: 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--label-secondary);
+  background: transparent;
+}
+.collect-log-row:nth-child(odd) { background: var(--surface-subtle); }
+.collect-log-time { font-size: 12px; color: var(--label-secondary); font-variant-numeric: tabular-nums; }
+.collect-log-friend { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.collect-log-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--label); font-weight: 550; }
+.collect-star-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-size: 10px;
+  font-weight: 600;
+}
+.collect-log-count { font-weight: 600; color: var(--label); font-variant-numeric: tabular-nums; }
+.collect-log-duration { color: var(--label-tertiary); font-variant-numeric: tabular-nums; }
+.collect-log-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-nested);
+  color: var(--label-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.collect-log-status.status-ok { background: var(--ok-soft); color: var(--ok); }
+.collect-log-status.status-empty { background: var(--gold-soft); color: var(--gold); }
+.collect-log-status.status-error { background: var(--danger-soft); color: var(--danger); }
+.collect-logs-empty { padding: 14px 10px; font-size: 12px; }
+.collect-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 30px 10px 26px;
+  text-align: center;
+}
+.collect-empty-mark { font-size: 18px; color: var(--accent); }
+.collect-empty-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--label); }
+.collect-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider-subtle);
+  min-width: 0;
+}
+.collect-pager[hidden] { display: none; }
+.collect-pager .btn[disabled] { opacity: .4; cursor: not-allowed; }
+.collect-pager .hint { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 900px) {
+  .collect-config-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .collect-cap-field { grid-column: 1 / -1; max-width: 240px; }
+}
+@media (max-width: 640px) {
+  .collect-head-body { padding: 12px 14px; gap: 10px; }
+  .collect-head-actions { width: 100%; justify-content: space-between; }
+  .collect-runtime { max-width: 60%; }
+  .collect-target-body { padding: 10px 14px; }
+  .collect-config-row { grid-template-columns: minmax(0, 1fr); }
+  .collect-adv-grid { grid-template-columns: minmax(0, 1fr); }
+  .collect-logs-head { display: none; }
+  .collect-log-row {
+    grid-template-columns: 70px minmax(0, 1fr) auto;
+    row-gap: 4px;
+    padding: 9px 8px;
+  }
+  .collect-log-duration { grid-column: 1 / 2; font-size: 11px; }
+  .collect-log-status { grid-column: 3 / 4; justify-self: end; }
+  .collect-log-count { grid-column: 2 / 3; justify-self: end; font-size: 12px; }
+}

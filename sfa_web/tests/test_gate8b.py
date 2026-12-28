@@ -223,8 +223,11 @@ def test_collect_and_friends_placeholder_pages(client, helpers):
     collect = client.get("/app/collect")
     assert collect.status_code == 200
     assert "好友采集" in collect.text
-    assert "P2" in collect.text
-    assert "采集" in collect.text
+    # Gate 22A：好友采集升级为完整工作台，侧边栏该项移除 P2 占位；添加好友仍保留 P2
+    assert 'id="collectPage"' in collect.text and 'id="collectToggle"' in collect.text
+    assert "P2 规划中" not in collect.text and "好友采集即将开放" not in collect.text
+    assert "好友采集<span class=\"tag\">P2</span>" not in collect.text
+    assert "添加好友<span class=\"tag\">P2</span>" in collect.text
     friends = client.get("/app/friends")
     assert friends.status_code == 200
     assert "添加好友" in friends.text

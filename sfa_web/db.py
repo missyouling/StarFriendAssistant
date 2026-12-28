@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -497,6 +497,45 @@ CREATE TABLE IF NOT EXISTS user_fancy_presets (
     UNIQUE(user_id, name)
 );
 CREATE INDEX IF NOT EXISTS ix_user_fancy_presets_user ON user_fancy_presets(user_id, id);
+-- Gate 22A v26：好友采集配置 / 每日 200 朵配额台账 / 单次拜访流水
+CREATE TABLE IF NOT EXISTS friend_collect_config (
+    user_id              INTEGER PRIMARY KEY,
+    enabled              INTEGER NOT NULL DEFAULT 1,
+    daily_cap            INTEGER NOT NULL DEFAULT 200,
+    allow_waiting_window INTEGER NOT NULL DEFAULT 1,
+    priority_mode        TEXT    NOT NULL DEFAULT 'balanced',
+    max_visits_per_run   INTEGER NOT NULL DEFAULT 15,
+    scroll_speed         INTEGER NOT NULL DEFAULT 600,
+    click_interval_ms    INTEGER NOT NULL DEFAULT 250,
+    updated_at           TEXT    NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS friend_collect_daily (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    biz_date        TEXT    NOT NULL,
+    harvested_count INTEGER NOT NULL DEFAULT 0,
+    visits_count    INTEGER NOT NULL DEFAULT 0,
+    last_run_at     TEXT,
+    status          TEXT    NOT NULL DEFAULT 'idle',
+    UNIQUE(user_id, biz_date)
+);
+CREATE INDEX IF NOT EXISTS ix_friend_collect_daily_user_date
+    ON friend_collect_daily(user_id, biz_date);
+CREATE TABLE IF NOT EXISTS friend_collect_logs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    biz_date        TEXT    NOT NULL,
+    friend_name     TEXT    NOT NULL DEFAULT '',
+    friend_star     INTEGER,
+    harvested_count INTEGER NOT NULL DEFAULT 0,
+    crops_json      TEXT    NOT NULL DEFAULT '[]',
+    duration_sec    REAL    NOT NULL DEFAULT 0,
+    status          TEXT    NOT NULL DEFAULT 'ok',
+    note            TEXT    NOT NULL DEFAULT '',
+    created_at      TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_friend_collect_logs_user_date
+    ON friend_collect_logs(user_id, biz_date, id);
 """
 
 

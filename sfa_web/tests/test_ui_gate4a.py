@@ -48,10 +48,12 @@ def test_p2_placeholder_pages_and_menu_tags(client, helpers):
     _login(client, helpers)
     body = client.get("/app/farm").text
     assert 'href="/app/collect"' in body and 'href="/app/friends"' in body
-    assert body.count('<span class="tag">P2</span>') == 2
+    # Gate 22A：好友采集已上线，侧边栏仅剩「添加好友」保留 P2 占位
+    assert body.count('<span class="tag">P2</span>') == 1
     collect = client.get("/app/collect").text
     friends = client.get("/app/friends").text
-    assert "好友采集" in collect and "P2" in collect
+    assert "好友采集" in collect and 'id="collectPage"' in collect
+    assert "好友采集<span class=\"tag\">P2</span>" not in collect
     assert "添加好友" in friends and "仅 Web 端适用" in friends
 
 

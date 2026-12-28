@@ -83,7 +83,7 @@ def test_v21_to_v22_migration_idempotent_and_profile_isolation(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 26
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")]
     assert cols == ["user_id", "game_nickname", "star_id", "explored_days", "points",
                     "planets_count", "total_flowers", "badges_count", "total_energy",

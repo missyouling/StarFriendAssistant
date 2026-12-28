@@ -166,11 +166,21 @@ def _write_reserve_override(uid: int, override: dict[str, Any]) -> None:
           (payload, uid))
 
 
-def _plant_reserve_targets(policy: dict[str, Any],
-                           crops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _friend_probe(uid: int, crops: list[dict[str, Any]]) -> dict[str, Any]:
+    try:
+        from . import friend_collect
+
+        return friend_collect.probe_for_user(uid, crops=crops)
+    except Exception:  # noqa: BLE001 - 好友采集服务不可用时回落不可用（自动补种）
+        return {}
+
+
+def _plant_reserve_targets(policy: dict[str, Any], crops: list[dict[str, Any]],
+                           user_id: int | None = None) -> list[dict[str, Any]]:
     targets = planting_strategy.low_stock_targets(crops)
+    probe = _friend_probe(int(user_id), crops) if user_id else planting_strategy.friend_harvest_probe()
     plant_targets, _friend, _actions = planting_strategy.effective_reserve_actions(
-        policy, targets, probe=planting_strategy.friend_harvest_probe())
+        policy, targets, probe=probe)
     return plant_targets
 
 
@@ -186,7 +196,7 @@ def reconcile_reserve_override(user_id: int, *, crops: list[dict[str, Any]] | No
     uid = _require_user(user_id)
     stored = get_policy(uid)
     items = crops if crops is not None else crop_strategy_catalog()
-    targets = _plant_reserve_targets(stored, items)
+    targets = _plant_reserve_targets(stored, items, user_id=uid)
     override = _parse_reserve_override(stored.get("reserve_override"))
     stamp = int(now) if now is not None else _now()
     if targets:
@@ -721,6 +731,7 @@ def decision_for_cycle(user_id: int, fallback_crop_code: str = "", *,
     except Exception:  # noqa: BLE001 - 保底接管失败不阻断策略决策
         override = {"active": False}
     effective = dict(policy)
+    effective["friend_harvest_probe"] = _friend_probe(uid, crops)
     fallback = str(fallback_crop_code or "").strip().upper()
     if override.get("active") and override.get("crop_code"):
         effective["mode"] = "single_crop"
@@ -791,6 +802,7 @@ def policy_state(user_id: int, *, now: Any = None,
     unlocked_count = max(1, len(unlocked_nos))
     fallback = default_fallback_crop_code(uid, crops)
     effective_policy = dict(policy)
+    effective_policy["friend_harvest_probe"] = _friend_probe(uid, crops)
     if override.get("active") and override.get("crop_code") and not policy_override:
         effective_policy["mode"] = "single_crop"
         fallback = str(override.get("crop_code") or "").upper()
