@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -403,7 +403,9 @@ CREATE TABLE IF NOT EXISTS crop_catalog (
     sort_order        INTEGER NOT NULL DEFAULT 0,
     updated_at        INTEGER NOT NULL,
     stock_qty         INTEGER NOT NULL DEFAULT 0,
-    reserve_min_qty   INTEGER NOT NULL DEFAULT 0
+    reserve_min_qty   INTEGER NOT NULL DEFAULT 0,
+    -- Gate 21H v24：低库存保底动作（auto 探测好友采集失败回落 plant / plant 直接补种 / friend_harvest 仅入好友采集队列）
+    reserve_action    TEXT    NOT NULL DEFAULT 'auto'
 );
 
 -- Gate 21A v20：1~24 号地块数字孪生台账（每用户 24 行，1 号最上方右侧顶点 → 24 号左下角最底格）
@@ -458,7 +460,10 @@ CREATE TABLE IF NOT EXISTS user_planting_policy (
     day_min_minutes    INTEGER NOT NULL DEFAULT 120,
     custom_plan_json   TEXT    NOT NULL DEFAULT '{}',
     updated_at         INTEGER NOT NULL,
-    low_stock_action   TEXT    NOT NULL DEFAULT 'plant_first'
+    low_stock_action   TEXT    NOT NULL DEFAULT 'plant_first',
+    -- Gate 21H v24：不同批次作物进度对齐（默认关闭；最大等待 0~180 分钟）
+    batch_align_enabled      INTEGER NOT NULL DEFAULT 0,
+    batch_align_max_wait_min INTEGER NOT NULL DEFAULT 15
 );
 -- Gate 21F v22：游戏个人资料每日首次采集（按 user_id 严格隔离；collected_day 为东八区日期）
 CREATE TABLE IF NOT EXISTS user_game_profile (
@@ -473,7 +478,9 @@ CREATE TABLE IF NOT EXISTS user_game_profile (
     total_energy    INTEGER,
     active_badge    TEXT    NOT NULL DEFAULT '',
     collected_day   TEXT    NOT NULL DEFAULT '',
-    updated_at      INTEGER NOT NULL
+    updated_at      INTEGER NOT NULL,
+    -- Gate 21H v24：同步到好友广场（Gate 21I 勾选框 / Gate 22B 好友广场使用）
+    share_to_plaza  INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -785,6 +792,30 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE user_planting_policy ADD COLUMN low_stock_action"
             " TEXT NOT NULL DEFAULT 'plant_first'"
+        )
+    # Gate 21H v24：每作物保底动作 / 个人资料广场开关 / 批次对齐开关（幂等 ALTER，兼容既有 low_stock_action）
+    crop_cols = {row[1] for row in conn.execute("PRAGMA table_info(crop_catalog)").fetchall()}
+    if "reserve_action" not in crop_cols:
+        conn.execute(
+            "ALTER TABLE crop_catalog ADD COLUMN reserve_action TEXT NOT NULL DEFAULT 'auto'"
+        )
+    profile_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(user_game_profile)").fetchall()
+    }
+    if "share_to_plaza" not in profile_cols:
+        conn.execute(
+            "ALTER TABLE user_game_profile ADD COLUMN share_to_plaza INTEGER NOT NULL DEFAULT 0"
+        )
+    policy_cols = {row[1] for row in conn.execute("PRAGMA table_info(user_planting_policy)").fetchall()}
+    if "batch_align_enabled" not in policy_cols:
+        conn.execute(
+            "ALTER TABLE user_planting_policy ADD COLUMN batch_align_enabled"
+            " INTEGER NOT NULL DEFAULT 0"
+        )
+    if "batch_align_max_wait_min" not in policy_cols:
+        conn.execute(
+            "ALTER TABLE user_planting_policy ADD COLUMN batch_align_max_wait_min"
+            " INTEGER NOT NULL DEFAULT 15"
         )
     from .services import digital_twin as _digital_twin
 

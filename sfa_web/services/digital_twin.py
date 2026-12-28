@@ -31,6 +31,12 @@ COVERAGE_LABELS = {"seed": "种子", "seedling": "幼苗", "bud": "花苞", "mat
 PLOT_STATES = ("locked", "empty", "growing", "mature", "unknown")
 DATA_SOURCES = ("server_planted", "ocr_synced", "manual", "unknown")
 ORDER_SLOT_STATUSES = ("ready", "refreshing", "locked", "unknown", "pending_crop")
+RESERVE_ACTIONS = ("auto", "plant", "friend_harvest")
+RESERVE_ACTION_LABELS = {
+    "auto": "自动",
+    "plant": "直接补种",
+    "friend_harvest": "仅好友采集",
+}
 ORDER_SLOT_STATUS_LABELS = {
     "ready": "可提交",
     "refreshing": "刷新中",
@@ -706,6 +712,86 @@ def mark_plot_drift(user_id: int, plot_no: int, *, state: str,
     return _plot_dict(row) if row is not None else {}
 
 
+def reconcile_batch_growing(user_id: int, anchor_no: int, rows: Any, *,
+                            mature_at: Any = None, now: int | None = None,
+                            batch_window: int = 120,
+                            data_source: str = "ocr_synced") -> dict[str, Any]:
+    """Gate 21H：单格失配（预期成熟实际生长中/空地）时快速校准同批次关联地块。
+
+    同批定义：同一作物编码且 ``mature_at``（或 ``planted_at``）与锚点旧值相差
+    ``batch_window`` 秒以内，且当前状态仍为 mature/growing。若本次拿到了实测剩余
+    时间（``mature_at`` 非空）则整批快速改写为同一成熟时刻；否则降级为 unknown
+    标记需复核，下一轮由真实画面重新对齐。
+    """
+    uid = _require_user(user_id)
+    anchor = _int_range(anchor_no, "地块编号", 1, plot_numbering.PLOT_COUNT)
+    stamp = int(now if now is not None else _now())
+    if data_source not in DATA_SOURCES:
+        data_source = "ocr_synced"
+    target_list = list(rows or ())
+    anchor_row = next((item for item in target_list
+                       if int(getattr(item, "plot_no", 0) or 0) == anchor), None)
+    if anchor_row is None:
+        return {"plots": [], "total": 0, "mode": "skipped"}
+    crop_code = str(getattr(anchor_row, "crop_code", "") or "").strip().upper()
+    anchor_mature = getattr(anchor_row, "mature_at", None)
+    anchor_planted = getattr(anchor_row, "planted_at", None)
+
+    def _num(value: Any) -> float | None:
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    old_mature = _num(anchor_mature)
+    old_planted = _num(anchor_planted)
+    observed_mature = _num(mature_at)
+    targets: list[int] = []
+    for item in target_list:
+        try:
+            number = int(getattr(item, "plot_no", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if number == anchor or number < 1 or number > plot_numbering.PLOT_COUNT:
+            continue
+        if not bool(getattr(item, "is_unlocked", False)):
+            continue
+        state = str(getattr(item, "state", "") or "").strip().lower()
+        if state not in ("mature", "growing"):
+            continue
+        if crop_code and str(getattr(item, "crop_code", "") or "").strip().upper() != crop_code:
+            continue
+        same_batch = False
+        item_mature = _num(getattr(item, "mature_at", None))
+        item_planted = _num(getattr(item, "planted_at", None))
+        if old_mature is not None and item_mature is not None:
+            same_batch = abs(item_mature - old_mature) <= batch_window
+        if not same_batch and old_planted is not None and item_planted is not None:
+            same_batch = abs(item_planted - old_planted) <= batch_window
+        if same_batch:
+            targets.append(number)
+    if not targets:
+        return {"plots": [], "total": 0, "mode": "none"}
+    ensure_plots(uid)
+    mode = "growing" if observed_mature is not None else "unknown"
+    with db.tx() as conn:
+        for number in targets:
+            if mode == "growing":
+                conn.execute(
+                    "UPDATE plot_twin_state SET state = 'growing', mature_at = ?,"
+                    " data_source = ?, last_verified_at = ?, updated_at = ?"
+                    " WHERE user_id = ? AND plot_no = ?",
+                    (int(round(observed_mature)), data_source, stamp, stamp, uid, number))
+            else:
+                conn.execute(
+                    "UPDATE plot_twin_state SET state = 'unknown', mature_at = NULL,"
+                    " planted_at = NULL, data_source = ?, updated_at = ?"
+                    " WHERE user_id = ? AND plot_no = ?",
+                    (data_source, stamp, uid, number))
+    return {"plots": targets, "total": len(targets), "mode": mode,
+            "mature_at": int(round(observed_mature)) if observed_mature is not None else None}
+
+
 def downgrade_stale_mature_plots(user_id: int, *, exclude: Any = (),
                                  now: int | None = None,
                                  data_source: str = "ocr_synced") -> dict[str, Any]:
@@ -930,6 +1016,11 @@ def _crop_themes(states: dict[str, dict[str, Any]]) -> list[str]:
         ["通用"] if themes else [])
 
 
+def _reserve_action(value: Any) -> str:
+    text = str(value if value is not None else "").strip().lower()
+    return text if text in RESERVE_ACTIONS else "auto"
+
+
 def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None,
                coverage_states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     tiers = _safe_json(row.get("stage_tiers_json"), [])
@@ -951,6 +1042,9 @@ def _crop_dict(row: dict[str, Any], coverage: dict[str, bool] | None = None,
         "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
         "current_tier": int(row.get("current_tier") or 1),
         "harvested_qty": int(row.get("harvested_qty") or 0),
+        "reserve_action": _reserve_action(row.get("reserve_action")),
+        "reserve_action_label": RESERVE_ACTION_LABELS.get(
+            _reserve_action(row.get("reserve_action")), ""),
         "stage_tiers": tiers if isinstance(tiers, list) else [],
         "tier_count": len(tiers) if isinstance(tiers, list) else 0,
         "tier_total_qty": sum(int(item.get("need_qty") or 0) for item in tiers
@@ -1006,7 +1100,7 @@ def update_crop(crop_code: str, fields: dict[str, Any]) -> dict[str, Any]:
     if existing is None:
         raise FileNotFoundError("作物不存在")
     allowed = {"grow_minutes", "is_unlocked", "current_tier", "harvested_qty", "stage_tiers",
-               "stock_qty", "reserve_min_qty"}
+               "stock_qty", "reserve_min_qty", "reserve_action"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"不支持的字段：{', '.join(sorted(unknown))}")
@@ -1024,6 +1118,11 @@ def update_crop(crop_code: str, fields: dict[str, Any]) -> dict[str, Any]:
     if "reserve_min_qty" in fields:
         updates["reserve_min_qty"] = _int_range(
             fields["reserve_min_qty"], "保底数量", 0, 10**9)
+    if "reserve_action" in fields:
+        action = str(fields["reserve_action"] or "").strip().lower()
+        if action not in RESERVE_ACTIONS:
+            raise ValueError(f"保底动作只能是 {' / '.join(RESERVE_ACTIONS)}")
+        updates["reserve_action"] = action
     if "stage_tiers" in fields:
         updates["stage_tiers_json"] = json.dumps(
             _normalize_tiers(fields["stage_tiers"]), ensure_ascii=False)

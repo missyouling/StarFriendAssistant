@@ -149,8 +149,12 @@ async def patch_user_settings(request: Request, body: UserSettingsPatch):
     declared = str(values.pop("source", "") or "").strip().lower()
     source = (declared or ("app" if security.bearer_token(request) else "web"))[:16]
     # Gate 17C：「邀请码管理」是管理员专属菜单，普通用户不可写入该偏好（隔离）
-    if str(user.get("role") or "") != "admin":
+    is_admin = str(user.get("role") or "") == "admin"
+    if not is_admin:
         values.pop("show_invites_nav", None)
+    # Gate 21H：运行日志条数上限（100~5000，默认 500）仅管理员可修改；普通用户保留只读查询
+    if "log_lines_limit" in values and not is_admin:
+        return fail("仅管理员可修改运行日志条数上限", 403)
     try:
         record = user_settings.patch(user["id"], values, source=source)
     except ValueError as exc:

@@ -219,7 +219,7 @@ def _empty_profile(user_id: int) -> dict[str, Any]:
     out: dict[str, Any] = {"user_id": int(user_id)}
     for key in PROFILE_FIELDS:
         out[key] = "" if key in TEXT_FIELDS else None
-    out.update({"collected_day": "", "updated_at": 0})
+    out.update({"collected_day": "", "updated_at": 0, "share_to_plaza": False})
     return out
 
 
@@ -242,6 +242,7 @@ def _view(row: dict[str, Any] | None, user_id: int, today: str) -> dict[str, Any
                 out[key] = int(value) if value is not None else None
         out["collected_day"] = str(row.get("collected_day") or "")
         out["updated_at"] = int(row.get("updated_at") or 0)
+        out["share_to_plaza"] = bool(int(row.get("share_to_plaza") or 0))
     has = _has_data(row)
     collected_day = out["collected_day"]
     collected_today = bool(has and collected_day == today)
@@ -281,6 +282,44 @@ def request_refresh(user_id: int, *, now: Any = None) -> dict[str, Any]:
     else:
         db.ex("UPDATE user_game_profile SET collected_day = '' WHERE user_id = ?", (uid,))
     return get_profile(uid, now=now)
+
+
+def _parse_flag(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return 1
+    if text in ("0", "false", "no", "off"):
+        return 0
+    raise ValueError(f"{label}必须是布尔值或 0/1")
+
+
+def update_profile_settings(user_id: int, fields: dict[str, Any], *,
+                            now: Any = None) -> dict[str, Any]:
+    """Gate 21H：更新个人资料扩展设置（当前仅 share_to_plaza）。"""
+    uid = _require_user(user_id)
+    if not isinstance(fields, dict):
+        raise ValueError("个人资料参数必须是对象")
+    unknown = set(fields) - {"share_to_plaza"}
+    if unknown:
+        raise ValueError(f"不支持的个人资料字段：{', '.join(sorted(unknown))}")
+    if "share_to_plaza" not in fields:
+        return get_profile(uid, now=now)
+    flag = _parse_flag(fields.get("share_to_plaza"), "同步广场开关")
+    stamp = db.now() if now is None else int(now)
+    row = db.q1("SELECT user_id FROM user_game_profile WHERE user_id = ?", (uid,))
+    if row is None:
+        db.ex(
+            "INSERT INTO user_game_profile(user_id, collected_day, share_to_plaza, updated_at)"
+            " VALUES (?, '', ?, ?)", (uid, flag, stamp))
+    else:
+        db.ex(
+            "UPDATE user_game_profile SET share_to_plaza = ?, updated_at = ? WHERE user_id = ?",
+            (flag, stamp, uid))
+    return get_profile(uid, now=stamp)
 
 
 def save_profile(user_id: int, fields: dict[str, Any], *, day: str,

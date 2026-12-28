@@ -233,6 +233,9 @@ class _TwinRunner:
         self.select_crop_calls.append(crop_code)
         return self.seed_pos, image
 
+    def foreground_bundles(self):
+        return {"com.atomicservice.6917586830203553346"}
+
     def dismiss_overlay_no_grid(self, image=None, *, max_tries=2):
         self.cleaned += 1
         if self.dismiss_closes:
@@ -403,7 +406,7 @@ def test_gate21g_v22_to_v23_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 23
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 24
     crop_cols = [row[1] for row in check.execute("PRAGMA table_info(crop_catalog)")]
     assert "stock_qty" in crop_cols and "reserve_min_qty" in crop_cols
     policy_cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]
@@ -619,7 +622,8 @@ def test_gate21g_inventory_api_and_stock_accumulation(env, client):
 
 # ================================================================ 3) 任务三：日志条数上限
 def test_gate21g_log_line_limit_settings_validation_and_api(env, client, helpers):
-    uid = _insert_user("g21g-logs@example.com")
+    # Gate 21H：日志条数上限修改已收口为管理员权限，本用例用管理员账号验证上限读写
+    uid = _insert_user("g21g-logs@example.com", role="admin")
     login = _client_as(client.app, uid)
     settings = login.get("/api/v1/settings/user").json()["settings"]
     assert settings["log_lines_limit"] == 500

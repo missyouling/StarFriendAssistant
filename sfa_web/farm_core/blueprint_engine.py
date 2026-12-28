@@ -40,6 +40,7 @@ from PIL import Image, ImageDraw
 from . import farm as farm_mod
 from . import plot_ledger as ledger_mod
 from . import farm_board
+from . import planting_strategy
 from . import twin_scheduler
 from .farm_board import soil_pixels
 
@@ -65,6 +66,8 @@ MAX_PROBE_GROUPS = 4
 ALL_MATURE_BUFFER_S = 10
 ALL_MATURE_SPAN_SECONDS = 120
 BURST_EXTRA_TAPS = 4
+# Gate 21H：切花/定位失败和安全收尾的最小退避（严禁 0 秒唤醒死循环）
+SOW_RETRY_BACKOFF_SECONDS = 60
 VLM_TIMEOUT_SECONDS = 12.0
 VLM_MAX_TOKENS = 600
 VLM_IMAGE_WIDTH = 640
@@ -817,6 +820,11 @@ class BlueprintEngine:
         # Gate 20F：探针/Stage 4 命中「作物栏已打开（state=empty）」—— 保留该帧复用已开作物栏顺势补种
         self._preset_seedbar_image = None
         self._seedbar_retained = False
+        # Gate 21H：本轮播种复查两帧确认作物栏已收起（轮末绝不盲发 BACK）
+        self._seedbar_closed_confirmed = False
+        # Gate 21H：批次对齐停种等待时刻 / 补种失败退避时刻
+        self._twin_batch_hold_at: int | None = None
+        self._twin_retry_after: int | None = None
         # Gate 20E-Hotfix：连续点击无面板响应（PlotResponseUnconfirmed）快速止损
         self._unconfirmed_click_streak = 0
         self._clicks_unresponsive = False
@@ -967,6 +975,9 @@ class BlueprintEngine:
         self._dead_cells = set()
         self._preset_seedbar_image = None
         self._seedbar_retained = False
+        self._seedbar_closed_confirmed = False
+        self._twin_batch_hold_at = None
+        self._twin_retry_after = None
         self._twin_uid = 0
         self._twin_active = False
         self._twin_rows = []
@@ -1238,6 +1249,24 @@ class BlueprintEngine:
         cell.maturity_at = maturity_at
         cell.confidence = "receipt"
 
+    def _batch_align_hold(self, uid: int, rows: list[twin_scheduler.PlotTwin],
+                          now: float) -> dict[str, Any] | None:
+        """Gate 21H：读取策略，判定本轮有空地时是否停种等待下一批生长中地块成熟。"""
+        try:
+            from ..services import planting_policy
+
+            policy = planting_policy.get_policy(uid)
+        except Exception as exc:  # noqa: BLE001 - 策略读取失败按不等待处理
+            _reraise_if_stopped(exc)
+            return None
+        try:
+            decision = planting_strategy.batch_align_decision(policy, rows, now)
+        except Exception:  # noqa: BLE001
+            return None
+        if decision.get("wait") and decision.get("wake_at") is not None:
+            return decision
+        return None
+
     def _run_twin_cycle(self, image: Any, rows: list[twin_scheduler.PlotTwin],
                         layout: Any, now: float) -> Any:
         from ..services import digital_twin
@@ -1249,6 +1278,8 @@ class BlueprintEngine:
         blueprint = self._blueprint_from_twin(rows, layout, now)
         self.blueprint = blueprint
         self._twin_last_image = image
+        self._twin_retry_after = None
+        self._twin_batch_hold_at = None
         self._say(f"[数字孪生] 台账驱动调度：到期 {list(plan.due_plots)} / 空地 "
                   f"{list(plan.empty_plots)} / 待同步 {list(plan.unknown_plots)}，动作 {plan.action}。")
         if plan.due_plots:
@@ -1268,15 +1299,77 @@ class BlueprintEngine:
         self._twin_plan = fresh_plan
         if (fresh_plan.empty_plots and not self._harvest_panel_open
                 and not self._clicks_unresponsive):
-            image = self._twin_sow(image, blueprint, list(fresh_plan.empty_plots),
-                                   fresh_rows, crop_plan, default_code)
-            self._twin_last_image = image
+            hold = self._batch_align_hold(uid, fresh_rows, fresh_now)
+            if hold is not None:
+                self._twin_batch_hold_at = int(hold["wake_at"])
+                batch_text = "、".join(str(no) for no in (hold.get("batch_plots") or ()))
+                self._say(f"[数字孪生] 批次对齐：当前空地 {len(fresh_plan.empty_plots)} 格，"
+                          f"生长中地块（{batch_text or '下一批'}）约 "
+                          f"{float(hold.get('delta_min') or 0):.1f} 分钟后成熟"
+                          f"（≤ 最大等待 {hold.get('max_wait_min')} 分钟），"
+                          "本轮停种等待统一成熟后整批统一种植。")
+            else:
+                image = self._twin_sow(image, blueprint, list(fresh_plan.empty_plots),
+                                       fresh_rows, crop_plan, default_code)
+                self._twin_last_image = image
+                # Gate 21H：补种后仍有空地（切花失败/未确认落种）→ 退避，杜绝 0 秒唤醒死循环
+                try:
+                    after_rows = digital_twin.plot_twins(uid)
+                    after_empty = [int(r.plot_no) for r in after_rows
+                                   if r.is_unlocked and r.state == "empty"]
+                except Exception:  # noqa: BLE001
+                    after_empty = [int(n) for n in fresh_plan.empty_plots]
+                if after_empty:
+                    if self._twin_retry_after is None:
+                        self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
+                    self._say(f"[数字孪生] 本轮补种后仍余 {len(after_empty)} 格空地"
+                              f"（{', '.join(map(str, after_empty))}），已施加退避 "
+                              f"{SOW_RETRY_BACKOFF_SECONDS} 秒后再试，严禁 0 秒唤醒。")
+        override_at: int | None = None
+        override_reason = ""
+        if self._twin_batch_hold_at is not None:
+            override_at, override_reason = self._twin_batch_hold_at, "批次对齐"
+        elif self._twin_retry_after is not None:
+            override_at, override_reason = self._twin_retry_after, "补种退避"
         self.save(blueprint)
-        self._twin_schedule(uid, crop_plan, default_code)
+        self._twin_schedule(uid, crop_plan, default_code,
+                            plot_override_at=override_at, override_reason=override_reason)
         return image
 
+    def _mark_seedbar_closed(self) -> None:
+        """Gate 21H：两帧确认作物栏已收起 → 原子清零残留标记并记录确认态。"""
+        self._seedbar_closed_confirmed = True
+        self._seedbar_retained = False
+        self._preset_seedbar_image = None
+
+    def _foreground_is_star(self) -> bool:
+        """Gate 21H：确认前台是否为鸿蒙星空独占（无法确认按否处理，绝不盲发 BACK）。"""
+        bundle = str(getattr(farm_mod, "STAR_BUNDLE", "") or "")
+        if not bundle:
+            return False
+        for owner in (self.runner, getattr(self.runner, "device", None)):
+            getter = getattr(owner, "foreground_bundles", None) if owner is not None else None
+            if callable(getter):
+                try:
+                    bundles = {str(item) for item in (getter() or ()) if item}
+                except Exception as exc:  # noqa: BLE001 - 前台查询失败按未确认处理
+                    _reraise_if_stopped(exc)
+                    return False
+                return bundles == {bundle}
+        return False
+
+    def _send_system_back(self) -> None:
+        sender = getattr(self.runner, "garden_input", None)
+        if callable(sender):
+            sender((), "shell", "uitest", "uiInput", "keyEvent", "Back")
+
     def _force_close_residual_seedbar(self, image: Any) -> bool:
-        """Gate 21G：轮末强制收起残留作物栏，杜绝遮挡订单巡检与下轮网格校验。"""
+        """Gate 21G/21H：轮末收起残留作物栏（需前台确认 + 当前帧实见 + 关后复核前台）。"""
+        if self._seedbar_closed_confirmed:
+            self._seedbar_retained = False
+            self._preset_seedbar_image = None
+            self._say("[数字孪生] 本轮播种复查已两帧确认作物栏收起，原子清零残留标记并跳过轮末返回键。")
+            return True
         if image is None:
             return True
         try:
@@ -1285,26 +1378,49 @@ class BlueprintEngine:
             _reraise_if_stopped(exc)
             open_now = bool(self._seedbar_open(image))
         if not open_now:
+            self._seedbar_retained = False
+            self._preset_seedbar_image = None
             return True
+        if not self._foreground_is_star():
+            self._say("[数字孪生] 未确认鸿蒙星空独占前台，跳过轮末返回键动作（杜绝误退元服务）。")
+            self._seedbar_retained = False
+            self._preset_seedbar_image = None
+            return False
         self._say("[数字孪生] 轮末检测到作物栏仍打开，发送系统返回键强制收起并复核。")
         closed = False
-        try:
-            closed = bool(self._close_panel(image))
-        except Exception as exc:  # noqa: BLE001
-            _reraise_if_stopped(exc)
-            self._say(f"[数字孪生] 轮末关闭作物栏异常（改发返回键兜底）：{type(exc).__name__}: {exc}")
-        if not closed:
+        closer = getattr(self.runner, "dismiss_overlay_no_grid", None)
+        for attempt in range(2):
             try:
-                runner = self.runner
-                sender = getattr(runner, "garden_input", None)
-                if callable(sender):
-                    sender((), "shell", "uitest", "uiInput", "keyEvent", "Back")
-                    runner.wait(0.8)
-                    fresh = self._fresh(None)
-                    closed = not (self._seedbar_open(fresh) or self._seedbar_still_open(fresh))
+                if callable(closer):
+                    closed = bool(closer(image, max_tries=1))
+                else:
+                    self._send_system_back()
+                    self.runner.wait(0.8)
+                    closed = False
             except Exception as exc:  # noqa: BLE001
                 _reraise_if_stopped(exc)
-                self._say(f"[数字孪生] 轮末返回键兜底失败：{type(exc).__name__}: {exc}")
+                self._say(f"[数字孪生] 轮末关闭作物栏异常（已中止重试）：{type(exc).__name__}: {exc}")
+                break
+            try:
+                fresh = self._fresh(image)
+            except Exception:  # noqa: BLE001
+                fresh = image
+            if not self._foreground_is_star():
+                self._say(f"[数字孪生] 第 {attempt + 1} 次关闭后检测到鸿蒙星空不在前台，"
+                          "立即中止重试（杜绝盲发 BACK 退出元服务）。")
+                closed = False
+                break
+            try:
+                still = bool(self._seedbar_open(fresh) or self._seedbar_still_open(fresh))
+            except Exception:  # noqa: BLE001
+                still = True
+            image = fresh
+            closed = bool(closed and not still)
+            if closed or not still:
+                closed = True
+                break
+        self._seedbar_retained = False
+        self._preset_seedbar_image = None
         self._say("[数字孪生] 轮末作物栏已收起。" if closed
                   else "[数字孪生] 轮末作物栏关闭仍未确认，保留标记待下轮复核。")
         return closed
@@ -1429,6 +1545,36 @@ class BlueprintEngine:
         self._close_panel(response if response is not None else image)
         return response if response is not None else image
 
+    def _reconcile_batch_siblings(self, uid: int, digital_twin: Any,
+                                  anchor_no: int, rows: Any, blueprint: Blueprint,
+                                  anchor_row: Any, *, mature_at: float | None,
+                                  now: float) -> None:
+        """Gate 21H：单格失配时快速校准同批次关联地块（避免逐格空转/卡死）。"""
+        try:
+            batch = digital_twin.reconcile_batch_growing(
+                uid, anchor_no, rows,
+                mature_at=(int(round(mature_at)) if mature_at is not None else None),
+                now=int(now))
+        except Exception as exc:  # noqa: BLE001
+            _reraise_if_stopped(exc)
+            self._say(f"[数字孪生] 同批关联地块校准失败（忽略）：{type(exc).__name__}: {exc}")
+            return
+        targets = [int(n) for n in (batch.get("plots") or [])]
+        if not targets:
+            return
+        crop_code = str(getattr(anchor_row, "crop_code", "") or "") if anchor_row is not None else ""
+        if batch.get("mode") == "growing" and mature_at is not None:
+            for number in targets:
+                self._set_blueprint_plot(blueprint, number, "growing", crop_code, mature_at)
+            self._say(f"[数字孪生] 同批关联地块快速校准：第 {', '.join(map(str, targets))} 号"
+                      f" 共 {batch.get('total', len(targets))} 格同步为生长中"
+                      f"（成熟时刻 {int(round(mature_at))}）。")
+        else:
+            for number in targets:
+                self._set_blueprint_plot(blueprint, number, "unknown", crop_code, None)
+            self._say(f"[数字孪生] 同批关联地块标记待复核：第 {', '.join(map(str, targets))} 号"
+                      f" 共 {batch.get('total', len(targets))} 格降级为 unknown，待真实画面重对齐。")
+
     def _twin_drift_sow(self, frame: Any, blueprint: Blueprint, anchor_no: int,
                         alive: list[int], rows: list[twin_scheduler.PlotTwin],
                         now: float) -> Any:
@@ -1524,11 +1670,15 @@ class BlueprintEngine:
                     "plot_no": number, "crop_code": code,
                     "planted_at": int(t_end), "mature_at": mature_at,
                 })
-            if closed:
-                image = self._fresh(image)
-                still_open = bool(self._seedbar_open(image) or self._seedbar_still_open(image))
-            else:
-                still_open = True
+            image = self._fresh(image)
+            still_open = bool(self._seedbar_open(image) or self._seedbar_still_open(image))
+            if not still_open:
+                break
+        unplanted = [int(n) for n in candidates if int(n) not in set(planted_nos)]
+        if unplanted:
+            self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
+            self._say(f"[数字孪生] 漂移补种后仍有 {len(unplanted)} 格未确认落种"
+                      f"（{', '.join(map(str, unplanted))}），退避 {SOW_RETRY_BACKOFF_SECONDS} 秒后再试。")
         if planted_items:
             try:
                 digital_twin.mark_plots_planted(
@@ -1561,23 +1711,36 @@ class BlueprintEngine:
         return image
 
     def _seed_position_for_crop(self, crop_code: str, image: Any) -> tuple[Any, Any]:
+        """Gate 21H：按目标作物编码定位并点选作物栏图标（复用 select_plot_crop 切花接口）。"""
+        wanted = str(crop_code or "").strip().upper()
         hook = getattr(self.runner, "select_plot_crop", None)
         if callable(hook):
             try:
-                result = hook(crop_code, image)
-            except Exception as exc:  # noqa: BLE001 - 混种切换失败只跳过该组
+                result = hook(wanted, image)
+            except Exception as exc:  # noqa: BLE001 - 混种切换失败只跳过该组并退避
                 _reraise_if_stopped(exc)
-                self._say(f"[数字孪生] 选择作物 {crop_code or '默认'} 失败："
-                          f"{type(exc).__name__}: {exc}")
+                self._say(f"[数字孪生] 混种切花异常：目标作物 {wanted or '默认'} 定位失败"
+                          f"（{type(exc).__name__}: {exc}），跳过该组并退避 "
+                          f"{SOW_RETRY_BACKOFF_SECONDS} 秒。")
+                self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
                 return None, image
             if isinstance(result, tuple) and len(result) == 2:
                 first, second = result
+                frame = second if second is not None else image
                 if isinstance(first, (tuple, list)) and len(first) >= 2:
-                    return first, (second if second is not None else image)
+                    return first, frame
                 if first is None:
-                    return None, (second if second is not None else image)
-            if result is not None:
+                    self._say(f"[数字孪生] 混种切花失败：目标作物 {wanted or '默认'} 未在作物栏定位到，"
+                              f"跳过该组并退避 {SOW_RETRY_BACKOFF_SECONDS} 秒。")
+                    self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
+                    return None, frame
+            elif result is not None:
                 return result, image
+            else:
+                self._say(f"[数字孪生] 混种切花失败：目标作物 {wanted or '默认'} 未在作物栏定位到，"
+                          f"跳过该组并退避 {SOW_RETRY_BACKOFF_SECONDS} 秒。")
+                self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
+                return None, image
         current = str(getattr(self.runner, "crop_code", "") or "").strip().upper()
         if not current:
             try:
@@ -1586,12 +1749,17 @@ class BlueprintEngine:
                     getattr(self.runner, "crop_name", ""))
             except Exception:  # noqa: BLE001
                 current = ""
-        wanted = str(crop_code or "").strip().upper()
         if wanted and current and wanted != current:
             self._say(f"[数字孪生] 目标作物 {wanted} 与当前预选 {current} 不一致，"
-                      "尚未配置混种切换接口，跳过该组。")
+                      "且未提供可用的混种切花接口，跳过该组并退避。")
+            self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
             return None, image
-        return self._seed_position(image)
+        pos, image = self._seed_position(image)
+        if pos is None:
+            self._say(f"[数字孪生] 目标作物 {wanted or current or '默认'} 预选种子未确认，"
+                      f"跳过该组并退避 {SOW_RETRY_BACKOFF_SECONDS} 秒。")
+            self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
+        return pos, image
 
     def _twin_sow(self, image: Any, blueprint: Blueprint, empty_nos: list[int],
                   rows: list[twin_scheduler.PlotTwin], crop_plan: dict[int, str],
@@ -1611,7 +1779,7 @@ class BlueprintEngine:
                 image = candidate
                 opened = self._seedbar_open(image)
         attempts = 0
-        while not opened and attempts < 3 and remaining:
+        while not opened and attempts < 4 and remaining:
             attempts += 1
             anchor_no = min(remaining)
             anchor = blueprint.cells[anchor_no - 1]
@@ -1628,7 +1796,7 @@ class BlueprintEngine:
                 opened = True
                 break
             try:
-                state, response, _basket = self._read_response(anchor.index)
+                state, response, basket = self._read_response(anchor.index)
             except Exception as exc:  # noqa: BLE001
                 _reraise_if_stopped(exc)
                 self._say(f"[数字孪生] 空地点击回执读取异常：{type(exc).__name__}: {exc}")
@@ -1657,25 +1825,55 @@ class BlueprintEngine:
                 remaining_text = ("未知（按作物周期估算）" if remaining_sec is None
                                   else f"{int(remaining_sec)} 秒")
                 self._say(f"[数字孪生] 漂移自愈：空地选点第 {anchor_no} 号地块实际未成熟"
-                          f"（剩余 {remaining_text}），仅修正该格台账并关闭倒计时。")
+                          f"（剩余 {remaining_text}），仅修正该格台账并移出空地队列、关闭倒计时。")
+                self._note_twin_drift(True, anchor_no=anchor_no, rows=rows,
+                                      blueprint=blueprint, now=now)
+                self._reconcile_batch_siblings(
+                    uid, digital_twin, anchor_no, rows, blueprint, row,
+                    mature_at=mature_at, now=now)
                 self._close_panel(response if response is not None else image)
                 image = self._fresh(image)
+                if not remaining:
+                    return image
                 continue
             if state == "mature":
-                remaining.discard(anchor_no)
+                # Gate 21H：预期空地实际已成熟 → 立即收获并置空，再点击该格重开作物栏补种
                 now = self._now()
-                digital_twin.mark_plot_drift(
-                    uid, anchor_no, state="mature", mature_at=int(round(now)),
-                    data_source="ocr_synced", now=int(now))
-                self._set_blueprint_plot(blueprint, anchor_no, "mature", "", now)
-                self._say(f"[数字孪生] 漂移自愈：空地选点第 {anchor_no} 号地块实际已成熟"
-                          "（收获篮已打开），修正台账待下轮精准收获。")
-                self._close_panel(response if response is not None else image)
-                return response if response is not None else image
+                self._harvest_confirmed = True
+                point = self.runner.safe_batch_harvest_point(response, basket)
+                if point is None:
+                    self._say(f"[数字孪生] 空地选点第 {anchor_no} 号地块命中收获篮但未确认安全坐标，"
+                              "关闭面板待下轮精准收获。")
+                    self._close_panel(response if response is not None else image)
+                    return self._fresh(image)
+                total, closed_h, reason_h, closing_h = self._harvest_until_panel_closes(
+                    point, max(1, len(remaining)), burst_taps=1)
+                self.harvested += total
+                if not closed_h:
+                    self._harvest_panel_open = True
+                    self._say(f"[数字孪生] 空地选点第 {anchor_no} 号地块实际已成熟，但收获篮在 {total} 次"
+                              f"触摸后仍未关闭（{reason_h}），本轮先安全退出。")
+                    return closing_h or response if response is not None else image
+                self._recent_harvested = total
+                try:
+                    digital_twin.mark_plots_harvested(uid, [anchor_no], now=int(now))
+                except Exception as exc:  # noqa: BLE001
+                    _reraise_if_stopped(exc)
+                    self._say(f"[数字孪生] 成熟纠偏写回台账失败（忽略）：{type(exc).__name__}: {exc}")
+                self._set_blueprint_plot(blueprint, anchor_no, "empty", "", None)
+                self._say(f"[数字孪生] 漂移自愈：空地选点第 {anchor_no} 号地块实际已成熟（收获篮已打开），"
+                          f"立即收获 {total} 次并置空，随后重开作物栏继续补种。")
+                image = closing_h or response if response is not None else image
+                image = self._fresh(image)
+                if self._seedbar_open(image):
+                    opened = True
+                    break
+                continue
             self._say(f"[数字孪生] 空地选点未确认回执（state={state}），改试下一个候选。")
             image = self._fresh(image)
         if not opened:
             self._say("[数字孪生] 未确认作物栏已打开，本轮不播种。")
+            self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
             return image
         groups: dict[str, list[int]] = {}
         for number in sorted(remaining):
@@ -1683,51 +1881,68 @@ class BlueprintEngine:
             groups.setdefault(code, []).append(number)
         unlocked_total = max(1, sum(1 for cell in blueprint.cells if cell.state != "locked"))
         single_group = len(groups) <= 1
+        still_open = bool(self._seedbar_open(image) or self._seedbar_still_open(image))
         for code in sorted(groups):
             nos = groups[code]
             if self._clicks_unresponsive:
                 break
             pos, image = self._seed_position_for_crop(code, image)
             if pos is None:
+                if not self._seedbar_open(image):
+                    still_open = False
+                    break
                 continue
             if single_group:
                 # Gate 21G：单作物整盘批量 → 安全补尾上限放到真实已解锁格数，
-                # 允许作物栏多出空地时逐下试探直到自动收起，不再打印日志后同秒退出。
+                # 允许作物栏多出空地时逐下试探直到自动收起。
                 sent, closed = self._sow_until_panel_closes(
                     pos, len(nos), unlocked_total,
                     burst_taps=len(nos), capacity=unlocked_total)
             else:
+                # Gate 21H：混种按作物分组依次精准补种本组格数，作物栏保持打开供下一组切花续种
                 sent, closed = self._sow_until_panel_closes(
                     pos, len(nos), len(nos), burst_taps=len(nos), capacity=len(nos))
             self.planted += sent
-            if sent <= 0:
-                continue
-            planted_nos = nos[:min(sent, len(nos))]
-            t_sow_end = self._now()
-            grow_minutes = int(digital_twin.crop_grow_minutes(code) or 0)
-            if grow_minutes <= 0:
-                grow_minutes = max(1, int(self._default_minutes() or 0))
-            mature_at = int(round(t_sow_end + grow_minutes * 60))
-            items = [{
-                "plot_no": number,
-                "crop_code": code,
-                "planted_at": int(t_sow_end),
-                "mature_at": mature_at,
-            } for number in planted_nos]
-            digital_twin.mark_plots_planted(
-                uid, items, now=int(t_sow_end), data_source="server_planted")
-            for number in planted_nos:
-                self._set_blueprint_plot(blueprint, number, "growing", code, mature_at)
-            detail = "、".join(str(number) for number in planted_nos)
-            self._say(f"[数字孪生] 精准补种 {len(planted_nos)} 格（{detail}，作物 "
-                      f"{code or '默认'}，{grow_minutes} 分钟），成熟时刻 {mature_at} 已原子写回台账"
-                      "（无需 OCR 读秒）。")
-            if not closed or self._seedbar_open(image):
+            if sent > 0:
+                planted_nos = nos[:min(sent, len(nos))]
+                t_sow_end = self._now()
+                grow_minutes = int(digital_twin.crop_grow_minutes(code) or 0)
+                if grow_minutes <= 0:
+                    grow_minutes = max(1, int(self._default_minutes() or 0))
+                mature_at = int(round(t_sow_end + grow_minutes * 60))
+                items = [{
+                    "plot_no": number,
+                    "crop_code": code,
+                    "planted_at": int(t_sow_end),
+                    "mature_at": mature_at,
+                } for number in planted_nos]
+                digital_twin.mark_plots_planted(
+                    uid, items, now=int(t_sow_end), data_source="server_planted")
+                for number in planted_nos:
+                    self._set_blueprint_plot(blueprint, number, "growing", code, mature_at)
+                detail = "、".join(str(number) for number in planted_nos)
+                self._say(f"[数字孪生] 精准补种 {len(planted_nos)} 格（{detail}，作物 "
+                          f"{code or '默认'}，{grow_minutes} 分钟），成熟时刻 {mature_at} 已原子写回台账"
+                          "（无需 OCR 读秒）。")
+            else:
+                self._twin_retry_after = int(self._now() + SOW_RETRY_BACKOFF_SECONDS)
+                self._say(f"[数字孪生] 作物 {code or '默认'} 补种未确认落种，"
+                          f"退避 {SOW_RETRY_BACKOFF_SECONDS} 秒后重试。")
+            image = self._fresh(image)
+            still_open = bool(self._seedbar_open(image) or self._seedbar_still_open(image))
+            if single_group and (closed or not still_open):
+                still_open = False
                 break
+            if not single_group and not still_open:
+                # Gate 21H：多作物混种继续尝试下一组切花；真实作物栏已收起时切花接口会失败并退避
+                continue
+        self._seedbar_retained = still_open
+        self._preset_seedbar_image = image if still_open else None
         return image
 
     def _twin_schedule(self, uid: int, crop_plan: dict[int, str],
-                       default_code: str) -> None:
+                       default_code: str, *, plot_override_at: int | None = None,
+                       override_reason: str = "") -> None:
         from ..services import digital_twin
         try:
             rows = digital_twin.plot_twins(uid)
@@ -1736,12 +1951,21 @@ class BlueprintEngine:
         now = self._now()
         plan = self._plan_twin(rows, now, crop_plan, default_code)
         self._twin_plan = plan
+        plot_wake = plan.next_wakeup_at
+        if plot_override_at is not None:
+            try:
+                override_value = float(plot_override_at)
+            except (TypeError, ValueError):
+                override_value = None
+            if override_value is not None and (plot_wake is None or override_value >= now):
+                # Gate 21H：批次对齐 / 补种退避时刻覆盖「有瞬时空地」的立即唤醒
+                plot_wake = int(round(override_value))
         orders = getattr(self.runner, "orders", None)
         order_wake = getattr(orders, "_twin_wake_wall", None) if orders is not None else None
         if order_wake is None:
             order_wake = getattr(self.runner, "order_twin_wake_at", None)
         wake_at, reason = twin_scheduler.unified_wakeup_at(
-            plan.next_wakeup_at, order_wake, now=now)
+            plot_wake, order_wake, now=now)
         try:
             self.runner.observed_maturity_at = (float(wake_at) if wake_at is not None else None)
         except Exception:  # noqa: BLE001
@@ -1755,8 +1979,10 @@ class BlueprintEngine:
             self._say("[数字孪生] 下一轮唤醒：暂无未成熟倒计时与订单到期时间。")
             return
         reason_text = {"plot": "地块孪生", "order": "订单孪生"}.get(reason, reason)
+        if reason == "plot" and override_reason:
+            reason_text = override_reason
         self._say(f"[数字孪生] 下一轮唤醒：约 {int(remaining)} 秒后（统一取最早：{reason_text}；"
-                  f"plot={plan.next_wakeup_at} / order={order_wake}）。")
+                  f"plot={plot_wake} / order={order_wake}）。")
 
     def _bootstrap_twin_from_blueprint(self, blueprint: Blueprint, now: float) -> None:
         """Gate 21C：真实用户首轮视觉观测落台账（只填充未确定格，避免覆盖已有台账）。"""
@@ -2667,9 +2893,11 @@ class BlueprintEngine:
                         still_open = True
                     else:
                         self._say(f"播种复查：两帧确认作物栏已收起，停手（已触摸 {total} 次）。")
+                        self._mark_seedbar_closed()
                         return total, True
                 else:
                     self._say(f"播种复查：作物栏已收起，停手（已触摸 {total} 次）。")
+                    self._mark_seedbar_closed()
                     return total, True
             if burst_taps > 0 and step > 1:
                 # 仅对批量连播做画面无变化保护；单下安全补尾允许在静帧上继续试探到硬上限

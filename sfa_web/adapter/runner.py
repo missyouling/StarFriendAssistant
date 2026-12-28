@@ -1308,7 +1308,24 @@ class TaskManager:
                         return
                 due = getattr(orders, "due", 0.0) or 0.0
                 if not manual and time.monotonic() < due:
-                    return
+                    # Gate 21H：台账认为全在冷却但主页气泡显示绿勾可提交 → 立即触发订单巡检与提交
+                    forced = False
+                    if image is not None:
+                        checker = getattr(orders, "twin_bubble_ready", None)
+                        if callable(checker):
+                            try:
+                                forced = bool(checker(image))
+                            except Exception:  # noqa: BLE001 - 气泡兜底检测失败不影响按时巡检
+                                forced = False
+                    if not forced:
+                        return
+                    session.log("花园订单：台账记录全部槽位冷却中，但主页气泡显示绿勾可提交，"
+                                "立即触发一次订单巡检与提交。")
+                    try:
+                        orders.due = time.monotonic()
+                        orders._twin_wake_wall = None
+                    except Exception:  # noqa: BLE001
+                        pass
                 order_started = time.monotonic()
                 attempts = 2 if recover_foreground else 1
                 for attempt in range(attempts):
@@ -1822,7 +1839,8 @@ class TaskManager:
                     session.wake_at = int(time.time() + wait_seconds)
                     end_at = time.monotonic() + wait_seconds
                     while not session.stop.is_set():
-                        service_orders()
+                        service_orders(image=getattr(runner, "last_image", None),
+                                       started=getattr(runner, "last_capture_started", None))
                         if session.stop.is_set():
                             break
                         remaining = end_at - time.monotonic()

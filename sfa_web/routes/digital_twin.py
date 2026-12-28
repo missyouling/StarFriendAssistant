@@ -36,6 +36,7 @@ class CropPatchIn(BaseModel):
     stage_tiers: Any = None
     stock_qty: Any = None
     reserve_min_qty: Any = None
+    reserve_action: Any = None
 
 
 class PlotPatchIn(BaseModel):
@@ -61,6 +62,8 @@ class PlantingPolicyIn(BaseModel):
     custom_plan: Any = None
     custom_plan_json: Any = None
     low_stock_action: Any = None
+    batch_align_enabled: Any = None
+    batch_align_max_wait_min: Any = None
 
 
 class CropProgressIn(BaseModel):
@@ -71,6 +74,13 @@ class CropProgressIn(BaseModel):
     harvested_qty: Any = None
     stock_qty: Any = None
     reserve_min_qty: Any = None
+    reserve_action: Any = None
+
+
+class ProfileSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    share_to_plaza: Any = None
 
 
 def _numbering_meta() -> dict[str, Any]:
@@ -276,6 +286,31 @@ async def get_game_profile(request: Request) -> JSONResponse:
     except ValueError as exc:
         return fail(str(exc), 400)
     return ok(**profile)
+
+
+@orders_router.put("/profile")
+async def update_game_profile(request: Request, body: ProfileSettingsIn) -> JSONResponse:
+    """Gate 21H：更新个人资料扩展设置（share_to_plaza 同步广场开关）。"""
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        profile = game_profile.update_profile_settings(int(user["id"]), fields)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.game_profile.update", actor_type="user",
+             actor_id=int(user["id"]), target=str(user["id"]),
+             detail=f"share_to_plaza={int(bool(profile.get('share_to_plaza')))}",
+             ip=security.client_ip(request))
+    return ok(**profile)
+
+
+@orders_router.patch("/profile")
+async def patch_game_profile(request: Request, body: ProfileSettingsIn) -> JSONResponse:
+    """PATCH 别名（与 PUT /twin/profile 等价）。"""
+    return await update_game_profile(request, body)
 
 
 @orders_router.post("/profile/refresh")

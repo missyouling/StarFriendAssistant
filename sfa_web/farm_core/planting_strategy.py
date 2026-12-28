@@ -46,6 +46,19 @@ LOW_STOCK_LABELS = {
     "none": "仅提醒",
 }
 DEFAULT_LOW_STOCK_ACTION = "plant_first"
+# Gate 21H：每作物低库存保底动作（auto 优先探测好友采集，不可用回落补种）
+RESERVE_ACTIONS = ("auto", "plant", "friend_harvest")
+RESERVE_ACTION_LABELS = {
+    "auto": "自动（好友采集不可用时补种）",
+    "plant": "直接补种",
+    "friend_harvest": "仅好友采集",
+}
+DEFAULT_RESERVE_ACTION = "auto"
+# Gate 21H：不同批次作物进度对齐配置（默认关闭，最大等待 0~180 分钟）
+DEFAULT_BATCH_ALIGN_ENABLED = 0
+DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN = 15
+BATCH_ALIGN_MAX_WAIT_LIMIT = 180
+BATCH_ALIGN_MERGE_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,9 @@ class StrategyDecision:
     low_stock_action: str = DEFAULT_LOW_STOCK_ACTION
     low_stock_targets: tuple[dict[str, Any], ...] = ()
     reserve_counts: dict[str, int] = field(default_factory=dict)
+    # Gate 21H：低库存中仅入好友采集队列（不占自家空地）的目标
+    friend_harvest_targets: tuple[dict[str, Any], ...] = ()
+    reserve_actions: dict[str, str] = field(default_factory=dict)
 
 
 def _truthy(value: Any, default: bool = False) -> bool:
@@ -443,8 +459,19 @@ def normalize_low_stock_action(value: Any) -> str:
     return text if text in LOW_STOCK_ACTIONS else DEFAULT_LOW_STOCK_ACTION
 
 
+def normalize_reserve_action(value: Any) -> str:
+    """Gate 21H：规范化每作物保底动作（非法值回退 auto）。"""
+    text = str(value if value is not None else "").strip().lower()
+    return text if text in RESERVE_ACTIONS else DEFAULT_RESERVE_ACTION
+
+
+def friend_harvest_probe(crops: Any = None) -> dict[str, Any]:
+    """Gate 21H：好友采集可用性探测预留钩子（Gate 22A 上线前固定返回不可用）。"""
+    return {"available": False, "remaining": 0, "targets": []}
+
+
 def low_stock_targets(crops: Any, *, only_unlocked: bool = True) -> list[dict[str, Any]]:
-    """Gate 21G：库存低于保底数量的作物清单（按缺口降序，缺口 = 保底 - 当前库存）。"""
+    """Gate 21G/21H：库存低于保底数量的作物清单（含每作物 reserve_action）。"""
     targets: list[dict[str, Any]] = []
     normalized = _normalize_crops(crops)
     for code in sorted(normalized):
@@ -465,9 +492,54 @@ def low_stock_targets(crops: Any, *, only_unlocked: bool = True) -> list[dict[st
             "reserve_min_qty": reserve,
             "gap": reserve - stock,
             "grow_minutes": int(crop.get("grow_minutes") or 0),
+            "reserve_action": normalize_reserve_action(crop.get("reserve_action")),
         })
     targets.sort(key=lambda item: (-int(item["gap"]), str(item["crop_code"])))
     return targets
+
+
+def effective_reserve_actions(policy: Mapping[str, Any] | None,
+                              targets: list[dict[str, Any]],
+                              *, probe: Mapping[str, Any] | None = None
+                              ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Gate 21H：决定每个低库存作物的实际保底动作。
+
+    优先级：显式 plant / friend_harvest 覆盖全局 low_stock_action；
+    auto 先探测好友采集，不可用时回落补种（兼容既有 low_stock_action：
+    plant_first 补种 / friend_harvest_first 入好友队列 / none 仅提醒）。
+    返回 (plant_targets, friend_targets, actions_by_code)。
+    """
+    data = dict(policy or {})
+    legacy = normalize_low_stock_action(data.get("low_stock_action"))
+    probe = dict(probe if probe is not None else friend_harvest_probe())
+    probe_ok = bool(probe.get("available"))
+    plant_targets: list[dict[str, Any]] = []
+    friend_targets: list[dict[str, Any]] = []
+    actions: dict[str, str] = {}
+    for target in targets:
+        raw = normalize_reserve_action(target.get("reserve_action"))
+        if raw == "plant":
+            action = "plant"
+        elif raw == "friend_harvest":
+            action = "friend_harvest"
+        else:
+            if probe_ok:
+                action = "friend_harvest"
+            elif legacy == "plant_first":
+                action = "plant"
+            elif legacy == "friend_harvest_first":
+                action = "friend_harvest"
+            else:
+                action = "none"
+        code = str(target.get("crop_code") or "")
+        actions[code] = action
+        entry = dict(target)
+        entry["effective_action"] = action
+        if action == "plant":
+            plant_targets.append(entry)
+        elif action == "friend_harvest":
+            friend_targets.append(entry)
+    return plant_targets, friend_targets, actions
 
 
 def _allocate_reserve_plots(empty_nos: list[int], targets: list[dict[str, Any]]
@@ -516,11 +588,13 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
         gaps[code] = next_tier_gap(crop_map[code], unlocked_count)
     low_action = normalize_low_stock_action(data.get("low_stock_action"))
     targets = low_stock_targets(crop_map)
+    plant_targets, friend_targets, reserve_actions = effective_reserve_actions(
+        data, targets, probe=data.get("friend_harvest_probe"))
     reserve_plan: dict[int, str] = {}
     reserve_counts: dict[str, int] = {}
     work_empty = list(empty_nos)
-    if low_action == "plant_first" and targets and empty_nos:
-        reserve_plan, reserve_counts, work_empty = _allocate_reserve_plots(empty_nos, targets)
+    if plant_targets and empty_nos:
+        reserve_plan, reserve_counts, work_empty = _allocate_reserve_plots(empty_nos, plant_targets)
 
     def _merge_plan(plan: dict[int, str], counts: dict[str, int]
                     ) -> tuple[dict[int, str], dict[str, int]]:
@@ -548,7 +622,8 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
             fallback_crop_code=fallback, empty_plot_nos=tuple(empty_nos),
             in_flight=in_flight, allocated_counts=merged_counts,
             low_stock_action=low_action, low_stock_targets=tuple(targets),
-            reserve_counts=reserve_counts, **kwargs)
+            reserve_counts=reserve_counts, friend_harvest_targets=tuple(friend_targets),
+            reserve_actions=reserve_actions, **kwargs)
 
     if mode == "single_crop":
         plan = {plot_no: fallback for plot_no in work_empty}
@@ -667,6 +742,96 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
     ranked_out = [entry for entry in ranked if not entry["is_maxed"]] or list(ranked)
     return _make(plan, counts, summary=summary, phase="night",
                  ranked_crops=tuple(ranked_out), is_daytime=False)
+
+
+# ================================================================ Gate 21H：不同批次作物进度对齐
+def normalize_batch_align(policy: Mapping[str, Any] | None) -> tuple[bool, int]:
+    """读取 batch_align_enabled / batch_align_max_wait_min（范围 0~180，默认 0/15）。"""
+    data = dict(policy or {})
+    enabled = _truthy(data.get("batch_align_enabled"), False)
+    raw = data.get("batch_align_max_wait_min", DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN)
+    if isinstance(raw, bool):
+        value = DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN
+    else:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN
+    value = max(0, min(BATCH_ALIGN_MAX_WAIT_LIMIT, value))
+    return enabled, value
+
+
+def batch_align_decision(policy: Mapping[str, Any] | None, plots: Any, now: Any) -> dict[str, Any]:
+    """Gate 21H：本轮存在空地待补种时，是否停种等待下一批生长中地块成熟。
+
+    返回 dict：enabled / wait / delta_min / wake_at / batch_plots / max_wait_min / reason。
+      · 全空地：永不等待，立即补种；
+      · 生长中地块最近成熟剩余 delta_min <= batch_align_max_wait_min：停种等待，
+        wake_at 对齐到该批成熟时刻；
+      · 超出最大等待间隔：正常分批立即补种。
+    """
+    enabled, max_wait = normalize_batch_align(policy)
+    try:
+        stamp = float(now)
+    except (TypeError, ValueError):
+        stamp = 0.0
+    unlocked: list[int] = []
+    empty: list[int] = []
+    growing: list[tuple[int, float]] = []
+    for plot in plots or ():
+        try:
+            plot_no = int(_attr(plot, "plot_no"))
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= plot_no <= 24:
+            continue
+        if not _truthy(_attr(plot, "is_unlocked"), True):
+            continue
+        state = str(_attr(plot, "state", "") or "").strip().lower()
+        if state == "locked":
+            continue
+        unlocked.append(plot_no)
+        if state == "empty":
+            empty.append(plot_no)
+        elif state == "growing":
+            raw = _attr(plot, "mature_at")
+            try:
+                mature = float(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                mature = None
+            if mature is not None and mature > stamp:
+                growing.append((plot_no, mature))
+    base = {
+        "enabled": bool(enabled),
+        "wait": False,
+        "delta_min": None,
+        "delta_seconds": None,
+        "wake_at": None,
+        "batch_plots": [],
+        "max_wait_min": int(max_wait),
+    }
+    if not enabled or max_wait <= 0:
+        return {**base, "reason": "disabled"}
+    if not empty:
+        return {**base, "reason": "no_empty"}
+    if not unlocked or len(empty) >= len(unlocked):
+        return {**base, "reason": "all_empty"}
+    if not growing:
+        return {**base, "reason": "no_growing"}
+    earliest = min(mature for _no, mature in growing)
+    delta_seconds = max(0.0, earliest - stamp)
+    delta_min = delta_seconds / 60.0
+    batch_plots = sorted(no for no, mature in growing
+                         if mature <= earliest + BATCH_ALIGN_MERGE_SECONDS)
+    base.update({
+        "delta_min": round(delta_min, 2),
+        "delta_seconds": int(round(delta_seconds)),
+        "wake_at": int(round(earliest)),
+        "batch_plots": batch_plots,
+    })
+    if delta_min <= float(max_wait):
+        return {**base, "wait": True, "reason": "waiting_batch"}
+    return {**base, "reason": "exceeds_max_wait"}
 
 
 # ================================================================ Gate 21F：3 套系统推荐方案

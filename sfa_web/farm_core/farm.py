@@ -5283,6 +5283,137 @@ class FarmRunner:
         self._remember_l2_seed_anchor(image, candidate)
         return fresh['point']
 
+    def _crop_name_for_code(self, crop_code):
+        """Gate 21H：作物编码 → 花名（数字孪生作物目录）。"""
+        code = str(crop_code or '').strip().upper()
+        if not code:
+            return ''
+        try:
+            from ..services import digital_twin
+            meta = digital_twin.get_crop(code)
+            name = str((meta or {}).get('name') or '').strip()
+            if name:
+                return name
+        except Exception:  # noqa: BLE001 - 目录不可用时按未解析处理
+            pass
+        return ''
+
+    def _resolve_crop_seed_template(self, crop_name):
+        """Gate 21H：解析目标作物种子模板（设备模板优先 → 样本字典/内置预设）。"""
+        name = str(crop_name or '').strip()
+        if not name:
+            return '', None
+        positions = getattr(self.vision, 'seedbar_positions', None)
+        if positions is not None:
+            try:
+                path = seed_template_path(positions, name)
+                if path.is_file():
+                    with Image.open(path) as sample:
+                        template = cv2.cvtColor(np.asarray(sample.convert('RGB')), cv2.COLOR_RGB2BGR)
+                    return str(path), template
+            except Exception:  # noqa: BLE001 - 设备模板读取失败继续走样本字典
+                pass
+        try:
+            from ..services import sample_registry
+            device = getattr(self, 'device', None)
+            info = sample_registry.resolve_seed_template_info(
+                int(getattr(self, 'owner_user_id', 0) or 0) or None,
+                name, '',
+                device_fp=str(getattr(device, 'verified_fingerprint', '') or ''))
+            path_text = str(info.get('path') or '')
+            if path_text and Path(path_text).is_file():
+                with Image.open(path_text) as sample:
+                    template = cv2.cvtColor(np.asarray(sample.convert('RGB')), cv2.COLOR_RGB2BGR)
+                return path_text, template
+        except Exception as exc:  # noqa: BLE001
+            self.log(f'混种切换：解析目标作物『{name}』种子模板失败（忽略）：{type(exc).__name__}: {exc}')
+        return '', None
+
+    def select_plot_crop(self, crop_code, image):
+        """Gate 21H：混种切花 —— 在已打开作物栏中定位并点选目标作物图标。
+
+        复用现有作物栏识别与滑动定位（crop_position：L1 模板双向滑动 → L2 OCR/VLM）。
+        成功返回 (目标图标坐标, 最新画面) 且已点击选中目标花种；失败返回 (None, image)。
+        定位期间临时切换目标作物上下文，结束原样恢复，避免污染主配置/倒计时读秒。
+        """
+        code = str(crop_code or '').strip().upper()
+        original = {
+            'crop_name': self.crop_name,
+            'minutes': self.minutes,
+            'custom_name': getattr(self, 'custom_name', ''),
+            'seed_template_path': getattr(self, 'seed_template_path', ''),
+            'seed_template': getattr(self, 'seed_template', None),
+        }
+        name = self._crop_name_for_code(code)
+        if not name:
+            self.log(f'混种切换：未解析到作物编码 {code or "(空)"} 对应的花名，跳过该组。')
+            return None, image
+        try:
+            template_path, template = self._resolve_crop_seed_template(name)
+            self._clear_seed_match_cache()
+            self.crop_name = name
+            self.custom_name = ''
+            self.seed_template_path = template_path
+            self.seed_template = template
+            pos = None
+            try:
+                pos, image = self.crop_position(image)
+            except SeedBarUnavailable as exc:
+                self.log(f'混种切换：作物栏扫描未定位到目标花种『{name}』（{code}）：{exc}')
+                pos = None
+            except FarmNeedsReview as exc:
+                self.log(f'混种切换：目标花种『{name}』定位校验未通过：{exc}')
+                pos = None
+            if pos is None:
+                # L2 语义兜底：OCR 找字 / 云端视觉模型直接定位目标花名
+                candidate = None
+                try:
+                    from ..services import sample_autolearn as _learn
+                    candidate = _learn.locate_seed(self, image, name, log=self.log)
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f'混种切换：L2 语义定位『{name}』异常：{type(exc).__name__}: {exc}')
+                if candidate is None:
+                    self.log(f'混种切换：目标花种『{name}』（{code}）定位失败（模板与语义定位均未命中），'
+                             '跳过该组并退避。')
+                    return None, image
+                pos = candidate['point']
+                _learn.selection_track(self, candidate)
+                self._remember_l2_seed_anchor(image, candidate)
+            if not self.vision.seedbar_visible(image):
+                self.log(f'混种切换：目标花种『{name}』定位后作物栏不可见，放弃切换。')
+                return None, image
+            self.phase = 'select_seed'
+            self.click(pos)
+            self.wait(.6)
+            fresh = self.transition_screenshot()
+            if not self.vision.seedbar_visible(fresh):
+                self.log(f'混种切换：点选『{name}』后作物栏已收起，放弃该组。')
+                return None, fresh
+            current = None
+            try:
+                current = self.confirm_seed(fresh)
+            except Exception:  # noqa: BLE001 - 预选态复核异常不阻塞切花
+                current = None
+            if current is not None and any(abs(a - b) > 12 for a, b in zip(pos, current)):
+                self.log(f'混种切换：点选『{name}』后预选位置复核不一致（{pos} → {current}），'
+                         '按新位置继续。')
+                pos = current
+            self._confirmed_seed = (name, pos)
+            self.log(f'混种切换：已在作物栏定位并点选目标花种『{name}』（{code}），坐标 {pos}，准备批量补种。')
+            return pos, fresh
+        except FarmStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self.log(f'混种切换：目标花种『{name}』（{code}）切换失败：{type(exc).__name__}: {exc}')
+            return None, image
+        finally:
+            self.crop_name = original['crop_name']
+            self.minutes = original['minutes']
+            self.custom_name = original['custom_name']
+            self.seed_template_path = original['seed_template_path']
+            self.seed_template = original['seed_template']
+            self._clear_seed_match_cache()
+
     def crop_position(self, image):
         # Search the current page first, then both directions. Never guess an icon.
         self.seedbar_before_slide = None
