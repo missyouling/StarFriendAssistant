@@ -1,4 +1,4 @@
-"""Gate 6B：鸿蒙 App 音频混音保活 + 4 Tab 导航 + 连接/种植页对齐截图标注的静态校验。"""
+"""Gate 6B：鸿蒙 App 音频混音保活 + Tab 导航 + 连接/种植页对齐截图标注的静态校验。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -40,25 +40,27 @@ def test_keepalive_audio_and_location_modes():
     assert "APPROXIMATELY_LOCATION" in src
 
 
-# ---------------------------------------------------------------- 4 Tab 导航
-def test_index_has_four_tabs_with_chat():
-    # Gate 15A：底部第 3 个 Tab 从「采集」替换为「聊天」（采集 Tab 源码保留兼容，不再挂载）
+# ---------------------------------------------------------------- Tab 导航
+def test_index_has_five_tabs_with_collect_and_chat():
+    # Gate 22A-fix / v0.2.27：好友采集上线，底部 5 Tab 连接 / 种植 / 采集 / 聊天 / 日志
     src = _text(ETS / "pages" / "Index.ets")
     assert "this.TabItem(0, 'link', '连接')" in src
     assert "this.TabItem(1, 'play', '种植')" in src
-    assert "this.TabItem(2, 'chat', '聊天')" in src
-    assert "this.TabItem(3, 'logs', '日志')" in src
+    assert "this.TabItem(2, 'collect', '采集')" in src
+    assert "this.TabItem(3, 'chat', '聊天')" in src
+    assert "this.TabItem(4, 'logs', '日志')" in src
     assert "'功能'" not in src
+    assert "CollectTab()" in src
+    assert "import { CollectTab } from '../view/CollectTab';" in src
     assert "ChatTab()" in src
     assert "import { ChatTab, KEY_CHAT_ACTIVE_ROOM } from '../view/ChatTab';" in src
-    assert "CollectTab()" not in src
-    assert "this.chatUnread" in src, "聊天 Tab 需展示总未读红点角标"
+    assert "if (index === 3 && this.chatUnread > 0)" in src, "聊天 Tab 需展示总未读红点角标"
 
 
 def test_collect_tab_exists_and_has_no_big_title():
     src = _text(ETS / "view" / "CollectTab.ets")
     assert "好友采集" in src
-    assert "P2 启用" in src
+    assert "P2 启用" not in src and "暂未开放" not in src
     assert "Type.display" not in src, "采集页不应有顶部大标题"
 
 

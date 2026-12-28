@@ -1,4 +1,4 @@
-"""Gate 17A：设置页 5-Tab 重组 + .env 可视化与单源化 + 聊天/升级/在线态精修（含 App v0.2.26）。
+"""Gate 17A：设置页 5-Tab 重组 + .env 可视化与单源化 + 聊天/升级/在线态精修（含 App v0.2.27）。
 
 覆盖：
   1. 配置单源化：DB 系统设置优先于 .env（并发上限 / 避让间隔 / 视觉模型开关）；
@@ -9,7 +9,7 @@
   5. 星空小助手仅 @ 唤醒、未命中知识库拒答不消耗冷却、超频返回定向 bot_notice（不落库）；
   6. 在线人数统一为全站真实在线用户去重（聊天 WS ∪ 活跃隧道），与聊天绿点同口径；
   7. file send 空 stdout（中途断连半包）自动重连并重传 1 次；
-  8. 鸿蒙 v0.2.26 (1000027) 静态约束（时间分隔条 / 撤回无痕 / 超频提示 / 升级阶段）。
+  8. 鸿蒙 v0.2.27 (1000028) 静态约束（时间分隔条 / 撤回无痕 / 超频提示 / 升级阶段）。
 """
 from __future__ import annotations
 
@@ -423,7 +423,7 @@ def test_online_users_dedup_chat_ws_union_tunnels(env, client, monkeypatch):
 
 
 # ================================================================ 7) file send 空输出重传
-def _release(env_path: Path, data: bytes = b"NEW-HAP", version_code: int = 1000027) -> dict:
+def _release(env_path: Path, data: bytes = b"NEW-HAP", version_code: int = 1000028) -> dict:
     import hashlib
     import time
 
@@ -432,7 +432,7 @@ def _release(env_path: Path, data: bytes = b"NEW-HAP", version_code: int = 10000
     folder = env_path / "releases"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / app_release.HAP_NAME).write_bytes(data)
-    meta = {"version_code": version_code, "version_name": "0.2.26",
+    meta = {"version_code": version_code, "version_name": "0.2.27",
             "bundle_name": "com.mozuiapp.sfa", "sha256": hashlib.sha256(data).hexdigest(),
             "size_bytes": len(data), "release_notes": "gate17a",
             "updated_at": int(time.time())}
@@ -478,10 +478,10 @@ def test_file_send_empty_stdout_reconnects_and_resends_once(env, monkeypatch):
     assert state["tconn"] >= 2
 
 
-# ================================================================ 8) 鸿蒙 v0.2.26 静态约束
+# ================================================================ 8) 鸿蒙 v0.2.27 静态约束
 def test_harmony_v0_2_26_chat_and_upgrade_fixes():
     app_json = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionName": "0.2.26"' in app_json and '"versionCode": 1000027' in app_json
+    assert '"versionName": "0.2.27"' in app_json and '"versionCode": 1000028' in app_json
 
     room = _text(ETS / "view" / "ChatRoomPage.ets")
     # 撤回无痕：从列表直接移除节点，不保留「该消息已撤回」占位（仅兼容保留的旧分支）

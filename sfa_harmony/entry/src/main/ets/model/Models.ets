@@ -673,3 +673,243 @@ export function cfSamplesOf(history: CfRawHistory | undefined | null): CfSample[
   }
   return out;
 }
+
+/** Gate 22A-fix / v0.2.27：好友采集配置（对齐 /api/v1/collect/status 的 config）。 */
+export class CollectConfig {
+  enabled: boolean = true;
+  daily_cap: number = 200;
+  allow_waiting_window: boolean = true;
+  priority_mode: string = 'balanced';
+  max_visits_per_run: number = 15;
+  scroll_speed: number = 600;
+  click_interval_ms: number = 250;
+
+  static normalize(raw: CollectConfig | undefined | null): CollectConfig {
+    const out: CollectConfig = new CollectConfig();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.enabled = raw.enabled === undefined ? true : asBool(raw.enabled);
+    out.daily_cap = Math.max(1, Math.min(200, asNumber(raw.daily_cap, 200)));
+    out.allow_waiting_window = raw.allow_waiting_window === undefined
+      ? true : asBool(raw.allow_waiting_window);
+    const mode: string = asString(raw.priority_mode);
+    out.priority_mode = mode === 'high_star' || mode === 'low_stock_only' ? mode : 'balanced';
+    out.max_visits_per_run = Math.max(1, Math.min(100, asNumber(raw.max_visits_per_run, 15)));
+    out.scroll_speed = Math.max(100, Math.min(2000, asNumber(raw.scroll_speed, 600)));
+    out.click_interval_ms = Math.max(50, Math.min(3000, asNumber(raw.click_interval_ms, 250)));
+    return out;
+  }
+}
+
+export class CollectConfigResponse {
+  ok: boolean = false;
+  config: CollectConfig = new CollectConfig();
+
+  static normalize(raw: CollectConfigResponse | undefined | null): CollectConfigResponse {
+    const out: CollectConfigResponse = new CollectConfigResponse();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.ok = asBool(raw.ok);
+    out.config = CollectConfig.normalize(raw.config);
+    return out;
+  }
+}
+
+export class CollectQuota {
+  harvested_count: number = 0;
+  daily_cap: number = 200;
+  remaining: number = 0;
+  visits_count: number = 0;
+
+  static normalize(raw: CollectQuota | undefined | null): CollectQuota {
+    const out: CollectQuota = new CollectQuota();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.harvested_count = Math.max(0, asNumber(raw.harvested_count, 0));
+    out.daily_cap = Math.max(1, asNumber(raw.daily_cap, 200));
+    out.remaining = Math.max(0, asNumber(raw.remaining, 0));
+    out.visits_count = Math.max(0, asNumber(raw.visits_count, 0));
+    return out;
+  }
+}
+
+export class CollectRuntime {
+  state: string = 'idle';
+  message: string = '';
+  running: boolean = false;
+  visits: number = 0;
+  harvested: number = 0;
+  stop_reason: string = '';
+  mode: string = '';
+
+  static normalize(raw: CollectRuntime | undefined | null): CollectRuntime {
+    const out: CollectRuntime = new CollectRuntime();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.state = asString(raw.state) || 'idle';
+    out.message = asString(raw.message);
+    out.running = asBool(raw.running) || out.state === 'starting' || out.state === 'running';
+    out.visits = Math.max(0, asNumber(raw.visits, 0));
+    out.harvested = Math.max(0, asNumber(raw.harvested, 0));
+    out.stop_reason = asString(raw.stop_reason);
+    out.mode = asString(raw.mode);
+    return out;
+  }
+}
+
+export class CollectTarget {
+  crop_code: string = '';
+  name: string = '';
+  stock_qty: number = 0;
+  reserve_min_qty: number = 0;
+  gap: number = 0;
+
+  static normalize(raw: CollectTarget | undefined | null): CollectTarget {
+    const out: CollectTarget = new CollectTarget();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.crop_code = asString(raw.crop_code);
+    out.name = asString(raw.name) || out.crop_code;
+    out.stock_qty = Math.max(0, asNumber(raw.stock_qty, 0));
+    out.reserve_min_qty = Math.max(0, asNumber(raw.reserve_min_qty, 0));
+    out.gap = Math.max(0, asNumber(raw.gap, 0));
+    return out;
+  }
+}
+
+/** GET /api/v1/collect/status 响应。 */
+export class CollectStatusResponse {
+  ok: boolean = false;
+  status_label: string = '空闲';
+  config: CollectConfig = new CollectConfig();
+  quota: CollectQuota = new CollectQuota();
+  runtime: CollectRuntime = new CollectRuntime();
+  low_stock_targets: CollectTarget[] = [];
+
+  static normalize(raw: CollectStatusResponse | undefined | null): CollectStatusResponse {
+    const out: CollectStatusResponse = new CollectStatusResponse();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.ok = asBool(raw.ok);
+    out.status_label = asString(raw.status_label) || '空闲';
+    out.config = CollectConfig.normalize(raw.config);
+    out.quota = CollectQuota.normalize(raw.quota);
+    out.runtime = CollectRuntime.normalize(raw.runtime);
+    const targets: CollectTarget[] = asArray(raw.low_stock_targets);
+    const safe: CollectTarget[] = [];
+    for (const item of targets) {
+      if (item !== undefined && item !== null) {
+        safe.push(CollectTarget.normalize(item));
+      }
+    }
+    out.low_stock_targets = safe;
+    return out;
+  }
+}
+
+/** POST /api/v1/collect/start | stop 响应。 */
+export class CollectActionResult {
+  ok: boolean = false;
+  msg: string = '';
+  started: boolean = false;
+  stopped: boolean = false;
+  queued: boolean = false;
+  mode: string = '';
+  reason: string = '';
+  message: string = '';
+
+  static normalize(raw: CollectActionResult | undefined | null): CollectActionResult {
+    const out: CollectActionResult = new CollectActionResult();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.ok = asBool(raw.ok);
+    out.msg = asString(raw.msg);
+    out.started = asBool(raw.started);
+    out.stopped = asBool(raw.stopped);
+    out.queued = asBool(raw.queued);
+    out.mode = asString(raw.mode);
+    out.reason = asString(raw.reason);
+    out.message = asString(raw.message);
+    return out;
+  }
+
+  displayText(action: string): string {
+    if (this.message.length > 0) {
+      return this.message;
+    }
+    if (this.msg.length > 0) {
+      return this.msg;
+    }
+    if (action === 'start') {
+      return this.started ? '已开始好友采集' : '未能开始好友采集';
+    }
+    return this.stopped ? '已停止好友采集' : '好友采集当前未运行';
+  }
+}
+
+export class CollectLogItem {
+  id: number = 0;
+  friend_name: string = '';
+  friend_star: number = -1;
+  harvested_count: number = 0;
+  duration_sec: number = 0;
+  status: string = 'ok';
+  created_at: string = '';
+  note: string = '';
+
+  static normalize(raw: CollectLogItem | undefined | null): CollectLogItem {
+    const out: CollectLogItem = new CollectLogItem();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.id = asNumber(raw.id, 0);
+    out.friend_name = asString(raw.friend_name);
+    out.friend_star = asNumber(raw.friend_star, -1);
+    out.harvested_count = Math.max(0, asNumber(raw.harvested_count, 0));
+    out.duration_sec = Math.max(0, asNumber(raw.duration_sec, 0));
+    out.status = asString(raw.status) || 'ok';
+    out.created_at = asString(raw.created_at);
+    out.note = asString(raw.note);
+    return out;
+  }
+}
+
+/** GET /api/v1/collect/logs 响应。 */
+export class CollectLogsResponse {
+  ok: boolean = false;
+  logs: CollectLogItem[] = [];
+  total: number = 0;
+  page: number = 1;
+  page_size: number = 24;
+  total_pages: number = 0;
+  date: string = '';
+
+  static normalize(raw: CollectLogsResponse | undefined | null): CollectLogsResponse {
+    const out: CollectLogsResponse = new CollectLogsResponse();
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    out.ok = asBool(raw.ok);
+    out.total = Math.max(0, asNumber(raw.total, 0));
+    out.page = Math.max(1, asNumber(raw.page, 1));
+    out.page_size = Math.max(1, asNumber(raw.page_size, 24));
+    out.total_pages = Math.max(0, asNumber(raw.total_pages, 0));
+    out.date = asString(raw.date);
+    const logs: CollectLogItem[] = asArray(raw.logs);
+    const safe: CollectLogItem[] = [];
+    for (const item of logs) {
+      if (item !== undefined && item !== null) {
+        safe.push(CollectLogItem.normalize(item));
+      }
+    }
+    out.logs = safe;
+    return out;
+  }
+}

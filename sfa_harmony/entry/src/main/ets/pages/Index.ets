@@ -15,6 +15,7 @@ import { AppLifecycle } from '../service/AppLifecycle';
 import { Metrics, TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
+import { CollectTab } from '../view/CollectTab';
 import { ChatTab, KEY_CHAT_ACTIVE_ROOM } from '../view/ChatTab';
 import { LogsTab } from '../view/LogsTab';
 import { SettingsPage } from '../view/SettingsPage';
@@ -205,7 +206,7 @@ struct Index {
       return true;
     }
     // Gate 15A：聊天详情页打开时，系统返回键先回到会话列表
-    if (this.tab === 2) {
+    if (this.tab === 3) {
       const active: string = AppStorage.get<string>(KEY_CHAT_ACTIVE_ROOM) ?? '';
       if (active.length > 0) {
         ChatService.setActiveRoom('');
@@ -265,7 +266,7 @@ struct Index {
   /** Gate 15A：通知点击 → 切到「聊天」Tab（会话打开由 ChatTab 消费 sfa_chat_open_room）。 */
   private onChatOpenRequested(): void {
     if (this.chatOpenRoom !== undefined && this.chatOpenRoom !== null && this.chatOpenRoom.length > 0) {
-      this.tab = 2;
+      this.tab = 3;
     }
   }
 
@@ -457,9 +458,9 @@ struct Index {
     }
   }
 
-  /** Gate 15B：聊天详情页打开时进入沉浸式（隐藏底部 4-Tab 主导航栏）。 */
+  /** Gate 15B：聊天详情页打开时进入沉浸式（隐藏底部 5-Tab 主导航栏）。 */
   private chatDetailOpen(): boolean {
-    return this.tab === 2 && this.chatActiveRoom.length > 0;
+    return this.tab === 3 && this.chatActiveRoom.length > 0;
   }
 
   /**
@@ -596,6 +597,8 @@ struct Index {
             } else if (this.tab === 1) {
               FarmTab()
             } else if (this.tab === 2) {
+              CollectTab()
+            } else if (this.tab === 3) {
               ChatTab()
             } else {
               LogsTab()
@@ -611,8 +614,9 @@ struct Index {
             Row() {
               this.TabItem(0, 'link', '连接')
               this.TabItem(1, 'play', '种植')
-              this.TabItem(2, 'chat', '聊天')
-              this.TabItem(3, 'logs', '日志')
+              this.TabItem(2, 'collect', '采集')
+              this.TabItem(3, 'chat', '聊天')
+              this.TabItem(4, 'logs', '日志')
             }
             .width('100%')
             .height(56)
@@ -723,7 +727,7 @@ struct Index {
 
   @Builder
   TabItem(index: number, kind: string, label: string) {
-    // Gate 16B：4 个 Tab 等宽 layoutWeight(1)，内部严格水平 + 垂直居中；
+    // Gate 16B / v0.2.27：5 个 Tab 等宽 layoutWeight(1)，内部严格水平 + 垂直居中；
     // 图标固定 24vp×24vp 居中，红点角标叠层定位在右上角，绝不挤偏图标位置。
     Column({ space: 4 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
@@ -739,7 +743,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
 
-        if (index === 2 && this.chatUnread > 0) {
+        if (index === 3 && this.chatUnread > 0) {
           Text(this.chatUnread > 99 ? '99+' : this.chatUnread.toString())
             .fontSize(9)
             .fontWeight(FontWeight.Medium)

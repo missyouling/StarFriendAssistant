@@ -13,7 +13,7 @@
 native/frpcbridge    Go 隧道封装（从安卓版原样迁移，逻辑未改）
 native/frpcabi       C ABI 导出层（package main + //export）
 native/napibridge    N-API 桥接层（C++，把 C ABI 包成 ArkTS 可 import 的模块）
-entry/               ArkTS 应用（三 Tab：连接 / 控制 / 日志）
+entry/               ArkTS 应用（五 Tab：连接 / 种植 / 采集 / 聊天 / 日志）
 ```
 
 ## 编译链路（CI 自动执行，本机无需 DevEco）
