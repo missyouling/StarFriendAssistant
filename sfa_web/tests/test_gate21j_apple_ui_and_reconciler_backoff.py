@@ -196,10 +196,11 @@ def test_gate21j_farm_page_apple_full_width_layout_and_button_semantics(client):
 
     # 2.6 种植策略保留 Gate 21I 全部功能并统一去除嵌套边框
     strategy_region = html[html.index('id="strategyCard"'):]
-    for marker in ('id="strategyBatchAlign"', 'id="strategyBatchWait"',
-                   'id="strategyPixelPresets"', 'id="strategyPixelPreview"',
-                   'id="strategyApplyPreset"', 'id="strategyProgressList"'):
-        assert marker in strategy_region, f"策略卡缺少 Gate 21I 功能 {marker}"
+    for marker in ('id="strategyBatchAlign"',
+                   'id="strategyPixelPresets"', 'id="strategyBoard"',
+                   'id="strategyFancyApply"', 'id="strategyProgressList"'):
+        assert marker in strategy_region, f"种植策略区域缺少 Gate 21L 功能 {marker}"
+    assert 'id="strategyBatchWait"' not in html and 'id="strategyPixelPreview"' not in html
     for token in (".farm-j .strategy-plan-card", ".farm-j .strategy-progress-row",
                   ".farm-j .strategy-pixel-btn", ".farm-j .strategy-pixel-preview-wrap",
                   ".farm-j .strategy-pixel-cell"):

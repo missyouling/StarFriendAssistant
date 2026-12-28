@@ -116,7 +116,9 @@ def test_gate21k_convergence_window_unified_user_policy(env):
     assert planting_policy.convergence_window_minutes(uid) == 0
     planting_policy.update_policy(uid, {
         "batch_align_enabled": True, "batch_align_max_wait_min": 22})
-    assert planting_policy.convergence_window_minutes(uid) == 22
+    # Gate 21L：等待间隔固定 15 分钟（忽略传入 22）
+    assert planting_policy.get_policy(uid)["batch_align_max_wait_min"] == 15
+    assert planting_policy.convergence_window_minutes(uid) == 15
     planting_policy.update_policy(uid, {"batch_align_enabled": False})
     assert planting_policy.convergence_window_minutes(uid) == 0
     # 无用户上下文时兼容回退旧 system_settings（仅后端只读兼容）
@@ -142,19 +144,19 @@ def test_gate21k_farm_page_single_crop_card_autosave_and_run_options_layout(clie
     assert "refreshGameProfile" not in js
     assert "/api/v1/twin/profile/refresh" not in js
 
-    # 3.2 去掉悬空循环作物栏；单作物种植卡片收编到 Tab 1，与 3 套推荐方案共 4 卡互斥
+    # 3.2 Gate 21L：单作物种植回退为单行开关形态，与 3 套推荐方案严格互斥
     assert "strategy-base-grid" not in html
     assert 'id="strategyPlanGrid"' in html
-    single = html[html.index('id="strategySingleCard"'):html.index('id="strategyPlans"')]
-    assert 'data-plan-key="single_crop"' in single
+    single = html[html.index('id="strategySingleRow"'):html.index('id="strategyPlans"')]
+    assert 'id="strategySingleToggle"' in single
     assert 'id="f-crop"' in single and 'id="f-minutes"' in single
     assert "单作物种植" in single
-    assert html.index('id="strategySingleCard"') < html.index('id="strategyPlans"')
+    assert html.index('id="strategySingleRow"') < html.index('id="strategyPlans"')
     assert "采用此方案" not in js and "重新采用" not in js
     assert "保存策略" not in html and "strategySaveRow" not in html
     assert 'id="strategySave"' not in html
     assert "function saveStrategy(" not in js and "saveStrategy:" not in js
-    assert "已选用" in js and "已保存" in js
+    assert "生效中" in js and "已自动保存" in js
     assert "data-adopt-plan" in js and "adoptStrategyPlan" in js
     for token in ("commitStrategyPolicy", "scheduleProgressSave", "scheduleCustomAutoSave",
                   "autoPending", "flashStrategySaved", "ensureSingleCropMode"):
@@ -164,15 +166,17 @@ def test_gate21k_farm_page_single_crop_card_autosave_and_run_options_layout(clie
     assert "校准</button>" not in html
     assert js.count("校准") == 0, "farm.js 不应再出现手动校准按钮文案"
 
-    # 3.3 批次进度对齐迁入运行选项卡片，策略卡内不重复
+    # 3.3 Gate 21L：批次进度对齐迁入运行选项 4×2 网格，固定 15 分钟无分钟输入框
     assert 'id="farmOptionsCard"' in html
     options_block = html[html.index('id="farmOptionsCard"'):]
     assert 'id="strategyBatchAlign"' in options_block
-    assert 'id="strategyBatchWait"' in options_block
+    assert 'id="strategyBatchWait"' not in options_block
+    assert "种植批次进度对齐时间线" in options_block
+    assert "默认等待间隔时间 15 分钟" in options_block
     strategy_only = html[html.index('id="strategyCard"'):html.index('id="farmOptionsCard"')]
     assert 'id="strategyBatchAlign"' not in strategy_only
     assert 'id="strategyBatchWait"' not in strategy_only
-    assert 'id="strategyAlignHint"' in options_block
+    assert 'id="strategyAlignHint"' not in options_block
 
     # 3.4 进度表固定列宽 CSS Grid（严格列对齐）+ 移动端折行
     gate21k_css = css[css.index("Gate 21K · 自动种植交互统一"):]

@@ -1091,6 +1091,17 @@ class BlueprintEngine:
             return
         if isinstance(result, dict) and result.get("collected"):
             self._say(f"[个人资料] 今日首次同步完成：{result.get('summary') or ''}")
+        # Gate 21L：个人资料完成后同窗口执行背包实时库存每日 1 次自动采集（异常隔离）
+        try:
+            from ..services import backpack_inventory
+
+            bp_result = backpack_inventory.collect_if_due(self, image, now=now)
+        except Exception as exc:  # noqa: BLE001 - 背包采集失败绝不影响正常收种
+            _reraise_if_stopped(exc)
+            self._say(f"[背包] 采集失败（忽略，不影响本轮收种）：{type(exc).__name__}: {exc}")
+            return
+        if isinstance(bp_result, dict) and bp_result.get("collected"):
+            self._say(f"[背包] 今日首次同步完成：{bp_result.get('summary') or ''}")
 
     def _plan_strategy_for_rows(self, rows: list[twin_scheduler.PlotTwin], now: float,
                                 *, announce: bool = True) -> None:
@@ -1508,6 +1519,15 @@ class BlueprintEngine:
                 self._say(f"[数字孪生] 精准收获 {len(done)} 格（{', '.join(map(str, done))}），"
                           f"累计 {result.get('harvested_total', 0)} 棵已累加 crop_catalog"
                           f"（{detail or '无作物编码'}），台账原子置为空地。")
+                # Gate 21L：低库存保底临时接管状态机——达标即恢复用户原策略并写清晰运行日志
+                override_result = result.get("reserve_override") or {}
+                if override_result.get("restored"):
+                    mode_label = override_result.get("original_mode_label") or ""
+                    self._say(f"[数字孪生] 低库存保底达标：已退出临时保底补种，"
+                              f"自动恢复原策略「{mode_label or override_result.get('original_mode', '')}」。")
+                elif override_result.get("entered"):
+                    self._say(f"[数字孪生] 低库存保底触发：临时切换为单作物补种"
+                              f"「{override_result.get('crop_name', '')}」（达标后自动恢复原策略）。")
             return closing_image or response
         if state == "growing":
             row = next((item for item in rows if item.plot_no == anchor_no), None)

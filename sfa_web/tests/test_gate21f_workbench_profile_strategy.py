@@ -83,11 +83,12 @@ def test_v21_to_v22_migration_idempotent_and_profile_isolation(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 24
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")]
     assert cols == ["user_id", "game_nickname", "star_id", "explored_days", "points",
                     "planets_count", "total_flowers", "badges_count", "total_energy",
-                    "active_badge", "collected_day", "updated_at", "share_to_plaza"]
+                    "active_badge", "collected_day", "updated_at", "share_to_plaza",
+                    "backpack_synced_date"]
     check.close()
 
     empty = gp.get_profile(u1, now=NOW)
@@ -597,8 +598,8 @@ def test_gate21f_web_workbench_contract(client):
         'id="gameProfileCard"', 'id="gameProfileBadge"', "data-avatar-seed=",
         'id="gameProfileBody"', "游戏个人资料",
         'id="orderAdvanced"', "高级参数", 'id="orderTwinSlots"',
-        'id="strategyPlans"', 'id="strategyProgressList"', 'id="strategyPaneRecommended"',
-        'data-strategy-mode="recommended"', "系统推荐方案",
+        'id="strategyPlans"', 'id="strategyProgressList"', 'id="strategyCard"',
+        'id="strategySingleToggle"', "推荐方案",
     ):
         assert marker in html, f"自动种植页缺少 Gate 21F 标记 {marker}"
     # Gate 21K：重采按钮移除，头像复用系统聊天头像

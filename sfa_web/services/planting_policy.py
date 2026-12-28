@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
 
@@ -96,6 +97,7 @@ def _policy_dict(row: dict[str, Any]) -> dict[str, Any]:
         "low_stock_label": LOW_STOCK_LABELS.get(low_action, low_action),
         "batch_align_enabled": bool(enabled),
         "batch_align_max_wait_min": int(max_wait),
+        "reserve_override": _parse_reserve_override(row.get("reserve_override_json")),
         "updated_at": int(row.get("updated_at") or 0),
     }
 
@@ -117,9 +119,219 @@ def get_policy(user_id: int) -> dict[str, Any]:
             "day_end": "22:00", "day_min_minutes": 120,
             "custom_plan_json": "{}", "low_stock_action": "plant_first",
             "batch_align_enabled": 0, "batch_align_max_wait_min": 15,
-            "updated_at": 0,
+            "reserve_override_json": "{}", "updated_at": 0,
         })
     return _policy_dict(row)
+
+
+# ================================================================ Gate 21L：低库存保底临时接管状态机
+def _parse_reserve_override(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        text = str(raw or "").strip()
+        if not text:
+            return {}
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError):
+            return {}
+    if not isinstance(data, dict):
+        return {}
+    if not data.get("active"):
+        return {}
+    return data
+
+
+def _policy_snapshot(policy: Mapping[str, Any] | dict[str, Any]) -> dict[str, Any]:
+    return {
+        "mode": str(policy.get("mode") or "single_crop"),
+        "day_start": str(policy.get("day_start") or "08:30"),
+        "day_end": str(policy.get("day_end") or "22:00"),
+        "day_min_minutes": int(policy.get("day_min_minutes") or 120),
+        "custom_plan": dict(policy.get("custom_plan") or {}),
+        "low_stock_action": planting_strategy.normalize_low_stock_action(
+            policy.get("low_stock_action")),
+        "batch_align_enabled": bool(
+            planting_strategy.normalize_batch_align(policy)[0]),
+        "batch_align_max_wait_min": int(
+            planting_strategy.normalize_batch_align(policy)[1]),
+    }
+
+
+def _write_reserve_override(uid: int, override: dict[str, Any]) -> None:
+    payload = json.dumps(override if override and override.get("active") else {},
+                         ensure_ascii=False)
+    db.ex("UPDATE user_planting_policy SET reserve_override_json = ? WHERE user_id = ?",
+          (payload, uid))
+
+
+def _plant_reserve_targets(policy: dict[str, Any],
+                           crops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    targets = planting_strategy.low_stock_targets(crops)
+    plant_targets, _friend, _actions = planting_strategy.effective_reserve_actions(
+        policy, targets, probe=planting_strategy.friend_harvest_probe())
+    return plant_targets
+
+
+def reconcile_reserve_override(user_id: int, *, crops: list[dict[str, Any]] | None = None,
+                               now: Any = None, trigger: str = "") -> dict[str, Any]:
+    """Gate 21L：低库存保底接管 / 达标恢复状态机（幂等）。
+
+    · 存在有效处理方式为补种（reserve_action == plant，或 auto 且好友采集不可用回落补种）的
+      低库存作物且尚未接管 → 把当前原始策略快照写入 reserve_override（不覆盖主策略列）；
+    · 全部触发补种保底的低库存作物库存达标 → 清空接管态，自动恢复用户原本主策略。
+    返回 {"active": bool, "entered": bool, "restored": bool, ...}。
+    """
+    uid = _require_user(user_id)
+    stored = get_policy(uid)
+    items = crops if crops is not None else crop_strategy_catalog()
+    targets = _plant_reserve_targets(stored, items)
+    override = _parse_reserve_override(stored.get("reserve_override"))
+    stamp = int(now) if now is not None else _now()
+    if targets:
+        primary = targets[0]
+        if not override.get("active"):
+            override = {
+                "active": True,
+                "crop_code": str(primary.get("crop_code") or ""),
+                "crop_name": str(primary.get("name") or primary.get("crop_code") or ""),
+                "trigger": trigger or "low_stock",
+                "started_at": stamp,
+                "original": _policy_snapshot(stored),
+                "targets": [
+                    {"crop_code": str(item.get("crop_code") or ""),
+                     "name": str(item.get("name") or ""),
+                     "stock_qty": int(item.get("stock_qty") or 0),
+                     "reserve_min_qty": int(item.get("reserve_min_qty") or 0),
+                     "gap": int(item.get("gap") or 0)}
+                    for item in targets
+                ],
+            }
+            _write_reserve_override(uid, override)
+            return {"active": True, "entered": True, "restored": False,
+                    "trigger": override.get("trigger", ""),
+                    "crop_code": override["crop_code"],
+                    "crop_name": override["crop_name"],
+                    "label": f"保底补种 · {override['crop_name']}（达标后恢复原策略）",
+                    "original_mode": (override.get("original") or {}).get("mode", ""),
+                    "targets": override.get("targets", [])}
+        # 已接管：若首选作物已达标，把接管目标切到剩余低库存作物（保留原始快照）
+        changed = False
+        if str(primary.get("crop_code") or "") != str(override.get("crop_code") or ""):
+            override["crop_code"] = str(primary.get("crop_code") or "")
+            override["crop_name"] = str(primary.get("name") or "")
+            changed = True
+        new_targets = [
+            {"crop_code": str(item.get("crop_code") or ""),
+             "name": str(item.get("name") or ""),
+             "stock_qty": int(item.get("stock_qty") or 0),
+             "reserve_min_qty": int(item.get("reserve_min_qty") or 0),
+             "gap": int(item.get("gap") or 0)}
+            for item in targets
+        ]
+        if new_targets != override.get("targets"):
+            override["targets"] = new_targets
+            changed = True
+        if changed:
+            _write_reserve_override(uid, override)
+        return {"active": True, "entered": False, "restored": False,
+                "trigger": override.get("trigger", ""),
+                "crop_code": override.get("crop_code", ""),
+                "crop_name": override.get("crop_name", ""),
+                "label": f"保底补种 · {override.get('crop_name', '')}（达标后恢复原策略）",
+                "original_mode": (override.get("original") or {}).get("mode", ""),
+                "targets": override.get("targets", [])}
+    if override.get("active"):
+        original = override.get("original") or {}
+        mode = str(original.get("mode") or stored.get("mode") or "single_crop")
+        _write_reserve_override(uid, {})
+        return {"active": False, "entered": False, "restored": True,
+                "trigger": trigger or override.get("trigger", ""),
+                "crop_code": override.get("crop_code", ""),
+                "crop_name": override.get("crop_name", ""),
+                "original_mode": mode,
+                "original_mode_label": MODE_LABELS.get(mode, mode)}
+    return {"active": False, "entered": False, "restored": False}
+
+
+def _reserve_override_view(override: dict[str, Any]) -> dict[str, Any]:
+    if not override or not override.get("active"):
+        return {"active": False}
+    original = override.get("original") or {}
+    return {
+        "active": True,
+        "crop_code": str(override.get("crop_code") or ""),
+        "crop_name": str(override.get("crop_name") or ""),
+        "label": f"保底补种 · {override.get('crop_name', '')}（达标后恢复原策略）",
+        "trigger": str(override.get("trigger") or ""),
+        "started_at": int(override.get("started_at") or 0),
+        "original_mode": str(original.get("mode") or ""),
+        "original_mode_label": MODE_LABELS.get(str(original.get("mode") or ""), ""),
+        "targets": list(override.get("targets") or []),
+    }
+
+
+def _active_strategy_view(policy: dict[str, Any], crops: list[dict[str, Any]],
+                          override: dict[str, Any],
+                          recommended: list[Any]) -> dict[str, Any]:
+    crops_by_code = {str(item["crop_code"]): item for item in crops}
+    if override.get("active"):
+        name = str(override.get("crop_name") or override.get("crop_code") or "")
+        display = f"保底补种 · {name}（达标后恢复原策略）"
+        return {
+            "mode": "single_crop",
+            "mode_label": "保底补种",
+            "effective_mode": "single_crop",
+            "display": display,
+            "label": display,
+            "summary": display,
+            "reserve_active": True,
+            "reserve_crop_code": str(override.get("crop_code") or ""),
+            "reserve_crop_name": name,
+            "original_mode": str((override.get("original") or {}).get("mode") or ""),
+        }
+    mode = str(policy.get("mode") or "single_crop")
+    mode_label = MODE_LABELS.get(mode, mode)
+    primary_name = ""
+    if mode == "single_crop":
+        fallback = str(policy.get("fallback_crop_code") or "").strip().upper()
+        if fallback and fallback in crops_by_code:
+            primary_name = str(crops_by_code[fallback].get("name") or "")
+        display = f"单作物种植 · {primary_name}" if primary_name else "单作物种植"
+    elif mode == "fast_leveling":
+        plan = next((item for item in recommended if getattr(item, "key", "") == "fast_leveling"), None)
+        primary_name = str(getattr(plan, "primary_crop_name", "") or "")
+        display = (f"极速升阶最优解 · {primary_name}" if primary_name
+                   else "极速升阶最优解")
+    elif mode == "day_night":
+        display = "昼夜平衡方案"
+    elif mode == "long_cycle":
+        display = "长效省电冲高阶"
+    else:
+        plan = dict(policy.get("custom_plan") or {})
+        counts: dict[str, int] = {}
+        for code in plan.values():
+            upper = str(code or "").strip().upper()
+            if upper:
+                counts[upper] = counts.get(upper, 0) + 1
+        dominant = ""
+        if counts:
+            dominant = sorted(counts, key=lambda key: (-counts[key], key))[0]
+        dominant_name = str((crops_by_code.get(dominant) or {}).get("name") or "")
+        display = (f"花式种植 · {dominant_name}" if dominant_name else "花式种植")
+    return {
+        "mode": mode,
+        "mode_label": mode_label,
+        "effective_mode": mode,
+        "display": display,
+        "label": display,
+        "summary": display,
+        "primary_crop_name": primary_name,
+        "reserve_active": False,
+        "reserve_crop_code": "",
+        "reserve_crop_name": "",
+    }
 
 
 def convergence_window_minutes(user_id: int | None = None) -> int:
@@ -254,6 +466,7 @@ def _merge_policy(current: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
                 raise ValueError("批次对齐开关必须是布尔值或 0/1")
         merged["batch_align_enabled"] = bool(flag)
     if "batch_align_max_wait_min" in fields:
+        # Gate 21L：等待间隔固定 15 分钟；仍校验入参合法性，但忽略具体值
         raw = fields["batch_align_max_wait_min"]
         if isinstance(raw, bool):
             raise ValueError("批次对齐最大等待分钟必须是 0~180 的整数")
@@ -265,7 +478,8 @@ def _merge_policy(current: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
             raise ValueError("批次对齐最大等待分钟必须是 0~180 的整数") from exc
         if not 0 <= value <= planting_strategy.BATCH_ALIGN_MAX_WAIT_LIMIT:
             raise ValueError("批次对齐最大等待分钟必须在 0~180 之间")
-        merged["batch_align_max_wait_min"] = value
+        merged["batch_align_max_wait_min"] = int(
+            planting_strategy.DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN)
     return merged
 
 
@@ -292,6 +506,12 @@ def update_policy(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
          merged["low_stock_action"], int(merged["batch_align_enabled"]),
          int(merged["batch_align_max_wait_min"]), now, uid),
     )
+    # Gate 21L：保底临时接管期间用户修改主策略，同步刷新快照中的原始策略（主策略列本身永不丢）
+    override = _parse_reserve_override((current or {}).get("reserve_override"))
+    if override.get("active"):
+        override["original"] = _policy_snapshot(merged)
+        db.ex("UPDATE user_planting_policy SET reserve_override_json = ? WHERE user_id = ?",
+              (json.dumps(override, ensure_ascii=False), uid))
     return get_policy(uid)
 
 
@@ -384,7 +604,13 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
          _now(), code),
     )
     updated = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,)) or {}
+    override_state: dict[str, Any] = {}
+    try:
+        override_state = reconcile_reserve_override(user_id, trigger="progress")
+    except Exception:  # noqa: BLE001 - 保底状态同步失败不影响进度保存
+        override_state = {}
     return {
+        "reserve_override": override_state,
         "crop_code": code,
         "name": str(updated.get("name") or row.get("name") or code),
         "grow_minutes": int(updated.get("grow_minutes") or 0),
@@ -485,18 +711,28 @@ def default_fallback_crop_code(user_id: int, crops: list[dict[str, Any]] | None 
 
 def decision_for_cycle(user_id: int, fallback_crop_code: str = "", *,
                        plots: Any = None, now: Any = None):
-    """蓝图引擎接线：读取策略并返回当前整盘选种决策。"""
-    policy = get_policy(user_id)
+    """蓝图引擎接线：读取策略并返回当前整盘选种决策（含低库存保底临时接管）。"""
+    uid = _require_user(user_id)
+    policy = get_policy(uid)
     crops = crop_strategy_catalog()
+    try:
+        override = reconcile_reserve_override(uid, crops=crops, now=now,
+                                              trigger="cycle")
+    except Exception:  # noqa: BLE001 - 保底接管失败不阻断策略决策
+        override = {"active": False}
+    effective = dict(policy)
+    fallback = str(fallback_crop_code or "").strip().upper()
+    if override.get("active") and override.get("crop_code"):
+        effective["mode"] = "single_crop"
+        fallback = str(override.get("crop_code") or "").upper()
     if plots is None:
         from . import digital_twin
 
-        plots = digital_twin.plot_twins(user_id)
-    fallback = str(fallback_crop_code or "").strip().upper()
+        plots = digital_twin.plot_twins(uid)
     if not fallback:
-        fallback = default_fallback_crop_code(user_id, crops)
+        fallback = default_fallback_crop_code(uid, crops)
     return planting_strategy.select_plot_crop_plan(
-        policy, crops, plots, fallback, planting_strategy.coerce_now_dt(now))
+        effective, crops, plots, fallback, planting_strategy.coerce_now_dt(now))
 
 
 def _available_crops(crops: list[dict[str, Any]], unlocked_plots: int) -> list[dict[str, Any]]:
@@ -536,19 +772,31 @@ def policy_state(user_id: int, *, now: Any = None,
     uid = _require_user(user_id)
     stored = get_policy(uid)
     policy = dict(stored)
+    crops = crop_strategy_catalog()
+    override: dict[str, Any] = {}
+    if policy_override is None:
+        try:
+            override = reconcile_reserve_override(uid, crops=crops, now=now, trigger="policy_state")
+        except Exception:  # noqa: BLE001 - 保底状态同步失败不阻断策略展示
+            override = {"active": False}
+    else:
+        override = _parse_reserve_override(stored.get("reserve_override"))
     if policy_override:
         policy.update(policy_override)
         policy["mode_label"] = MODE_LABELS.get(policy.get("mode"), policy.get("mode"))
-    crops = crop_strategy_catalog()
     from . import digital_twin
 
     plots = digital_twin.plot_twins(uid)
     unlocked_nos = [plot.plot_no for plot in plots if plot.is_unlocked]
     unlocked_count = max(1, len(unlocked_nos))
     fallback = default_fallback_crop_code(uid, crops)
+    effective_policy = dict(policy)
+    if override.get("active") and override.get("crop_code") and not policy_override:
+        effective_policy["mode"] = "single_crop"
+        fallback = str(override.get("crop_code") or "").upper()
     now_dt = planting_strategy.coerce_now_dt(now)
     decision = planting_strategy.select_plot_crop_plan(
-        policy, crops, plots, fallback, now_dt)
+        effective_policy, crops, plots, fallback, now_dt)
     available = _available_crops(crops, unlocked_count)
     profile = None
     try:
@@ -593,9 +841,12 @@ def policy_state(user_id: int, *, now: Any = None,
     for item in ranked:
         current = decision_by_code.get(item["crop_code"]) or {}
         item["allocated_qty"] = int(current.get("allocated_qty", item.get("allocated_qty", 0)))
+    effective_mode = "single_crop" if (override.get("active") and not policy_override) else (
+        policy.get("mode") or "single_crop")
     preview = {
-        "mode": policy.get("mode") or "single_crop",
-        "mode_label": policy.get("mode_label") or MODE_LABELS.get(policy.get("mode"), ""),
+        "mode": effective_mode,
+        "mode_label": ("保底补种" if (override.get("active") and not policy_override)
+                       else (policy.get("mode_label") or MODE_LABELS.get(policy.get("mode"), ""))),
         "active_phase": decision.active_phase,
         "summary_text": decision.summary_text,
         "is_daytime": decision.is_daytime,
@@ -611,8 +862,26 @@ def policy_state(user_id: int, *, now: Any = None,
         "now_hhmm": now_dt.strftime("%H:%M"),
         "now_local": now_dt.strftime("%Y-%m-%d %H:%M"),
     }
+    active_strategy = _active_strategy_view(
+        dict(policy, fallback_crop_code=(override.get("crop_code")
+                                         if override.get("active") and not policy_override
+                                         else policy.get("fallback_crop_code") or fallback)),
+        crops, override if not policy_override else {}, recommended)
+    override_view = _reserve_override_view(override if not policy_override else {})
+    try:
+        fancy_plan = dict(policy.get("custom_plan") or {})
+        fancy_fallback = str(preview.get("fallback_crop_code") or fallback or "")
+        fancy_estimate = planting_strategy.estimate_fancy_completion(
+            fancy_plan, crops, fallback_crop_code=fancy_fallback)
+    except Exception:  # noqa: BLE001 - 预估失败不影响策略展示
+        fancy_estimate = {"total_minutes": 0, "label": "0 分钟", "parallel_plots": 0,
+                          "assigned_cells": 0, "by_crop": {}, "dominant_crop_code": ""}
     return {
         "policy": policy,
+        "effective_mode": effective_mode,
+        "reserve_override": override_view,
+        "active_strategy": active_strategy,
+        "fancy_estimate": fancy_estimate,
         "available_crops": available,
         "recommended_plans": [asdict(plan) for plan in recommended],
         "preview": preview,
@@ -651,3 +920,84 @@ def preview_policy_state(user_id: int, fields: dict[str, Any] | None = None, *,
     current = get_policy(uid)
     merged = _merge_policy(current, fields or {})
     return policy_state(uid, now=now, policy_override=merged)
+
+
+# ================================================================ Gate 21L：花式种植自定义预置方案
+FANCY_PRESET_NAME_MAX = 24
+
+
+def _fancy_preset_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row.get("id") or 0),
+        "name": str(row.get("name") or ""),
+        "custom_plan": _safe_plan(row.get("plan_json")),
+        "created_at": int(row.get("created_at") or 0),
+        "updated_at": int(row.get("updated_at") or 0),
+    }
+
+
+def list_fancy_presets(user_id: int) -> list[dict[str, Any]]:
+    uid = _require_user(user_id)
+    rows = db.q(
+        "SELECT id, name, plan_json, created_at, updated_at FROM user_fancy_presets"
+        " WHERE user_id = ? ORDER BY updated_at DESC, id DESC", (uid,))
+    return [_fancy_preset_row(row) for row in rows]
+
+
+def save_fancy_preset(user_id: int, name: Any, plan: Any) -> dict[str, Any]:
+    uid = _require_user(user_id)
+    label = str(name or "").strip()
+    if not label:
+        raise ValueError("预置方案名称不能为空")
+    if len(label) > FANCY_PRESET_NAME_MAX:
+        raise ValueError(f"预置方案名称不能超过 {FANCY_PRESET_NAME_MAX} 个字")
+    normalized = _normalize_custom_plan(plan)
+    if not normalized:
+        raise ValueError("当前画板为空，请先排布至少一格花种再保存")
+    stamp = _now()
+    row = db.q1("SELECT id FROM user_fancy_presets WHERE user_id = ? AND name = ?",
+                (uid, label))
+    if row is None:
+        new_id = db.ex(
+            "INSERT INTO user_fancy_presets(user_id, name, plan_json, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (uid, label, json.dumps(normalized, ensure_ascii=False), stamp, stamp))
+    else:
+        new_id = int(row["id"])
+        db.ex(
+            "UPDATE user_fancy_presets SET plan_json = ?, updated_at = ?"
+            " WHERE id = ? AND user_id = ?",
+            (json.dumps(normalized, ensure_ascii=False), stamp, new_id, uid))
+    saved = db.q1(
+        "SELECT id, name, plan_json, created_at, updated_at FROM user_fancy_presets"
+        " WHERE id = ? AND user_id = ?", (new_id, uid)) or {}
+    return _fancy_preset_row(saved)
+
+
+def delete_fancy_preset(user_id: int, preset_id: Any) -> dict[str, Any]:
+    uid = _require_user(user_id)
+    if isinstance(preset_id, bool):
+        raise ValueError("预置方案 ID 必须是正整数")
+    try:
+        pid = int(preset_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("预置方案 ID 必须是正整数") from exc
+    if pid <= 0:
+        raise ValueError("预置方案 ID 必须是正整数")
+    row = db.q1("SELECT id, name FROM user_fancy_presets WHERE id = ? AND user_id = ?",
+                (pid, uid))
+    if row is None:
+        raise LookupError("预置方案不存在")
+    db.ex("DELETE FROM user_fancy_presets WHERE id = ? AND user_id = ?", (pid, uid))
+    return {"id": pid, "name": str(row.get("name") or ""), "deleted": True}
+
+
+def estimate_fancy_plan(user_id: int, plan: Any, *,
+                        fallback_crop_code: str = "") -> dict[str, Any]:
+    uid = _require_user(user_id)
+    crops = crop_strategy_catalog()
+    fallback = str(fallback_crop_code or "").strip().upper()
+    if not fallback:
+        fallback = default_fallback_crop_code(uid, crops)
+    return planting_strategy.estimate_fancy_completion(
+        plan, crops, fallback_crop_code=fallback)

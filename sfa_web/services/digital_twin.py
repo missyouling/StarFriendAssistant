@@ -597,10 +597,19 @@ def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
                 "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?,"
                 " stock_qty = stock_qty + ?, updated_at = ? WHERE crop_code = ?",
                 (tier_after, grown_after, qty, stamp, crop_code))
+    override_result: dict[str, Any] = {}
+    try:
+        from . import planting_policy
+
+        override_result = planting_policy.reconcile_reserve_override(
+            uid, now=stamp, trigger="harvest")
+    except Exception:  # noqa: BLE001 - 保底状态同步失败不影响收获写回
+        override_result = {}
     return {
         "plots": numbers,
         "harvested_total": sum(counts.values()),
         "harvested_by_crop": counts,
+        "reserve_override": override_result,
     }
 
 

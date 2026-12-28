@@ -161,9 +161,9 @@ def test_farm_page_merged_bar_and_toggle_switches(client, helpers):
     for cid in ("o-order-auto", "o-device-batch", "o-auto-open", "o-auto-recover",
                 "o-close-star", "o-slow-mode", "o-grid-beta", "o-cloud-vlm"):
         assert f'id="{cid}"' in body, f"种植页缺少开关 {cid}"
-    # Gate 21I：新增「批次进度对齐」开关，共 9 项 Toggle（8 项运行/订单 + 1 项策略批次对齐）
-    assert body.count('class="toggle"') == 9
-    assert body.count('class="toggle-track"') == 9
+    # Gate 21I：批次进度对齐开关（9 项）；Gate 21L：单作物种植开关纳入策略卡（共 10 项 Toggle）
+    assert body.count('class="toggle"') == 10
+    assert body.count('class="toggle-track"') == 10
     assert 'class="opt-grid"' not in body and 'class="opt"' not in body
     assert 'style="margin-top' not in body
     # 锁屏密码与 OLED 烧屏提醒保留

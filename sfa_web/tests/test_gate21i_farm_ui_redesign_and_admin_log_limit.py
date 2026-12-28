@@ -91,15 +91,17 @@ def test_gate21i_farm_page_reorganized_and_copy_slimmed(client):
     for removed in ("strategy-note", "系统按已解锁满田数", "空地占多数",
                     "1 号在右上、24 号在左下；点击已解锁地块涂上当前画笔花种"):
         assert removed not in html, f"策略卡仍残留冗余说明 {removed}"
-    for marker in ('id="strategyBatchAlign"', 'id="strategyBatchWait"',
-                   'id="strategyPixelPresets"', 'id="strategyPixelPreview"',
-                   'id="strategyApplyPreset"', "批次进度对齐",
-                   "最大等待间隔（分钟）", "效果预览", "应用方案"):
-        assert marker in html, f"策略卡缺少 Gate 21I 控件 {marker}"
-    for token in ("batch_align_enabled", "batch_align_max_wait_min", "saveStrategyBatchAlign",
-                  "PIXEL_PRESETS", "renderStrategyPixelPresets", "renderStrategyPixelPreview",
-                  "applyPixelPreset", "data-pixel-preset", "data-adopt-plan"):
-        assert token in js, f"farm.js 缺少 Gate 21I 策略逻辑 {token}"
+    for marker in ('id="strategyBatchAlign"',
+                   'id="strategyPixelPresets"', 'id="strategyBoard"',
+                   'id="strategyFancyApply"', "种植批次进度对齐时间线",
+                   "默认等待间隔时间 15 分钟", "应用方案"):
+        assert marker in html, f"策略卡缺少 Gate 21L 控件 {marker}"
+    assert 'id="strategyBatchWait"' not in html and 'id="strategyPixelPreview"' not in html
+    assert "最大等待间隔（分钟）" not in html
+    for token in ("batch_align_enabled", "saveStrategyBatchAlign",
+                  "PIXEL_PRESETS", "renderStrategyPixelPresets", "loadPixelPreset",
+                  "applyFancyPlan", "data-pixel-preset", "data-adopt-plan"):
+        assert token in js, f"farm.js 缺少 Gate 21L 策略逻辑 {token}"
     for preset in ("heart", "star", "rainbow", "checker", "gradient", "frame",
                    "爱心", "星芒", "彩虹条纹", "棋盘格", "渐变花海", "双色边框"):
         assert preset in js, f"farm.js 缺少内置像素画模板 {preset}"

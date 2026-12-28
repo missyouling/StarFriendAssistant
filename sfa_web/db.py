@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -461,9 +461,11 @@ CREATE TABLE IF NOT EXISTS user_planting_policy (
     custom_plan_json   TEXT    NOT NULL DEFAULT '{}',
     updated_at         INTEGER NOT NULL,
     low_stock_action   TEXT    NOT NULL DEFAULT 'plant_first',
-    -- Gate 21H v24：不同批次作物进度对齐（默认关闭；最大等待 0~180 分钟）
+    -- Gate 21H v24：不同批次作物进度对齐（默认关闭；Gate 21L 起固定按 15 分钟执行）
     batch_align_enabled      INTEGER NOT NULL DEFAULT 0,
-    batch_align_max_wait_min INTEGER NOT NULL DEFAULT 15
+    batch_align_max_wait_min INTEGER NOT NULL DEFAULT 15,
+    -- Gate 21L v25：低库存保底临时接管快照（JSON，不覆盖用户主策略）
+    reserve_override_json    TEXT    NOT NULL DEFAULT '{}'
 );
 -- Gate 21F v22：游戏个人资料每日首次采集（按 user_id 严格隔离；collected_day 为东八区日期）
 CREATE TABLE IF NOT EXISTS user_game_profile (
@@ -480,8 +482,21 @@ CREATE TABLE IF NOT EXISTS user_game_profile (
     collected_day   TEXT    NOT NULL DEFAULT '',
     updated_at      INTEGER NOT NULL,
     -- Gate 21H v24：同步到好友广场（Gate 21I 勾选框 / Gate 22B 好友广场使用）
-    share_to_plaza  INTEGER NOT NULL DEFAULT 0
+    share_to_plaza  INTEGER NOT NULL DEFAULT 0,
+    -- Gate 21L v25：背包实时库存每日 1 次采集标记（东八区 YYYY-MM-DD）
+    backpack_synced_date TEXT NOT NULL DEFAULT ''
 );
+-- Gate 21L v25：花式种植自定义预置方案（按用户隔离，命名保存当前 6×4 画板）
+CREATE TABLE IF NOT EXISTS user_fancy_presets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL,
+    name        TEXT    NOT NULL,
+    plan_json   TEXT    NOT NULL DEFAULT '{}',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    UNIQUE(user_id, name)
+);
+CREATE INDEX IF NOT EXISTS ix_user_fancy_presets_user ON user_fancy_presets(user_id, id);
 """
 
 
@@ -816,6 +831,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE user_planting_policy ADD COLUMN batch_align_max_wait_min"
             " INTEGER NOT NULL DEFAULT 15"
+        )
+    # Gate 21L v25：背包每日同步标记 / 低库存保底临时接管快照 / 花式种植自定义预置
+    if "reserve_override_json" not in policy_cols:
+        conn.execute(
+            "ALTER TABLE user_planting_policy ADD COLUMN reserve_override_json"
+            " TEXT NOT NULL DEFAULT '{}'"
+        )
+    if "backpack_synced_date" not in profile_cols:
+        conn.execute(
+            "ALTER TABLE user_game_profile ADD COLUMN backpack_synced_date"
+            " TEXT NOT NULL DEFAULT ''"
         )
     from .services import digital_twin as _digital_twin
 

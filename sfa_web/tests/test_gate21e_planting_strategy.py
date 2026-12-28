@@ -76,11 +76,12 @@ def test_v20_to_v21_migration_idempotent_and_policy_table(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 24
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]
     assert cols == ["user_id", "mode", "day_start", "day_end", "day_min_minutes",
                     "custom_plan_json", "updated_at", "low_stock_action",
-                    "batch_align_enabled", "batch_align_max_wait_min"]
+                    "batch_align_enabled", "batch_align_max_wait_min",
+                    "reserve_override_json"]
     check.close()
     policy = planting_policy.get_policy(uid)
     assert policy["mode"] == "single_crop"
@@ -375,24 +376,23 @@ def test_gate21e_web_strategy_panel_and_board_contract(client):
     html = login.get("/app/farm").text
     # Gate 21G：移除与上方「种植参数 · 循环作物」重复的「单作物循环」Tab，保留 4 段
     for marker in (
-        'id="strategyCard"', 'id="strategyModeSeg"', 'data-strategy-mode="recommended"',
-        'data-strategy-mode="day_night"', 'data-strategy-mode="fast_leveling"',
-        'data-strategy-mode="custom_blocks"', 'id="strategyDayStart"',
+        'id="strategyCard"', 'id="strategyAccordionToggle"', 'id="strategyDayStart"',
         'id="strategyDayEnd"', 'id="strategyDayMin"', 'id="strategyDayPhase"',
         'id="strategyFastRank"', 'id="strategyBrushBar"', 'id="strategyBoard"',
         'id="strategyFillAll"', 'id="strategyClearPlan"',
-        "系统推荐方案", "昼夜分时", "极速冲级", "拼积木配田",
-        "用当前画笔一键填满", "清空方案",
+        "推荐方案", "花式种植", "运行选项",
+        "用当前画笔一键填满", "清空方案", "应用方案",
     ):
         assert marker in html, f"自动种植页缺少策略面板标记 {marker}"
-    assert 'data-strategy-mode="single_crop"' not in html
+    assert 'id="strategyModeSeg"' not in html and "data-strategy-mode" not in html
+    assert "系统推荐方案" not in html and "拼积木配田" not in html
     assert "单作物循环" not in html
     assert "samples.js" not in html
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
     for token in (
         "/api/v1/twin/policy", "/api/v1/twin/policy/preview", "/api/v1/twin/crops/",
         "loadStrategy", "renderStrategy", "renderStrategyBoard", "renderStrategyFast",
-        "bindStrategyEvents", "commitStrategyPolicy", "data-strategy-mode", "data-brush-crop",
+        "bindStrategyEvents", "commitStrategyPolicy", "data-brush-crop",
         "custom_plan", "day_min_minutes", "strategyDayStart", "strategyBoard",
     ):
         assert token in js, f"farm.js 缺少策略面板逻辑 {token}"

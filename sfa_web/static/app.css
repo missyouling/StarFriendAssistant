@@ -9842,3 +9842,310 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
 @media (max-width: 520px) {
   .farm-j .strategy-progress-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ==========================================================================
+   Gate 21L · 自动种植终态收口（三卡手风琴 / 花式种植所见即所得 / 吸顶 Toast）
+   全部使用 theme.css 语义 Token，零硬编码色值；输入控件焦点统一 1px 单线细框。
+   ========================================================================== */
+.farm-j .strategy-active-badge {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.farm-j .strategy-active-badge[hidden] { display: none; }
+.farm-j .strategy-active-badge.is-reserve {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.farm-toast {
+  position: sticky;
+  top: 10px;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 9px 16px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity .22s ease, transform .22s ease;
+}
+.farm-toast[hidden] { display: none; }
+.farm-toast.show { opacity: 1; transform: translateY(0); }
+.farm-toast.err {
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.farm-toast.warn {
+  border-color: color-mix(in srgb, var(--gold) 26%, transparent);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+/* 三张默认折叠手风琴卡 */
+.farm-j .accordion-card { overflow: hidden; }
+.farm-j .accordion-head { padding: 0; }
+.farm-j .accordion-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 18px;
+  box-sizing: border-box;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.farm-j .accordion-toggle:hover { background: var(--surface-subtle); }
+.farm-j .accordion-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.farm-j .accordion-toggle h2 {
+  margin: 0;
+  flex: none;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--label);
+  white-space: nowrap;
+}
+.farm-j .accordion-summary {
+  min-width: 0;
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.farm-j .accordion-summary.is-reserve { color: var(--gold); font-weight: 600; }
+.farm-j .accordion-chevron {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-right: 1.6px solid var(--label-tertiary);
+  border-bottom: 1.6px solid var(--label-tertiary);
+  transform: rotate(45deg);
+  transition: transform .2s ease;
+  margin-top: -3px;
+}
+.farm-j .accordion-card.is-open .accordion-chevron { transform: rotate(-135deg); margin-top: 4px; }
+.farm-j .accordion-card .accordion-body { padding-top: 2px; }
+.farm-j .accordion-body[hidden] { display: none; }
+
+/* 种植策略：单作物单行 + 推荐方案一行三列 */
+.farm-j .strategy-single-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.farm-j .strategy-single-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  min-width: 0;
+}
+.farm-j .strategy-single-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--label);
+  white-space: nowrap;
+}
+.farm-j .strategy-single-row .strategy-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+}
+.farm-j .strategy-single-row .strategy-field input,
+.farm-j .strategy-single-row .strategy-field select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--line-strong);
+  background-color: var(--field-bg);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+.farm-j .strategy-single-row .strategy-field input { font-family: var(--font-mono); }
+.farm-j .strategy-single-row .strategy-field input:focus,
+.farm-j .strategy-single-row .strategy-field select:focus,
+.farm-j .strategy-single-row .strategy-field input:focus-visible,
+.farm-j .strategy-single-row .strategy-field select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+.farm-j .strategy-recommend-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.farm-j .strategy-recommend-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--label);
+}
+.farm-j .strategy-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+.farm-j .strategy-plan-grid .strategy-plans { display: contents; }
+.farm-j .strategy-subpanel {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.farm-j .strategy-subpanel[hidden] { display: none; }
+.farm-j .strategy-subpanel-title {
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+.farm-j .strategy-day-editor .strategy-day-grid { gap: 8px 10px; }
+
+/* 花式种植：唯一 6×4 画板 + 预置方案 + 预估耗时 */
+.farm-j .fancy-body { display: flex; flex-direction: column; gap: 12px; }
+.farm-j .strategy-fancy-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+}
+.farm-j .strategy-fancy-toolbar .strategy-pixel-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.farm-j .fancy-preset-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.farm-j .fancy-preset-item .strategy-pixel-btn { padding-right: 22px; }
+.farm-j .fancy-preset-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--label-tertiary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.farm-j .fancy-preset-del:hover { color: var(--danger); background: var(--danger-soft); }
+.farm-j .fancy-preset-save {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.farm-j .fancy-preset-save input {
+  width: 170px;
+  max-width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: var(--r-field);
+  border: 1px solid var(--line-strong);
+  background-color: var(--field-bg);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 12px;
+}
+.farm-j .fancy-preset-save input:focus,
+.farm-j .fancy-preset-save input:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+.farm-j .strategy-fancy-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.farm-j .fancy-estimate {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.farm-j .strategy-board-actions { padding-top: 2px; }
+
+@media (max-width: 900px) {
+  .farm-j .strategy-plan-grid { grid-template-columns: minmax(0, 1fr); }
+  .farm-j .strategy-single-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .farm-j .strategy-single-toggle { grid-column: 1 / -1; }
+}
+@media (max-width: 560px) {
+  .farm-j .strategy-single-row { grid-template-columns: minmax(0, 1fr); }
+  .farm-j .fancy-preset-save { width: 100%; }
+  .farm-j .fancy-preset-save input { flex: 1 1 auto; width: auto; }
+  .farm-j .accordion-toggle { padding: 11px 14px; gap: 8px; }
+  .farm-j .accordion-summary { font-size: 11px; }
+}
+@media (max-width: 640px) {
+  .farm-j .farm-head .action-main-row { flex-wrap: wrap; row-gap: 4px; }
+  .farm-j .farm-head .strategy-active-badge {
+    flex: 1 1 100%;
+    max-width: 100%;
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .farm-j .fancy-preset-save .btn { flex: none; white-space: nowrap; }
+}

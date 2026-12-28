@@ -657,10 +657,11 @@ def test_gate21h_batch_align_decision_thresholds():
     off = ps.batch_align_decision({"batch_align_enabled": 0}, _plots(
         empty_nos=[1], growing={2: now + 60}), now)
     assert off["wait"] is False and off["reason"] == "disabled"
-    zero = ps.batch_align_decision({"batch_align_enabled": 1,
-                                    "batch_align_max_wait_min": 0},
-                                   _plots(empty_nos=[1], growing={2: now + 60}), now)
-    assert zero["wait"] is False and zero["reason"] == "disabled"
+    # Gate 21L：等待间隔固定 15 分钟（忽略传入 0，仍按 15 分钟判定等待）
+    fixed = ps.batch_align_decision({"batch_align_enabled": 1,
+                                     "batch_align_max_wait_min": 0},
+                                    _plots(empty_nos=[1], growing={2: now + 60}), now)
+    assert fixed["wait"] is True and fixed["max_wait_min"] == 15
     # 无空地 / 无生长中 → 不等待
     assert ps.batch_align_decision(policy, _plots(empty_nos=[]), now)["reason"] == "no_empty"
     assert ps.batch_align_decision(
@@ -737,7 +738,7 @@ def test_gate21h_v23_to_v24_migration_idempotent_and_compatible(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 24
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25
     crop_cols = [row[1] for row in check.execute("PRAGMA table_info(crop_catalog)")]
     assert "reserve_action" in crop_cols and "stock_qty" in crop_cols and "reserve_min_qty" in crop_cols
     profile_cols = [row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")]
@@ -762,7 +763,7 @@ def test_gate21h_v23_to_v24_migration_idempotent_and_compatible(env):
                                                "reserve_action": "friend_harvest"})
     db.init()
     policy2 = planting_policy.get_policy(uid)
-    assert policy2["batch_align_enabled"] is True and policy2["batch_align_max_wait_min"] == 30
+    assert policy2["batch_align_enabled"] is True and policy2["batch_align_max_wait_min"] == 15
     assert next(item for item in planting_policy.crop_strategy_catalog()
                 if item["crop_code"] == "C01")["reserve_action"] == "friend_harvest"
 
@@ -858,11 +859,11 @@ def test_gate21h_db24_apis_and_log_limit_admin_only(env, client):
         "batch_align_enabled": True, "batch_align_max_wait_min": 30})
     assert saved.status_code == 200, saved.text
     assert saved.json()["policy"]["batch_align_enabled"] is True
-    assert saved.json()["policy"]["batch_align_max_wait_min"] == 30
+    assert saved.json()["policy"]["batch_align_max_wait_min"] == 15
     preview = login.post("/api/v1/twin/policy/preview", json={
         "batch_align_enabled": False, "batch_align_max_wait_min": 0}).json()
     assert preview["policy"]["batch_align_enabled"] is False
-    assert preview["policy"]["batch_align_max_wait_min"] == 0
+    assert preview["policy"]["batch_align_max_wait_min"] == 15
     for bad_payload in ({"batch_align_max_wait_min": -1},
                         {"batch_align_max_wait_min": 181},
                         {"batch_align_max_wait_min": True},

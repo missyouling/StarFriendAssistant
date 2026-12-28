@@ -787,19 +787,10 @@ def select_plot_crop_plan(policy: Mapping[str, Any] | None, crops: Any, plots: A
 
 # ================================================================ Gate 21H：不同批次作物进度对齐
 def normalize_batch_align(policy: Mapping[str, Any] | None) -> tuple[bool, int]:
-    """读取 batch_align_enabled / batch_align_max_wait_min（范围 0~180，默认 0/15）。"""
+    """读取 batch_align_enabled；等待间隔 Gate 21L 起固定按 15 分钟执行（UI 不再开放编辑）。"""
     data = dict(policy or {})
     enabled = _truthy(data.get("batch_align_enabled"), False)
-    raw = data.get("batch_align_max_wait_min", DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN)
-    if isinstance(raw, bool):
-        value = DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN
-    else:
-        try:
-            value = int(raw)
-        except (TypeError, ValueError):
-            value = DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN
-    value = max(0, min(BATCH_ALIGN_MAX_WAIT_LIMIT, value))
-    return enabled, value
+    return enabled, int(DEFAULT_BATCH_ALIGN_MAX_WAIT_MIN)
 
 
 def batch_align_decision(policy: Mapping[str, Any] | None, plots: Any, now: Any) -> dict[str, Any]:
@@ -1247,3 +1238,44 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         policy_patch={"mode": "long_cycle"},
     ))
     return plans
+
+
+# ================================================================ Gate 21L：花式种植预估成型耗时
+def estimate_fancy_completion(plan: Any, crops: Any, *,
+                              fallback_crop_code: str = "") -> dict[str, Any]:
+    """按 6×4 画板已分配花种的生长周期估算并行成型耗时（纯函数）。
+
+    所有已解锁地块同时生长，因此整盘成型耗时 = 已分配花种中最长生长周期；
+    未显式分配的地块共用一个默认花种（fallback_crop_code）。
+    返回 total_minutes / label / parallel_plots / by_crop / dominant_crop_code。
+    """
+    crop_map = _normalize_crops(crops)
+    normalized_plan = _normalize_custom_plan({"custom_plan": plan or {}})
+    explicit_codes = list(normalized_plan.values())
+    counts: dict[str, int] = {}
+    for code in explicit_codes:
+        if code in crop_map:
+            counts[code] = counts.get(code, 0) + 1
+    if not counts and fallback_crop_code:
+        fallback = str(fallback_crop_code or "").strip().upper()
+        if fallback in crop_map:
+            counts[fallback] = 1
+    total_minutes = 0
+    dominant = ""
+    for code, _count in counts.items():
+        grow = max(0, int(crop_map[code].get("grow_minutes") or 0))
+        if grow > total_minutes:
+            total_minutes = grow
+            dominant = code
+    if not dominant and counts:
+        dominant = sorted(counts)[0]
+    return {
+        "total_minutes": total_minutes,
+        "label": humanize_minutes(total_minutes) if total_minutes > 0 else "0 分钟",
+        "parallel_plots": len(explicit_codes),
+        "assigned_cells": sum(counts.values()),
+        "by_crop": {code: {"count": count,
+                           "grow_minutes": int(crop_map[code].get("grow_minutes") or 0)}
+                    for code, count in sorted(counts.items())},
+        "dominant_crop_code": dominant,
+    }

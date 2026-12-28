@@ -2,13 +2,15 @@
 {% block title %}自动种植 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 21J：Apple 设计规范全宽纵向节奏 —— 顶栏 → 状态条 → 个人资料 → 24 格数字孪生 → 花园订单 → 种植策略 → 运行选项。 #}
+{# Gate 21L：Apple 规范全宽纵向节奏 + 三卡默认折叠手风琴（种植策略 / 花式种植 / 运行选项）+ 全局吸顶 Toast。 #}
+<div class="farm-toast" id="farmToast" role="status" aria-live="polite" hidden><span id="farmToastText"></span></div>
 <div class="farm-page farm-j" id="farmPage">
   <section class="panel action-bar farm-head" id="farmActionBar">
     <div class="panel-body action-bar-body action-bar-single">
       <div class="action-main action-main-row">
         <h2 class="action-heading">自动种植</h2>
         <span class="badge" id="task-badge">未运行</span>
+        <span class="strategy-active-badge" id="activeStrategyBadge" hidden></span>
       </div>
       <div class="action-controls">
         <button class="btn primary" id="btn-toggle" disabled>开始种植</button>
@@ -82,59 +84,55 @@
     </div>
   </section>
 
-  <section class="panel strategy-panel farm-block" id="strategyCard" aria-labelledby="strategyTitle">
-    <div class="panel-head">
-      <h2 id="strategyTitle">种植策略</h2>
-      <span class="spacer"></span>
-      <span class="hint strategy-save-hint" id="strategySaveHint" role="status" aria-live="polite"></span>
-      <span class="badge" id="seed-state">请选择作物</span>
-      <span class="badge" id="strategyBadge">读取中…</span>
+  <section class="panel strategy-panel farm-block accordion-card" id="strategyCard" aria-labelledby="strategyTitle">
+    <div class="panel-head accordion-head">
+      <button class="accordion-toggle" type="button" id="strategyAccordionToggle"
+              aria-expanded="false" aria-controls="strategyAccordionBody">
+        <h2 id="strategyTitle">种植策略</h2>
+        <span class="accordion-summary hint" id="strategyCardSummary">读取中…</span>
+        <span class="spacer"></span>
+        <span class="badge" id="strategyBadge">读取中…</span>
+        <span class="accordion-chevron" aria-hidden="true"></span>
+      </button>
     </div>
-    <div class="panel-body strategy-body">
-      <div class="strategy-seg" id="strategyModeSeg" role="tablist" aria-label="种植策略模式">
-        <button class="strategy-seg-btn on" type="button" role="tab" aria-selected="true"
-                data-strategy-mode="recommended" id="strategyModeRecommended">系统推荐方案</button>
-        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
-                data-strategy-mode="day_night" id="strategyModeDay">昼夜分时</button>
-        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
-                data-strategy-mode="fast_leveling" id="strategyModeFast">极速冲级</button>
-        <button class="strategy-seg-btn" type="button" role="tab" aria-selected="false"
-                data-strategy-mode="custom_blocks" id="strategyModeCustom">拼积木配田</button>
-      </div>
+    <div class="panel-body strategy-body accordion-body" id="strategyAccordionBody" hidden>
       <p class="hint strategy-summary" id="strategySummary" role="status" aria-live="polite">正在读取种植策略…</p>
 
-      <div class="strategy-pane" id="strategyPaneRecommended">
-        <div class="strategy-plan-grid" id="strategyPlanGrid" role="list" aria-label="种植方案">
-          <article class="strategy-plan-card strategy-single-card" role="listitem" tabindex="0"
-                   id="strategySingleCard" data-plan-key="single_crop" data-adopt-plan="single_crop">
-            <div class="strategy-plan-head">
-              <span class="strategy-plan-tag">单作物</span>
-              <h3 class="strategy-plan-title">单作物种植</h3>
-              <span class="strategy-plan-state" id="strategySingleState" hidden>已选用</span>
-            </div>
-            <p class="strategy-plan-headline"><span>选择一种花循环种植；选定作物自动带出成熟时间，变更或失焦即保存生效。</span></p>
-            <div class="strategy-single-fields">
-              <label class="strategy-field" for="f-crop">
-                <span>循环作物</span>
-                <select id="f-crop">
-                  <option value="">请选择作物</option>
-                </select>
-              </label>
-              <label class="strategy-field" for="f-minutes">
-                <span>成熟时间（分钟）</span>
-                <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
-              </label>
-            </div>
-          </article>
-          <div class="strategy-plans" id="strategyPlans" role="list" aria-label="系统推荐种植方案"></div>
+      <div class="strategy-single-row" id="strategySingleRow">
+        <div class="strategy-single-toggle">
+          <span class="strategy-single-name">单作物种植</span>
+          <label class="toggle" for="strategySingleToggle" title="开启后按下方循环作物整盘单一种植，自动取消推荐方案与花式种植">
+            <input type="checkbox" id="strategySingleToggle">
+            <span class="toggle-track"></span>
+          </label>
+          <span class="strategy-plan-state" id="strategySingleState" hidden>生效中</span>
         </div>
-        <details class="strategy-progress" id="strategyProgressBox">
-          <summary>作物进度与库存保底</summary>
-          <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度与库存保底"></div>
-        </details>
+        <label class="strategy-field" for="f-crop">
+          <span>循环作物</span>
+          <select id="f-crop">
+            <option value="">请选择作物</option>
+          </select>
+        </label>
+        <label class="strategy-field" for="f-minutes">
+          <span>成熟时间（分钟）</span>
+          <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
+        </label>
       </div>
 
-      <div class="strategy-pane" id="strategyPaneDayNight" hidden>
+      <div class="strategy-recommend-head">
+        <h3>推荐方案</h3>
+        <span class="hint" id="strategyRecommendHint">点击方案卡即生效；单作物与推荐方案严格互斥</span>
+        <span class="badge" id="seed-state">请选择作物</span>
+      </div>
+      <div class="strategy-plan-grid" id="strategyPlanGrid" role="list" aria-label="推荐方案">
+        <div class="strategy-plans" id="strategyPlans" role="list"></div>
+      </div>
+      <div class="strategy-subpanel" id="strategyFastDetail" hidden>
+        <div class="strategy-subpanel-title">极速升阶实时排行（已过滤满阶作物）</div>
+        <div class="strategy-fast-rank" id="strategyFastRank" role="list" aria-label="极速升阶推荐顺位前 3 名"></div>
+      </div>
+      <div class="strategy-subpanel" id="strategyDayEditor" hidden>
+        <div class="strategy-subpanel-title">昼夜参数（选中后可直接编辑，变更或失焦自动保存）</div>
         <div class="strategy-day-grid">
           <label class="strategy-field" for="strategyDayStart">
             <span>白天开始</span>
@@ -160,52 +158,63 @@
         <p class="hint strategy-day-phase" id="strategyDayPhase" role="status" aria-live="polite">—</p>
       </div>
 
-      <div class="strategy-pane" id="strategyPaneFast" hidden>
-        <div class="strategy-fast-rank" id="strategyFastRank" role="list" aria-label="极速冲级推荐顺位前 3 名"></div>
-      </div>
-
-      <div class="strategy-pane" id="strategyPaneCustom" hidden>
-        <div class="strategy-pixel">
-          <div class="strategy-pixel-presets" id="strategyPixelPresets" role="group" aria-label="像素画模板"></div>
-          <div class="strategy-pixel-preview-wrap">
-            <div class="strategy-pixel-preview-head">
-              <span class="strategy-pixel-title">效果预览</span>
-              <button class="btn ghost sm" type="button" id="strategyApplyPreset" disabled>应用方案</button>
-            </div>
-            <div class="strategy-pixel-preview" id="strategyPixelPreview" aria-live="polite"></div>
-          </div>
-        </div>
-        <div class="strategy-brush" id="strategyBrushBar" role="group" aria-label="花种画笔栏"></div>
-        <div class="strategy-board-wrap">
-          <div class="strategy-board" id="strategyBoard" role="list" aria-label="1 到 24 号地块拼积木画板"></div>
-        </div>
-        <div class="strategy-board-actions">
-          <button class="btn ghost sm" type="button" id="strategyFillAll">用当前画笔一键填满</button>
-          <button class="btn ghost sm" type="button" id="strategyClearPlan">清空方案</button>
-          <span class="hint" id="strategyPaintHint" role="status" aria-live="polite"></span>
-        </div>
-      </div>
-
+      <details class="strategy-progress" id="strategyProgressBox">
+        <summary>作物进度与库存保底</summary>
+        <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度与库存保底"></div>
+      </details>
     </div>
   </section>
 
-  <section class="panel farm-block" id="farmOptionsCard">
-    <div class="panel-head">
-      <h2>运行选项</h2>
+  <section class="panel farm-block accordion-card fancy-panel" id="fancyCard" aria-labelledby="fancyTitle">
+    <div class="panel-head accordion-head">
+      <button class="accordion-toggle" type="button" id="fancyAccordionToggle"
+              aria-expanded="false" aria-controls="fancyAccordionBody">
+        <h2 id="fancyTitle">花式种植</h2>
+        <span class="accordion-summary hint" id="fancyCardSummary">6×4 所见即所得画板 · 未生效</span>
+        <span class="spacer"></span>
+        <span class="badge" id="fancyBadge">未生效</span>
+        <span class="accordion-chevron" aria-hidden="true"></span>
+      </button>
     </div>
-    <div class="panel-body">
-      <div class="strategy-align-row farm-align-row" id="strategyAlignRow">
-        <span class="strategy-align-label">批次进度对齐</span>
-        <label class="toggle" for="strategyBatchAlign" title="开启后空地补种会等待最近一批生长中地块成熟，统一整批种植">
-          <input type="checkbox" id="strategyBatchAlign">
-          <span class="toggle-track"></span>
-        </label>
-        <label class="strategy-align-wait" for="strategyBatchWait">
-          <span>最大等待间隔（分钟）</span>
-          <input type="number" id="strategyBatchWait" min="0" max="180" step="1" value="15" class="mono">
-        </label>
-        <span class="hint" id="strategyAlignHint" role="status" aria-live="polite"></span>
+    <div class="panel-body accordion-body" id="fancyAccordionBody" hidden>
+      <div class="strategy-fancy-toolbar">
+        <div class="strategy-pixel-presets" id="strategyPixelPresets" role="group" aria-label="预置方案"></div>
+        <div class="fancy-preset-save">
+          <input id="fancyPresetName" type="text" maxlength="24" autocomplete="off"
+                 placeholder="自定义预置名称" aria-label="自定义预置方案名称">
+          <button class="btn ghost sm" type="button" id="fancyPresetSave">保存为预置</button>
+          <span class="hint" id="fancyPresetHint" role="status" aria-live="polite"></span>
+        </div>
       </div>
+      <div class="strategy-fancy-head">
+        <span class="strategy-pixel-title">画板直接预览与排布：拖入花篮花朵、格间互换、按住连续刷涂，点击已有作物格清除</span>
+        <span class="spacer"></span>
+        <span class="hint fancy-estimate" id="fancyEstimate">预估成型耗时：—</span>
+        <button class="btn ghost sm" type="button" id="strategyFancyApply">应用方案</button>
+      </div>
+      <div class="strategy-board-wrap">
+        <div class="strategy-board" id="strategyBoard" role="list" aria-label="1 到 24 号地块花式种植画板"></div>
+      </div>
+      <div class="strategy-brush" id="strategyBrushBar" role="group" aria-label="花篮"></div>
+      <div class="strategy-board-actions">
+        <button class="btn ghost sm" type="button" id="strategyFillAll">用当前画笔一键填满</button>
+        <button class="btn ghost sm" type="button" id="strategyClearPlan">清空方案</button>
+        <span class="hint" id="strategyPaintHint" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel farm-block accordion-card" id="farmOptionsCard">
+    <div class="panel-head accordion-head">
+      <button class="accordion-toggle" type="button" id="optionsAccordionToggle"
+              aria-expanded="false" aria-controls="optionsAccordionBody">
+        <h2>运行选项</h2>
+        <span class="accordion-summary hint" id="optionsCardSummary">开关与高级选项</span>
+        <span class="spacer"></span>
+        <span class="accordion-chevron" aria-hidden="true"></span>
+      </button>
+    </div>
+    <div class="panel-body accordion-body" id="optionsAccordionBody" hidden>
       <div class="farm-rows farm-rows-grid">
         <div class="setting-row">
           <span class="setting-row-text">
@@ -277,6 +286,16 @@
             <span class="toggle-track"></span>
           </label>
         </div>
+        <div class="setting-row" id="strategyAlignRow">
+          <span class="setting-row-text">
+            <span class="setting-row-title">种植批次进度对齐时间线</span>
+            <span class="setting-row-desc">默认等待间隔时间 15 分钟</span>
+          </span>
+          <label class="toggle" for="strategyBatchAlign" title="开启后空地补种会等待最近一批生长中地块成熟，统一整批种植">
+            <input type="checkbox" id="strategyBatchAlign">
+            <span class="toggle-track"></span>
+          </label>
+        </div>
       </div>
       <p class="hint farm-vlm-hint" id="cloud-vlm-hint" hidden>管理员未配置视觉模型</p>
       <p class="hint farm-lock-hint" id="close-star-lock-hint">等待期关闭星空助手并熄屏省电；需手机关闭锁屏密码才能自动唤醒，长期常亮有烧屏风险。</p>
@@ -286,5 +305,5 @@
 {% endblock %}
 
 {% block script %}
-<script src="/static/farm.js?v={{ asset_ver }}-21k"></script>
+<script src="/static/farm.js?v={{ asset_ver }}-21l"></script>
 {% endblock %}

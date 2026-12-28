@@ -83,6 +83,15 @@ class ProfileSettingsIn(BaseModel):
     share_to_plaza: Any = None
 
 
+class FancyPresetIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: Any = None
+    custom_plan: Any = None
+    custom_plan_json: Any = None
+    plan: Any = None
+
+
 def _numbering_meta() -> dict[str, Any]:
     return {
         "rows": plot_numbering.ROWS,
@@ -387,3 +396,59 @@ async def update_my_crop(request: Request, crop_code: str,
                     f"stock={crop.get('stock_qty')},reserve={crop.get('reserve_min_qty')}",
              ip=security.client_ip(request))
     return ok(crop=crop)
+
+
+# ================================================================ Gate 21L：花式种植自定义预置方案
+@orders_router.get("/fancy-presets")
+async def get_fancy_presets(request: Request) -> JSONResponse:
+    user = deps.require_user(request)
+    try:
+        presets = planting_policy.list_fancy_presets(int(user["id"]))
+    except (LookupError, ValueError) as exc:
+        return fail(str(exc), 400)
+    return ok(presets=presets, total=len(presets))
+
+
+@orders_router.post("/fancy-presets")
+async def create_fancy_preset(request: Request, body: FancyPresetIn) -> JSONResponse:
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    fields = body.model_dump(exclude_unset=True)
+    plan = fields.get("custom_plan", fields.get("custom_plan_json", fields.get("plan")))
+    try:
+        preset = planting_policy.save_fancy_preset(
+            int(user["id"]), fields.get("name"), plan)
+    except (LookupError, ValueError) as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.fancy_preset.save", actor_type="user",
+             actor_id=int(user["id"]), target=str(preset.get("id") or ""),
+             detail=f"name={preset.get('name')}", ip=security.client_ip(request))
+    return ok(preset=preset)
+
+
+@orders_router.delete("/fancy-presets/{preset_id}")
+async def remove_fancy_preset(request: Request, preset_id: int) -> JSONResponse:
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    try:
+        removed = planting_policy.delete_fancy_preset(int(user["id"]), preset_id)
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.fancy_preset.delete", actor_type="user",
+             actor_id=int(user["id"]), target=str(preset_id),
+             detail=f"name={removed.get('name')}", ip=security.client_ip(request))
+    return ok(**removed)
+
+
+@orders_router.post("/fancy-presets/estimate")
+async def estimate_fancy_preset(request: Request, body: FancyPresetIn) -> JSONResponse:
+    user = deps.require_user(request)
+    fields = body.model_dump(exclude_unset=True)
+    plan = fields.get("custom_plan", fields.get("custom_plan_json", fields.get("plan")))
+    try:
+        estimate = planting_policy.estimate_fancy_plan(int(user["id"]), plan)
+    except (LookupError, ValueError) as exc:
+        return fail(str(exc), 400)
+    return ok(estimate=estimate)

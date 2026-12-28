@@ -406,7 +406,7 @@ def test_gate21g_v22_to_v23_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 24
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 25
     crop_cols = [row[1] for row in check.execute("PRAGMA table_info(crop_catalog)")]
     assert "stock_qty" in crop_cols and "reserve_min_qty" in crop_cols
     policy_cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]
@@ -730,19 +730,19 @@ def test_gate21g_web_strategy_tabs_and_progress_calibration_contract(client):
                     'data-low-stock-action="friend_harvest_first"',
                     'data-low-stock-action="none"', "低于保底处理方式"):
         assert removed not in html, f"自动种植页不应再渲染旧低库存横条 {removed}"
-    for marker in ('data-strategy-mode="recommended"', 'data-strategy-mode="day_night"',
-                   'data-strategy-mode="fast_leveling"', 'data-strategy-mode="custom_blocks"',
+    for marker in ('id="strategyAccordionToggle"', 'id="strategySingleToggle"',
                    'id="strategyProgressList"', 'id="strategyBatchAlign"',
-                   'id="strategyBatchWait"'):
-        assert marker in html, f"自动种植页缺少 Gate 21I 标记 {marker}"
-    assert 'data-strategy-mode="single_crop"' not in html
+                   'id="fancyAccordionToggle"', 'id="optionsAccordionToggle"'):
+        assert marker in html, f"自动种植页缺少 Gate 21L 标记 {marker}"
+    assert 'data-strategy-mode' not in html
+    assert 'id="strategyBatchWait"' not in html
     assert "单作物循环" not in html
     assert 'id="strategyPaneSingle"' not in html
     js = (WEB / "static" / "farm.js").read_text(encoding="utf-8")
     for token in ("data-progress-tier", "data-progress-stock", "data-progress-reserve",
                   "data-progress-reserve-action", "reserve_action", "RESERVE_ACTION_LABELS",
                   "data-progress-maxed", "data-progress-qty-field", "已满阶",
-                  "batch_align_enabled", "batch_align_max_wait_min", "saveStrategyBatchAlign",
+                  "batch_align_enabled", "saveStrategyBatchAlign",
                   "syncProgressRowMaxed", "low_stock_action",
                   "day_tier_from", "night_tier_from", "night_remaining_qty",
                   "day_crop_name", "night_crop_name", "stock_qty", "reserve_min_qty"):
