@@ -198,8 +198,9 @@
     running = !!value;
     var btn = $('btn-toggle');
     if (btn) {
+      // Gate 21J：开始种植恒为 Apple 蓝主按钮；仅任务真实运行中切换为红色停止种植
       btn.textContent = running ? '停止种植' : '开始种植';
-      btn.className = 'btn start' + (running ? ' running' : '');
+      btn.className = running ? 'btn danger farm-stop' : 'btn primary';
       btn.dataset.running = running ? '1' : '0';
     }
     paintTaskBadge(fromPoll ? lastMetrics : null);
@@ -362,16 +363,17 @@
     }
     host.innerHTML = html;
     if (summary) {
-      var parts = ['已解锁 ' + (d.unlocked_crop_count == null ? 0 : d.unlocked_crop_count) + ' 种花'];
-      if (refreshingCount) { parts.push('刷新中 ' + refreshingCount); }
+      // Gate 21J：顶栏紧凑摘要（N 槽位 · 下次 HH:MM:SS / 可提交 / 等待作物）
+      var parts = [];
+      if (expected > 0) { parts.push(expected + ' 槽位'); }
       if (readyCount) { parts.push('可提交 ' + readyCount); }
+      else if (refreshingCount) { parts.push('刷新中 ' + refreshingCount); }
       if (pendingCount) { parts.push('等待作物 ' + pendingCount); }
       if (d.next_wake_at) {
         var wait = Math.max(0, Number(d.next_wake_at) - now);
-        parts.push(wait <= 0 ? '即将唤醒处理'
-          : ('下次合并唤醒 ' + fmtOrderClock(d.next_wake_at) + '（' + fmtOrderSeconds(wait) + '）'));
+        parts.push(wait <= 0 ? '即将唤醒' : ('下次 ' + fmtOrderClock(d.next_wake_at)));
       } else if (expected <= 0) {
-        parts.push('暂无待处理订单槽位');
+        parts.push('暂无订单槽位');
       }
       summary.textContent = parts.join(' · ');
     }
@@ -447,8 +449,10 @@
     if (!host) { return; }
     var d = plotTwinState.data;
     var badge = $('plotTwinBadge');
+    var dots = $('plotTwinDots');
     if (!d) {
       if (badge) { badge.textContent = plotTwinState.failed ? '读取失败' : '读取中…'; }
+      if (dots) { dots.textContent = ''; dots.className = 'plot-twin-dots'; }
       return;
     }
     var plots = d.plots || [];
@@ -492,6 +496,18 @@
     }
     host.innerHTML = html;
     if (badge) { badge.textContent = counts.unlocked + '/' + (plots.length || 24) + ' 已解锁'; }
+    if (dots) {
+      if (counts.ready > 0) {
+        dots.textContent = '● ' + counts.ready + ' 可收获';
+        dots.className = 'plot-twin-dots is-ready';
+      } else if (counts.growing > 0) {
+        dots.textContent = '● ' + counts.growing + ' 生长中';
+        dots.className = 'plot-twin-dots is-growing';
+      } else {
+        dots.textContent = '';
+        dots.className = 'plot-twin-dots';
+      }
+    }
   }
   function pollPlotTwin() {
     api('/api/v1/twin/plots').then(function (r) {
@@ -567,31 +583,36 @@
         (item[2] ? '<span class="profile-metric-unit">' + item[2] + '</span>' : '') +
       '</b></div>';
     }).join('');
+    // Gate 21J：轻量元信息行（积分 · 探索天数 · 称号），无边框胶囊
     var meta = [
-      '<span class="profile-chip">积分 <b class="mono">' + fmtProfileNumber(d.points) + '</b></span>',
-      '<span class="profile-chip">已探索 <b class="mono">' +
+      '<span class="profile-meta-item">积分 <b class="mono">' + fmtProfileNumber(d.points) + '</b></span>',
+      '<span class="profile-meta-item">已探索 <b class="mono">' +
         (d.explored_days === null || d.explored_days === undefined ? '—' : d.explored_days) +
         '</b> 天</span>'
     ];
     if (badgeText) {
-      meta.push('<span class="profile-chip profile-chip-badge"><b>' + escHtml(badgeText) + '</b></span>');
+      meta.push('<span class="profile-meta-item profile-meta-badge"><b>' + escHtml(badgeText) + '</b></span>');
     }
     body.innerHTML =
-      '<div class="profile-identity">' +
-        '<span class="profile-avatar" aria-hidden="true">' + escHtml(initial) + '</span>' +
-        '<span class="profile-id-block">' +
-          '<span class="profile-nick">' + escHtml(nick) + '</span>' +
-          '<span class="profile-id-row"><span class="profile-id-label">星空专属 ID</span>' +
-            '<code class="profile-id mono">' + escHtml(starId || '—') + '</code>' +
-            '<button type="button" class="profile-copy" data-copy-star-id title="复制星空专属 ID" aria-label="复制星空专属 ID">' +
-              '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 10.5V4.2c0-.7.5-1.2 1.2-1.2h6.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>' +
-            '</button>' +
-          '</span>' +
-        '</span>' +
-      '</div>' +
-      '<div class="profile-chips">' + meta.join('') + '</div>' +
-      '<div class="profile-metrics">' + metrics + '</div>' +
-      '<p class="hint profile-synced">最近同步：' + escHtml(d.collected_day || '—') + '</p>';
+      '<div class="profile-band">' +
+        '<div class="profile-id-col">' +
+          '<div class="profile-identity">' +
+            '<span class="profile-avatar" aria-hidden="true">' + escHtml(initial) + '</span>' +
+            '<span class="profile-id-block">' +
+              '<span class="profile-nick">' + escHtml(nick) + '</span>' +
+              '<span class="profile-id-row"><span class="profile-id-label">星空专属 ID</span>' +
+                '<code class="profile-id mono">' + escHtml(starId || '—') + '</code>' +
+                '<button type="button" class="profile-copy" data-copy-star-id title="复制星空专属 ID" aria-label="复制星空专属 ID">' +
+                  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 10.5V4.2c0-.7.5-1.2 1.2-1.2h6.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>' +
+                '</button>' +
+              '</span>' +
+            '</span>' +
+          '</div>' +
+          '<div class="profile-meta-line">' + meta.join('') + '</div>' +
+        '</div>' +
+        '<div class="profile-metrics">' + metrics + '</div>' +
+        '<p class="hint profile-synced">最近同步：' + escHtml(d.collected_day || '—') + '</p>' +
+      '</div>';
   }
   function loadGameProfile() {
     return api('/api/v1/twin/profile').then(function (r) {

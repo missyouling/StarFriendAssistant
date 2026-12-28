@@ -42,6 +42,8 @@
     kpi: { total: 0, crop_seed: 0, ui: 0, candidates: 0 },
     filters: { category: '', scope: '', status: '', q: '' },
     view: 'samples',
+    page: 1,
+    pageSize: 24,
     detailId: null,
     detailSample: null,
     uploadImage: '',
@@ -171,6 +173,31 @@
       '<span class="model-badge-text"><b>MODEL</b><small>JSON · ' + esc(bits.join(' · ')) + '</small></span>';
   }
 
+  /* Gate 21J：通用样本列表轻量分页（默认每页 24 条） */
+  function renderSamplePager(total, totalPages, page) {
+    var pager = $('samplePager');
+    if (!pager) { return; }
+    pager.hidden = String(state.view || 'samples') !== 'samples';
+    var info = $('samplePageInfo');
+    if (info) { info.textContent = '第 ' + page + ' / ' + totalPages + ' 页'; }
+    var prev = $('samplePagePrev');
+    var next = $('samplePageNext');
+    if (prev) { prev.disabled = page <= 1 || total <= 0; }
+    if (next) { next.disabled = page >= totalPages || total <= 0; }
+  }
+
+  function goSamplePage(delta) {
+    var items = filteredSamples();
+    var pageSize = Math.max(1, Number(state.pageSize) || 24);
+    var totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+    var target = Math.max(1, Math.min(totalPages, Number(state.page || 1) + Number(delta || 0)));
+    if (target === state.page) { return; }
+    state.page = target;
+    renderCards();
+    var card = $('sampleListCard');
+    if (card && card.scrollIntoView) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  }
+
   function renderCards() {
     var host = $('sampleCards');
     var summary = $('sampleListSummary');
@@ -193,14 +220,23 @@
       return;
     }
     var items = filteredSamples();
+    var pageSize = Math.max(1, Number(state.pageSize) || 24);
+    var totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+    if (state.page > totalPages) { state.page = totalPages; }
+    if (state.page < 1) { state.page = 1; }
+    var page = state.page;
+    var start = (page - 1) * pageSize;
+    var paged = items.slice(start, start + pageSize);
+    renderSamplePager(items.length, totalPages, page);
     if (summary) {
-      summary.textContent = '共 ' + state.samples.length + ' 个样本，当前筛选显示 ' + items.length + ' 个';
+      summary.textContent = '共 ' + state.samples.length + ' 个样本，当前筛选显示 ' + items.length +
+        ' 个 · 第 ' + page + '/' + totalPages + ' 页';
     }
     if (!items.length) {
       host.innerHTML = '<div class="sample-empty hint">没有匹配的样本；可调整筛选条件或上传新样本。</div>';
       return;
     }
-    host.innerHTML = items.map(function (item) {
+    host.innerHTML = paged.map(function (item) {
       var thumb = isModelSample(item)
         ? ('<span class="sample-model-badge sm">' + modelBadgeHtml(item, false) + '</span>')
         : item.image_url
@@ -864,6 +900,7 @@
 
   function jumpToCandidateReview(cropName) {
     state.view = 'samples';
+    state.page = 1;
     state.filters.category = '';
     state.filters.scope = '';
     state.filters.status = 'candidate';
@@ -1170,6 +1207,7 @@
         });
         var view = button.getAttribute('data-sample-view') || 'samples';
         state.view = view;
+        state.page = 1;
         Array.prototype.forEach.call(chips.querySelectorAll('.sample-chip'), function (el) {
           var selected = el === button;
           el.classList.toggle('on', selected);
@@ -1188,19 +1226,25 @@
         renderCards();
       });
     }
+    if ($('samplePagePrev')) {
+      $('samplePagePrev').addEventListener('click', function () { goSamplePage(-1); });
+    }
+    if ($('samplePageNext')) {
+      $('samplePageNext').addEventListener('click', function () { goSamplePage(1); });
+    }
     if ($('sampleScopeFilter')) {
       $('sampleScopeFilter').addEventListener('change', function () {
-        state.filters.scope = this.value; renderCards();
+        state.filters.scope = this.value; state.page = 1; renderCards();
       });
     }
     if ($('sampleStatusFilter')) {
       $('sampleStatusFilter').addEventListener('change', function () {
-        state.filters.status = this.value; renderCards();
+        state.filters.status = this.value; state.page = 1; renderCards();
       });
     }
     if ($('sampleSearch')) {
       $('sampleSearch').addEventListener('input', function () {
-        state.filters.q = this.value; renderCards();
+        state.filters.q = this.value; state.page = 1; renderCards();
       });
     }
     if ($('sampleCards')) {

@@ -9149,3 +9149,452 @@ textarea:focus, textarea:focus-visible,
   .strategy-align-wait { flex: 1 1 100%; justify-content: space-between; white-space: nowrap; }
   .strategy-progress-field select[data-progress-reserve-action] { width: 82px; }
 }
+
+/* ==========================================================================
+   Gate 21J · Apple 设计规范重构自动种植页（全宽纵向节奏 / 去边框汤 / 样本分页）
+   全部使用 theme.css 语义 Token，零硬编码色值；输入控件焦点统一 1px 单线细框。
+   ========================================================================== */
+.farm-page.farm-j {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  gap: 16px;
+  min-width: 0;
+}
+.farm-j .farm-block,
+.farm-j .farm-head {
+  margin: 0;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* 第 1 段：统一顶栏与紧贴其下的单行 tint strip */
+.farm-j .farm-head .panel-body { padding: 11px 18px; }
+.farm-j .farm-head .action-heading {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.farm-j .farm-head .action-controls .btn.primary {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.farm-j .farm-head .action-controls .btn.primary:hover {
+  background: var(--accent-fill-hover);
+  color: var(--on-accent);
+}
+.farm-j .farm-head .action-controls .btn.primary:disabled {
+  opacity: .72;
+}
+.farm-j .farm-stop,
+.farm-j .farm-stop:hover {
+  background: var(--danger-fill);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.farm-j .farm-status-bar {
+  margin: -12px 0 0;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 0;
+  background: var(--surface-subtle);
+  color: var(--label-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.farm-j .farm-status-bar.warn {
+  background: var(--gold-soft);
+  border-color: transparent;
+  color: var(--gold);
+}
+.farm-j .farm-status-bar.err {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger);
+}
+.farm-j .farm-status-bar.ok {
+  background: var(--ok-soft);
+  border-color: transparent;
+  color: var(--ok);
+}
+
+/* 第 2 段：游戏个人资料横向信息带（无嵌套描边框） */
+.farm-j .profile-panel .panel-head {
+  padding-bottom: 4px;
+  border-bottom: 0;
+}
+.farm-j .profile-band {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.farm-j .profile-id-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 200px;
+  flex: 1 1 260px;
+}
+.farm-j .profile-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  font-size: 11.5px;
+  color: var(--label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.farm-j .profile-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+}
+.farm-j .profile-meta-item + .profile-meta-item::before {
+  content: '·';
+  margin: 0 8px;
+  color: var(--label-tertiary);
+}
+.farm-j .profile-meta-item b {
+  color: var(--label-secondary);
+  font-weight: 600;
+}
+.farm-j .profile-metrics {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.farm-j .profile-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 2px 18px;
+  border: 0;
+  border-left: 1px solid var(--divider-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+.farm-j .profile-metric:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.farm-j .profile-metric-label {
+  font-size: 11px;
+  color: var(--label-tertiary);
+}
+.farm-j .profile-metric-value {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.farm-j .profile-synced {
+  margin: 0 0 0 auto;
+  font-size: 11.5px;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+}
+.farm-j .profile-share {
+  gap: 6px;
+  font-size: 12px;
+  color: var(--label-secondary);
+}
+
+/* 第 3 段：24 格花园数字孪生（全宽 6x4 冷静矩阵，无边框浅填充块） */
+.farm-j .plot-twin-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.farm-j .plot-twin-dots {
+  font-size: 11.5px;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.farm-j .plot-twin-dots.is-ready { color: var(--ok); }
+.farm-j .plot-twin-dots.is-growing { color: var(--accent); }
+.farm-j .plot-tile {
+  align-items: stretch;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  box-shadow: none;
+  transition: background-color .16s ease;
+}
+.farm-j .plot-tile:hover {
+  border-color: transparent;
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.farm-j .plot-tile-no {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--label-tertiary);
+  font-size: 10px;
+  font-weight: 500;
+}
+.farm-j .plot-tile-crop {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label);
+}
+.farm-j .plot-tile-pill {
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--label-secondary);
+  font-size: 12px;
+  font-weight: 550;
+}
+.farm-j .plot-tile.state-growing .plot-tile-no { background: transparent; color: var(--label-tertiary); }
+.farm-j .plot-tile.state-growing .plot-tile-pill { background: transparent; color: var(--label-secondary); }
+.farm-j .plot-tile.state-ready {
+  border: 0;
+  background: var(--plot-ready-bg);
+}
+.farm-j .plot-tile.state-ready .plot-tile-no,
+.farm-j .plot-tile.state-ready .plot-tile-pill {
+  background: transparent;
+  color: var(--ok);
+}
+.farm-j .plot-tile.state-ready .plot-tile-crop::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+  vertical-align: 1px;
+}
+.farm-j .plot-tile.state-empty { background: var(--surface-subtle); }
+.farm-j .plot-tile.state-empty .plot-tile-crop { color: var(--label-tertiary); font-weight: 500; }
+.farm-j .plot-tile.state-empty .plot-tile-no,
+.farm-j .plot-tile.state-empty .plot-tile-pill { background: transparent; color: var(--label-tertiary); }
+.farm-j .plot-tile.state-locked {
+  border: 0;
+  background: var(--surface-sunken);
+}
+.farm-j .plot-tile.state-locked .plot-tile-no,
+.farm-j .plot-tile.state-locked .plot-tile-pill { background: transparent; color: var(--label-tertiary); }
+.farm-j .plot-tile.state-unknown { background: var(--surface-subtle); }
+.farm-j .plot-tile.state-unknown .plot-tile-no,
+.farm-j .plot-tile.state-unknown .plot-tile-pill { background: transparent; color: var(--gold); }
+.farm-j .plot-tile .plot-tile-bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  min-height: 3px;
+  flex: 0 0 3px;
+  border-radius: 999px;
+  background: var(--twin-progress-track);
+  overflow: hidden;
+}
+.farm-j .plot-tile:not(.state-growing) .plot-tile-bar { visibility: hidden; }
+.farm-j .plot-tile .plot-tile-bar-fill {
+  display: block;
+  height: 3px;
+  min-height: 3px;
+  border-radius: 999px;
+  background: var(--twin-progress-fill);
+}
+
+/* 第 4 段：花园订单全宽 5 列横向紧凑带 */
+.farm-j .order-merged-head {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+.farm-j .order-merged-head .order-twin-summary {
+  margin: 0;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 12px;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.farm-j .order-merged-head .spacer { flex: 1 1 auto; }
+.farm-j .order-merged-panel .order-twin-slots {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.farm-j .order-slot-tile {
+  gap: 4px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  box-shadow: none;
+  transition: background-color .16s ease;
+}
+.farm-j .order-slot-tile:hover {
+  border-color: transparent;
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.farm-j .order-slot-tile.status-ready { background: var(--plot-ready-bg); }
+.farm-j .order-slot-tile .order-slot-pill {
+  align-self: flex-start;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.farm-j .order-slot-tile.status-ready .order-slot-pill,
+.farm-j .order-slot-tile.status-pending_crop .order-slot-pill { background: transparent; }
+.farm-j .order-slot-label {
+  font-size: 11px;
+  color: var(--label-tertiary);
+}
+.farm-j .order-slot-tile .order-slot-value {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.farm-j .order-slot-tile.status-ready .order-slot-value,
+.farm-j .order-slot-tile.status-pending_crop .order-slot-value,
+.farm-j .order-slot-tile.status-locked .order-slot-value,
+.farm-j .order-slot-tile.status-unknown .order-slot-value {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+}
+.farm-j .order-slot-tile.status-ready .order-slot-value { color: var(--ok); }
+.farm-j .order-slot-tile.status-pending_crop .order-slot-value { color: var(--gold); }
+.farm-j .order-slot-tile.status-refreshing .order-slot-value { color: var(--label); }
+.farm-j .order-slot-sub {
+  font-size: 11px;
+  color: var(--label-tertiary);
+}
+.farm-j .order-slot-bar {
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--twin-progress-track);
+}
+.farm-j .order-slot-bar-fill {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--twin-progress-fill);
+}
+.farm-j .order-slot-tile.status-ready .order-slot-bar-fill { background: var(--ok); }
+.farm-j .order-slot-tile.status-pending_crop .order-slot-bar-fill { background: var(--gold); }
+.farm-j .order-adv {
+  border-top: 1px solid var(--divider-subtle);
+}
+.farm-j .order-adv > summary::before {
+  background: var(--surface-subtle);
+}
+
+/* 第 5 段：种植策略统一去多余嵌套边框，保留 21I 全部功能 */
+.farm-j .strategy-plans { gap: 10px; }
+.farm-j .strategy-plan-card,
+.farm-j .strategy-plan-card:hover {
+  border-color: transparent;
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.farm-j .strategy-plan-card.is-adopted {
+  border-color: var(--accent);
+}
+.farm-j .strategy-plan-metric {
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.farm-j .strategy-progress-row {
+  border: 0;
+  background: var(--surface-subtle);
+}
+.farm-j .strategy-pixel-btn,
+.farm-j .strategy-pixel-btn:hover {
+  border-color: transparent;
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.farm-j .strategy-pixel-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.farm-j .strategy-pixel-preview-wrap {
+  border-color: transparent;
+  background: var(--surface-subtle);
+}
+.farm-j .strategy-pixel-cell,
+.farm-j .strategy-pixel-cell.tone-0,
+.farm-j .strategy-pixel-cell.tone-1,
+.farm-j .strategy-pixel-cell.tone-2,
+.farm-j .strategy-pixel-cell.tone-3,
+.farm-j .strategy-pixel-cell.tone-4 {
+  border-color: transparent;
+}
+.farm-j .strategy-pixel-cell.is-default {
+  border-color: transparent;
+  background: var(--surface-subtle);
+}
+
+/* 第 6 段：样本管理页紧凑分页条 */
+.sample-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--divider-subtle);
+  min-width: 0;
+}
+.sample-pager[hidden] { display: none; }
+.sample-pager-info {
+  font-size: 12px;
+  color: var(--label-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sample-pager .btn[disabled] { opacity: .4; cursor: not-allowed; }
+
+@media (max-width: 900px) {
+  .farm-j .plot-twin-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .farm-j .profile-synced { margin-left: 0; }
+}
+@media (max-width: 640px) {
+  .farm-j { gap: 12px; }
+  .farm-j .farm-head .panel-body { padding: 10px 14px; }
+  .farm-j .profile-band { gap: 12px; }
+  .farm-j .profile-metrics { width: 100%; }
+  .farm-j .profile-metric { flex: 1 1 0; padding: 2px 8px; }
+  .farm-j .profile-metric:first-child { padding-left: 0; }
+  .farm-j .profile-metric-value { font-size: 15px; }
+  .farm-j .profile-metric-unit { margin-left: 1px; font-size: 9.5px; }
+  .farm-j .order-merged-head { flex-wrap: wrap; }
+  .farm-j .order-merged-panel .order-twin-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .farm-j .strategy-plans { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .farm-j .plot-twin-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .farm-j .plot-tile { padding: 7px 8px; }
+  .farm-j .order-merged-panel .order-twin-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -6,8 +6,10 @@
 
 规则：
   - 仅当隧道在线、无运行中任务、不在退避冷却期时自动拉起；
+  - Gate 21J：单飞互斥（in-flight guard）—— 同一用户已有启动/重连尝试进行中时，
+    忽略重复的 timer / tunnel-online 触发，杜绝并发重叠打 tconn；
   - 启动前加 0~3 秒随机抖动并服从并发排队槽位（由 scheduler 负责）；
-  - 失败退避 15s → 30s → 60s → 180s 封顶，成功运行后清零；
+  - 失败退避 15s → 30s → 60s → 120s 封顶，成功运行 / tunnel-online 恢复 / 手动启动后清零；
   - 绝不改写 `desired_running`（只有用户手动停止/解绑/致命配置才置 0）。
 """
 from __future__ import annotations
@@ -22,11 +24,13 @@ from . import config_store, desired_state, farm_config, tunnel
 
 RECONCILE_INTERVAL_SECONDS = 15.0
 EVENT_TRIGGER_DELAY_SECONDS = 4.0
-BACKOFF_STEPS = (15.0, 30.0, 60.0, 180.0)
+BACKOFF_STEPS = (15.0, 30.0, 60.0, 120.0)
 JITTER_MAX_SECONDS = 3.0
 
 _lock = threading.Lock()
 _state: dict[int, dict[str, float]] = {}
+# Gate 21J：单飞互斥集合（同一用户同一时刻仅允许一个恢复尝试在飞）
+_inflight: set[int] = set()
 _timer_thread: threading.Thread | None = None
 _timer_started = False
 _stop = threading.Event()
@@ -68,9 +72,30 @@ def record_failure(user_id: int) -> float:
 
 
 def reset_state() -> None:
-    """测试用：清空退避状态。"""
+    """测试用：清空退避状态与在飞集合。"""
     with _lock:
         _state.clear()
+        _inflight.clear()
+
+
+def inflight(user_id: int) -> bool:
+    """该用户当前是否有恢复尝试正在进行（供观测与测试）。"""
+    with _lock:
+        return int(user_id) in _inflight
+
+
+def _claim_inflight(user_id: int) -> bool:
+    with _lock:
+        uid = int(user_id)
+        if uid in _inflight:
+            return False
+        _inflight.add(uid)
+        return True
+
+
+def _release_inflight(user_id: int) -> None:
+    with _lock:
+        _inflight.discard(int(user_id))
 
 
 def current_config(user_id: int) -> dict[str, Any]:
@@ -103,7 +128,21 @@ def _manager(tasks: Any = None) -> Any:
 
 
 def _try_resume(user_id: int, tasks: Any = None, *, reason: str = "timer") -> bool:
-    """对单个用户尝试恢复种植；返回是否成功拉起。"""
+    """对单个用户尝试恢复种植；返回是否成功拉起。
+
+    Gate 21J：单飞互斥 —— 若该用户已有启动/重连尝试在飞（timer 与 tunnel-online
+    并发触发等），直接忽略本次触发，避免重复打 tconn。
+    """
+    uid = int(user_id)
+    if not _claim_inflight(uid):
+        return False
+    try:
+        return _try_resume_once(uid, tasks, reason=reason)
+    finally:
+        _release_inflight(uid)
+
+
+def _try_resume_once(user_id: int, tasks: Any = None, *, reason: str = "timer") -> bool:
     manager = _manager(tasks)
     if manager is None:
         return False
@@ -173,6 +212,10 @@ def schedule_event_reconcile(user_id: int, tasks: Any = None, *,
     def _fire() -> None:
         try:
             if desired_state.get(user_id)["desired_running"]:
+                # Gate 21J：tunnel-online / 升级重连是真实恢复信号 → 清零退避计数，
+                # 立刻给一次新的尝试机会（单飞互斥仍保护并发不重叠）。
+                if reason in ("tunnel-online", "upgrade-reconnected"):
+                    record_success(user_id)
                 _try_resume(user_id, tasks, reason=reason)
         except Exception:  # noqa: BLE001
             pass

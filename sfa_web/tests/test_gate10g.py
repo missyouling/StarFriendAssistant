@@ -154,8 +154,9 @@ def test_farm_page_merged_bar_and_toggle_switches(client, helpers):
     for keep in ('id="btn-toggle" disabled',):
         assert keep in body
     assert 'id="btn-redetect"' not in body and 'id="btn-resume"' not in body
-    # 两卡左右等高容器
-    assert 'two-col farm-pair' in body
+    # Gate 21J：放弃双列等高拉伸，改为全宽纵向节奏
+    assert 'class="farm-page farm-j"' in body
+    assert 'two-col farm-pair' not in body
     # 7 项 Toggle Switch：1 项订单自动提交 + 6 项运行选项，全部 .toggle 结构
     for cid in ("o-order-auto", "o-device-batch", "o-auto-open", "o-auto-recover",
                 "o-close-star", "o-slow-mode", "o-grid-beta", "o-cloud-vlm"):

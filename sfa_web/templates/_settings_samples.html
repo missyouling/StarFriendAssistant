@@ -76,6 +76,12 @@
         </div>
       </div>
       <div class="sample-cards" id="sampleCards" aria-live="polite"></div>
+      {# Gate 21J：通用样本列表紧凑分页条（默认每页 24 条，上一页 / 页码 / 下一页） #}
+      <div class="sample-pager" id="samplePager" role="navigation" aria-label="样本列表分页">
+        <button class="btn ghost sm" type="button" id="samplePagePrev">上一页</button>
+        <span class="sample-pager-info" id="samplePageInfo" aria-live="polite">第 1 / 1 页</span>
+        <button class="btn ghost sm" type="button" id="samplePageNext">下一页</button>
+      </div>
       {# Gate 21I：原底部「数字孪生底座」合并进上方样本管理 Tab 体系（作物档案融入「作物种子 / 作物档案」；地块编号与主题 UI 为独立标签页） #}
       <div class="sample-subview" id="sampleArchivePane" data-sample-pane="archive" role="tabpanel"
            aria-labelledby="sampleTabCropArchive" hidden>

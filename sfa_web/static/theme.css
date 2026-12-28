@@ -67,6 +67,11 @@
   /* Gate 21I：数字孪生倒计时进度条（暗色低饱和柔蓝，避免高亮蓝条刺眼） */
   --twin-progress-fill:  rgba(41, 151, 255, 0.55);
   --twin-progress-track: rgba(255, 255, 255, 0.08);
+  /* Gate 21J：Apple 扁平层级与克制语义色（反边框汤） */
+  --surface-subtle:     rgba(255, 255, 255, 0.045);
+  --divider-subtle:     rgba(255, 255, 255, 0.06);
+  --plot-ready-bg:      rgba(48, 209, 88, 0.10);
+  --on-accent:          #FFFFFF;
 
   --shadow:            0 16px 40px rgba(0, 0, 0, 0.56);
   --blur:              blur(18px) saturate(140%);
@@ -134,6 +139,11 @@
   /* Gate 21I：数字孪生倒计时进度条（亮色柔和协调） */
   --twin-progress-fill:  rgba(0, 113, 227, 0.48);
   --twin-progress-track: rgba(0, 0, 0, 0.06);
+  /* Gate 21J：Apple 扁平层级与克制语义色（反边框汤） */
+  --surface-subtle:     rgba(0, 0, 0, 0.035);
+  --divider-subtle:     rgba(0, 0, 0, 0.05);
+  --plot-ready-bg:      rgba(36, 138, 61, 0.08);
+  --on-accent:          #FFFFFF;
 
   --shadow:            0 12px 32px rgba(0, 0, 0, 0.10);
   --blur:              blur(16px) saturate(120%);

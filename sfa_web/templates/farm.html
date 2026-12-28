@@ -2,88 +2,87 @@
 {% block title %}自动种植 · {{ app_name }}{% endblock %}
 
 {% block content %}
-{# Gate 21I：自动种植页三层重组 —— 顶部启停控制 + 游戏个人资料 → 24 格数字孪生 + 花园订单 → 种植策略（含行内库存保底与批次对齐）。 #}
-<div class="farm-page">
-  <div class="two-col farm-pair farm-top-row">
-    <div class="farm-top-left">
-      <section class="panel action-bar" id="farmActionBar">
-        <div class="panel-body action-bar-body action-bar-single">
-          <div class="action-main action-main-row">
-            <h2 class="action-heading">自动种植</h2>
-            <span class="badge" id="task-badge">未运行</span>
-          </div>
-          <div class="action-controls">
-            <button class="btn start" id="btn-toggle" disabled>开始种植</button>
-          </div>
-        </div>
-      </section>
-      <div class="farm-status-bar" id="live" role="status" aria-live="polite">正在读取服务端状态…</div>
+{# Gate 21J：Apple 设计规范全宽纵向节奏 —— 顶栏 → 状态条 → 个人资料 → 24 格数字孪生 → 花园订单 → 种植策略 → 运行选项。 #}
+<div class="farm-page farm-j" id="farmPage">
+  <section class="panel action-bar farm-head" id="farmActionBar">
+    <div class="panel-body action-bar-body action-bar-single">
+      <div class="action-main action-main-row">
+        <h2 class="action-heading">自动种植</h2>
+        <span class="badge" id="task-badge">未运行</span>
+      </div>
+      <div class="action-controls">
+        <button class="btn primary" id="btn-toggle" disabled>开始种植</button>
+      </div>
     </div>
+  </section>
+  <div class="farm-status-bar" id="live" role="status" aria-live="polite">正在读取服务端状态…</div>
 
-    <section class="panel profile-panel" id="gameProfileCard" aria-labelledby="gameProfileTitle">
-      <div class="panel-head">
-        <h2 id="gameProfileTitle">游戏个人资料</h2>
-        <span class="spacer"></span>
-        <span class="badge" id="gameProfileBadge">待首次采集</span>
-        <button class="btn ghost sm" type="button" id="gameProfileRefresh">重采</button>
-      </div>
-      <div class="panel-body profile-body">
-        <div id="gameProfileBody">
-          <p class="hint profile-empty">启动种植后将自动同步游戏资料。</p>
-        </div>
-        <div class="profile-share-row">
-          <label class="profile-share" for="profileSharePlaza">
-            <input type="checkbox" id="profileSharePlaza">
-            <span>同步广场</span>
-          </label>
-        </div>
-      </div>
-    </section>
-  </div>
+  <section class="panel profile-panel farm-block" id="gameProfileCard" aria-labelledby="gameProfileTitle">
+    <div class="panel-head">
+      <h2 id="gameProfileTitle">游戏个人资料</h2>
+      <span class="spacer"></span>
+      <span class="badge" id="gameProfileBadge">待首次采集</span>
+      <label class="profile-share" for="profileSharePlaza">
+        <input type="checkbox" id="profileSharePlaza">
+        <span>同步广场</span>
+      </label>
+      <button class="btn ghost sm" type="button" id="gameProfileRefresh">重采</button>
+    </div>
+    <div class="panel-body profile-body" id="gameProfileBody">
+      <p class="hint profile-empty">启动种植后将自动同步游戏资料。</p>
+    </div>
+  </section>
 
-  <div class="two-col farm-pair farm-mid-row">
-    <section class="panel plot-twin-panel" id="plotTwinCard" aria-labelledby="plotTwinTitle">
-      <div class="panel-head">
-        <h2 id="plotTwinTitle">24 格花园数字孪生</h2>
-        <span class="spacer"></span>
-        <span class="badge" id="plotTwinBadge">读取中…</span>
-      </div>
-      <div class="panel-body">
-        <div class="plot-twin-grid" id="plotTwinGrid" role="list" aria-label="1 到 24 号地块实时状态"></div>
-      </div>
-    </section>
+  <section class="panel plot-twin-panel farm-block" id="plotTwinCard" aria-labelledby="plotTwinTitle">
+    <div class="panel-head">
+      <h2 id="plotTwinTitle">24 格花园数字孪生</h2>
+      <span class="spacer"></span>
+      <span class="plot-twin-dots" id="plotTwinDots" aria-live="polite"></span>
+      <span class="badge" id="plotTwinBadge">读取中…</span>
+    </div>
+    <div class="panel-body">
+      <div class="plot-twin-grid" id="plotTwinGrid" role="list" aria-label="1 到 24 号地块实时状态"></div>
+    </div>
+  </section>
 
-    <section class="panel order-twin-panel order-merged-panel" id="orderTwinCard" aria-labelledby="orderTwinTitle">
-      <div class="panel-head order-merged-head">
-        <h2 id="orderTwinTitle">花园订单</h2>
-        <span class="spacer"></span>
-        <span class="order-auto-label" id="orderAutoLabel">自动提交订单</span>
-        <label class="toggle" for="o-order-auto" title="关闭后只清点与读倒计时，不提交订单">
-          <input type="checkbox" id="o-order-auto" checked>
-          <span class="toggle-track"></span>
-        </label>
-      </div>
-      <div class="panel-body">
-        <p class="hint order-twin-summary" id="orderTwinSummary" role="status" aria-live="polite">正在读取订单槽位台账…</p>
-        <div class="order-twin-slots" id="orderTwinSlots" role="list" aria-label="花园订单槽位状态"></div>
-        <details class="order-adv" id="orderAdvanced">
-          <summary>高级参数</summary>
-          <div class="form-grid order-adv-grid">
-            <div class="field">
-              <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
-              <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500" class="mono">
-            </div>
-            <div class="field">
-              <label for="f-order-interval">订单点击间隔（毫秒）</label>
-              <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600" class="mono">
-            </div>
+  <section class="panel order-twin-panel order-merged-panel farm-block" id="orderTwinCard" aria-labelledby="orderTwinTitle">
+    <div class="panel-head order-merged-head">
+      <h2 id="orderTwinTitle">花园订单</h2>
+      <span class="hint order-twin-summary" id="orderTwinSummary" role="status" aria-live="polite">正在读取订单槽位台账…</span>
+      <span class="spacer"></span>
+      <span class="order-auto-label" id="orderAutoLabel">自动提交订单</span>
+      <label class="toggle" for="o-order-auto" title="关闭后只清点与读倒计时，不提交订单">
+        <input type="checkbox" id="o-order-auto" checked>
+        <span class="toggle-track"></span>
+      </label>
+    </div>
+    <div class="panel-body">
+      <div class="order-twin-slots" id="orderTwinSlots" role="list" aria-label="花园订单槽位状态"></div>
+      <details class="order-adv" id="orderAdvanced">
+        <summary>高级参数</summary>
+        <div class="form-grid order-adv-grid">
+          <div class="field">
+            <label for="f-order-scroll">订单滑动速度（像素/秒）</label>
+            <input type="number" id="f-order-scroll" min="100" max="2000" step="50" value="500" class="mono">
           </div>
-        </details>
-      </div>
-    </section>
-  </div>
+          <div class="field">
+            <label for="f-order-interval">订单点击间隔（毫秒）</label>
+            <input type="number" id="f-order-interval" min="50" max="3000" step="50" value="600" class="mono">
+          </div>
+          <div class="field">
+            <label for="f-interval">点击间隔（毫秒）</label>
+            <input type="number" id="f-interval" min="50" max="3000" step="50" value="600" class="mono">
+          </div>
+          <div class="field">
+            <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
+            <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600" class="mono">
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
 
-  <section class="panel strategy-panel" id="strategyCard" aria-labelledby="strategyTitle">
+  <section class="panel strategy-panel farm-block" id="strategyCard" aria-labelledby="strategyTitle">
     <div class="panel-head">
       <h2 id="strategyTitle">种植策略</h2>
       <span class="spacer"></span>
@@ -188,20 +187,6 @@
         </label>
       </div>
 
-      <details class="order-adv strategy-adv" id="strategyAdvanced">
-        <summary>高级参数</summary>
-        <div class="form-grid order-adv-grid">
-          <div class="field">
-            <label for="f-interval">点击间隔（毫秒）</label>
-            <input type="number" id="f-interval" min="50" max="3000" step="50" value="600" class="mono">
-          </div>
-          <div class="field">
-            <label for="f-scroll">作物栏滑动速度（像素/秒）</label>
-            <input type="number" id="f-scroll" min="100" max="2000" step="50" value="600" class="mono">
-          </div>
-        </div>
-      </details>
-
       <div class="strategy-save-row" id="strategySaveRow">
         <button class="btn primary" type="button" id="strategySave">保存策略</button>
         <span class="hint" id="strategySaveHint" role="status" aria-live="polite"></span>
@@ -209,7 +194,7 @@
     </div>
   </section>
 
-  <section class="panel">
+  <section class="panel farm-block">
     <div class="panel-head">
       <h2>运行选项</h2>
     </div>
@@ -294,5 +279,5 @@
 {% endblock %}
 
 {% block script %}
-<script src="/static/farm.js?v={{ asset_ver }}-21i"></script>
+<script src="/static/farm.js?v={{ asset_ver }}-21j"></script>
 {% endblock %}

@@ -39,12 +39,13 @@ def test_gate21i_farm_page_reorganized_and_copy_slimmed(client):
     # 1.1 撤除独立「种植参数」卡片；基础作物字段并入策略卡；低频输入折叠进 + 高级参数
     assert "<h2>种植参数</h2>" not in html
     assert "种植参数" not in html
-    assert html.count('class="order-adv') >= 2
-    assert 'id="strategyAdvanced"' in html and 'id="orderAdvanced"' in html
+    assert html.count('class="order-adv') >= 1
+    assert 'id="orderAdvanced"' in html
+    assert 'id="strategyAdvanced"' not in html
     for marker in ('id="f-crop"', 'id="f-minutes"', 'id="f-interval"', 'id="f-scroll"',
                    'id="strategyCard"', 'id="seed-state"'):
         assert marker in html, f"自动种植页缺少 {marker}"
-    assert html.index('id="strategyAdvanced"') > html.index('id="strategyCard"')
+    assert html.index('id="f-interval"') > html.index('id="orderTwinCard"')
     # 版面三层：顶部启停+个人资料 → 数字孪生+花园订单 → 种植策略
     assert html.index('id="farmActionBar"') < html.index('id="gameProfileCard"')
     assert html.index('id="gameProfileCard"') < html.index('id="plotTwinCard"')
