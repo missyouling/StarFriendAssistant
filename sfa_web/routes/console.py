@@ -303,11 +303,11 @@ async def rebind_from_onboarding(request: Request):
 
 @router.get("/collect")
 async def collect_page(request: Request):
-    """Gate 22A-v2：好友采集已融合进自动种植页 #collect，旧书签 302 重定向避免 404。"""
+    """Gate 22A-fix2：好友采集恢复为侧边栏独立页面（不再 302 到自动种植页）。"""
     user, redirect = _guard(request)
     if redirect:
         return redirect
-    return RedirectResponse("/app/farm#collect", status_code=302)
+    return ui.render(request, "collect.html", user=user, active="collect")
 
 
 @router.get("/friends")

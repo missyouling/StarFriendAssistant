@@ -47,6 +47,15 @@ DEFAULT_THRESHOLDS = {
 }
 NEAR_WAKE_BUFFER_SECONDS = 90.0
 HARVEST_RECHECK_PASSES = 2
+# Gate 22A-fix2：对照 origin/main 修复好友入口与好友列表识别
+#   · 点击「好友」后等待面板稳定 ≥1.2s；面板未变化（帧差 <5）时微调重试 1 次
+FRIEND_ENTRY_SETTLE_SECONDS = 1.4
+FRIEND_ENTRY_MIN_FRAME_DELTA = 5.0
+#   · 好友列表标题/标签为浅底白字，模板未命中时用纯白高光掩码 OCR 兜底
+FRIEND_LIST_OCR_KEYWORDS = ("好友", "我的好友", "好友列表")
+#   · 等待窗穿插失败退避冷却：单次等待窗内 error / entry_not_found / list_not_found /
+#     no_frame 结束后 ≥10 分钟内不再自动穿插，杜绝 1 秒内反复重醒
+FRIEND_COLLECT_FAILURE_COOLDOWN_SECONDS = 600.0
 # Gate 22A-v2：手动 / 自动互斥模式 + 4 种自动策略
 MODE_TYPES = ("auto", "manual")
 AUTO_STRATEGIES = ("high_star", "low_stock", "long_cycle", "fast_cap")
@@ -559,6 +568,7 @@ class FriendHarvester:
         time.sleep(min(seconds, 0.05))
 
     def _back(self) -> None:
+        """Gate 22A-fix2：系统返回键只发 keyEvent Back（HDC 白名单），绝不用数字键码 2。"""
         backer = getattr(self.engine, "_back", None)
         if callable(backer):
             backer()
@@ -567,9 +577,33 @@ class FriendHarvester:
         sender = getattr(device, "_input", None)
         if callable(sender):
             try:
-                sender("keyEvent", "2")
+                sender("keyEvent", "Back")
             except Exception as exc:  # noqa: BLE001
                 self.say(f"[好友采集] 返回键失败：{type(exc).__name__}: {exc}")
+
+    def _back_to_list_via_ui(self, frame: np.ndarray) -> np.ndarray | None:
+        """Gate 22A-fix2：对照 main 用界面内按钮从好友花园返回好友列表。
+
+        优先级：右上/右下 return_home 回自己花园 → friends_button 重开好友列表；
+        均失败时才退回系统返回键（keyEvent Back，白名单内）。返回最新帧或 None。
+        """
+        home = self._find(frame, "return_home", RETURN_HOME_REGION) or \
+            self._find(frame, "return_home_v2", RETURN_HOME_REGION)
+        if home is not None:
+            self._click(home["center"])
+            self._wait(1.0)
+            garden = self._screenshot()
+            if garden is not None:
+                entry = self._find(garden, "friends_button", ENTRY_REGION)
+                if entry is not None:
+                    self._click(entry["center"])
+                    self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
+                    list_frame = self._screenshot()
+                    if list_frame is not None and self._is_list(list_frame):
+                        return list_frame
+        self._back()
+        self._wait(0.8)
+        return self._screenshot()
 
     def _swipe_list(self) -> bool:
         swiper = getattr(self.engine, "_swipe", None)
@@ -649,10 +683,56 @@ class FriendHarvester:
         if self._find(frame, "list_title", LIST_TITLE_REGION):
             return True
         text = self._ocr(frame, LIST_TITLE_REGION, "friend_list_title")
-        return "好友" in text
+        if any(k in text for k in FRIEND_LIST_OCR_KEYWORDS):
+            return True
+        # Gate 22A-fix2：列表标题浅底白字，模板/常规 OCR 未命中时用纯白高光掩码兜底
+        return bool(self._ocr_white_mask(frame, LIST_TITLE_REGION, "friend_list_title_mask"))
+
+    def _ocr_white_mask(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                        name: str) -> str:
+        """复用背包白字高光掩码（黑字白底 3×）做 OCR，返回识别文本。"""
+        left, top, right, bottom = box
+        crop = frame[max(0, top):max(0, bottom), max(0, left):max(0, right)]
+        if crop.size == 0:
+            return ""
+        try:
+            from ..services.backpack_inventory import prepare_white_text_mask
+            masked = prepare_white_text_mask(
+                Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)), scale=3)
+        except Exception:  # noqa: BLE001 - 掩码生成失败按未命中处理
+            return ""
+        device = getattr(self.runner, "device", None)
+        recognize = getattr(device, "recognize", None)
+        if not callable(recognize):
+            return ""
+        try:
+            return str(recognize(masked, name, "chi_sim+eng", "7") or "")
+        except TypeError:
+            try:
+                return str(recognize(masked, name, "chi_sim+eng", "7", whitelist=None) or "")
+            except Exception:  # noqa: BLE001
+                return ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _is_own_garden(self, frame: np.ndarray) -> bool:
         return self._find(frame, "friends_button", ENTRY_REGION) is not None
+
+    @staticmethod
+    def _frame_delta(current: np.ndarray, reference: np.ndarray) -> float:
+        """两帧平均绝对差（0~255），用于判断点击后画面是否变化。"""
+        try:
+            if current is None or reference is None:
+                return 255.0
+            if current.shape != reference.shape:
+                current = cv2.resize(current, (reference.shape[1], reference.shape[0]),
+                                     interpolation=cv2.INTER_AREA)
+            diff = cv2.absdiff(
+                cv2.cvtColor(current, cv2.COLOR_BGR2GRAY),
+                cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY))
+            return float(diff.mean())
+        except Exception:  # noqa: BLE001 - 帧差计算失败按显著变化处理
+            return 255.0
 
     # ------------------------------------------------------------ Gate 22A-v2：策略与好友资料
     def _today_counts(self) -> dict[str, int]:
@@ -806,19 +886,43 @@ class FriendHarvester:
             return HarvestResult(0, 0, "no_frame", {}, self.logs)
         entry = self._find(frame, "friends_button", ENTRY_REGION)
         if entry is None:
+            # Gate 22A-fix2：等待窗穿插刚唤醒时星空可能仍在加载动画，
+            # 先等 2 秒再确认一次自己花园，避免误判 entry_not_found
+            self._wait(2.0)
+            frame = self._screenshot()
+            if frame is not None:
+                entry = self._find(frame, "friends_button", ENTRY_REGION)
+        if entry is None and frame is not None:
             text = self._ocr(frame, ENTRY_REGION, "friend_entry_text")
             if "好友" not in text:
                 self.say("[好友采集] 未在自己花园确认「好友」入口，停止本次巡采（不影响收种）。")
                 return HarvestResult(0, 0, "entry_not_found", {}, self.logs)
             entry = {"center": (520, 1280)}
         self._click(entry["center"])
-        self._wait(0.8)
+        self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
         list_frame = self._screenshot()
+        if list_frame is not None and not self._is_list(list_frame):
+            # Gate 22A-fix2：点击后面板未打开 → 判定疑似未点中入口：
+            # 帧差 < 5（画面几乎未变）时上移 35px 微调重试 1 次，否则补拍复检一次
+            before = frame if frame is not None else list_frame
+            delta = self._frame_delta(list_frame, before)
+            if delta < FRIEND_ENTRY_MIN_FRAME_DELTA:
+                cx, cy = entry["center"]
+                adjust = (int(cx), max(0, int(cy) - 35))
+                self.say(f"[好友采集] 点击「好友」入口 {entry['center']} 后面板未打开"
+                         f"（帧差 {delta:.1f} < {FRIEND_ENTRY_MIN_FRAME_DELTA:.0f}），"
+                         f"上移 35px 微调重试 {adjust}。")
+                self._click(adjust)
+                self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
+                retry = self._screenshot()
+                if retry is not None:
+                    list_frame = retry
         if list_frame is None or not self._is_list(list_frame):
-            # 保留一次兜底点击重试
-            self._click(entry["center"])
-            self._wait(0.8)
-            list_frame = self._screenshot()
+            # Gate 22A-fix2：面板确认失败先复检一次（等待 0.6s 补拍）再放弃
+            self._wait(0.6)
+            retry = self._screenshot()
+            if retry is not None and self._is_list(retry):
+                list_frame = retry
         if list_frame is None or not self._is_list(list_frame):
             self.say("[好友采集] 打开好友列表失败（标题/列表模板与 OCR 均未命中），安全退出。")
             self._return_own_garden()
@@ -1023,19 +1127,11 @@ class FriendHarvester:
                 self.say(f"[好友采集] 实时库存回写失败（忽略）：{type(exc).__name__}: {exc}")
         # Gate 22A-v2：累加好友拜访统计（仅开启「采集同时记录好友信息」时）
         self._record_roster_visit(friend_name, friends_star, harvested)
-        # 返回好友列表
-        self._back()
-        self._wait(0.6)
-        after = self._screenshot()
+        # Gate 22A-fix2：返回好友列表优先走界面内按钮（return_home → friends_button），
+        # 全部失败才退回系统返回键（keyEvent Back，白名单内），杜绝带弹窗点地块
+        after = self._back_to_list_via_ui(frame)
         if after is not None and self._is_list(after):
             self._last_list_frame = after
-        else:
-            # 若误留在好友花园，尝试点击返回自己花园后再退出到列表
-            self._back()
-            self._wait(0.5)
-            after2 = self._screenshot()
-            if after2 is not None:
-                self._last_list_frame = after2
         return True
 
     def _return_own_garden(self) -> bool:
@@ -1052,7 +1148,8 @@ class FriendHarvester:
             if home is not None:
                 self._click(home["center"])
             else:
+                # Gate 22A-fix2：无界面内按钮时才用系统返回键（keyEvent Back）
                 self._back()
-            self._wait(0.6)
+            self._wait(0.8)
         frame = self._screenshot()
         return bool(frame is not None and self._is_own_garden(frame))

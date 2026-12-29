@@ -2068,6 +2068,14 @@ class TaskManager:
                             try:
                                 from ..services import friend_collect, friend_collect_runner
 
+                                # Gate 22A-fix2：失败退避冷却内不再穿插（绝不 1 秒重醒重试）
+                                fc_cooldown = friend_collect_runner.cooldown_remaining(
+                                    session.user_id)
+                                if fc_cooldown > 0:
+                                    session.log(
+                                        f"好友采集：上一轮以失败结束，"
+                                        f"{int(fc_cooldown // 60) + 1} 分钟冷却内跳过本次穿插。")
+                                    continue
                                 fc_cfg = friend_collect.get_config(session.user_id)
                                 fc_remaining = friend_collect.remaining_for(session.user_id)
                                 remaining_wake = max(0.0, wake_at - time.monotonic())
@@ -2099,6 +2107,14 @@ class TaskManager:
                                                      cancel_event.is_set),
                                         time_budget_seconds=decision.get("budget_seconds"),
                                         mode="waiting_window", log=session.log)
+                                    # Gate 22A-fix2：失败结果立即标记本等待窗已尝试并进入退避冷却
+                                    if friend_collect_runner.classify_result_cooldown(fc_result):
+                                        friend_collect_runner.set_failure_cooldown(
+                                            session.user_id)
+                                        session.log(
+                                            "[好友采集] 等待窗穿插失败（"
+                                            f"{fc_result.get('stop_reason')}），已标记本次等待窗"
+                                            "并进入 10 分钟退避冷却，冷却结束前不再唤醒重试。")
                                     session.log(
                                         f"好友采集：等待窗穿插结束（拜访 "
                                         f"{int(fc_result.get('visits') or 0)} 位，采集 "

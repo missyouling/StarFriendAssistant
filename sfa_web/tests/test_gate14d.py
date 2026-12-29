@@ -78,14 +78,16 @@ def test_sidebar_layout_dividers_and_order(client, helpers):
     normal_html = client.get("/app/status").text
     n_rail = _rail(normal_html)
     n_hrefs = _rail_hrefs(normal_html)
-    # 普通用户：连接向导 / 服务状态 — 自动种植 / 添加好友 — 聊天交流 / 运行日志
-    # Gate 22A-v2：好友采集融合进自动种植页 #collect，侧边栏不再保留独立入口
+    # 普通用户：连接向导 / 服务状态 — 自动种植 / 好友采集 / 添加好友 — 聊天交流 / 运行日志
+    # Gate 22A-fix2：好友采集移回侧边栏独立页（自动种植正下方、添加好友上方）
     assert n_hrefs == [
-        "/app/onboarding", "/app/status", "/app/farm",
+        "/app/onboarding", "/app/status", "/app/farm", "/app/collect",
         "/app/friends", "/app/chat", "/app/logs",
     ], n_hrefs
-    assert "/app/collect" not in n_rail
     assert "/app/users" not in n_rail and "用户管理" not in n_rail
+    # 好友采集位于自动种植正下方，且无 P2 徽标
+    assert n_hrefs.index("/app/collect") == n_hrefs.index("/app/farm") + 1
+    assert "好友采集<span" not in n_rail
     # 聊天交流位于运行日志正上方
     assert n_hrefs.index("/app/chat") + 1 == n_hrefs.index("/app/logs")
     # 两条柔和分割线：服务状态下方 1 条 + 添加好友/用户管理之间 1 条
@@ -94,7 +96,8 @@ def test_sidebar_layout_dividers_and_order(client, helpers):
     assert n_rail.index('href="/app/status"') < n_rail.index('class="rail-divider"') < n_rail.index('href="/app/farm"')
     assert n_rail.index('href="/app/friends"') < n_rail.rindex('class="rail-divider"') < n_rail.index('href="/app/chat"')
     # 普通用户导航标签
-    for label in ("连接向导", "服务状态", "自动种植", "添加好友", "聊天交流", "运行日志"):
+    for label in ("连接向导", "服务状态", "自动种植", "好友采集",
+                  "添加好友", "聊天交流", "运行日志"):
         assert label in n_rail
 
     # 管理员：用户管理 / 聊天交流 / 运行日志
@@ -104,7 +107,7 @@ def test_sidebar_layout_dividers_and_order(client, helpers):
     a_rail = _rail(admin_html)
     a_hrefs = _rail_hrefs(admin_html)
     assert a_hrefs == [
-        "/app/onboarding", "/app/status", "/app/farm",
+        "/app/onboarding", "/app/status", "/app/farm", "/app/collect",
         "/app/friends", "/app/users", "/app/invites",
         "/app/chat", "/app/logs",
     ], a_hrefs

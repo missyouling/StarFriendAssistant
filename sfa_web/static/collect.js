@@ -1,0 +1,466 @@
+/* Gate 22A-fix2：好友采集独立工作台（顶栏仅开关 / 单行 4 格 KPI / 模式区 / 流水 / 底部高级设置）。
+   自动保存 + 吸顶 Toast；「开始采集」按钮已移除，Web 端开启开关即按策略在等待窗/空闲自动运行。 */
+(function () {
+  'use strict';
+
+  var state = {
+    status: null, logs: null, page: 1, pageSize: 24,
+    saving: false, pending: null, crops: [], toastTimer: null
+  };
+  var STATUS_TEXT = { ok: '成功', empty: '无可采', skipped: '跳过', error: '异常' };
+  var STRATEGY_LABELS = {
+    high_star: '高星优先', low_stock: '库存优先', long_cycle: '高耗时优先', fast_cap: '极速满额'
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function escHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function api(path, opt) {
+    opt = opt || {};
+    return fetch(path, {
+      method: opt.method || 'GET',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, opt.headers || {}),
+      body: opt.body ? JSON.stringify(opt.body) : undefined,
+      credentials: 'same-origin',
+      cache: 'no-store'
+    }).then(function (res) {
+      return res.json().then(function (body) { return { status: res.status, body: body }; });
+    });
+  }
+
+  function showToast(text, kind) {
+    var el = $('collectToast');
+    if (!el) { return; }
+    el.textContent = String(text || '');
+    el.className = 'collect-toast' + (kind ? ' ' + kind : '');
+    el.hidden = false;
+    void el.offsetWidth;
+    el.classList.add('show');
+    if (state.toastTimer) { clearTimeout(state.toastTimer); }
+    state.toastTimer = setTimeout(function () {
+      state.toastTimer = null;
+      el.classList.remove('show');
+      setTimeout(function () {
+        if (!el.classList.contains('show')) { el.hidden = true; }
+      }, 260);
+    }, 2000);
+  }
+
+  function syncCheck(id, checked) {
+    var el = $(id);
+    if (el && document.activeElement !== el) { el.checked = !!checked; }
+  }
+
+  function syncValue(id, value) {
+    var el = $(id);
+    if (el && document.activeElement !== el && String(el.value) !== String(value)) {
+      el.value = String(value);
+    }
+  }
+
+  function intValue(id) {
+    var el = $(id);
+    if (!el) { return NaN; }
+    var raw = String(el.value == null ? '' : el.value).trim();
+    var value = parseInt(raw, 10);
+    return (raw === '' || isNaN(value) || String(value) !== raw) ? NaN : value;
+  }
+
+  function loadCrops() {
+    return api('/api/v1/farm/schema').then(function (r) {
+      var d = r.body || {};
+      if (d.ok && Array.isArray(d.crops)) { state.crops = d.crops; }
+      fillCrops();
+    }).catch(function () { /* 花种加载失败不阻塞状态轮询 */ });
+  }
+
+  function fillCrops() {
+    var sel = $('collectManualCrop');
+    if (!sel) { return; }
+    var current = String(sel.value || '');
+    sel.innerHTML = '<option value="">请选择已解锁花种</option>';
+    state.crops.forEach(function (c) {
+      if (!c || !c.name) { return; }
+      var code = String(c.crop_code || '');
+      if (!code) { return; }
+      var o = document.createElement('option');
+      o.value = code;
+      o.dataset.name = c.name;
+      o.textContent = c.name + '（' + (c.minutes || 0) + ' 分钟）';
+      sel.appendChild(o);
+    });
+    if (current) { sel.value = current; }
+  }
+
+  function statusSummary(cfg, quota) {
+    var mode = String(cfg.mode_type || 'auto');
+    if (mode === 'manual') {
+      var targets = Array.isArray(cfg.manual_targets) ? cfg.manual_targets : [];
+      return '手动模式 · ' + targets.length + ' 种目标';
+    }
+    var strategy = STRATEGY_LABELS[String(cfg.auto_strategy || 'high_star')] || '高星优先';
+    return strategy + ' · ' + Number(quota.harvested_count || 0) + ' / ' +
+      Number(quota.daily_cap || 200) + ' 朵';
+  }
+
+  function renderManual(cfg) {
+    var host = $('collectManualList');
+    if (!host) { return; }
+    var targets = Array.isArray(cfg.manual_targets) ? cfg.manual_targets : [];
+    if (!targets.length) {
+      host.innerHTML = '<p class="hint collect-manual-empty" id="collectManualEmpty">' +
+        '尚未添加目标，可从上方选择花种并输入目标朵数。</p>';
+      return;
+    }
+    host.innerHTML = targets.map(function (item) {
+      var code = String(item.crop_code || '');
+      var name = String(item.crop_name || code);
+      var icon = code
+        ? '<img class="collect-manual-icon" src="/api/v1/twin/crops/' +
+          encodeURIComponent(code) + '/icon" width="18" height="18" alt="" loading="lazy">'
+        : '';
+      return '<span class="collect-manual-item" role="listitem" data-crop-code="' + escHtml(code) + '">' +
+        icon + '<span class="collect-manual-name">' + escHtml(name) + '</span>' +
+        '<span class="collect-manual-target mono">目标 ' + Number(item.target_qty || 0) + ' 朵</span>' +
+        '<button class="collect-manual-del" type="button" data-collect-remove="' + escHtml(code) +
+        '" aria-label="删除目标 ' + escHtml(name) + '" title="删除">×</button></span>';
+    }).join('');
+  }
+
+  function renderConfig(cfg) {
+    var modeType = String(cfg.mode_type || 'auto');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-collect-mode-type]'), function (btn) {
+      var on = btn.getAttribute('data-collect-mode-type') === modeType;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-collect-strategy]'), function (card) {
+      var on = card.getAttribute('data-collect-strategy') === String(cfg.auto_strategy || 'high_star');
+      card.classList.toggle('is-active', on);
+      card.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    var strategies = $('collectAutoStrategies');
+    if (strategies) { strategies.hidden = modeType !== 'auto'; }
+    var manual = $('collectManualEditor');
+    if (manual) { manual.hidden = modeType !== 'manual'; }
+    renderManual(cfg);
+    syncCheck('collectEnabled', !!cfg.enabled);
+    syncCheck('collectAllowWindow', !!cfg.allow_waiting_window);
+    syncCheck('collectRecordProfile', !!cfg.record_friend_profile);
+    syncCheck('collectSharePlaza', !!cfg.share_friend_to_plaza);
+    var shareInput = $('collectSharePlaza');
+    if (shareInput) { shareInput.disabled = !cfg.record_friend_profile; }
+    var shareRow = $('collectShareRow');
+    if (shareRow) { shareRow.classList.toggle('collect-share-disabled', !cfg.record_friend_profile); }
+    syncValue('collectDailyCap', cfg.daily_cap == null ? 200 : cfg.daily_cap);
+    syncValue('collectMaxVisits', cfg.max_visits_per_run == null ? 15 : cfg.max_visits_per_run);
+    syncValue('collectScrollSpeed', cfg.scroll_speed == null ? 600 : cfg.scroll_speed);
+    syncValue('collectClickInterval', cfg.click_interval_ms == null ? 250 : cfg.click_interval_ms);
+  }
+
+  function renderStatus() {
+    var d = state.status;
+    if (!d || !d.ok) { return; }
+    var cfg = d.config || {};
+    var quota = d.quota || {};
+    var runtime = d.runtime || {};
+    var cap = Number(quota.daily_cap || cfg.daily_cap || 200);
+    var used = Number(quota.harvested_count || 0);
+    var visits = Number(quota.visits_count != null ? quota.visits_count : (d.today_visits || 0));
+    var pct = cap > 0 ? Math.max(0, Math.min(100, Math.round(used * 100 / cap))) : 0;
+    var kinds = Number(d.today_crop_kinds || 0);
+
+    var badge = $('collectBadge');
+    if (badge) {
+      var label = String(d.status_label || '空闲');
+      badge.textContent = label;
+      var cls = 'badge';
+      if (label === '采集中') { cls += ' online'; }
+      else if (label === '等待种植窗' || label === '今日已达上限') { cls += ' waiting'; }
+      badge.className = cls;
+    }
+    if ($('collectSummary')) { $('collectSummary').textContent = statusSummary(cfg, quota); }
+    if ($('collectKpiQuota')) { $('collectKpiQuota').textContent = used + ' / ' + cap; }
+    if ($('collectQuotaFill')) { $('collectQuotaFill').style.width = pct + '%'; }
+    if ($('collectKpiQuotaBar')) {
+      $('collectKpiQuotaBar').setAttribute('aria-valuemax', String(cap));
+      $('collectKpiQuotaBar').setAttribute('aria-valuenow', String(used));
+    }
+    if ($('collectKpiVisits')) { $('collectKpiVisits').textContent = visits + ' 位'; }
+    if ($('collectKpiHarvested')) { $('collectKpiHarvested').textContent = used + ' 朵'; }
+    if ($('collectKpiKinds')) { $('collectKpiKinds').textContent = kinds + ' 种'; }
+    if ($('collectKpiKindsHint')) {
+      var detail = Array.isArray(d.today_crops) ? d.today_crops : [];
+      $('collectKpiKindsHint').textContent = detail.map(function (item) {
+        return String(item.name || '') + ' ' + Number(item.count || 0);
+      }).filter(function (text) { return text.trim(); }).join(' · ');
+      $('collectKpiKindsHint').title = $('collectKpiKindsHint').textContent;
+    }
+    renderConfig(cfg);
+  }
+
+  function loadStatus() {
+    return api('/api/v1/collect/status').then(function (r) {
+      var d = r.body || {};
+      if (r.status >= 400 || !d.ok) { return; }
+      state.status = d;
+      renderStatus();
+    }).catch(function () { /* 网络抖动保持上次状态 */ });
+  }
+
+  function commitConfig(patch) {
+    if (!patch || !Object.keys(patch).length) { return; }
+    if (state.saving) {
+      state.pending = Object.assign({}, state.pending || {}, patch);
+      return;
+    }
+    state.saving = true;
+    api('/api/v1/collect/config', { method: 'PATCH', body: patch }).then(function (r) {
+      state.saving = false;
+      var d = r.body || {};
+      if (r.status >= 400 || !d.ok) {
+        showToast('保存失败：' + (d.msg || d.error || ('HTTP ' + r.status)), 'err');
+        loadStatus();
+      } else {
+        if (state.status) { state.status.config = d.config || state.status.config; }
+        showToast('已自动保存');
+        renderStatus();
+      }
+      if (state.pending) {
+        var next = state.pending;
+        state.pending = null;
+        commitConfig(next);
+      }
+    }).catch(function () {
+      state.saving = false;
+      showToast('网络异常，配置未保存', 'err');
+      if (state.pending) {
+        var next = state.pending;
+        state.pending = null;
+        commitConfig(next);
+      }
+    });
+  }
+
+  function fmtDuration(value) {
+    var seconds = Number(value || 0);
+    if (!isFinite(seconds) || seconds <= 0) { return '—'; }
+    if (seconds < 60) { return seconds.toFixed(seconds < 10 ? 1 : 0) + ' 秒'; }
+    var mins = Math.floor(seconds / 60);
+    var rest = Math.round(seconds % 60);
+    return mins + ' 分 ' + rest + ' 秒';
+  }
+
+  function fmtTime(value) {
+    var text = String(value || '');
+    var m = /T(\d{2}:\d{2}:\d{2})/.exec(text);
+    if (m) { return m[1]; }
+    var m2 = /(\d{2}:\d{2}:\d{2})/.exec(text);
+    return m2 ? m2[1] : (text || '—');
+  }
+
+  function renderLogs() {
+    var d = state.logs;
+    var host = $('collectLogsBody');
+    if (!host) { return; }
+    if ($('collectLogsMeta')) {
+      $('collectLogsMeta').textContent = '共 ' + ((d && d.ok) ? Number(d.total || 0) : 0) + ' 条';
+    }
+    if (!d || !d.ok) {
+      host.innerHTML = '<p class="hint collect-logs-empty">采集流水暂时不可用，稍后自动重试</p>';
+      return;
+    }
+    var logs = d.logs || [];
+    if (!logs.length) {
+      host.innerHTML = '<div class="collect-empty-state">' +
+        '<span class="collect-empty-mark" aria-hidden="true">✦</span>' +
+        '<p class="collect-empty-title">今日尚无采集记录</p>' +
+        '<p class="hint">开启自动好友采集后，每次拜访的收获、耗时与状态会展示在这里。</p></div>';
+    } else {
+      host.innerHTML = logs.map(function (item) {
+        var star = item.friend_star == null ? '' :
+          '<span class="collect-star-badge mono">★ ' + escHtml(item.friend_star) + '</span>';
+        var statusText = STATUS_TEXT[item.status] || item.status || '成功';
+        var statusCls = 'collect-log-status status-' + escHtml(item.status || 'ok');
+        return '<div class="collect-log-row" role="listitem">' +
+          '<span class="collect-log-time mono">' + escHtml(fmtTime(item.created_at)) + '</span>' +
+          '<span class="collect-log-friend"><span class="collect-log-name">' +
+            escHtml(item.friend_name || '未命名好友') + '</span>' + star + '</span>' +
+          '<span class="collect-log-count mono">' + Number(item.harvested_count || 0) + ' 朵</span>' +
+          '<span class="collect-log-duration mono">' + escHtml(fmtDuration(item.duration_sec)) + '</span>' +
+          '<span class="' + statusCls + '">' + escHtml(statusText) + '</span>' +
+        '</div>';
+      }).join('');
+    }
+    var pager = $('collectPager');
+    var totalPages = Number(d.total_pages || 0);
+    if (pager) { pager.hidden = totalPages <= 1; }
+    if ($('collectPageInfo')) {
+      $('collectPageInfo').textContent = Math.min(Number(d.page || 1), Math.max(1, totalPages)) +
+        ' / ' + Math.max(1, totalPages);
+    }
+    if ($('collectPagePrev')) { $('collectPagePrev').disabled = Number(d.page || 1) <= 1; }
+    if ($('collectPageNext')) {
+      $('collectPageNext').disabled = Number(d.page || 1) >= Math.max(1, totalPages);
+    }
+  }
+
+  function loadLogs(page) {
+    if (page != null) { state.page = Math.max(1, Number(page) || 1); }
+    var query = '?page=' + encodeURIComponent(String(state.page)) +
+      '&page_size=' + encodeURIComponent(String(state.pageSize));
+    return api('/api/v1/collect/logs' + query).then(function (r) {
+      var d = r.body || {};
+      if (r.status >= 400 || !d.ok) { return; }
+      state.logs = d;
+      if (d.page) { state.page = Number(d.page); }
+      renderLogs();
+    }).catch(function () { /* 保持上一次流水 */ });
+  }
+
+  function addManualTarget() {
+    var sel = $('collectManualCrop');
+    if (!sel) { return; }
+    var code = String(sel.value || '');
+    if (!code) {
+      showToast('请先选择花种', 'err');
+      return;
+    }
+    var opt = sel.options[sel.selectedIndex];
+    var name = opt && opt.dataset ? String(opt.dataset.name || '') : '';
+    var qty = intValue('collectManualQty');
+    if (isNaN(qty) || qty < 1 || qty > 200) {
+      showToast('目标朵数请输入 1~200 的整数', 'err');
+      return;
+    }
+    var cfg = (state.status && state.status.config) || {};
+    var targets = Array.isArray(cfg.manual_targets) ? cfg.manual_targets.slice() : [];
+    for (var i = 0; i < targets.length; i++) {
+      if (String(targets[i].crop_code) === code) {
+        showToast('该花种已在目标清单中', 'err');
+        return;
+      }
+    }
+    if (targets.length >= 15) {
+      showToast('手动目标清单最多 15 项', 'err');
+      return;
+    }
+    targets.push({ crop_code: code, crop_name: name || code, target_qty: qty });
+    cfg.manual_targets = targets;
+    if (state.status) { state.status.config = cfg; }
+    renderStatus();
+    commitConfig({ manual_targets: targets });
+  }
+
+  function bindEvents() {
+    var seg = $('collectModeTypeSeg');
+    if (seg) {
+      seg.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-collect-mode-type]') : null;
+        if (!btn) { return; }
+        var mode = btn.getAttribute('data-collect-mode-type') || '';
+        if (!mode) { return; }
+        if (state.status && state.status.config) { state.status.config.mode_type = mode; }
+        renderStatus();
+        commitConfig({ mode_type: mode });
+      });
+    }
+    var strategies = $('collectAutoStrategies');
+    if (strategies) {
+      strategies.addEventListener('click', function (ev) {
+        var card = ev.target && ev.target.closest ? ev.target.closest('[data-collect-strategy]') : null;
+        if (!card) { return; }
+        var strategy = card.getAttribute('data-collect-strategy') || '';
+        if (!strategy) { return; }
+        if (state.status && state.status.config) { state.status.config.auto_strategy = strategy; }
+        renderStatus();
+        commitConfig({ auto_strategy: strategy });
+      });
+    }
+    if ($('collectManualAdd')) { $('collectManualAdd').addEventListener('click', addManualTarget); }
+    if ($('collectManualList')) {
+      $('collectManualList').addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-collect-remove]') : null;
+        if (!btn) { return; }
+        var code = btn.getAttribute('data-collect-remove') || '';
+        var cfg = (state.status && state.status.config) || {};
+        var targets = (Array.isArray(cfg.manual_targets) ? cfg.manual_targets : []).filter(function (item) {
+          return String(item.crop_code) !== code;
+        });
+        cfg.manual_targets = targets;
+        if (state.status) { state.status.config = cfg; }
+        renderStatus();
+        commitConfig({ manual_targets: targets });
+      });
+    }
+    [['collectEnabled', 'enabled'], ['collectAllowWindow', 'allow_waiting_window'],
+     ['collectRecordProfile', 'record_friend_profile'], ['collectSharePlaza', 'share_friend_to_plaza']
+    ].forEach(function (pair) {
+      var el = $(pair[0]);
+      if (!el) { return; }
+      el.addEventListener('change', function () {
+        var patch = {};
+        patch[pair[1]] = !!el.checked;
+        if (pair[1] === 'record_friend_profile' && !el.checked) {
+          patch.share_friend_to_plaza = false;
+          var cfg = (state.status && state.status.config) || {};
+          cfg.share_friend_to_plaza = false;
+          if (state.status) { state.status.config = cfg; }
+          renderStatus();
+        }
+        commitConfig(patch);
+      });
+    });
+    [['collectDailyCap', 'daily_cap', 1, 200, 200],
+     ['collectMaxVisits', 'max_visits_per_run', 1, 100, 15],
+     ['collectScrollSpeed', 'scroll_speed', 100, 2000, 600],
+     ['collectClickInterval', 'click_interval_ms', 50, 3000, 250]
+    ].forEach(function (spec) {
+      var el = $(spec[0]);
+      if (!el) { return; }
+      var checkAndSave = function () {
+        var value = intValue(spec[0]);
+        if (isNaN(value) || value < spec[2] || value > spec[3]) {
+          showToast('请输入 ' + spec[2] + '~' + spec[3] + ' 的整数', 'err');
+          var cfg = (state.status && state.status.config) || {};
+          el.value = String(cfg[spec[1]] == null ? spec[4] : cfg[spec[1]]);
+          return;
+        }
+        var patch = {};
+        patch[spec[1]] = value;
+        commitConfig(patch);
+      };
+      el.addEventListener('change', checkAndSave);
+      el.addEventListener('blur', checkAndSave);
+    });
+    if ($('collectPagePrev')) {
+      $('collectPagePrev').addEventListener('click', function () { loadLogs(state.page - 1); });
+    }
+    if ($('collectPageNext')) {
+      $('collectPageNext').addEventListener('click', function () { loadLogs(state.page + 1); });
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    bindEvents();
+    loadCrops();
+    loadStatus();
+    loadLogs(1);
+    setInterval(function () {
+      if (!document.hidden) { loadStatus(); }
+    }, 5000);
+    setInterval(function () {
+      if (!document.hidden) { loadLogs(); }
+    }, 15000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { return; }
+      loadStatus();
+      loadLogs();
+    });
+  });
+})();

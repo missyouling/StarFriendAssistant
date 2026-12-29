@@ -134,7 +134,7 @@ def test_gate21nfix3_close_x_detect_and_safe_back_fallback():
     assert len(engine.clicks) == 1, engine.clicks
     assert all(abs(a - b) <= 3 for a, b in zip(engine.clicks[0], expected_click, strict=True)), \
         (engine.clicks, expected_click)
-    assert back_calls == [("keyEvent", "2")], back_calls
+    assert back_calls == [("keyEvent", "Back")], back_calls
     assert waits == [bp.BACKPACK_CLOSE_SETTLE_SECONDS, bp.BACKPACK_CLOSE_SETTLE_SECONDS]
     assert bp.BACKPACK_CLOSE_SETTLE_SECONDS == 0.9
     joined = "\n".join(logs)

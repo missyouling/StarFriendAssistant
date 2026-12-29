@@ -666,7 +666,7 @@ def _close_profile_popup(engine: Any, runner: Any, popup: Image.Image,
     sender = getattr(device, "_input", None)
     if callable(sender):
         try:
-            sender("keyEvent", "2")
+            sender("keyEvent", "Back")
         except Exception as exc:  # noqa: BLE001 - 返回键失败仅记录
             if _is_stop_signal(exc):
                 raise

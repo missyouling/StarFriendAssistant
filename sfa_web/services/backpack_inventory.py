@@ -869,7 +869,7 @@ def _close_backpack(engine: Any, runner: Any, garden: Image.Image,
         sender = getattr(device, "_input", None)
         if callable(sender):
             try:
-                sender("keyEvent", "2")
+                sender("keyEvent", "Back")
             except Exception as exc:  # noqa: BLE001
                 if gp._is_stop_signal(exc):
                     raise

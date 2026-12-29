@@ -13,12 +13,48 @@ from . import friend_collect
 NEAR_WAKE_SECONDS = 90.0
 WAITING_WINDOW_MIN_SECONDS = 180.0
 STAR_BUNDLE = "com.atomicservice.6917586830203553346"
+# Gate 22A-fix2：等待窗穿插失败退避冷却（error / entry_not_found / list_not_found /
+# no_frame 结束后 ≥10 分钟内不再自动穿插，杜绝熄屏 1 秒后立刻重醒重试）
+FAILURE_COOLDOWN_SECONDS = 600.0
+FAILURE_STOP_REASONS = frozenset({
+    "error", "entry_not_found", "list_not_found", "no_frame"})
 
 _LOCK = threading.Lock()
 _RUNTIME: dict[int, dict[str, Any]] = {}
 _LEASES: dict[int, str] = {}
 _STOP_EVENTS: dict[int, threading.Event] = {}
 _THREADS: dict[int, threading.Thread] = {}
+_FAILURE_COOLDOWN: dict[int, float] = {}
+
+
+def set_failure_cooldown(user_id: int, *, seconds: float = FAILURE_COOLDOWN_SECONDS,
+                         now: float | None = None) -> float:
+    """Gate 22A-fix2：标记失败退避冷却，返回冷却截止时间戳。"""
+    until = float(time.time() if now is None else now) + float(seconds)
+    with _LOCK:
+        _FAILURE_COOLDOWN[int(user_id)] = until
+    return until
+
+
+def cooldown_remaining(user_id: int, *, now: float | None = None) -> float:
+    """读取剩余冷却秒数（<=0 表示无冷却）。"""
+    with _LOCK:
+        until = _FAILURE_COOLDOWN.get(int(user_id), 0.0)
+    return max(0.0, until - float(time.time() if now is None else now))
+
+
+def clear_failure_cooldown(user_id: int) -> None:
+    with _LOCK:
+        _FAILURE_COOLDOWN.pop(int(user_id), None)
+
+
+def classify_result_cooldown(summary: dict[str, Any]) -> bool:
+    """Gate 22A-fix2：本轮结果是否应触发失败退避冷却。"""
+    if not isinstance(summary, dict):
+        return False
+    if summary.get("ok") is False:
+        return True
+    return str(summary.get("stop_reason") or "") in FAILURE_STOP_REASONS
 
 
 def decide_insertion(*, farm_running: bool, waiting: bool,
@@ -97,9 +133,12 @@ def reset_runtime(user_id: int | None = None) -> None:
             _LEASES.clear()
             _STOP_EVENTS.clear()
             _THREADS.clear()
+            # Gate 22A-fix2：冷却随运行时一并重置，避免跨会话/跨用例泄漏
+            _FAILURE_COOLDOWN.clear()
         else:
             _RUNTIME.pop(int(user_id), None)
             _STOP_EVENTS.pop(int(user_id), None)
+            _FAILURE_COOLDOWN.pop(int(user_id), None)
 
 
 def runtime_snapshot(user_id: int) -> dict[str, Any]:
@@ -189,6 +228,14 @@ def run_once(user_id: int, engine: Any, runner: Any, *,
         remaining = friend_collect.remaining_for(uid)
     except Exception:  # noqa: BLE001
         pass
+    # Gate 22A-fix2：error / entry_not_found / list_not_found / no_frame 结束 → 失败退避冷却
+    if classify_result_cooldown(summary):
+        set_failure_cooldown(uid)
+        binary_log(f"[好友采集] 本轮以 {summary.get('stop_reason')} 结束，"
+                   f"{int(FAILURE_COOLDOWN_SECONDS // 60)} 分钟内不再自动穿插重试。")
+    elif remaining > 0 and str(summary.get("stop_reason") or "") not in ("daily_limit",):
+        # 正常完成 / 到达上限之外的成功轮次清除冷却，恢复自动穿插资格
+        clear_failure_cooldown(uid)
     final_state = "idle" if remaining > 0 else "done"
     _runtime_update(uid, state=final_state, ended_at=int(time.time()),
                     message=("今日已达上限" if remaining <= 0 else "最近一轮已完成"),
@@ -215,7 +262,9 @@ class _DirectEngine:
         time.sleep(min(max(0.0, float(seconds)), 3.0))
 
     def _back(self) -> None:
-        self.device._input("keyEvent", "2")
+        # Gate 22A-fix2：HDC 白名单只允许 keyEvent Back / Home / Power，
+        # 数字键码 "2" 会被安全拦截，统一改为 "Back"
+        self.device._input("keyEvent", "Back")
 
     def _swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
         virtual_start = map_point(start, friend_harvest.FRIEND_SIZE, (852, 1920))
@@ -299,6 +348,10 @@ def request_start(manager: Any, user_id: int) -> dict[str, Any]:
     if remaining <= 0:
         return {"started": False, "queued": False, "reason": "daily_limit",
                 "message": "今日采集已达上限，明日 00:00 自动重置"}
+    cooldown = cooldown_remaining(uid)
+    if cooldown > 0:
+        return {"started": False, "queued": False, "reason": "failure_cooldown",
+                "message": f"上一轮采集异常，{int(cooldown // 60) + 1} 分钟内自动重试"}
     session = manager.get(uid) if manager is not None and hasattr(manager, "get") else None
     farm_running = bool(session is not None and session.snapshot().get("running"))
     if farm_running:

@@ -133,18 +133,22 @@ def test_gate22a_v2_db_v28_migration_idempotent(env):
 
 # ================================================================ 2) 重定向与侧边栏
 def test_gate22a_v2_collect_redirect_and_sidebar(client):
+    """Gate 22A-fix2：/app/collect 恢复独立页；侧边栏恢复好友采集入口；farm 不含采集卡片。"""
     uid = _insert_user("g22av2-nav@example.com")
     login = _client_as(client.app, uid)
     raw = login.get("/app/collect", follow_redirects=False)
-    assert raw.status_code == 302
-    assert raw.headers.get("location") == "/app/farm#collect"
-    farm = login.get("/app/collect").text
-    assert 'id="collectSection"' in farm
-    rail = farm[farm.index('<aside class="rail"'):farm.index("</aside>")]
-    assert 'href="/app/collect"' not in rail
-    assert "好友采集" not in rail
+    assert raw.status_code == 200
+    page = login.get("/app/collect").text
+    assert 'id="collectSummary"' in page
+    assert 'id="collectSection"' not in page
+    rail = page[page.index('<aside class="rail"'):page.index("</aside>")]
+    assert 'href="/app/collect"' in rail
+    assert "好友采集" in rail
     assert 'href="/app/farm"' in rail and "自动种植" in rail
     assert 'href="/app/friends"' in rail
+    # 自动种植页不再包含融合卡片
+    farm = login.get("/app/farm").text
+    assert 'id="collectSection"' not in farm
 
 
 # ================================================================ 3) 配置校验与互斥

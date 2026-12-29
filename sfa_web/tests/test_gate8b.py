@@ -45,14 +45,15 @@ def test_sidebar_has_exactly_six_menu_items():
     nav = re.sub(r"\{% if user\.role == 'admin' %\}.*?\n      \{% endif %\}", "", nav, flags=re.S)
     nav = re.sub(r"\{#.*?#\}", "", nav, flags=re.S)
     anchors = re.findall(r'<a href="(/app[^"]*)"[^>]*>(.*?)</a>', nav, re.S)
-    # Gate 22A-v2：好友采集融合进自动种植页 #collect，侧边栏不再保留独立入口
+    # Gate 22A-fix2：好友采集移回侧边栏独立页（自动种植正下方、添加好友上方）
     assert [href for href, _ in anchors] == [
-        "/app/onboarding", "/app/status", "/app/farm",
+        "/app/onboarding", "/app/status", "/app/farm", "/app/collect",
         "/app/friends", "/app/chat", "/app/logs",
     ], f"侧边栏菜单顺序不正确：{anchors}"
     cleaned = [re.sub(r'<span class="(?:tag|chat-unread)"[^>]*>.*?</span>', "", html) for _, html in anchors]
     labels = [re.sub(r"<[^>]+>", "", html).strip() for html in cleaned]
-    assert labels == ["连接向导", "服务状态", "自动种植", "添加好友", "聊天交流", "运行日志"]
+    assert labels == ["连接向导", "服务状态", "自动种植", "好友采集",
+                      "添加好友", "聊天交流", "运行日志"]
     assert "识别与定位管理" not in nav
     assert "/app/recognition" not in nav
 
@@ -220,14 +221,17 @@ def test_status_page_zero_inline_scripts_for_all_pages(client, helpers):
 # ================================================================ 5) 好友采集 / 添加好友占位
 def test_collect_and_friends_placeholder_pages(client, helpers):
     _register(client, helpers, "g8b-p2@example.com", bind=True)
-    # Gate 22A-v2：/app/collect 302 重定向至 /app/farm#collect，旧书签不 404
+    # Gate 22A-fix2：/app/collect 恢复独立页面渲染（不再 302）
     raw = client.get("/app/collect", follow_redirects=False)
-    assert raw.status_code == 302
-    assert raw.headers.get("location") == "/app/farm#collect"
+    assert raw.status_code == 200
     collect = client.get("/app/collect")
     assert collect.status_code == 200
     assert "好友采集" in collect.text
-    assert 'id="collectSection"' in collect.text and 'id="collectToggle"' in collect.text
+    assert 'id="collectSummary"' in collect.text
+    # 顶栏仅保留自动好友采集开关，无「开始采集」按钮
+    assert 'id="collectEnabled"' in collect.text
+    assert 'id="collectToggle"' not in collect.text
+    assert "开始采集" not in collect.text
     assert "P2 规划中" not in collect.text and "好友采集即将开放" not in collect.text
     assert "好友采集<span class=\"tag\">P2</span>" not in collect.text
     assert "添加好友<span class=\"tag\">P2</span>" in collect.text

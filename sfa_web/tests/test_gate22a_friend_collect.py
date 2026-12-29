@@ -617,26 +617,28 @@ def test_gate22a_collect_api_auth_config_and_start_stop(client, monkeypatch):
 
 
 def test_gate22a_collect_page_and_assets_contract(client):
+    """Gate 22A-fix2：/app/collect 独立页面 + collect.js 契约；farm 页面不再含采集卡片。"""
     uid = _insert_user("g22a-web@example.com")
     login = _client_as(client.app, uid)
-    # Gate 22A-v2：/app/collect 302 重定向至 /app/farm#collect，工作台已融合进自动种植页
     raw = login.get("/app/collect", follow_redirects=False)
-    assert raw.status_code == 302
-    assert raw.headers.get("location") == "/app/farm#collect"
-    html = login.get("/app/farm").text
-    js = (STATIC / "farm.js").read_text(encoding="utf-8")
+    assert raw.status_code == 200
+    html = login.get("/app/collect").text
+    farm_html = login.get("/app/farm").text
+    js = (STATIC / "collect.js").read_text(encoding="utf-8")
+    farm_js = (STATIC / "farm.js").read_text(encoding="utf-8")
     css = (STATIC / "app.css").read_text(encoding="utf-8")
 
-    # 旧占位文案清除；侧边栏好友采集入口已移除，添加好友保留 P2
-    for removed in ("P2 规划中", "好友采集即将开放", "placeholder-panel", 'href="/app/collect"'):
-        assert removed not in html, f"仍残留旧好友采集占位 {removed}"
-    assert "好友采集<span class=\"tag\">P2</span>" not in html
-    assert "添加好友<span class=\"tag\">P2</span>" in html
+    # 侧边栏：好友采集位于自动种植正下方、添加好友上方，无 P2 徽标
+    rail = html[html.index('<aside class="rail"'):html.index("</aside>")]
+    assert rail.index('href="/app/farm"') < rail.index('href="/app/collect"') \
+        < rail.index('href="/app/friends"')
+    assert "好友采集<span" not in rail
 
+    # 页面结构：顶栏仅开关（无开始采集按钮）、KPI 4 格、模式区、流水、底部高级设置
     for marker in (
-        'id="collectSection"', 'id="collectSummary"', 'id="collectToggle"',
-        'id="collectEnabled"', 'id="collectKpiQuota"', 'id="collectKpiVisits"',
-        'id="collectKpiHarvested"', 'id="collectKpiKinds"', 'id="collectQuotaFill"',
+        'id="collectSummary"', 'id="collectEnabled"', 'id="collectKpiQuota"',
+        'id="collectKpiVisits"', 'id="collectKpiHarvested"', 'id="collectKpiKinds"',
+        'id="collectQuotaFill"', 'id="collectKpiQuotaBar"',
         'id="collectModeTypeSeg"', 'data-collect-mode-type="auto"',
         'data-collect-mode-type="manual"', "自动模式", "手动模式",
         'id="collectAutoStrategies"', 'data-collect-strategy="high_star"',
@@ -644,35 +646,46 @@ def test_gate22a_collect_page_and_assets_contract(client):
         'data-collect-strategy="fast_cap"', "高星优先", "库存优先", "高耗时优先", "极速满额",
         "生效中", 'id="collectManualEditor"', 'id="collectManualCrop"',
         'id="collectManualQty"', 'id="collectManualAdd"', 'id="collectManualList"',
+        'id="collectLogsBody"', 'id="collectPager"',
         'id="collectAdvanced"', "高级设置", 'id="collectAllowWindow"',
         'id="collectRecordProfile"', 'id="collectSharePlaza"', 'id="collectDailyCap"',
         'id="collectMaxVisits"', 'id="collectScrollSpeed"', 'id="collectClickInterval"',
-        'id="collectLogsFold"', 'id="collectLogsFoldLabel"', 'id="collectLogsBody"',
-        'id="collectPager"', "好友采集", "今日配额", "拜访好友", "采集花朵", "采集种类",
-        "查看今日采集流水",
+        "好友采集", "今日配额", "拜访好友", "采集花朵", "采集种类",
     ):
-        assert marker in html, f"/app/farm 缺少好友采集标记 {marker}"
+        assert marker in html, f"/app/collect 缺少标记 {marker}"
+    # 顶栏无开始采集按钮；冗余提示语已删除
+    assert 'id="collectToggle"' not in html
+    assert "开始采集" not in html
+    assert "自动策略单选生效，手动与自动严格互斥" not in html
+    # 高级设置位于流水之后（页面最底部）
+    assert html.index('id="collectPager"') < html.index('id="collectAdvanced"')
+    # 自动种植页不再包含采集卡片
+    assert 'id="collectSection"' not in farm_html
     for forbidden in ("onclick=", "window.alert", "window.confirm", "window.prompt"):
         assert forbidden not in html
     assert "<h1" not in html
 
+    # collect.js 契约：无开始采集逻辑；farm.js 不再包含采集逻辑
     for token in (
-        "/api/v1/collect/status", "/api/v1/collect/config",
-        "/api/v1/collect/start", "/api/v1/collect/stop", "/api/v1/collect/logs",
-        "showFarmToast", "已自动保存", "collect-stop",
-        "data-collect-mode-type", "data-collect-strategy", "renderCollectStatus",
-        "renderCollectLogs", "renderCollectManual", "loadCollectStatus", "loadCollectLogs",
-        "commitCollectConfig", "page_size", "今日尚无采集记录", "collectPager",
+        "/api/v1/collect/status", "/api/v1/collect/config", "/api/v1/collect/logs",
+        "已自动保存", "data-collect-mode-type", "data-collect-strategy",
+        "renderStatus", "renderLogs", "renderManual", "loadStatus", "loadLogs",
+        "commitConfig", "page_size", "今日尚无采集记录", "collectPager",
     ):
-        assert token in js, f"farm.js 缺少好友采集逻辑 {token}"
-    for forbidden in ("window.confirm", "window.alert", "window.prompt"):
-        assert forbidden not in js
+        assert token in js, f"collect.js 缺少逻辑 {token}"
+    for forbidden in ("window.confirm", "window.alert", "window.prompt",
+                      "collectToggle", "/api/v1/collect/start"):
+        assert forbidden not in js, f"collect.js 不应包含 {forbidden}"
+    for forbidden in ("loadCollectStatus", "bindCollectEvents", "collectToggle",
+                      "/api/v1/collect/status"):
+        assert forbidden not in farm_js, f"farm.js 不应再包含 {forbidden}"
 
-    section = css[css.index("Gate 22A-v2 · 好友采集融合卡片"):]
-    for token in (".collect-merged-panel", ".collect-kpi-grid", "repeat(4, minmax(0, 1fr))",
+    # CSS：独立页样式段，无硬编码色值
+    section = css[css.index("Gate 22A-fix2 · 好友采集独立页"):]
+    for token in (".collect-kpi-grid", "repeat(4, minmax(0, 1fr))",
                   ".collect-kpi-card", ".collect-kpi-bar", "height: 3px",
                   ".collect-strategy-card", "border-color: var(--accent)",
-                  ".collect-manual-editor", ".collect-logs-fold", "var(--accent-fill)",
+                  ".collect-manual-editor", ".collect-adv-fold",
                   "outline: none", "box-shadow: none"):
-        assert token in section, f"Gate 22A-v2 CSS 缺少 {token}"
+        assert token in section, f"Gate 22A-fix2 CSS 缺少 {token}"
     assert "#" not in section and "rgb(" not in section and "rgba(" not in section

@@ -26,12 +26,13 @@ def test_navigation_has_six_entries_only(client, helpers):
     rail = body[body.index('<aside class="rail"'):body.index("</aside>")]
     hrefs = re.findall(r'href="(/app[^"]*)"', rail)
     # Gate 14D：侧边栏重排（聊天交流移至用户管理下方 / 运行日志正上方）
-    # Gate 22A-v2：好友采集融合进自动种植页 #collect，侧边栏不再保留独立入口
+    # Gate 22A-fix2：好友采集移回侧边栏独立页（自动种植正下方）
     assert hrefs == [
         "/app",
         "/app/onboarding",
         "/app/status",
         "/app/farm",
+        "/app/collect",
         "/app/friends",
         "/app/chat",
         "/app/logs",
@@ -47,15 +48,15 @@ def test_navigation_has_six_entries_only(client, helpers):
 def test_p2_placeholder_pages_and_menu_tags(client, helpers):
     _login(client, helpers)
     body = client.get("/app/farm").text
-    assert 'href="/app/friends"' in body and 'href="/app/collect"' not in body
-    # Gate 22A：好友采集已上线，侧边栏仅剩「添加好友」保留 P2 占位
+    # Gate 22A-fix2：侧边栏仅「添加好友」保留 P2 占位，好友采集入口无徽标
     assert body.count('<span class="tag">P2</span>') == 1
-    # Gate 22A-v2：好友采集融合进自动种植页，旧 /app/collect 302 重定向
+    # Gate 22A-fix2：/app/collect 恢复独立页面渲染（不再 302）
     raw = client.get("/app/collect", follow_redirects=False)
-    assert raw.status_code == 302 and raw.headers.get("location") == "/app/farm#collect"
+    assert raw.status_code == 200
     collect = client.get("/app/collect").text
     friends = client.get("/app/friends").text
-    assert "好友采集" in collect and 'id="collectSection"' in collect
+    assert "好友采集" in collect and 'id="collectSummary"' in collect
+    assert 'id="collectSection"' not in collect
     assert "好友采集<span class=\"tag\">P2</span>" not in collect
     assert "添加好友" in friends and "仅 Web 端适用" in friends
 

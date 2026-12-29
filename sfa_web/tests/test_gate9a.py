@@ -781,8 +781,8 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     assert ">退出<" not in topbar and ">设置<" not in topbar
     # 左侧导航仍严格 6 项，不新增「设置」
     rail = body[body.index('<aside class="rail"'):body.index("</aside>")]
-    # Gate 22A-v2：好友采集融合进自动种植页后侧边栏为 6 项（仍不含 /app/settings）
-    assert rail.count('<a href="/app/') == 6 and "/app/settings" not in rail
+    # Gate 22A-fix2：好友采集移回侧边栏独立页后恢复 7 项（仍不含 /app/settings）
+    assert rail.count('<a href="/app/') == 7 and "/app/settings" not in rail
 
     # 普通用户设置页：仅用户设置分段，无系统设置
     page = client.get("/app/settings")
