@@ -61,19 +61,31 @@ BACKPACK_WHITE_LOOSE_V_MIN = 190
 BACKPACK_WHITE_LOOSE_S_MAX = 95
 # 辅助验证：帧差显著 + 4×4 卡片网格 / 关闭按钮 × 特征
 BACKPACK_PANEL_AUX_DELTA_MIN = 30.0
-BACKPACK_CLOSE = (92, 212)
+# Gate 21N-fix3：背包弹窗右上角圆形 × 按钮（实机 ≈ (1094, 595)，支持区域内自动检测）
+BACKPACK_CLOSE_RATIO = (0.855, 0.210)
+BACKPACK_CLOSE_SEARCH_RATIO = (0.78, 0.16, 0.94, 0.26)
+BACKPACK_CLOSE_SETTLE_SECONDS = 0.9
 # Gate 21N：点击入口后等待面板弹出稳定的时间（1.2~1.5 秒）与二次确认补等
 BACKPACK_SETTLE_SECONDS = 1.4
 BACKPACK_SETTLE_RETRY_SECONDS = 0.6
 BACKPACK_PANEL_KEYWORDS = ("我的背包", "背包", "我的花朵", "拥有道具")
-GRID_X0, GRID_Y0 = 84, 430
 GRID_COLS = 4
-CELL_W = 278
-CELL_H = 438
 VISIBLE_ROWS = 4
 MAX_SLOTS = 24
-# 每格右下角库存数字区域（相对格子比例）
-NUM_BOX_REL = (0.52, 0.70, 0.97, 0.94)
+# Gate 21N-fix3：4×4 卡片网格校准——实机「我的花朵」4 列×4 行圆角浅蓝卡片区
+# （x ∈ [0.105W, 0.895W], y ∈ [0.305H, 0.645H] → 1280×2832 ≈ (134, 864)~(1146, 1828)）
+BACKPACK_GRID_RATIO = (0.105, 0.305, 0.895, 0.645)
+GRID_X0 = int(round(BACKPACK_GRID_RATIO[0] * REF_W))
+GRID_Y0 = int(round(BACKPACK_GRID_RATIO[1] * REF_H))
+CELL_W = int(round((BACKPACK_GRID_RATIO[2] - BACKPACK_GRID_RATIO[0]) * REF_W / GRID_COLS))
+CELL_H = int(round((BACKPACK_GRID_RATIO[3] - BACKPACK_GRID_RATIO[1]) * REF_H / VISIBLE_ROWS))
+# 每格数字 ROI：覆盖格子底部偏右足够宽度（百位/千位不被裁断）
+NUM_BOX_REL = (0.25, 0.62, 0.98, 0.96)
+# Gate 21N-fix3：暴跌复读用略扩宽 ROI
+WIDE_NUM_BOX_REL = (0.05, 0.55, 0.99, 0.99)
+# Gate 21N-fix3：防截断暴跌保护（旧库存 >=50 且新值 < 原值 20% 且 <50 → 疑似截断误读）
+STOCK_PLUNGE_PREV_MIN = 50
+STOCK_PLUNGE_DROP_RATIO = 0.2
 SWIPE_FROM = (640, 1960)
 SWIPE_TO = (640, 760)
 OCR_PREFIX = "bp"
@@ -239,14 +251,96 @@ def save_backpack_stock(user_id: int, stocks: dict[str, int], *, day: str,
 
 
 # ================================================================ 图像裁剪与 OCR
-def _cell_number_box(row: int, col: int) -> tuple[int, int, int, int]:
-    x = GRID_X0 + col * CELL_W
-    y = GRID_Y0 + row * CELL_H
-    rx0, ry0, rx1, ry1 = NUM_BOX_REL
-    box = (x + round(CELL_W * rx0), y + round(CELL_H * ry0),
-           x + round(CELL_W * rx1), y + round(CELL_H * ry1))
+def _calibrated_grid() -> dict[str, Any]:
+    return {"x0": GRID_X0, "y0": GRID_Y0,
+            "x1": GRID_X0 + CELL_W * GRID_COLS,
+            "y1": GRID_Y0 + CELL_H * VISIBLE_ROWS,
+            "source": "calibrated"}
+
+
+def _detect_backpack_grid(frame: Image.Image) -> dict[str, int] | None:
+    """在面板主体内自动检测 4×4 卡片网格边界（亮色低饱和卡片轮廓）。"""
+    try:
+        import cv2
+        import numpy as np
+    except Exception:  # noqa: BLE001 - 缺少 cv2/numpy 时直接用校准区间
+        return None
+    try:
+        arr = np.asarray(frame.convert("RGB")).astype(np.int32)
+        v = arr.max(axis=2)
+        mn = arr.min(axis=2)
+        sat = np.where(v > 0, (v - mn) * 255 // np.maximum(v, 1), 0)
+        card = ((v >= 170) & (sat <= 90)).astype(np.uint8) * 255
+        ox, oy = int(0.02 * REF_W), int(0.10 * REF_H)
+        area = card[oy:int(0.92 * REF_H), ox:int(0.98 * REF_W)]
+        frac = float((area > 0).mean())
+        if not 0.12 <= frac <= 0.80:
+            return None
+        contours, _ = cv2.findContours(area, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_area = float(area.size) * 0.008
+        boxes = [cv2.boundingRect(c) for c in contours
+                 if cv2.contourArea(c) >= min_area]
+        if len(boxes) < 12:
+            return None
+        ws = sorted(b[2] for b in boxes)
+        hs = sorted(b[3] for b in boxes)
+        med_w = int(ws[len(ws) // 2])
+        med_h = int(hs[len(hs) // 2])
+        if not (int(0.13 * REF_W) <= med_w <= int(0.33 * REF_W)
+                and int(0.04 * REF_H) <= med_h <= int(0.115 * REF_H)):
+            return None
+        xs = [b[0] for b in boxes] + [b[0] + b[2] for b in boxes]
+        ys = [b[1] for b in boxes] + [b[1] + b[3] for b in boxes]
+        x0, x1 = ox + int(min(xs)), ox + int(max(xs))
+        y0, y1 = oy + int(min(ys)), oy + int(max(ys))
+        cx0 = int(round(BACKPACK_GRID_RATIO[0] * REF_W))
+        cy0 = int(round(BACKPACK_GRID_RATIO[1] * REF_H))
+        cx1 = int(round(BACKPACK_GRID_RATIO[2] * REF_W))
+        cy1 = int(round(BACKPACK_GRID_RATIO[3] * REF_H))
+        # 检测结果必须与校准区间一致（偏差 ≤ 6%），否则视为误检
+        if (abs(x0 - cx0) > 0.06 * REF_W or abs(x1 - cx1) > 0.06 * REF_W
+                or abs(y0 - cy0) > 0.06 * REF_H or abs(y1 - cy1) > 0.06 * REF_H):
+            return None
+        return {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+    except Exception:  # noqa: BLE001 - 检测异常按校准区间兜底
+        return None
+
+
+def locate_backpack_grid(frame: Any) -> dict[str, Any]:
+    """Gate 21N-fix3：定位 4×4 卡片网格边界（优先自动检测，回退校准归一化区间）。"""
+    normalized = gp._normalize_frame(frame) if frame is not None else None
+    if normalized is not None:
+        detected = _detect_backpack_grid(normalized)
+        if detected is not None:
+            return {**detected, "source": "detected"}
+    return _calibrated_grid()
+
+
+def _grid_cell_rect(grid: dict[str, Any], row: int, col: int) -> tuple[int, int, int, int]:
+    cw = (int(grid["x1"]) - int(grid["x0"])) / float(GRID_COLS)
+    ch = (int(grid["y1"]) - int(grid["y0"])) / float(VISIBLE_ROWS)
+    x0 = int(round(int(grid["x0"]) + col * cw))
+    y0 = int(round(int(grid["y0"]) + row * ch))
+    x1 = int(round(int(grid["x0"]) + (col + 1) * cw))
+    y1 = int(round(int(grid["y0"]) + (row + 1) * ch))
+    return (x0, y0, x1, y1)
+
+
+def _number_box_in_cell(rect: tuple[int, int, int, int],
+                        rel: tuple[float, float, float, float] = NUM_BOX_REL
+                        ) -> tuple[int, int, int, int]:
+    x0, y0, x1, y1 = rect
+    w = max(1, x1 - x0)
+    h = max(1, y1 - y0)
+    rx0, ry0, rx1, ry1 = rel
+    box = (x0 + round(w * rx0), y0 + round(h * ry0),
+           x0 + round(w * rx1), y0 + round(h * ry1))
     return (max(0, box[0]), max(0, box[1]),
             min(REF_W, box[2]), min(REF_H, box[3]))
+
+
+def _cell_number_box(row: int, col: int) -> tuple[int, int, int, int]:
+    return _number_box_in_cell(_grid_cell_rect(_calibrated_grid(), row, col))
 
 
 def prepare_stock_number_image(crop: Image.Image) -> Image.Image:
@@ -271,33 +365,61 @@ def prepare_stock_number_image_alt(crop: Image.Image) -> Image.Image:
     return ImageOps.expand(binary, border=12, fill=255)
 
 
-def _ocr_stock_cell(runner: Any, frame: Image.Image, row: int, col: int) -> str:
-    box = _cell_number_box(row, col)
+def _ocr_cell_variants(runner: Any, frame: Image.Image, box: tuple[int, int, int, int],
+                       names: list[str]) -> str:
+    """按变体顺序 OCR 单格数字 ROI（白字掩码 3× 优先，二值化兜底），解析成功即返回。"""
     crop = frame.crop(box)
-    variants = [prepare_stock_number_image(crop)]
-    first_text = ""
-    for index, image in enumerate(() if first_text and parse_stock_number(first_text) is not None
-                                  else (variants[0], prepare_stock_number_image_alt(crop))):
+    images = [
+        prepare_white_text_mask(crop, scale=3),
+        prepare_stock_number_image(crop),
+        prepare_stock_number_image_alt(crop),
+    ]
+    first = ""
+    for name, image in zip(names, images, strict=True):
         try:
-            text = gp._recognize(
-                runner, image, f"{OCR_PREFIX}_stock_{row}_{col}", psm="7", lang=gp.ENG,
-                whitelist="0123456789,")
+            text = gp._recognize(runner, image, name, psm="7", lang=gp.ENG,
+                                 whitelist="0123456789,")
         except Exception as exc:  # noqa: BLE001
             if gp._is_stop_signal(exc):
                 raise
-            return first_text
-        if index == 0:
-            first_text = str(text or "")
+            return first
+        text = str(text or "")
         if parse_stock_number(text) is not None:
-            return str(text or "")
-    return first_text
+            return text
+        if not first:
+            first = text
+    return first
 
 
-def _read_rows(runner: Any, frame: Image.Image, rows: range) -> list[str]:
+def _ocr_stock_cell(runner: Any, frame: Image.Image, row: int, col: int,
+                    grid: dict[str, Any] | None = None) -> str:
+    g = grid or _calibrated_grid()
+    box = _number_box_in_cell(_grid_cell_rect(g, row, col))
+    return _ocr_cell_variants(runner, frame, box, [
+        f"{OCR_PREFIX}_stock_{row}_{col}",
+        f"{OCR_PREFIX}_stock_alt_{row}_{col}",
+        f"{OCR_PREFIX}_stock_std_{row}_{col}",
+    ])
+
+
+def _ocr_stock_cell_wide(runner: Any, frame: Image.Image, row: int, col: int,
+                         grid: dict[str, Any] | None = None) -> str:
+    """Gate 21N-fix3：暴跌复读——略扩宽数字 ROI 再读一次。"""
+    g = grid or _calibrated_grid()
+    box = _number_box_in_cell(_grid_cell_rect(g, row, col), WIDE_NUM_BOX_REL)
+    return _ocr_cell_variants(runner, frame, box, [
+        f"{OCR_PREFIX}_stock_wide_{row}_{col}",
+        f"{OCR_PREFIX}_stock_wide_alt_{row}_{col}",
+        f"{OCR_PREFIX}_stock_wide_std_{row}_{col}",
+    ])
+
+
+def _read_rows(runner: Any, frame: Image.Image, rows: range,
+               grid: dict[str, Any] | None = None) -> list[str]:
     out: list[str] = []
     for row in rows:
         for col in range(GRID_COLS):
-            out.append(_ocr_stock_cell(runner, frame, row, col))
+            out.append(_ocr_stock_cell(runner, frame, row, col, grid=grid))
     return out
 
 
@@ -334,9 +456,9 @@ def _backpack_panel_structure(frame: Image.Image) -> dict[str, Any]:
         if height < 100 or width < 100:
             return {"ok": False, "close": False, "grid": False}
         gray = (arr[:, :, 0] * 299 + arr[:, :, 1] * 587 + arr[:, :, 2] * 114) // 1000
-        # 1) 关闭按钮 ×：面板左上角区域（参考坐标 BACKPACK_CLOSE 附近）存在高对比边缘/白字
-        cx0, cx1 = max(0, int(0.04 * width)), min(width, int(0.12 * width))
-        cy0, cy1 = max(0, int(0.055 * height)), min(height, int(0.12 * height))
+        # 1) 关闭按钮 ×：面板右上角区域（实机 ≈ (1094, 595)，0.78~0.94W × 0.16~0.26H）
+        cx0, cx1 = max(0, int(0.78 * width)), min(width, int(0.94 * width))
+        cy0, cy1 = max(0, int(0.16 * height)), min(height, int(0.26 * height))
         close_region = gray[cy0:cy1, cx0:cx1]
         close_ok = False
         if close_region.size:
@@ -647,51 +769,210 @@ def _swipe_up(engine: Any, runner: Any) -> bool:
     return False
 
 
-def _close_backpack(engine: Any, runner: Any, garden: Image.Image) -> bool:
-    gp._engine_click(engine, runner, BACKPACK_CLOSE)
-    gp._wait(runner, 0.7)
-    shot = gp._engine_screenshot(engine, runner)
-    if shot is not None:
-        frame = gp._normalize_frame(shot)
-        if gp._frame_delta(frame, garden) <= 14.0:
-            return True
-    device = getattr(runner, "device", None)
-    sender = getattr(device, "_input", None)
-    if callable(sender):
-        try:
-            sender("keyEvent", "2")
-        except Exception as exc:  # noqa: BLE001
-            if gp._is_stop_signal(exc):
-                raise
-    gp._wait(runner, 0.7)
+def _detect_close_button(frame: Image.Image) -> dict[str, Any] | None:
+    """在右上角搜索区域检测白色圆形 × 按钮中心（白色像素质心，面积守恒防误检）。"""
+    try:
+        import numpy as np
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        rgb = np.asarray(frame.convert("RGB")).astype(np.int32)
+        height, width = rgb.shape[:2]
+        rx0 = max(0, int(round(BACKPACK_CLOSE_SEARCH_RATIO[0] * width)))
+        ry0 = max(0, int(round(BACKPACK_CLOSE_SEARCH_RATIO[1] * height)))
+        rx1 = min(width, int(round(BACKPACK_CLOSE_SEARCH_RATIO[2] * width)))
+        ry1 = min(height, int(round(BACKPACK_CLOSE_SEARCH_RATIO[3] * height)))
+        region = rgb[ry0:ry1, rx0:rx1]
+        if region.size == 0:
+            return None
+        v = region.max(axis=2)
+        mn = region.min(axis=2)
+        sat = np.where(v > 0, (v - mn) * 255 // np.maximum(v, 1), 0)
+        mask = (v >= 200) & (sat <= 80)
+        count = int(mask.sum())
+        area = int(mask.size)
+        # × 是小面积白色图形：过少（无 ×）或过多（整片浅色底）都视为未命中
+        if count < 25 or count > area * 0.35:
+            return None
+        ys, xs = np.nonzero(mask)
+        cx = rx0 + int(round(float(xs.mean())))
+        cy = ry0 + int(round(float(ys.mean())))
+        return {"point": (cx, cy), "pixels": count}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def locate_backpack_close(frame: Any) -> dict[str, Any]:
+    """Gate 21N-fix3：定位背包弹窗右上角 × 按钮（区域内检测，回退 (1094, 595)）。"""
+    normalized = gp._normalize_frame(frame) if frame is not None else None
+    if normalized is not None:
+        hit = _detect_close_button(normalized)
+        if hit:
+            return {"point": hit["point"], "source": "detected",
+                    "pixels": hit.get("pixels", 0)}
+    point = (int(round(BACKPACK_CLOSE_RATIO[0] * REF_W)),
+             int(round(BACKPACK_CLOSE_RATIO[1] * REF_H)))
+    return {"point": point, "source": "fallback", "pixels": 0}
+
+
+def _star_foreground_confirmed(runner: Any) -> bool:
+    """确认鸿蒙星空独占前台（无法确认一律按否处理，绝不盲发系统 BACK）。"""
+    try:
+        from ..farm_core import farm as farm_mod
+        bundle = str(getattr(farm_mod, "STAR_BUNDLE", "") or "")
+    except Exception:  # noqa: BLE001
+        return False
+    if not bundle:
+        return False
+    for owner in (runner, getattr(runner, "device", None)):
+        getter = getattr(owner, "foreground_bundles", None)
+        if callable(getter):
+            try:
+                bundles = {str(item) for item in (getter() or ()) if item}
+            except Exception as exc:  # noqa: BLE001
+                if gp._is_stop_signal(exc):
+                    raise
+                return False
+            return bundles == {bundle}
+    return False
+
+
+def _backpack_closed(engine: Any, runner: Any, garden: Image.Image) -> bool:
+    """复检是否已退出背包面板：当前帧与花园净帧帧差 <= 14 视为已回到花园。"""
     shot = gp._engine_screenshot(engine, runner)
     if shot is None:
         return True
-    return gp._frame_delta(gp._normalize_frame(shot), garden) <= 14.0
+    frame = gp._normalize_frame(shot)
+    return gp._frame_delta(frame, garden) <= 14.0
+
+
+def _close_backpack(engine: Any, runner: Any, garden: Image.Image,
+                    panel: Image.Image | None = None) -> bool:
+    """Gate 21N-fix3：× 精准校准关闭 + 前台安全 BACK 兜底，杜绝带弹窗点地块。"""
+    close_point = (int(round(BACKPACK_CLOSE_RATIO[0] * REF_W)),
+                   int(round(BACKPACK_CLOSE_RATIO[1] * REF_H)))
+    close_source = "fallback"
+    if panel is not None:
+        hit = locate_backpack_close(panel)
+        close_point = tuple(int(v) for v in hit["point"])
+        close_source = str(hit.get("source") or "fallback")
+    gp._engine_click(engine, runner, close_point)
+    gp._wait(runner, BACKPACK_CLOSE_SETTLE_SECONDS)
+    if _backpack_closed(engine, runner, garden):
+        return True
+    if _star_foreground_confirmed(runner):
+        gp._log(
+            runner,
+            f"[背包] 点击 × {close_point}（{close_source}）后仍未退出面板，"
+            "已确认鸿蒙星空独占前台，补发 1 次系统 BACK 兜底。")
+        device = getattr(runner, "device", None)
+        sender = getattr(device, "_input", None)
+        if callable(sender):
+            try:
+                sender("keyEvent", "2")
+            except Exception as exc:  # noqa: BLE001
+                if gp._is_stop_signal(exc):
+                    raise
+        gp._wait(runner, BACKPACK_CLOSE_SETTLE_SECONDS)
+        if _backpack_closed(engine, runner, garden):
+            return True
+    else:
+        gp._log(
+            runner,
+            "[背包] 点击 × 后仍未退出面板，且无法确认鸿蒙星空独占前台，"
+            "跳过系统 BACK（不盲发）。")
+    return False
+
+
+def is_stock_plunge(prev: Any, new: Any) -> bool:
+    """Gate 21N-fix3：旧库存 >=50 且新值骤降超 80%（<20% 且 <50）→ 疑似截断误读。"""
+    try:
+        prev_i = int(prev)
+        new_i = int(new)
+    except (TypeError, ValueError):
+        return False
+    if prev_i < STOCK_PLUNGE_PREV_MIN:
+        return False
+    return new_i < prev_i * STOCK_PLUNGE_DROP_RATIO and new_i < STOCK_PLUNGE_PREV_MIN
+
+
+def _current_stock(code: str) -> int:
+    row = db.q1("SELECT stock_qty FROM crop_catalog WHERE crop_code = ?", (code,))
+    return int((row or {}).get("stock_qty") or 0)
+
+
+def _guard_stock_plunge(runner: Any, stocks: dict[str, int],
+                        crop_codes: list[str],
+                        cell_frames: dict[int, tuple[Any, int, int]]) -> dict[str, int]:
+    """Gate 21N-fix3：对疑似截断暴跌的读数扩宽 ROI 复读 1 次；仍异常则保留原值不覆写。"""
+    if not stocks:
+        return stocks
+    guarded: dict[str, int] = {}
+    for code, qty in stocks.items():
+        prev = _current_stock(code)
+        if not is_stock_plunge(prev, qty):
+            guarded[code] = int(qty)
+            continue
+        index = crop_codes.index(code) if code in crop_codes else -1
+        cell = cell_frames.get(index)
+        retry_qty: int | None = None
+        if cell is not None:
+            frame, row, col = cell
+            retry_text = _ocr_stock_cell_wide(runner, frame, row, col)
+            retry_qty = parse_stock_number(retry_text)
+        if retry_qty is not None and not is_stock_plunge(prev, retry_qty):
+            gp._log(
+                runner,
+                f"[背包] 库存 {code} 初读 {qty} 疑似截断（原 {prev}），"
+                f"扩宽 ROI 复读为 {retry_qty}，已采用复读值。")
+            guarded[code] = int(retry_qty)
+        else:
+            gp._log(
+                runner,
+                f"[背包] 库存疑似截断暴跌（{code}: {prev} → {qty}），复读仍异常，"
+                "保留原值不覆写（防误触发低库存保底接管）。")
+    return guarded
 
 
 def _collect_grid(engine: Any, runner: Any, frame: Image.Image,
-                  crop_codes: list[str]) -> dict[str, int]:
+                  crop_codes: list[str]) -> tuple[dict[str, int],
+                                                  list[dict[str, Any]],
+                                                  dict[int, tuple[Any, int, int]]]:
+    """Gate 21N-fix3：按校准/自动检测网格读 4×4 卡片数字，返回 (库存, 前4格诊断, 格帧映射)。"""
     total = min(len(crop_codes), MAX_SLOTS)
     if total <= 0:
-        return {}
+        return {}, [], {}
+    grid = locate_backpack_grid(frame)
     first_rows = min(VISIBLE_ROWS, (total + GRID_COLS - 1) // GRID_COLS)
-    texts = _read_rows(runner, frame, range(first_rows))
+    texts = _read_rows(runner, frame, range(first_rows), grid=grid)
     parsed = parse_stock_grid(texts, start_index=0)
+    cell_frames: dict[int, tuple[Any, int, int]] = {}
+    for index in range(len(texts)):
+        cell_frames[index] = (frame, index // GRID_COLS, index % GRID_COLS)
     if total > GRID_COLS * VISIBLE_ROWS:
         shot = gp._engine_screenshot(engine, runner)
         if shot is not None:
             next_frame = gp._normalize_frame(shot)
             more_rows = (total + GRID_COLS - 1) // GRID_COLS - VISIBLE_ROWS
             if more_rows > 0:
-                more_texts = _read_rows(runner, next_frame, range(more_rows))
+                more_texts = _read_rows(runner, next_frame, range(more_rows), grid=grid)
                 parsed.update(parse_stock_grid(
                     more_texts, start_index=GRID_COLS * VISIBLE_ROWS))
+                for off in range(len(more_texts)):
+                    idx = GRID_COLS * VISIBLE_ROWS + off
+                    cell_frames[idx] = (next_frame, off // GRID_COLS, off % GRID_COLS)
     stocks: dict[str, int] = {}
     for index, qty in parsed.items():
         if 0 <= index < len(crop_codes):
             stocks[crop_codes[index]] = qty
-    return stocks
+    raw_diag = [
+        {"index": i,
+         "box": list(_number_box_in_cell(
+             _grid_cell_rect(grid, i // GRID_COLS, i % GRID_COLS))),
+         "raw": str(text)}
+        for i, text in enumerate(texts[:4])
+    ]
+    return stocks, raw_diag, cell_frames
 
 
 # ================================================================ 4 小时顺路校准入口
@@ -798,29 +1079,14 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
                     "click_source": click_source,
                     "ocr_summary": inspect.get("texts") or [],
                     "white_ocr": inspect.get("white_texts") or []}
-        stocks: dict[str, int] = {}
+        # Gate 21N-fix3：超 16 格先上滑，再按校准/检测网格一次读全（含第二页）
         if len(crop_codes) > GRID_COLS * VISIBLE_ROWS:
-            if _swipe_up(engine, runner):
-                gp._wait(runner, 0.8)
-                shot_after = gp._engine_screenshot(engine, runner)
-                # 先读第一页，再读上滑后第二页（_collect_grid 内需保持同一帧顺序）
-                if shot_after is not None:
-                    # 回滚到第一屏逻辑：当前 panel 帧已足够读取前 16 格
-                    stocks = _collect_grid(engine, runner, panel, crop_codes[:16])
-                    next_frame = gp._normalize_frame(shot_after)
-                    more_rows = (min(len(crop_codes), MAX_SLOTS) - 16 + GRID_COLS - 1) // GRID_COLS
-                    extra_texts = _read_rows(runner, next_frame, range(more_rows))
-                    extra = parse_stock_grid(extra_texts, start_index=16)
-                    for index, qty in extra.items():
-                        if 0 <= index < len(crop_codes):
-                            stocks[crop_codes[index]] = qty
-                else:
-                    stocks = _collect_grid(engine, runner, panel, crop_codes)
-            else:
-                stocks = _collect_grid(engine, runner, panel, crop_codes)
-        else:
-            stocks = _collect_grid(engine, runner, panel, crop_codes)
-        returned = _close_backpack(engine, runner, garden)
+            _swipe_up(engine, runner)
+            gp._wait(runner, 0.8)
+        stocks, raw_diag, cell_frames = _collect_grid(engine, runner, panel, crop_codes)
+        # Gate 21N-fix3：疑似截断暴跌先扩宽复读，仍异常保留原值，绝不覆写
+        stocks = _guard_stock_plunge(runner, stocks, crop_codes, cell_frames)
+        returned = _close_backpack(engine, runner, garden, panel=panel)
         if not stocks:
             gp._log(runner, "[背包] 已打开背包但未解析到实时库存数字，本次跳过写回（不影响收种）。")
             return {"collected": False, "reason": "ocr_empty", "returned_home": returned}
@@ -832,6 +1098,15 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
             runner,
             f"[背包] 库存校准完成：更新 {len(stocks)} 种，跳过 {skipped} 格，"
             f"最大差值 {saved.get('max_diff', 0)}（{detail}）。")
+        # Gate 21N-fix3：跳过格数 > 3 时打印前 4 格卡片坐标与 OCR 原始摘要便于实机核验
+        if saved.get("skipped", 0) > 3 and raw_diag:
+            coord_detail = "；".join(
+                f"格{item['index'] + 1}@({item['box'][0]},{item['box'][1]}) OCR={item['raw']!r}"
+                for item in raw_diag[:4])
+            gp._log(
+                runner,
+                f"[背包] 跳过 {saved['skipped']} 格 > 3，"
+                f"前 4 格卡片坐标与 OCR 原始摘要：{coord_detail}。")
         if not returned:
             gp._log(runner, "[背包] 关闭背包后未能确认回到花园。")
         return {"collected": True, "returned_home": returned, "stocks": stocks,

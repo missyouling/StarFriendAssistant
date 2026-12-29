@@ -149,8 +149,8 @@ def _structured_panel_frame() -> Image.Image:
             draw.rectangle((x0, y0, x1, y1), fill=fill)
             draw.rectangle((x0 + 18, y0 + 18, x1 - 18, y0 + 52), fill=(220, 40, 90))
             draw.rectangle((x0 + 18, y1 - 46, x0 + 90, y1 - 14), fill=(20, 160, 70))
-    # 左上角关闭按钮 ×（白色交叉线）
-    cx, cy = 92, 212
+    # 右上角关闭按钮 ×（白色交叉线，实机 ≈ (1094, 595)）
+    cx, cy = 1094, 595
     draw.line((cx - 22, cy - 22, cx + 22, cy + 22), fill=(252, 252, 255), width=6)
     draw.line((cx - 22, cy + 22, cx + 22, cy - 22), fill=(252, 252, 255), width=6)
     return frame

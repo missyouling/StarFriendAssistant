@@ -495,7 +495,7 @@ def test_gate21n_backpack_panel_ocr_fallback_and_diagnostic_log(env, monkeypatch
                               log=logs3.append, wait=lambda seconds: None)
     engine3 = _FakeBackpackEngine(runner3, [panel, garden])
     monkeypatch.setattr(bp, "unlocked_crop_codes", lambda: ["C01"])
-    monkeypatch.setattr(bp, "_collect_grid", lambda *a, **k: {"C01": 42})
+    monkeypatch.setattr(bp, "_collect_grid", lambda *a, **k: ({"C01": 42}, [], {}))
     monkeypatch.setattr(bp, "_close_backpack", lambda *a, **k: True)
     ok = bp.collect_if_due(engine3, garden, now=NOW)
     assert ok is not None and ok["collected"] is True, logs3

@@ -132,7 +132,7 @@ def test_gate21n_fix_backpack_fallback_coordinate_and_click_retry(env, monkeypat
 
     # 首次点击后帧差 0（仍是花园帧）→ 判定点空，图标中心上移 35px 重试一次 → 打开面板成功
     monkeypatch.setattr(bp, "unlocked_crop_codes", lambda: ["C01"])
-    monkeypatch.setattr(bp, "_collect_grid", lambda *a, **k: {"C01": 42})
+    monkeypatch.setattr(bp, "_collect_grid", lambda *a, **k: ({"C01": 42}, [], {}))
     monkeypatch.setattr(bp, "_close_backpack", lambda *a, **k: True)
     engine = _Engine(runner, [garden, panel, panel, panel])
     result = bp.collect_if_due(engine, garden, now=NOW)
