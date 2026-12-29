@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageOps
@@ -23,7 +24,20 @@ from . import game_profile as gp
 
 REF_W, REF_H = gp.REF_W, gp.REF_H
 
-# 真机 1280×2832 参考坐标（花园主页底部：图鉴与好友之间的背包图标）
+# Gate 21N-fix：底栏「背包」入口自适应定位（花园主页最底端 图鉴 / 背包 / 好友）
+# 搜索区域归一化比例（x ∈ [0.50W, 0.95W], y ∈ [0.84H, 0.98H]）与兜底归一化中心 (0.75W, 0.90H)
+BACKPACK_BAR_REGION_RATIO = (0.50, 0.84, 0.95, 0.98)
+BACKPACK_FALLBACK_RATIO = (0.75, 0.90)
+BACKPACK_TEMPLATE_REF = (630.0, 1422.0)
+BACKPACK_TEMPLATE_THRESHOLD = 0.80
+BACKPACK_TEMPLATE_SCALES = (1.0, 0.95, 1.05, 0.9, 1.1)
+BACKPACK_TEMPLATE_ASSETS = ("orders/backpack.png", "farm/backpack.png", "backpack.png")
+# OCR 命中「背包」文字后，图标中心位于文字框上方约 2.4% 屏高（1280×2832 ≈ 68px）
+BACKPACK_OCR_ICON_OFFSET_RATIO = 0.024
+# 点击后与花园帧差 < 5.0 判定疑似点空：图标中心上移 35px 重试 1 次
+BACKPACK_CLICK_MIN_DELTA = 5.0
+BACKPACK_RETRY_UP_PX = 35
+# 兼容旧常量：仍保留参考坐标供覆盖/文档引用；实际点击走 locate_backpack_entry 自适应结果
 BACKPACK_BUTTON = (823, 2402)
 BACKPACK_TITLE_BOX = (380, 170, 900, 300)
 # Gate 21N：面板上方双标签区域（「我的花朵」/「拥有道具」），OCR 兜底确认面板已打开
@@ -44,6 +58,7 @@ NUM_BOX_REL = (0.52, 0.70, 0.97, 0.94)
 SWIPE_FROM = (640, 1960)
 SWIPE_TO = (640, 760)
 OCR_PREFIX = "bp"
+ASSET_ROOT = Path(__file__).resolve().parents[1] / "assets"
 # Gate 21M：例行 4 小时顺路校准；库存脏时距上次成功 ≥ 15 分钟顺路复核；失败 15 分钟内不重复
 BACKPACK_SYNC_INTERVAL_SECONDS = 4 * 3600
 BACKPACK_DIRTY_RETRY_SECONDS = 15 * 60
@@ -305,6 +320,196 @@ def _verify_backpack_panel(runner: Any, frame: Image.Image) -> bool:
     return bool(inspect_backpack_panel(runner, frame).get("open"))
 
 
+def _parse_ocr_tsv_lines(text: Any) -> list[dict[str, Any]]:
+    """把 tesseract tsv 输出解析成行列表（含并集框，坐标相对输入裁剪图）。"""
+    lines: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for raw in str(text or "").splitlines():
+        parts = raw.split("\t")
+        if len(parts) < 12 or parts[0] != "5":
+            continue
+        word = parts[11].strip()
+        if not word or word == "-1":
+            continue
+        try:
+            conf = float(parts[10])
+        except ValueError:
+            conf = 0.0
+        if conf < 0:
+            continue
+        key = (parts[2], parts[3], parts[4])
+        left, top = int(parts[6]), int(parts[7])
+        right, bottom = left + int(parts[8]), top + int(parts[9])
+        item = lines.setdefault(key, {"text": "", "box": [left, top, right, bottom]})
+        item["text"] += word
+        box = item["box"]
+        box[0], box[1] = min(box[0], left), min(box[1], top)
+        box[2], box[3] = max(box[2], right), max(box[3], bottom)
+    return list(lines.values())
+
+
+def _locate_backpack_template(frame: Any, region: tuple[int, int, int, int]) -> dict[str, Any] | None:
+    """在底栏搜索区域用背包图标样本做多尺度模板匹配，返回图标中心（1280×2832 坐标系）。"""
+    try:
+        import cv2
+        import numpy as np
+        from PIL import Image as _Image
+    except Exception:  # noqa: BLE001 - 缺少 cv2/numpy 时自动退回 OCR/兜底坐标
+        return None
+    asset = None
+    for rel in BACKPACK_TEMPLATE_ASSETS:
+        candidate = ASSET_ROOT / rel
+        try:
+            if candidate.is_file():
+                asset = candidate
+                break
+        except OSError:
+            continue
+    if asset is None:
+        return None
+    try:
+        with _Image.open(asset) as src:
+            tpl_rgb = np.asarray(src.convert("RGB"))
+    except Exception:  # noqa: BLE001 - 样本读取失败按未命中处理
+        return None
+    try:
+        small_w, small_h = (int(BACKPACK_TEMPLATE_REF[0]), int(BACKPACK_TEMPLATE_REF[1]))
+        small = frame.resize((small_w, small_h), _Image.BILINEAR)
+        small_arr = np.asarray(small.convert("RGB"))
+        sx = small_w / float(REF_W)
+        sy = small_h / float(REF_H)
+        rx0 = max(0, int(round(region[0] * sx)))
+        ry0 = max(0, int(round(region[1] * sy)))
+        rx1 = min(small_w, int(round(region[2] * sx)))
+        ry1 = min(small_h, int(round(region[3] * sy)))
+        roi = small_arr[ry0:ry1, rx0:rx1]
+        if roi.size == 0 or float(roi.std()) < 1.0:
+            return None
+        best_score = -1.0
+        best_box = None
+        for scale in BACKPACK_TEMPLATE_SCALES:
+            if scale == 1.0:
+                tpl = tpl_rgb
+            else:
+                tpl = cv2.resize(tpl_rgb, None, fx=scale, fy=scale,
+                                 interpolation=cv2.INTER_LINEAR)
+            th, tw = tpl.shape[:2]
+            if th > roi.shape[0] or tw > roi.shape[1]:
+                continue
+            scores = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+            if not np.isfinite(scores).any():
+                continue
+            _, score, _, (mx, my) = cv2.minMaxLoc(np.nan_to_num(scores, nan=-1.0))
+            score = float(score)
+            if not np.isfinite(score):
+                continue
+            if score > best_score:
+                best_score = score
+                best_box = (rx0 + mx, ry0 + my, rx0 + mx + tw, ry0 + my + th)
+        if best_box is None or best_score < BACKPACK_TEMPLATE_THRESHOLD:
+            return None
+        cx_small = (best_box[0] + best_box[2]) / 2.0
+        cy_small = (best_box[1] + best_box[3]) / 2.0
+        cx = int(round(cx_small * REF_W / float(small_w)))
+        cy = int(round(cy_small * REF_H / float(small_h)))
+        box = [
+            int(round(best_box[0] * REF_W / float(small_w))),
+            int(round(best_box[1] * REF_H / float(small_h))),
+            int(round(best_box[2] * REF_W / float(small_w))),
+            int(round(best_box[3] * REF_H / float(small_h))),
+        ]
+        return {"point": (max(0, min(REF_W - 1, cx)), max(0, min(REF_H - 1, cy))),
+                "score": round(best_score, 3), "box": box, "template": asset.name}
+    except Exception:  # noqa: BLE001 - 模板匹配异常自动降级
+        return None
+
+
+def _locate_backpack_ocr(runner: Any, frame: Any,
+                         region: tuple[int, int, int, int]) -> dict[str, Any] | None:
+    """底栏区域 OCR 找「背包」文字，换算文字上方图标中心坐标。"""
+    device = getattr(runner, "device", None)
+    recognize = getattr(device, "recognize", None)
+    if not callable(recognize):
+        return None
+    crop = frame.crop(region)
+    variants: list[tuple[str, Any]] = [("raw", crop)]
+    try:
+        from PIL import ImageOps
+        gray = ImageOps.autocontrast(crop.convert("L"), cutoff=1)
+        variants.append(("gray2x", gray.resize(
+            (max(1, crop.width * 2), max(1, crop.height * 2)),
+            Image.Resampling.BILINEAR).convert("RGB")))
+    except Exception:  # noqa: BLE001 - 变体生成失败只用原图
+        pass
+    offset = int(round(BACKPACK_OCR_ICON_OFFSET_RATIO * REF_H))
+    for variant_label, variant in variants:
+        scale_x = crop.width / float(max(1, variant.width))
+        scale_y = crop.height / float(max(1, variant.height))
+        for psm in ("6", "7"):
+            name = f"{OCR_PREFIX}_entry_ocr_{variant_label}_p{psm}"
+            try:
+                raw = recognize(variant, name, "chi_sim", psm, tsv=True)
+            except TypeError:
+                try:
+                    raw = recognize(variant, name, "chi_sim", psm)
+                except Exception as exc:  # noqa: BLE001
+                    if gp._is_stop_signal(exc):
+                        raise
+                    continue
+            except Exception as exc:  # noqa: BLE001 - OCR 异常按未命中继续
+                if gp._is_stop_signal(exc):
+                    raise
+                continue
+            for line in _parse_ocr_tsv_lines(raw):
+                text = str(line.get("text") or "").replace(" ", "")
+                if "背包" not in text:
+                    continue
+                left, top, right, _bottom = line["box"]
+                center_x = region[0] + ((left + right) / 2.0) * scale_x
+                text_top = region[1] + top * scale_y
+                icon_y = max(float(region[1]), text_top - offset)
+                point = (max(0, min(REF_W - 1, int(round(center_x)))),
+                         max(0, min(REF_H - 1, int(round(icon_y)))))
+                return {"point": point, "score": None,
+                        "box": [int(round(left * scale_x)) + region[0],
+                                int(round(top * scale_y)) + region[1],
+                                int(round(right * scale_x)) + region[0],
+                                int(round(_bottom * scale_y)) + region[1]],
+                        "ocr_text": text}
+    return None
+
+
+def locate_backpack_entry(runner: Any, frame: Any) -> dict[str, Any]:
+    """Gate 21N-fix：自适应定位底栏「背包」入口点击中心（图标中心）。
+
+    顺序：底栏区域模板匹配（已有背包图标样本）→ 底栏区域 OCR 找「背包」文字上方图标中心
+    → 归一化兜底坐标 (x=0.75W, y=0.90H)。返回点坐标均为 1280×2832 参考坐标系。
+    """
+    normalized = gp._normalize_frame(frame) if frame is not None else None
+    if normalized is not None:
+        w, h = normalized.size
+        region = (int(round(BACKPACK_BAR_REGION_RATIO[0] * w)),
+                  int(round(BACKPACK_BAR_REGION_RATIO[1] * h)),
+                  int(round(BACKPACK_BAR_REGION_RATIO[2] * w)),
+                  int(round(BACKPACK_BAR_REGION_RATIO[3] * h)))
+        template_hit = _locate_backpack_template(normalized, region)
+        if template_hit:
+            return {"found": True, "source": "template", "region": list(region),
+                    **template_hit}
+        ocr_hit = _locate_backpack_ocr(runner, normalized, region)
+        if ocr_hit:
+            return {"found": True, "source": "ocr", "region": list(region), **ocr_hit}
+    else:
+        w, h = REF_W, REF_H
+        region = (int(round(BACKPACK_BAR_REGION_RATIO[0] * w)),
+                  int(round(BACKPACK_BAR_REGION_RATIO[1] * h)),
+                  int(round(BACKPACK_BAR_REGION_RATIO[2] * w)),
+                  int(round(BACKPACK_BAR_REGION_RATIO[3] * h)))
+    fallback = (int(round(BACKPACK_FALLBACK_RATIO[0] * w)),
+                int(round(BACKPACK_FALLBACK_RATIO[1] * h)))
+    return {"found": False, "source": "fallback", "region": list(region),
+            "point": fallback, "score": None, "box": None}
+
+
 def _swipe_up(engine: Any, runner: Any) -> bool:
     swiper = getattr(engine, "_swipe", None)
     if callable(swiper):
@@ -420,12 +625,35 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
         crop_codes = unlocked_crop_codes()
         # 进入采集流程即记录一次尝试时间（失败 15 分钟内不重复打扰；成功再写 calibrated_at）
         _mark_attempt(uid, day=today, stamp=now_ts)
-        gp._engine_click(engine, runner, BACKPACK_BUTTON)
+        # Gate 21N-fix：先自适应定位底栏「背包」图标中心（模板匹配 → OCR → 归一化兜底）
+        entry = locate_backpack_entry(runner, garden)
+        click_point = tuple(entry.get("point") or (
+            int(round(BACKPACK_FALLBACK_RATIO[0] * REF_W)),
+            int(round(BACKPACK_FALLBACK_RATIO[1] * REF_H))))
+        click_source = str(entry.get("source") or "fallback")
+        gp._engine_click(engine, runner, click_point)
         gp._wait(runner, BACKPACK_SETTLE_SECONDS)
         shot = gp._engine_screenshot(engine, runner)
         if shot is None:
             return {"collected": False, "reason": "screenshot_unavailable"}
         panel = gp._normalize_frame(shot)
+        click_delta = gp._frame_delta(panel, garden)
+        if click_delta < BACKPACK_CLICK_MIN_DELTA:
+            # 点击后画面几乎无变化 → 疑似未点中底栏图标，上移 35px 微调重试 1 次
+            retry_point = (int(click_point[0]),
+                           max(0, int(click_point[1]) - BACKPACK_RETRY_UP_PX))
+            gp._log(
+                runner,
+                f"[背包] 点击入口 {click_point}（来源 {click_source}）后与花园帧差 "
+                f"{click_delta:.1f} < {BACKPACK_CLICK_MIN_DELTA:.1f}，疑似未点中，"
+                f"上移 {BACKPACK_RETRY_UP_PX}px 重试一次 {retry_point}。")
+            gp._engine_click(engine, runner, retry_point)
+            gp._wait(runner, BACKPACK_SETTLE_SECONDS)
+            retry_click_shot = gp._engine_screenshot(engine, runner)
+            if retry_click_shot is not None:
+                panel = gp._normalize_frame(retry_click_shot)
+                click_point = retry_point
+                click_delta = gp._frame_delta(panel, garden)
         inspect = inspect_backpack_panel(runner, panel)
         if not inspect.get("open"):
             # Gate 21N：首次截图未命中（动画未稳定/首帧抖动）再补等一次并复检
@@ -440,12 +668,14 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
                 f"{src}={text}" for src, text in (inspect.get("texts") or [])[:6]) or "无识别文本"
             gp._log(
                 runner,
-                f"[背包] 未识别到「我的背包」面板（入口点击坐标={BACKPACK_BUTTON}，"
+                f"[背包] 未识别到「我的背包」面板（入口点击坐标={click_point}，"
+                f"定位来源={click_source}，点击后帧差={click_delta:.1f}，"
                 f"点击后等待 {BACKPACK_SETTLE_SECONDS:.1f}s + 复检 {BACKPACK_SETTLE_RETRY_SECONDS:.1f}s，"
                 f"面板OCR摘要：{summary}，与花园帧差={delta:.1f}），"
                 "跳过本次库存同步（不影响收种）。")
             return {"collected": False, "reason": "panel_not_found",
-                    "click_point": list(BACKPACK_BUTTON),
+                    "click_point": list(click_point),
+                    "click_source": click_source,
                     "ocr_summary": inspect.get("texts") or []}
         stocks: dict[str, int] = {}
         if len(crop_codes) > GRID_COLS * VISIBLE_ROWS:

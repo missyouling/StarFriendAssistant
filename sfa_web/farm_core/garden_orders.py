@@ -1882,7 +1882,9 @@ class GardenOrders:
                 if prev_status == 'ready' and not matched_submitted:
                     dirty_reason = 'order_ready_to_cooldown'
                 elif (prev_status in ('refreshing', 'pending_crop')
-                      and prev_ready is not None):
+                      and prev_ready is not None and not matched_submitted):
+                    # Gate 21N-fix：本轮机器人刚成功提交过的槽位跳过人为介入判定，
+                    # 避免提交后回读新倒计时误报 order_time_jump 置脏
                     try:
                         if ready_at - int(prev_ready) > ORDER_TIME_JUMP_DIRTY_SECONDS:
                             dirty_reason = 'order_time_jump'

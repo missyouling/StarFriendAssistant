@@ -474,15 +474,17 @@ def test_gate21n_backpack_panel_ocr_fallback_and_diagnostic_log(env, monkeypatch
     engine = _FakeBackpackEngine(runner2, [panel, garden])
     result = bp.collect_if_due(engine, garden, now=NOW)
     assert result["collected"] is False and result["reason"] == "panel_not_found"
-    assert result["click_point"] == [823, 2402]
-    expected_click = tuple(gp.map_point(bp.BACKPACK_BUTTON, (gp.REF_W, gp.REF_H),
+    assert result["click_point"] == [960, 2549]
+    assert result["click_source"] == "fallback"
+    expected_click = tuple(gp.map_point((960, 2549), (gp.REF_W, gp.REF_H),
                                         gp.VIRTUAL_FRAME))
     assert engine.clicks == [expected_click], engine.clicks
     assert waits2 == [bp.BACKPACK_SETTLE_SECONDS, bp.BACKPACK_SETTLE_RETRY_SECONDS]
     assert bp.BACKPACK_SETTLE_SECONDS == 1.4
     joined = "\n".join(logs2)
     assert "未识别到「我的背包」面板" in joined
-    assert "入口点击坐标=(823, 2402)" in joined and "等待 1.4s" in joined
+    assert "入口点击坐标=(960, 2549)" in joined and "定位来源=fallback" in joined
+    assert "等待 1.4s" in joined
     assert "面板OCR摘要" in joined and "与花园帧差=" in joined
 
     # e) 「我的花朵」兜底命中时采集流程正常落库（4h 顺路校准不再连续跳过）
