@@ -75,7 +75,7 @@ def test_gate22a_db_v26_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 27
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 28
     tables = {row[0] for row in check.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"friend_collect_config", "friend_collect_daily", "friend_collect_logs"} <= tables
@@ -85,7 +85,10 @@ def test_gate22a_db_v26_migration_idempotent(env):
     assert "ix_friend_collect_daily_user_date" in indexes
     config_cols = {row[1] for row in check.execute("PRAGMA table_info(friend_collect_config)")}
     assert {"user_id", "enabled", "daily_cap", "allow_waiting_window", "priority_mode",
-            "max_visits_per_run", "scroll_speed", "click_interval_ms", "updated_at"} == config_cols
+            "max_visits_per_run", "scroll_speed", "click_interval_ms", "updated_at"} <= config_cols
+    # Gate 22A-v2 v28：新增模式/策略/手动目标/好友资料与广场分享列
+    assert {"mode_type", "auto_strategy", "manual_targets_json",
+            "record_friend_profile", "share_friend_to_plaza"} <= config_cols
     daily_cols = {row[1] for row in check.execute("PRAGMA table_info(friend_collect_daily)")}
     assert {"id", "user_id", "biz_date", "harvested_count", "visits_count",
             "last_run_at", "status"} == daily_cols
@@ -521,7 +524,8 @@ def test_gate22a_harvester_engine_full_flow_and_quota(env):
     log = data["logs"][0]
     assert log["friend_name"] == "抹嘴" and log["friend_star"] == 12
     assert log["harvested_count"] == 2 and log["status"] == "ok"
-    assert log["crops"] == ["mixed"]
+    # Gate 22A-v2：自动模式按策略优先花种归因（高星优先按生长时长最长花种轮流记入）
+    assert isinstance(log["crops"], list) and len(log["crops"]) == 2
     assert any("好友采集" in line for line in logs)
 
 
@@ -615,30 +619,39 @@ def test_gate22a_collect_api_auth_config_and_start_stop(client, monkeypatch):
 def test_gate22a_collect_page_and_assets_contract(client):
     uid = _insert_user("g22a-web@example.com")
     login = _client_as(client.app, uid)
-    html = login.get("/app/collect").text
-    js = (STATIC / "collect.js").read_text(encoding="utf-8")
+    # Gate 22A-v2：/app/collect 302 重定向至 /app/farm#collect，工作台已融合进自动种植页
+    raw = login.get("/app/collect", follow_redirects=False)
+    assert raw.status_code == 302
+    assert raw.headers.get("location") == "/app/farm#collect"
+    html = login.get("/app/farm").text
+    js = (STATIC / "farm.js").read_text(encoding="utf-8")
     css = (STATIC / "app.css").read_text(encoding="utf-8")
 
-    # 旧占位文案清除；侧边栏好友采集无 P2 标
-    for removed in ("P2 规划中", "好友采集即将开放", "placeholder-panel"):
+    # 旧占位文案清除；侧边栏好友采集入口已移除，添加好友保留 P2
+    for removed in ("P2 规划中", "好友采集即将开放", "placeholder-panel", 'href="/app/collect"'):
         assert removed not in html, f"仍残留旧好友采集占位 {removed}"
     assert "好友采集<span class=\"tag\">P2</span>" not in html
     assert "添加好友<span class=\"tag\">P2</span>" in html
 
     for marker in (
-        'id="collectToast"', 'id="collectPage"', 'id="collectBadge"',
-        'id="collectQuotaText"', 'id="collectVisitsText"', 'id="collectQuotaFill"',
-        'id="collectToggle"', 'id="collectTargets"',
-        'id="collectConfigCard"', 'id="collectModeSeg"',
-        'data-collect-mode="balanced"', 'data-collect-mode="high_star"',
-        'data-collect-mode="low_stock_only"', "常规巡采", "高星优先", "仅采低库存",
-        'id="collectEnabled"', 'id="collectAllowWindow"', 'id="collectDailyCap"',
-        'id="collectAdvanced"', "高级参数", 'id="collectMaxVisits"',
-        'id="collectScrollSpeed"', 'id="collectClickInterval"',
-        'id="collectLogsCard"', 'id="collectLogsBody"', 'id="collectPager"',
-        "好友采集", "今日已采", "低库存优先目标",
+        'id="collectSection"', 'id="collectSummary"', 'id="collectToggle"',
+        'id="collectEnabled"', 'id="collectKpiQuota"', 'id="collectKpiVisits"',
+        'id="collectKpiHarvested"', 'id="collectKpiKinds"', 'id="collectQuotaFill"',
+        'id="collectModeTypeSeg"', 'data-collect-mode-type="auto"',
+        'data-collect-mode-type="manual"', "自动模式", "手动模式",
+        'id="collectAutoStrategies"', 'data-collect-strategy="high_star"',
+        'data-collect-strategy="low_stock"', 'data-collect-strategy="long_cycle"',
+        'data-collect-strategy="fast_cap"', "高星优先", "库存优先", "高耗时优先", "极速满额",
+        "生效中", 'id="collectManualEditor"', 'id="collectManualCrop"',
+        'id="collectManualQty"', 'id="collectManualAdd"', 'id="collectManualList"',
+        'id="collectAdvanced"', "高级设置", 'id="collectAllowWindow"',
+        'id="collectRecordProfile"', 'id="collectSharePlaza"', 'id="collectDailyCap"',
+        'id="collectMaxVisits"', 'id="collectScrollSpeed"', 'id="collectClickInterval"',
+        'id="collectLogsFold"', 'id="collectLogsFoldLabel"', 'id="collectLogsBody"',
+        'id="collectPager"', "好友采集", "今日配额", "拜访好友", "采集花朵", "采集种类",
+        "查看今日采集流水",
     ):
-        assert marker in html, f"/app/collect 缺少标记 {marker}"
+        assert marker in html, f"/app/farm 缺少好友采集标记 {marker}"
     for forbidden in ("onclick=", "window.alert", "window.confirm", "window.prompt"):
         assert forbidden not in html
     assert "<h1" not in html
@@ -646,20 +659,20 @@ def test_gate22a_collect_page_and_assets_contract(client):
     for token in (
         "/api/v1/collect/status", "/api/v1/collect/config",
         "/api/v1/collect/start", "/api/v1/collect/stop", "/api/v1/collect/logs",
-        "showCollectToast", "collectToast", "已自动保存", "collect-stop",
-        "data-collect-mode", "renderStatus", "renderTargets", "renderLogs",
-        "loadStatus", "loadLogs", "commitConfig", "page_size",
-        "当前无低库存优先花种，按策略巡采", "今日尚无采集记录", "collectPager",
+        "showFarmToast", "已自动保存", "collect-stop",
+        "data-collect-mode-type", "data-collect-strategy", "renderCollectStatus",
+        "renderCollectLogs", "renderCollectManual", "loadCollectStatus", "loadCollectLogs",
+        "commitCollectConfig", "page_size", "今日尚无采集记录", "collectPager",
     ):
-        assert token in js, f"collect.js 缺少逻辑 {token}"
+        assert token in js, f"farm.js 缺少好友采集逻辑 {token}"
     for forbidden in ("window.confirm", "window.alert", "window.prompt"):
         assert forbidden not in js
 
-    section = css[css.index("Gate 22A · 好友采集工作台"):]
-    for token in (".collect-page", "max-width: 1120px", "gap: 16px", ".collect-toast",
-                  "position: sticky", ".collect-quota-bar", "height: 3px",
-                  ".collect-stop", "var(--accent-fill)", ".collect-target-chip",
-                  ".collect-seg-btn", ".collect-log-row", ".collect-pager",
-                  "border-color: var(--accent)", "outline: none", "box-shadow: none"):
-        assert token in section, f"Gate 22A CSS 缺少 {token}"
+    section = css[css.index("Gate 22A-v2 · 好友采集融合卡片"):]
+    for token in (".collect-merged-panel", ".collect-kpi-grid", "repeat(4, minmax(0, 1fr))",
+                  ".collect-kpi-card", ".collect-kpi-bar", "height: 3px",
+                  ".collect-strategy-card", "border-color: var(--accent)",
+                  ".collect-manual-editor", ".collect-logs-fold", "var(--accent-fill)",
+                  "outline: none", "box-shadow: none"):
+        assert token in section, f"Gate 22A-v2 CSS 缺少 {token}"
     assert "#" not in section and "rgb(" not in section and "rgba(" not in section

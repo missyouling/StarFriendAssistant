@@ -44,7 +44,6 @@
       {# Gate 14D：「服务状态」下方柔和分割线 #}
       <span class="rail-divider" role="presentation"></span>
       <a href="/app/farm" {% if active == 'farm' %}class="on" aria-current="page"{% endif %}>自动种植</a>
-      <a href="/app/collect" {% if active == 'collect' %}class="on" aria-current="page"{% endif %}>好友采集</a>
       <a href="/app/friends" {% if active == 'friends' %}class="on" aria-current="page"{% endif %}>添加好友<span class="tag">P2</span></a>
       <span class="rail-divider" role="presentation"></span>
       {% if user.role == 'admin' %}

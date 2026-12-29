@@ -737,6 +737,41 @@ def _has_identity(fields: dict[str, Any]) -> bool:
     return any(fields.get(key) is not None for key in INT_FIELDS)
 
 
+def capture_profile_card(engine: Any, runner: Any, garden_frame: Any) -> dict[str, Any] | None:
+    """Gate 22A-v2：在好友花园帧上点左上角头像 → OCR 好友资料卡 → 安全关闭。
+
+    garden_frame 可为 PIL.Image 或 RGB ndarray；返回解析出的字段 dict，
+    未识别到弹窗或身份字段为空时返回 None（绝不抛错阻塞采集）。
+    """
+    try:
+        if isinstance(garden_frame, Image.Image):
+            garden = _normalize_frame(garden_frame)
+        else:
+            try:
+                import numpy as np
+                arr = np.asarray(garden_frame)
+                if arr.ndim == 2:
+                    garden = _normalize_frame(Image.fromarray(arr).convert("RGB"))
+                else:
+                    garden = _normalize_frame(Image.fromarray(arr[:, :, :3].astype("uint8"),
+                                                              "RGB"))
+            except Exception:  # noqa: BLE001
+                return None
+        popup = _open_profile_popup(engine, runner, garden)
+        if popup is None:
+            return None
+        fields = _collect_fields(engine, runner, garden, popup)
+        _close_profile_popup(engine, runner, popup, garden)
+        if not _has_identity(fields):
+            return None
+        return fields
+    except Exception as exc:  # noqa: BLE001 - 资料卡采集失败不影响采花
+        if _is_stop_signal(exc):
+            raise
+        _log(runner, f"[好友资料] 资料卡采集失败（忽略）：{type(exc).__name__}: {exc}")
+        return None
+
+
 def _summary_text(view: dict[str, Any]) -> str:
     def fmt(value: Any, fallback: str = "—") -> str:
         return f"{int(value):,}" if isinstance(value, int) else fallback

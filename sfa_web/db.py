@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -514,7 +514,48 @@ CREATE TABLE IF NOT EXISTS friend_collect_config (
     max_visits_per_run   INTEGER NOT NULL DEFAULT 15,
     scroll_speed         INTEGER NOT NULL DEFAULT 600,
     click_interval_ms    INTEGER NOT NULL DEFAULT 250,
-    updated_at           TEXT    NOT NULL DEFAULT ''
+    updated_at           TEXT    NOT NULL DEFAULT '',
+    -- Gate 22A-v2 v28：手动/自动互斥模式、自动策略单选、手动目标清单、好友资料采集与广场分享
+    mode_type              TEXT    NOT NULL DEFAULT 'auto',
+    auto_strategy          TEXT    NOT NULL DEFAULT 'high_star',
+    manual_targets_json    TEXT    NOT NULL DEFAULT '[]',
+    record_friend_profile  INTEGER NOT NULL DEFAULT 0,
+    share_friend_to_plaza  INTEGER NOT NULL DEFAULT 0
+);
+-- Gate 22A-v2 v28：个人好友库（按 user_id + star_id 唯一，7 天节流刷新资料）
+CREATE TABLE IF NOT EXISTS user_friend_roster (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id          INTEGER NOT NULL,
+    star_id          TEXT    NOT NULL,
+    nickname         TEXT    NOT NULL DEFAULT '',
+    star_level       INTEGER,
+    planet_count     INTEGER,
+    flower_count     INTEGER,
+    energy_count     INTEGER,
+    badge_count      INTEGER,
+    last_profiled_at INTEGER NOT NULL DEFAULT 0,
+    last_visited_at  INTEGER NOT NULL DEFAULT 0,
+    visit_count      INTEGER NOT NULL DEFAULT 0,
+    total_harvested  INTEGER NOT NULL DEFAULT 0,
+    shared_to_plaza  INTEGER NOT NULL DEFAULT 0,
+    updated_at       INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(user_id, star_id)
+);
+CREATE INDEX IF NOT EXISTS ix_user_friend_roster_user
+    ON user_friend_roster(user_id, star_level DESC);
+-- Gate 22A-v2 v28：好友广场公开池（仅游戏内公开展示字段，供 Gate 22B 广场使用）
+CREATE TABLE IF NOT EXISTS plaza_friends (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    star_id             TEXT    NOT NULL UNIQUE,
+    nickname            TEXT    NOT NULL DEFAULT '',
+    star_level          INTEGER,
+    planet_count        INTEGER,
+    flower_count        INTEGER,
+    energy_count        INTEGER,
+    badge_count         INTEGER,
+    source              TEXT    NOT NULL DEFAULT 'friend_collect',
+    contributor_user_id INTEGER NOT NULL DEFAULT 0,
+    updated_at          INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS friend_collect_daily (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -900,6 +941,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if column not in profile_cols:
             conn.execute(f"ALTER TABLE user_game_profile ADD COLUMN {column} {ddl}")
             profile_cols.add(column)
+    # Gate 22A-v2 v28：好友采集配置扩展（手动/自动模式、自动策略、手动目标清单、好友资料采集与广场分享）
+    fc_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(friend_collect_config)").fetchall()
+    }
+    for column, ddl in (
+        ("mode_type", "TEXT NOT NULL DEFAULT 'auto'"),
+        ("auto_strategy", "TEXT NOT NULL DEFAULT 'high_star'"),
+        ("manual_targets_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("record_friend_profile", "INTEGER NOT NULL DEFAULT 0"),
+        ("share_friend_to_plaza", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in fc_cols:
+            conn.execute(f"ALTER TABLE friend_collect_config ADD COLUMN {column} {ddl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_user_friend_roster_user"
+        " ON user_friend_roster(user_id, star_level DESC)"
+    )
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

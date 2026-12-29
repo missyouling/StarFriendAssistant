@@ -1,4 +1,4 @@
-"""Gate 22A：好友采集配置 / 每日 200 朵配额台账 / 拜访流水服务层（DB v26）。"""
+"""Gate 22A：好友采集配置 / 每日 200 朵配额台账 / 拜访流水服务层（DB v26；Gate 22A-v2 起 DB v28）。"""
 from __future__ import annotations
 
 import json
@@ -17,6 +17,12 @@ DEFAULT_CONFIG = {
     "max_visits_per_run": 15,
     "scroll_speed": 600,
     "click_interval_ms": 250,
+    # Gate 22A-v2：手动 / 自动严格互斥；自动策略单选；手动目标清单；好友资料采集与广场分享
+    "mode_type": "auto",
+    "auto_strategy": "high_star",
+    "manual_targets": [],
+    "record_friend_profile": False,
+    "share_friend_to_plaza": False,
 }
 PRIORITY_MODES = ("balanced", "high_star", "low_stock_only")
 PRIORITY_LABELS = {
@@ -24,6 +30,18 @@ PRIORITY_LABELS = {
     "high_star": "高星优先",
     "low_stock_only": "仅采低库存",
 }
+# Gate 22A-v2：模式与自动策略（单选互斥）
+MODE_TYPES = ("auto", "manual")
+MODE_LABELS = {"auto": "自动模式", "manual": "手动模式"}
+AUTO_STRATEGIES = ("high_star", "low_stock", "long_cycle", "fast_cap")
+AUTO_STRATEGY_LABELS = {
+    "high_star": "高星优先",
+    "low_stock": "库存优先",
+    "long_cycle": "高耗时优先",
+    "fast_cap": "极速满额",
+}
+MANUAL_TARGET_MIN, MANUAL_TARGET_MAX = 1, 200
+MANUAL_TARGET_LIMIT = 15
 LOG_STATUSES = ("ok", "empty", "skipped", "error")
 EMPTY_VISIT_MISS_LIMIT = 5
 FRIEND_RESERVE_ACTIONS = ("auto", "friend_harvest")
@@ -98,6 +116,53 @@ def _int_range(value: Any, label: str, low: int, high: int) -> int:
     return number
 
 
+def _parse_manual_targets(value: Any) -> list[dict[str, Any]]:
+    """校验并归一化手动目标清单（单作物或多作物混合）。"""
+    if value is None:
+        return []
+    raw = value
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            raw = json.loads(text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("手动目标清单必须是 JSON 数组") from exc
+    if not isinstance(raw, list):
+        raise ValueError("手动目标清单必须是数组")
+    if len(raw) > MANUAL_TARGET_LIMIT:
+        raise ValueError(f"手动目标清单最多 {MANUAL_TARGET_LIMIT} 项")
+    catalog: dict[str, str] = {}
+    for row in db.q("SELECT crop_code, name FROM crop_catalog"):
+        catalog[str(row.get("crop_code") or "")] = str(row.get("name") or "")
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("手动目标项必须是对象")
+        code = str(item.get("crop_code") or "").strip()
+        if not code:
+            raise ValueError("手动目标缺少作物编码")
+        if code in seen:
+            raise ValueError(f"手动目标花种重复：{code}")
+        seen.add(code)
+        name = str(item.get("crop_name") or catalog.get(code) or code).strip()[:64]
+        qty = _int_range(item.get("target_qty"), "手动目标朵数",
+                         MANUAL_TARGET_MIN, MANUAL_TARGET_MAX)
+        out.append({"crop_code": code, "crop_name": name, "target_qty": qty})
+    return out
+
+
+def _manual_targets_from_row(row: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not row:
+        return []
+    try:
+        return _parse_manual_targets(row.get("manual_targets_json") or "[]")
+    except ValueError:
+        return []
+
+
 def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
     source = dict(DEFAULT_CONFIG)
     if row:
@@ -109,15 +174,29 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
             "max_visits_per_run": int(row.get("max_visits_per_run") or 15),
             "scroll_speed": int(row.get("scroll_speed") or 600),
             "click_interval_ms": int(row.get("click_interval_ms") or 250),
+            "mode_type": str(row.get("mode_type") or "auto"),
+            "auto_strategy": str(row.get("auto_strategy") or "high_star"),
+            "manual_targets": _manual_targets_from_row(row),
+            "record_friend_profile": bool(int(row.get("record_friend_profile") or 0)),
+            "share_friend_to_plaza": bool(int(row.get("share_friend_to_plaza") or 0)),
             "updated_at": str(row.get("updated_at") or ""),
         })
     if source.get("priority_mode") not in PRIORITY_MODES:
         source["priority_mode"] = "balanced"
+    if source.get("mode_type") not in MODE_TYPES:
+        source["mode_type"] = "auto"
+    if source.get("auto_strategy") not in AUTO_STRATEGIES:
+        source["auto_strategy"] = "high_star"
+    if not source.get("record_friend_profile"):
+        source["share_friend_to_plaza"] = False
     if "updated_at" not in source:
         source["updated_at"] = ""
     source["user_id"] = int(row["user_id"]) if row and row.get("user_id") else 0
     source["priority_label"] = PRIORITY_LABELS.get(
         str(source.get("priority_mode")), "常规巡采")
+    source["mode_type_label"] = MODE_LABELS.get(str(source.get("mode_type")), "自动模式")
+    source["auto_strategy_label"] = AUTO_STRATEGY_LABELS.get(
+        str(source.get("auto_strategy")), "高星优先")
     return source
 
 
@@ -129,7 +208,10 @@ def get_config(user_id: int, *, now: Any = None, ensure: bool = True) -> dict[st
         db.ex(
             "INSERT OR IGNORE INTO friend_collect_config(user_id, enabled, daily_cap,"
             " allow_waiting_window, priority_mode, max_visits_per_run, scroll_speed,"
-            " click_interval_ms, updated_at) VALUES (?, 1, 200, 1, 'balanced', 15, 600, 250, ?)",
+            " click_interval_ms, updated_at, mode_type, auto_strategy,"
+            " manual_targets_json, record_friend_profile, share_friend_to_plaza)"
+            " VALUES (?, 1, 200, 1, 'balanced', 15, 600, 250, ?, 'auto', 'high_star',"
+            " '[]', 0, 0)",
             (uid, stamp))
         row = db.q1("SELECT * FROM friend_collect_config WHERE user_id = ?", (uid,))
     config = _config_from_row(row)
@@ -143,7 +225,9 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
     if not isinstance(fields, dict):
         raise ValueError("好友采集配置必须是对象")
     allowed = {"enabled", "daily_cap", "allow_waiting_window", "priority_mode",
-               "max_visits_per_run", "scroll_speed", "click_interval_ms"}
+               "max_visits_per_run", "scroll_speed", "click_interval_ms",
+               "mode_type", "auto_strategy", "manual_targets",
+               "record_friend_profile", "share_friend_to_plaza"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"不支持的好友采集配置字段：{', '.join(sorted(unknown))}")
@@ -162,6 +246,27 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
         if mode not in PRIORITY_MODES:
             raise ValueError(f"巡采策略只能是 {' / '.join(PRIORITY_MODES)}")
         merged["priority_mode"] = mode
+    if "mode_type" in fields:
+        mode_type = str(fields["mode_type"] or "").strip().lower()
+        if mode_type not in MODE_TYPES:
+            raise ValueError(f"采集模式只能是 {' / '.join(MODE_TYPES)}")
+        merged["mode_type"] = mode_type
+    if "auto_strategy" in fields:
+        strategy = str(fields["auto_strategy"] or "").strip().lower()
+        if strategy not in AUTO_STRATEGIES:
+            raise ValueError(f"自动策略只能是 {' / '.join(AUTO_STRATEGIES)}")
+        merged["auto_strategy"] = strategy
+    if "manual_targets" in fields:
+        merged["manual_targets"] = _parse_manual_targets(fields["manual_targets"])
+    if "record_friend_profile" in fields:
+        merged["record_friend_profile"] = bool(
+            _flag(fields["record_friend_profile"], "采集同时记录好友信息开关"))
+    if "share_friend_to_plaza" in fields:
+        merged["share_friend_to_plaza"] = bool(
+            _flag(fields["share_friend_to_plaza"], "分享好友信息到好友广场开关"))
+    # 未开启「记录好友信息」时，分享广场必须同步关闭（严格联动）
+    if not merged.get("record_friend_profile"):
+        merged["share_friend_to_plaza"] = False
     if "max_visits_per_run" in fields:
         merged["max_visits_per_run"] = _int_range(
             fields["max_visits_per_run"], "单次最多拜访好友数", MAX_VISITS_MIN, MAX_VISITS_MAX)
@@ -175,11 +280,16 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
     db.ex(
         "UPDATE friend_collect_config SET enabled=?, daily_cap=?, allow_waiting_window=?,"
         " priority_mode=?, max_visits_per_run=?, scroll_speed=?, click_interval_ms=?,"
-        " updated_at=? WHERE user_id=?",
+        " updated_at=?, mode_type=?, auto_strategy=?, manual_targets_json=?,"
+        " record_friend_profile=?, share_friend_to_plaza=? WHERE user_id=?",
         (int(merged["enabled"]), int(merged["daily_cap"]),
          int(merged["allow_waiting_window"]), merged["priority_mode"],
          int(merged["max_visits_per_run"]), int(merged["scroll_speed"]),
-         int(merged["click_interval_ms"]), stamp, uid))
+         int(merged["click_interval_ms"]), stamp, merged["mode_type"],
+         merged["auto_strategy"],
+         json.dumps(merged.get("manual_targets") or [], ensure_ascii=False),
+         int(bool(merged.get("record_friend_profile"))),
+         int(bool(merged.get("share_friend_to_plaza"))), uid))
     return get_config(uid, now=now, ensure=False)
 
 
@@ -456,14 +566,82 @@ def probe_for_user(user_id: int, *, crops: list[dict[str, Any]] | None = None,
         return {"available": False, "remaining": remaining, "targets": [],
                 "reason": "no_targets", "daily_cap": int(daily.get("daily_cap") or 200)}
     targets = low_stock_targets(crops)
-    if config.get("priority_mode") == "low_stock_only" and not targets:
+    mode_type = str(config.get("mode_type") or "auto")
+    if mode_type == "manual":
+        pending = manual_remaining_targets(config.get("manual_targets") or [], uid, now=now)
+        if not pending:
+            return {"available": False, "remaining": remaining, "targets": [],
+                    "reason": "no_targets", "daily_cap": int(daily.get("daily_cap") or 200)}
+        return {"available": True, "remaining": remaining,
+                "targets": [item["crop_code"] for item in pending],
+                "target_details": pending,
+                "daily_cap": int(daily.get("daily_cap") or 200),
+                "mode_type": "manual"}
+    if (config.get("priority_mode") == "low_stock_only"
+            or config.get("auto_strategy") == "low_stock") and not targets:
         return {"available": False, "remaining": remaining, "targets": [],
                 "reason": "no_targets", "daily_cap": int(daily.get("daily_cap") or 200)}
     return {"available": True, "remaining": remaining,
             "targets": [item["crop_code"] for item in targets],
             "target_details": targets,
             "daily_cap": int(daily.get("daily_cap") or 200),
-            "priority_mode": config.get("priority_mode")}
+            "priority_mode": config.get("priority_mode"),
+            "mode_type": mode_type,
+            "auto_strategy": config.get("auto_strategy")}
+
+
+# ================================================================ 今日花种统计 / 手动目标进度
+def today_crop_counts(user_id: int, *, now: Any = None) -> dict[str, int]:
+    """今日各花种采集朵数（按流水 crops_json 统计；未知花种记入 mixed）。"""
+    uid = _require_user(user_id)
+    day = biz_date(now)
+    rows = db.q(
+        "SELECT crops_json, harvested_count FROM friend_collect_logs"
+        " WHERE user_id = ? AND biz_date = ?", (uid, day))
+    counts: dict[str, int] = {}
+    for row in rows:
+        try:
+            crops = json.loads(row.get("crops_json") or "[]")
+        except (TypeError, ValueError):
+            crops = []
+        named = [str(item).strip() for item in (crops if isinstance(crops, list) else [])
+                 if str(item or "").strip() and str(item).strip() != "mixed"]
+        if named:
+            for name in named:
+                counts[name] = counts.get(name, 0) + 1
+        else:
+            harvested = int(row.get("harvested_count") or 0)
+            if harvested > 0:
+                counts["mixed"] = counts.get("mixed", 0) + harvested
+    return counts
+
+
+def today_crop_stats(user_id: int, *, now: Any = None) -> dict[str, Any]:
+    """今日不重复花种数与明细（供 4 格 KPI「采集种类」与提示）。"""
+    counts = today_crop_counts(user_id, now=now)
+    named = {name: value for name, value in counts.items() if name != "mixed" and value > 0}
+    details = [{"name": name, "count": int(value)}
+               for name, value in sorted(named.items(), key=lambda kv: (-kv[1], kv[0]))]
+    if not details and int(counts.get("mixed") or 0) > 0:
+        details = [{"name": "混合花种", "count": int(counts["mixed"])}]
+    return {"today_crop_kinds": len(details), "today_crops": details}
+
+
+def manual_remaining_targets(targets: list[dict[str, Any]], user_id: int, *,
+                             now: Any = None) -> list[dict[str, Any]]:
+    """手动目标清单逐项比对今日已采朵数，返回未达标项（含 remaining）。"""
+    counts = today_crop_counts(user_id, now=now)
+    out: list[dict[str, Any]] = []
+    for item in targets or []:
+        name = str(item.get("crop_name") or item.get("crop_code") or "")
+        code = str(item.get("crop_code") or "")
+        target = int(item.get("target_qty") or 0)
+        done = int(counts.get(name, 0) or counts.get(code, 0) or 0)
+        remaining = max(0, target - done)
+        if remaining > 0:
+            out.append({"crop_code": code, "crop_name": name, "target_qty": target,
+                        "harvested": done, "remaining": remaining})
+    return out
 
 
 # ================================================================ API 聚合视图
@@ -488,15 +666,39 @@ def status(user_id: int, *, now: Any = None) -> dict[str, Any]:
     else:
         label = "空闲"
     targets = low_stock_targets()
+    crop_stats = today_crop_stats(uid, now=now)
+    try:
+        from . import friend_roster
+
+        roster_total = friend_roster.roster_count(uid)
+    except Exception:  # noqa: BLE001
+        roster_total = 0
+    harvested_today = int(daily.get("harvested_count") or 0)
+    visits_today = int(daily.get("visits_count") or 0)
+    cap = int(daily.get("daily_cap") or 200)
     return {
         "config": config,
         "daily": {**daily, "status_label": label},
         "quota": {
-            "harvested_count": int(daily.get("harvested_count") or 0),
-            "daily_cap": int(daily.get("daily_cap") or 200),
+            "harvested_count": harvested_today,
+            "daily_cap": cap,
             "remaining": int(daily.get("remaining") or 0),
-            "visits_count": int(daily.get("visits_count") or 0),
+            "visits_count": visits_today,
         },
+        # Gate 22A-v2：单行 4 格 KPI（今日配额 / 拜访好友 / 采集花朵 / 采集种类）
+        "today_harvested": harvested_today,
+        "daily_cap": cap,
+        "today_visits": visits_today,
+        "today_crop_kinds": int(crop_stats.get("today_crop_kinds") or 0),
+        "today_crops": crop_stats.get("today_crops") or [],
+        "roster_count": roster_total,
+        "mode_type": str(config.get("mode_type") or "auto"),
+        "mode_type_label": str(config.get("mode_type_label") or "自动模式"),
+        "auto_strategy": str(config.get("auto_strategy") or "high_star"),
+        "auto_strategy_label": str(config.get("auto_strategy_label") or "高星优先"),
+        "manual_targets": config.get("manual_targets") or [],
+        "record_friend_profile": bool(config.get("record_friend_profile")),
+        "share_friend_to_plaza": bool(config.get("share_friend_to_plaza")),
         "runtime": runtime,
         "device_busy": bool(device.get("busy")),
         "device": device,
@@ -505,6 +707,13 @@ def status(user_id: int, *, now: Any = None) -> dict[str, Any]:
         "priority_targets": targets,
         "priority_modes": [
             {"value": mode, "label": PRIORITY_LABELS[mode]} for mode in PRIORITY_MODES
+        ],
+        "mode_types": [
+            {"value": mode, "label": MODE_LABELS[mode]} for mode in MODE_TYPES
+        ],
+        "auto_strategies": [
+            {"value": strategy, "label": AUTO_STRATEGY_LABELS[strategy]}
+            for strategy in AUTO_STRATEGIES
         ],
         "server_time": _now_iso(now)[1],
     }

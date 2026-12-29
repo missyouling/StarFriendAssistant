@@ -162,8 +162,9 @@ def test_farm_page_merged_bar_and_toggle_switches(client, helpers):
                 "o-close-star", "o-slow-mode", "o-grid-beta", "o-cloud-vlm"):
         assert f'id="{cid}"' in body, f"种植页缺少开关 {cid}"
     # Gate 21I：批次进度对齐开关（9 项）；Gate 21L：单作物种植开关纳入策略卡（共 10 项 Toggle）
-    assert body.count('class="toggle"') == 10
-    assert body.count('class="toggle-track"') == 10
+    # Gate 22A-v2：好友采集融合卡片新增 4 项 Toggle（启用 / 等待窗穿插 / 记录好友信息 / 分享广场）→ 共 14 项
+    assert body.count('class="toggle"') == 14
+    assert body.count('class="toggle-track"') == 14
     assert 'class="opt-grid"' not in body and 'class="opt"' not in body
     assert 'style="margin-top' not in body
     # 锁屏密码与 OLED 烧屏提醒保留

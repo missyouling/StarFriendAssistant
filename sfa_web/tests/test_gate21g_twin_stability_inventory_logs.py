@@ -406,7 +406,7 @@ def test_gate21g_v22_to_v23_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 27
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 28
     crop_cols = [row[1] for row in check.execute("PRAGMA table_info(crop_catalog)")]
     assert "stock_qty" in crop_cols and "reserve_min_qty" in crop_cols
     policy_cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]

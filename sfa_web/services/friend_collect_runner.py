@@ -138,6 +138,9 @@ class _ServiceAdapter:
     def record_visit(self, user_id: int, **kwargs: Any) -> dict[str, Any]:
         return friend_collect.record_visit(user_id, **kwargs)
 
+    def today_crop_counts(self, user_id: int) -> dict[str, int]:
+        return friend_collect.today_crop_counts(user_id)
+
 
 def run_once(user_id: int, engine: Any, runner: Any, *,
              stop_event: threading.Event | None = None,
@@ -172,6 +175,8 @@ def run_once(user_id: int, engine: Any, runner: Any, *,
             "stop_reason": str(result.stop_reason),
             "crops": dict(result.crops or {}),
             "mode": mode,
+            "mode_type": str(config.get("mode_type") or "auto"),
+            "auto_strategy": str(config.get("auto_strategy") or "high_star"),
             "duration_sec": round(max(0.0, time.time() - started), 2),
         }
     except Exception as exc:  # noqa: BLE001 - 采集异常绝不影响主任务

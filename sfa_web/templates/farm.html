@@ -202,6 +202,185 @@
     </div>
   </section>
 
+  <section class="panel farm-block collect-merged-panel" id="collectSection" aria-labelledby="collectTitle">
+    <div class="panel-head collect-merged-head">
+      <h2 id="collectTitle">好友采集</h2>
+      <span class="hint collect-summary" id="collectSummary" role="status" aria-live="polite">正在读取好友采集状态…</span>
+      <span class="spacer"></span>
+      <span class="order-auto-label" id="collectAutoLabel">自动好友采集</span>
+      <label class="toggle" for="collectEnabled" title="关闭后不再自动穿插，也不可手动开始">
+        <input type="checkbox" id="collectEnabled" checked>
+        <span class="toggle-track"></span>
+      </label>
+      <button class="btn primary sm collect-action" id="collectToggle" type="button" disabled>开始采集</button>
+    </div>
+    <div class="panel-body collect-merged-body">
+      <div class="collect-kpi-grid" id="collectKpiGrid" role="list" aria-label="今日好友采集指标">
+        <div class="collect-kpi-card" role="listitem">
+          <span class="collect-kpi-label">今日配额</span>
+          <span class="collect-kpi-value mono" id="collectKpiQuota">0 / 200</span>
+          <span class="collect-quota-bar collect-kpi-bar" role="progressbar"
+                aria-label="今日采集配额进度" aria-valuemin="0" aria-valuemax="200"
+                aria-valuenow="0" id="collectKpiQuotaBar">
+            <span class="collect-quota-fill" id="collectQuotaFill"></span>
+          </span>
+        </div>
+        <div class="collect-kpi-card" role="listitem">
+          <span class="collect-kpi-label">拜访好友</span>
+          <span class="collect-kpi-value mono" id="collectKpiVisits">0 位</span>
+        </div>
+        <div class="collect-kpi-card" role="listitem">
+          <span class="collect-kpi-label">采集花朵</span>
+          <span class="collect-kpi-value mono" id="collectKpiHarvested">0 朵</span>
+        </div>
+        <div class="collect-kpi-card" role="listitem">
+          <span class="collect-kpi-label">采集种类</span>
+          <span class="collect-kpi-value mono" id="collectKpiKinds">0 种</span>
+          <span class="hint collect-kpi-hint" id="collectKpiKindsHint"></span>
+        </div>
+      </div>
+
+      <div class="collect-mode-area">
+        <div class="collect-mode-head">
+          <div class="collect-seg" id="collectModeTypeSeg" role="tablist" aria-label="采集模式">
+            <button class="collect-seg-btn on" type="button" role="tab" aria-selected="true"
+                    data-collect-mode-type="auto" id="collectModeAuto">自动模式</button>
+            <button class="collect-seg-btn" type="button" role="tab" aria-selected="false"
+                    data-collect-mode-type="manual" id="collectModeManual">手动模式</button>
+          </div>
+          <span class="hint collect-mode-hint" id="collectModeHint">自动策略单选生效，手动与自动严格互斥</span>
+        </div>
+
+        <div class="collect-strategy-grid" id="collectAutoStrategies" role="radiogroup"
+             aria-label="自动采集策略">
+          <button class="collect-strategy-card is-active" type="button" role="radio"
+                  aria-checked="true" data-collect-strategy="high_star" id="collectStrategyHighStar">
+            <span class="collect-strategy-top">
+              <span class="collect-strategy-name">高星优先</span>
+              <span class="collect-strategy-tag">生效中</span>
+            </span>
+            <span class="collect-strategy-desc">先拜访高星好友，优先采生长时间最长的花种</span>
+          </button>
+          <button class="collect-strategy-card" type="button" role="radio"
+                  aria-checked="false" data-collect-strategy="low_stock" id="collectStrategyLowStock">
+            <span class="collect-strategy-top">
+              <span class="collect-strategy-name">库存优先</span>
+              <span class="collect-strategy-tag">生效中</span>
+            </span>
+            <span class="collect-strategy-desc">优先采背包低于保底线或库存最低的花种</span>
+          </button>
+          <button class="collect-strategy-card" type="button" role="radio"
+                  aria-checked="false" data-collect-strategy="long_cycle" id="collectStrategyLongCycle">
+            <span class="collect-strategy-top">
+              <span class="collect-strategy-name">高耗时优先</span>
+              <span class="collect-strategy-tag">生效中</span>
+            </span>
+            <span class="collect-strategy-desc">优先采生长时间 ≥ 120 分钟的长周期花种</span>
+          </button>
+          <button class="collect-strategy-card" type="button" role="radio"
+                  aria-checked="false" data-collect-strategy="fast_cap" id="collectStrategyFastCap">
+            <span class="collect-strategy-top">
+              <span class="collect-strategy-name">极速满额</span>
+              <span class="collect-strategy-tag">生效中</span>
+            </span>
+            <span class="collect-strategy-desc">按好友列表顺序见剪刀即采，最快吃满每日上限</span>
+          </button>
+        </div>
+
+        <div class="collect-manual-editor" id="collectManualEditor" hidden>
+          <div class="collect-manual-add">
+            <label class="collect-field collect-manual-field" for="collectManualCrop">
+              <span class="collect-field-label">花种</span>
+              <select id="collectManualCrop">
+                <option value="">请选择已解锁花种</option>
+              </select>
+            </label>
+            <label class="collect-field collect-manual-field collect-manual-qty" for="collectManualQty">
+              <span class="collect-field-label">目标朵数</span>
+              <input type="number" id="collectManualQty" min="1" max="200" step="1" value="10" class="mono">
+            </label>
+            <button class="btn ghost sm" type="button" id="collectManualAdd">添加</button>
+          </div>
+          <div class="collect-manual-list" id="collectManualList" role="list" aria-label="手动采集目标清单">
+            <p class="hint collect-manual-empty" id="collectManualEmpty">尚未添加目标，可从上方选择花种并输入目标朵数。</p>
+          </div>
+        </div>
+      </div>
+
+      <details class="order-adv collect-adv-fold" id="collectAdvanced">
+        <summary>高级设置</summary>
+        <div class="collect-adv-body">
+          <div class="collect-adv-switches">
+            <div class="setting-row collect-switch-row">
+              <span class="setting-row-text">
+                <span class="setting-row-title">允许在自动种植等待窗自动穿插</span>
+                <span class="setting-row-desc">距下次种植唤醒大于 180 秒时执行，90 秒前安全退园</span>
+              </span>
+              <label class="toggle" for="collectAllowWindow">
+                <input type="checkbox" id="collectAllowWindow" checked>
+                <span class="toggle-track"></span>
+              </label>
+            </div>
+            <div class="setting-row collect-switch-row">
+              <span class="setting-row-text">
+                <span class="setting-row-title">采集同时记录好友信息</span>
+                <span class="setting-row-desc">拜访时顺手点击左上角记录好友 ID、花朵与能量，7 天内不重复</span>
+              </span>
+              <label class="toggle" for="collectRecordProfile">
+                <input type="checkbox" id="collectRecordProfile">
+                <span class="toggle-track"></span>
+              </label>
+            </div>
+            <div class="setting-row collect-switch-row" id="collectShareRow">
+              <span class="setting-row-text">
+                <span class="setting-row-title">分享好友信息到好友广场</span>
+                <span class="setting-row-desc">仅含游戏内公开展示字段；未开启上一项时不可用</span>
+              </span>
+              <label class="toggle" for="collectSharePlaza">
+                <input type="checkbox" id="collectSharePlaza" disabled>
+                <span class="toggle-track"></span>
+              </label>
+            </div>
+          </div>
+          <div class="form-grid collect-adv-grid">
+            <div class="field">
+              <label for="collectDailyCap">每日采集上限（1~200）</label>
+              <input type="number" id="collectDailyCap" min="1" max="200" step="1" value="200" class="mono">
+            </div>
+            <div class="field">
+              <label for="collectMaxVisits">单次最多拜访好友数</label>
+              <input type="number" id="collectMaxVisits" min="1" max="100" step="1" value="15" class="mono">
+            </div>
+            <div class="field">
+              <label for="collectScrollSpeed">列表滑动速度</label>
+              <input type="number" id="collectScrollSpeed" min="100" max="2000" step="50" value="600" class="mono">
+            </div>
+            <div class="field">
+              <label for="collectClickInterval">点击间隔（毫秒）</label>
+              <input type="number" id="collectClickInterval" min="50" max="3000" step="50" value="250" class="mono">
+            </div>
+          </div>
+          <details class="collect-logs-fold" id="collectLogsFold">
+            <summary id="collectLogsFoldLabel">查看今日采集流水（共 0 条）</summary>
+            <div class="collect-logs-body">
+              <div class="collect-logs-head" aria-hidden="true">
+                <span>时间</span><span>好友名称</span><span>收获朵数</span><span>耗时</span><span>状态</span>
+              </div>
+              <div class="collect-logs" id="collectLogsBody" role="list">
+                <p class="hint collect-logs-empty">正在读取今日采集流水…</p>
+              </div>
+              <div class="collect-pager" id="collectPager" hidden>
+                <button class="btn ghost sm" type="button" id="collectPagePrev">上一页</button>
+                <span class="hint" id="collectPageInfo">1 / 1</span>
+                <button class="btn ghost sm" type="button" id="collectPageNext">下一页</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </details>
+    </div>
+  </section>
+
   <section class="panel farm-block accordion-card" id="farmOptionsCard">
     <div class="panel-head accordion-head">
       <button class="accordion-toggle" type="button" id="optionsAccordionToggle"
@@ -303,5 +482,5 @@
 {% endblock %}
 
 {% block script %}
-<script src="/static/farm.js?v={{ asset_ver }}-21l"></script>
+<script src="/static/farm.js?v={{ asset_ver }}-22av2"></script>
 {% endblock %}

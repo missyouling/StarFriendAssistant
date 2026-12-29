@@ -25,6 +25,12 @@ class CollectConfigPatch(BaseModel):
     max_visits_per_run: Any = None
     scroll_speed: Any = None
     click_interval_ms: Any = None
+    # Gate 22A-v2：手动/自动互斥模式、自动策略单选、手动目标清单、好友资料采集与广场分享
+    mode_type: Any = None
+    auto_strategy: Any = None
+    manual_targets: Any = None
+    record_friend_profile: Any = None
+    share_friend_to_plaza: Any = None
 
 
 def _tasks(request: Request):
