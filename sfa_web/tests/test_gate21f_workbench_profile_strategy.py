@@ -83,12 +83,13 @@ def test_v21_to_v22_migration_idempotent_and_profile_isolation(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 26
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 27
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")]
     assert cols == ["user_id", "game_nickname", "star_id", "explored_days", "points",
                     "planets_count", "total_flowers", "badges_count", "total_energy",
                     "active_badge", "collected_day", "updated_at", "share_to_plaza",
-                    "backpack_synced_date"]
+                    "backpack_synced_date", "stock_dirty", "stock_dirty_reason",
+                    "profile_synced_at", "backpack_synced_at", "backpack_attempt_at"]
     check.close()
 
     empty = gp.get_profile(u1, now=NOW)
@@ -274,7 +275,7 @@ def test_gate21f_collect_if_due_daily_dedupe_and_refresh(env):
     calls_before = len(device.calls)
     clicks_before = len(engine.clicks)
     second = gp.collect_if_due(engine, garden, now=NOW + 600)
-    assert second == {"skipped": True, "reason": "collected_today"}
+    assert second.get("skipped") is True and second.get("reason") == "synced_recently"
     assert len(device.calls) == calls_before
     assert len(engine.clicks) == clicks_before
 
@@ -363,7 +364,7 @@ def test_gate21f_blueprint_engine_hook_isolates_and_logs(env):
     )
     # 正常采集：输出 [个人资料] 日志
     be.BlueprintEngine._collect_game_profile_once(hook, garden, NOW)
-    assert any("今日首次同步完成" in line for line in logs)
+    assert any("顺路同步完成" in line for line in logs)
     assert gp.get_profile(uid, now=NOW)["has_data"] is True
 
     # 服务层普通异常被吞掉，仅记录不影响收种
@@ -386,7 +387,7 @@ def test_gate21f_blueprint_engine_hook_isolates_and_logs(env):
     # 源码接线顺序：先采集个人资料，再规划策略
     source = (WEB / "farm_core" / "blueprint_engine.py").read_text(encoding="utf-8")
     assert source.index("self._collect_game_profile_once(image, now)") < \
-        source.index("self._plan_strategy_for_rows(rows, now)")
+        source.index("self._plan_strategy_for_rows(rows, now, image=image)")
 
 
 # ================================================================ 4) 3 套系统推荐方案
@@ -419,7 +420,7 @@ def test_gate21f_recommended_plans_nonzero_when_no_empty_plots():
     plans = ps.generate_recommended_plans(
         crops, plots, {"planets_count": 6}, {"mode": "single_crop"}, now_dt)
     assert [plan.key for plan in plans] == ["fast_leveling", "day_night", "long_cycle"]
-    assert [plan.title for plan in plans] == ["极速升阶最优解", "昼夜平衡方案", "长效省电冲高阶"]
+    assert [plan.title for plan in plans] == ["极速升阶", "昼夜平衡", "长效省电"]
     for plan in plans:
         assert plan.unlocked_plots == 20
         assert plan.primary_crop_name in {"黄色向日葵", "粉色筑梦花", "霞汐水晶莲"}
@@ -615,8 +616,10 @@ def test_gate21f_web_workbench_contract(client):
         "data-copy-star-id", "strategy-plan-card",
     ):
         assert token in js, f"farm.js 缺少 Gate 21F 逻辑 {token}"
-    for removed_token in ("refreshGameProfile", "data-save-progress", "最近同步"):
+    for removed_token in ("refreshGameProfile", "data-save-progress"):
         assert removed_token not in js, f"farm.js 不应再包含 {removed_token}"
+    # Gate 21M：徽标改为展示精确最近同步时间
+    assert "最近同步" in js and "sync_label" in js
     for forbidden in ("window.confirm", "window.alert", "window.prompt",
                       "prompt(", "confirm(", "alert("):
         assert forbidden not in js, f"farm.js 不得使用原生弹窗：{forbidden}"

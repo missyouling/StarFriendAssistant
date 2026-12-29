@@ -43,7 +43,7 @@ def test_gate21i_farm_page_reorganized_and_copy_slimmed(client):
     assert 'id="orderAdvanced"' in html
     assert 'id="strategyAdvanced"' not in html
     for marker in ('id="f-crop"', 'id="f-minutes"', 'id="f-interval"', 'id="f-scroll"',
-                   'id="strategyCard"', 'id="seed-state"'):
+                   'id="strategyCard"'):
         assert marker in html, f"自动种植页缺少 {marker}"
     assert html.index('id="f-interval"') > html.index('id="orderTwinCard"')
     # 版面三层：顶部启停+个人资料 → 数字孪生+花园订单 → 种植策略

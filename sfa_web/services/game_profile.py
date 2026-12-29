@@ -55,6 +55,32 @@ _BADGE_NOISE = ("佩戴中", "恒久的力量", "个人资料", "星空专属", 
 _NICK_NOISE = ("个人资料", "星空专属", "佩戴中", "我的花园", "积分")
 
 
+# Gate 21M：个人资料由每日 1 次改为每 4 小时顺路同步一次（在园内完成，不单独唤醒手机）
+PROFILE_SYNC_INTERVAL_SECONDS = 4 * 3600
+_GAME_TZ = timezone(timedelta(hours=8))
+
+
+def _sync_label(stamp: Any, *, now: Any = None) -> str:
+    """把最近同步时间戳格式化为 MM-DD HH:MM（跨年用 YYYY-MM-DD HH:MM）。"""
+    try:
+        ts = int(stamp or 0)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    if isinstance(now, int | float) and not isinstance(now, bool):
+        now_ts = float(now)
+    elif isinstance(now, datetime):
+        now_ts = now.timestamp()
+    else:
+        now_ts = time.time()
+    moment = datetime.fromtimestamp(ts, _GAME_TZ)
+    current = datetime.fromtimestamp(now_ts, _GAME_TZ)
+    if moment.year == current.year:
+        return moment.strftime("%m-%d %H:%M")
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
 # ================================================================ 纯解析函数（离线单测）
 def _clean_num(text: str) -> str:
     return str(text or "").replace(",", "").replace("，", "").replace(" ", "")
@@ -219,7 +245,8 @@ def _empty_profile(user_id: int) -> dict[str, Any]:
     out: dict[str, Any] = {"user_id": int(user_id)}
     for key in PROFILE_FIELDS:
         out[key] = "" if key in TEXT_FIELDS else None
-    out.update({"collected_day": "", "updated_at": 0, "share_to_plaza": False})
+    out.update({"collected_day": "", "updated_at": 0, "share_to_plaza": False,
+                "profile_synced_at": 0, "sync_label": ""})
     return out
 
 
@@ -231,7 +258,8 @@ def _has_data(row: dict[str, Any] | None) -> bool:
     return any(row.get(key) is not None for key in INT_FIELDS)
 
 
-def _view(row: dict[str, Any] | None, user_id: int, today: str) -> dict[str, Any]:
+def _view(row: dict[str, Any] | None, user_id: int, today: str,
+          *, now: Any = None) -> dict[str, Any]:
     out = _empty_profile(user_id)
     if row:
         for key in PROFILE_FIELDS:
@@ -243,6 +271,11 @@ def _view(row: dict[str, Any] | None, user_id: int, today: str) -> dict[str, Any
         out["collected_day"] = str(row.get("collected_day") or "")
         out["updated_at"] = int(row.get("updated_at") or 0)
         out["share_to_plaza"] = bool(int(row.get("share_to_plaza") or 0))
+        synced_at = int(row.get("profile_synced_at") or 0)
+        if synced_at <= 0 and _has_data(row) and row.get("collected_day"):
+            synced_at = int(row.get("updated_at") or 0)
+        out["profile_synced_at"] = synced_at
+        out["sync_label"] = _sync_label(synced_at, now=now)
     has = _has_data(row)
     collected_day = out["collected_day"]
     collected_today = bool(has and collected_day == today)
@@ -268,7 +301,7 @@ def _view(row: dict[str, Any] | None, user_id: int, today: str) -> dict[str, Any
 def get_profile(user_id: int, *, now: Any = None) -> dict[str, Any]:
     uid = _require_user(user_id)
     row = db.q1("SELECT * FROM user_game_profile WHERE user_id = ?", (uid,))
-    return _view(row, uid, game_day(now))
+    return _view(row, uid, game_day(now), now=now)
 
 
 def request_refresh(user_id: int, *, now: Any = None) -> dict[str, Any]:
@@ -332,15 +365,12 @@ def save_profile(user_id: int, fields: dict[str, Any], *, day: str,
         for key in PROFILE_FIELDS:
             existing[key] = row.get(key)
     merged: dict[str, Any] = {}
-    changed = False
     for key in PROFILE_FIELDS:
         incoming = fields.get(key)
         if key in TEXT_FIELDS:
             value = str(incoming or "").strip()
             if value:
                 merged[key] = value
-                if value != str(existing.get(key) or ""):
-                    changed = True
             else:
                 merged[key] = str(existing.get(key) or "") if row else ""
         else:
@@ -353,8 +383,6 @@ def save_profile(user_id: int, fields: dict[str, Any], *, day: str,
                     value_int = None
             if value_int is not None:
                 merged[key] = value_int
-                if value_int != existing.get(key):
-                    changed = True
             else:
                 merged[key] = existing.get(key) if row else None
     stamp = db.now() if now is None else int(now)
@@ -362,21 +390,22 @@ def save_profile(user_id: int, fields: dict[str, Any], *, day: str,
         db.ex(
             "INSERT INTO user_game_profile(user_id, game_nickname, star_id, explored_days,"
             " points, planets_count, total_flowers, badges_count, total_energy,"
-            " active_badge, collected_day, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " active_badge, collected_day, updated_at, profile_synced_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (uid, merged["game_nickname"], merged["star_id"], merged["explored_days"],
              merged["points"], merged["planets_count"], merged["total_flowers"],
              merged["badges_count"], merged["total_energy"], merged["active_badge"],
-             day, stamp))
-    elif changed or str((row or {}).get("collected_day") or "") != day:
+             day, stamp, stamp))
+    else:
         db.ex(
             "UPDATE user_game_profile SET game_nickname=?, star_id=?, explored_days=?,"
             " points=?, planets_count=?, total_flowers=?, badges_count=?, total_energy=?,"
-            " active_badge=?, collected_day=?, updated_at=? WHERE user_id=?",
+            " active_badge=?, collected_day=?, updated_at=?, profile_synced_at=?"
+            " WHERE user_id=?",
             (merged["game_nickname"], merged["star_id"], merged["explored_days"],
              merged["points"], merged["planets_count"], merged["total_flowers"],
              merged["badges_count"], merged["total_energy"], merged["active_badge"],
-             day, stamp, uid))
+             day, stamp, stamp, uid))
     return get_profile(uid, now=stamp)
 
 
@@ -723,6 +752,16 @@ def _summary_text(view: dict[str, Any]) -> str:
     return " · ".join(parts) + " · " + metrics
 
 
+def _now_timestamp(now: Any = None) -> int:
+    if isinstance(now, bool):
+        return int(time.time())
+    if isinstance(now, int | float):
+        return int(now)
+    if isinstance(now, datetime):
+        return int(now.timestamp())
+    return int(time.time())
+
+
 def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any] | None:
     """每日首次进园自动采集入口（异常隔离，停用信号原样上抛）。
 
@@ -741,8 +780,16 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any
         return None
     today = game_day(now)
     row = db.q1("SELECT * FROM user_game_profile WHERE user_id = ?", (uid,))
-    if row is not None and str(row.get("collected_day") or "") == today and _has_data(row):
-        return {"skipped": True, "reason": "collected_today"}
+    now_ts = _now_timestamp(now)
+    if row is not None and _has_data(row):
+        last_sync = int(row.get("profile_synced_at") or 0)
+        if last_sync <= 0 and str(row.get("collected_day") or ""):
+            last_sync = int(row.get("updated_at") or 0)
+        refresh_pending = str(row.get("collected_day") or "") == ""
+        if (last_sync > 0 and not refresh_pending
+                and now_ts - last_sync < PROFILE_SYNC_INTERVAL_SECONDS):
+            return {"skipped": True, "reason": "synced_recently",
+                    "last_synced_at": last_sync}
 
     try:
         garden = _normalize_frame(image)
@@ -758,7 +805,7 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any
             _log(runner, "[个人资料] OCR 未解析到有效字段，下次进园将重试（不影响收种）。")
             return {"collected": False, "reason": "ocr_empty", "fields": fields}
         saved = save_profile(uid, fields, day=today, now=now)
-        _log(runner, f"[个人资料] 每日首次采集完成：{_summary_text(saved)}")
+        _log(runner, f"[个人资料] 顺路同步完成（每 4 小时）：{_summary_text(saved)}")
         return {"collected": True, "returned_home": returned, "fields": saved,
                 "summary": _summary_text(saved)}
     except Exception as exc:  # noqa: BLE001 - 任何识别/流程失败都不影响主收种

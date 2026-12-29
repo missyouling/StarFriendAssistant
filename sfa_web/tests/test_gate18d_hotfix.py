@@ -214,7 +214,8 @@ def test_global_crop_seed_sample_is_explicit_option_and_resolves(env, client, he
 def test_farm_js_badge_and_save_follow_effective_crop():
     js = _static("farm.js")
     assert "function effectiveCropName(v)" in js
-    assert "$('seed-state').textContent = effectiveCropName(v) || '请选择作物';" in js
+    # Gate 21M：推荐方案小标题行精简，移除右侧作物徽标 seed-state
+    assert 'id="seed-state"' not in js and "$('seed-state')" not in js
     # Gate 19B：彻底移除「自定义作物」选项与隐藏 custom_name，提交时恒为空串
     assert "custom_name: ''," in js
     assert "custom_label" not in js and "customLabel" not in js

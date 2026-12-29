@@ -632,15 +632,40 @@ class FriendHarvester:
         self.crops["mixed"] = self.crops.get("mixed", 0) + harvested
         detail = f"点击剪刀 {harvested} 次（发现 {len(targets)} 处可采）" if targets else "未发现可采剪刀"
         self.say(f"[好友采集] 拜访「{friend_name}」：{detail}。")
+        recorded = None
         if self.service is not None:
             try:
-                self.service.record_visit(
+                recorded = self.service.record_visit(
                     self.user_id, friend_name=friend_name, friend_star=friends_star,
                     harvested=harvested, crops=["mixed"] if harvested else [],
                     duration_sec=round(max(0.0, self.clock() - started), 2),
                     status=status, note=note)
             except Exception as exc:  # noqa: BLE001
                 self.say(f"[好友采集] 写入拜访流水失败（忽略）：{type(exc).__name__}: {exc}")
+        # Gate 21M：好友采集入库——识别到花种则原子增加 stock_qty，否则置位库存待校准
+        applied = harvested
+        if isinstance(recorded, dict) and recorded.get("harvested") is not None:
+            try:
+                applied = max(0, int(recorded.get("harvested") or 0))
+            except (TypeError, ValueError):
+                applied = harvested
+        if applied > 0:
+            known_codes = [code for code in self.crops
+                           if code and code != "mixed" and str(code).upper().startswith("C")]
+            try:
+                from ..services import digital_twin
+
+                if len(known_codes) == 1:
+                    outcome = digital_twin.apply_friend_harvest(
+                        self.user_id, applied, known_codes[0])
+                    if outcome.get("added"):
+                        self.say(f"[好友采集] 实时库存已累加 {known_codes[0]} +{applied}。")
+                else:
+                    outcome = digital_twin.apply_friend_harvest(self.user_id, applied)
+                    if outcome.get("stock_dirty"):
+                        self.say("[好友采集] 本次仅知朵数未知花种，已标记库存待校准。")
+            except Exception as exc:  # noqa: BLE001 - 库存回写失败不影响采集
+                self.say(f"[好友采集] 实时库存回写失败（忽略）：{type(exc).__name__}: {exc}")
         # 返回好友列表
         self._back()
         self._wait(0.6)

@@ -154,7 +154,7 @@ def test_gate21j_farm_page_apple_full_width_layout_and_button_semantics(client):
     for token in ("profile-band", "profile-id-col", "profile-meta-line", "profile-meta-item",
                   "/api/v1/avatar/", "profile-avatar-img"):
         assert token in js, f"farm.js 缺少资料信息带标记 {token}"
-    assert "profile-chips" not in js and "最近同步" not in js
+    assert "profile-chips" not in js and "sync_label" in js
     assert ".farm-j .profile-band" in css and ".farm-j .profile-metrics" in css
     assert ".farm-j .profile-metric" in css and "background: transparent" in css
     assert "border-left: 1px solid var(--divider-subtle)" in css

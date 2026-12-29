@@ -151,7 +151,7 @@ def test_gate21l_backpack_daily_collect_writes_stock_and_dedupes(env):
     calls_before = len(device.calls)
     clicks_before = len(engine.clicks)
     second = bp.collect_if_due(engine, garden, now=NOW + 600)
-    assert second == {"skipped": True, "reason": "backpack_collected_today"}
+    assert second.get("skipped") is True and second.get("reason") == "backpack_not_due"
     assert len(device.calls) == calls_before
     assert len(engine.clicks) == clicks_before
 
@@ -249,7 +249,7 @@ def test_gate21l_reserve_override_enters_and_restores_original_policy(env):
     assert restored_state["reserve_override"]["active"] is False
     assert restored_state["effective_mode"] == "fast_leveling"
     assert restored_state["active_strategy"]["reserve_active"] is False
-    assert restored_state["active_strategy"]["display"].startswith("极速升阶最优解")
+    assert restored_state["active_strategy"]["display"].startswith("极速升阶")
 
 
 def test_gate21l_reserve_override_ignores_friend_harvest_only_target(env):
@@ -270,7 +270,7 @@ def test_gate21l_policy_api_exposes_active_strategy_and_reserve_override(client)
     body = login.get("/api/v1/twin/policy").json()
     assert body["ok"] is True
     assert body["effective_mode"] == "long_cycle"
-    assert body["active_strategy"]["display"] == "长效省电冲高阶"
+    assert body["active_strategy"]["display"] == "长效省电"
     assert body["reserve_override"]["active"] is False
     assert "fancy_estimate" in body
     planting_policy.update_crop_progress(uid, {
@@ -368,7 +368,7 @@ def test_gate21l_db_v25_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 26
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 27
     policy_cols = {row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")}
     profile_cols = {row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")}
     tables = {row[0] for row in check.execute(
@@ -433,7 +433,7 @@ def test_gate21l_web_accordion_toast_and_fancy_contract(client):
     assert 'id="f-minutes"' in strategy_block and 'id="f-crop"' in strategy_block
     assert "推荐方案" in strategy_block
     strategy_src = (WEB / "farm_core" / "planting_strategy.py").read_text(encoding="utf-8")
-    assert "极速升阶最优解" in strategy_src
+    assert 'title="极速升阶"' in strategy_src
     for removed_text in ("系统推荐方案", "昼夜分时", "极速冲级", "拼积木配田"):
         assert removed_text not in html, f"仍残留旧 Tab 文案 {removed_text}"
     for token in ("strategySingleToggle", "adoptStrategyPlan('single_crop')",

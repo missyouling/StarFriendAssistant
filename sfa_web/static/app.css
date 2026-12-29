@@ -10485,3 +10485,50 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   .collect-log-status { grid-column: 3 / 4; justify-self: end; }
   .collect-log-count { grid-column: 2 / 3; justify-self: end; font-size: 12px; }
 }
+
+/* ==========================================================================
+   Gate 21M · 自动种植页精简与花式间距修复（全部语义 Token，零硬编码色值）
+   ========================================================================== */
+.farm-j .strategy-single-row {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(180px, auto);
+}
+.farm-j .strategy-single-toggle {
+  justify-content: flex-end;
+  align-self: end;
+  min-height: 34px;
+}
+.farm-j .strategy-progress-sync {
+  margin-left: auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.farm-j .strategy-progress-sync.is-dirty { color: var(--gold); }
+/* 花式种植：工具行 ↔ 画板 / 画板 ↔ 花篮 / 花篮 ↔ 操作行 统一 14~16px 垂直间距 */
+.farm-j .strategy-fancy-head { margin-bottom: 13px; }
+.farm-j .strategy-board-wrap { margin-bottom: 15px; }
+.farm-j .strategy-brush {
+  gap: 8px;
+  margin: 15px 0;
+  padding-bottom: 0;
+}
+.farm-j .strategy-board-actions {
+  margin-top: 0;
+  padding-top: 0;
+}
+@media (max-width: 900px) {
+  .farm-j .strategy-single-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .farm-j .strategy-single-toggle {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 560px) {
+  .farm-j .strategy-single-row { grid-template-columns: minmax(0, 1fr); }
+  .farm-j .strategy-single-toggle { justify-content: flex-start; }
+}

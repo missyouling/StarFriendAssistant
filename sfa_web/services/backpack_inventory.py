@@ -1,12 +1,14 @@
-"""Gate 21L：背包实时库存每日 1 次自动采集（DB v25 `user_game_profile.backpack_synced_date`）。
+"""Gate 21L/21M：背包实时库存 4 小时顺路校准（DB v27 `backpack_synced_at` / `stock_dirty`）。
 
 真机 1280×2832 坐标系下：
   · 花园主页右下角（图鉴与好友之间）点击「背包」图标 → 打开「我的背包 → 我的花朵」
     4 列花朵网格，每格右下角显示实时库存数字（可能含千分位逗号，如 `2,409` / `1,039`）；
-  · 按花种顺序（crop_catalog.sort_order）映射每个格子，右下角数字 OCR 清洗后批量写回
-    `crop_catalog.stock_qty`；
-  · 已解锁超过 16 种时，轻微上滑补采后两行（最多 24 格）；
-  · 与个人资料共用东八区每日窗口（每天最多自动执行 1 次）；识别异常只记录温和诊断日志并
+  · 按花种顺序（crop_catalog.sort_order）映射每个格子，数字 ROI 裁剪 2× 放大 + 高对比度
+    二值化后 OCR，仅数字与千分位逗号白名单清洗并批量写回 `crop_catalog.stock_qty`；
+  · 单格 OCR 为空/解析失败保留原值（严禁覆写为 0），日志输出校准摘要（更新/跳过/最大差值）；
+  · 触发条件：距上次成功校准 ≥ 4 小时（例行顺路）或 `stock_dirty=1` 且距上次成功 ≥ 15 分钟；
+    失败后 15 分钟内不重复打扰；`force=True` 用于低库存保底接管前的即时真值复核；
+  · 已解锁超过 16 种时，轻微上滑补采后两行（最多 24 格）；识别异常只记录温和诊断日志并
     安全关闭面板，绝不阻塞主种植循环；FarmStopped / InterruptedError 原样上抛。
 """
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .. import db
 from . import game_profile as gp
@@ -36,6 +38,10 @@ NUM_BOX_REL = (0.52, 0.70, 0.97, 0.94)
 SWIPE_FROM = (640, 1960)
 SWIPE_TO = (640, 760)
 OCR_PREFIX = "bp"
+# Gate 21M：例行 4 小时顺路校准；库存脏时距上次成功 ≥ 15 分钟顺路复核；失败 15 分钟内不重复
+BACKPACK_SYNC_INTERVAL_SECONDS = 4 * 3600
+BACKPACK_DIRTY_RETRY_SECONDS = 15 * 60
+BACKPACK_FAILURE_THROTTLE_SECONDS = 15 * 60
 
 
 # ================================================================ 纯解析函数（离线单测）
@@ -104,26 +110,70 @@ def backpack_synced_day(user_id: int) -> str:
     return str((row or {}).get("backpack_synced_date") or "")
 
 
+def last_calibrated_at(user_id: int) -> int:
+    """最近一次背包库存校准成功的时间戳（无记录返回 0）。"""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return 0
+    if uid <= 0:
+        return 0
+    row = db.q1("SELECT backpack_synced_at FROM user_game_profile WHERE user_id = ?",
+                (uid,)) or {}
+    return int(row.get("backpack_synced_at") or 0)
+
+
+def _now_timestamp(now: Any = None) -> int:
+    if isinstance(now, bool):
+        return int(db.now())
+    if isinstance(now, int | float):
+        return int(now)
+    return int(db.now())
+
+
+def _ensure_profile_row(uid: int, stamp: int) -> None:
+    if db.q1("SELECT user_id FROM user_game_profile WHERE user_id = ?", (uid,)) is None:
+        db.ex(
+            "INSERT INTO user_game_profile(user_id, collected_day, updated_at)"
+            " VALUES (?, '', ?)", (uid, stamp))
+
+
 def mark_backpack_synced(user_id: int, *, day: str, now: Any = None) -> None:
+    """记录一次背包采集尝试（兼容旧调用；同时刷新尝试时间与旧日期字段）。"""
     uid = _require_user(user_id)
-    stamp = db.now() if now is None else int(now)
-    row = db.q1("SELECT user_id FROM user_game_profile WHERE user_id = ?", (uid,))
-    if row is None:
-        db.ex(
-            "INSERT INTO user_game_profile(user_id, collected_day, backpack_synced_date,"
-            " updated_at) VALUES (?, '', ?, ?)", (uid, day, stamp))
-    else:
-        db.ex(
-            "UPDATE user_game_profile SET backpack_synced_date = ?, updated_at = ?"
-            " WHERE user_id = ?", (day, stamp, uid))
+    stamp = _now_timestamp(now)
+    _ensure_profile_row(uid, stamp)
+    db.ex(
+        "UPDATE user_game_profile SET backpack_synced_date = ?, backpack_attempt_at = ?,"
+        " updated_at = ? WHERE user_id = ?", (day, stamp, stamp, uid))
+
+
+def _mark_attempt(uid: int, *, day: str, stamp: int) -> None:
+    _ensure_profile_row(uid, stamp)
+    db.ex(
+        "UPDATE user_game_profile SET backpack_synced_date = ?, backpack_attempt_at = ?,"
+        " updated_at = ? WHERE user_id = ?", (day, stamp, stamp, uid))
+
+
+def _mark_calibrated(uid: int, *, day: str, stamp: int) -> None:
+    _ensure_profile_row(uid, stamp)
+    db.ex(
+        "UPDATE user_game_profile SET backpack_synced_date = ?, backpack_synced_at = ?,"
+        " backpack_attempt_at = ?, stock_dirty = 0, stock_dirty_reason = '',"
+        " updated_at = ? WHERE user_id = ?", (day, stamp, stamp, stamp, uid))
 
 
 def save_backpack_stock(user_id: int, stocks: dict[str, int], *, day: str,
-                        now: Any = None) -> dict[str, Any]:
-    """批量写回 crop_catalog.stock_qty，并打上当日背包同步标记。"""
+                        now: Any = None, skipped: int = 0) -> dict[str, Any]:
+    """批量写回 crop_catalog.stock_qty（仅覆盖本次成功识别的格），并记录成功校准。
+
+    · 未识别格不写入，绝不把空/失败写成 0；
+    · 返回 updated / count / skipped / max_diff（最大库存差值）供日志摘要。
+    """
     uid = _require_user(user_id)
-    stamp = db.now() if now is None else int(now)
+    stamp = _now_timestamp(now)
     updated: dict[str, int] = {}
+    max_diff = 0
     for raw_code, raw_qty in (stocks or {}).items():
         code = str(raw_code or "").strip().upper()
         if not code:
@@ -134,15 +184,18 @@ def save_backpack_stock(user_id: int, stocks: dict[str, int], *, day: str,
             continue
         if qty < 0 or qty > 10_000_000:
             continue
-        row = db.q1("SELECT crop_code FROM crop_catalog WHERE crop_code = ?", (code,))
+        row = db.q1("SELECT crop_code, stock_qty FROM crop_catalog WHERE crop_code = ?", (code,))
         if row is None:
             continue
+        before = int(row.get("stock_qty") or 0)
+        max_diff = max(max_diff, abs(qty - before))
         db.ex(
             "UPDATE crop_catalog SET stock_qty = ?, updated_at = ? WHERE crop_code = ?",
             (qty, stamp, code))
         updated[code] = qty
-    mark_backpack_synced(uid, day=day, now=stamp)
-    return {"updated": updated, "count": len(updated), "day": day}
+    _mark_calibrated(uid, day=day, stamp=stamp)
+    return {"updated": updated, "count": len(updated), "day": day,
+            "skipped": max(0, int(skipped)), "max_diff": max_diff}
 
 
 # ================================================================ 图像裁剪与 OCR
@@ -156,18 +209,48 @@ def _cell_number_box(row: int, col: int) -> tuple[int, int, int, int]:
             min(REF_W, box[2]), min(REF_H, box[3]))
 
 
+def prepare_stock_number_image(crop: Image.Image) -> Image.Image:
+    """Gate 21M：数字 ROI 2× 放大 + 高对比度二值化（白字黑描边 → 白底黑字）。"""
+    gray = crop.convert("L")
+    width, height = gray.size
+    scaled = gray.resize((max(1, width * 2), max(1, height * 2)),
+                         Image.Resampling.LANCZOS)
+    high = ImageOps.autocontrast(scaled)
+    binary = high.point(lambda value: 0 if value >= 150 else 255)
+    return ImageOps.expand(binary, border=12, fill=255)
+
+
+def prepare_stock_number_image_alt(crop: Image.Image) -> Image.Image:
+    """备用变体：2× 放大 + 反相高对比度（适配描边偏暗 / 卡底色偏浅）。"""
+    gray = crop.convert("L")
+    width, height = gray.size
+    scaled = gray.resize((max(1, width * 2), max(1, height * 2)),
+                         Image.Resampling.LANCZOS)
+    inverted = ImageOps.invert(ImageOps.autocontrast(scaled))
+    binary = inverted.point(lambda value: 0 if value >= 150 else 255)
+    return ImageOps.expand(binary, border=12, fill=255)
+
+
 def _ocr_stock_cell(runner: Any, frame: Image.Image, row: int, col: int) -> str:
     box = _cell_number_box(row, col)
     crop = frame.crop(box)
-    try:
-        text = gp._recognize(
-            runner, crop, f"{OCR_PREFIX}_stock_{row}_{col}", psm="7", lang=gp.ENG,
-            whitelist="0123456789,，.")
-    except Exception as exc:  # noqa: BLE001
-        if gp._is_stop_signal(exc):
-            raise
-        return ""
-    return str(text or "")
+    variants = [prepare_stock_number_image(crop)]
+    first_text = ""
+    for index, image in enumerate(() if first_text and parse_stock_number(first_text) is not None
+                                  else (variants[0], prepare_stock_number_image_alt(crop))):
+        try:
+            text = gp._recognize(
+                runner, image, f"{OCR_PREFIX}_stock_{row}_{col}", psm="7", lang=gp.ENG,
+                whitelist="0123456789,")
+        except Exception as exc:  # noqa: BLE001
+            if gp._is_stop_signal(exc):
+                raise
+            return first_text
+        if index == 0:
+            first_text = str(text or "")
+        if parse_stock_number(text) is not None:
+            return str(text or "")
+    return first_text
 
 
 def _read_rows(runner: Any, frame: Image.Image, rows: range) -> list[str]:
@@ -261,9 +344,27 @@ def _collect_grid(engine: Any, runner: Any, frame: Image.Image,
     return stocks
 
 
-# ================================================================ 每日采集入口
-def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any] | None:
-    """背包实时库存每日首次自动采集（异常隔离，停用信号原样上抛）。"""
+# ================================================================ 4 小时顺路校准入口
+def _due_state(uid: int, now_ts: int) -> dict[str, Any]:
+    row = db.q1(
+        "SELECT stock_dirty, stock_dirty_reason, backpack_synced_at, backpack_attempt_at"
+        " FROM user_game_profile WHERE user_id = ?", (uid,)) or {}
+    last_success = int(row.get("backpack_synced_at") or 0)
+    attempt_at = int(row.get("backpack_attempt_at") or 0)
+    dirty = bool(int(row.get("stock_dirty") or 0))
+    routine_due = last_success <= 0 or (now_ts - last_success) >= BACKPACK_SYNC_INTERVAL_SECONDS
+    dirty_due = dirty and (last_success <= 0
+                           or (now_ts - last_success) >= BACKPACK_DIRTY_RETRY_SECONDS)
+    throttled = bool(attempt_at > 0
+                     and 0 <= (now_ts - attempt_at) < BACKPACK_FAILURE_THROTTLE_SECONDS)
+    return {"dirty": dirty, "last_success": last_success,
+            "attempt_at": attempt_at, "routine_due": routine_due,
+            "dirty_due": dirty_due, "throttled": throttled}
+
+
+def collect_if_due(engine: Any, image: Any, *, now: Any = None,
+                   force: bool = False) -> dict[str, Any] | None:
+    """背包实时库存校准（每 4 小时顺路 / 脏标记 15 分钟后 / force 即时真值复核）。"""
     runner = getattr(engine, "runner", None) or engine
     try:
         uid = int(getattr(runner, "owner_user_id", 0) or 0)
@@ -273,14 +374,23 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any
         return None
     if not callable(getattr(getattr(runner, "device", None), "recognize", None)):
         return None
+    now_ts = _now_timestamp(now)
     today = gp.game_day(now)
-    if backpack_synced_day(uid) == today:
-        return {"skipped": True, "reason": "backpack_collected_today"}
+    if not force:
+        state = _due_state(uid, now_ts)
+        if not state["routine_due"] and not state["dirty_due"]:
+            return {"skipped": True, "reason": "backpack_not_due",
+                    "last_calibrated_at": state["last_success"],
+                    "stock_dirty": state["dirty"]}
+        if state["throttled"]:
+            return {"skipped": True, "reason": "backpack_retry_throttled",
+                    "last_calibrated_at": state["last_success"],
+                    "stock_dirty": state["dirty"]}
     try:
         garden = gp._normalize_frame(image)
         crop_codes = unlocked_crop_codes()
-        # 每次进入自动采集流程即占用当日唯一窗口（无论识别成功与否，绝不重复打扰收种）
-        mark_backpack_synced(uid, day=today, now=now)
+        # 进入采集流程即记录一次尝试时间（失败 15 分钟内不重复打扰；成功再写 calibrated_at）
+        _mark_attempt(uid, day=today, stamp=now_ts)
         gp._engine_click(engine, runner, BACKPACK_BUTTON)
         gp._wait(runner, 0.9)
         shot = gp._engine_screenshot(engine, runner)
@@ -316,13 +426,20 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any
         if not stocks:
             gp._log(runner, "[背包] 已打开背包但未解析到实时库存数字，本次跳过写回（不影响收种）。")
             return {"collected": False, "reason": "ocr_empty", "returned_home": returned}
-        saved = save_backpack_stock(uid, stocks, day=today, now=now)
+        total_cells = min(len(crop_codes), MAX_SLOTS)
+        skipped = max(0, total_cells - len(stocks))
+        saved = save_backpack_stock(uid, stocks, day=today, now=now_ts, skipped=skipped)
         detail = "、".join(f"{code}={qty}" for code, qty in sorted(stocks.items()))
-        gp._log(runner, f"[背包] 今日实时库存同步完成：{len(stocks)} 种花（{detail}）。")
+        gp._log(
+            runner,
+            f"[背包] 库存校准完成：更新 {len(stocks)} 种，跳过 {skipped} 格，"
+            f"最大差值 {saved.get('max_diff', 0)}（{detail}）。")
         if not returned:
             gp._log(runner, "[背包] 关闭背包后未能确认回到花园。")
         return {"collected": True, "returned_home": returned, "stocks": stocks,
-                "updated": saved.get("updated") or stocks, "summary": detail}
+                "updated": saved.get("updated") or stocks,
+                "skipped": skipped, "max_diff": saved.get("max_diff", 0),
+                "summary": detail}
     except Exception as exc:  # noqa: BLE001 - 任何识别/流程失败都不影响主收种
         if gp._is_stop_signal(exc):
             raise
@@ -330,3 +447,12 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None) -> dict[str, Any
                         f"{type(exc).__name__}: {exc}")
         return {"collected": False, "reason": "error",
                 "error": f"{type(exc).__name__}: {exc}"}
+
+
+def collect_now(engine: Any, image: Any, *, now: Any = None,
+                reason: str = "force") -> dict[str, Any] | None:
+    """保底接管前强制真值复核入口（跳过 4h/15min 节流，立即扫描背包并写回）。"""
+    result = collect_if_due(engine, image, now=now, force=True)
+    if isinstance(result, dict):
+        result = {**result, "force_reason": reason}
+    return result

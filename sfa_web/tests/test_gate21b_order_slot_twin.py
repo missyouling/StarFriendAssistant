@@ -86,9 +86,9 @@ def test_merged_wake_window_clusters_same_batch():
     wake = digital_twin.merged_wake_at(times, now=now)
     assert wake == now + 6544 + 3 == now + 6547
     assert go.merged_wake_at(times, now=now) == wake
-    # 15 秒窗口含边界：+25 恰好并入（+25+3），+26 不并入
-    assert digital_twin.merged_wake_at([now + 10, now + 25], now=now) == now + 25 + 3
-    assert digital_twin.merged_wake_at([now + 10, now + 26], now=now) == now + 13
+    # Gate 21M：90 秒窗口含边界：+100 恰好并入（+100+3），+101 不并入
+    assert digital_twin.merged_wake_at([now + 10, now + 100], now=now) == now + 103
+    assert digital_twin.merged_wake_at([now + 10, now + 101], now=now) == now + 13
     assert digital_twin.merged_wake_at([now - 5, now], now=now) is None
 
 
@@ -531,7 +531,7 @@ def test_twin_orders_service_board_and_api_isolation(client):
     assert payload["slots"][1]["slot_no"] == 2
     assert "remaining_seconds" in payload["slots"][1] and "ready_at" in payload["slots"][1]
     assert payload["next_wake_at"] == fixed_now + 128 + 3
-    assert payload["server_now"] > 0 and payload["merge_window_seconds"] == 15
+    assert payload["server_now"] > 0 and payload["merge_window_seconds"] == 90
     with TestClient(client.app) as anon:
         assert anon.get("/api/v1/twin/orders").status_code == 401
 

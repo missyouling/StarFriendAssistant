@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -484,7 +484,14 @@ CREATE TABLE IF NOT EXISTS user_game_profile (
     -- Gate 21H v24：同步到好友广场（Gate 21I 勾选框 / Gate 22B 好友广场使用）
     share_to_plaza  INTEGER NOT NULL DEFAULT 0,
     -- Gate 21L v25：背包实时库存每日 1 次采集标记（东八区 YYYY-MM-DD）
-    backpack_synced_date TEXT NOT NULL DEFAULT ''
+    backpack_synced_date TEXT NOT NULL DEFAULT '',
+    -- Gate 21M v27：库存待校准脏标记（人为介入/识别置信不足置位，真值校准清零）
+    stock_dirty          INTEGER NOT NULL DEFAULT 0,
+    stock_dirty_reason   TEXT    NOT NULL DEFAULT '',
+    -- Gate 21M v27：最近一次个人资料同步成功时间 / 背包库存校准成功时间与尝试节流时间
+    profile_synced_at    INTEGER NOT NULL DEFAULT 0,
+    backpack_synced_at   INTEGER NOT NULL DEFAULT 0,
+    backpack_attempt_at  INTEGER NOT NULL DEFAULT 0
 );
 -- Gate 21L v25：花式种植自定义预置方案（按用户隔离，命名保存当前 6×4 画板）
 CREATE TABLE IF NOT EXISTS user_fancy_presets (
@@ -882,6 +889,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "ALTER TABLE user_game_profile ADD COLUMN backpack_synced_date"
             " TEXT NOT NULL DEFAULT ''"
         )
+    # Gate 21M v27：库存脏标记 / 个人资料与背包 4 小时顺路同步时间戳 / 背包尝试节流
+    for column, ddl in (
+        ("stock_dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("stock_dirty_reason", "TEXT NOT NULL DEFAULT ''"),
+        ("profile_synced_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("backpack_synced_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("backpack_attempt_at", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in profile_cols:
+            conn.execute(f"ALTER TABLE user_game_profile ADD COLUMN {column} {ddl}")
+            profile_cols.add(column)
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

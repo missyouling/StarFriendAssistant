@@ -137,7 +137,6 @@
     if (def > 0) {
       $('f-minutes').value = def;
     }
-    if ($('seed-state')) { $('seed-state').textContent = opt.value; }
     save();
     ensureSingleCropMode();
     renderStrategySummary();
@@ -178,7 +177,6 @@
     if ($('o-cloud-vlm')) { $('o-cloud-vlm').checked = v.cloud_vlm_assist !== false; }
     applyVlmGate(vlmReady);
     setRunning(!!v.running);
-    $('seed-state').textContent = effectiveCropName(v) || '请选择作物';
   }
 
   function readForm() {
@@ -579,16 +577,18 @@
       return;
     }
     if (badge) {
-      // Gate 21I：已同步时徽标直接显示精确日期
-      badge.textContent = (d.collected_today && d.collected_day)
-        ? d.collected_day : (d.status_label || '待首次采集');
-      badge.className = 'badge' + (d.collected_today ? ' online' : ' waiting');
+      // Gate 21M：徽标精确展示最近同步时间（MM-DD HH:MM 或 YYYY-MM-DD HH:MM）
+      badge.textContent = d.sync_label
+        ? ('最近同步 ' + d.sync_label)
+        : (d.status_label || '待首次采集');
+      badge.title = d.sync_label ? ('最近同步 ' + d.sync_label) : '';
+      badge.className = 'badge' + (d.sync_label ? ' online' : ' waiting');
     }
     if (!d.has_data) {
       body.innerHTML = '<div class="profile-empty-state">' +
         '<span class="profile-empty-mark" aria-hidden="true">✦</span>' +
         '<p class="profile-empty-title">尚未同步游戏资料</p>' +
-        '<p class="hint profile-empty">启动种植后将自动同步游戏资料：每日首次进园自动采集昵称、星空专属 ID、积分与勋章数据。</p>' +
+        '<p class="hint profile-empty">启动种植后将自动同步游戏资料：每 4 小时顺路同步昵称、星空专属 ID、积分与勋章数据。</p>' +
       '</div>';
       return;
     }
@@ -906,8 +906,8 @@
 
   /* ---------------------------------------------------------------- Gate 21F：智能种植策略（系统推荐 3 方案 + 自主配置 + 进度与库存） */
   var STRATEGY_LABELS = {
-    recommended: '推荐方案', single_crop: '单作物种植', day_night: '昼夜平衡方案',
-    fast_leveling: '极速升阶最优解', long_cycle: '长效省电冲高阶', custom_blocks: '花式种植'
+    recommended: '推荐方案', single_crop: '单作物种植', day_night: '昼夜平衡',
+    fast_leveling: '极速升阶', long_cycle: '长效省电', custom_blocks: '花式种植'
   };
   var STRATEGY_CONFIG_MODES = ['day_night', 'fast_leveling', 'custom_blocks'];
   var RESERVE_ACTION_LABELS = { auto: '自动', plant: '补种', friend_harvest: '好友采集' };
@@ -1158,6 +1158,28 @@
     if (!el) { return; }
     if (document.activeElement === el) { return; }
     if (el.value !== String(value)) { el.value = String(value); }
+  }
+
+  function renderStockSyncLabel() {
+    var el = $('strategyStockSync');
+    if (!el) { return; }
+    var d = strategyState.data || {};
+    var ts = Number(d.stock_calibrated_at || 0);
+    var dirty = !!d.stock_dirty;
+    if (!ts) {
+      el.textContent = dirty ? '库存待校准' : '';
+      el.className = 'hint strategy-progress-sync' + (dirty ? ' is-dirty' : '');
+      return;
+    }
+    var sh = new Date((ts + 8 * 3600) * 1000);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var hm = pad(sh.getUTCHours()) + ':' + pad(sh.getUTCMinutes());
+    var nowSh = new Date(Date.now() + 8 * 3600 * 1000);
+    var sameDay = sh.getUTCFullYear() === nowSh.getUTCFullYear() &&
+      sh.getUTCMonth() === nowSh.getUTCMonth() && sh.getUTCDate() === nowSh.getUTCDate();
+    var when = sameDay ? hm : (pad(sh.getUTCMonth() + 1) + '-' + pad(sh.getUTCDate()) + ' ' + hm);
+    el.textContent = '库存已校准 ' + when + (dirty ? ' · 待校准' : '');
+    el.className = 'hint strategy-progress-sync' + (dirty ? ' is-dirty' : '');
   }
 
   function renderStrategySummary() {
@@ -1757,7 +1779,6 @@
       var code = String(item.crop_code || '');
       var sub = '差 ' + Number(item.remaining_qty || 0) + ' 朵升阶';
       if (Number(item.in_flight || 0) > 0) { sub += ' · 在田 ' + Number(item.in_flight) + ' 朵'; }
-      sub += ' · 本次分配 ' + Number(item.allocated_qty || 0) + ' 格';
       var metric = '预计 ' + Number(item.rounds || 0) + ' 轮 · ' +
         formatStrategyDuration(item.total_minutes);
       return '<div class="strategy-fast-row" role="listitem" data-ranked-code="' + escHtml(code) + '">' +
@@ -1905,6 +1926,7 @@
     renderStrategyBrush();
     renderStrategyBoard();
     renderFancyEstimate();
+    renderStockSyncLabel();
     renderStrategyBatchAlign();
     renderStrategyPixelPresets();
     if ($('strategyPaintHint')) {

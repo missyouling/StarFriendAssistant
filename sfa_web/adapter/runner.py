@@ -134,7 +134,13 @@ def order_view_backoff_seconds(streak, crop_left=None):
     streak = int(streak or 0)
     if streak <= 1:
         return max(ORDER_VIEW_FIRST_RETRY_SECONDS, ORDER_POLL_SECONDS)
-    delay = ORDER_VIEW_BACKOFF_SECONDS
+    # Gate 21M：连续 >=3 次且地块未到期时拉长退避阶梯 300 → 600 → 900 秒（不超过作物成熟唤醒）
+    if streak <= 2:
+        delay = ORDER_VIEW_BACKOFF_SECONDS
+    elif streak == 3:
+        delay = min(900.0, ORDER_VIEW_BACKOFF_SECONDS * 2.0)
+    else:
+        delay = min(900.0, ORDER_VIEW_BACKOFF_SECONDS * 3.0)
     if crop_left is not None:
         try:
             crop_left = float(crop_left)
@@ -144,6 +150,84 @@ def order_view_backoff_seconds(streak, crop_left=None):
         # 与下次作物成熟唤醒对齐取较小值，但绝不落入 <=60 秒免熄屏区间
         delay = max(STAY_AWAKE_SECONDS + 1.0, min(delay, crop_left))
     return delay
+
+
+def recompute_unified_wait(runner, orders, fallback_delay, *, now=None,
+                           use_observed=True):
+    """Gate 21M：订单巡检更新台账后立即重算统一唤醒（地块孪生 + 订单孪生取最早）。
+
+    · 忽略过期/占位的 observed_maturity_at（<= now），修复巡检刚结束却因旧值 <=0
+      立刻多跑一轮无效进园/视角复位；
+    · `use_observed=False` 用于常规轮末（以 farm.runner_next_check_seconds 给出的
+      fallback_delay 作为地块侧唤醒，避免与测试/占位注入冲突；若 observed 已过期
+      且 fallback_delay 仅剩 <=5 秒，视为占位旧值忽略，交给订单唤醒）；
+    · 订单侧优先读取刷新后的 `_twin_wake_wall`，否则读 `next_deadline_in`/未来 due；
+    · 两者都没有有效未来时刻时回落到 fallback_delay（crop）。
+    返回 (等待秒数, 原因 crop|order)。
+    """
+    from ..farm_core import twin_scheduler
+
+    now_ts = float(time.time() if now is None else now)
+    plot_wake = None
+    observed = getattr(runner, "observed_maturity_at", None)
+    if use_observed:
+        if observed is not None:
+            try:
+                value = float(observed)
+                if value > now_ts + 0.5:
+                    plot_wake = value
+            except (TypeError, ValueError):
+                plot_wake = None
+    else:
+        stale = False
+        if observed is not None:
+            try:
+                stale = float(observed) <= now_ts + 0.5
+            except (TypeError, ValueError):
+                stale = False
+        fallback = max(0.0, float(fallback_delay or 0.0))
+        if not (stale and fallback <= 5.0):
+            plot_wake = now_ts + fallback
+    order_wake = None
+    if orders is not None:
+        twin = getattr(orders, "_twin_wake_wall", None)
+        if twin is not None:
+            try:
+                value = float(twin)
+                if value > now_ts + 0.5:
+                    order_wake = value
+            except (TypeError, ValueError):
+                order_wake = None
+        else:
+            reader = getattr(orders, "next_deadline_in", None)
+            left = None
+            if callable(reader):
+                try:
+                    left = reader()
+                except Exception:  # noqa: BLE001
+                    left = None
+            if left is None:
+                due = getattr(orders, "due", 0.0) or 0.0
+                try:
+                    # 仅采用仍位于未来的 due；已被消费的过去 due（旧占位）直接忽略
+                    if float(due) > time.monotonic():
+                        left = max(0.0, float(due) - time.monotonic())
+                except (TypeError, ValueError):
+                    left = None
+            if left is not None:
+                order_wake = now_ts + max(0.0, float(left))
+    wake, reason = twin_scheduler.unified_wakeup_at(plot_wake, order_wake, now=now_ts)
+    if wake is None:
+        return max(0.0, float(fallback_delay or 0.0)), "crop"
+    # unified_wakeup_at 返回整数秒时间戳；这里用选中的原始候选保留亚秒级等待精度
+    if reason == "order" and order_wake is not None:
+        chosen = max(now_ts, float(order_wake))
+    elif plot_wake is not None:
+        chosen = max(now_ts, float(plot_wake))
+    else:
+        chosen = max(now_ts, float(wake))
+    wait = max(0.0, chosen - now_ts)
+    return wait, ("order" if reason == "order" else "crop")
 
 
 def postpone_orders_due(orders, delay, *, now=None):
@@ -1586,6 +1670,11 @@ class TaskManager:
                 cycle_wall_started = time.time()
                 round_submitted = 0
                 skip_crop_cycle = False
+                try:
+                    session.waiting_star_closed = False
+                    session.waiting_star_dirty_noted = False
+                except Exception:  # noqa: BLE001
+                    pass
                 crop_left_now = crop_remaining()
                 # Gate 9D：仅订单到期唤醒且作物还远（>60 秒）→ 完全跳过种地巡检
                 if wake_reason == "order" and (
@@ -1831,15 +1920,9 @@ class TaskManager:
                 # ---- Gate 9D：作物/订单双倒计时独立跟踪，取最早者作为下次唤醒 ----
                 # 作物唤醒时间 = 调度给出的下次检查间隔（已按成熟时间/占位值/作物周期计算），
                 # 与订单到期时间完全解耦；两者取最早者作为下次唤醒原因。
-                crop_left = float(delay)
-                order_left = order_remaining()
-                candidates: list[tuple[float, str]] = [(crop_left, "crop")]
-                if order_left is not None:
-                    candidates.append((order_left, "order"))
-                if candidates:
-                    next_wait, next_reason = min(candidates, key=lambda item: item[0])
-                else:
-                    next_wait, next_reason = float(delay), "crop"
+                # Gate 21M：订单巡检刚更新台账 → 立即重算 unified_wakeup_at，忽略过期 <=0 旧值
+                next_wait, next_reason = recompute_unified_wait(
+                    runner, orders, delay, use_observed=False)
                 wake_reason = next_reason
 
                 # ---- Gate 9D：剩余 ≤ 60 秒 → 严禁关星空、严禁熄屏，亮屏原地连做 ----
@@ -1888,6 +1971,11 @@ class TaskManager:
                 if delay >= 30:
                     star_closed = close_star_enabled()
                     woke_star_closed = star_closed
+                    try:
+                        session.waiting_star_closed = bool(star_closed)
+                        session.waiting_star_dirty_noted = False
+                    except Exception:  # noqa: BLE001
+                        pass
                     # Gate 7D：唤醒微错峰（0~SFA_WAKE_JITTER_SECONDS 秒随机偏移，默认 45）
                     jitter = scheduler_mod.wake_jitter_delay()
                     planned_wait = float(next_wait) + jitter
@@ -2019,13 +2107,17 @@ class TaskManager:
                             # 绝不因旧 wake_at 已过就立刻重扫 16 格（修复 14:27:34 重复扫盘）。
                             observed_now = getattr(runner, "observed_maturity_at", None)
                             maturity_left = (observed_now - time.time()) if observed_now else 0.0
-                            if observed_now is not None and maturity_left > 2:
-                                wake_at = (time.monotonic()
-                                           + max(2.0, maturity_left - wake_lead_sec)
-                                           + scheduler_mod.wake_jitter_delay())
-                                session.log(f"订单处理结束，作物尚未成熟，继续"
+                            unified_wait, unified_reason = recompute_unified_wait(
+                                runner, orders, max(2.0, maturity_left))
+                            next_gap = max(2.0, unified_wait - wake_lead_sec)
+                            wake_at = (time.monotonic() + next_gap
+                                       + scheduler_mod.wake_jitter_delay())
+                            if unified_wait > 2:
+                                reason_label = "订单" if unified_reason == "order" else "作物"
+                                session.log(f"订单处理结束，统一重算下次{reason_label}唤醒约 "
+                                            f"{int(unified_wait)} 秒，继续"
                                             f"{'熄屏' if star_closed else '亮屏'}等待剩余 "
-                                            f"{int(maturity_left)} 秒。")
+                                            f"{int(unified_wait)} 秒。")
                             else:
                                 session.log("订单处理结束，恢复"
                                             f"{'熄屏' if star_closed else '亮屏'}等待。")

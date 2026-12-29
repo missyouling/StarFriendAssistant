@@ -1030,18 +1030,17 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         s_gap = gaps[s_code]
         fast_headline = f"主种 {p_name}，防溢出次选 {s_name}"
         fast_bullets.append(
-            f"主种：{p_name}（{p_grow} 分钟/轮，还差 {p_remaining} 朵升 {p_to} 阶）")
+            f"主种：{p_name}（还差 {p_remaining} 朵升 {p_to} 阶）")
         fast_bullets.append(
-            f"防溢出次选：{s_name}（差 {int(s_gap['remaining_qty'])} 朵，"
-            f"主种满田后自动接续，零溢出）")
+            f"防溢出次选：{s_name}（差 {int(s_gap['remaining_qty'])} 朵）")
     else:
         fast_bullets.append(
-            f"主种：{p_name}（{p_grow} 分钟/轮，还差 {p_remaining} 朵升 {p_to} 阶）")
+            f"主种：{p_name}（还差 {p_remaining} 朵升 {p_to} 阶）")
     fast_bullets.append(
         f"按满田 {unlocked_count} 格测算：约 {p_rounds} 轮 · {humanize_minutes(p_total)}")
     if p_exp > 0:
         fast_bullets.append(f"预计升阶奖励经验 +{p_exp}")
-    fast_bullets.append(f"单日约 {p_wakeups} 次唤醒（24 小时全速冲级）")
+    fast_bullets.append(f"单日约 {p_wakeups} 次唤醒")
     if primary_gap["is_maxed"]:
         fast_summary = f"{p_name} 已满阶：按默认作物循环收获"
     else:
@@ -1059,7 +1058,7 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
             fast_plan[str(no)] = (primary_code if index < p_remaining
                                   else str(secondary["crop_code"]))
     plans.append(RecommendedPlan(
-        key="fast_leveling", mode="fast_leveling", title="极速升阶最优解", tag="推荐",
+        key="fast_leveling", mode="fast_leveling", title="极速升阶", tag="推荐",
         headline=fast_headline, summary=fast_summary,
         primary_crop_code=primary_code, primary_crop_name=p_name,
         primary_grow_minutes=p_grow,
@@ -1146,8 +1145,8 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
     else:
         night_status = f"{night_name} {p_from}阶→{p_to}阶 · 差 {p_remaining} 朵"
     day_bullets = [
-        f"白天：{day_status}（{day_grow} 分钟/轮，约 {day_wakeups} 次唤醒）",
-        f"夜间：{night_status}（{night_grow} 分钟/轮，每晚约 {per_night} 朵）",
+        f"白天：{day_status}",
+        f"夜间：{night_status}",
     ]
     if not primary_gap["is_maxed"]:
         day_bullets.append(f"夜间冲级：约 {night_days:g} 天完成升阶")
@@ -1157,7 +1156,7 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         f"白天主种 {day_name}（{day_grow} 分钟防打扰，约 {day_wakeups} 次唤醒）；"
         f"夜间主种 {night_name}（每晚约 {per_night} 朵，约 {night_days:g} 天升 {p_to} 阶）")
     plans.append(RecommendedPlan(
-        key="day_night", mode="day_night", title="昼夜平衡方案", tag="防打扰",
+        key="day_night", mode="day_night", title="昼夜平衡", tag="防打扰",
         headline=f"白天 {day_name} · 夜间 {night_name}", summary=day_summary,
         primary_crop_code=day_code, primary_crop_name=day_name,
         primary_grow_minutes=day_grow,
@@ -1225,7 +1224,7 @@ def generate_recommended_plans(crops: Any, plots: Any, profile: Any,
         f"满田 {unlocked_count} 格约 {l_days:g} 天升 {l_to} 阶"
         + (f"（还差 {l_remaining} 朵）" if l_remaining > 0 else ""))
     plans.append(RecommendedPlan(
-        key="long_cycle", mode="long_cycle", title="长效省电冲高阶", tag="省电",
+        key="long_cycle", mode="long_cycle", title="长效省电", tag="省电",
         headline=f"主种 {long_name}（{long_grow} 分钟/轮）", summary=long_summary,
         primary_crop_code=long_code, primary_crop_name=long_name,
         primary_grow_minutes=long_grow,

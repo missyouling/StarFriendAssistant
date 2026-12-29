@@ -38,6 +38,12 @@ SLOT_OCR_PSM = '7'
 SLOT_OCR_WHITELIST = '0123456789:'
 SLOT_TIMER_WIDTH_RANGE = (120, 320)
 SLOT_TIMER_HEIGHT_RANGE = (26, 80)
+# Gate 21M：顶格循环排空 / 缺货跳过 / 列表补位稳定等待 / 提交花种数量识别与库存脏信号
+ORDER_SUBMIT_SAFETY_CAP = 10
+ORDER_SUBMIT_SETTLE_SECONDS = 1.5
+ORDER_DEDUCT_THRESHOLD = 0.80
+ORDER_TIME_JUMP_DIRTY_SECONDS = 180
+ORDER_ROW_ICON_SCALES = (0.55, 0.70, 0.85, 1.0, 1.15)
 
 
 MATCH_LABELS = {
@@ -79,6 +85,68 @@ def parse_order_timer(text) -> tuple[int, int, int] | None:
     if hours > 99:
         return None
     return hours, minutes, seconds
+
+
+def parse_required_quantities(text) -> list[int]:
+    """Gate 21M：解析订单行 OCR 中的所需数量。
+
+    优先识别 `库存/需求`（如 `7549/9` → 9），其次 `x9` / `×9` / `需要9`；
+    最后回退到行内数字序列（交由配对阶段按置信度判定）。
+    """
+    raw = str(text or "").replace("，", ",").strip()
+    if not raw:
+        return []
+    # 保留空格分隔多个 `库存/需求` 对（如 `7549/9 3656/2`），避免分母跨空格贪婪吞并
+    pairs = re.findall(r"(\d[\d,]*)\s*/\s*(\d[\d,]*)", raw)
+    if pairs:
+        out: list[int] = []
+        for _have, need in pairs:
+            try:
+                value = int(need.replace(",", ""))
+            except ValueError:
+                continue
+            if 0 < value <= 100000:
+                out.append(value)
+        if out:
+            return out
+    compact = raw.replace(" ", "").replace("\u3000", "")
+    crossed = re.findall(r"[xX×*]\s*(\d[\d,]*)", compact)
+    if crossed:
+        return [int(item.replace(",", "")) for item in crossed
+                if 0 < int(item.replace(",", "")) <= 100000]
+    needed = re.findall(r"需要\s*(\d[\d,]*)", compact)
+    if needed:
+        return [int(item.replace(",", "")) for item in needed
+                if 0 < int(item.replace(",", "")) <= 100000]
+    tokens = re.findall(r"\d[\d,]*", compact)
+    out = []
+    for token in tokens:
+        try:
+            value = int(token.replace(",", ""))
+        except ValueError:
+            continue
+        if 0 < value <= 100000:
+            out.append(value)
+    return out
+
+
+def pair_order_requirements(crop_codes: list[str], quantities: list[int]) -> list[dict]:
+    """把按位置排序的花种与 OCR 数量配对；数量与花种数不匹配时返回空（低置信）。"""
+    codes = [str(code or "").strip().upper() for code in crop_codes if str(code or "").strip()]
+    if not codes or not quantities:
+        return []
+    if len(codes) != len(quantities):
+        return []
+    paired: list[dict] = []
+    for code, qty in zip(codes, quantities, strict=True):
+        try:
+            amount = int(qty)
+        except (TypeError, ValueError):
+            return []
+        if amount <= 0 or amount > 100000:
+            return []
+        paired.append({"crop_code": code, "qty": amount})
+    return paired
 
 
 def timer_digit_mask(crop):
@@ -178,6 +246,17 @@ class OrderVision:
         for name, path in paths.items():
             with Image.open(path) as source:
                 self.templates[name] = np.asarray(source.convert('RGB'))
+        # Gate 21M：作物图标模板（用于订单行所需花种识别）
+        self.crop_templates = {}
+        crop_dir = assets.parent / 'crops'
+        if crop_dir.is_dir():
+            for icon_path in sorted(crop_dir.glob('C*.png')):
+                code = icon_path.stem.upper()
+                try:
+                    with Image.open(icon_path) as source:
+                        self.crop_templates[code] = np.asarray(source.convert('RGB'))
+                except OSError:
+                    continue
 
         # Keep the bright text strokes. Exclude the part of each crop occupied by
         # the vehicle or its platform so a paint or model change cannot move the entrance.
@@ -512,6 +591,57 @@ class OrderVision:
                                               y=(top + bottom) // 2))
                 start = None
         return lines
+
+    def _order_row_band(self, frame, row_y):
+        height, width = frame.shape[:2]
+        top = max(0, int(round(float(row_y) - ROW_HEIGHT * 0.44)))
+        bottom = min(height, int(round(float(row_y) + ROW_HEIGHT * 0.44)))
+        left = max(0, PANEL_LIST[0] - 12)
+        right = min(width, 688)
+        if right <= left or bottom <= top:
+            return None, (0, 0, 0, 0)
+        return frame[top:bottom, left:right], (left, top, right, bottom)
+
+    def match_row_crop_icons(self, frame, row_y):
+        """Gate 21M：在订单行左侧区域匹配作物图标，按 x 从左到右返回高置信候选。"""
+        band, _box = self._order_row_band(frame, row_y)
+        if band is None or not getattr(self, 'crop_templates', None):
+            return []
+        band_h, band_w = band.shape[:2]
+        best: dict[str, dict] = {}
+        for code, template in self.crop_templates.items():
+            base_h, base_w = template.shape[:2]
+            for scale in ORDER_ROW_ICON_SCALES:
+                tw = max(4, round(base_w * scale))
+                th = max(4, round(base_h * scale))
+                if tw > band_w or th > band_h:
+                    continue
+                resized = template if (tw, th) == (base_w, base_h) else cv2.resize(
+                    template, (tw, th),
+                    interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+                try:
+                    scores = cv2.matchTemplate(band, resized, cv2.TM_CCOEFF_NORMED)
+                except cv2.error:
+                    continue
+                _min_v, score, _min_l, loc = cv2.minMaxLoc(scores)
+                if score < ORDER_DEDUCT_THRESHOLD:
+                    continue
+                candidate = {'crop_code': code, 'score': float(score),
+                             'x': int(loc[0]) + tw / 2.0,
+                             'y': int(loc[1]) + th / 2.0, 'box': (tw, th)}
+                previous = best.get(code)
+                if previous is None or candidate['score'] > previous['score']:
+                    best[code] = candidate
+        found = sorted(best.values(), key=lambda item: item['x'])
+        deduped: list[dict] = []
+        for item in found:
+            if any(abs(item['x'] - kept['x']) <= max(28, item['box'][0] * 0.4)
+                   for kept in deduped):
+                if item['score'] > deduped[0]['score']:
+                    deduped[0] = item
+                continue
+            deduped.append(item)
+        return deduped[:3]
 
     def submit_buttons(self, frame):
         """在订单弹窗列表区内定位「提交订单」按钮（可提交槽位），返回框与中心。"""
@@ -1740,18 +1870,34 @@ class GardenOrders:
                     matched_submitted = False
             if matched_submitted:
                 slot_box['submitted'] = True
+            # Gate 21M：人为介入自动感知——槽位到期时间后跳 >180s 或原可提交槽位被动进入冷却
+            try:
+                previous = digital_twin.get_order_slot(uid, slot_no)
+            except Exception:  # noqa: BLE001
+                previous = None
+            if previous:
+                prev_status = str(previous.get('status') or '')
+                prev_ready = previous.get('ready_at')
+                dirty_reason = ''
+                if prev_status == 'ready' and not matched_submitted:
+                    dirty_reason = 'order_ready_to_cooldown'
+                elif (prev_status in ('refreshing', 'pending_crop')
+                      and prev_ready is not None):
+                    try:
+                        if ready_at - int(prev_ready) > ORDER_TIME_JUMP_DIRTY_SECONDS:
+                            dirty_reason = 'order_time_jump'
+                    except (TypeError, ValueError):
+                        pass
+                if dirty_reason:
+                    try:
+                        digital_twin.mark_stock_dirty(uid, reason=dirty_reason)
+                        self.runner.log(
+                            f'订单槽位 {slot_no}：检测到人为介入（{dirty_reason}），已标记库存待校准。')
+                    except Exception:  # noqa: BLE001
+                        pass
             rec = digital_twin.upsert_order_slot(uid, slot_no, {
                 'status': 'refreshing', 'ready_at': ready_at,
                 'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
-            # Gate 21G：订单提交成功扣减库存预留钩子（异常隔离，不影响提交结果）
-            try:
-                hook = digital_twin.on_order_submitted(uid, slot_no)
-                if int((hook or {}).get('deducted') or 0) > 0:
-                    self.runner.log(
-                        f"订单槽位 {slot_no}：已扣减 {hook.get('crop_code')} 实时库存 1"
-                        f"（剩余 {hook.get('stock_qty')}）。")
-            except Exception:  # noqa: BLE001
-                pass
             clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
             if matched_submitted:
                 self.runner.log(
@@ -1780,6 +1926,7 @@ class GardenOrders:
     def _twin_submit_slot(self, frame, uid, digital_twin, slot_no, observation):
         box = observation.get('submit_box') or observation.get('box')
         center = observation.get('submit_center') or self.center(box)
+        requirement = self._recognize_order_requirements(frame, observation.get('y'))
         self.runner.log(
             f'订单槽位 {slot_no}：检测到可提交，点击提交按钮坐标 '
             f'({int(round(float(center[0])))}, {int(round(float(center[1])))}）。')
@@ -1823,15 +1970,7 @@ class GardenOrders:
             rec = digital_twin.upsert_order_slot(uid, slot_no, {
                 'status': 'refreshing', 'ready_at': ready_at,
                 'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
-            # Gate 21G：订单提交成功扣减库存预留钩子（异常隔离，不影响提交结果）
-            try:
-                hook = digital_twin.on_order_submitted(uid, slot_no)
-                if int((hook or {}).get('deducted') or 0) > 0:
-                    self.runner.log(
-                        f"订单槽位 {slot_no}：已扣减 {hook.get('crop_code')} 实时库存 1"
-                        f"（剩余 {hook.get('stock_qty')}）。")
-            except Exception:  # noqa: BLE001
-                pass
+            self._apply_order_stock_deduction(uid, slot_no, requirement)
             clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
             self.runner.log(
                 f'订单槽位 {slot_no}：提交成功后回读到新倒计时 {text}，下次到期 {clock}。')
@@ -1950,24 +2089,110 @@ class GardenOrders:
             f'{PENDING_CROP_BACKOFF_SECONDS // 60} 分钟后重试。')
         return rec
 
-    def _twin_submit_loop(self, frame, *, cap):
-        """Gate 21H：整页重扫循环提交可提交订单（列表重排不误判缺货）。
+    def _recognize_order_requirements(self, frame, row_y):
+        """Gate 21M：复用当前订单面板帧识别即将提交行的所需花种与数量（低置信返回 confident=False）。"""
+        result = {"confident": False, "requirements": [], "crop_codes": [],
+                  "quantities": [], "ocr_text": "", "reason": ""}
+        if not isinstance(frame, np.ndarray):
+            result["reason"] = "non_image_frame"
+            return result
+        try:
+            matcher = getattr(self.vision, 'match_row_crop_icons', None)
+            matches = list(matcher(frame, row_y) or []) if callable(matcher) else []
+        except Exception:  # noqa: BLE001 - 图标匹配异常按低置信处理
+            matches = []
+        result["crop_codes"] = [str(item.get('crop_code') or '') for item in matches]
+        if not result["crop_codes"]:
+            result["reason"] = "crop_icon_not_found"
+            return result
+        band_getter = getattr(self.vision, '_order_row_band', None)
+        band = None
+        if callable(band_getter):
+            try:
+                band, _box = band_getter(frame, row_y)
+            except Exception:  # noqa: BLE001
+                band = None
+        text = ""
+        if band is not None and band.size:
+            try:
+                recognize = getattr(getattr(self.runner, 'device', None), 'recognize', None)
+                if callable(recognize):
+                    text = str(recognize(
+                        Image.fromarray(band), 'garden_order_item', psm='7',
+                        whitelist='0123456789/,xX×*') or '')
+            except Exception as exc:  # noqa: BLE001 - OCR 失败按低置信处理
+                if isinstance(exc, FarmStopped):
+                    raise
+                text = ""
+        result["ocr_text"] = text
+        quantities = parse_required_quantities(text)
+        result["quantities"] = quantities
+        paired = pair_order_requirements(result["crop_codes"], quantities)
+        if paired:
+            result["requirements"] = paired
+            result["confident"] = True
+        else:
+            result["reason"] = "quantity_unconfirmed"
+        return result
 
-        每点击一次立即重新整页识别：成功判据 = 刷新中倒计时行数净增（可提交→倒计时）；
-        若点击后既没有新倒计时也没有新可提交按钮变化（灰态/缺货提示）则停止本轮点击。
-        返回 (最新画面, 成功提交数, 是否缺货, 点击过的 y 列表, 最后缺货观测)。
+    def _apply_order_stock_deduction(self, uid, slot_no, requirement):
+        """Gate 21M：提交成功后原子扣减库存；识别置信不足则置位 stock_dirty。"""
+        if not uid:
+            return
+        try:
+            from ..services import digital_twin
+        except Exception:  # noqa: BLE001
+            return
+        req = requirement or {}
+        if req.get("confident") and req.get("requirements"):
+            for item in req["requirements"]:
+                code = str(item.get("crop_code") or '')
+                qty = int(item.get("qty") or 0)
+                try:
+                    hook = digital_twin.on_order_submitted(
+                        uid, slot_no or 1, crop_code=code, qty=qty)
+                except Exception:  # noqa: BLE001 - 扣减失败不影响提交结果
+                    hook = {}
+                if int((hook or {}).get('deducted') or 0) > 0:
+                    self.runner.log(
+                        f"订单槽位 {slot_no}：提交成功，已扣减 {code}×{qty} 实时库存"
+                        f"（剩余 {hook.get('stock_qty')}）。")
+            return
+        try:
+            digital_twin.mark_stock_dirty(uid, reason="order_submit_unknown")
+            self.runner.log(
+                f"订单槽位 {slot_no}：提交成功但花种/数量识别置信度不足，已标记库存待校准。")
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _slot_no_for_row(row_y):
+        try:
+            return max(1, min(6, int(round((float(row_y) - 874.0) / ROW_HEIGHT)) + 1))
+        except (TypeError, ValueError):
+            return 1
+
+    def _twin_submit_loop(self, frame, *, cap, uid=None):
+        """Gate 21M：顶格循环排空提交可提交订单（每次重扫全视口、优先最上方、灰态跳过继续）。
+
+        成功判据 = 刷新中倒计时行数净增（可提交 → 倒计时），列表上移补位后继续检测新冒出的
+        顶部可提交按钮；点击后仍为灰态/缺货的行记录坐标跳过并继续检查下方；单轮安全上限 10 次。
+        返回 (最新画面, 成功提交数, 是否出现缺货/未消失行, 点击过的 y 列表, 首个缺货观测)。
         """
         submitted = 0
-        stalled = False
         stalled_obs = None
+        stalled_list: list[dict] = []
+        self._twin_stalled_observations = stalled_list
         tried: set[tuple[int, int]] = set()
         clicked_ys: list[float] = []
         current = frame
-        while submitted < max(1, int(cap)):
+        limit = max(1, min(ORDER_SUBMIT_SAFETY_CAP, int(cap) if int(cap or 0) > 0
+                           else ORDER_SUBMIT_SAFETY_CAP))
+        while submitted < limit:
             observations = self._twin_slot_observations(current)
             ready = [item for item in observations if item.get('status') == 'ready']
-            if not ready:
-                break
+            # 严格优先最上方未跳过按钮（列表上移补位后的顶部按钮优先提交）
+            ready.sort(key=lambda item: float(item.get('y') or 0))
             pick = None
             for item in ready:
                 signature = self._twin_obs_center(item)
@@ -1976,19 +2201,18 @@ class GardenOrders:
                 pick = (item, signature)
                 break
             if pick is None:
-                stalled = True
-                stalled_obs = ready[0]
                 break
             item, signature = pick
             tried.add(signature)
+            requirement = self._recognize_order_requirements(current, item.get('y'))
             before_refreshing = sum(1 for entry in observations
                                     if entry.get('status') == 'refreshing')
             self.runner.log(
                 f'订单槽位：检测到可提交按钮，点击提交坐标 ({signature[0]}, {signature[1]})'
-                f'（本轮第 {submitted + 1} 次，安全上限 {cap} 次）。')
+                f'（本轮第 {submitted + 1} 次，安全上限 {limit} 次）。')
             self.tap(signature)
             try:
-                self.runner.wait(.8 if submitted == 0 else .6)
+                self.runner.wait(ORDER_SUBMIT_SETTLE_SECONDS)
             except FarmStopped:
                 raise
             try:
@@ -1997,36 +2221,44 @@ class GardenOrders:
                 raise
             except Exception as exc:  # noqa: BLE001
                 raise OrderPanelBlocked('订单提交后无法取得画面，请检查手机。') from exc
-            if not self.vision.panel(current):
-                clicked_ys.append(float(signature[1]))
-                stalled = True
-                stalled_obs = dict(item)
-                break
-            new_obs = self._twin_slot_observations(current)
-            new_refreshing = sum(1 for entry in new_obs
-                                 if entry.get('status') == 'refreshing')
-            if new_refreshing <= before_refreshing:
-                # 复扫一次确认：可能是积分动画延迟，或真正灰态/缺货
-                try:
-                    self.runner.wait(.5)
-                    confirm, _ = self.capture(stabilize=False)
-                    if self.vision.panel(confirm):
-                        current = confirm
-                        new_obs = self._twin_slot_observations(current)
-                        new_refreshing = sum(1 for entry in new_obs
-                                             if entry.get('status') == 'refreshing')
-                except FarmStopped:
-                    raise
-                except Exception:  # noqa: BLE001
-                    pass
-                if new_refreshing <= before_refreshing:
-                    clicked_ys.append(float(signature[1]))
-                    stalled = True
-                    stalled_obs = dict(item)
-                    break
+            panel_lost = not self.vision.panel(current)
+            new_refreshing = before_refreshing
+            if not panel_lost:
+                new_obs = self._twin_slot_observations(current)
+                new_refreshing = sum(1 for entry in new_obs
+                                     if entry.get('status') == 'refreshing')
+            if panel_lost or new_refreshing <= before_refreshing:
+                # 复扫一次确认：可能是积分动画延迟，或真正灰态/缺货提示
+                if not panel_lost:
+                    try:
+                        self.runner.wait(.5)
+                        confirm, _ = self.capture(stabilize=False)
+                        if self.vision.panel(confirm):
+                            current = confirm
+                            new_obs = self._twin_slot_observations(current)
+                            new_refreshing = sum(1 for entry in new_obs
+                                                 if entry.get('status') == 'refreshing')
+                    except FarmStopped:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        pass
             clicked_ys.append(float(signature[1]))
+            if panel_lost or new_refreshing <= before_refreshing:
+                stalled = dict(item)
+                stalled_list.append(stalled)
+                if stalled_obs is None:
+                    stalled_obs = stalled
+                self.runner.log(
+                    f'订单槽位：点击坐标 ({signature[0]}, {signature[1]}) 后未出现新倒计时'
+                    f'（灰态/缺货提示），跳过该行继续检查下方其他可提交订单。')
+                # 列表可能已上移补位：继续 while 循环重新识别未尝试的可提交行
+                if panel_lost:
+                    break
+                continue
+            self._apply_order_stock_deduction(
+                uid, self._slot_no_for_row(signature[1]), requirement)
             submitted += 1
-        return current, submitted, stalled, clicked_ys, stalled_obs
+        return current, submitted, bool(stalled_list), clicked_ys, stalled_obs
 
     def _step_twin(self, image, started, *, manual, can_submit):
         uid = self._twin_user_id()
@@ -2035,6 +2267,7 @@ class GardenOrders:
         from ..services import digital_twin
 
         self.last_submitted = 0
+        self._twin_stalled_observations = []
         self.scroll_failure = None
         now_wall = time.time()
         frame = None
@@ -2068,13 +2301,14 @@ class GardenOrders:
         submitted_total = 0
         stalled_ready = False
         clicked_ys: list[float] = []
-        cap = max(1, min(MAX_DEVICE_BATCH, expected or 5))
+        cap = ORDER_SUBMIT_SAFETY_CAP
         try:
-            # Gate 21H：整页重扫循环提交 —— 提交后列表可能上浮重排，绝不原地复读同一行
+            # Gate 21H/21M：整页重扫循环提交 —— 提交后列表可能上浮重排，绝不原地复读同一行
             stalled_obs = None
             if allow_submit:
                 (current, submitted_total, stalled_ready,
-                 clicked_ys, stalled_obs) = self._twin_submit_loop(current, cap=cap)
+                 clicked_ys, stalled_obs) = self._twin_submit_loop(
+                    current, cap=cap, uid=uid)
                 if stalled_ready:
                     self.runner.log(
                         '花园订单：点击可提交按钮后未出现新倒计时（真正灰态/缺货提示），'
@@ -2083,15 +2317,17 @@ class GardenOrders:
                     self.runner.log(
                         f'花园订单：本轮提交达到安全点击上限 {cap} 次，余下可提交订单留待下次巡检。')
             observations = self._twin_slot_observations(current)
-            if stalled_obs is not None:
-                stalled_sig = self._twin_obs_center(stalled_obs)
-                already = any(
-                    self._twin_obs_center(entry) == stalled_sig
-                    for entry in observations if entry.get('status') == 'ready')
-                if not already and stalled_obs.get('y') is not None:
-                    placeholder = dict(stalled_obs)
-                    placeholder['status'] = 'ready'
-                    observations.append(placeholder)
+            if allow_submit:
+                for stalled_item in getattr(self, '_twin_stalled_observations', []) or []:
+                    stalled_sig = self._twin_obs_center(stalled_item)
+                    already = any(
+                        self._twin_obs_center(entry) == stalled_sig
+                        for entry in observations if entry.get('status') == 'ready')
+                    if not already and stalled_item.get('y') is not None:
+                        placeholder = dict(stalled_item)
+                        placeholder['status'] = 'ready'
+                        observations.append(placeholder)
+                if observations:
                     observations.sort(key=lambda entry: float(entry['y']))
             page_limit = min(5, expected)
             for index in range(page_limit):

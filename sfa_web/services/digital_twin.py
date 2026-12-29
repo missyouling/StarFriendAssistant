@@ -44,7 +44,7 @@ ORDER_SLOT_STATUS_LABELS = {
     "locked": "未解锁",
     "unknown": "待同步",
 }
-ORDER_MERGE_WINDOW_SECONDS = 15.0
+ORDER_MERGE_WINDOW_SECONDS = 90.0
 ORDER_MERGE_PAD_SECONDS = 3.0
 UI_THEMES: tuple[tuple[str, str], ...] = (
     ("default_grass", "绿草主题"),
@@ -557,7 +557,8 @@ def _validate_plot_nos(plot_nos: Any) -> list[int]:
 
 
 def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
-                         data_source: str = "server_planted") -> dict[str, Any]:
+                         data_source: str = "server_planted",
+                         backpack_recheck: Any = None) -> dict[str, Any]:
     """Gate 21C：原子标记一批到期地块为空地，并按作物累加 harvested_qty。"""
     uid = _require_user(user_id)
     numbers = _validate_plot_nos(plot_nos)
@@ -602,7 +603,7 @@ def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
         from . import planting_policy
 
         override_result = planting_policy.reconcile_reserve_override(
-            uid, now=stamp, trigger="harvest")
+            uid, now=stamp, trigger="harvest", backpack_recheck=backpack_recheck)
     except Exception:  # noqa: BLE001 - 保底状态同步失败不影响收获写回
         override_result = {}
     return {
@@ -637,21 +638,128 @@ def adjust_crop_stock(user_id: int, crop_code: str, delta: int, *,
 
 
 def on_order_submitted(user_id: int, slot_no: int, *,
-                       crop_code: str = "", now: int | None = None) -> dict[str, Any]:
-    """Gate 21G：花园订单提交成功扣减库存的预留钩子。
+                       crop_code: str = "", qty: int = 1,
+                       now: int | None = None) -> dict[str, Any]:
+    """Gate 21G/21M：花园订单提交成功原子扣减实时库存（qty 默认为 1，不为负）。
 
-    订单槽位识别到作物编码时按 1 朵扣减实时库存；未绑定作物编码时仅记录调用，
-    待后续接入订单作物 OCR 后直接复用本钩子，不影响提交主流程。
+    订单提交前识别到所需花种与数量时按 qty 扣减；未识别到作物编码时仅记录调用。
+    扣减使用单条 SQL 原子 max(0, stock_qty - qty)，避免并发读改写竞态。
     """
     code = str(crop_code or "").strip().upper()
     if not code:
-        return {"deducted": 0, "slot_no": int(slot_no), "crop_code": ""}
+        return {"deducted": 0, "slot_no": int(slot_no), "crop_code": "", "qty": 0}
     try:
-        result = adjust_crop_stock(user_id, code, -1, now=now)
+        amount = max(1, int(qty))
+    except (TypeError, ValueError):
+        amount = 1
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    try:
+        ensure_plots(uid)
+        row = db.q1("SELECT stock_qty FROM crop_catalog WHERE crop_code = ?", (code,))
+        if row is None:
+            return {"deducted": 0, "slot_no": int(slot_no), "crop_code": code,
+                    "qty": amount}
+        before = int(row.get("stock_qty") or 0)
+        after = max(0, before - amount)
+        db.ex(
+            "UPDATE crop_catalog SET stock_qty = max(0, stock_qty - ?), updated_at = ?"
+            " WHERE crop_code = ?", (amount, stamp, code))
+        row_after = db.q1("SELECT stock_qty FROM crop_catalog WHERE crop_code = ?", (code,))
+        after = int((row_after or {}).get("stock_qty") or after)
+        return {"deducted": amount, "slot_no": int(slot_no), "crop_code": code,
+                "qty": amount, "before": before, "stock_qty": after}
     except Exception:  # noqa: BLE001 - 钩子失败不影响订单提交结果
-        return {"deducted": 0, "slot_no": int(slot_no), "crop_code": code}
-    return {"deducted": 1, "slot_no": int(slot_no), "crop_code": code,
-            "stock_qty": result.get("after")}
+        return {"deducted": 0, "slot_no": int(slot_no), "crop_code": code,
+                "qty": amount}
+
+
+def mark_stock_dirty(user_id: int, *, reason: str = "",
+                     now: int | None = None) -> dict[str, Any]:
+    """Gate 21M：置位用户库存待校准脏标记（人为介入 / 识别置信不足）。"""
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    label = str(reason or "")[:180]
+    row = db.q1("SELECT user_id FROM user_game_profile WHERE user_id = ?", (uid,))
+    if row is None:
+        db.ex(
+            "INSERT INTO user_game_profile(user_id, collected_day, stock_dirty,"
+            " stock_dirty_reason, updated_at) VALUES (?, '', 1, ?, ?)",
+            (uid, label, stamp))
+    else:
+        db.ex(
+            "UPDATE user_game_profile SET stock_dirty = 1, stock_dirty_reason = ?,"
+            " updated_at = ? WHERE user_id = ?", (label, stamp, uid))
+    return {"stock_dirty": True, "reason": label, "user_id": uid}
+
+
+def clear_stock_dirty(user_id: int, *, now: int | None = None) -> dict[str, Any]:
+    """Gate 21M：背包真值校准完成后清除库存脏标记。"""
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    row = db.q1("SELECT user_id FROM user_game_profile WHERE user_id = ?", (uid,))
+    if row is None:
+        db.ex(
+            "INSERT INTO user_game_profile(user_id, collected_day, stock_dirty,"
+            " stock_dirty_reason, updated_at) VALUES (?, '', 0, '', ?)", (uid, stamp))
+    else:
+        db.ex(
+            "UPDATE user_game_profile SET stock_dirty = 0, stock_dirty_reason = '',"
+            " updated_at = ? WHERE user_id = ?", (stamp, uid))
+    return {"stock_dirty": False, "user_id": uid}
+
+
+def stock_dirty_state(user_id: int) -> dict[str, Any]:
+    """Gate 21M：查询库存待校准状态与最近校准/同步时间（无记录返回默认值）。"""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return {"dirty": False, "reason": "", "calibrated_at": 0, "profile_synced_at": 0}
+    if uid <= 0:
+        return {"dirty": False, "reason": "", "calibrated_at": 0, "profile_synced_at": 0}
+    row = db.q1(
+        "SELECT stock_dirty, stock_dirty_reason, backpack_synced_at, profile_synced_at"
+        " FROM user_game_profile WHERE user_id = ?", (uid,)) or {}
+    return {
+        "dirty": bool(int(row.get("stock_dirty") or 0)),
+        "reason": str(row.get("stock_dirty_reason") or ""),
+        "calibrated_at": int(row.get("backpack_synced_at") or 0),
+        "profile_synced_at": int(row.get("profile_synced_at") or 0),
+    }
+
+
+def apply_friend_harvest(user_id: int, count: int, crop_code: str = "",
+                         *, now: int | None = None) -> dict[str, Any]:
+    """Gate 21M：好友采集入库——识别到花种原子累加 stock_qty，未知花种置位脏标记。"""
+    uid = _require_user(user_id)
+    try:
+        amount = max(0, int(count))
+    except (TypeError, ValueError):
+        amount = 0
+    if amount <= 0:
+        return {"added": 0, "crop_code": "", "stock_dirty": False}
+    stamp = int(now if now is not None else _now())
+    code = str(crop_code or "").strip().upper()
+    if code:
+        row = db.q1("SELECT crop_code FROM crop_catalog WHERE crop_code = ?", (code,))
+        if row is not None:
+            db.ex(
+                "UPDATE crop_catalog SET stock_qty = stock_qty + ?, updated_at = ?"
+                " WHERE crop_code = ?", (amount, stamp, code))
+            fresh = db.q1("SELECT stock_qty FROM crop_catalog WHERE crop_code = ?", (code,)) or {}
+            return {"added": amount, "crop_code": code,
+                    "stock_qty": int(fresh.get("stock_qty") or 0), "stock_dirty": False}
+    mark_stock_dirty(uid, reason="friend_harvest_unknown_crop", now=stamp)
+    return {"added": 0, "crop_code": "", "stock_dirty": True}
+
+
+def get_order_slot(user_id: int, slot_no: int) -> dict[str, Any] | None:
+    """Gate 21M：读取单个订单槽位台账（不存在返回 None）。"""
+    uid = _require_user(user_id)
+    number = _int_range(slot_no, "槽位编号", 1, 64)
+    row = db.q1("SELECT * FROM order_slot_twin WHERE user_id = ? AND slot_no = ?",
+                (uid, number))
+    return _slot_dict(row) if row is not None else None
 
 
 def mark_plots_planted(user_id: int, items: list[dict[str, Any]], *,
@@ -727,6 +835,11 @@ def mark_plot_drift(user_id: int, plot_no: int, *, state: str,
         " WHERE user_id = ? AND plot_no = ?",
         (target, code, planted_ts, mature_ts, data_source, stamp, stamp, uid, number),
     )
+    # Gate 21M：地块漂移自愈 = 人为介入信号 → 置位库存待校准，等待背包真值核对
+    try:
+        mark_stock_dirty(uid, reason="plot_drift", now=stamp)
+    except Exception:  # noqa: BLE001 - 脏标记失败不影响漂移自愈
+        pass
     row = db.q1(
         "SELECT * FROM plot_twin_state WHERE user_id = ? AND plot_no = ?", (uid, number))
     return _plot_dict(row) if row is not None else {}

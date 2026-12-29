@@ -99,14 +99,6 @@
       <p class="hint strategy-summary" id="strategySummary" role="status" aria-live="polite">正在读取种植策略…</p>
 
       <div class="strategy-single-row" id="strategySingleRow">
-        <div class="strategy-single-toggle">
-          <span class="strategy-single-name">单作物种植</span>
-          <label class="toggle" for="strategySingleToggle" title="开启后按下方循环作物整盘单一种植，自动取消推荐方案与花式种植">
-            <input type="checkbox" id="strategySingleToggle">
-            <span class="toggle-track"></span>
-          </label>
-          <span class="strategy-plan-state" id="strategySingleState" hidden>生效中</span>
-        </div>
         <label class="strategy-field" for="f-crop">
           <span>循环作物</span>
           <select id="f-crop">
@@ -117,18 +109,24 @@
           <span>成熟时间（分钟）</span>
           <input type="number" id="f-minutes" min="1" max="1440" step="1" value="" class="mono">
         </label>
+        <div class="strategy-single-toggle">
+          <span class="strategy-single-name">单作物种植</span>
+          <label class="toggle" for="strategySingleToggle" title="开启后按左侧循环作物整盘单一种植，自动取消推荐方案与花式种植">
+            <input type="checkbox" id="strategySingleToggle">
+            <span class="toggle-track"></span>
+          </label>
+          <span class="strategy-plan-state" id="strategySingleState" hidden>生效中</span>
+        </div>
       </div>
 
       <div class="strategy-recommend-head">
         <h3>推荐方案</h3>
-        <span class="hint" id="strategyRecommendHint">点击方案卡即生效；单作物与推荐方案严格互斥</span>
-        <span class="badge" id="seed-state">请选择作物</span>
       </div>
       <div class="strategy-plan-grid" id="strategyPlanGrid" role="list" aria-label="推荐方案">
         <div class="strategy-plans" id="strategyPlans" role="list"></div>
       </div>
       <div class="strategy-subpanel" id="strategyFastDetail" hidden>
-        <div class="strategy-subpanel-title">极速升阶实时排行（已过滤满阶作物）</div>
+        <div class="strategy-subpanel-title">极速升阶实时排行</div>
         <div class="strategy-fast-rank" id="strategyFastRank" role="list" aria-label="极速升阶推荐顺位前 3 名"></div>
       </div>
       <div class="strategy-subpanel" id="strategyDayEditor" hidden>
@@ -159,7 +157,7 @@
       </div>
 
       <details class="strategy-progress" id="strategyProgressBox">
-        <summary>作物进度与库存保底</summary>
+        <summary>作物进度与库存保底<span class="hint strategy-progress-sync" id="strategyStockSync"></span></summary>
         <div class="strategy-progress-list" id="strategyProgressList" role="list" aria-label="已解锁作物进度与库存保底"></div>
       </details>
     </div>

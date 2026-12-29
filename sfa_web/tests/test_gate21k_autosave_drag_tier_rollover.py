@@ -138,7 +138,7 @@ def test_gate21k_farm_page_single_crop_card_autosave_and_run_options_layout(clie
     # 3.1 游戏个人资料：无重采按钮、无重复同步日期；复用系统聊天头像源
     profile = html[html.index('id="gameProfileCard"'):html.index('id="plotTwinCard"')]
     assert 'id="gameProfileRefresh"' not in html and "重采" not in profile
-    assert "重采" not in js and "最近同步" not in js
+    assert "重采" not in js and "sync_label" in js
     assert 'data-avatar-seed=' in profile
     assert "/api/v1/avatar/" in js and "profile-avatar-img" in js
     assert "refreshGameProfile" not in js
@@ -164,7 +164,8 @@ def test_gate21k_farm_page_single_crop_card_autosave_and_run_options_layout(clie
     # 每行校准按钮移除
     assert "data-save-progress" not in js and "data-save-progress" not in html
     assert "校准</button>" not in html
-    assert js.count("校准") == 0, "farm.js 不应再出现手动校准按钮文案"
+    assert "校准</button>" not in js and "库存已校准" in js, \
+        "farm.js 仅保留 Gate 21M 库存校准时间展示，不应有手动校准按钮文案"
 
     # 3.3 Gate 21L：批次进度对齐迁入运行选项 4×2 网格，固定 15 分钟无分钟输入框
     assert 'id="farmOptionsCard"' in html

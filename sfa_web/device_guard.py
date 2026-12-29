@@ -277,6 +277,25 @@ def wait_for_turn(
     """
     log = logger or getattr(session, "log", None) or (lambda _text: None)
     stop = getattr(session, "stop", None)
+    # Gate 21M：等待窗（已关星空）若前台避让探测到用户亲自打开过鸿蒙星空 → 标记库存待校准
+    if (bool(getattr(session, "waiting_star_closed", False))
+            and not bool(getattr(session, "waiting_star_dirty_noted", False))):
+        try:
+            state, _detail = probe_device(device, star_bundle)
+        except Exception:  # noqa: BLE001 - 探测失败按无介入处理
+            state = "unknown"
+        if state == "star":
+            try:
+                from .services import digital_twin
+
+                digital_twin.mark_stock_dirty(int(user_id), reason="wait_user_star")
+                log("等待窗检测到用户亲自打开过鸿蒙星空，已标记库存待校准。")
+            except Exception:  # noqa: BLE001 - 标记失败不影响避让逻辑
+                pass
+            try:
+                session.waiting_star_dirty_noted = True
+            except Exception:  # noqa: BLE001
+                pass
     while True:
         if stop is not None and stop.is_set():
             return False

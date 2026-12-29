@@ -1061,8 +1061,9 @@ class BlueprintEngine:
         layout = resolve_layout(self.runner, image)
         # Gate 21F：每天首次进园在干净花园页自动采集游戏个人资料（异常隔离，不影响收种）
         self._collect_game_profile_once(image, now)
-        # Gate 21E：进入数字孪生收种前先按用户策略（昼夜/极速冲级/拼积木）规划本盘选种
-        self._plan_strategy_for_rows(rows, now)
+        # Gate 21E/21M：进入数字孪生收种前先按用户策略（昼夜/极速/拼积木）规划本盘选种；
+        # 低库存保底接管前先顺路扫背包核对真值，避免基于被污染库存误触发接管
+        self._plan_strategy_for_rows(rows, now, image=image)
         # Gate 21D：收获/补种前在净帧上自动采集三阶段真值候选（异常隔离）
         self._auto_capture_twin_samples(image, now, layout=layout, rows=rows)
         self._twin_last_image = image
@@ -1090,7 +1091,7 @@ class BlueprintEngine:
             self._say(f"[个人资料] 采集失败（忽略，不影响本轮收种）：{type(exc).__name__}: {exc}")
             return
         if isinstance(result, dict) and result.get("collected"):
-            self._say(f"[个人资料] 今日首次同步完成：{result.get('summary') or ''}")
+            self._say(f"[个人资料] 顺路同步完成（每 4 小时）：{result.get('summary') or ''}")
         # Gate 21L：个人资料完成后同窗口执行背包实时库存每日 1 次自动采集（异常隔离）
         try:
             from ..services import backpack_inventory
@@ -1101,11 +1102,25 @@ class BlueprintEngine:
             self._say(f"[背包] 采集失败（忽略，不影响本轮收种）：{type(exc).__name__}: {exc}")
             return
         if isinstance(bp_result, dict) and bp_result.get("collected"):
-            self._say(f"[背包] 今日首次同步完成：{bp_result.get('summary') or ''}")
+            self._say(f"[背包] 顺路校准完成：{bp_result.get('summary') or ''}")
+
+    def _backpack_truth_recheck(self, image: Any, now: float, *, reason: str) -> dict[str, Any]:
+        """Gate 21M：保底接管前顺路扫背包刷新真值（异常隔离）。"""
+        try:
+            from ..services import backpack_inventory
+
+            result = backpack_inventory.collect_now(self, image, now=now, reason=reason)
+        except Exception as exc:  # noqa: BLE001 - 复核失败不影响主流程
+            _reraise_if_stopped(exc)
+            self._say(f"[背包] 保底接管前真值复核失败（忽略）：{type(exc).__name__}: {exc}")
+            return {}
+        if isinstance(result, dict) and result.get("collected"):
+            self._say(f"[背包] 保底接管前真值复核完成：{result.get('summary') or ''}")
+        return result if isinstance(result, dict) else {}
 
     def _plan_strategy_for_rows(self, rows: list[twin_scheduler.PlotTwin], now: float,
-                                *, announce: bool = True) -> None:
-        """Gate 21E：读取 user_planting_policy 并生成当前空地的作物分配计划。"""
+                                *, announce: bool = True, image: Any = None) -> None:
+        """Gate 21E/21M：读取 user_planting_policy 并生成当前空地的作物分配计划。"""
         uid = self._twin_uid or self._twin_uid_of(self.runner)
         if uid <= 0:
             self._strategy_plan = {}
@@ -1114,6 +1129,10 @@ class BlueprintEngine:
         try:
             from ..services import planting_policy
 
+            # Gate 21M：库存触发低库存保底接管前，必须先顺路扫一次背包刷新真值
+            frame = image if image is not None else getattr(self, "_twin_last_image", None)
+            if frame is not None and planting_policy.reserve_recheck_needed(uid):
+                self._backpack_truth_recheck(frame, now, reason="reserve_recheck")
             fallback = self._default_twin_crop_code()
             decision = planting_policy.decision_for_cycle(
                 uid, fallback, plots=rows, now=now)
@@ -1511,7 +1530,10 @@ class BlueprintEngine:
             self._recent_harvested = total
             done = alive[:max(1, min(total, count))] if total > 0 else []
             if done:
-                result = digital_twin.mark_plots_harvested(uid, done, now=int(now))
+                result = digital_twin.mark_plots_harvested(
+                    uid, done, now=int(now),
+                    backpack_recheck=lambda: self._backpack_truth_recheck(
+                        image, now, reason="reserve_reentry"))
                 for number in done:
                     self._set_blueprint_plot(blueprint, number, "empty", "", None)
                 by_crop = result.get("harvested_by_crop") or {}

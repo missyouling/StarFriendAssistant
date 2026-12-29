@@ -184,8 +184,21 @@ def _plant_reserve_targets(policy: dict[str, Any], crops: list[dict[str, Any]],
     return plant_targets
 
 
+def reserve_recheck_needed(user_id: int) -> bool:
+    """Gate 21M：低库存保底接管前是否需要先顺路扫背包核对真值。"""
+    try:
+        uid = _require_user(user_id)
+    except (LookupError, ValueError):
+        return False
+    stored = get_policy(uid)
+    if _parse_reserve_override(stored.get("reserve_override")).get("active"):
+        return False
+    return bool(_plant_reserve_targets(stored, crop_strategy_catalog(), user_id=uid))
+
+
 def reconcile_reserve_override(user_id: int, *, crops: list[dict[str, Any]] | None = None,
-                               now: Any = None, trigger: str = "") -> dict[str, Any]:
+                               now: Any = None, trigger: str = "",
+                               backpack_recheck: Any = None) -> dict[str, Any]:
     """Gate 21L：低库存保底接管 / 达标恢复状态机（幂等）。
 
     · 存在有效处理方式为补种（reserve_action == plant，或 auto 且好友采集不可用回落补种）的
@@ -198,6 +211,15 @@ def reconcile_reserve_override(user_id: int, *, crops: list[dict[str, Any]] | No
     items = crops if crops is not None else crop_strategy_catalog()
     targets = _plant_reserve_targets(stored, items, user_id=uid)
     override = _parse_reserve_override(stored.get("reserve_override"))
+    # Gate 21M：准备切入低库存保底接管前，先强制顺路扫背包刷新真值，再按真值重判定
+    recheck_result: dict[str, Any] = {}
+    if targets and not override.get("active") and callable(backpack_recheck):
+        try:
+            recheck_result = backpack_recheck() or {}
+        except Exception:  # noqa: BLE001 - 真值复核失败按原台账继续判定
+            recheck_result = {}
+        items = crop_strategy_catalog()
+        targets = _plant_reserve_targets(stored, items, user_id=uid)
     stamp = int(now) if now is not None else _now()
     if targets:
         primary = targets[0]
@@ -220,6 +242,7 @@ def reconcile_reserve_override(user_id: int, *, crops: list[dict[str, Any]] | No
             }
             _write_reserve_override(uid, override)
             return {"active": True, "entered": True, "restored": False,
+                    "backpack_recheck": recheck_result,
                     "trigger": override.get("trigger", ""),
                     "crop_code": override["crop_code"],
                     "crop_name": override["crop_name"],
@@ -312,12 +335,12 @@ def _active_strategy_view(policy: dict[str, Any], crops: list[dict[str, Any]],
     elif mode == "fast_leveling":
         plan = next((item for item in recommended if getattr(item, "key", "") == "fast_leveling"), None)
         primary_name = str(getattr(plan, "primary_crop_name", "") or "")
-        display = (f"极速升阶最优解 · {primary_name}" if primary_name
-                   else "极速升阶最优解")
+        display = (f"极速升阶 · {primary_name}" if primary_name
+                   else "极速升阶")
     elif mode == "day_night":
-        display = "昼夜平衡方案"
+        display = "昼夜平衡"
     elif mode == "long_cycle":
-        display = "长效省电冲高阶"
+        display = "长效省电"
     else:
         plan = dict(policy.get("custom_plan") or {})
         counts: dict[str, int] = {}
@@ -720,14 +743,16 @@ def default_fallback_crop_code(user_id: int, crops: list[dict[str, Any]] | None 
 
 
 def decision_for_cycle(user_id: int, fallback_crop_code: str = "", *,
-                       plots: Any = None, now: Any = None):
+                       plots: Any = None, now: Any = None,
+                       backpack_recheck: Any = None):
     """蓝图引擎接线：读取策略并返回当前整盘选种决策（含低库存保底临时接管）。"""
     uid = _require_user(user_id)
     policy = get_policy(uid)
     crops = crop_strategy_catalog()
     try:
         override = reconcile_reserve_override(uid, crops=crops, now=now,
-                                              trigger="cycle")
+                                              trigger="cycle",
+                                              backpack_recheck=backpack_recheck)
     except Exception:  # noqa: BLE001 - 保底接管失败不阻断策略决策
         override = {"active": False}
     effective = dict(policy)
@@ -888,9 +913,21 @@ def policy_state(user_id: int, *, now: Any = None,
     except Exception:  # noqa: BLE001 - 预估失败不影响策略展示
         fancy_estimate = {"total_minutes": 0, "label": "0 分钟", "parallel_plots": 0,
                           "assigned_cells": 0, "by_crop": {}, "dominant_crop_code": ""}
+    stock_calibrated_at = 0
+    stock_dirty = False
+    try:
+        from . import backpack_inventory
+
+        stock_calibrated_at = int(backpack_inventory.last_calibrated_at(uid))
+        stock_dirty = bool(digital_twin.stock_dirty_state(uid).get("dirty"))
+    except Exception:  # noqa: BLE001 - 库存校准状态读取失败不影响策略展示
+        stock_calibrated_at = 0
+        stock_dirty = False
     return {
         "policy": policy,
         "effective_mode": effective_mode,
+        "stock_calibrated_at": stock_calibrated_at,
+        "stock_dirty": stock_dirty,
         "reserve_override": override_view,
         "active_strategy": active_strategy,
         "fancy_estimate": fancy_estimate,
