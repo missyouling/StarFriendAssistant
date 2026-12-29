@@ -230,6 +230,48 @@ def recompute_unified_wait(runner, orders, fallback_delay, *, now=None,
     return wait, ("order" if reason == "order" else "crop")
 
 
+def order_only_skip_decision(user_id, observed_maturity_at=None, *, now=None,
+                             threshold=None):
+    """Gate 21N：仅订单到期快路径是否允许跳过地块巡检（返回 allowed, 剩余/唤醒秒, 来源）。
+
+    · observed_maturity_at 明确且剩余 >60 秒 → 允许跳过（旧行为）；
+    · observed_maturity_at 为空/异常（异常重启星空后常见）→ 严禁当作 >60 秒跳过：
+      回读 digital_twin 地块台账，若存在到期 / 空地 / unknown / 待同步 / 无成熟时间格，
+      或台账最近唤醒 ≤60 秒 → 不允许跳过，正常执行地块巡检与两级自愈；
+    · 台账不可读或无记录 → 保守按不允许跳过处理（宁可巡检一轮，绝不误睡）。
+    """
+    limit = float(ORDER_ONLY_SKIP_CROP_SECONDS if threshold is None else threshold)
+    now_ts = float(time.time() if now is None else now)
+    left = None
+    if observed_maturity_at is not None:
+        try:
+            left = max(0.0, float(observed_maturity_at) - now_ts)
+        except (TypeError, ValueError):
+            left = None
+    if left is not None:
+        if left > limit:
+            return True, left, "observed"
+        return False, left, "observed_within"
+    try:
+        from ..services import digital_twin
+        ledger = digital_twin.plot_ledger_wake_state(user_id, now=now_ts)
+    except Exception as exc:  # noqa: BLE001 - 台账不可读按必须巡检处理
+        return False, None, f"ledger_error:{type(exc).__name__}"
+    reason = str(ledger.get("reason") or "")
+    if ledger.get("needs_patrol"):
+        return False, None, f"ledger_{reason or 'patrol'}"
+    next_wake = ledger.get("next_wake_at")
+    if next_wake is None:
+        return False, None, "ledger_unknown"
+    try:
+        remain = max(0.0, float(next_wake) - now_ts)
+    except (TypeError, ValueError):
+        return False, None, "ledger_invalid"
+    if remain > limit:
+        return True, remain, "ledger_growing"
+    return False, remain, f"ledger_within_{reason or 'growing'}"
+
+
 def postpone_orders_due(orders, delay, *, now=None):
     """Gate 17D-Hotfix：把订单下一次检查推后 delay 秒，并同步推移已有 deadlines。"""
     if orders is None:
@@ -1676,10 +1718,20 @@ class TaskManager:
                 except Exception:  # noqa: BLE001
                     pass
                 crop_left_now = crop_remaining()
-                # Gate 9D：仅订单到期唤醒且作物还远（>60 秒）→ 完全跳过种地巡检
-                if wake_reason == "order" and (
-                        crop_left_now is None or crop_left_now > ORDER_ONLY_SKIP_CROP_SECONDS):
-                    skip_crop_cycle = True
+                # Gate 21N：仅订单到期唤醒时不得把「作物剩余 未知」误判为 >60 秒跳过地块巡检；
+                # 未知时回读数字孪生地块台账最新唤醒与到期/待同步状态再决定是否走快路径
+                if wake_reason == "order":
+                    skip_crop_cycle, crop_left_now, skip_source = order_only_skip_decision(
+                        session.user_id, getattr(runner, "observed_maturity_at", None))
+                    if skip_crop_cycle and skip_source == "ledger_growing":
+                        session.log(
+                            "作物剩余未知，已回读数字孪生地块台账：最近唤醒约 "
+                            f"{float(crop_left_now or 0):.0f} 秒后（> "
+                            f"{ORDER_ONLY_SKIP_CROP_SECONDS:.0f} 秒），允许仅订单快路径。")
+                    elif not skip_crop_cycle and skip_source != "observed_within":
+                        session.log(
+                            f"作物剩余未知不再误走仅订单快路径（判定来源：{skip_source}），"
+                            "正常执行地块巡检与两级自愈。")
                 if skip_crop_cycle:
                     session.phase = "orders"
                     session.wake_at = 0

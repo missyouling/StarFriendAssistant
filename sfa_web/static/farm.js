@@ -552,6 +552,25 @@
       renderPlotTwin();
     });
   }
+  /* Gate 21N：手动标记地块待同步（不唤醒手机，下轮进园自动逐格核对最新状态） */
+  function markPlotSync() {
+    var btn = $('plotTwinSyncBtn');
+    if (btn && btn.disabled) { return; }
+    if (btn) { btn.disabled = true; }
+    api('/api/v1/twin/plots/mark_sync', { method: 'POST' }).then(function (r) {
+      var d = r.body || {};
+      if (d.ok) {
+        showFarmToast('已标记地块对账，下次进园将自动核对最新状态');
+        pollPlotTwin();
+      } else {
+        showFarmToast(d.msg || '标记地块对账失败，请稍后重试', 'warn');
+      }
+    }).catch(function () {
+      showFarmToast('标记地块对账失败，请检查网络后重试', 'warn');
+    }).then(function () {
+      if (btn) { btn.disabled = false; }
+    });
+  }
 
   /* ---------------------------------------------------------------- Gate 21F：游戏个人资料卡（每日首次进园自动采集） */
   var profileState = { data: null, failed: false, refreshing: false };
@@ -3016,6 +3035,9 @@
       $('profileSharePlaza').addEventListener('change', function () {
         saveProfileShare(this.checked);
       });
+    }
+    if ($('plotTwinSyncBtn')) {
+      $('plotTwinSyncBtn').addEventListener('click', markPlotSync);
     }
 
     applyGate();

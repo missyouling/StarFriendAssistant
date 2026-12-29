@@ -339,27 +339,42 @@ def test_gate21g_cycle_end_force_closes_residual_seedbar(env, tmp_path):
 
 
 def test_gate21g_consecutive_drift_downgrades_stale_mature_to_unknown(env, tmp_path):
+    """Gate 21N 后 >=3 到期格同轮走首中尾探针 + 全盘核对；此处直接驱动连续漂移计数，
+    验证连续 2 轮漂移仍会把其余未核验的过期 mature 格统一降级为 unknown。"""
     uid = _insert_user("g21g-drift-streak@example.com")
     _seed_growing(uid, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 18, 19, 20])
     for no in (14, 15, 16):
         _set_plot(uid, no, "mature", "C05", planted_at=int(NOW - 2000), mature_at=int(NOW))
-    runner = _TwinRunner(tmp_path, uid, crop_code="C05", crop_name="粉色筑梦花",
-                         responses=[("growing", 600), ("growing", 700)])
+    runner = _TwinRunner(tmp_path, uid, crop_code="C05", crop_name="粉色筑梦花")
     runner.clock_ref["t"] = NOW
-    _engine1, result1 = _run_engine(runner)
-    assert result1 == (0, 0)
-    rows1 = _rows_by_no(uid)
-    assert rows1[14]["state"] == "growing" and rows1[14]["mature_at"] == int(NOW + 600)
-    assert rows1[15]["state"] == "mature" and rows1[16]["state"] == "mature"
+    engine = be.BlueprintEngine(runner, clock=lambda: runner.clock_ref["t"])
+    engine._twin_uid = uid
+    rows = digital_twin.plot_twins(uid)
+    blueprint = engine._blueprint_from_twin(
+        rows, be.resolve_layout(runner, runner.last_image), NOW)
+    streak1 = engine._note_twin_drift(True, anchor_no=14, rows=rows,
+                                      blueprint=blueprint, now=NOW)
+    assert streak1 == 1
     assert getattr(runner, "_twin_drift_streak", 0) == 1
-    _engine2, result2 = _run_engine(runner)
-    assert result2 == (0, 0)
+    rows1 = _rows_by_no(uid)
+    assert rows1[14]["state"] == "mature" and rows1[15]["state"] == "mature"
+    assert rows1[16]["state"] == "mature"
+    # 第 1 轮已把 14 号修正为 growing；第 2 轮仍失配 → 其余未核验 16 号降级 unknown
+    _set_plot(uid, 14, "growing", "C05", planted_at=int(NOW - 60), mature_at=int(NOW + 600))
+    rows = digital_twin.plot_twins(uid)
+    blueprint = engine._blueprint_from_twin(
+        rows, be.resolve_layout(runner, runner.last_image), NOW)
+    streak2 = engine._note_twin_drift(True, anchor_no=15, rows=rows,
+                                      blueprint=blueprint, now=NOW)
+    assert streak2 == 2
     rows2 = _rows_by_no(uid)
-    assert rows2[15]["state"] == "growing" and rows2[15]["mature_at"] == int(NOW + 700)
+    assert rows2[14]["state"] == "growing" and rows2[14]["mature_at"] == int(NOW + 600)
+    assert rows2[15]["state"] == "mature"
     assert rows2[16]["state"] == "unknown", "连续 2 轮漂移后其余过期 mature 必须降级 unknown"
     assert rows2[16]["mature_at"] is None and rows2[16]["planted_at"] is None
     assert getattr(runner, "_twin_drift_streak", 0) == 2
     assert any("连续 2 轮漂移" in line and "16" in line for line in runner.logs), runner.logs
+    assert any("统一降级为 unknown" in line for line in runner.logs), runner.logs
 
 
 def test_gate21g_legacy_fallback_syncs_twin_ledger(env):
@@ -406,7 +421,7 @@ def test_gate21g_v22_to_v23_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 28
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 29
     crop_cols = [row[1] for row in check.execute("PRAGMA table_info(crop_catalog)")]
     assert "stock_qty" in crop_cols and "reserve_min_qty" in crop_cols
     policy_cols = [row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")]

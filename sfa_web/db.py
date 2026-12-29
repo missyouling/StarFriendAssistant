@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -422,6 +422,8 @@ CREATE TABLE IF NOT EXISTS plot_twin_state (
     data_source      TEXT    NOT NULL DEFAULT 'unknown',
     last_verified_at INTEGER,
     updated_at       INTEGER NOT NULL,
+    -- Gate 21N v29：用户手动「同步地块」标记，下轮进园全盘逐格对账后清除
+    needs_sync       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, plot_no)
 );
 CREATE INDEX IF NOT EXISTS ix_plot_twin_state_user ON plot_twin_state(user_id, plot_no);
@@ -958,6 +960,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS ix_user_friend_roster_user"
         " ON user_friend_roster(user_id, star_level DESC)"
     )
+    # Gate 21N v29：地块台账新增手动同步标记（幂等 ALTER，存量默认 0）
+    plot_cols = {row[1] for row in conn.execute("PRAGMA table_info(plot_twin_state)").fetchall()}
+    if "needs_sync" not in plot_cols:
+        conn.execute(
+            "ALTER TABLE plot_twin_state ADD COLUMN needs_sync INTEGER NOT NULL DEFAULT 0"
+        )
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

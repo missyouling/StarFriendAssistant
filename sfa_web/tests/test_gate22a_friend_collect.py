@@ -75,7 +75,7 @@ def test_gate22a_db_v26_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 28
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 29
     tables = {row[0] for row in check.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"friend_collect_config", "friend_collect_daily", "friend_collect_logs"} <= tables

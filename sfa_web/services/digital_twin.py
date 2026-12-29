@@ -517,6 +517,7 @@ def plot_board(user_id: int, *, now: float | int | None = None,
             "remaining_seconds": remaining,
             "is_due": is_due,
             "data_source": str(row.get("data_source") or "unknown"),
+            "needs_sync": bool(int(row.get("needs_sync") or 0)),
             "last_verified_at": row.get("last_verified_at"),
             "updated_at": int(row.get("updated_at") or 0),
         })
@@ -532,6 +533,8 @@ def plot_board(user_id: int, *, now: float | int | None = None,
         "due_plots": list(plan.due_plots),
         "empty_plots": list(plan.empty_plots),
         "unknown_plots": list(plan.unknown_plots),
+        "needs_sync_plots": [int(plot["plot_no"]) for plot in plots
+                             if plot.get("needs_sync") and plot.get("is_unlocked")],
         "next_wake_at": next_wake_at,
         "next_wake_in_seconds": (max(0, next_wake_at - now_ts)
                                  if next_wake_at is not None else None),
@@ -578,7 +581,8 @@ def mark_plots_harvested(user_id: int, plot_nos: Any, *, now: int | None = None,
             conn.execute(
                 "UPDATE plot_twin_state SET state = 'empty', crop_code = '',"
                 " planted_at = NULL, mature_at = NULL, data_source = ?,"
-                " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
+                " needs_sync = 0, last_verified_at = ?, updated_at = ?"
+                " WHERE user_id = ? AND plot_no = ?",
                 (data_source, stamp, stamp, uid, number),
             )
         for crop_code, qty in counts.items():
@@ -787,7 +791,7 @@ def mark_plots_planted(user_id: int, items: list[dict[str, Any]], *,
                 mature_ts = int(mature_at)
             conn.execute(
                 "UPDATE plot_twin_state SET state = 'growing', crop_code = ?,"
-                " planted_at = ?, mature_at = ?, data_source = ?,"
+                " planted_at = ?, mature_at = ?, data_source = ?, needs_sync = 0,"
                 " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
                 (crop_code, planted_ts, mature_ts, data_source, stamp, stamp, uid, number),
             )
@@ -831,7 +835,7 @@ def mark_plot_drift(user_id: int, plot_no: int, *, state: str,
                      else _timestamp(mature_at, "成熟时间"))
     db.ex(
         "UPDATE plot_twin_state SET state = ?, crop_code = ?, planted_at = ?, mature_at = ?,"
-        " data_source = ?, last_verified_at = ?, updated_at = ?"
+        " data_source = ?, needs_sync = 0, last_verified_at = ?, updated_at = ?"
         " WHERE user_id = ? AND plot_no = ?",
         (target, code, planted_ts, mature_ts, data_source, stamp, stamp, uid, number),
     )
@@ -843,6 +847,253 @@ def mark_plot_drift(user_id: int, plot_no: int, *, state: str,
     row = db.q1(
         "SELECT * FROM plot_twin_state WHERE user_id = ? AND plot_no = ?", (uid, number))
     return _plot_dict(row) if row is not None else {}
+
+
+def mark_plots_needs_sync(user_id: int, *, now: int | None = None) -> dict[str, Any]:
+    """Gate 21N：将当前用户全部已解锁地块标记为待同步（不单独唤醒手机，下轮进园全盘对账）。"""
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    ensure_plots(uid)
+    with db.tx() as conn:
+        cur = conn.execute(
+            "UPDATE plot_twin_state SET needs_sync = 1, updated_at = ?"
+            " WHERE user_id = ? AND is_unlocked = 1 AND state != 'locked'",
+            (stamp, uid))
+        count = int(cur.rowcount or 0)
+        rows = conn.execute(
+            "SELECT plot_no FROM plot_twin_state WHERE user_id = ? AND is_unlocked = 1"
+            " AND state != 'locked' ORDER BY plot_no", (uid,)).fetchall()
+    return {
+        "plots": [int(row[0]) for row in rows],
+        "total": count,
+        "marked_at": stamp,
+        "sync_pending": count > 0,
+    }
+
+
+def plots_needing_sync(user_id: int) -> list[int]:
+    """Gate 21N：读取待手动对账的已解锁地块编号列表（无标记返回空列表）。"""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return []
+    if uid <= 0:
+        return []
+    try:
+        rows = db.q(
+            "SELECT plot_no FROM plot_twin_state WHERE user_id = ? AND is_unlocked = 1"
+            " AND state != 'locked' AND needs_sync = 1 ORDER BY plot_no", (uid,))
+    except Exception:  # noqa: BLE001 - 旧库未迁移时按无标记处理
+        return []
+    return [int(row["plot_no"]) for row in rows]
+
+
+def clear_plots_needs_sync(user_id: int, plot_nos: Any = None, *,
+                           now: int | None = None) -> dict[str, Any]:
+    """Gate 21N：清除待同步标记（plot_nos 为空时清除该用户全部已解锁地块）。"""
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    ensure_plots(uid)
+    if plot_nos is None:
+        db.ex(
+            "UPDATE plot_twin_state SET needs_sync = 0, updated_at = ?"
+            " WHERE user_id = ? AND needs_sync = 1", (stamp, uid))
+        return {"cleared": "all", "plot_nos": [], "marked_at": stamp}
+    numbers = _validate_plot_nos(plot_nos)
+    with db.tx() as conn:
+        for number in numbers:
+            conn.execute(
+                "UPDATE plot_twin_state SET needs_sync = 0, updated_at = ?"
+                " WHERE user_id = ? AND plot_no = ?", (stamp, uid, number))
+    return {"cleared": len(numbers), "plot_nos": numbers, "marked_at": stamp}
+
+
+def reconcile_batch_replant(user_id: int, items: Any, *, mature_at: Any,
+                            now: int | None = None,
+                            data_source: str = "ocr_synced",
+                            dirty_reason: str = "manual_batch_replant") -> dict[str, Any]:
+    """Gate 21N：整批人为重种一次性原子自愈（全部剩余地块统一 growing + 最晚成熟时刻）。
+
+    单个事务内完成所有地块写回并清除待同步标记，随后置位库存待校准脏标记
+    （reason 默认 ``manual_batch_replant``），返回批量自愈摘要供引擎写运行日志。
+    """
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    if data_source not in DATA_SOURCES:
+        data_source = "ocr_synced"
+    try:
+        mature_ts = int(round(float(mature_at)))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("成熟时间必须是时间戳") from exc
+    if mature_ts <= 0:
+        raise ValueError("成熟时间必须是时间戳")
+    ensure_plots(uid)
+    plots: list[int] = []
+    with db.tx() as conn:
+        for item in items or ():
+            if isinstance(item, dict):
+                raw_no = item.get("plot_no")
+                raw_code = str(item.get("crop_code") or "").strip().upper()
+                raw_planted = item.get("planted_at")
+            else:
+                raw_no = item
+                raw_code = ""
+                raw_planted = None
+            number = _int_range(raw_no, "地块编号", 1, plot_numbering.PLOT_COUNT)
+            existing = conn.execute(
+                "SELECT crop_code, planted_at FROM plot_twin_state"
+                " WHERE user_id = ? AND plot_no = ?", (uid, number)).fetchone()
+            if existing is None:
+                continue
+            if raw_code and conn.execute(
+                    "SELECT 1 FROM crop_catalog WHERE crop_code = ?", (raw_code,)).fetchone() is None:
+                raw_code = ""
+            crop_code = raw_code or str(existing["crop_code"] or "")
+            planted = raw_planted if raw_planted is not None else existing["planted_at"]
+            planted_ts = int(planted) if planted is not None else stamp
+            conn.execute(
+                "UPDATE plot_twin_state SET state = 'growing', crop_code = ?,"
+                " planted_at = ?, mature_at = ?, data_source = ?, needs_sync = 0,"
+                " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
+                (crop_code, planted_ts, mature_ts, data_source, stamp, stamp, uid, number))
+            plots.append(number)
+    mark_stock_dirty(uid, reason=dirty_reason, now=stamp)
+    return {
+        "plots": plots,
+        "total": len(plots),
+        "mature_at": mature_ts,
+        "data_source": data_source,
+        "stock_dirty": True,
+        "reason": dirty_reason,
+    }
+
+
+def reconcile_plot_scan(user_id: int, items: Any, *, now: int | None = None,
+                        data_source: str = "ocr_synced",
+                        dirty_reason: str = "manual_full_scan") -> dict[str, Any]:
+    """Gate 21N：同轮全盘逐格核对结果一次性原子写回台账并置位库存脏标记。
+
+    items 每项：``{"plot_no", "state", "crop_code"?, "mature_at"?, "planted_at"?}``，
+    state 仅接受 growing / mature / empty；全部写回在同一事务内完成并清除待同步标记。
+    """
+    uid = _require_user(user_id)
+    stamp = int(now if now is not None else _now())
+    if data_source not in DATA_SOURCES:
+        data_source = "ocr_synced"
+    ensure_plots(uid)
+    updated: list[int] = []
+    by_state: dict[str, int] = {"growing": 0, "mature": 0, "empty": 0}
+    with db.tx() as conn:
+        for item in items or ():
+            if not isinstance(item, dict):
+                continue
+            number = _int_range(item.get("plot_no"), "地块编号", 1, plot_numbering.PLOT_COUNT)
+            target = str(item.get("state") or "").strip().lower()
+            if target not in by_state:
+                continue
+            existing = conn.execute(
+                "SELECT crop_code, planted_at, mature_at FROM plot_twin_state"
+                " WHERE user_id = ? AND plot_no = ?", (uid, number)).fetchone()
+            if existing is None:
+                continue
+            raw_code = str(item.get("crop_code") or "").strip().upper()
+            if raw_code and conn.execute(
+                    "SELECT 1 FROM crop_catalog WHERE crop_code = ?", (raw_code,)).fetchone() is None:
+                raw_code = ""
+            if target == "empty":
+                conn.execute(
+                    "UPDATE plot_twin_state SET state = 'empty', crop_code = '',"
+                    " planted_at = NULL, mature_at = NULL, data_source = ?, needs_sync = 0,"
+                    " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
+                    (data_source, stamp, stamp, uid, number))
+            else:
+                crop_code = raw_code or str(existing["crop_code"] or "")
+                planted = item.get("planted_at")
+                planted_ts = (int(planted) if planted is not None
+                              else existing["planted_at"])
+                mature = item.get("mature_at")
+                mature_ts = (int(mature) if mature is not None
+                             else existing["mature_at"])
+                conn.execute(
+                    "UPDATE plot_twin_state SET state = ?, crop_code = ?, planted_at = ?,"
+                    " mature_at = ?, data_source = ?, needs_sync = 0,"
+                    " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
+                    (target, crop_code, planted_ts, mature_ts, data_source,
+                     stamp, stamp, uid, number))
+            updated.append(number)
+            by_state[target] += 1
+    if updated:
+        mark_stock_dirty(uid, reason=dirty_reason, now=stamp)
+    return {
+        "plots": updated,
+        "total": len(updated),
+        "by_state": by_state,
+        "stock_dirty": bool(updated),
+        "reason": dirty_reason if updated else "",
+    }
+
+
+def plot_ledger_wake_state(user_id: int, *, now: float | int | None = None) -> dict[str, Any]:
+    """Gate 21N：回读地块台账最新唤醒时刻与是否必须巡检（供仅订单快路径安全判定）。"""
+    now_ts = float(time.time() if now is None else now)
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return {"needs_patrol": True, "next_wake_at": None, "reason": "invalid_user",
+                "needs_sync_plots": []}
+    if uid <= 0:
+        return {"needs_patrol": True, "next_wake_at": None, "reason": "invalid_user",
+                "needs_sync_plots": []}
+    try:
+        rows = db.q(
+            "SELECT plot_no, state, mature_at, needs_sync FROM plot_twin_state"
+            " WHERE user_id = ? AND is_unlocked = 1 AND state != 'locked'"
+            " ORDER BY plot_no", (uid,))
+    except Exception:  # noqa: BLE001 - 台账不可读按必须巡检处理
+        return {"needs_patrol": True, "next_wake_at": None, "reason": "ledger_unavailable",
+                "needs_sync_plots": []}
+    if not rows:
+        return {"needs_patrol": True, "next_wake_at": None, "reason": "ledger_empty",
+                "needs_sync_plots": []}
+    needs_sync_plots = [int(row["plot_no"]) for row in rows if int(row.get("needs_sync") or 0)]
+    future: list[float] = []
+    reasons: list[str] = []
+    if needs_sync_plots:
+        reasons.append("needs_sync")
+    for row in rows:
+        state = str(row.get("state") or "unknown").strip().lower()
+        mature_raw = row.get("mature_at")
+        try:
+            mature = float(mature_raw) if mature_raw is not None else None
+        except (TypeError, ValueError):
+            mature = None
+        if state == "mature":
+            reasons.append("due")
+        elif state == "empty":
+            reasons.append("empty")
+        elif state == "unknown":
+            reasons.append("unknown")
+        elif state == "growing":
+            if mature is None:
+                reasons.append("maturityless")
+            elif mature <= now_ts:
+                reasons.append("due")
+            else:
+                future.append(mature)
+    # 优先级：due > empty > unknown > needs_sync > maturityless > growing
+    priority = ("due", "empty", "unknown", "needs_sync", "maturityless")
+    needs_patrol = any(reason in reasons for reason in priority)
+    reason = next((item for item in priority if item in reasons), "growing")
+    next_wake_at = int(round(min(future))) if future else None
+    if not needs_patrol and next_wake_at is None:
+        needs_patrol = True
+        reason = "maturityless"
+    return {
+        "needs_patrol": needs_patrol,
+        "next_wake_at": next_wake_at,
+        "reason": reason,
+        "needs_sync_plots": needs_sync_plots,
+    }
 
 
 def reconcile_batch_growing(user_id: int, anchor_no: int, rows: Any, *,
@@ -912,7 +1163,7 @@ def reconcile_batch_growing(user_id: int, anchor_no: int, rows: Any, *,
             if mode == "growing":
                 conn.execute(
                     "UPDATE plot_twin_state SET state = 'growing', mature_at = ?,"
-                    " data_source = ?, last_verified_at = ?, updated_at = ?"
+                    " data_source = ?, needs_sync = 0, last_verified_at = ?, updated_at = ?"
                     " WHERE user_id = ? AND plot_no = ?",
                     (int(round(observed_mature)), data_source, stamp, stamp, uid, number))
             else:
@@ -1020,8 +1271,8 @@ def sync_plot_states(user_id: int, items: list[dict[str, Any]], *,
             mature_at = item.get("mature_at")
             conn.execute(
                 "UPDATE plot_twin_state SET state = ?, crop_code = ?, planted_at = ?,"
-                " mature_at = ?, data_source = ?, last_verified_at = ?, updated_at = ?"
-                " WHERE user_id = ? AND plot_no = ?",
+                " mature_at = ?, data_source = ?, needs_sync = 0, last_verified_at = ?,"
+                " updated_at = ? WHERE user_id = ? AND plot_no = ?",
                 (state, crop_code,
                  int(planted_at) if planted_at is not None else None,
                  int(mature_at) if mature_at is not None else None,
@@ -1293,6 +1544,7 @@ def _plot_dict(row: dict[str, Any]) -> dict[str, Any]:
         "planted_at": row.get("planted_at"),
         "mature_at": row.get("mature_at"),
         "data_source": str(row.get("data_source") or "unknown"),
+        "needs_sync": bool(int(row.get("needs_sync") or 0)),
         "last_verified_at": row.get("last_verified_at"),
         "updated_at": int(row.get("updated_at") or 0),
     }

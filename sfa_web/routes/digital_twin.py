@@ -225,6 +225,23 @@ async def my_plots(request: Request) -> JSONResponse:
     return ok(**board)
 
 
+@orders_router.post("/plots/mark_sync")
+async def mark_plots_sync(request: Request) -> JSONResponse:
+    """Gate 21N：手动把当前用户全部已解锁地块标记为待同步（不唤醒手机，下轮进园全盘核对）。"""
+    user = deps.require_user(request)
+    deps.browser_guard(request)
+    try:
+        result = digital_twin.mark_plots_needs_sync(int(user["id"]))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    db.audit("digital_twin.plots.mark_sync", actor_type="user",
+             actor_id=int(user["id"]), target=str(user["id"]),
+             detail=f"plots={result.get('total', 0)}", ip=security.client_ip(request))
+    return ok(**result)
+
+
 # ================================================================ Gate 21E：用户智能种植策略
 @orders_router.get("/crops/{crop_code}/icon")
 async def my_crop_icon(request: Request, crop_code: str) -> Response:

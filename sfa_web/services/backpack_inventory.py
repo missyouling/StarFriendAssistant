@@ -26,7 +26,13 @@ REF_W, REF_H = gp.REF_W, gp.REF_H
 # 真机 1280×2832 参考坐标（花园主页底部：图鉴与好友之间的背包图标）
 BACKPACK_BUTTON = (823, 2402)
 BACKPACK_TITLE_BOX = (380, 170, 900, 300)
+# Gate 21N：面板上方双标签区域（「我的花朵」/「拥有道具」），OCR 兜底确认面板已打开
+BACKPACK_TAB_BOX = (250, 300, 1030, 430)
 BACKPACK_CLOSE = (92, 212)
+# Gate 21N：点击入口后等待面板弹出稳定的时间（1.2~1.5 秒）与二次确认补等
+BACKPACK_SETTLE_SECONDS = 1.4
+BACKPACK_SETTLE_RETRY_SECONDS = 0.6
+BACKPACK_PANEL_KEYWORDS = ("我的背包", "我的花朵")
 GRID_X0, GRID_Y0 = 84, 430
 GRID_COLS = 4
 CELL_W = 278
@@ -261,19 +267,42 @@ def _read_rows(runner: Any, frame: Image.Image, rows: range) -> list[str]:
     return out
 
 
+def inspect_backpack_panel(runner: Any, frame: Image.Image) -> dict[str, Any]:
+    """Gate 21N：识别「我的背包」面板是否已打开，返回命中关键词与 OCR 诊断摘要。
+
+    先读顶部标题框（`我的背包`），未命中再读上方双标签框（`我的花朵`）；
+    每个区域依次尝试 raw / gray2x / inv2x 变体与 psm 7/6，任一关键词命中即确认。
+    全部失败时返回已识别文本列表，供上层打印入口点击坐标与 OCR 摘要便于排查。
+    """
+    texts: list[tuple[str, str]] = []
+    regions = (
+        ("title", BACKPACK_TITLE_BOX, f"{OCR_PREFIX}_title"),
+        ("tabs", BACKPACK_TAB_BOX, f"{OCR_PREFIX}_tab"),
+    )
+    for region_label, box, prefix in regions:
+        crop = gp._crop(frame, box)
+        variants = [("raw", crop)] + gp._variants_plain(crop)[:2]
+        for variant_label, variant in variants:
+            for psm in ("7", "6"):
+                name = f"{prefix}_{variant_label}_p{psm}"
+                try:
+                    raw = gp._recognize(runner, variant, name, psm=psm)
+                except Exception as exc:  # noqa: BLE001 - 单变体识别失败继续尝试
+                    if gp._is_stop_signal(exc):
+                        raise
+                    continue
+                text = str(raw or "").strip()
+                if text:
+                    texts.append((f"{region_label}:{variant_label}:p{psm}", text))
+                hit = next((kw for kw in BACKPACK_PANEL_KEYWORDS if kw in text), "")
+                if hit:
+                    return {"open": True, "keyword": hit, "source": name,
+                            "region": region_label, "texts": texts}
+    return {"open": False, "keyword": "", "source": "", "region": "", "texts": texts}
+
+
 def _verify_backpack_panel(runner: Any, frame: Image.Image) -> bool:
-    title = gp._crop(frame, BACKPACK_TITLE_BOX)
-    for variant_label, variant in [("raw", title)] + gp._variants_plain(title)[:1]:
-        try:
-            raw = gp._recognize(runner, variant, f"{OCR_PREFIX}_title_{variant_label}",
-                                psm="7")
-        except Exception as exc:  # noqa: BLE001
-            if gp._is_stop_signal(exc):
-                raise
-            continue
-        if any(k in str(raw) for k in ("我的背包", "背包", "我的花朵")):
-            return True
-    return False
+    return bool(inspect_backpack_panel(runner, frame).get("open"))
 
 
 def _swipe_up(engine: Any, runner: Any) -> bool:
@@ -392,14 +421,32 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
         # 进入采集流程即记录一次尝试时间（失败 15 分钟内不重复打扰；成功再写 calibrated_at）
         _mark_attempt(uid, day=today, stamp=now_ts)
         gp._engine_click(engine, runner, BACKPACK_BUTTON)
-        gp._wait(runner, 0.9)
+        gp._wait(runner, BACKPACK_SETTLE_SECONDS)
         shot = gp._engine_screenshot(engine, runner)
         if shot is None:
             return {"collected": False, "reason": "screenshot_unavailable"}
         panel = gp._normalize_frame(shot)
-        if not _verify_backpack_panel(runner, panel):
-            gp._log(runner, "[背包] 未识别到「我的背包」面板，跳过本次库存同步（不影响收种）。")
-            return {"collected": False, "reason": "panel_not_found"}
+        inspect = inspect_backpack_panel(runner, panel)
+        if not inspect.get("open"):
+            # Gate 21N：首次截图未命中（动画未稳定/首帧抖动）再补等一次并复检
+            gp._wait(runner, BACKPACK_SETTLE_RETRY_SECONDS)
+            retry_shot = gp._engine_screenshot(engine, runner)
+            if retry_shot is not None:
+                panel = gp._normalize_frame(retry_shot)
+                inspect = inspect_backpack_panel(runner, panel)
+        if not inspect.get("open"):
+            delta = gp._frame_delta(panel, garden)
+            summary = " | ".join(
+                f"{src}={text}" for src, text in (inspect.get("texts") or [])[:6]) or "无识别文本"
+            gp._log(
+                runner,
+                f"[背包] 未识别到「我的背包」面板（入口点击坐标={BACKPACK_BUTTON}，"
+                f"点击后等待 {BACKPACK_SETTLE_SECONDS:.1f}s + 复检 {BACKPACK_SETTLE_RETRY_SECONDS:.1f}s，"
+                f"面板OCR摘要：{summary}，与花园帧差={delta:.1f}），"
+                "跳过本次库存同步（不影响收种）。")
+            return {"collected": False, "reason": "panel_not_found",
+                    "click_point": list(BACKPACK_BUTTON),
+                    "ocr_summary": inspect.get("texts") or []}
         stocks: dict[str, int] = {}
         if len(crop_codes) > GRID_COLS * VISIBLE_ROWS:
             if _swipe_up(engine, runner):
