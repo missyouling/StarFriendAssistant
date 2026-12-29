@@ -1851,11 +1851,12 @@ class GardenOrders:
         return hours * 3600 + minutes * 60 + seconds, f'{hours:02d}:{minutes:02d}:{seconds:02d}'
 
     def _twin_process_slot(self, uid, digital_twin, slot_no, observation, frame, *,
-                           allow_submit, submitted_ys=None):
+                           allow_submit, submitted_ys=None, submitted_count=0):
         status = observation.get('status')
         if status == 'refreshing':
             seconds, text = self.read_slot_timer(frame, observation['timer_box'])
-            ready_at = int(time.time() + seconds)
+            now_epoch = int(time.time())
+            ready_at = int(now_epoch + seconds)
             slot_box = {'row_y': int(round(float(observation['y']))),
                         'timer_box': [int(value) for value in observation['timer_box']],
                         'ocr': text}
@@ -1868,22 +1869,42 @@ class GardenOrders:
                         for item_y in submitted_ys)
                 except (TypeError, ValueError):
                     matched_submitted = False
-            if matched_submitted:
-                slot_box['submitted'] = True
             # Gate 21M：人为介入自动感知——槽位到期时间后跳 >180s 或原可提交槽位被动进入冷却
             try:
                 previous = digital_twin.get_order_slot(uid, slot_no)
             except Exception:  # noqa: BLE001
                 previous = None
+            prev_status = ''
+            prev_ready = None
             if previous:
                 prev_status = str(previous.get('status') or '')
                 prev_ready = previous.get('ready_at')
-                dirty_reason = ''
-                if prev_status == 'ready' and not matched_submitted:
+            # Gate 21N-fix2：本轮有成功提交时，提交前已到期（ready_at <= now+60）或原状态
+            # 为 ready 的槽位若回读进入新一轮刷新冷却，判定为本轮自提交回落并豁免误报
+            self_fallback = False
+            try:
+                prev_ready_int = int(prev_ready) if prev_ready is not None else None
+            except (TypeError, ValueError):
+                prev_ready_int = None
+            new_refresh_cooling = bool(seconds > 0 and ready_at > now_epoch + 60)
+            prev_due_or_ready = bool(
+                prev_status == 'ready'
+                or (prev_ready_int is not None and prev_ready_int <= now_epoch + 60))
+            if (int(submitted_count or 0) > 0 and not matched_submitted
+                    and prev_due_or_ready and new_refresh_cooling):
+                self_fallback = True
+            effective_submitted = bool(matched_submitted or self_fallback)
+            if effective_submitted:
+                slot_box['submitted'] = True
+                if self_fallback:
+                    slot_box['submitted_fallback'] = True
+            dirty_reason = ''
+            if previous:
+                if prev_status == 'ready' and not effective_submitted:
                     dirty_reason = 'order_ready_to_cooldown'
                 elif (prev_status in ('refreshing', 'pending_crop')
-                      and prev_ready is not None and not matched_submitted):
-                    # Gate 21N-fix：本轮机器人刚成功提交过的槽位跳过人为介入判定，
+                      and prev_ready is not None and not effective_submitted):
+                    # Gate 21N-fix/fix2：本轮机器人刚成功提交过的槽位跳过人为介入判定，
                     # 避免提交后回读新倒计时误报 order_time_jump 置脏
                     try:
                         if ready_at - int(prev_ready) > ORDER_TIME_JUMP_DIRTY_SECONDS:
@@ -1901,9 +1922,10 @@ class GardenOrders:
                 'status': 'refreshing', 'ready_at': ready_at,
                 'slot_box_json': slot_box, 'last_synced_at': int(time.time())})
             clock = datetime.fromtimestamp(ready_at).strftime('%H:%M:%S')
-            if matched_submitted:
+            if effective_submitted:
+                suffix = '（本轮自提交回落）' if self_fallback and not matched_submitted else ''
                 self.runner.log(
-                    f'订单槽位 {slot_no}：提交成功后回读到新倒计时 {text}，下次到期 {clock}。')
+                    f'订单槽位 {slot_no}：提交成功后回读到新倒计时 {text}，下次到期 {clock}。{suffix}')
             else:
                 self.runner.log(
                     f'订单槽位 {slot_no}：刷新中，倒计时 {text}（{seconds} 秒），预计 {clock} 到期。')
@@ -2353,7 +2375,8 @@ class GardenOrders:
                     continue
                 _rec, current, submitted = self._twin_process_slot(
                     uid, digital_twin, slot_no, observation, current,
-                    allow_submit=False, submitted_ys=clicked_ys)
+                    allow_submit=False, submitted_ys=clicked_ys,
+                    submitted_count=submitted_total)
                 submitted_total += int(submitted or 0)
             if expected >= 6:
                 slot_no = 6
@@ -2389,7 +2412,8 @@ class GardenOrders:
                     if sixth is not None:
                         _rec, current, submitted = self._twin_process_slot(
                             uid, digital_twin, slot_no, sixth, current,
-                            allow_submit=False, submitted_ys=clicked_ys)
+                            allow_submit=False, submitted_ys=clicked_ys,
+                            submitted_count=submitted_total)
                         submitted_total += int(submitted or 0)
                 except FarmStopped:
                     raise

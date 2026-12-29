@@ -39,14 +39,33 @@ BACKPACK_CLICK_MIN_DELTA = 5.0
 BACKPACK_RETRY_UP_PX = 35
 # 兼容旧常量：仍保留参考坐标供覆盖/文档引用；实际点击走 locate_backpack_entry 自适应结果
 BACKPACK_BUTTON = (823, 2402)
-BACKPACK_TITLE_BOX = (380, 170, 900, 300)
-# Gate 21N：面板上方双标签区域（「我的花朵」/「拥有道具」），OCR 兜底确认面板已打开
-BACKPACK_TAB_BOX = (250, 300, 1030, 430)
+# Gate 21N-fix2：按实机 1280×2832 面板几何修正标题/标签 ROI（纯白字亮青蓝底）
+BACKPACK_TITLE_BOX_RATIO = (0.22, 0.145, 0.78, 0.205)
+BACKPACK_TAB_BOX_RATIO = (0.08, 0.235, 0.92, 0.290)
+BACKPACK_TITLE_BOX = (
+    int(round(BACKPACK_TITLE_BOX_RATIO[0] * REF_W)),
+    int(round(BACKPACK_TITLE_BOX_RATIO[1] * REF_H)),
+    int(round(BACKPACK_TITLE_BOX_RATIO[2] * REF_W)),
+    int(round(BACKPACK_TITLE_BOX_RATIO[3] * REF_H)),
+)
+BACKPACK_TAB_BOX = (
+    int(round(BACKPACK_TAB_BOX_RATIO[0] * REF_W)),
+    int(round(BACKPACK_TAB_BOX_RATIO[1] * REF_H)),
+    int(round(BACKPACK_TAB_BOX_RATIO[2] * REF_W)),
+    int(round(BACKPACK_TAB_BOX_RATIO[3] * REF_H)),
+)
+# 纯白高光文字掩码参数（HSV 等价：高亮度低饱和度提取白字 → 黑字白底）
+BACKPACK_WHITE_V_MIN = 210
+BACKPACK_WHITE_S_MAX = 75
+BACKPACK_WHITE_LOOSE_V_MIN = 190
+BACKPACK_WHITE_LOOSE_S_MAX = 95
+# 辅助验证：帧差显著 + 4×4 卡片网格 / 关闭按钮 × 特征
+BACKPACK_PANEL_AUX_DELTA_MIN = 30.0
 BACKPACK_CLOSE = (92, 212)
 # Gate 21N：点击入口后等待面板弹出稳定的时间（1.2~1.5 秒）与二次确认补等
 BACKPACK_SETTLE_SECONDS = 1.4
 BACKPACK_SETTLE_RETRY_SECONDS = 0.6
-BACKPACK_PANEL_KEYWORDS = ("我的背包", "我的花朵")
+BACKPACK_PANEL_KEYWORDS = ("我的背包", "背包", "我的花朵", "拥有道具")
 GRID_X0, GRID_Y0 = 84, 430
 GRID_COLS = 4
 CELL_W = 278
@@ -282,21 +301,104 @@ def _read_rows(runner: Any, frame: Image.Image, rows: range) -> list[str]:
     return out
 
 
-def inspect_backpack_panel(runner: Any, frame: Image.Image) -> dict[str, Any]:
-    """Gate 21N：识别「我的背包」面板是否已打开，返回命中关键词与 OCR 诊断摘要。
+def prepare_white_text_mask(crop: Image.Image, *, v_min: int = BACKPACK_WHITE_V_MIN,
+                           s_max: int = BACKPACK_WHITE_S_MAX,
+                           scale: int = 2) -> Image.Image:
+    """Gate 21N-fix2：纯白高光文字掩码（白字青底 → 黑字白底），2× 放大后供 chi_sim OCR。
 
-    先读顶部标题框（`我的背包`），未命中再读上方双标签框（`我的花朵`）；
-    每个区域依次尝试 raw / gray2x / inv2x 变体与 psm 7/6，任一关键词命中即确认。
-    全部失败时返回已识别文本列表，供上层打印入口点击坐标与 OCR 摘要便于排查。
+    HSV 等价判定：V = max(R,G,B) >= v_min 且 S = (max-min)*255/max <= s_max。
+    亮青蓝底饱和度远高于白字，只保留近白高光像素并转为黑字白底。
+    """
+    import numpy as np
+
+    rgb = np.asarray(crop.convert("RGB")).astype(np.int32)
+    v = rgb.max(axis=2)
+    mn = rgb.min(axis=2)
+    sat = np.where(v > 0, (v - mn) * 255 // np.maximum(v, 1), 0)
+    mask = (v >= int(v_min)) & (sat <= int(s_max))
+    out = np.where(mask, 0, 255).astype(np.uint8)
+    img = Image.fromarray(out, mode="L")
+    width = max(1, int(crop.width) * max(1, int(scale)))
+    height = max(1, int(crop.height) * max(1, int(scale)))
+    img = img.resize((width, height), Image.Resampling.LANCZOS)
+    return ImageOps.expand(img, border=16, fill=255)
+
+
+def _backpack_panel_structure(frame: Image.Image) -> dict[str, Any]:
+    """Gate 21N-fix2：辅助面板结构特征——关闭按钮 × 或 4×4 卡片网格。"""
+    try:
+        import numpy as np
+
+        arr = np.asarray(frame.convert("RGB")).astype(np.int32)
+        height, width = arr.shape[:2]
+        if height < 100 or width < 100:
+            return {"ok": False, "close": False, "grid": False}
+        gray = (arr[:, :, 0] * 299 + arr[:, :, 1] * 587 + arr[:, :, 2] * 114) // 1000
+        # 1) 关闭按钮 ×：面板左上角区域（参考坐标 BACKPACK_CLOSE 附近）存在高对比边缘/白字
+        cx0, cx1 = max(0, int(0.04 * width)), min(width, int(0.12 * width))
+        cy0, cy1 = max(0, int(0.055 * height)), min(height, int(0.12 * height))
+        close_region = gray[cy0:cy1, cx0:cx1]
+        close_ok = False
+        if close_region.size:
+            close_std = float(close_region.std())
+            edge_mean = float(np.abs(np.diff(close_region.astype(np.float32), axis=1)).mean()) \
+                if close_region.shape[1] > 1 else 0.0
+            rgb_close = arr[cy0:cy1, cx0:cx1]
+            v_c = rgb_close.max(axis=2)
+            mn_c = rgb_close.min(axis=2)
+            sat_c = np.where(v_c > 0, (v_c - mn_c) * 255 // np.maximum(v_c, 1), 0)
+            white_pixels = int(((v_c >= 200) & (sat_c <= 80)).sum())
+            close_ok = bool(close_std >= 10.0 and (white_pixels >= 20 or edge_mean >= 3.0))
+        # 2) 4×4 卡片网格：面板主体亮底且 16 格中多数含图像/文字纹理（标准差）
+        mx0, mx1 = int(0.03 * width), int(0.97 * width)
+        my0, my1 = int(0.18 * height), int(0.84 * height)
+        main = gray[my0:my1, mx0:mx1]
+        grid_ok = False
+        if main.size:
+            bright_ratio = float((main >= 120).mean())
+            rows, cols = 4, 4
+            cell_h = main.shape[0] // rows
+            cell_w = main.shape[1] // cols
+            if cell_h >= 4 and cell_w >= 4:
+                textured = 0
+                for row in range(rows):
+                    for col in range(cols):
+                        cell = main[row * cell_h:(row + 1) * cell_h,
+                                    col * cell_w:(col + 1) * cell_w]
+                        if float(cell.std()) >= 8.0:
+                            textured += 1
+                grid_ok = bool(bright_ratio >= 0.35 and textured >= 10)
+        return {"ok": bool(close_ok or grid_ok), "close": close_ok, "grid": grid_ok}
+    except Exception:  # noqa: BLE001 - 结构特征异常按未命中处理
+        return {"ok": False, "close": False, "grid": False}
+
+
+def inspect_backpack_panel(runner: Any, frame: Image.Image, *,
+                           garden_frame: Image.Image | None = None) -> dict[str, Any]:
+    """Gate 21N/fix2：识别「我的背包」面板是否已打开，返回命中关键词与诊断摘要。
+
+    标题区（`我的背包`）与双标签区（`我的花朵 / 拥有道具`）均为亮青蓝底纯白字：
+    每个区域依次尝试 raw / 纯白高光掩码（2×与放松版3×）/ gray2x / inv2x 与 psm 7/6；
+    任一关键词（我的背包 / 背包 / 我的花朵 / 拥有道具）命中即确认。
+    OCR 全失败时，若提供花园帧且帧差显著（>=30）并检测到 4×4 卡片网格或关闭按钮 × 特征，
+    作为辅助验证确认面板已打开；全部失败返回标题/标签白字掩码 OCR 结果供诊断日志打印。
     """
     texts: list[tuple[str, str]] = []
+    white_texts: list[tuple[str, str]] = []
     regions = (
         ("title", BACKPACK_TITLE_BOX, f"{OCR_PREFIX}_title"),
         ("tabs", BACKPACK_TAB_BOX, f"{OCR_PREFIX}_tab"),
     )
     for region_label, box, prefix in regions:
         crop = gp._crop(frame, box)
-        variants = [("raw", crop)] + gp._variants_plain(crop)[:2]
+        variants = [
+            ("raw", crop),
+            ("white2x", prepare_white_text_mask(
+                crop, v_min=BACKPACK_WHITE_V_MIN, s_max=BACKPACK_WHITE_S_MAX, scale=2)),
+            ("white3x", prepare_white_text_mask(
+                crop, v_min=BACKPACK_WHITE_LOOSE_V_MIN,
+                s_max=BACKPACK_WHITE_LOOSE_S_MAX, scale=3)),
+        ] + gp._variants_plain(crop)[:2]
         for variant_label, variant in variants:
             for psm in ("7", "6"):
                 name = f"{prefix}_{variant_label}_p{psm}"
@@ -308,12 +410,26 @@ def inspect_backpack_panel(runner: Any, frame: Image.Image) -> dict[str, Any]:
                     continue
                 text = str(raw or "").strip()
                 if text:
-                    texts.append((f"{region_label}:{variant_label}:p{psm}", text))
+                    entry = (f"{region_label}:{variant_label}:p{psm}", text)
+                    texts.append(entry)
+                    if variant_label.startswith("white"):
+                        white_texts.append(entry)
                 hit = next((kw for kw in BACKPACK_PANEL_KEYWORDS if kw in text), "")
                 if hit:
                     return {"open": True, "keyword": hit, "source": name,
-                            "region": region_label, "texts": texts}
-    return {"open": False, "keyword": "", "source": "", "region": "", "texts": texts}
+                            "region": region_label, "texts": texts,
+                            "white_texts": white_texts}
+    delta = 0.0
+    if garden_frame is not None:
+        delta = float(gp._frame_delta(frame, garden_frame))
+    if garden_frame is not None and delta >= BACKPACK_PANEL_AUX_DELTA_MIN:
+        structure = _backpack_panel_structure(frame)
+        if structure.get("ok"):
+            return {"open": True, "keyword": "structure", "source": "auxiliary",
+                    "region": "frame", "texts": texts, "white_texts": white_texts,
+                    "delta": delta, "structure": structure}
+    return {"open": False, "keyword": "", "source": "", "region": "",
+            "texts": texts, "white_texts": white_texts, "delta": delta}
 
 
 def _verify_backpack_panel(runner: Any, frame: Image.Image) -> bool:
@@ -654,29 +770,34 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
                 panel = gp._normalize_frame(retry_click_shot)
                 click_point = retry_point
                 click_delta = gp._frame_delta(panel, garden)
-        inspect = inspect_backpack_panel(runner, panel)
+        inspect = inspect_backpack_panel(runner, panel, garden_frame=garden)
         if not inspect.get("open"):
             # Gate 21N：首次截图未命中（动画未稳定/首帧抖动）再补等一次并复检
             gp._wait(runner, BACKPACK_SETTLE_RETRY_SECONDS)
             retry_shot = gp._engine_screenshot(engine, runner)
             if retry_shot is not None:
                 panel = gp._normalize_frame(retry_shot)
-                inspect = inspect_backpack_panel(runner, panel)
+                inspect = inspect_backpack_panel(runner, panel, garden_frame=garden)
         if not inspect.get("open"):
             delta = gp._frame_delta(panel, garden)
             summary = " | ".join(
                 f"{src}={text}" for src, text in (inspect.get("texts") or [])[:6]) or "无识别文本"
+            white_summary = " | ".join(
+                f"{src}={text}" for src, text in (inspect.get("white_texts") or [])[:6]
+            ) or "无白字识别文本"
             gp._log(
                 runner,
                 f"[背包] 未识别到「我的背包」面板（入口点击坐标={click_point}，"
                 f"定位来源={click_source}，点击后帧差={click_delta:.1f}，"
                 f"点击后等待 {BACKPACK_SETTLE_SECONDS:.1f}s + 复检 {BACKPACK_SETTLE_RETRY_SECONDS:.1f}s，"
-                f"面板OCR摘要：{summary}，与花园帧差={delta:.1f}），"
+                f"面板OCR摘要：{summary}，白字掩码OCR摘要：{white_summary}，"
+                f"与花园帧差={delta:.1f}），"
                 "跳过本次库存同步（不影响收种）。")
             return {"collected": False, "reason": "panel_not_found",
                     "click_point": list(click_point),
                     "click_source": click_source,
-                    "ocr_summary": inspect.get("texts") or []}
+                    "ocr_summary": inspect.get("texts") or [],
+                    "white_ocr": inspect.get("white_texts") or []}
         stocks: dict[str, int] = {}
         if len(crop_codes) > GRID_COLS * VISIBLE_ROWS:
             if _swipe_up(engine, runner):
