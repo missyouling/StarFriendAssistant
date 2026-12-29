@@ -494,7 +494,7 @@ def test_calibrate_seedbar_injects_cloud_endpoint_into_propose_box(env, monkeypa
     assert endpoint["base_url"] == "https://open.bigmodel.cn/api/paas/v4"
     assert endpoint["model"] == "glm-4v-flash"
     assert endpoint["api_key"] == "{{SECRET_8p2p4p4s}}"
-    assert endpoint["timeout"] == 30
+    assert endpoint["timeout"] == 20  # Gate 22A-fix3：VLM 超时 cap 收敛到 20s
     assert seen["size"] == (852, 1920)
 
     # 新帧复核不通过（边界偏移 > 12px）→ 不保存、不增加补救

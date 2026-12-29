@@ -57,16 +57,30 @@ async def collect_config(request: Request, body: CollectConfigPatch) -> JSONResp
     user = deps.require_user(request)
     deps.browser_guard(request)
     fields = body.model_dump(exclude_unset=True)
+    uid = int(user["id"])
+    # Gate 22A-fix3：记录修改前的 enabled 状态，用于判断是否刚从关闭切到开启
+    old_enabled = bool((friend_collect.get_config(uid) or {}).get("enabled", True))
     try:
-        config = friend_collect.update_config(int(user["id"]), fields)
+        config = friend_collect.update_config(uid, fields)
     except LookupError as exc:
         return fail(str(exc), 404)
     except ValueError as exc:
         return fail(str(exc), 400)
     db.audit("friend_collect.config.update", actor_type="user",
-             actor_id=int(user["id"]), target=str(user["id"]),
+             actor_id=uid, target=str(uid),
              detail=",".join(sorted(fields)), ip=security.client_ip(request))
-    return ok(config=config)
+    # Gate 22A-fix3：开关从关 → 开时主动触发一次采集请求（替代已删除的「开始采集」按钮）
+    # 若种植任务正在等待窗内且距唤醒 > 180s，则排入 collect_requested 信号立即穿插；
+    # 若种植空闲则直接启动直跑线程；均受配额与失败冷却约束，不会死循环。
+    schedule_result: dict | None = None
+    new_enabled = bool(config.get("enabled", True))
+    if new_enabled and not old_enabled:
+        manager = _tasks(request)
+        try:
+            schedule_result = friend_collect_runner.request_start(manager, uid)
+        except Exception:  # noqa: BLE001 - 主动调度失败不影响配置保存响应
+            schedule_result = None
+    return ok(config=config, schedule=schedule_result)
 
 
 @router.post("/start")

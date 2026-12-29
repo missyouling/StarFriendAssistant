@@ -1060,6 +1060,32 @@ class TaskManager:
                                     vision._cold_start_retake = False
                                 except Exception:  # noqa: BLE001
                                     pass
+                                # Gate 22A-fix3：若 OCR 命中启动页文案（鸿蒙星空/加载中/正在加载），
+                                # 先等 3 秒复检，最多 3 次（≤9 秒），不立刻触发复位和 VLM 自愈。
+                                _loading_kws = ("鸿蒙星空", "加载中", "正在加载")
+                                _boot_retries = 0
+                                _last_image = image
+                                while _boot_retries < 3:
+                                    try:
+                                        ocr_text = runner.ocr_text(_last_image) or ""
+                                    except Exception:  # noqa: BLE001
+                                        ocr_text = ""
+                                    if any(kw in ocr_text for kw in _loading_kws):
+                                        _boot_retries += 1
+                                        session.log(
+                                            f"冷启动启动页等待（{_boot_retries}/3）："
+                                            f"OCR 命中启动文案，等待 3 秒重截复检…")
+                                        try:
+                                            runner.wait(3.0)
+                                            _retry_img = runner.screenshot()
+                                        except Exception:  # noqa: BLE001
+                                            break
+                                        if _retry_img is not None:
+                                            _last_image = _retry_img
+                                    else:
+                                        break
+                                if _last_image is not image:
+                                    image = _last_image
                                 session.log(
                                     f"冷启动首帧定位未稳定（确认 0 格/原生定位出屏），等待 "
                                     f"{grid_guard.COLD_START_SETTLE_SECONDS} 秒重截 1 帧重新定位网格。")
@@ -2057,83 +2083,113 @@ class TaskManager:
                             f"唤醒错峰：基础等待 {wake_lead:.0f} 秒 + 随机延后 {jitter:.0f} 秒 = "
                             f"{wake_delay:.0f} 秒后唤醒（约 {wake_clock}，"
                             f"窗口 0~{scheduler_mod.wake_jitter_seconds():.0f} 秒）。")
+                    # Gate 22A-fix3：进入等待窗时若 enabled+allow_waiting_window+配额充足+无冷却，
+                    # 主动请求一次好友采集穿插（不依赖外部 HTTP 触发 collect_requested.set()）。
+                    # 旧机制仅在外部 set() 后才执行，导致种植后直接进入等待时永远不触发。
+                    _fc_enter_wait_checked = False
                     while not session.stop.is_set():
                         manual_order = session.order_count_requested.is_set()
                         collect_event = getattr(session, "collect_requested", None)
-                        if collect_event is not None and collect_event.is_set():
+                        # Gate 22A-fix3：自动穿插触发：每次进入等待窗首迭代，若未检查过且距唤醒充足，
+                        # 自动触发决策（等效于 set + clear 一步完成，不改变后续手动触发路径）。
+                        _do_collect_check = False
+                        if not _fc_enter_wait_checked:
+                            _fc_enter_wait_checked = True
+                            _do_collect_check = True
+                        elif collect_event is not None and collect_event.is_set():
                             collect_event.clear()
+                            _do_collect_check = True
+                        if _do_collect_check:
                             cancel_event = getattr(session, "collect_cancel", None)
                             if cancel_event is not None:
                                 cancel_event.clear()
                             try:
                                 from ..services import friend_collect, friend_collect_runner
 
-                                # Gate 22A-fix2：失败退避冷却内不再穿插（绝不 1 秒重醒重试）
+                                # Gate 22A-fix3：无论因何跳过均打印 1 行可见决策日志
                                 fc_cooldown = friend_collect_runner.cooldown_remaining(
                                     session.user_id)
                                 if fc_cooldown > 0:
                                     session.log(
-                                        f"好友采集：上一轮以失败结束，"
-                                        f"{int(fc_cooldown // 60) + 1} 分钟冷却内跳过本次穿插。")
-                                    continue
-                                fc_cfg = friend_collect.get_config(session.user_id)
-                                fc_remaining = friend_collect.remaining_for(session.user_id)
-                                remaining_wake = max(0.0, wake_at - time.monotonic())
-                                decision = friend_collect_runner.decide_insertion(
-                                    farm_running=True, waiting=True,
-                                    wake_in=remaining_wake,
-                                    allow_waiting_window=bool(
-                                        fc_cfg.get("allow_waiting_window")),
-                                    remaining=fc_remaining)
-                                if decision.get("should_run"):
-                                    if not device_guard.wait_for_turn(
-                                            device, session.user_id, star_bundle,
-                                            session, logger=session.log):
-                                        break
-                                    if not acquire_slot(sleeping=star_closed):
-                                        break
-                                    if star_closed:
-                                        power.leave_wait(star_bundle=star_bundle)
-                                    session.log(
-                                        f"好友采集：种植等待窗穿插开始（距下次唤醒 "
-                                        f"{int(remaining_wake)} 秒，预算 "
-                                        f"{int(decision.get('budget_seconds') or 0)} 秒，"
-                                        f"今日剩余 {fc_remaining} 朵）。")
-                                    fc_engine = friend_collect_runner._DirectEngine(device)
-                                    fc_result = friend_collect_runner.run_once(
-                                        session.user_id, fc_engine, device,
-                                        stop_event=session.stop,
-                                        should_stop=(None if cancel_event is None else
-                                                     cancel_event.is_set),
-                                        time_budget_seconds=decision.get("budget_seconds"),
-                                        mode="waiting_window", log=session.log)
-                                    # Gate 22A-fix2：失败结果立即标记本等待窗已尝试并进入退避冷却
-                                    if friend_collect_runner.classify_result_cooldown(fc_result):
-                                        friend_collect_runner.set_failure_cooldown(
-                                            session.user_id)
-                                        session.log(
-                                            "[好友采集] 等待窗穿插失败（"
-                                            f"{fc_result.get('stop_reason')}），已标记本次等待窗"
-                                            "并进入 10 分钟退避冷却，冷却结束前不再唤醒重试。")
-                                    session.log(
-                                        f"好友采集：等待窗穿插结束（拜访 "
-                                        f"{int(fc_result.get('visits') or 0)} 位，采集 "
-                                        f"{int(fc_result.get('harvested') or 0)} 朵，原因 "
-                                        f"{fc_result.get('stop_reason')}）。")
-                                    release_slot()
+                                        f"[好友采集] 跳过本次穿插：失败退避冷却中，"
+                                        f"剩余 {int(fc_cooldown // 60) + 1} 分钟。")
+                                    # 跳过后重置标志，等下次手动 set() 再触发
+                                    # (冷却期间不再自动重试，避免循环浪费日志)
+                                else:
+                                    fc_cfg = friend_collect.get_config(session.user_id)
+                                    fc_remaining = friend_collect.remaining_for(session.user_id)
                                     remaining_wake = max(0.0, wake_at - time.monotonic())
-                                    session.phase = "waiting"
-                                    session.wake_at = int(time.time() + remaining_wake)
-                                    session.message = (
-                                        f"好友采集完成，恢复等待，约 {int(remaining_wake)} 秒后唤醒"
-                                        if remaining_wake > 0 else "好友采集完成，准备唤醒")
-                                    power.enter_wait(remaining_wake + wake_lead_sec,
-                                                     close_star=star_closed,
-                                                     star_bundle=star_bundle,
-                                                     wake_seconds=remaining_wake)
-                                    continue
-                                session.log(
-                                    f"好友采集：本次等待窗未执行（{decision.get('reason')}）。")
+                                    decision = friend_collect_runner.decide_insertion(
+                                        farm_running=True, waiting=True,
+                                        wake_in=remaining_wake,
+                                        allow_waiting_window=bool(
+                                            fc_cfg.get("allow_waiting_window")),
+                                        remaining=fc_remaining)
+                                    if decision.get("should_run"):
+                                        if not device_guard.wait_for_turn(
+                                                device, session.user_id, star_bundle,
+                                                session, logger=session.log):
+                                            break
+                                        if not acquire_slot(sleeping=star_closed):
+                                            break
+                                        if star_closed:
+                                            power.leave_wait(star_bundle=star_bundle)
+                                        session.log(
+                                            f"好友采集：种植等待窗穿插开始（距下次唤醒 "
+                                            f"{int(remaining_wake)} 秒，预算 "
+                                            f"{int(decision.get('budget_seconds') or 0)} 秒，"
+                                            f"今日剩余 {fc_remaining} 朵）。")
+                                        fc_engine = friend_collect_runner._DirectEngine(device)
+                                        fc_result = friend_collect_runner.run_once(
+                                            session.user_id, fc_engine, device,
+                                            stop_event=session.stop,
+                                            should_stop=(None if cancel_event is None else
+                                                         cancel_event.is_set),
+                                            time_budget_seconds=decision.get("budget_seconds"),
+                                            mode="waiting_window", log=session.log)
+                                        # Gate 22A-fix2：失败结果立即标记本等待窗已尝试并进入退避冷却
+                                        if friend_collect_runner.classify_result_cooldown(fc_result):
+                                            friend_collect_runner.set_failure_cooldown(
+                                                session.user_id)
+                                            session.log(
+                                                "[好友采集] 等待窗穿插失败（"
+                                                f"{fc_result.get('stop_reason')}），已标记本次等待窗"
+                                                "并进入 10 分钟退避冷却，冷却结束前不再唤醒重试。")
+                                        session.log(
+                                            f"好友采集：等待窗穿插结束（拜访 "
+                                            f"{int(fc_result.get('visits') or 0)} 位，采集 "
+                                            f"{int(fc_result.get('harvested') or 0)} 朵，原因 "
+                                            f"{fc_result.get('stop_reason')}）。")
+                                        release_slot()
+                                        remaining_wake = max(0.0, wake_at - time.monotonic())
+                                        session.phase = "waiting"
+                                        session.wake_at = int(time.time() + remaining_wake)
+                                        session.message = (
+                                            f"好友采集完成，恢复等待，约 {int(remaining_wake)} 秒后唤醒"
+                                            if remaining_wake > 0 else "好友采集完成，准备唤醒")
+                                        power.enter_wait(remaining_wake + wake_lead_sec,
+                                                         close_star=star_closed,
+                                                         star_bundle=star_bundle,
+                                                         wake_seconds=remaining_wake)
+                                        # 穿插完成后重置，下次等待窗重入时再次自动触发
+                                        _fc_enter_wait_checked = False
+                                        continue
+                                    # Gate 22A-fix3：任何跳过原因均打印决策日志（禁止静默跳过）
+                                    _skip_reason = decision.get("reason", "unknown")
+                                    _skip_msgs = {
+                                        "daily_limit": "今日配额已满（0 朵剩余）",
+                                        "near_wake": f"距唤醒 {int(remaining_wake)} 秒 < 90 秒，主动让出",
+                                        "window_too_short": f"等待窗 {int(remaining_wake)} 秒 < 180 秒，不启动",
+                                        "waiting_window_disabled": "高级设置中「等待窗穿插」已关闭",
+                                        "wake_unknown": "无法确定唤醒时间",
+                                        "farm_busy": "种植任务正在执行（非等待状态）",
+                                    }
+                                    if not fc_cfg.get("enabled"):
+                                        session.log("[好友采集] 跳过本次穿插：自动好友采集开关已关闭。")
+                                    else:
+                                        session.log(
+                                            f"[好友采集] 跳过本次穿插：{_skip_msgs.get(_skip_reason, _skip_reason)}"
+                                            f"（today_remaining={fc_remaining}，wake_in={int(remaining_wake)}s）。")
                             except Exception as exc:  # noqa: BLE001 - 穿插失败绝不影响主种植
                                 session.log(f"好友采集：等待窗穿插失败（已忽略）："
                                             f"{type(exc).__name__}: {exc}")

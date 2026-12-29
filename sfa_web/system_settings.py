@@ -785,7 +785,7 @@ def vision_fallback_endpoint() -> dict[str, Any] | None:
         "base_url": base,
         "api_key": api_key,
         "model": model,
-        "timeout": max(5, min(120, timeout)),
+        "timeout": max(5, min(20, timeout)),
     }
 
 
@@ -822,7 +822,7 @@ def cloud_model_endpoint() -> dict[str, Any] | None:
         "base_url": base,
         "api_key": api_key,
         "model": model,
-        "timeout": max(5, min(120, timeout)),
+        "timeout": max(5, min(20, timeout)),
     }
     # Gate 14H：备用兜底端点（仅启用且配置完整时附加，保持旧调用方字典形状不变）
     fallback = vision_fallback_endpoint()

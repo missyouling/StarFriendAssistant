@@ -10239,12 +10239,14 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
 }
 
 /* 顶部控制台卡 */
+/* Gate 22A-fix3：顶栏卡片去掉外层 panel-body padding（内层 collect-head-body 自控） */
+.collect-head-card > .panel-body { padding: 0; }
 .collect-head-body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 16px 20px;
+  gap: 16px;
+  padding: 14px 20px;
   flex-wrap: wrap;
 }
 .collect-head-main { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -10584,6 +10586,19 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   gap: 12px;
   min-width: 0;
 }
+/* Gate 22A-fix3：顶栏 panel-body 单行横排覆盖（写在 .collect-page .panel-body 后面确保生效）
+   specificity 相同时后声明优先，彻底消除 ~300px 巨大黑框 */
+.collect-page .collect-head-card > .panel-body {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 14px 20px;
+}
+/* Gate 22A-fix3：KPI section 去掉套框 panel 的内边距，4 格 KPI 直接铺满 */
+.collect-kpi-card-panel > .panel-body { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.collect-kpi-card-panel { border: 0; background: transparent; box-shadow: none; }
 .collect-head-actions { gap: 12px; }
 .collect-summary {
   margin: 0;
