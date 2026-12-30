@@ -268,14 +268,15 @@ def test_gate21g_drift_seedbar_batch_replants_batch_with_unified_maturity(env, t
     assert grow >= 1
     before = _rows_by_no(uid)
     runner = _TwinRunner(tmp_path, uid, crop_code="C05", crop_name="粉色筑梦花",
-                         responses=[("empty", None)], close_after=7)
+                         responses=[("empty", None), ("growing", grow * 60)], close_after=7)
     runner.clock_ref["t"] = NOW
     engine, (harvested, planted) = _run_engine(runner)
     assert (harvested, planted) == (0, 7), runner.logs
     # 一次批量连播 7 下后作物栏自动收起，不再拆成 7 轮单格
     sow_batches = [b["count"] for b in runner.batches if not b["harvest"]]
     assert sow_batches == [7], runner.batches
-    assert len(runner.clicks) == 1 and runner.click_cells == [(3, 1)]
+    # Gate 23A-fix：漂移补种收起作物栏后抽查尾格 20 号一次点击，回执周期一致才写回台账
+    assert runner.click_cells == [(3, 1), (4, 3)], runner.click_cells
     rows = _rows_by_no(uid)
     expected_mature = int(round(NOW)) + grow * 60
     for no in range(14, 21):
@@ -286,6 +287,8 @@ def test_gate21g_drift_seedbar_batch_replants_batch_with_unified_maturity(env, t
     assert any("漂移自愈批量补种：连续补种 7 下，实际落种 7 格" in line
                for line in runner.logs), runner.logs
     assert any("作物栏已自动收起" in line for line in runner.logs), runner.logs
+    assert any("抽查第 20 号地块" in line and "确认整盘已同步落种并写入台账" in line
+               for line in runner.logs), runner.logs
 
 
 def test_gate21g_sow_safe_tail_really_probes_and_caps_at_unlocked_count(env, tmp_path):

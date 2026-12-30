@@ -167,8 +167,9 @@ def test_farm_page_strip_top_and_two_new_options(client, helpers):
     assert farm_config.DEFAULTS["grid_model_beta"] is True
     # Gate 23A：游戏业务默认关闭且不依赖云端 VLM（仅聊天机器人与敏感词审核保留模型配置）
     assert farm_config.DEFAULTS["cloud_vlm_assist"] is False
+    # Gate 23A-fix：即使老库显式保存 True，组装任务参数时也强制关闭
     kwargs = farm_config.runner_kwargs(farm_config.normalize({"cloud_vlm_assist": True}))
-    assert kwargs["cloud_vlm_assist"] is True
+    assert kwargs["cloud_vlm_assist"] is False
     assert farm_config.runner_kwargs(farm_config.normalize({}))["cloud_vlm_assist"] is False
     assert farm_config.normalize({"grid_model_beta": False})["grid_model_beta"] is False
     js = _static("farm.js")
@@ -417,8 +418,8 @@ def test_cloud_vlm_assist_gates_runner_and_endpoint(env, monkeypatch):
                             "vlm_provider": "zhipu"})
     assert rm._cloud_vlm_ready() is True
     assert rm._cloud_vlm_assist_enabled({"cloud_vlm_assist": False}) is False
-    assert rm._cloud_vlm_assist_enabled({"cloud_vlm_assist": True}) is True
-    # Gate 23A：未显式开启时默认关闭（游戏业务默认不依赖云端 VLM）
+    # Gate 23A-fix：游戏业务运行时强制关闭，老库历史 True 也必须被忽略
+    assert rm._cloud_vlm_assist_enabled({"cloud_vlm_assist": True}) is False
     assert rm._cloud_vlm_assist_enabled({}) is False
     assert rm._cloud_vlm_assist_enabled(None) is False
     src = _text(ROOT / "sfa_web" / "adapter" / "runner.py")

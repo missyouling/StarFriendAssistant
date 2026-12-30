@@ -493,20 +493,15 @@ def test_vlm_not_called_for_single_growing_group(env, blueprint_policy, tmp_path
     assert len(blueprint.by_state("growing")) == 20
 
 
-def test_vlm_mixed_groups_single_json_request_and_protection(env, blueprint_policy,
-                                                             tmp_path, monkeypatch):
-    captured = {}
+def test_vlm_mixed_groups_forced_off_never_calls_cloud(env, blueprint_policy,
+                                                       tmp_path, monkeypatch):
+    calls = []
 
-    def fake_post(url, api_key, payload, timeout):
-        captured.update(url=url, api_key=api_key, payload=payload, timeout=timeout)
-        cells = [{"i": index + 1, "state": "growing"} for index in range(MAPPED)]
-        cells[0]["state"] = "mature"      # 第 1 格（红苗）改判成熟
-        cells[16]["state"] = "growing"    # 第 17 格（强裸土空地）不得被推翻
-        cells[23]["state"] = "empty"      # 第 24 格（未解锁）不得被推翻
-        return {"choices": [{"message": {
-            "content": json.dumps({"cells": cells})}}]}
+    def fail_post(url, api_key, payload, timeout):
+        calls.append((url, api_key))
+        raise AssertionError("Gate 23A-fix：游戏业务禁止调用云端 VLM")
 
-    monkeypatch.setattr(be, "_post_vlm_json", fake_post)
+    monkeypatch.setattr(be, "_post_vlm_json", fail_post)
     red = GRID_20[:10]
     purple = GRID_20[10:16]
     empties = GRID_20[16:20]
@@ -515,34 +510,27 @@ def test_vlm_mixed_groups_single_json_request_and_protection(env, blueprint_poli
               **{c: "empty" for c in empties}}
     runner = FakeRunner(tmp_path, _frame(states), cloud=VLM_CLOUD)
     runner.settings["blueprint_vlm_enabled"] = True
+    runner.settings["cloud_vlm_assist"] = True
     blueprint, source, _elapsed = be.perceive_blueprint(
         runner, runner.last_image, now=NOW, log=runner.log, clock=lambda: NOW)
-    assert source == "local+vlm"
-    # 单次请求 / 模型与上限 / 硬超时 ≤ 12 秒 / 无备用慢通道
-    assert captured["url"] == "https://vlm.example.test/v1/chat/completions"
-    assert captured["api_key"] == "test-key"
-    assert captured["payload"]["model"] == "glm-4v-flash"
-    assert captured["payload"]["max_tokens"] == 600
-    assert captured["timeout"] <= 12.0
-    content = captured["payload"]["messages"][0]["content"]
-    assert content[0]["type"] == "image_url"
-    assert str(content[0]["image_url"]["url"]).startswith("data:image/png;base64,")
-    text = content[1]["text"]
-    assert "1" in text and "24" in text and "locked" in text and "cells" in text
-    # 应用 VLM：红苗第 1 格改判成熟；强裸土空地 / 未解锁格受保护不被推翻
+    assert calls == [], "即使显式开启 blueprint_vlm_enabled / cloud_vlm_assist 也不得调用云端 VLM"
+    assert source == "local"
+    assert be._vlm_should_run(runner, blueprint, {}) is False
     by_cell = {(cell.row, cell.col): cell for cell in blueprint.cells}
-    assert by_cell[(0, 0)].state == "mature"
-    assert by_cell[(0, 0)].confidence == "vlm"
-    assert by_cell[(4, 0)].state == "empty", "本地强特征空地不得被 VLM 推翻"
-    assert by_cell[(5, 3)].state == "locked", "未解锁格不得被 VLM 推翻"
-    assert any("来源：local+vlm" in line for line in runner.logs), runner.logs
+    assert by_cell[(0, 0)].confidence != "vlm", "本地四分类结果不得被云端 VLM 覆写"
+    assert by_cell[(0, 0)].state == "growing"
+    assert by_cell[(4, 0)].state == "empty", "本地强特征空地保持空地"
+    assert by_cell[(5, 3)].state == "locked", "未解锁格保持锁定"
+    assert any("来源：local）" in line for line in runner.logs), runner.logs
 
 
-def test_vlm_timeout_degrades_to_local_and_never_uses_fallback(env, blueprint_policy,
-                                                              tmp_path, monkeypatch):
+def test_vlm_forced_off_timeout_path_unreachable_and_completes_locally(
+        env, blueprint_policy, tmp_path, monkeypatch):
+    calls = []
+
     def boom(url, api_key, payload, timeout):
-        assert timeout <= 12.0, f"硬超时 12 秒，实际 {timeout}"
-        raise TimeoutError("vlm hard timeout")
+        calls.append(timeout)
+        raise TimeoutError("vlm must never be called")
 
     monkeypatch.setattr(be, "_post_vlm_json", boom)
 
@@ -558,11 +546,12 @@ def test_vlm_timeout_degrades_to_local_and_never_uses_fallback(env, blueprint_po
                         responses=[("growing", 700, None),
                                    ("growing", 700, None)])
     runner.settings["blueprint_vlm_enabled"] = True
+    runner.settings["cloud_vlm_assist"] = True
     engine, (harvested, planted) = _run(runner)
+    assert calls == []
     assert (harvested, planted) == (0, 0)
     assert len(engine.blueprint.by_state("growing")) == 20
     assert any("来源：local）" in line for line in runner.logs), runner.logs
-    assert any("VLM" in line and "降级" in line for line in runner.logs), runner.logs
     # 本地四分类仍完成整轮：两群各 1 次读秒 + 回填 + 落盘
     assert len(runner.clicks) == 2
     assert all(cell.maturity_at == NOW + 700

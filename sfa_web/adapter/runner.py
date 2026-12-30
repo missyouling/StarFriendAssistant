@@ -466,12 +466,12 @@ def _cloud_vlm_ready() -> bool:
 
 
 def _cloud_vlm_assist_enabled(options: dict[str, Any] | None) -> bool:
-    """Gate 9C/23A：运行选项「云端视觉模型辅助定位」是否显式勾选（默认关闭）。
+    """Gate 23A-fix：游戏业务运行时强制关闭云端视觉模型辅助。
 
-    游戏业务默认 100% 本地运行，不依赖云端视觉模型；只有显式传入 True 才允许调用。
+    兼容老库 ``cloud_vlm_assist=True``：无论 options 历史值为何，游戏业务链路
+    100% 不调用任何云端 VLM；系统设置中的主/备模型仅服务聊天机器人与敏感词审核。
     """
-    source = options or {}
-    return bool(source.get("cloud_vlm_assist", False))
+    return False
 
 
 # Gate 18B：云端 VLM 底板自愈（新装扮 / 改版触发 GardenCalibrationRequired 时的自动兜底）
@@ -781,6 +781,8 @@ class TaskManager:
                         if k in ("address", "seed_template")}
         config_options = self._farm_options(session.user_id)
         options = {**config_options, **runtime_only}
+        # Gate 23A-fix：任务启动参数强制 cloud_vlm_assist=False（兼容老库历史 True）
+        options["cloud_vlm_assist"] = False
         session.log(f"任务启动，参数：{options}")
         if options.get("seed_template_warning"):
             session.log(str(options["seed_template_warning"]))
@@ -2588,6 +2590,8 @@ class TaskManager:
             record = config_store.get(device["id"], "farm", farm_config.DEFAULTS)
             cfg = farm_config.normalize(record.value)
             out = farm_config.runner_kwargs(cfg)
+            # Gate 23A-fix：游戏业务运行时强制关闭 cloud_vlm_assist（兼容老库 True）
+            out["cloud_vlm_assist"] = False
             # Gate 18A：种子模板统一经 sample_registry 按优先级解析
             info = self._seed_template_info(record, cfg, user_id=user_id,
                                             device_fp=device_fp, screen_size=screen_size)

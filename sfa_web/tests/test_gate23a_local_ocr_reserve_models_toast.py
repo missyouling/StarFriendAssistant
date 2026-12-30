@@ -337,7 +337,10 @@ def test_gate23a_game_modules_do_not_depend_on_cloud_vlm(env, monkeypatch):
     assert farm_config.runner_kwargs(farm_config.normalize({}))["cloud_vlm_assist"] is False
     assert runner_mod._cloud_vlm_assist_enabled({}) is False
     assert runner_mod._cloud_vlm_assist_enabled(None) is False
-    assert runner_mod._cloud_vlm_assist_enabled({"cloud_vlm_assist": True}) is True
+    # Gate 23A-fix：老库显式 True 也在运行时强制关闭
+    assert runner_mod._cloud_vlm_assist_enabled({"cloud_vlm_assist": True}) is False
+    assert farm_config.runner_kwargs(
+        farm_config.normalize({"cloud_vlm_assist": True}))["cloud_vlm_assist"] is False
 
     class _FakeRunner:
         def live_setting(self, key, default=None):
@@ -350,7 +353,10 @@ def test_gate23a_game_modules_do_not_depend_on_cloud_vlm(env, monkeypatch):
     assert be._vlm_should_run(_FakeRunner(), blueprint, {}) is False
     assert be.BLUEPRINT_VLM_ENABLED is False
     src = (WEB / "farm_core" / "blueprint_engine.py").read_text(encoding="utf-8")
-    assert 'runner.live_setting("cloud_vlm_assist", False)' in src
+    gate = src[src.index("def _vlm_should_run"):]
+    gate = gate[:gate.index("\n\ndef ")] if "\n\ndef " in gate else gate
+    assert "return False" in gate
+    assert "_post_vlm_json" not in gate and "_cloud_model_endpoint" not in gate
 
     # 样本自学习 VLM 兜底：默认关闭；无 live_setting 的旧替身也按关闭处理
     runner = _FakeRunner()
@@ -361,11 +367,13 @@ def test_gate23a_game_modules_do_not_depend_on_cloud_vlm(env, monkeypatch):
                                                       "model": "m"}),
         Image.new("RGB", (10, 10)), "x", log=logs.append) is None
     assert any("默认不依赖云端 VLM" in line for line in logs), logs
-    # 显式开启后仍可走 VLM（能力保留，仅默认关闭）
+    # Gate 23A-fix：显式开启（老库 cloud_vlm_assist=True）也强制关闭，仍不可走 VLM
     class _OnRunner(_FakeRunner):
         def live_setting(self, key, default=None):
             return True if key == "cloud_vlm_assist" else default
-    assert sample_autolearn.game_vlm_enabled(_OnRunner()) is True
+    assert sample_autolearn.game_vlm_enabled(_OnRunner()) is False
+    assert sample_autolearn.locate_by_vlm(
+        _OnRunner(), Image.new("RGB", (10, 10)), "x", log=logs.append) is None
 
     # 系统模型配置仍服务聊天机器人与敏感词/图片审核（未配置时优雅返回）
     assert system_settings.cloud_model_endpoint() is None

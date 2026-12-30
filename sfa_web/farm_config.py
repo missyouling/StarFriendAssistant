@@ -186,5 +186,6 @@ def runner_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
         "close_star_after_planting": cfg.get("close_star_after_planting", True),
         "slow_mode": cfg.get("slow_mode", False),
         "grid_model_beta": cfg.get("grid_model_beta", True),
-        "cloud_vlm_assist": cfg.get("cloud_vlm_assist", False),
+        # Gate 23A-fix：游戏业务运行时强制关闭云端 VLM 辅助（忽略老库历史 True）
+        "cloud_vlm_assist": False,
     }

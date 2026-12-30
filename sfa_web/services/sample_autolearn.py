@@ -332,14 +332,8 @@ def vlm_quota_state(now: float | None = None) -> dict[str, Any]:
 
 
 def game_vlm_enabled(runner: Any) -> bool:
-    """Gate 23A：游戏业务（样本自学习兜底）是否允许调用云端视觉模型，默认关闭。"""
-    fn = getattr(runner, "live_setting", None)
-    if not callable(fn):
-        return False
-    try:
-        return bool(fn("cloud_vlm_assist", False))
-    except Exception:  # noqa: BLE001 - 读取失败按关闭处理
-        return False
+    """Gate 23A-fix：游戏业务运行时强制关闭云端视觉模型兜底（忽略老库 cloud_vlm_assist=True）。"""
+    return False
 
 
 def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] | None:

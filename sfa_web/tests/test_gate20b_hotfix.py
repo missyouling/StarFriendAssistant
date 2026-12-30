@@ -310,21 +310,12 @@ def test_white_mature_and_orange_buds_split_into_two_groups_and_harvest_white(
         assert abs(cell_map[cell].maturity_at - (NOW + 3061)) < 1
     assert len(final.by_state("locked")) == 4
 
-    # 4) 有主 VLM 时触发多群单帧校核（1 次请求，本地强特征 locked 不被推翻）
+    # 4) 有主 VLM 时 Gate 23A-fix 仍强制关闭（0 次云端请求），本地四分类保持锁定/成熟/生长
     calls = []
 
     def fake_post(url, api_key, payload, timeout):
         calls.append((url, payload, timeout))
-        cells = []
-        for index in range(24):
-            if index < 4:
-                state = "mature"
-            elif index < 20:
-                state = "growing"
-            else:
-                state = "locked"
-            cells.append({"i": index + 1, "state": state})
-        return {"choices": [{"message": {"content": json.dumps({"cells": cells})}}]}
+        raise AssertionError("Gate 23A-fix：游戏业务禁止调用云端 VLM")
 
     monkeypatch_target = be
     original_post = monkeypatch_target._post_vlm_json
@@ -332,13 +323,13 @@ def test_white_mature_and_orange_buds_split_into_two_groups_and_harvest_white(
     try:
         vlm_runner = FakeRunner(tmp_path / "vlm", frame, cloud=VLM_CLOUD)
         vlm_runner.settings["blueprint_vlm_enabled"] = True
+        vlm_runner.settings["cloud_vlm_assist"] = True
         vlm_blueprint, source, _elapsed = be.perceive_blueprint(
             vlm_runner, vlm_runner.last_image, now=NOW, log=vlm_runner.log, clock=lambda: NOW)
     finally:
         monkeypatch_target._post_vlm_json = original_post
-    assert len(calls) == 1, f"多群应触发且仅触发 1 次 VLM 单帧校核：{len(calls)}"
-    assert calls[0][2] <= 12.0
-    assert source == "local+vlm"
+    assert calls == [], f"即使显式开启也不得调用云端 VLM：{len(calls)}"
+    assert source == "local"
     assert len(vlm_blueprint.by_state("locked")) == 4
     assert len(vlm_blueprint.by_state("mature")) == 4
 

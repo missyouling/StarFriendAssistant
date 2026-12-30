@@ -179,10 +179,11 @@ def test_auto_promote_policy_shifts_candidate_to_global(env, tmp_path):
     assert rows and rows[0]["status"] == "active"
 
 
-# ================================================================ 3) L2 VLM 兜底
-def test_vlm_fallback_used_when_ocr_misses(env, tmp_path, monkeypatch):
+# ================================================================ 3) L2 VLM 兜底（Gate 23A-fix 强制关闭）
+def test_vlm_fallback_forced_off_when_ocr_misses(env, tmp_path, monkeypatch):
     frame = _bgr_frame()
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 10}
+    # 老库显式 cloud_vlm_assist=True（_Runner.live_setting 返回 True）也不得触发云端调用
     runner = _Runner(tmp_path, frame=frame, recognized=_tsv(("其它作物", 30, 40, 90, 24, 90.0)),
                      endpoint=endpoint)
     sample_autolearn.reset_vlm_budget()
@@ -194,37 +195,38 @@ def test_vlm_fallback_used_when_ocr_misses(env, tmp_path, monkeypatch):
 
     monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box", fake_propose_box)
     candidate = sample_autolearn.locate_seed(runner, runner.image, UID_CROP, log=runner.log)
-    assert candidate is not None, runner.logs
-    assert candidate["source"] == "vlm"
-    assert called and called[0][0] == "seed_icon"
-    assert UID_CROP in called[0][1]
-    left, top, right, bottom = TRAY[0], TRAY[1] - 5, TRAY[2], TRAY[3] + 6
-    view_w = 520
-    view_h = round((bottom - top) * view_w / (right - left))
-    expected_x = left + ((10 + 60) / 2) * (right - left) / view_w
-    expected_y = top + ((10 + 70) / 2) * (bottom - top) / view_h
-    assert abs(candidate["point"][0] - expected_x) <= 2
-    assert abs(candidate["point"][1] - expected_y) <= 2
+    assert candidate is None, runner.logs
+    assert called == [], "Gate 23A-fix：游戏业务 0 次云端 VLM 调用"
+    assert sample_autolearn.game_vlm_enabled(runner) is False
+    assert sample_autolearn.vlm_quota_state()["used"] == 0
+    assert any("默认不依赖云端 VLM" in line for line in runner.logs), runner.logs
 
 
-def test_vlm_fallback_respects_quota_and_degrades_gracefully(env, tmp_path, monkeypatch):
+def test_vlm_fallback_forced_off_consumes_no_quota_and_degrades_gracefully(env, tmp_path,
+                                                                          monkeypatch):
     frame = _bgr_frame()
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 10}
     sample_autolearn.reset_vlm_budget()
-    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box",
-                        lambda *a, **k: (10, 10, 60, 70))
+    calls = []
+
+    def fake_propose(*a, **k):
+        calls.append(1)
+        return (10, 10, 60, 70)
+
+    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box", fake_propose)
     results = []
     for _ in range(3):
         runner = _Runner(tmp_path, frame=frame, recognized=_tsv(),
                          endpoint=endpoint, user_id=None, fingerprint="e" * 64)
         results.append(sample_autolearn.locate_by_vlm(runner, runner.image, UID_CROP,
                                                       log=runner.logs.append))
-    assert results[0] is not None and results[1] is not None
-    assert results[2] is None, "第三个请求必须被配额拦截"
+    assert results == [None, None, None]
+    assert calls == []
     state = sample_autolearn.vlm_quota_state()
-    assert state["used"] == 2 and state["remaining"] == 0
+    assert state["used"] == 0 and state["remaining"] == 2
+    assert any("默认不依赖云端 VLM" in line for line in runner.logs), runner.logs
 
-    # 断网 / 无 Key / 抛异常 → 优雅降级，不抛给主循环
+    # 断网 / 无 Key / 抛异常 → 仍优雅返回 None，不抛给主循环
     sample_autolearn.reset_vlm_budget()
     runner = _Runner(tmp_path, frame=frame, recognized=_tsv(), endpoint=None)
     assert sample_autolearn.locate_by_vlm(runner, runner.image, UID_CROP, log=runner.logs.append) is None
@@ -236,7 +238,7 @@ def test_vlm_fallback_respects_quota_and_degrades_gracefully(env, tmp_path, monk
     runner2 = _Runner(tmp_path, frame=frame, recognized=_tsv(), endpoint=endpoint,
                       fingerprint="d" * 64)
     assert sample_autolearn.locate_by_vlm(runner2, runner2.image, UID_CROP, log=runner2.logs.append) is None
-    assert any("已降级" in line for line in runner2.logs)
+    assert any("默认不依赖云端 VLM" in line for line in runner2.logs), runner2.logs
     assert sample_autolearn.locate_seed(runner2, runner2.image, UID_CROP, log=runner2.logs.append) is None
 
 
@@ -284,7 +286,7 @@ class _BoardRunner:
         return self.ok
 
 
-def test_auto_heal_board_registers_candidate_and_respects_cooldown(env, monkeypatch):
+def test_auto_heal_board_forced_off_never_calls_model_or_commits(env, monkeypatch):
     from sfa_web.adapter import runner as runner_mod
 
     monkeypatch.setattr(runner_mod, "_cloud_vlm_ready", lambda: True)
@@ -293,18 +295,17 @@ def test_auto_heal_board_registers_candidate_and_respects_cooldown(env, monkeypa
     device = SimpleNamespace(screenshot=lambda name: Image.new("RGB", (852, 1920)),
                              verified_fingerprint="a" * 64)
     session = _Session(user_id=5)
-    assert runner_mod.auto_heal_board(session, fake_runner, device, {"cloud_vlm_assist": True}) is True
-    assert fake_runner.calls == 1
-    rows = db.q("SELECT id, category, source, status FROM sample_assets WHERE category = 'board'")
-    assert rows and rows[0]["source"] == "vlm" and rows[0]["status"] == "candidate"
-    assert any("已自动落盘新的地块位置" in line for line in session.logs)
-    # 冷却窗口内不重复调用
+    # Gate 23A-fix：即使云端模型就绪且老库/调用方传入 cloud_vlm_assist=True 也强制跳过
     assert runner_mod.auto_heal_board(session, fake_runner, device, {"cloud_vlm_assist": True}) is False
-    assert fake_runner.calls == 1
-    assert any("冷却中" in line for line in session.logs)
+    assert fake_runner.calls == 0, "底板自愈不得调用云端视觉模型"
+    assert db.q("SELECT id FROM sample_assets WHERE category = 'board'") == []
+    assert any("云端视觉模型未就绪" in line for line in session.logs), session.logs
+    # 重复调用同样直接跳过，不进入冷却/调用路径
+    assert runner_mod.auto_heal_board(session, fake_runner, device, {"cloud_vlm_assist": True}) is False
+    assert fake_runner.calls == 0
 
 
-def test_auto_heal_board_skips_without_cloud_vlm_or_ambiguous_preview(env, monkeypatch):
+def test_auto_heal_board_forced_off_even_with_ambiguous_preview(env, monkeypatch):
     from sfa_web.adapter import runner as runner_mod
 
     monkeypatch.setattr(runner_mod, "_cloud_vlm_ready", lambda: False)
@@ -317,12 +318,11 @@ def test_auto_heal_board_skips_without_cloud_vlm_or_ambiguous_preview(env, monke
 
     class _Ambiguous:
         def calibrate_decorated_board(self, image, use_model, confirm):
-            assert confirm([Image.new("RGB", (8, 8)), Image.new("RGB", (8, 8))]) is None
-            return False
+            raise AssertionError("Gate 23A-fix：强制关闭后不得进入底板校准/VLM 提案")
 
     session2 = _Session()
     assert runner_mod.auto_heal_board(session2, _Ambiguous(), device, {"cloud_vlm_assist": True}) is False
-    assert any("无法无歧义确认" in line for line in session2.logs)
+    assert any("云端视觉模型未就绪" in line for line in session2.logs), session2.logs
 
 
 # ================================================================ 6) 空土计数校准
@@ -551,26 +551,32 @@ def test_sow_receipt_gate_only_commits_after_verified_batch(env):
     assert verify_index < commit_index and commit_index > confirm_index
 
 
-def test_zero_timestamps_are_not_treated_as_cooldown(env, tmp_path, monkeypatch):
-    """回归：新主机 uptime 可能小于冷却/配额窗口，`0` 哨兵值不能被当作冷却起点。"""
+def test_forced_off_vlm_entries_never_touch_budget_or_cooldown(env, tmp_path, monkeypatch):
+    """Gate 23A-fix：无论冷却/配额时间戳为何值（含 0 哨兵），游戏业务 VLM 入口恒关闭。"""
     from sfa_web.adapter import runner as runner_mod
 
     sample_autolearn.reset_vlm_budget()
     monkeypatch.setattr(sample_autolearn.time, "monotonic", lambda: 30.0)
-    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box",
-                        lambda *a, **k: (10, 10, 60, 70))
+    called = []
+
+    def fake_propose(*a, **k):
+        called.append(1)
+        return (10, 10, 60, 70)
+
+    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box", fake_propose)
     frame = _bgr_frame()
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 10}
     runner = _Runner(tmp_path, frame=frame, recognized=_tsv(), endpoint=endpoint)
-    assert sample_autolearn.locate_by_vlm(runner, runner.image, UID_CROP) is not None
+    assert sample_autolearn.locate_by_vlm(runner, runner.image, UID_CROP) is None
     state = sample_autolearn.vlm_quota_state()
-    assert state["used"] == 1 and state["remaining"] == 1
+    assert state["used"] == 0 and state["remaining"] == 2
+    assert called == []
 
-    # 底板自愈同理：首次尝试（state 为空）必须真的调用模型
     monkeypatch.setattr(runner_mod, "_cloud_vlm_ready", lambda: True)
     fake = _BoardRunner(Image.new("RGB", (64, 48), (90, 70, 50)))
     device = SimpleNamespace(screenshot=lambda name: Image.new("RGB", (852, 1920)),
                              verified_fingerprint="b" * 64)
     session = _Session(user_id=6)
-    assert runner_mod.auto_heal_board(session, fake, device, {"cloud_vlm_assist": True}) is True
-    assert fake.calls == 1
+    assert runner_mod.auto_heal_board(session, fake, device, {"cloud_vlm_assist": True}) is False
+    assert fake.calls == 0 and called == []
+    assert any("云端视觉模型未就绪" in line for line in session.logs), session.logs

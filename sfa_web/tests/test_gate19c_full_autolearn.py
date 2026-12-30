@@ -246,36 +246,36 @@ def test_global_ui_dual_frame_mismatch_never_writes(env):
     assert any("双帧位置不一致" in line for line in runner.logs)
 
 
-def test_global_ui_basket_vlm_fallback_quota_cooldown_and_degrade(env, monkeypatch):
+def test_global_ui_basket_vlm_fallback_forced_off(env, monkeypatch):
     uid = _seed_user("g19c-ui4@example.com")
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 10}
     sample_autolearn.reset_vlm_budget()
-    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box",
-                        lambda *a, **k: (100, 40, 220, 120))
-    # OCR 未命中（只读到其它文字）→ 走 VLM 兜底
+    called = []
+
+    def fake_propose(*a, **k):
+        called.append(a)
+        return (100, 40, 220, 120)
+
+    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box", fake_propose)
+    # OCR 未命中（只读到其它文字）→ Gate 23A-fix 强制关闭云端 VLM 兜底，不入库不调用模型
     runner = _Runner(user_id=uid, endpoint=endpoint, recognized=_tsv(("其它", 10, 10, 30, 20, 80.0)))
     result = sample_autolearn.heal_missing_control(runner, runner.image, "global_ui", "basket",
                                                    verified=True, log=runner.log)
-    assert result is not None and result["source"] == "vlm" and result["committed"], runner.logs
-    row = db.q1("SELECT category, name, source, status FROM sample_assets WHERE id = ?",
-                (result["committed"],))
-    assert (row["category"], row["name"], row["source"], row["status"]) == (
-        "global_ui", "basket", "vlm", "candidate")
-    assert any("已自动采集控件样本『收获 · 篮子』" in line for line in runner.logs)
+    assert result is None, runner.logs
+    assert called == [], "Gate 23A-fix：游戏业务 0 次云端 VLM 调用"
+    assert db.q("SELECT id FROM sample_assets WHERE category = 'global_ui'") == []
+    assert sample_autolearn.vlm_quota_state()["used"] == 0
+    assert any("默认不依赖云端 VLM" in line for line in runner.logs), runner.logs
 
-    # 冷却中：同一 runner 再次定位直接被拦截（独立 `_ui_vlm_at`，不影响种子栏 `_l2_vlm_at`）
-    runner._ui_heal.clear()
-    cooled = sample_autolearn.locate_control(runner, runner.image, "global_ui", "basket", log=runner.log)
-    assert cooled is None
-    assert any("冷却中" in line for line in runner.logs)
-    assert runner._l2_vlm_at == 0.0
+    assert sample_autolearn.locate_control(runner, runner.image, "global_ui", "basket",
+                                           log=runner.log) is None
+    assert runner._ui_vlm_at == 0.0 and runner._l2_vlm_at == 0.0
+    assert called == []
 
-    # 无 VLM Key / 断网异常 → 优雅降级
-    sample_autolearn.reset_vlm_budget()
     no_key = _Runner(user_id=uid, endpoint=None)
     assert sample_autolearn.locate_control(no_key, no_key.image, "global_ui", "basket",
                                            log=no_key.log) is None
-    assert any("未触发 VLM" in line for line in no_key.logs)
+    assert any("默认不依赖云端 VLM" in line for line in no_key.logs), no_key.logs
 
     def boom(*args, **kwargs):
         raise ValueError("云端视觉模型响应超时")
@@ -284,7 +284,7 @@ def test_global_ui_basket_vlm_fallback_quota_cooldown_and_degrade(env, monkeypat
     broken = _Runner(user_id=uid, endpoint=endpoint, fingerprint="d" * 64)
     assert sample_autolearn.locate_control(broken, broken.image, "global_ui", "basket",
                                            log=broken.log) is None
-    assert any("已降级" in line for line in broken.logs)
+    assert any("默认不依赖云端 VLM" in line for line in broken.logs), broken.logs
 
 
 def test_global_ui_heal_respects_policy_and_unknown_control(env):
@@ -300,7 +300,7 @@ def test_global_ui_heal_respects_policy_and_unknown_control(env):
 
 
 # ================================================================ 4) order_ui 缺失自愈
-def test_order_ui_entry_ocr_and_panel_vlm_collect_candidates(env, monkeypatch):
+def test_order_ui_entry_ocr_and_panel_vlm_forced_off(env, monkeypatch):
     uid = _seed_user("g19c-order@example.com")
     frame = _textured_image(1260, 2844, seed=11)
     # entry：OCR 命中「花园订单」文字
@@ -311,21 +311,27 @@ def test_order_ui_entry_ocr_and_panel_vlm_collect_candidates(env, monkeypatch):
     left, top, right, bottom = result["box"]
     assert (left, top, right, bottom) == (400, 1700, 620, 1750)
 
-    # panel：OCR 未命中 → VLM 定位（参照系 1260×2844）
+    # panel：OCR 未命中 → Gate 23A-fix 强制关闭 VLM 兜底，不调用模型也不入库
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 10}
     sample_autolearn.reset_vlm_budget()
-    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box",
-                        lambda *a, **k: (300, 120, 700, 240))
+    called = []
+
+    def fake_propose(*a, **k):
+        called.append(a)
+        return (300, 120, 700, 240)
+
+    monkeypatch.setattr(sample_autolearn.seedbar_calibration, "propose_box", fake_propose)
     panel_runner = _Runner(image=frame, user_id=uid, endpoint=endpoint,
                            recognized=_tsv(("无关", 20, 20, 40, 20, 70.0)), fingerprint="e" * 64)
     panel = sample_autolearn.heal_missing_control(panel_runner, frame, "order_ui", "panel",
                                                   verified=True, log=panel_runner.log)
-    assert panel is not None and panel["source"] == "vlm" and panel["committed"], panel_runner.logs
+    assert panel is None, panel_runner.logs
+    assert called == []
+    assert any("默认不依赖云端 VLM" in line for line in panel_runner.logs), panel_runner.logs
     rows = db.q("SELECT category, name, source, status FROM sample_assets"
                 " WHERE category = 'order_ui' ORDER BY name")
     assert [(r["category"], r["name"], r["source"], r["status"]) for r in rows] == [
         ("order_ui", "entry", "ocr", "candidate"),
-        ("order_ui", "panel", "vlm", "candidate"),
     ]
     # 文件落盘非空
     for row in db.q("SELECT file_path FROM sample_assets WHERE category = 'order_ui'"):
@@ -355,7 +361,7 @@ class _BoardRunner:
         return True
 
 
-def test_board_auto_heal_collects_candidate_with_dual_frame_review(env, monkeypatch):
+def test_board_auto_heal_forced_off_never_collects_candidate(env, monkeypatch):
     from sfa_web.adapter import runner as runner_mod
 
     monkeypatch.setattr(runner_mod, "_cloud_vlm_ready", lambda: True)
@@ -364,15 +370,11 @@ def test_board_auto_heal_collects_candidate_with_dual_frame_review(env, monkeypa
     device = SimpleNamespace(screenshot=lambda name: _textured_image(852, 1920, seed=3),
                              verified_fingerprint="b" * 64)
     session = _Session(user_id=8)
-    assert runner_mod.auto_heal_board(session, fake_runner, device, {"cloud_vlm_assist": True}) is True
-    assert fake_runner.calls == 1
-    row = db.q1("SELECT category, name, source, status, file_path FROM sample_assets WHERE category = 'board'")
-    assert row is not None and row["source"] == "vlm" and row["status"] == "candidate"
-    path = sample_registry.resolve_file_path(row["file_path"])
-    assert path.is_file() and path.stat().st_size > 0
-    with Image.open(path) as image:
-        assert image.size == (360, 240)
-    assert any("已自动落盘新的地块位置" in line for line in session.logs)
+    # Gate 23A-fix：底板自动自愈依赖云端 VLM，游戏业务运行时强制关闭
+    assert runner_mod.auto_heal_board(session, fake_runner, device, {"cloud_vlm_assist": True}) is False
+    assert fake_runner.calls == 0
+    assert db.q("SELECT id FROM sample_assets WHERE category = 'board'") == []
+    assert any("云端视觉模型未就绪" in line for line in session.logs), session.logs
 
 
 # ================================================================ 6) 样本详情弹窗精修

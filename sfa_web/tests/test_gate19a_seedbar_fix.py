@@ -287,54 +287,58 @@ def test_ocr_logs_candidates_and_uses_inverted_variant_as_second_pass():
     assert any("作物栏 OCR 候选词" in line for line in runner.logs), runner.logs
 
 
-def test_l2_logs_ocr_miss_and_vlm_not_configured():
+def test_l2_logs_ocr_miss_and_vlm_forced_off():
     image = _frame_image()
     runner = _l2_runner(image, recognize=lambda *a, **k: _tsv(("其它花", 60, 40, 90, 24, 70.0)))
     candidate = sample_autolearn.locate_seed(runner, image, CROP, log=runner.log)
     assert candidate is None
     assert any("作物栏 OCR 候选词" in line for line in runner.logs), runner.logs
     assert any("L2 语义兜底：OCR 未找到" in line for line in runner.logs), runner.logs
-    assert any("未配置可用视觉模型" in line for line in runner.logs), runner.logs
+    # Gate 23A-fix：即使 live_setting 返回 cloud_vlm_assist=True 也强制不调用云端 VLM
+    assert any("默认不依赖云端 VLM" in line for line in runner.logs), runner.logs
 
 
-def test_vlm_cooldown_logs_remaining_seconds_and_calibration_does_not_block_l2(monkeypatch):
+def test_vlm_forced_off_ignores_cooldown_and_calibration(monkeypatch):
     image = _frame_image()
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 5}
-    monkeypatch.setattr(seedbar_calibration, "propose_box",
-                        lambda image, subject, prompt, **kwargs: (10, 10, 60, 70))
+    called = []
+
+    def fake_propose(image, subject, prompt, **kwargs):
+        called.append(subject)
+        return (10, 10, 60, 70)
+
+    monkeypatch.setattr(seedbar_calibration, "propose_box", fake_propose)
     sample_autolearn.reset_vlm_budget()
 
-    # 冷却中 → 明确日志（剩余秒数），不调用模型
     runner = _l2_runner(image, endpoint=endpoint,
                         recognize=lambda *a, **k: _tsv(("其它花", 60, 40, 90, 24, 70.0)))
     runner._l2_vlm_at = time.monotonic() - 5
     assert sample_autolearn.locate_by_vlm(runner, image, CROP, log=runner.log) is None
-    assert any("冷却中（剩余" in line for line in runner.logs), runner.logs
+    assert any("默认不依赖云端 VLM" in line for line in runner.logs), runner.logs
+    assert runner._l2_vlm_at > 0.0 and called == []
 
-    # 校准（找作物栏）刚刚调用过模型：只更新 _tray_vlm_at，不得阻塞 L2 的 VLM 兜底
     fresh = _l2_runner(image, endpoint=endpoint,
                        recognize=lambda *a, **k: _tsv(("其它花", 60, 40, 90, 24, 70.0)))
     fresh._tray_vlm_at = time.monotonic()
-    candidate = sample_autolearn.locate_by_vlm(fresh, image, CROP, log=fresh.log)
-    assert candidate is not None and candidate["source"] == "vlm"
-    assert any("云端视觉模型兜底已调用" in line for line in fresh.logs), fresh.logs
+    assert sample_autolearn.locate_by_vlm(fresh, image, CROP, log=fresh.log) is None
+    assert any("默认不依赖云端 VLM" in line for line in fresh.logs), fresh.logs
+    assert sample_autolearn.vlm_quota_state()["used"] == 0 and called == []
 
 
-def test_vlm_rejected_box_logs_dimensions_and_does_not_lock_future_attempts(monkeypatch):
+def test_vlm_forced_off_never_calls_propose_box_or_locks_attempts(monkeypatch):
     image = _frame_image()
     endpoint = {"base_url": "https://vlm.example/v1", "api_key": "k", "model": "m", "timeout": 5}
     sample_autolearn.reset_vlm_budget()
-    boxes = [(0, 0, 520, 150), (10, 10, 60, 70)]
+    called = []
 
     def fake_propose(image, subject, prompt, **kwargs):
-        return boxes.pop(0)
+        called.append(subject)
+        return (10, 10, 60, 70)
 
     monkeypatch.setattr(seedbar_calibration, "propose_box", fake_propose)
     runner = _l2_runner(image, endpoint=endpoint)
     assert sample_autolearn.locate_by_vlm(runner, image, CROP, log=runner.log) is None
-    assert any("尺寸异常" in line and "面积占比" in line for line in runner.logs), runner.logs
-    # 异常框不得写入冷却时间戳，否则后续真正需要兜底时会被锁死
-    assert runner._l2_vlm_at == 0.0
-    second = sample_autolearn.locate_by_vlm(runner, image, CROP, log=runner.log)
-    assert second is not None and second["source"] == "vlm"
-    assert runner._l2_vlm_at > 0.0
+    assert any("默认不依赖云端 VLM" in line for line in runner.logs), runner.logs
+    assert runner._l2_vlm_at == 0.0 and called == []
+    assert sample_autolearn.locate_by_vlm(runner, image, CROP, log=runner.log) is None
+    assert runner._l2_vlm_at == 0.0 and called == []
