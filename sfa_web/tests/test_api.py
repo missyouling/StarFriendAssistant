@@ -34,7 +34,7 @@ def test_healthz_deep_loads_upstream_core(client):
 
 def test_healthz_deep_reports_tools(client):
     body = client.get("/healthz?deep=1").json()
-    assert set(body["tools"]) == {"hdc", "tesseract"}
+    assert set(body["tools"]) == {"hdc", "tesseract", "rapidocr", "ocr"}
     assert "ready_for_task" in body
     assert isinstance(body["tools"]["hdc"]["ok"], bool)
 

@@ -295,16 +295,17 @@ def test_gate22a_probe_available_and_fallback_to_single_crop(env):
     probe = fc.probe_for_user(uid)
     assert probe["available"] is True and probe["remaining"] == 200
     assert "C08" in probe["targets"]
-    # 有配额时 auto 走好友采集，不触发单作物补种接管
+    # Gate 23A：低库存必保底（plant_first + auto）——即使好友采集有配额也优先接管补种
     state = planting_policy.policy_state(uid)
-    assert state["reserve_override"]["active"] is False
+    assert state["reserve_override"]["active"] is True
+    assert state["reserve_override"]["crop_code"] == "C08"
     decision = planting_policy.decision_for_cycle(uid, "C05", plots=[
         {"plot_no": no, "is_unlocked": True, "state": "empty", "crop_code": ""}
         for no in range(1, 21)], now=1_800_000_000)
-    assert decision.friend_harvest_targets
-    assert not decision.reserve_counts
-    assert any(item["crop_code"] == "C08" for item in decision.friend_harvest_targets)
-    # 用完 200 配额 → 钩子不可用 → 自动回落单作物补种接管
+    assert decision.mode == "single_crop"
+    assert decision.reserve_counts.get("C08", 0) > 0
+    assert set(decision.plot_crop_plan.values()) == {"C08"}
+    # 用完 200 配额 → 钩子不可用 → 依然保持单作物补种接管
     fc.add_harvest(uid, 200)
     exhausted = fc.probe_for_user(uid)
     assert exhausted["available"] is False and exhausted["remaining"] == 0

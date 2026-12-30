@@ -4,7 +4,14 @@ FROM python:3.11-slim AS builder
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
 COPY sfa_web/requirements.txt ./requirements.txt
-RUN pip wheel --wheel-dir /wheels -r requirements.txt
+# Gate 23A：本地 OCR 引擎 rapidocr-onnxruntime（纯 CPU ONNX，不安装 PaddlePaddle）。
+# rapidocr 声明的 opencv-python（非 headless）会覆盖 opencv-python-headless 并引入 libGL 依赖，
+# 因此主依赖照常构建 wheel，rapidocr 用 --no-deps 单独构建，其 ONNX 运行库依赖在下方显式列出。
+RUN grep -v '^rapidocr-onnxruntime' requirements.txt > /tmp/req-base.txt \
+ && pip wheel --wheel-dir /wheels -r /tmp/req-base.txt \
+ && pip wheel --wheel-dir /wheels --no-deps rapidocr-onnxruntime==1.4.4 \
+ && pip wheel --wheel-dir /wheels onnxruntime==1.32.0 pyclipper==1.4.0 shapely==2.2.0 \
+      six==1.17.0 tqdm==4.70.2 flatbuffers==26.12.11 protobuf==7.37.1
 
 
 FROM python:3.11-slim
@@ -28,8 +35,12 @@ RUN apt-get update \
 
 COPY --from=builder /wheels /wheels
 COPY sfa_web/requirements.txt /tmp/requirements.txt
-RUN pip install --no-index --find-links=/wheels -r /tmp/requirements.txt \
- && rm -rf /wheels /tmp/requirements.txt
+RUN grep -v '^rapidocr-onnxruntime' /tmp/requirements.txt > /tmp/req-base.txt \
+ && pip install --no-index --find-links=/wheels -r /tmp/req-base.txt \
+ && pip install --no-index --find-links=/wheels --no-deps rapidocr-onnxruntime==1.4.4 \
+ && pip install --no-index --find-links=/wheels onnxruntime==1.32.0 pyclipper==1.4.0 \
+      shapely==2.2.0 six==1.17.0 tqdm==4.70.2 flatbuffers==26.12.11 protobuf==7.37.1 \
+ && rm -rf /wheels /tmp/requirements.txt /tmp/req-base.txt
 
 # 可选：在 arm64 主机上运行 x86_64 版 hdc（官方 SDK 只提供 x86_64 的 hdc）。
 # Buildx 会注入 TARGETARCH；arm64 目标自动开启，amd64 目标不装这一层。

@@ -11,21 +11,57 @@ from typing import Any
 
 from . import config, db
 
-# 内置 2 个视觉模型预设（Gate 9C：移除 DeepSeek，仅保留智谱与 OpenAI 兼容）
-VLM_PRESETS: list[dict[str, str]] = [
+# Gate 23A：模型配置弹窗供应商目录（仅用于「聊天机器人」与「敏感词/图片审核」，
+# 游戏业务 100% 本地 OCR + 不依赖云端 VLM）。默认不预填任何模型；选中供应商只自动填充 Base URL。
+MODEL_PROVIDERS: list[dict[str, str]] = [
     {
-        "key": "zhipu", "label": "智谱（Zhipu）",
+        "key": "zhipu", "label": "智谱开放平台（BigModel）", "group": "cn",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
-        "model": "glm-4v-flash",
-        "note": "智谱开放平台，默认使用免费视觉模型 glm-4v-flash",
+        "docs_url": "https://docs.bigmodel.cn/",
     },
     {
-        "key": "openai", "label": "OpenAI 兼容（自定义）",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
-        "note": "自由填写 Base URL、API Key、Model（标准 /chat/completions 接口）",
+        "key": "deepseek", "label": "深度求索（DeepSeek）", "group": "cn",
+        "base_url": "https://api.deepseek.com/v1",
+        "docs_url": "https://api-docs.deepseek.com/",
+    },
+    {
+        "key": "moonshot", "label": "Kimi 中国版（Moonshot）", "group": "cn",
+        "base_url": "https://api.moonshot.cn/v1",
+        "docs_url": "https://platform.moonshot.cn/docs",
+    },
+    {
+        "key": "dashscope", "label": "阿里云百炼（通义千问）", "group": "cn",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "docs_url": "https://help.aliyun.com/zh/model-studio/",
+    },
+    {
+        "key": "volcengine", "label": "火山方舟（豆包）", "group": "cn",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "docs_url": "https://www.volcengine.com/docs/82379",
+    },
+    {
+        "key": "minimax", "label": "MiniMax 中国版", "group": "cn",
+        "base_url": "https://api.minimaxi.com/v1",
+        "docs_url": "https://platform.minimaxi.com/document",
+    },
+    {
+        "key": "hunyuan", "label": "腾讯云 TokenHub / 混元", "group": "cn",
+        "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
+        "docs_url": "https://cloud.tencent.com/document/product/1729",
+    },
+    {
+        "key": "siliconflow", "label": "硅基流动（SiliconFlow）", "group": "cn",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "docs_url": "https://docs.siliconflow.cn/",
+    },
+    {
+        "key": "custom", "label": "自定义（OpenAI 兼容）", "group": "other",
+        "base_url": "",
+        "docs_url": "",
     },
 ]
+# 兼容旧引用（GET/PATCH 设置的 presets 字段）
+VLM_PRESETS = MODEL_PROVIDERS
 
 DEFAULTS: dict[str, Any] = {
     # ③ 注册与安全策略
@@ -36,13 +72,14 @@ DEFAULTS: dict[str, Any] = {
     # ① 大模型 / 视觉 API
     "vlm_enabled": False,
     "vlm_timeout": 30,
-    "vlm_provider": "zhipu",
+    # Gate 23A：默认无任何模型（不预填供应商 / Base URL / 模型名 / API Key）
+    "vlm_provider": "",
     "vlm_base_url": "",
     "vlm_model": "",
     "vlm_api_key": "",
     # Gate 14H：视觉模型备用兜底（主模型超时/网络/HTTP 异常/空结果时自动切换；默认关闭）
     "vision_fallback_enabled": False,
-    "vision_fallback_provider": "zhipu",
+    "vision_fallback_provider": "",
     "vision_fallback_base_url": "",
     "vision_fallback_model": "",
     "vision_fallback_api_key": "",
@@ -659,6 +696,17 @@ def update(values: dict[str, Any], *, actor_id: int = 0, source: str = "admin") 
             if key == "maintenance_message" and len(text) > 300:
                 raise ValueError("维护说明过长（最多 300 字）")
             cleaned[key] = text
+    # Gate 23A：模型凭据变更后重置最近一次测试状态灯（避免旧结果误导）
+    changed_keys = set(cleaned)
+    if changed_keys & {"vlm_provider", "vlm_base_url", "vlm_model", "vlm_api_key"}:
+        cleaned.setdefault("vlm_last_status", "")
+        cleaned.setdefault("vlm_last_latency_ms", "0")
+        cleaned.setdefault("vlm_last_tested_at", "0")
+    if changed_keys & {"vision_fallback_provider", "vision_fallback_base_url",
+                       "vision_fallback_model", "vision_fallback_api_key"}:
+        cleaned.setdefault("vision_fallback_last_status", "")
+        cleaned.setdefault("vision_fallback_last_latency_ms", "0")
+        cleaned.setdefault("vision_fallback_last_tested_at", "0")
     stamp = db.now()
     from . import crypto
 
@@ -736,7 +784,7 @@ def vision_role_config(role: str) -> dict[str, Any]:
     if str(role or "").strip().lower() == "fallback":
         return {
             "role": "fallback",
-            "provider": str(eff.get("vision_fallback_provider") or "zhipu"),
+            "provider": str(eff.get("vision_fallback_provider") or ""),
             "base_url": str(eff.get("vision_fallback_base_url") or "").strip(),
             "api_key": str(eff.get("vision_fallback_api_key") or "").strip(),
             "model": str(eff.get("vision_fallback_model") or "").strip(),
@@ -745,7 +793,7 @@ def vision_role_config(role: str) -> dict[str, Any]:
         }
     return {
         "role": "primary",
-        "provider": str(eff.get("vlm_provider") or "zhipu"),
+        "provider": str(eff.get("vlm_provider") or ""),
         "base_url": resolved("vlm_base_url"),
         "api_key": resolved("vlm_api_key"),
         "model": resolved("vlm_model"),
@@ -840,6 +888,71 @@ def cloud_model_endpoint() -> dict[str, Any] | None:
     if fallback is not None:
         endpoint["fallback"] = fallback
     return endpoint
+
+
+def _write_setting_values(pairs: dict[str, Any], *, actor: str = "admin") -> None:
+    """Gate 23A：底层写入（支持把密钥清空为空串；密钥仍走加密存储）。"""
+    from . import crypto
+
+    stamp = db.now()
+    with db.tx() as conn:
+        for key, raw in pairs.items():
+            if key not in DEFAULTS:
+                continue
+            text = "" if raw is None else str(raw)
+            stored = crypto.encrypt(text) if key in SECRET_KEYS and text else text
+            conn.execute(
+                "INSERT INTO system_settings(key, value, updated_by, updated_at)"
+                " VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
+                " value = excluded.value, updated_by = excluded.updated_by,"
+                " updated_at = excluded.updated_at",
+                (key, stored, str(actor)[:32], stamp),
+            )
+
+
+def clear_vision_role(role: str, *, actor: str = "admin") -> dict[str, Any]:
+    """Gate 23A：清空删除主模型 / 备用模型槽位（含密钥、启用状态与测试状态）。"""
+    fallback = str(role or "").strip().lower() == "fallback"
+    prefix = "vision_fallback_" if fallback else "vlm_"
+    _write_setting_values({
+        prefix + "enabled": "false",
+        prefix + "provider": "",
+        prefix + "base_url": "",
+        prefix + "model": "",
+        prefix + "api_key": "",
+        prefix + "timeout": "30",
+        prefix + "last_status": "",
+        prefix + "last_latency_ms": "0",
+        prefix + "last_tested_at": "0",
+    }, actor=actor)
+    return effective()
+
+
+def swap_vision_roles(*, actor: str = "admin") -> dict[str, Any]:
+    """Gate 23A：一键互换主备模型槽位（配置、密钥、启用状态整组互换，测试状态重置）。"""
+    primary = vision_role_config("primary")
+    fallback = vision_role_config("fallback")
+    _write_setting_values({
+        "vlm_enabled": "true" if fallback["enabled"] else "false",
+        "vlm_provider": fallback["provider"],
+        "vlm_base_url": fallback["base_url"],
+        "vlm_model": fallback["model"],
+        "vlm_api_key": fallback["api_key"],
+        "vlm_timeout": str(fallback["timeout"]),
+        "vlm_last_status": "",
+        "vlm_last_latency_ms": "0",
+        "vlm_last_tested_at": "0",
+        "vision_fallback_enabled": "true" if primary["enabled"] else "false",
+        "vision_fallback_provider": primary["provider"],
+        "vision_fallback_base_url": primary["base_url"],
+        "vision_fallback_model": primary["model"],
+        "vision_fallback_api_key": primary["api_key"],
+        "vision_fallback_timeout": str(primary["timeout"]),
+        "vision_fallback_last_status": "",
+        "vision_fallback_last_latency_ms": "0",
+        "vision_fallback_last_tested_at": "0",
+    }, actor=actor)
+    return effective()
 
 
 def smtp_settings() -> dict[str, Any]:

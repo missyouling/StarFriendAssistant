@@ -165,9 +165,11 @@ def test_farm_page_strip_top_and_two_new_options(client, helpers):
     assert body.count('id="o-grid-beta"') == 1
     # 配置默认值与 runner_kwargs 双向绑定
     assert farm_config.DEFAULTS["grid_model_beta"] is True
-    assert farm_config.DEFAULTS["cloud_vlm_assist"] is True
-    kwargs = farm_config.runner_kwargs(farm_config.normalize({"cloud_vlm_assist": False}))
-    assert kwargs["cloud_vlm_assist"] is False
+    # Gate 23A：游戏业务默认关闭且不依赖云端 VLM（仅聊天机器人与敏感词审核保留模型配置）
+    assert farm_config.DEFAULTS["cloud_vlm_assist"] is False
+    kwargs = farm_config.runner_kwargs(farm_config.normalize({"cloud_vlm_assist": True}))
+    assert kwargs["cloud_vlm_assist"] is True
+    assert farm_config.runner_kwargs(farm_config.normalize({}))["cloud_vlm_assist"] is False
     assert farm_config.normalize({"grid_model_beta": False})["grid_model_beta"] is False
     js = _static("farm.js")
     for token in ("o-grid-beta", "o-cloud-vlm", "grid_model_beta", "cloud_vlm_assist",
@@ -189,11 +191,12 @@ def test_settings_three_tabs_no_deepseek_no_save_button(client, helpers):
     invites = client.get("/app/invites").text
     assert "邀请码管理" in invites and "④" not in html
     assert "invites-table" not in html
-    # 仅 2 个预设：智谱 + OpenAI 兼容
-    presets = re.findall(r'data-vlm-preset="([a-z]+)"', html)
-    assert presets == ["zhipu", "openai"], presets
-    assert "deepseek" not in html.lower()
-    assert [p["key"] for p in system_settings.VLM_PRESETS] == ["zhipu", "openai"]
+    # Gate 23A：供应商目录由接口下发（8 家国内 + 自定义），页面不写死预设按钮 / 不预填模型
+    assert 'data-vlm-preset=' not in html
+    assert [p["key"] for p in system_settings.MODEL_PROVIDERS] == [
+        "zhipu", "deepseek", "moonshot", "dashscope", "volcengine",
+        "minimax", "hunyuan", "siliconflow", "custom"]
+    assert "glm-4v-flash" not in html and "gpt-4o-mini" not in html
     # 去掉保存按钮
     assert "btn-save-system" not in html and "保存系统设置" not in html
     js = _static("settings.js")
@@ -415,8 +418,9 @@ def test_cloud_vlm_assist_gates_runner_and_endpoint(env, monkeypatch):
     assert rm._cloud_vlm_ready() is True
     assert rm._cloud_vlm_assist_enabled({"cloud_vlm_assist": False}) is False
     assert rm._cloud_vlm_assist_enabled({"cloud_vlm_assist": True}) is True
-    assert rm._cloud_vlm_assist_enabled({}) is True
-    assert rm._cloud_vlm_assist_enabled(None) is True
+    # Gate 23A：未显式开启时默认关闭（游戏业务默认不依赖云端 VLM）
+    assert rm._cloud_vlm_assist_enabled({}) is False
+    assert rm._cloud_vlm_assist_enabled(None) is False
     src = _text(ROOT / "sfa_web" / "adapter" / "runner.py")
     assert "vlm_ready = _cloud_vlm_ready() and _cloud_vlm_assist_enabled(options)" in src
 

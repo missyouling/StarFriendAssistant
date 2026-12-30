@@ -82,7 +82,7 @@
       setTimeout(function () {
         if (!el.classList.contains('show')) { el.hidden = true; }
       }, 260);
-    }, 2000);
+    }, 2500);
   }
 
   /* ---------------------------------------------------------------- 作物下拉（Gate 19B）

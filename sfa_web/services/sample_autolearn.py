@@ -331,8 +331,23 @@ def vlm_quota_state(now: float | None = None) -> dict[str, Any]:
             "used": used, "remaining": remaining, "reset_in_seconds": reset_in}
 
 
+def game_vlm_enabled(runner: Any) -> bool:
+    """Gate 23A：游戏业务（样本自学习兜底）是否允许调用云端视觉模型，默认关闭。"""
+    fn = getattr(runner, "live_setting", None)
+    if not callable(fn):
+        return False
+    try:
+        return bool(fn("cloud_vlm_assist", False))
+    except Exception:  # noqa: BLE001 - 读取失败按关闭处理
+        return False
+
+
 def locate_by_vlm(runner, image, crop_name: str, *, log=None) -> dict[str, Any] | None:
     """云端视觉模型兜底：请模型返回目标作物图标框，再做几何边界校验。"""
+    if not game_vlm_enabled(runner):
+        if log is not None:
+            log("云端视觉模型兜底未触发：游戏业务默认不依赖云端 VLM（cloud_vlm_assist 未开启）。")
+        return None
     try:
         endpoint = runner._cloud_model_endpoint()
     except Exception:  # noqa: BLE001
@@ -826,6 +841,10 @@ def locate_control_by_vlm(runner, image, category: str, name: str, *, log=None) 
     """无文字 / OCR 未命中时，用云端视觉模型 propose_box 定位缺失控件框。"""
     spec = control_spec(category, name)
     if spec is None:
+        return None
+    if not game_vlm_enabled(runner):
+        if log is not None:
+            log(f"控件自愈『{spec['label']}』未触发 VLM：游戏业务默认不依赖云端 VLM（cloud_vlm_assist 未开启）。")
         return None
     try:
         endpoint = runner._cloud_model_endpoint()

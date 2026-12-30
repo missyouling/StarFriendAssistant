@@ -1571,11 +1571,22 @@ class GardenOrders:
         image = Image.fromarray(digits)
         image = ImageOps.expand(image.resize((image.width*3, image.height*3), Image.Resampling.BICUBIC),
                                 border=20, fill=255)
-        text = self.runner.device.recognize(image, 'garden_order_timer', psm='7', whitelist='0123456789:')
-        match = re.fullmatch(r'\s*(\d{1,2}):([0-5]\d):([0-5]\d)\s*', text)
+        from ..services import ocr_engine
+
+        detail = ocr_engine.read_numeric(
+            self.runner.device, image, 'garden_order_timer', psm='7',
+            whitelist='0123456789:', min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE,
+            single_line=True)
+        text = str(detail.get('text') or '')
+        match = (re.fullmatch(r'\s*(\d{1,2}):([0-5]\d):([0-5]\d)\s*', text)
+                 if detail.get('accepted') else None)
         self._timer_telemetry(bool(match))
         if not match:
-            raise OrderViewUnavailable(f'花园订单倒计时未能读清（OCR：{text.strip()[:40]!r}）。')
+            suffix = ''
+            if detail.get('reason') == 'low_confidence':
+                suffix = f"，置信度 {float(detail.get('confidence') or 0.0):.2f} 低于 0.85 未采信"
+            raise OrderViewUnavailable(
+                f'花园订单倒计时未能读清（OCR：{text.strip()[:40]!r}{suffix}）。')
         h, m, s = map(int, match.groups())
         return h*3600 + m*60 + s
 
@@ -1813,18 +1824,27 @@ class GardenOrders:
             raise OrderViewUnavailable('花园订单槽位倒计时区域超出截图。')
         crop = frame[top:bottom, left:right]
 
+        from ..services import ocr_engine
+
         def recognize(image):
-            return self.runner.device.recognize(
-                image, 'garden_order_slot_timer', psm=SLOT_OCR_PSM,
-                whitelist=SLOT_OCR_WHITELIST)
+            # Gate 23A：RapidOCR 单行数字识别 + 置信度 >= 0.85 才采信（低置信走 Otsu 兜底）
+            return ocr_engine.read_numeric(
+                self.runner.device, image, 'garden_order_slot_timer', psm=SLOT_OCR_PSM,
+                whitelist=SLOT_OCR_WHITELIST,
+                min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE, single_line=True)
 
         first_text = ''
         second_text = ''
+        first_conf = 0.0
+        second_conf = 0.0
         match = None
         try:
             image, _mask = prepare_slot_timer_image(crop)
-            first_text = str(recognize(image) or '')
-            match = parse_order_timer(first_text)
+            detail = recognize(image)
+            first_text = str(detail.get('text') or '')
+            first_conf = float(detail.get('confidence') or 0.0)
+            if detail.get('accepted'):
+                match = parse_order_timer(first_text)
         except FarmStopped:
             raise
         except Exception:  # noqa: BLE001 - 首选掩膜失败时走 Otsu 兜底
@@ -1838,18 +1858,22 @@ class GardenOrders:
                     Image.fromarray(inverted).resize(
                         (inverted.shape[1] * 3, inverted.shape[0] * 3), Image.Resampling.BICUBIC),
                     border=24, fill=255)
-                second_text = str(recognize(fallback) or '')
-                match = parse_order_timer(second_text)
+                detail = recognize(fallback)
+                second_text = str(detail.get('text') or '')
+                second_conf = float(detail.get('confidence') or 0.0)
+                if detail.get('accepted'):
+                    match = parse_order_timer(second_text)
             except FarmStopped:
                 raise
             except Exception:  # noqa: BLE001 - 兜底也失败则按未确认处理
                 match = None
         self._timer_telemetry(bool(match))
         if match is None:
-            # Gate 22A-fix4：打印槽位裁剪区坐标与原始/增强 OCR 摘要（至少 1 行诊断）
+            # Gate 22A-fix4 / Gate 23A：打印裁剪框、置信度与原始/增强 OCR 摘要（至少 1 行诊断）
             self.runner.log(
                 f'订单倒计时 OCR 未读清：裁剪框 [{left},{top},{right},{bottom}]，'
-                f'原始 OCR {first_text.strip()[:40]!r}，增强 OCR {second_text.strip()[:40]!r}。')
+                f'原始 OCR {first_text.strip()[:40]!r}（置信度 {first_conf:.2f}），'
+                f'增强 OCR {second_text.strip()[:40]!r}（置信度 {second_conf:.2f}）。')
             raise OrderViewUnavailable(
                 f'花园订单槽位倒计时未能读清（OCR：{(first_text or second_text).strip()[:40]!r}）。')
         hours, minutes, seconds = match
@@ -2183,11 +2207,15 @@ class GardenOrders:
         text = ""
         if band is not None and band.size:
             try:
-                recognize = getattr(getattr(self.runner, 'device', None), 'recognize', None)
-                if callable(recognize):
-                    text = str(recognize(
-                        Image.fromarray(band), 'garden_order_item', psm='7',
-                        whitelist='0123456789/,xX×*') or '')
+                from ..services import ocr_engine
+
+                device = getattr(self.runner, 'device', None)
+                if device is not None:
+                    detail = ocr_engine.read_numeric(
+                        device, Image.fromarray(band), 'garden_order_item', psm='7',
+                        whitelist='0123456789/,xX×*',
+                        min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE, single_line=True)
+                    text = str(detail.get('text') or '') if detail.get('accepted') else ''
             except Exception as exc:  # noqa: BLE001 - OCR 失败按低置信处理
                 if isinstance(exc, FarmStopped):
                     raise

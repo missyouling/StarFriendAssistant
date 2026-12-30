@@ -257,6 +257,7 @@ def _l2_runner(frame, *, endpoint=None, recognize=None):
                              recognize=recognize or (lambda *a, **k: ""))
     runner = SimpleNamespace(vision=_fake_vision(frame), crop_name=CROP, device=device,
                              logs=[], _l2_vlm_at=0.0, _tray_vlm_at=0.0,
+                             live_setting=lambda key, default=False: True,
                              _cloud_model_endpoint=lambda: endpoint)
     runner.log = runner.logs.append
     return runner

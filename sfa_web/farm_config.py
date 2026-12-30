@@ -28,8 +28,9 @@ DEFAULTS: dict[str, Any] = {
     # Gate 8F：重新开放 4.3 KB 超轻量线性分类器（180 维权重 + 毫秒级、零内存压力），
     # 在满作物遮挡导致原生检测不确定时补识别地块，减少 15/16 抖动。
     "grid_model_beta": True,
-    # Gate 9C：云端视觉模型辅助定位（开启且系统设置已配置云端视觉 API 时才生效）
-    "cloud_vlm_assist": True,
+    # Gate 23A：游戏业务默认关闭且不依赖云端 VLM（系统模型配置仅服务聊天机器人与敏感词审核）；
+    # 仅当管理员显式勾选时才会启用云端视觉模型辅助（默认 False，断外网/未配置模型照常运行）
+    "cloud_vlm_assist": False,
     "running": False,                  # 运行态，不参与表单
 }
 
@@ -185,5 +186,5 @@ def runner_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
         "close_star_after_planting": cfg.get("close_star_after_planting", True),
         "slow_mode": cfg.get("slow_mode", False),
         "grid_model_beta": cfg.get("grid_model_beta", True),
-        "cloud_vlm_assist": cfg.get("cloud_vlm_assist", True),
+        "cloud_vlm_assist": cfg.get("cloud_vlm_assist", False),
     }

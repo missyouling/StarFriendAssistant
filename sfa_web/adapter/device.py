@@ -131,12 +131,11 @@ def find_hdc(path: str = "") -> str:
 
 
 def find_ocr(path: str = "") -> str:
+    """Gate 23A：OCR 主引擎已切换为进程内 RapidOCR，tesseract 仅作降级兜底；
+    未找到 tesseract 时不再阻断 Device 初始化（返回空串，由 ocr_engine 决定可用引擎）。"""
     if path and Path(path).is_file():
         return path
-    found = shutil.which("tesseract") or ""
-    if not found:
-        raise DeviceNotReady("未找到 tesseract，请设置 SFA_OCR 指向它")
-    return found
+    return shutil.which("tesseract") or ""
 
 
 class Device:
@@ -924,24 +923,25 @@ class Device:
         )
         return shot
 
+    def recognize_detailed(self, image: Image.Image, name: str, language: str = "eng",
+                           psm: str = "6", whitelist: str | None = None, *,
+                           tsv: bool = False, single_line: bool = False,
+                           timeout: float = 30) -> dict:
+        """Gate 23A：本地 OCR 统一入口（RapidOCR 主引擎 + tesseract 兜底）。
+
+        返回 {"text", "plain_text", "confidence", "engine", "lines", "elapsed_ms"}。
+        """
+        from ..services import ocr_engine
+
+        return ocr_engine.recognize_detailed(
+            image, name=name, lang=language, psm=psm, whitelist=whitelist, tsv=tsv,
+            single_line=single_line, ocr_bin=self.ocr, data_dir=self.data, env=self.env,
+            timeout=timeout)
+
     def recognize(self, image: Image.Image, name: str, language: str = "eng", psm: str = "6",
                   whitelist: str | None = None, *, tsv: bool = False, timeout: float = 30) -> str:
-        path = self.data / f"{name}.png"
-        image.save(path)
-        args = [self.ocr, str(path), "stdout", "-l", language, "--psm", psm]
-        if whitelist:
-            args += ["-c", "tessedit_char_whitelist=" + whitelist]
-        if tsv:
-            args.append("tsv")
-        env = dict(self.env)
-        tessdata = Path(self.ocr).resolve().parent / "tessdata"
-        if tessdata.is_dir():
-            env["TESSDATA_PREFIX"] = str(tessdata)
-        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout, env=env)
-        if proc.returncode:
-            raise RuntimeError("OCR 失败：" + (proc.stderr or proc.stdout or "没有错误详情"))
-        return proc.stdout or ""
+        return str(self.recognize_detailed(image, name, language, psm, whitelist,
+                                           tsv=tsv, timeout=timeout).get("text") or "")
 
     # ------------------------------------------------------------------ 内部
     def _note(self, text: str) -> None:

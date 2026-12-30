@@ -188,6 +188,7 @@ class AdminSettingsPatch(BaseModel):
 async def get_admin_settings(request: Request):
     deps.require_admin(request)
     return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS,
+              model_providers=system_settings.MODEL_PROVIDERS,
               s3_presets=s3_storage.PROVIDER_PRESETS,
               chat_retention_choices=list(system_settings.CHAT_RETENTION_CHOICES),
               chat_cleanup_interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
@@ -261,6 +262,7 @@ async def patch_admin_settings(request: Request, body: AdminSettingsPatch):
     db.audit("system_settings.save", actor_type="user", actor_id=admin_user["id"],
              detail=",".join(sorted(changed)), ip=security.client_ip(request))
     return ok(settings=system_settings.public_safe(), presets=system_settings.VLM_PRESETS,
+              model_providers=system_settings.MODEL_PROVIDERS,
               s3_presets=s3_storage.PROVIDER_PRESETS,
               chat_retention_choices=list(system_settings.CHAT_RETENTION_CHOICES),
               chat_cleanup_interval_choices=list(system_settings.CHAT_CLEANUP_INTERVAL_CHOICES))
@@ -411,35 +413,103 @@ async def vision_models(request: Request, body: VisionModelsIn | None = None):
 
 @router.post("/admin/settings/vlm/test")
 async def test_vlm(request: Request, body: dict[str, Any] | None = None):
-    """Gate 14H / Gate 16A：按 target=primary|fallback 分别探测主/备视觉模型连通性（互不干扰），
-    并把最近一次测试状态与延迟持久化（供双卡片状态灯刷新页面后复现）。"""
+    """Gate 14H / Gate 16A / Gate 23A：按 target=primary|fallback 探测主/备模型连通性。
+
+    · 请求体带草稿参数（base_url / api_key / model）时按弹窗内未保存的草稿实时探测，
+      api_key 留空自动复用已保存密钥，不污染已保存的测试状态灯；
+    · 不带草稿参数时保持旧行为：探测已启用的已保存配置并持久化最近一次测试状态与延迟。
+    """
     admin_user = deps.require_admin(request)
     deps.browser_guard(request)
-    target = "fallback" if str((body or {}).get("target") or "").strip() == "fallback" else "primary"
-    if target == "fallback":
-        endpoint = system_settings.vision_fallback_endpoint()
-        missing_msg = "备用视觉模型未启用或配置不完整（Base URL / API Key / Model）"
+    payload = body or {}
+    target = "fallback" if str(payload.get("target") or payload.get("role") or "").strip() == "fallback" else "primary"
+    draft_keys = ("base_url", "api_key", "model")
+    is_draft = any(str(payload.get(key) or "").strip() for key in draft_keys)
+    if is_draft:
+        stored = system_settings.vision_role_config(target)
+        base = str(payload.get("base_url") or "").strip().rstrip("/") or str(stored.get("base_url") or "")
+        key = str(payload.get("api_key") or "").strip() or str(stored.get("api_key") or "")
+        model = str(payload.get("model") or "").strip() or str(stored.get("model") or "")
+        if not base.startswith(("http://", "https://")):
+            return fail("请先填写有效的 Base URL（http:// 或 https:// 开头）", 400, target=target)
+        if not key:
+            return fail("请先填写 API Key", 400, target=target)
+        if not model:
+            return fail("请先填写模型名称", 400, target=target)
+        try:
+            timeout = int(payload.get("timeout") or stored.get("timeout") or 30)
+        except (TypeError, ValueError):
+            timeout = 30
+        endpoint = {"provider": str(payload.get("provider") or stored.get("provider") or ""),
+                    "base_url": base, "api_key": key, "model": model,
+                    "timeout": max(5, min(120, timeout))}
     else:
-        endpoint = system_settings.cloud_model_endpoint()
-        missing_msg = "云端视觉模型未启用或配置不完整（Base URL / API Key / Model）"
-    if endpoint is None:
-        return fail(missing_msg, 400, target=target)
+        if target == "fallback":
+            endpoint = system_settings.vision_fallback_endpoint()
+            missing_msg = "备用视觉模型未启用或配置不完整（Base URL / API Key / Model）"
+        else:
+            endpoint = system_settings.cloud_model_endpoint()
+            missing_msg = "云端视觉模型未启用或配置不完整（Base URL / API Key / Model）"
+        if endpoint is None:
+            return fail(missing_msg, 400, target=target)
     result = await asyncio.to_thread(cloud_vlm.test_connection, endpoint)
-    # Gate 16A：持久化最近一次测试结果（状态灯在刷新页面后仍可展示绿/红/灰）
-    try:
-        system_settings.record_vision_test(target, bool(result.get("ok")),
-                                           int(result.get("latency_ms") or 0))
-    except Exception:  # noqa: BLE001 - 状态持久化失败不影响测试结果返回
-        pass
+    if not is_draft:
+        # Gate 16A：持久化最近一次测试结果（状态灯在刷新页面后仍可展示绿/红/灰）
+        try:
+            system_settings.record_vision_test(target, bool(result.get("ok")),
+                                               int(result.get("latency_ms") or 0))
+        except Exception:  # noqa: BLE001 - 状态持久化失败不影响测试结果返回
+            pass
     db.audit("system_settings.vlm_test", actor_type="user", actor_id=admin_user["id"],
-             detail=f"target={target} ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
+             detail=f"target={target} draft={is_draft} ok={bool(result.get('ok'))} model={endpoint.get('model', '')}"[:200],
              ip=security.client_ip(request))
     return JSONResponse({"ok": bool(result.get("ok")),
                          "target": target,
+                         "draft": is_draft,
                          "connected": bool(result.get("connected")),
                          "latency_ms": int(result.get("latency_ms") or 0),
                          "model": result.get("model", ""),
                          "msg": result.get("msg", "连接成功" if result.get("ok") else "连接失败")})
+
+
+# ---------------------------------------------------------------- Gate 23A：主备模型互换 / 清空
+@router.post("/admin/settings/vision/swap")
+async def swap_vision_roles(request: Request):
+    """一键互换主模型与备用模型槽位（配置、密钥、启用状态整组互换）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    system_settings.swap_vision_roles(actor=str(admin_user["id"]))
+    db.audit("system_settings.vision_swap", actor_type="user", actor_id=admin_user["id"],
+             detail="swap primary/fallback", ip=security.client_ip(request))
+    return ok(settings=system_settings.public_safe(),
+              model_providers=system_settings.MODEL_PROVIDERS,
+              presets=system_settings.VLM_PRESETS)
+
+
+class VisionClearIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    role: str = Field(default="primary", max_length=16)
+
+
+@router.post("/admin/settings/vision/clear")
+async def clear_vision_role(request: Request, body: VisionClearIn | None = None):
+    """清空删除主模型 / 备用模型槽位（含密钥、启用状态与测试状态）。"""
+    admin_user = deps.require_admin(request)
+    deps.browser_guard(request)
+    if not security.throttle("admin-write", security.client_ip(request),
+                             str(admin_user["email"]), 60, 60, actor_id=int(admin_user["id"])):
+        return fail("操作过于频繁，请稍后再试", 429)
+    role = "fallback" if str((body or VisionClearIn()).role or "").strip().lower() == "fallback" else "primary"
+    system_settings.clear_vision_role(role, actor=str(admin_user["id"]))
+    db.audit("system_settings.vision_clear", actor_type="user", actor_id=admin_user["id"],
+             detail=f"role={role}", ip=security.client_ip(request))
+    return ok(role=role, settings=system_settings.public_safe(),
+              model_providers=system_settings.MODEL_PROVIDERS,
+              presets=system_settings.VLM_PRESETS)
 
 
 class AgcDiscoverIn(BaseModel):

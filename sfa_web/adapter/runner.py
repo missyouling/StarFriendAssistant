@@ -466,11 +466,12 @@ def _cloud_vlm_ready() -> bool:
 
 
 def _cloud_vlm_assist_enabled(options: dict[str, Any] | None) -> bool:
-    """Gate 9C：运行选项「云端视觉模型辅助定位」是否勾选（默认开启）。"""
+    """Gate 9C/23A：运行选项「云端视觉模型辅助定位」是否显式勾选（默认关闭）。
+
+    游戏业务默认 100% 本地运行，不依赖云端视觉模型；只有显式传入 True 才允许调用。
+    """
     source = options or {}
-    if "cloud_vlm_assist" in source:
-        return bool(source.get("cloud_vlm_assist"))
-    return True
+    return bool(source.get("cloud_vlm_assist", False))
 
 
 # Gate 18B：云端 VLM 底板自愈（新装扮 / 改版触发 GardenCalibrationRequired 时的自动兜底）

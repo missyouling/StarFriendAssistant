@@ -303,10 +303,11 @@ def test_masked_placeholders_and_secret_masks(env, client):
                   "maskedPh(s.smtp_password_masked",
                   "maskedPh(s.s3_secret_access_key_masked",
                   "maskedPh(s.agc_client_secret_masked",
-                  "maskedPh(s.vlm_api_key_masked",
-                  "maskedPh(s.vision_fallback_api_key_masked",
                   "maskedPh(s.chat_nsfw_api_key_masked"):
         assert token in js, f"settings.js 缺少掩码渲染 {token}"
+    # Gate 23A：模型配置弹窗为全新重做（默认空、密钥只写不读），不再把已存 VLM 密钥掩码回填为占位符
+    assert "maskedPh(s.vlm_api_key_masked" not in js
+    assert "maskedPh(s.vision_fallback_api_key_masked" not in js
 
 
 # ================================================================ 6) 赞赏码移入页脚 + 邀请码胶囊 + 设置结构

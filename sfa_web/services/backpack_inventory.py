@@ -21,6 +21,7 @@ from PIL import Image, ImageOps
 
 from .. import db
 from . import game_profile as gp
+from . import ocr_engine
 
 REF_W, REF_H = gp.REF_W, gp.REF_H
 
@@ -365,61 +366,110 @@ def prepare_stock_number_image_alt(crop: Image.Image) -> Image.Image:
     return ImageOps.expand(binary, border=12, fill=255)
 
 
-def _ocr_cell_variants(runner: Any, frame: Image.Image, box: tuple[int, int, int, int],
-                       names: list[str]) -> str:
-    """按变体顺序 OCR 单格数字 ROI（白字掩码 3× 优先，二值化兜底），解析成功即返回。"""
-    crop = frame.crop(box)
-    images = [
+def prepare_stock_native_image(crop: Image.Image) -> Image.Image:
+    """Gate 23A 真机补充变体：原始 RGB 2× 放大（不二值化），保留描边渐变，低对比彩色卡片更稳。"""
+    width, height = crop.size
+    return crop.convert("RGB").resize((max(1, width * 2), max(1, height * 2)),
+                                      Image.Resampling.LANCZOS)
+
+
+def _cell_variant_images(crop: Image.Image) -> list[Image.Image]:
+    return [
         prepare_white_text_mask(crop, scale=3),
         prepare_stock_number_image(crop),
         prepare_stock_number_image_alt(crop),
+        prepare_stock_native_image(crop),
     ]
-    first = ""
+
+
+def _read_cell_detail(runner: Any, frame: Image.Image, box: tuple[int, int, int, int],
+                      names: list[str]) -> dict[str, Any]:
+    """Gate 23A：单格库存数字读取（RapidOCR 单行识别 + 置信度 >= 0.85 才采信）。"""
+    crop = frame.crop(box)
+    images = _cell_variant_images(crop)
+    best: dict[str, Any] = {"text": "", "value": None, "confidence": 0.0,
+                            "accepted": False, "reason": "empty"}
+    device = getattr(runner, "device", None) or runner
     for name, image in zip(names, images, strict=True):
         try:
-            text = gp._recognize(runner, image, name, psm="7", lang=gp.ENG,
-                                 whitelist="0123456789,")
-        except Exception as exc:  # noqa: BLE001
+            detail = ocr_engine.read_numeric(
+                device, image, name, lang=gp.ENG, psm="7", whitelist="0123456789,",
+                min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE, single_line=True)
+        except Exception as exc:  # noqa: BLE001 - 单变体失败继续尝试下一变体
             if gp._is_stop_signal(exc):
                 raise
-            return first
-        text = str(text or "")
-        if parse_stock_number(text) is not None:
-            return text
-        if not first:
-            first = text
-    return first
+            return best
+        text = str(detail.get("text") or "")
+        value = parse_stock_number(text)
+        conf = float(detail.get("confidence") or 0.0)
+        if detail.get("accepted") and value is not None:
+            return {"text": text, "value": int(value), "confidence": conf,
+                    "accepted": True, "reason": ""}
+        if (value is not None and conf >= float(best.get("confidence") or 0.0)) or (
+                not best.get("text") and text):
+            best = {"text": text, "value": None, "confidence": conf, "accepted": False,
+                    "reason": str(detail.get("reason") or "low_confidence")}
+    return best
+
+
+def _read_stock_cell(runner: Any, frame: Image.Image, row: int, col: int,
+                     grid: dict[str, Any] | None = None) -> dict[str, Any]:
+    """单格读取：标准 ROI 置信度不足时自动扩宽 ROI 复读一次，仍不足则跳过不写回。"""
+    g = grid or _calibrated_grid()
+    cell = _grid_cell_rect(g, row, col)
+    names = [f"{OCR_PREFIX}_stock_{row}_{col}", f"{OCR_PREFIX}_stock_alt_{row}_{col}",
+             f"{OCR_PREFIX}_stock_std_{row}_{col}", f"{OCR_PREFIX}_stock_native_{row}_{col}"]
+    first = _read_cell_detail(runner, frame, _number_box_in_cell(cell), names)
+    if first.get("accepted"):
+        return first
+    wide_names = [f"{OCR_PREFIX}_stock_wide_{row}_{col}",
+                  f"{OCR_PREFIX}_stock_wide_alt_{row}_{col}",
+                  f"{OCR_PREFIX}_stock_wide_std_{row}_{col}",
+                  f"{OCR_PREFIX}_stock_wide_native_{row}_{col}"]
+    wide = _read_cell_detail(runner, frame,
+                             _number_box_in_cell(cell, WIDE_NUM_BOX_REL), wide_names)
+    if wide.get("accepted"):
+        wide["wide_retry"] = True
+        return wide
+    failed = dict(first)
+    failed["wide_retry"] = True
+    if float(wide.get("confidence") or 0.0) > float(failed.get("confidence") or 0.0):
+        failed["text"] = wide.get("text") or failed.get("text")
+        failed["confidence"] = wide.get("confidence")
+        failed["reason"] = wide.get("reason") or failed.get("reason")
+    return failed
+
+
+def _ocr_cell_variants(runner: Any, frame: Image.Image, box: tuple[int, int, int, int],
+                       names: list[str]) -> str:
+    """兼容入口：返回单格数字读取的最佳文本（不做置信度采信判定）。"""
+    return str(_read_cell_detail(runner, frame, box, names).get("text") or "")
 
 
 def _ocr_stock_cell(runner: Any, frame: Image.Image, row: int, col: int,
                     grid: dict[str, Any] | None = None) -> str:
-    g = grid or _calibrated_grid()
-    box = _number_box_in_cell(_grid_cell_rect(g, row, col))
-    return _ocr_cell_variants(runner, frame, box, [
-        f"{OCR_PREFIX}_stock_{row}_{col}",
-        f"{OCR_PREFIX}_stock_alt_{row}_{col}",
-        f"{OCR_PREFIX}_stock_std_{row}_{col}",
-    ])
+    return str(_read_stock_cell(runner, frame, row, col, grid=grid).get("text") or "")
 
 
 def _ocr_stock_cell_wide(runner: Any, frame: Image.Image, row: int, col: int,
                          grid: dict[str, Any] | None = None) -> str:
-    """Gate 21N-fix3：暴跌复读——略扩宽数字 ROI 再读一次。"""
+    """Gate 21N-fix3：暴跌复读——略扩宽数字 ROI 再读一次（置信度 >= 0.85 才采信）。"""
     g = grid or _calibrated_grid()
     box = _number_box_in_cell(_grid_cell_rect(g, row, col), WIDE_NUM_BOX_REL)
-    return _ocr_cell_variants(runner, frame, box, [
+    return str(_read_cell_detail(runner, frame, box, [
         f"{OCR_PREFIX}_stock_wide_{row}_{col}",
         f"{OCR_PREFIX}_stock_wide_alt_{row}_{col}",
         f"{OCR_PREFIX}_stock_wide_std_{row}_{col}",
-    ])
+        f"{OCR_PREFIX}_stock_wide_native_{row}_{col}",
+    ]).get("text") or "")
 
 
 def _read_rows(runner: Any, frame: Image.Image, rows: range,
-               grid: dict[str, Any] | None = None) -> list[str]:
-    out: list[str] = []
+               grid: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
     for row in rows:
         for col in range(GRID_COLS):
-            out.append(_ocr_stock_cell(runner, frame, row, col, grid=grid))
+            out.append(_read_stock_cell(runner, frame, row, col, grid=grid))
     return out
 
 
@@ -944,10 +994,13 @@ def _collect_grid(engine: Any, runner: Any, frame: Image.Image,
         return {}, [], {}
     grid = locate_backpack_grid(frame)
     first_rows = min(VISIBLE_ROWS, (total + GRID_COLS - 1) // GRID_COLS)
-    texts = _read_rows(runner, frame, range(first_rows), grid=grid)
-    parsed = parse_stock_grid(texts, start_index=0)
+    details = _read_rows(runner, frame, range(first_rows), grid=grid)
+    accepted: dict[int, int] = {}
+    for index, item in enumerate(details):
+        if item.get("accepted") and item.get("value") is not None:
+            accepted[index] = int(item["value"])
     cell_frames: dict[int, tuple[Any, int, int]] = {}
-    for index in range(len(texts)):
+    for index in range(len(details)):
         cell_frames[index] = (frame, index // GRID_COLS, index % GRID_COLS)
     if total > GRID_COLS * VISIBLE_ROWS:
         shot = gp._engine_screenshot(engine, runner)
@@ -955,22 +1008,27 @@ def _collect_grid(engine: Any, runner: Any, frame: Image.Image,
             next_frame = gp._normalize_frame(shot)
             more_rows = (total + GRID_COLS - 1) // GRID_COLS - VISIBLE_ROWS
             if more_rows > 0:
-                more_texts = _read_rows(runner, next_frame, range(more_rows), grid=grid)
-                parsed.update(parse_stock_grid(
-                    more_texts, start_index=GRID_COLS * VISIBLE_ROWS))
-                for off in range(len(more_texts)):
+                more_details = _read_rows(runner, next_frame, range(more_rows), grid=grid)
+                for off, item in enumerate(more_details):
+                    idx = GRID_COLS * VISIBLE_ROWS + off
+                    if item.get("accepted") and item.get("value") is not None:
+                        accepted[idx] = int(item["value"])
+                for off in range(len(more_details)):
                     idx = GRID_COLS * VISIBLE_ROWS + off
                     cell_frames[idx] = (next_frame, off // GRID_COLS, off % GRID_COLS)
     stocks: dict[str, int] = {}
-    for index, qty in parsed.items():
+    for index, qty in accepted.items():
         if 0 <= index < len(crop_codes):
-            stocks[crop_codes[index]] = qty
+            stocks[crop_codes[index]] = int(qty)
     raw_diag = [
         {"index": i,
          "box": list(_number_box_in_cell(
              _grid_cell_rect(grid, i // GRID_COLS, i % GRID_COLS))),
-         "raw": str(text)}
-        for i, text in enumerate(texts[:4])
+         "raw": str(item.get("text") or ""),
+         "confidence": float(item.get("confidence") or 0.0),
+         "accepted": bool(item.get("accepted")),
+         "reason": str(item.get("reason") or "")}
+        for i, item in enumerate(details[:4])
     ]
     return stocks, raw_diag, cell_frames
 
@@ -1101,12 +1159,26 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
         # Gate 21N-fix3：跳过格数 > 3 时打印前 4 格卡片坐标与 OCR 原始摘要便于实机核验
         if saved.get("skipped", 0) > 3 and raw_diag:
             coord_detail = "；".join(
-                f"格{item['index'] + 1}@({item['box'][0]},{item['box'][1]}) OCR={item['raw']!r}"
+                f"格{item['index'] + 1}@({item['box'][0]},{item['box'][1]}) "
+                f"OCR={item['raw']!r} 置信度={item.get('confidence', 0):.2f}"
+                f"({item.get('reason') or 'accepted'})"
                 for item in raw_diag[:4])
             gp._log(
                 runner,
-                f"[背包] 跳过 {saved['skipped']} 格 > 3，"
+                f"[背包] 跳过 {saved['skipped']} 格 > 3（含低置信度拒绝，阈值 "
+                f"{ocr_engine.DEFAULT_MIN_CONFIDENCE:.2f}），"
                 f"前 4 格卡片坐标与 OCR 原始摘要：{coord_detail}。")
+        elif saved.get("skipped", 0) > 0 and raw_diag:
+            rejected = [item for item in raw_diag if not item.get("accepted")]
+            if rejected:
+                gp._log(
+                    runner,
+                    "[背包] 低置信度拒绝写回："
+                    + "；".join(
+                        f"格{item['index'] + 1} OCR={item['raw']!r} "
+                        f"置信度={item.get('confidence', 0):.2f}"
+                        for item in rejected)
+                    + "（保留原值，防误触发低库存保底接管）。")
         if not returned:
             gp._log(runner, "[背包] 关闭背包后未能确认回到花园。")
         return {"collected": True, "returned_home": returned, "stocks": stocks,

@@ -575,10 +575,10 @@ def test_vision_fallback_ui_present_in_settings():
     # Gate 16A：双卡片 + 弹窗结构（主/备卡片与配置弹窗字段齐全）
     for marker in ('id="vlmPrimaryCard"', 'id="vlmFallbackCard"',
                    'id="vlmPrimaryStatus"', 'id="vlmFallbackStatus"',
-                   'id="vlmModal"', 'id="vlmPrimaryPart"', 'id="vlmFallbackPart"',
-                   'id="a-vlm-fb-enabled"', 'id="a-vlm-fb-base"', 'id="a-vlm-fb-model"',
-                   'id="a-vlm-fb-key"', 'id="a-vlm-fb-timeout"',
-                   'id="btn-test-vlm-fb"', 'id="btn-test-vlm"', 'id="vlmFbTestResult"',
+                   'id="vlmModal"', 'id="vlmProviderSearch"', 'id="vlmBaseUrl"',
+                   'id="vlmApiKey"', 'id="vlmModelInput"', 'id="vlmTimeout"',
+                   'id="a-vlm-fb-enabled"', 'id="btn-test-vlm-fb"', 'id="btn-test-vlm"',
+                   'id="vlmTestResult"', 'id="btn-vlm-swap"',
                    'id="btn-vlm-config-primary"', 'id="btn-vlm-config-fallback"'):
         assert marker in html, f"设置页缺少备用模型控件 {marker}"
     assert "主模型" in html and "备用模型" in html
@@ -588,14 +588,16 @@ def test_vision_fallback_ui_present_in_settings():
     seg = seg[:seg.index('id="btn-vlm-config-fallback"')]
     assert seg.count('<label class="setting-row"') == 0
     assert 'label class="toggle" for="a-vlm-fb-enabled"' in seg
-    # 前端绑定与摘要
-    assert "vision_fallback_enabled" in js and "paintFbPreset" in js
-    assert "' · 备 '" in js and "备配置不完整" in js
-    assert "testVlm(vlmModalRole, true)" in js and "'data-vlm-test'" in js
-    assert "saveVlmModal" in js and "fetchVlmModels" in js
+    # 前端绑定与摘要（Gate 23A：单弹窗按角色配置，主备卡片保留状态灯/摘要）
+    assert "vision_fallback_enabled" in js and "vlmRoleView" in js
+    assert "备 " in js and "paintVlmStatus" in js and "paintVlmCard" in js
+    assert "testModalConnection" in js and "'data-vlm-test'" in js
+    assert "saveVlmModal" in js and "fetchModalModels" in js
     assert "/api/v1/admin/settings/vision/models" in js
+    assert "/api/v1/admin/settings/vision/swap" in js
+    assert "/api/v1/admin/settings/vision/clear" in js
     # 备用 Key 留空不覆盖（弹窗保存只在非空时提交 api_key）
-    assert "if (keyEl && keyEl.value.trim())" in js
+    assert "if (key) { patch[prefix + 'api_key'] = key; }" in js
 
 
 def test_design_system_tokens_only_in_about():

@@ -315,14 +315,21 @@ def test_admin_settings_secret_write_only_and_presets(client, helpers):
 
     initial = client.get("/api/v1/admin/settings").json()
     assert initial["ok"] is True
+    # Gate 23A：供应商目录升级为 9 项（8 家国内 OpenAI 兼容供应商 + 自定义），不含任何预填模型
     presets = {item["key"]: item for item in initial["presets"]}
+    providers = {item["key"]: item for item in initial["model_providers"]}
+    assert presets == providers
     assert presets["zhipu"]["base_url"] == "https://open.bigmodel.cn/api/paas/v4"
-    assert presets["zhipu"]["model"] == "glm-4v-flash"
-    # Gate 9C：DeepSeek 预设已移除，仅保留智谱与 OpenAI 兼容
-    assert "deepseek" not in presets
-    assert set(presets) == {"zhipu", "openai"}
-    assert presets["openai"]["base_url"] == "https://api.openai.com/v1"
+    assert presets["deepseek"]["base_url"] == "https://api.deepseek.com/v1"
+    assert "model" not in presets["zhipu"]
+    assert set(presets) == {"zhipu", "deepseek", "moonshot", "dashscope", "volcengine",
+                            "minimax", "hunyuan", "siliconflow", "custom"}
+    assert presets["custom"]["base_url"] == "" and presets["custom"]["group"] == "other"
+   # Gate 23A：默认没有任何模型（供应商 / Base URL / 模型名均为空）
     assert initial["settings"]["vlm_enabled"] is False
+    assert initial["settings"]["vlm_provider"] == ""
+    assert initial["settings"]["vlm_base_url"] == "" and initial["settings"]["vlm_model"] == ""
+    assert initial["settings"]["vision_fallback_provider"] == ""
     assert initial["settings"]["vlm_has_api_key"] is False
 
     secret = "sk-demo-000000abcd"
@@ -414,7 +421,8 @@ def test_cloud_model_endpoint_db_priority_and_env_fallback(env, monkeypatch):
 
     system_settings.update({"vlm_enabled": True, "vlm_timeout": 20})
     endpoint = system_settings.cloud_model_endpoint()
-    assert endpoint == {"provider": "zhipu", "base_url": "https://api.example.com/v1",
+    # Gate 23A：未选择供应商时 provider 为空（不再默认预填 zhipu）
+    assert endpoint == {"provider": "", "base_url": "https://api.example.com/v1",
                         "api_key": "sk-db", "model": "m1", "timeout": 20}
 
     # 密钥留空提交不覆盖旧值（设计行为）：清空 key 后仍沿用已保存的 sk-db
@@ -814,10 +822,10 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     admin_html = client.get("/app/settings").text
     for marker in ('id="panelSite"', 'id="panelCapability"', 'id="panelData"',
                    'id="panelEnv"', 'id="a-vlm-enabled"',
-                   'id="a-vlm-timeout"', 'id="a-vlm-base"', 'id="a-vlm-model"',
-                   'id="a-vlm-key"', 'id="btn-test-vlm"',
-                   'data-vlm-preset="zhipu"',
-                   'data-vlm-preset="openai"', 'id="a-smtp-enabled"', 'id="a-smtp-host"',
+                   'id="vlmTimeout"', 'id="vlmBaseUrl"', 'id="vlmModelInput"',
+                   'id="vlmApiKey"', 'id="btn-test-vlm"',
+                   'id="vlmProviderSearch"', 'id="btn-vlm-swap"',
+                   'id="a-smtp-enabled"', 'id="a-smtp-host"',
                    'id="a-smtp-port"', 'id="a-smtp-tls"', 'id="a-smtp-user"',
                    'id="a-smtp-pass"', 'id="a-smtp-from"', 'id="btn-test-smtp"',
                    'id="a-reg-enabled"', 'id="a-invite-required"'):
@@ -825,11 +833,12 @@ def test_topbar_three_icon_buttons_and_settings_page(client, helpers):
     # Gate 17A：邀请码管理迁至独立页 /app/invites
     invites_html = client.get("/app/invites").text
     assert 'id="btn-create-invites"' in invites_html and 'id="invites-table"' in invites_html
-    assert "https://open.bigmodel.cn/api/paas/v4" in admin_html
-    assert "glm-4v-flash" in admin_html
+    # Gate 23A：严禁在页面预填任何默认模型 / Base URL（供应商目录由接口下发，弹窗默认空状态）
+    assert "glm-4v-flash" not in admin_html
+    assert "gpt-4o-mini" not in admin_html
+    assert "https://open.bigmodel.cn/api/paas/v4" not in admin_html
     assert "https://api.deepseek.com/v1" not in admin_html
-    assert "deepseek-chat" not in admin_html
-    assert 'data-vlm-preset="deepseek"' not in admin_html
+    assert 'data-vlm-preset=' not in admin_html
     # Gate 9C：去掉保存按钮，改为失焦/切换自动保存
     assert 'id="btn-save-system"' not in admin_html
 
@@ -838,7 +847,8 @@ def test_settings_js_and_css_wiring():
     js = _static("settings.js")
     for token in ("/api/v1/settings/user", "/api/v1/admin/settings",
                   "/api/v1/admin/settings/vlm/test", "/api/v1/admin/settings/smtp/test",
-                  "data-settings-tab", "data-vlm-preset",
+                  "/api/v1/admin/settings/vision/swap", "/api/v1/admin/settings/vision/clear",
+                  "data-settings-tab", "data-vlm-edit",
                   "sfa-user-settings", "sfa-theme-change", "client_id",
                   "/api/v1/admin/runtime-env"):
         assert token in js, f"settings.js 缺少 {token}"

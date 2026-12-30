@@ -8,3 +8,6 @@ qrcode==8.0
 Pillow>=10
 numpy>=1.24
 opencv-python-headless>=4.8,<5.1
+# Gate 23A：游戏业务本地 OCR 主引擎（纯 CPU ONNX，严禁安装完整 PaddlePaddle 框架）；
+# 依赖 opencv-python（非 headless）会与 opencv-python-headless 冲突，Dockerfile 对 rapidocr 使用 --no-deps 单独安装
+rapidocr-onnxruntime==1.4.4

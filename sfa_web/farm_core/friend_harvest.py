@@ -23,6 +23,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ..services import ocr_engine
+
 FRIEND_SIZE = (630, 1422)
 DEFAULT_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "friend"
 TEMPLATE_NAMES = (
@@ -951,15 +953,17 @@ class FriendHarvester:
             bottom = int(round(bottom * sy))
         return frame[max(0, top):max(0, bottom), max(0, left):max(0, right)]
 
-    def _ocr(self, frame: np.ndarray, box: tuple[int, int, int, int], name: str,
-             lang: str = "chi_sim+eng", *, preprocess: str = "") -> str:
+    def _ocr_detail(self, frame: np.ndarray, box: tuple[int, int, int, int], name: str,
+                    lang: str = "chi_sim", *, preprocess: str = "",
+                    single_line: bool = True) -> dict[str, Any]:
+        """Gate 23A：单行 ROI OCR 明细（RapidOCR 单行识别 + 置信度）。"""
         device = getattr(self.runner, "device", None) or self.runner
-        recognize = getattr(device, "recognize", None)
-        if not callable(recognize):
-            return ""
+        if not callable(getattr(device, "recognize", None)) and not callable(
+                getattr(device, "recognize_detailed", None)):
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         crop = self._crop_ref(frame, box)
         if crop.size == 0:
-            return ""
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
         if preprocess in ("bw175", "bw205"):
             # 真机实测：橙色星域文字在米色卡片上，固定灰度阈值二值化后 4× 近邻放大更易识别
@@ -979,14 +983,16 @@ class FriendHarvester:
             rgb = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         image = Image.fromarray(rgb)
         try:
-            return str(recognize(image, name, lang, "7") or "")
-        except TypeError:
-            try:
-                return str(recognize(image, name, lang, "7", whitelist=None) or "")
-            except Exception:  # noqa: BLE001
-                return ""
-        except Exception:  # noqa: BLE001
-            return ""
+            return ocr_engine.recognize_for_device(
+                device, image, name, lang=lang, psm="7", whitelist=None,
+                single_line=single_line)
+        except Exception:  # noqa: BLE001 - 单次 OCR 失败按未识别处理
+            return {"text": "", "confidence": 0.0, "engine": "error"}
+
+    def _ocr(self, frame: np.ndarray, box: tuple[int, int, int, int], name: str,
+             lang: str = "chi_sim", *, preprocess: str = "") -> str:
+        detail = self._ocr_detail(frame, box, name, lang, preprocess=preprocess)
+        return str(detail.get("text") or "")
 
     def _ocr_star_domain(self, frame: np.ndarray, box: tuple[int, int, int, int],
                          name: str) -> str:
@@ -1000,30 +1006,29 @@ class FriendHarvester:
                 return raw
         return last
 
-    def _ocr_quota_number(self, frame: np.ndarray, box: tuple[int, int, int, int],
-                          name: str, lang: str = "chi_sim+eng") -> str:
-        """Gate 22A-v3：修剪次数数字专用 OCR（真机实测：白字灰度>185 固定阈值掩码
-        → 黑字白底 3× 近邻放大，对 04/card 等不同背景帧均能稳定读出 120/200）。"""
+    def _ocr_quota_detail(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                          name: str, lang: str = "chi_sim") -> dict[str, Any]:
+        """Gate 22A-v3/23A：修剪次数数字专用 OCR（白字灰度>185 固定阈值掩码 → 黑字白底 3× 近邻放大）。"""
         device = getattr(self.runner, "device", None) or self.runner
-        recognize = getattr(device, "recognize", None)
-        if not callable(recognize):
-            return ""
+        if not callable(getattr(device, "recognize", None)) and not callable(
+                getattr(device, "recognize_detailed", None)):
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         crop = self._crop_ref(frame, box)
         if crop.size == 0:
-            return ""
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         mask = np.where(gray > 185, 0, 255).astype("uint8")
         up = cv2.resize(mask, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
         image = Image.fromarray(up).convert("RGB")
         try:
-            return str(recognize(image, name, lang, "7") or "")
-        except TypeError:
-            try:
-                return str(recognize(image, name, lang, "7", whitelist=None) or "")
-            except Exception:  # noqa: BLE001
-                return ""
+            return ocr_engine.recognize_for_device(
+                device, image, name, lang=lang, psm="7", whitelist=None, single_line=True)
         except Exception:  # noqa: BLE001
-            return ""
+            return {"text": "", "confidence": 0.0, "engine": "error"}
+
+    def _ocr_quota_number(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                          name: str, lang: str = "chi_sim") -> str:
+        return str(self._ocr_quota_detail(frame, box, name, lang).get("text") or "")
 
     # ------------------------------------------------------------ 状态判断
     def _stopped(self) -> bool:
@@ -1124,14 +1129,28 @@ class FriendHarvester:
             return ""
 
     def _read_friend_total(self, frame: np.ndarray) -> int | None:
-        """OCR 读取好友列表「好友数量(N/500)」，失败返回 None。"""
+        """OCR 读取好友列表「好友数量(N/500)」，数字需置信度 >= 0.85；低置信扩宽 ROI 复读。"""
         box = _px_box(LIST_TOTAL_BOX_NORM)
-        text = self._ocr(frame, box, "friend_total")
-        total = parse_friend_total(text)
-        if total is None:
-            masked = self._ocr_white_mask(frame, box, "friend_total_mask")
-            total = parse_friend_total(masked)
-        return total
+        min_conf = ocr_engine.DEFAULT_MIN_CONFIDENCE
+        detail = self._ocr_detail(frame, box, "friend_total")
+        if float(detail.get("confidence") or 0.0) >= min_conf:
+            total = parse_friend_total(detail.get("text"))
+            if total is not None:
+                return total
+        masked = self._ocr_white_mask_detail(frame, box, "friend_total_mask")
+        if float(masked.get("confidence") or 0.0) >= min_conf:
+            total = parse_friend_total(masked.get("text"))
+            if total is not None:
+                return total
+        left, top, right, bottom = box
+        pad_x = int(round(FRIEND_SIZE[0] * 0.03))
+        pad_y = int(round(FRIEND_SIZE[1] * 0.008))
+        wide = (max(0, left - pad_x), max(0, top - pad_y),
+                min(FRIEND_SIZE[0], right + pad_x), min(FRIEND_SIZE[1], bottom + pad_y))
+        detail = self._ocr_detail(frame, wide, "friend_total_wide")
+        if float(detail.get("confidence") or 0.0) >= min_conf:
+            return parse_friend_total(detail.get("text"))
+        return None
 
     def _persist_friend_total(self, total: int) -> None:
         """持久化好友总数（作为建库进度分母与增量触发器），失败忽略。"""
@@ -1149,22 +1168,36 @@ class FriendHarvester:
         """OCR 读取「修剪次数：X/200」，返回 (X, 200) 或 None。
 
         Gate 22A-v3 真机实测：整条文案中夹着剪刀图标，直接 OCR 易把 120 读成 20/420；
-        先用数字专用框白字掩码（>185）识别并清洗非数字字符，失败再回退整条文案
-        彩色 / 白字掩码 OCR。
+        先用数字专用框白字掩码（>185）识别并清洗非数字字符，失败再扩宽 ROI 复读，
+        最后回退整条文案彩色 / 白字掩码 OCR。Gate 23A：数字读数需置信度 >= 0.85。
         """
+        min_conf = ocr_engine.DEFAULT_MIN_CONFIDENCE
         box_num = _px_box(QUOTA_NUMBER_BOX_NORM)
-        cleaned = re.sub(r"[^0-9/]", "",
-                         self._ocr_quota_number(frame, box_num, "friend_prune_number"))
-        parsed = parse_prune_quota(cleaned)
-        if parsed is not None:
-            return parsed
+        detail = self._ocr_quota_detail(frame, box_num, "friend_prune_number")
+        if float(detail.get("confidence") or 0.0) >= min_conf:
+            parsed = parse_prune_quota(re.sub(r"[^0-9/]", "", str(detail.get("text") or "")))
+            if parsed is not None:
+                return parsed
+        left, top, right, bottom = box_num
+        pad_x = int(round(FRIEND_SIZE[0] * 0.03))
+        pad_y = int(round(FRIEND_SIZE[1] * 0.008))
+        wide_box = (max(0, left - pad_x), max(0, top - pad_y),
+                    min(FRIEND_SIZE[0], right + pad_x), min(FRIEND_SIZE[1], bottom + pad_y))
+        wide = self._ocr_quota_detail(frame, wide_box, "friend_prune_number_wide")
+        if float(wide.get("confidence") or 0.0) >= min_conf:
+            parsed = parse_prune_quota(re.sub(r"[^0-9/]", "", str(wide.get("text") or "")))
+            if parsed is not None:
+                return parsed
         box = _px_box(FRIEND_QUOTA_BOX_NORM)
-        cleaned = re.sub(r"[^0-9/]", "", self._ocr(frame, box, "friend_prune_quota"))
-        parsed = parse_prune_quota(cleaned)
-        if parsed is not None:
-            return parsed
-        return parse_prune_quota(re.sub(
-            r"[^0-9/]", "", self._ocr_white_mask(frame, box, "friend_prune_quota_mask")))
+        detail = self._ocr_detail(frame, box, "friend_prune_quota")
+        if float(detail.get("confidence") or 0.0) >= min_conf:
+            parsed = parse_prune_quota(re.sub(r"[^0-9/]", "", str(detail.get("text") or "")))
+            if parsed is not None:
+                return parsed
+        masked = self._ocr_white_mask_detail(frame, box, "friend_prune_quota_mask")
+        if float(masked.get("confidence") or 0.0) >= min_conf:
+            return parse_prune_quota(re.sub(r"[^0-9/]", "", str(masked.get("text") or "")))
+        return None
 
     def _calibrate_quota_delta(self, before: tuple[int, int] | None,
                                after: tuple[int, int] | None) -> int | None:
@@ -1185,31 +1218,31 @@ class FriendHarvester:
             return None
         return self._find(frame, "large_scissors", _px_box(BIG_SCISSORS_BOX_NORM))
 
-    def _ocr_white_mask(self, frame: np.ndarray, box: tuple[int, int, int, int],
-                        name: str) -> str:
-        """复用背包白字高光掩码（黑字白底 3×）做 OCR，返回识别文本。"""
+    def _ocr_white_mask_detail(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                               name: str, lang: str = "chi_sim") -> dict[str, Any]:
+        """复用背包白字高光掩码（黑字白底 3×）做 OCR，返回识别明细（含置信度）。"""
         crop = self._crop_ref(frame, box)
         if crop.size == 0:
-            return ""
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         try:
             from ..services.backpack_inventory import prepare_white_text_mask
             masked = prepare_white_text_mask(
                 Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)), scale=3)
         except Exception:  # noqa: BLE001 - 掩码生成失败按未命中处理
-            return ""
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         device = getattr(self.runner, "device", None) or self.runner
-        recognize = getattr(device, "recognize", None)
-        if not callable(recognize):
-            return ""
+        if not callable(getattr(device, "recognize", None)) and not callable(
+                getattr(device, "recognize_detailed", None)):
+            return {"text": "", "confidence": 0.0, "engine": "none"}
         try:
-            return str(recognize(masked, name, "chi_sim+eng", "7") or "")
-        except TypeError:
-            try:
-                return str(recognize(masked, name, "chi_sim+eng", "7", whitelist=None) or "")
-            except Exception:  # noqa: BLE001
-                return ""
+            return ocr_engine.recognize_for_device(
+                device, masked, name, lang=lang, psm="7", whitelist=None, single_line=True)
         except Exception:  # noqa: BLE001
-            return ""
+            return {"text": "", "confidence": 0.0, "engine": "error"}
+
+    def _ocr_white_mask(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                        name: str) -> str:
+        return str(self._ocr_white_mask_detail(frame, box, name).get("text") or "")
 
     def _is_own_garden(self, frame: np.ndarray) -> bool:
         return self._find(frame, "friends_button", ENTRY_REGION) is not None

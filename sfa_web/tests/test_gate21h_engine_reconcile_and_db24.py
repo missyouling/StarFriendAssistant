@@ -811,7 +811,7 @@ def test_gate21h_reserve_action_semantics_auto_plant_friend_harvest():
     assert legacy_friend.reserve_counts == {}
     assert legacy_friend.plot_crop_plan == {1: "C03"}
     assert [item["crop_code"] for item in legacy_friend.friend_harvest_targets] == ["C01"]
-    # 预留好友采集探测钩子：available=True 时 auto 优先好友采集不占空地
+    # Gate 23A 修复：auto 不再被好友采集探测劫持——好友采集可用时仍优先保底补种接管
     probe = ps.select_plot_crop_plan(
         {"mode": "single_crop", "low_stock_action": "plant_first",
          "friend_harvest_probe": {"available": True, "remaining": 3, "targets": ["C01"]}},
@@ -819,8 +819,8 @@ def test_gate21h_reserve_action_semantics_auto_plant_friend_harvest():
                reserve_action="auto"),
          _crop("C03", "白色初心蕊", 5, current_tier=1)],
         plots[:1], "C03", now_dt)
-    assert probe.reserve_counts == {} and probe.plot_crop_plan == {1: "C03"}
-    assert [item["crop_code"] for item in probe.friend_harvest_targets] == ["C01"]
+    assert probe.reserve_counts == {"C01": 1} and probe.plot_crop_plan == {1: "C01"}
+    assert probe.friend_harvest_targets == ()
 
 
 def test_gate21h_db24_apis_and_log_limit_admin_only(env, client):

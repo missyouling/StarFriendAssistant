@@ -274,14 +274,21 @@ def create_app(**overrides: Any) -> FastAPI:
         }
         if deep:
             payload["core"] = adapter.probe()
+            from .services import ocr_engine
+
             payload["tools"] = {
                 "hdc": tool_status(cfg.hdc_bin, "hdc"),
                 "tesseract": tool_status(cfg.ocr_bin, "tesseract"),
+                # Gate 23A：本地 OCR 主引擎 RapidOCR（纯 CPU ONNX，进程内推理）
+                "rapidocr": ocr_engine.health_info(),
+                "ocr": ocr_engine.engine_status(),
             }
-            # hdc 缺失不影响注册/配置/网页，只影响起任务，所以不拉低整体 ok
+            # hdc 缺失不影响注册/配置/网页，只影响起任务，所以不拉低整体 ok；
+            # OCR 只要 RapidOCR 或 tesseract 任一可用即可（rapidocr 为默认主引擎）。
+            ocr_ready = bool(payload["tools"]["rapidocr"]["ok"]
+                             or payload["tools"]["tesseract"]["ok"])
             payload["ready_for_task"] = bool(
-                payload["core"]["ok"] and payload["tools"]["hdc"]["ok"]
-                and payload["tools"]["tesseract"]["ok"]
+                payload["core"]["ok"] and payload["tools"]["hdc"]["ok"] and ocr_ready
             )
         return JSONResponse(payload, status_code=200 if payload["ok"] else 503)
 

@@ -513,9 +513,9 @@
     <div class="settings-card drawer" id="vlmBlock" data-drawer="vlm">
       <div class="drawer-head" data-drawer-toggle="vlm" role="button" tabindex="0"
            aria-expanded="false" aria-controls="vlmBody">
-        <h3>视觉模型 API</h3>
-        <span class="drawer-summary" id="vlmSummary">未启用</span>
-        <span class="badge" id="vlmReadyBadge">未启用</span>
+        <h3>模型配置</h3>
+        <span class="drawer-summary" id="vlmSummary">未配置</span>
+        <span class="badge" id="vlmReadyBadge">未配置</span>
         <button class="drawer-toggle" type="button" data-drawer-btn="vlm" aria-expanded="false">
           <span data-drawer-label="vlm">编辑</span>
           <svg class="drawer-arrow" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -524,51 +524,57 @@
         </button>
       </div>
       <div class="drawer-body" id="vlmBody" hidden>
-        <p class="hint" id="vlmReuseHint">总群智能助手「星空小助手」复用这里的模型配置（主模型优先，失败自动切备用）。</p>
-      <div class="vlm-cards" id="vlmCards">
-        <section class="vlm-card" id="vlmPrimaryCard" data-vlm-card="primary" aria-label="主模型">
-          <div class="vlm-card-head">
-            <div class="vlm-card-title-wrap">
-              <span class="vlm-card-role">主模型</span>
-              <span class="vlm-status" id="vlmPrimaryStatus" data-status="">
-                <i class="vlm-status-dot"></i><span class="vlm-status-text" id="vlmPrimaryStatusText">未测试</span>
-              </span>
+        <p class="hint" id="vlmReuseHint">仅用于总群智能助手「星空小助手」与敏感词 / 图片审核；游戏业务（自动种植、订单、背包、好友采集）100% 本地 OCR，不依赖云端模型。主模型优先，失败自动切换备用模型。</p>
+        <div class="vlm-cards" id="vlmCards">
+          <section class="vlm-card" id="vlmPrimaryCard" data-vlm-card="primary" aria-label="主模型">
+            <div class="vlm-card-head">
+              <div class="vlm-card-title-wrap">
+                <span class="vlm-card-role">主模型</span>
+                <span class="vlm-status" id="vlmPrimaryStatus" data-status="">
+                  <i class="vlm-status-dot"></i><span class="vlm-status-text" id="vlmPrimaryStatusText">未测试</span>
+                </span>
+              </div>
+              <label class="toggle" for="a-vlm-enabled">
+                <input type="checkbox" id="a-vlm-enabled">
+                <span class="toggle-track"></span>
+              </label>
             </div>
-            <label class="toggle" for="a-vlm-enabled">
-              <input type="checkbox" id="a-vlm-enabled">
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-          <div class="vlm-card-model" id="vlmPrimaryModel">未配置</div>
-          <div class="vlm-card-url mono" id="vlmPrimaryBase">—</div>
-          <div class="vlm-card-actions">
-            <button class="btn ghost sm" type="button" id="btn-vlm-config-primary" data-vlm-edit="primary">配置</button>
-            <button class="btn ghost sm" type="button" id="btn-test-vlm" data-vlm-test="primary">测试连通性</button>
-          </div>
-        </section>
+            <div class="vlm-card-model" id="vlmPrimaryModel">未配置</div>
+            <div class="vlm-card-url mono" id="vlmPrimaryBase">—</div>
+            <div class="vlm-card-actions">
+              <button class="btn ghost sm" type="button" id="btn-vlm-config-primary" data-vlm-edit="primary">配置</button>
+              <button class="btn ghost sm" type="button" id="btn-test-vlm" data-vlm-test="primary">测试连接</button>
+              <button class="btn ghost sm" type="button" id="btn-vlm-clear-primary" data-vlm-clear="primary">清空</button>
+            </div>
+          </section>
 
-        <section class="vlm-card" id="vlmFallbackCard" data-vlm-card="fallback" aria-label="备用模型">
-          <div class="vlm-card-head">
-            <div class="vlm-card-title-wrap">
-              <span class="vlm-card-role">备用模型</span>
-              <span class="vlm-card-tag">主模型失效兜底</span>
-              <span class="vlm-status" id="vlmFallbackStatus" data-status="">
-                <i class="vlm-status-dot"></i><span class="vlm-status-text" id="vlmFallbackStatusText">未测试</span>
-              </span>
+          <section class="vlm-card" id="vlmFallbackCard" data-vlm-card="fallback" aria-label="备用模型">
+            <div class="vlm-card-head">
+              <div class="vlm-card-title-wrap">
+                <span class="vlm-card-role">备用模型</span>
+                <span class="vlm-card-tag">主模型失效兜底</span>
+                <span class="vlm-status" id="vlmFallbackStatus" data-status="">
+                  <i class="vlm-status-dot"></i><span class="vlm-status-text" id="vlmFallbackStatusText">未测试</span>
+                </span>
+              </div>
+              <label class="toggle" for="a-vlm-fb-enabled">
+                <input type="checkbox" id="a-vlm-fb-enabled">
+                <span class="toggle-track"></span>
+              </label>
             </div>
-            <label class="toggle" for="a-vlm-fb-enabled">
-              <input type="checkbox" id="a-vlm-fb-enabled">
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-          <div class="vlm-card-model" id="vlmFallbackModel">未配置</div>
-          <div class="vlm-card-url mono" id="vlmFallbackBase">—</div>
-          <div class="vlm-card-actions">
-            <button class="btn ghost sm" type="button" id="btn-vlm-config-fallback" data-vlm-edit="fallback">配置</button>
-            <button class="btn ghost sm" type="button" id="btn-test-vlm-fb" data-vlm-test="fallback">测试连通性</button>
-          </div>
-        </section>
-      </div>
+            <div class="vlm-card-model" id="vlmFallbackModel">未配置</div>
+            <div class="vlm-card-url mono" id="vlmFallbackBase">—</div>
+            <div class="vlm-card-actions">
+              <button class="btn ghost sm" type="button" id="btn-vlm-config-fallback" data-vlm-edit="fallback">配置</button>
+              <button class="btn ghost sm" type="button" id="btn-test-vlm-fb" data-vlm-test="fallback">测试连接</button>
+              <button class="btn ghost sm" type="button" id="btn-vlm-clear-fallback" data-vlm-clear="fallback">清空</button>
+            </div>
+          </section>
+        </div>
+        <div class="vlm-toolbar">
+          <button class="btn ghost sm" type="button" id="btn-vlm-swap">互换主备</button>
+          <span class="hint">将主模型与备用模型的配置、密钥和启用状态整组互换</span>
+        </div>
       </div>
     </div>
 
@@ -1252,112 +1258,85 @@
     <div class="modal-mask" id="vlmModal" hidden role="dialog" aria-modal="true" aria-labelledby="vlmModalTitle">
       <div class="modal-card vlm-modal-card">
         <div class="modal-head">
-          <h2 id="vlmModalTitle">配置视觉模型</h2>
+          <div class="vlm-modal-heading">
+            <h2 id="vlmModalTitle">配置模型</h2>
+            <p class="vlm-modal-sub" id="vlmModalSub">仅用于聊天机器人与敏感词审核</p>
+          </div>
           <button class="modal-close" type="button" id="vlmModalClose" aria-label="关闭">×</button>
         </div>
-        <div class="modal-body">
-          <section class="vlm-form" id="vlmPrimaryPart" data-vlm-form="primary" aria-label="主模型配置">
-            <div class="preset-row" role="group" aria-label="主模型厂商预设">
-              <button class="btn ghost preset-btn" type="button" data-vlm-preset="zhipu"
-                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-              <button class="btn ghost preset-btn" type="button" data-vlm-preset="openai"
-                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
-            </div>
-            <p class="preset-note" id="presetNote"></p>
-            <input type="hidden" id="a-vlm-provider" value="zhipu">
-            <div class="settings-grid two">
-              <div class="settings-field span2">
-                <label for="a-vlm-base">Base URL</label>
-                <input id="a-vlm-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                       spellcheck="false" autocomplete="off">
-              </div>
-              <div class="settings-field span2">
-                <label for="a-vlm-model">模型</label>
-                <div class="vlm-model-row">
-                  <div class="combo" data-combo="primary">
-                    <input id="a-vlm-model" class="combo-input" type="text" placeholder="glm-4v-flash"
-                           spellcheck="false" autocomplete="off" role="combobox" aria-expanded="false"
-                           aria-autocomplete="list" aria-haspopup="listbox" aria-controls="vlmComboList">
-                    <button class="combo-arrow" type="button" data-combo-toggle="primary"
-                            aria-label="展开模型列表" tabindex="-1">
-                      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                        <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6 1.2 1.2L8 10.8Z"/>
-                      </svg>
-                    </button>
-                  </div>
-                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-primary"
-                          data-vlm-refresh="primary">刷新模型</button>
-                </div>
-                <span class="hint vlm-model-hint" id="vlmModelsHint" role="status" aria-live="polite"></span>
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-key">API Key</label>
-                <input id="a-vlm-key" type="password" placeholder="输入 API Key"
-                       autocomplete="new-password" spellcheck="false">
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-timeout">超时（秒）</label>
-                <input id="a-vlm-timeout" type="number" min="5" max="120" step="1"
-                       class="mono" placeholder="30">
+        <div class="modal-body vlm-config-body">
+          <input type="hidden" id="vlmEditRole" value="primary">
+          <div class="settings-field">
+            <label for="vlmProviderSearch">供应商</label>
+            <div class="picker vlm-provider-picker" id="vlmProviderPicker">
+              <div class="picker-control">
+                <input id="vlmProviderSearch" class="picker-input" type="text"
+                       placeholder="选择供应商（可输入名称搜索）" autocomplete="off" spellcheck="false"
+                       role="combobox" aria-expanded="false" aria-controls="vlmProviderList" aria-autocomplete="list">
+                <button class="combo-arrow" type="button" id="vlmProviderArrow" aria-label="展开供应商列表" tabindex="-1">
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6 1.2 1.2L8 10.8Z"/>
+                  </svg>
+                </button>
               </div>
             </div>
-          </section>
-
-          <section class="vlm-form" id="vlmFallbackPart" data-vlm-form="fallback" aria-label="备用模型配置" hidden>
-            <div class="preset-row" role="group" aria-label="备用模型厂商预设">
-              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="zhipu"
-                      data-base-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4v-flash">智谱 Zhipu</button>
-              <button class="btn ghost preset-btn" type="button" data-vlm-fb-preset="openai"
-                      data-base-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI 兼容</button>
+            <div class="vlm-provider-meta" id="vlmProviderMeta" hidden>
+              <span class="vlm-provider-name" id="vlmProviderName"></span>
+              <a class="vlm-doc-link" id="vlmProviderDocs" href="#" target="_blank" rel="noopener noreferrer">查看文档 ↗</a>
             </div>
-            <p class="preset-note" id="fbPresetNote"></p>
-            <input type="hidden" id="a-vlm-fb-provider" value="zhipu">
-            <div class="settings-grid two">
-              <div class="settings-field span2">
-                <label for="a-vlm-fb-base">Base URL</label>
-                <input id="a-vlm-fb-base" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4"
-                       spellcheck="false" autocomplete="off">
-              </div>
-              <div class="settings-field span2">
-                <label for="a-vlm-fb-model">模型</label>
-                <div class="vlm-model-row">
-                  <div class="combo" data-combo="fallback">
-                    <input id="a-vlm-fb-model" class="combo-input" type="text" placeholder="glm-4v-flash"
-                           spellcheck="false" autocomplete="off" role="combobox" aria-expanded="false"
-                           aria-autocomplete="list" aria-haspopup="listbox" aria-controls="vlmComboList">
-                    <button class="combo-arrow" type="button" data-combo-toggle="fallback"
-                            aria-label="展开模型列表" tabindex="-1">
-                      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                        <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6 1.2 1.2L8 10.8Z"/>
-                      </svg>
-                    </button>
-                  </div>
-                  <button class="btn ghost sm" type="button" id="btn-vlm-refresh-fallback"
-                          data-vlm-refresh="fallback">刷新模型</button>
-                </div>
-                <span class="hint vlm-model-hint" id="vlmFbModelsHint" role="status" aria-live="polite"></span>
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-fb-key">API Key</label>
-                <input id="a-vlm-fb-key" type="password" placeholder="输入 API Key"
-                       autocomplete="new-password" spellcheck="false">
-              </div>
-              <div class="settings-field">
-                <label for="a-vlm-fb-timeout">超时（秒）</label>
-                <input id="a-vlm-fb-timeout" type="number" min="5" max="120" step="1"
-                       class="mono" placeholder="30">
-              </div>
-            </div>
-          </section>
-
-          <div class="vlm-modal-foot">
-            <button class="btn ghost" type="button" id="btn-vlm-modal-test">测试连通性</button>
-            <span class="hint" id="vlmTestResult" role="status" aria-live="polite"></span>
-            <span class="hint" id="vlmFbTestResult" role="status" aria-live="polite" hidden></span>
-            <span class="spacer"></span>
-            <button class="btn ghost" type="button" id="vlmModalCancel">取消</button>
-            <button class="btn primary" type="button" id="vlmModalSave">保存配置</button>
           </div>
+          <div class="settings-field">
+            <label for="vlmBaseUrl">Base URL<span class="vlm-required" id="vlmBaseRequired" hidden>必填</span></label>
+            <input id="vlmBaseUrl" type="url" placeholder="https://api.example.com/v1"
+                   spellcheck="false" autocomplete="off">
+          </div>
+          <div class="settings-field">
+            <label for="vlmApiKey">API Key</label>
+            <div class="vlm-key-row">
+              <div class="vlm-key-wrap">
+                <input id="vlmApiKey" type="password" placeholder="输入 API Key"
+                       autocomplete="new-password" spellcheck="false">
+                <button class="vlm-eye" type="button" id="vlmKeyEye" aria-label="显示 API Key" aria-pressed="false">
+                  <svg class="vlm-eye-open" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                    <path fill="none" stroke="currentColor" stroke-width="1.6" d="M2 10s3-5.2 8-5.2S18 10 18 10s-3 5.2-8 5.2S2 10 2 10Z"/>
+                    <circle cx="10" cy="10" r="2.4" fill="currentColor"/>
+                  </svg>
+                  <svg class="vlm-eye-off" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                    <path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 3l14 14M2 10s3-5.2 8-5.2c1.5 0 2.8.4 4 1M18 10s-3 5.2-8 5.2c-1.5 0-2.8-.4-4-1"/>
+                  </svg>
+                </button>
+              </div>
+              <button class="btn ghost sm" type="button" id="vlmTestBtn">测试连接</button>
+            </div>
+            <span class="hint vlm-test-result" id="vlmTestResult" role="status" aria-live="polite"></span>
+          </div>
+          <div class="settings-field">
+            <label for="vlmModelInput">模型名称</label>
+            <div class="vlm-model-row">
+              <div class="combo vlm-model-combo" id="vlmModelCombo">
+                <input id="vlmModelInput" class="combo-input" type="text" placeholder="选择或输入模型 ID"
+                       spellcheck="false" autocomplete="off" role="combobox" aria-expanded="false"
+                       aria-autocomplete="list" aria-haspopup="listbox" aria-controls="vlmComboList">
+                <button class="combo-arrow" type="button" id="vlmModelArrow" aria-label="展开模型列表" tabindex="-1">
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path fill="currentColor" d="M8 10.8 3.2 6l1.2-1.2L8 8.4l3.6-3.6 1.2 1.2L8 10.8Z"/>
+                  </svg>
+                </button>
+              </div>
+              <button class="btn ghost sm" type="button" id="vlmRefreshModels">刷新模型</button>
+            </div>
+            <span class="hint vlm-model-hint" id="vlmModelsHint" role="status" aria-live="polite"></span>
+          </div>
+          <div class="settings-field vlm-timeout-field">
+            <label for="vlmTimeout">超时（秒）</label>
+            <input id="vlmTimeout" type="number" min="5" max="120" step="1" class="mono" placeholder="30">
+          </div>
+        </div>
+        <div class="vlm-modal-foot">
+          <span class="hint vlm-modal-error" id="vlmModalError" role="alert" hidden></span>
+          <span class="spacer"></span>
+          <button class="btn ghost" type="button" id="vlmModalCancel">取消</button>
+          <button class="btn primary" type="button" id="vlmModalSave">保存并启用</button>
         </div>
       </div>
     </div>

@@ -635,50 +635,75 @@
   }
 
   /* ================================================================ 系统设置 */
-  var presets = [];
-  // Gate 16A：最近一次系统设置快照（视觉模型弹窗打开/校验时回填使用）
+  // Gate 23A：模型配置供应商目录（仅聊天机器人与敏感词/图片审核使用；默认不预填任何模型）
+  var modelProviders = [];
+  // 最近一次系统设置快照（模型弹窗打开/校验时回填使用）
   var adminSettings = {};
   // Gate 14B：S3 供应商预设（由 /api/v1/admin/settings 的 s3_presets 下发）
   var s3Presets = {};
   var s3PresetKeys = ['bitiful', 'qiniu', 'cos', 'oss', 'r2', 'custom'];
 
+  function vlmProviderByKey(key) {
+    for (var i = 0; i < modelProviders.length; i++) {
+      if (String(modelProviders[i].key) === String(key)) { return modelProviders[i]; }
+    }
+    return null;
+  }
+
+  function vlmRoleView(s, role) {
+    s = s || {};
+    var fb = role === 'fallback';
+    var view = {
+      role: role,
+      enabled: !!s[fb ? 'vision_fallback_enabled' : 'vlm_enabled'],
+      provider: String(s[fb ? 'vision_fallback_provider' : 'vlm_provider'] || ''),
+      base: String(s[fb ? 'vision_fallback_base_url' : 'vlm_base_url'] || ''),
+      model: String(s[fb ? 'vision_fallback_model' : 'vlm_model'] || ''),
+      timeout: parseInt(s[fb ? 'vision_fallback_timeout' : 'vlm_timeout'], 10) || 30,
+      hasKey: !!s[fb ? 'vision_fallback_has_api_key' : 'vlm_has_api_key'],
+      masked: String(s[fb ? 'vision_fallback_api_key_masked' : 'vlm_api_key_masked'] || ''),
+      ready: !!s[fb ? 'vision_fallback_ready' : 'vlm_ready'],
+      status: String(s[fb ? 'vision_fallback_last_status' : 'vlm_last_status'] || ''),
+      latency: parseInt(s[fb ? 'vision_fallback_last_latency_ms' : 'vlm_last_latency_ms'], 10) || 0
+    };
+    view.configured = !!(view.base && view.model && view.hasKey);
+    return view;
+  }
+
   function paintVlmSummary(s) {
-    s = s || {};
     var el = $('vlmSummary');
-    if (!el) { return; }
-    if (!s.vlm_enabled) {
-      el.textContent = '未启用 · 点击编辑配置';
-      el.className = 'drawer-summary muted';
-      return;
+    var badge = $('vlmReadyBadge');
+    var primary = vlmRoleView(s, 'primary');
+    var fallback = vlmRoleView(s, 'fallback');
+    if (el) {
+      if (!primary.configured && !fallback.configured) {
+        el.textContent = '未配置';
+        el.className = 'drawer-summary muted';
+      } else {
+        var parts = [];
+        parts.push(primary.configured ? ('主 ' + primary.model + (primary.enabled ? '' : '（未启用）')) : '主 未配置');
+        if (fallback.configured) {
+          parts.push('备 ' + fallback.model + (fallback.enabled ? '' : '（未启用）'));
+        }
+        el.textContent = (primary.enabled && primary.ready ? '已就绪 · ' : '') + parts.join(' · ');
+        el.className = 'drawer-summary' + (primary.enabled && primary.ready ? '' : ' muted');
+      }
     }
-    var model = s.vlm_model || '未设置模型';
-    var label = (s.vlm_ready ? '已就绪 · ' : '配置不完整 · ') + model;
-    // Gate 14H：摘要同步展示备用模型状态（已就绪 · glm-4v-flash · 备 <model>）
-    if (s.vision_fallback_enabled) {
-      label += s.vision_fallback_ready
-        ? (' · 备 ' + (s.vision_fallback_model || '已启用'))
-        : ' · 备配置不完整';
+    if (badge) {
+      if (primary.enabled && primary.ready) {
+        badge.textContent = '已启用';
+        badge.className = 'badge ok';
+      } else if (primary.configured || fallback.configured) {
+        badge.textContent = '已配置';
+        badge.className = 'badge';
+      } else {
+        badge.textContent = '未配置';
+        badge.className = 'badge';
+      }
     }
-    el.textContent = label;
-    el.className = 'drawer-summary' + (s.vlm_ready ? '' : ' muted');
   }
 
-  function paintSmtpSummary(s) {
-    s = s || {};
-    var el = $('smtpSummary');
-    if (!el) { return; }
-    if (!s.smtp_enabled) {
-      el.textContent = '未启用 · 点击编辑配置';
-      el.className = 'drawer-summary muted';
-      return;
-    }
-    var host = s.smtp_host || '未设置服务器';
-    var port = s.smtp_port || 465;
-    el.textContent = '已启用 · ' + host + ':' + port;
-    el.className = 'drawer-summary';
-  }
-
-  /* Gate 16A：视觉模型状态灯（绿色已连通+延迟 / 红色连接失败 / 灰色未测试） */
+  /* Gate 16A：模型状态灯（绿色已连通+延迟 / 红色连接失败 / 灰色未测试） */
   function paintVlmStatus(role, status, latency) {
     var fb = role === 'fallback';
     var host = $(fb ? 'vlmFallbackStatus' : 'vlmPrimaryStatus');
@@ -695,80 +720,61 @@
   }
 
   function paintVlmCard(role, s) {
-    s = s || {};
+    var view = vlmRoleView(s, role);
     var fb = role === 'fallback';
-    var model = fb ? (s.vision_fallback_model || '') : (s.vlm_model || '');
-    var base = fb ? (s.vision_fallback_base_url || '') : (s.vlm_base_url || '');
     var elModel = $(fb ? 'vlmFallbackModel' : 'vlmPrimaryModel');
     var elBase = $(fb ? 'vlmFallbackBase' : 'vlmPrimaryBase');
-    if (elModel) { elModel.textContent = model || '未配置'; }
-    if (elModel) { elModel.title = model || ''; }
-    if (elBase) {
-      elBase.textContent = base || '—';
-      elBase.title = base || '';
+    if (elModel) {
+      elModel.textContent = view.model || '未配置';
+      elModel.title = view.model || '';
     }
-    paintVlmStatus(role, fb ? s.vision_fallback_last_status : s.vlm_last_status,
-      fb ? s.vision_fallback_last_latency_ms : s.vlm_last_latency_ms);
+    if (elBase) {
+      elBase.textContent = view.base || '—';
+      elBase.title = view.base || '';
+    }
+    var toggle = $(fb ? 'a-vlm-fb-enabled' : 'a-vlm-enabled');
+    if (toggle) {
+      toggle.checked = view.enabled;
+      toggle.disabled = !view.configured;
+    }
+    var editBtn = $(fb ? 'btn-vlm-config-fallback' : 'btn-vlm-config-primary');
+    if (editBtn) { editBtn.textContent = view.configured ? '编辑' : '配置'; }
+    var testBtn = $(fb ? 'btn-test-vlm-fb' : 'btn-test-vlm');
+    if (testBtn) { testBtn.disabled = !view.configured; }
+    var clearBtn = $(fb ? 'btn-vlm-clear-fallback' : 'btn-vlm-clear-primary');
+    if (clearBtn) {
+      clearBtn.disabled = !view.configured;
+      if (clearConfirm.role !== role) { clearBtn.textContent = '清空'; clearBtn.classList.remove('vlm-clear-armed'); }
+    }
+    paintVlmStatus(role, view.status, view.latency);
   }
 
   function paintVlm(s) {
     s = s || {};
     paintVlmSummary(s);
-    if ($('a-vlm-enabled')) { $('a-vlm-enabled').checked = !!s.vlm_enabled; }
-    if ($('a-vlm-timeout')) { $('a-vlm-timeout').value = s.vlm_timeout || 30; }
-    if ($('a-vlm-provider')) { $('a-vlm-provider').value = s.vlm_provider || 'zhipu'; }
-    if ($('a-vlm-base')) { $('a-vlm-base').value = s.vlm_base_url || ''; }
-    if ($('a-vlm-model')) { $('a-vlm-model').value = s.vlm_model || ''; }
-    if ($('a-vlm-key')) {
-      $('a-vlm-key').value = '';
-      $('a-vlm-key').placeholder = s.vlm_has_api_key
-        ? maskedPh(s.vlm_api_key_masked, '输入 API Key') : '输入 API Key';
-    }
-    var badge = $('vlmReadyBadge');
-    if (badge) {
-      var ready = !!s.vlm_ready;
-      badge.textContent = ready ? '已就绪' : (s.vlm_enabled ? '配置不完整' : '未启用');
-      badge.className = 'badge ' + (ready ? 'ok' : (s.vlm_enabled ? 'gold' : ''));
-    }
-    paintPreset(s.vlm_provider || 'zhipu');
     paintVlmCard('primary', s);
-    // Gate 14H：备用模型字段回显
-    if ($('a-vlm-fb-enabled')) { $('a-vlm-fb-enabled').checked = !!s.vision_fallback_enabled; }
-    if ($('a-vlm-fb-timeout')) { $('a-vlm-fb-timeout').value = s.vision_fallback_timeout || 30; }
-    if ($('a-vlm-fb-provider')) { $('a-vlm-fb-provider').value = s.vision_fallback_provider || 'zhipu'; }
-    if ($('a-vlm-fb-base')) { $('a-vlm-fb-base').value = s.vision_fallback_base_url || ''; }
-    if ($('a-vlm-fb-model')) { $('a-vlm-fb-model').value = s.vision_fallback_model || ''; }
-    if ($('a-vlm-fb-key')) {
-      $('a-vlm-fb-key').value = '';
-      $('a-vlm-fb-key').placeholder = s.vision_fallback_has_api_key
-        ? maskedPh(s.vision_fallback_api_key_masked, '输入 API Key') : '输入 API Key';
-    }
-    paintFbPreset(s.vision_fallback_provider || 'zhipu');
     paintVlmCard('fallback', s);
+    var swapBtn = $('btn-vlm-swap');
+    if (swapBtn) {
+      var p = vlmRoleView(s, 'primary');
+      var f = vlmRoleView(s, 'fallback');
+      swapBtn.disabled = !(p.configured || f.configured);
+    }
   }
 
-  function paintFbPreset(key) {
-    var buttons = document.querySelectorAll('[data-vlm-fb-preset]');
-    Array.prototype.forEach.call(buttons, function (b) {
-      b.classList.toggle('on', b.getAttribute('data-vlm-fb-preset') === key);
-    });
-    var note = $('fbPresetNote');
-    if (!note) { return; }
-    var found = null;
-    presets.forEach(function (p) { if (p.key === key) { found = p; } });
-    note.textContent = found && found.note ? found.note : '';
-  }
-
-  function paintPreset(key) {
-    var buttons = document.querySelectorAll('[data-vlm-preset]');
-    Array.prototype.forEach.call(buttons, function (b) {
-      b.classList.toggle('on', b.getAttribute('data-vlm-preset') === key);
-    });
-    var note = $('presetNote');
-    if (!note) { return; }
-    var found = null;
-    presets.forEach(function (p) { if (p.key === key) { found = p; } });
-    note.textContent = found && found.note ? found.note : '';
+  function paintSmtpSummary(s) {
+    s = s || {};
+    var el = $('smtpSummary');
+    if (!el) { return; }
+    if (!s.smtp_enabled) {
+      el.textContent = '未启用 · 点击编辑配置';
+      el.className = 'drawer-summary muted';
+      return;
+    }
+    var host = s.smtp_host || '未设置服务器';
+    var port = s.smtp_port || 465;
+    el.textContent = '已启用 · ' + host + ':' + port;
+    el.className = 'drawer-summary';
   }
 
   function paintSmtp(s) {
@@ -1525,7 +1531,7 @@
         paintStatus(r.status === 403 ? '需要管理员权限' : '系统设置读取失败', 'danger');
         return;
       }
-      presets = d.presets || [];
+      modelProviders = d.model_providers || d.presets || [];
       s3Presets = d.s3_presets || {};
       paintAdminAll(d.settings || {});
       paintStatus('已读取系统设置', '');
@@ -1591,244 +1597,404 @@
     el.addEventListener('blur', fire);
   }
 
-  /* ================================================================ Gate 16A：视觉模型弹窗 / 模型拉取 */
+  /* ================================================================ Gate 23A：模型配置弹窗（供应商 / 密钥 / 模型可搜索下拉） */
   var vlmModalRole = 'primary';
+  var vlmEdit = { role: 'primary', provider: '', base: '', model: '', timeout: 30, hasKey: false, masked: '' };
+  var vlmModalModels = [];
+  var vlmModelsLoaded = false;
+  var vlmModelsLoading = false;
+  var vlmVisibleValues = [];
+  var vlmActiveIndex = -1;
+  var vlmOpenPanel = '';
+  var vlmProviderListEl = null;
+  var vlmComboListEl = null;
+  var vlmTestSeq = 0;
+  var clearConfirm = { role: '', timer: null };
 
-  function vlmFieldId(role, name) {
-    return role === 'fallback' ? ('a-vlm-fb-' + name) : ('a-vlm-' + name);
+  function vlmModalError(text) {
+    var el = $('vlmModalError');
+    if (!el) { if (text) { showToast(text); } return; }
+    if (!text) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = String(text);
+    el.hidden = false;
   }
 
-  /* Gate 17C：视觉模型 Apple 风格可搜索 Combobox（替代原生 <datalist>） */
-  var VLM_MODEL_CACHE = { primary: [], fallback: [] };
-  var comboState = { role: null, open: false, active: -1, values: [] };
-  var comboListEl = null;
+  function vlmModalDefaultModelHint() {
+    var hint = $('vlmModelsHint');
+    if (!hint) { return; }
+    if (vlmModalModels.length) {
+      setHint(hint, '已获取 ' + vlmModalModels.length + ' 个模型，可在下拉中搜索选择，也可直接输入模型 ID', 'ok');
+    } else if (vlmModelsLoaded) {
+      setHint(hint, '未获取到模型列表，可直接输入模型 ID', '');
+    } else {
+      setHint(hint, '填写 Base URL 与 API Key 后可刷新拉取模型列表，也可直接输入模型 ID', '');
+    }
+  }
 
-  function vlmModelInput(role) { return $(vlmFieldId(role, 'model')); }
-  function vlmModelArrow(role) { return document.querySelector('[data-combo-toggle="' + role + '"]'); }
-  function vlmComboWrap(role) { return document.querySelector('.combo[data-combo="' + role + '"]'); }
+  function positionFloating(panel, anchor, minWidth) {
+    if (!panel || !anchor) { return; }
+    var rect = anchor.getBoundingClientRect();
+    var width = Math.max(minWidth || 220, Math.round(rect.width));
+    width = Math.min(width, window.innerWidth - 16);
+    var left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    panel.style.width = width + 'px';
+    panel.style.left = Math.round(left) + 'px';
+    panel.style.top = '0px';
+    var height = panel.offsetHeight || 240;
+    var top = rect.bottom + 6;
+    if (top + height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - height - 6);
+    }
+    panel.style.top = Math.round(top) + 'px';
+  }
 
-  function ensureComboList() {
-    if (comboListEl) { return comboListEl; }
-    comboListEl = document.createElement('div');
-    comboListEl.className = 'combo-list';
-    comboListEl.id = 'vlmComboList';
-    comboListEl.setAttribute('role', 'listbox');
-    comboListEl.hidden = true;
-    // 阻止 mousedown 抢焦点，保证输入框焦点与键盘导航连续
-    comboListEl.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
-    comboListEl.addEventListener('click', function (ev) {
+  /* ---- 供应商可搜索下拉 ---- */
+  function ensureProviderList() {
+    if (vlmProviderListEl) { return vlmProviderListEl; }
+    var el = document.createElement('div');
+    el.className = 'picker-list';
+    el.id = 'vlmProviderList';
+    el.setAttribute('role', 'listbox');
+    el.hidden = true;
+    el.addEventListener('click', function (ev) {
+      var item = ev.target && ev.target.closest ? ev.target.closest('.picker-item') : null;
+      if (!item) { return; }
+      selectProvider(item.getAttribute('data-key') || '');
+    });
+    document.body.appendChild(el);
+    vlmProviderListEl = el;
+    return el;
+  }
+
+  function providerItemEl(p) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'picker-item' + (p.key === vlmEdit.provider ? ' on' : '');
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('data-key', p.key);
+    btn.setAttribute('aria-selected', p.key === vlmEdit.provider ? 'true' : 'false');
+    var label = document.createElement('span');
+    label.textContent = p.label || p.key;
+    btn.appendChild(label);
+    if (p.base_url) {
+      var sub = document.createElement('span');
+      sub.className = 'picker-item-sub mono';
+      sub.textContent = p.base_url;
+      btn.appendChild(sub);
+    }
+    return btn;
+  }
+
+  function paintProviderList(query) {
+    var el = ensureProviderList();
+    var q = String(query || '').trim().toLowerCase();
+    var list = modelProviders.filter(function (p) {
+      if (!q) { return true; }
+      return String(p.label || '').toLowerCase().indexOf(q) >= 0
+        || String(p.key || '').toLowerCase().indexOf(q) >= 0;
+    });
+    el.innerHTML = '';
+    var cn = list.filter(function (p) { return String(p.group || 'cn') !== 'other'; });
+    var other = list.filter(function (p) { return String(p.group || 'cn') === 'other'; });
+    function addGroup(title, items) {
+      if (!items.length) { return; }
+      var head = document.createElement('div');
+      head.className = 'picker-group-title';
+      head.textContent = title;
+      el.appendChild(head);
+      items.forEach(function (p) { el.appendChild(providerItemEl(p)); });
+    }
+    addGroup('常用国内供应商', cn);
+    addGroup('其他', other);
+    if (!list.length) {
+      var empty = document.createElement('div');
+      empty.className = 'picker-empty';
+      empty.textContent = '未找到匹配供应商，可选择分组「其他」下的自定义（OpenAI 兼容）';
+      el.appendChild(empty);
+    }
+  }
+
+  function providerQueryValue() {
+    var input = $('vlmProviderSearch');
+    if (!input) { return ''; }
+    var sel = vlmProviderByKey(vlmEdit.provider);
+    if (sel && input.value === (sel.label || '')) { return ''; }
+    return input.value || '';
+  }
+
+  function openProviderPanel() {
+    var input = $('vlmProviderSearch');
+    if (!input) { return; }
+    closeModelPanel();
+    var el = ensureProviderList();
+    paintProviderList(providerQueryValue());
+    el.hidden = false;
+    vlmOpenPanel = 'provider';
+    input.setAttribute('aria-expanded', 'true');
+    var wrap = $('vlmProviderPicker');
+    if (wrap) { wrap.classList.add('open'); }
+    positionFloating(el, input.closest('.picker-control') || input, 260);
+  }
+
+  function closeProviderPanel() {
+    if (vlmProviderListEl) { vlmProviderListEl.hidden = true; }
+    var wrap = $('vlmProviderPicker');
+    if (wrap) { wrap.classList.remove('open'); }
+    var input = $('vlmProviderSearch');
+    if (input) { input.setAttribute('aria-expanded', 'false'); }
+    if (vlmOpenPanel === 'provider') { vlmOpenPanel = ''; }
+  }
+
+  function paintProviderMeta() {
+    var p = vlmProviderByKey(vlmEdit.provider);
+    var meta = $('vlmProviderMeta');
+    var name = $('vlmProviderName');
+    var docs = $('vlmProviderDocs');
+    var req = $('vlmBaseRequired');
+    var isCustom = p && p.key === 'custom';
+    var isPreset = !!(p && !isCustom);
+    if (meta && name && docs) {
+      if (isPreset) {
+        meta.hidden = false;
+        name.textContent = p.label || '';
+        if (p.docs_url) { docs.href = p.docs_url; docs.hidden = false; }
+        else { docs.hidden = true; }
+      } else {
+        meta.hidden = true;
+        docs.hidden = true;
+      }
+    }
+    if (req) { req.hidden = !isCustom; }
+  }
+
+  function selectProvider(key) {
+    var p = vlmProviderByKey(key);
+    vlmEdit.provider = p ? p.key : '';
+    closeProviderPanel();
+    var input = $('vlmProviderSearch');
+    if (input) { input.value = p ? (p.label || '') : ''; }
+    var baseEl = $('vlmBaseUrl');
+    if (p && p.key !== 'custom' && baseEl) {
+      baseEl.value = p.base_url || '';
+    }
+    paintProviderMeta();
+    vlmModalModels = [];
+    vlmModelsLoaded = false;
+    vlmModalDefaultModelHint();
+    vlmModalError('');
+    if (p && p.key !== 'custom') { fetchModalModels(true); }
+  }
+
+  /* ---- 模型名称可搜索下拉（浮层挂 body，面板 max-height:240px overflow-y:auto 可流畅滚动） ---- */
+  function ensureModelPanel() {
+    if (vlmComboListEl) { return vlmComboListEl; }
+    var el = document.createElement('div');
+    el.className = 'combo-list';
+    el.id = 'vlmComboList';
+    el.setAttribute('role', 'listbox');
+    el.hidden = true;
+    var row = document.createElement('div');
+    row.className = 'combo-search-row';
+    var search = document.createElement('input');
+    search.type = 'text';
+    search.id = 'vlmModelSearch';
+    search.className = 'combo-search';
+    search.placeholder = '搜索模型，或输入模型 ID 后回车';
+    search.autocomplete = 'off';
+    search.spellcheck = false;
+    search.setAttribute('aria-label', '搜索模型');
+    search.addEventListener('input', function () { paintModelOptions(search.value); });
+    search.addEventListener('keydown', function (ev) {
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); moveModelActive(1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); moveModelActive(-1); }
+      else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (vlmActiveIndex >= 0 && vlmVisibleValues[vlmActiveIndex] !== undefined) {
+          pickModel(vlmVisibleValues[vlmActiveIndex]);
+        } else if (search.value.trim()) {
+          pickModel(search.value.trim());
+        }
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeModelPanel();
+        var main = $('vlmModelInput');
+        if (main) { main.focus(); }
+      }
+    });
+    row.appendChild(search);
+    el.appendChild(row);
+    var options = document.createElement('div');
+    options.className = 'combo-options';
+    options.id = 'vlmComboOptions';
+    el.appendChild(options);
+    el.addEventListener('click', function (ev) {
       var item = ev.target && ev.target.closest ? ev.target.closest('.combo-item') : null;
       if (!item) { return; }
-      pickComboValue(item.getAttribute('data-value'));
+      pickModel(item.getAttribute('data-value') || '');
     });
-    document.body.appendChild(comboListEl);
-    return comboListEl;
+    document.body.appendChild(el);
+    vlmComboListEl = el;
+    return el;
   }
 
-  function comboValuesFor(role, query, typing) {
-    var all = VLM_MODEL_CACHE[role] || [];
-    var q = String(query || '').trim().toLowerCase();
-    if (!q) { return all.slice(); }
-    var matched = all.filter(function (m) { return String(m).toLowerCase().indexOf(q) >= 0; });
-    // 用户键入新字符时始终按子串大小写不敏感实时过滤
-    if (typing) { return matched; }
-    // 点击输入框/箭头展开：精确命中当前已选模型名时展示完整列表，绝不把其余选项过滤空；
-    // 自定义值无任何子串命中时也展示全部模型方便改选
-    if (all.some(function (m) { return String(m).toLowerCase() === q; })) { return all.slice(); }
-    return matched.length ? matched : all.slice();
+  function modelOptionsFor(query) {
+    var q = String(query || '').trim();
+    var lower = q.toLowerCase();
+    var list = vlmModalModels.filter(function (m) {
+      return !lower || String(m).toLowerCase().indexOf(lower) >= 0;
+    });
+    var out = list.map(function (m) { return { value: String(m), custom: false }; });
+    if (q && !vlmModalModels.some(function (m) { return String(m).toLowerCase() === lower; })) {
+      out.unshift({ value: q, custom: true });
+    }
+    return out;
   }
 
-  function positionComboList(role) {
-    var list = ensureComboList();
-    var input = vlmModelInput(role);
-    if (!input) { return; }
-    var rect = input.getBoundingClientRect();
-    var width = Math.max(rect.width, 220);
-    list.style.width = width + 'px';
-    list.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) + 'px';
-    var height = list.offsetHeight;
-    var top = rect.bottom + 6;
-    if (top + height > window.innerHeight - 8) { top = Math.max(8, rect.top - height - 6); }
-    list.style.top = top + 'px';
-  }
-
-  function paintComboList(role, values, hasCache) {
-    var list = ensureComboList();
-    var input = vlmModelInput(role);
-    var current = input ? String(input.value || '').trim().toLowerCase() : '';
-    list.innerHTML = '';
-    comboState.values = values || [];
-    comboState.active = -1;
-    if (!comboState.values.length) {
+  function paintModelOptions(query) {
+    var el = ensureModelPanel();
+    var options = el.querySelector('.combo-options');
+    var current = ($('vlmModelInput') ? String($('vlmModelInput').value || '') : '').trim().toLowerCase();
+    var items = modelOptionsFor(query);
+    vlmVisibleValues = items.map(function (item) { return item.value; });
+    vlmActiveIndex = -1;
+    options.innerHTML = '';
+    if (!items.length) {
       var empty = document.createElement('div');
       empty.className = 'combo-empty';
-      empty.textContent = hasCache ? '无匹配模型，可直接输入自定义名称' : '暂无模型列表，请点击「刷新模型」获取';
-      list.appendChild(empty);
+      empty.textContent = vlmModelsLoaded ? '无匹配模型，可直接输入模型 ID' : '暂无模型列表，点击「刷新模型」拉取，或直接输入模型 ID';
+      options.appendChild(empty);
+      return;
     }
-    comboState.values.forEach(function (value, index) {
-      var item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'combo-item' + (String(value).toLowerCase() === current ? ' on' : '');
-      item.setAttribute('role', 'option');
-      item.setAttribute('data-value', String(value));
-      item.setAttribute('aria-selected', String(value).toLowerCase() === current ? 'true' : 'false');
+    items.forEach(function (item, index) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'combo-item' + (String(item.value).toLowerCase() === current ? ' on' : '');
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('data-value', item.value);
+      btn.setAttribute('data-index', String(index));
+      btn.setAttribute('aria-selected', String(item.value).toLowerCase() === current ? 'true' : 'false');
       var text = document.createElement('span');
-      text.textContent = String(value);
-      item.appendChild(text);
-      var check = document.createElement('span');
-      check.className = 'combo-check';
-      check.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">'
-        + '<path fill="currentColor" d="M6.4 11.4 3 8l1.1-1.1 2.3 2.3 5.5-5.5L13 4.8 6.4 11.4Z"/></svg>';
-      item.appendChild(check);
-      list.appendChild(item);
+      text.className = 'combo-item-text';
+      text.textContent = item.value;
+      btn.appendChild(text);
+      if (item.custom) {
+        var tag = document.createElement('span');
+        tag.className = 'combo-custom-tag';
+        tag.textContent = '手输模型 ID';
+        btn.appendChild(tag);
+      } else {
+        var check = document.createElement('span');
+        check.className = 'combo-check';
+        check.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M6.4 11.4 3 8l1.1-1.1 2.3 2.3 5.5-5.5L13 4.8 6.4 11.4Z"/></svg>';
+        btn.appendChild(check);
+      }
+      options.appendChild(btn);
     });
-    list.hidden = false;
-    positionComboList(role);
   }
 
-  function openCombo(role, typing) {
-    role = role === 'fallback' ? 'fallback' : 'primary';
-    var input = vlmModelInput(role);
+  function openModelPanel(query) {
+    closeProviderPanel();
+    var input = $('vlmModelInput');
     if (!input) { return; }
-    if (comboState.open && comboState.role && comboState.role !== role) { closeCombo(); }
-    comboState.role = role;
-    comboState.open = true;
-    var wrap = vlmComboWrap(role);
-    if (wrap) { wrap.classList.add('open'); }
+    var el = ensureModelPanel();
+    el.hidden = false;
+    vlmOpenPanel = 'model';
     input.setAttribute('aria-expanded', 'true');
-    var cache = VLM_MODEL_CACHE[role] || [];
-    paintComboList(role, comboValuesFor(role, input.value, typing === true), cache.length > 0);
+    var combo = $('vlmModelCombo');
+    if (combo) { combo.classList.add('open'); }
+    paintModelOptions(query || '');
+    positionFloating(el, combo || input, 260);
+    if (!vlmModalModels.length && !vlmModelsLoading) {
+      fetchModalModels(true);
+    }
   }
 
-  function closeCombo() {
-    var role = comboState.role;
-    comboState.open = false;
-    comboState.role = null;
-    comboState.active = -1;
-    comboState.values = [];
-    if (comboListEl) { comboListEl.hidden = true; comboListEl.innerHTML = ''; }
-    Array.prototype.forEach.call(document.querySelectorAll('.combo.open'), function (el) {
-      el.classList.remove('open');
-    });
-    if (role && vlmModelInput(role)) { vlmModelInput(role).setAttribute('aria-expanded', 'false'); }
+  function closeModelPanel() {
+    if (vlmComboListEl) { vlmComboListEl.hidden = true; }
+    var combo = $('vlmModelCombo');
+    if (combo) { combo.classList.remove('open'); }
+    var input = $('vlmModelInput');
+    if (input) { input.setAttribute('aria-expanded', 'false'); }
+    if (vlmOpenPanel === 'model') { vlmOpenPanel = ''; }
   }
 
-  function moveComboActive(delta) {
-    if (!comboState.open || !comboListEl) { return; }
-    var items = comboListEl.querySelectorAll('.combo-item');
-    if (!items.length) { return; }
-    var next = comboState.active + delta;
-    if (next < 0) { next = items.length - 1; }
-    if (next >= items.length) { next = 0; }
-    comboState.active = next;
-    Array.prototype.forEach.call(items, function (item, index) {
+  function moveModelActive(delta) {
+    if (!vlmComboListEl || !vlmComboListEl.querySelectorAll) { return; }
+    var options = vlmComboListEl.querySelectorAll('.combo-item');
+    if (!options.length) { return; }
+    var next = vlmActiveIndex + delta;
+    if (next < 0) { next = options.length - 1; }
+    if (next >= options.length) { next = 0; }
+    vlmActiveIndex = next;
+    Array.prototype.forEach.call(options, function (item, index) {
       item.classList.toggle('active', index === next);
     });
-    if (items[next].scrollIntoView) { items[next].scrollIntoView({ block: 'nearest' }); }
+    if (options[next].scrollIntoView) { options[next].scrollIntoView({ block: 'nearest' }); }
   }
 
-  function pickComboValue(value) {
-    var role = comboState.role;
-    var input = vlmModelInput(role);
-    closeCombo();
+  function pickModel(value) {
+    var input = $('vlmModelInput');
+    closeModelPanel();
     if (!input || value === null || value === undefined) { return; }
     input.value = String(value);
+    vlmModalError('');
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function setVlmModels(role, models) {
-    role = role === 'fallback' ? 'fallback' : 'primary';
-    VLM_MODEL_CACHE[role] = (models || []).map(function (m) { return String(m); });
-    if (comboState.open && comboState.role === role) {
-      var input = vlmModelInput(role);
-      paintComboList(role, comboValuesFor(role, input ? input.value : '', false), true);
-    }
-  }
-
-  function bindVlmCombos() {
-    ['primary', 'fallback'].forEach(function (role) {
-      var input = vlmModelInput(role);
-      var arrow = vlmModelArrow(role);
-      if (!input) { return; }
-      input.addEventListener('click', function () {
-        if (comboState.open && comboState.role === role) { closeCombo(); }
-        else { openCombo(role, false); }
-      });
-      input.addEventListener('input', function () { openCombo(role, true); });
-      input.addEventListener('keydown', function (ev) {
-        if (ev.key === 'ArrowDown') {
-          ev.preventDefault();
-          if (!comboState.open || comboState.role !== role) { openCombo(role, false); }
-          moveComboActive(1);
-        } else if (ev.key === 'ArrowUp') {
-          ev.preventDefault();
-          if (!comboState.open || comboState.role !== role) { openCombo(role, false); }
-          moveComboActive(-1);
-        } else if (ev.key === 'Enter') {
-          if (comboState.open && comboState.role === role) {
-            ev.preventDefault();
-            if (comboState.active >= 0 && comboState.values[comboState.active] !== undefined) {
-              pickComboValue(comboState.values[comboState.active]);
-            } else {
-              closeCombo();
-            }
-          }
-        } else if (ev.key === 'Escape') {
-          if (comboState.open) { ev.preventDefault(); closeCombo(); }
-        } else if (ev.key === 'Tab') {
-          closeCombo();
-        }
-      });
-      if (arrow) {
-        arrow.addEventListener('click', function (ev) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (comboState.open && comboState.role === role) { closeCombo(); }
-          else { openCombo(role, false); input.focus(); }
-        });
-      }
-    });
-    document.addEventListener('mousedown', function (ev) {
-      if (!comboState.open) { return; }
-      var target = ev.target;
-      if (comboListEl && comboListEl.contains(target)) { return; }
-      if (target && target.closest && target.closest('.combo')) { return; }
-      closeCombo();
-    });
-    window.addEventListener('resize', function () { if (comboState.open) { closeCombo(); } });
-    window.addEventListener('scroll', function () { if (comboState.open) { closeCombo(); } }, true);
-  }
-
-  function vlmModelsHint(role) {
-    return $(role === 'fallback' ? 'vlmFbModelsHint' : 'vlmModelsHint');
-  }
-
-  /* 自动拉取可用模型列表：留空 API Key 时服务端复用已加密保存的对应 Key */
-  function fetchVlmModels(role) {
-    role = role === 'fallback' ? 'fallback' : 'primary';
-    var baseEl = $(vlmFieldId(role, 'base'));
-    var keyEl = $(vlmFieldId(role, 'key'));
+  function fetchModalModels(auto) {
+    var baseEl = $('vlmBaseUrl');
+    var keyEl = $('vlmApiKey');
+    var hint = $('vlmModelsHint');
     var base = baseEl ? baseEl.value.trim() : '';
     var key = keyEl ? keyEl.value.trim() : '';
-    var hint = vlmModelsHint(role);
-    if (!base) {
-      setHint(hint, '填写 Base URL 后自动拉取模型列表', '');
+    if (!base || !/^https?:\/\//i.test(base)) {
+      if (!auto) { setHint(hint, '请先填写有效的 Base URL（http:// 或 https:// 开头）', 'err'); }
       return;
     }
+    if (!key && !vlmEdit.hasKey) {
+      if (!auto) { setHint(hint, '请先填写 API Key，再刷新模型列表', 'err'); }
+      return;
+    }
+    if (vlmModelsLoading) { return; }
+    vlmModelsLoading = true;
     setHint(hint, '正在拉取模型列表…', '');
     api('/api/v1/admin/settings/vision/models', {
-      method: 'POST', body: { role: role, base_url: base, api_key: key }
+      method: 'POST',
+      body: { role: vlmEdit.role, base_url: base, api_key: key }
     }).then(function (r) {
+      vlmModelsLoading = false;
       var d = r.body || {};
       if (d.ok && d.models && d.models.length) {
-        setVlmModels(role, d.models);
-        setHint(hint, '已获取 ' + d.models.length + ' 个模型，点击输入框或右侧箭头展开选择，也可手动输入', 'ok');
+        vlmModalModels = d.models.map(function (m) { return String(m); });
+        vlmModelsLoaded = true;
+        setHint(hint, '已获取 ' + d.models.length + ' 个模型，可搜索选择或直接输入模型 ID', 'ok');
       } else {
-        setHint(hint, (d.msg || '未获取到模型列表') + '（可手动输入模型名）', 'err');
+        vlmModalModels = [];
+        vlmModelsLoaded = true;
+        setHint(hint, (d.msg || '未获取到模型列表') + '（仍可直接输入模型 ID）', 'err');
+      }
+      if (vlmOpenPanel === 'model') {
+        var search = $('vlmModelSearch');
+        var main = $('vlmModelInput');
+        paintModelOptions(search && search.value ? search.value : (main ? main.value : ''));
+        positionFloating(vlmComboListEl, $('vlmModelCombo') || main, 260);
       }
     }).catch(function () {
-      setHint(hint, '网络异常，未获取模型列表（可手动输入模型名）', 'err');
+      vlmModelsLoading = false;
+      vlmModelsLoaded = false;
+      setHint(hint, '网络异常，未获取模型列表（仍可直接输入模型 ID）', 'err');
     });
+  }
+
+  function setKeyEye(visible) {
+    var input = $('vlmApiKey');
+    var eye = $('vlmKeyEye');
+    if (input) { input.type = visible ? 'text' : 'password'; }
+    if (eye) {
+      eye.classList.toggle('is-visible', !!visible);
+      eye.setAttribute('aria-pressed', visible ? 'true' : 'false');
+      eye.setAttribute('aria-label', visible ? '隐藏 API Key' : '显示 API Key');
+    }
   }
 
   function openVlmModal(role) {
@@ -1836,144 +2002,153 @@
     vlmModalRole = role;
     var modal = $('vlmModal');
     if (!modal) { return; }
-    var title = $('vlmModalTitle');
-    if (title) { title.textContent = role === 'fallback' ? '配置备用模型' : '配置主模型'; }
-    Array.prototype.forEach.call(modal.querySelectorAll('[data-vlm-form]'), function (sec) {
-      sec.hidden = sec.getAttribute('data-vlm-form') !== role;
-    });
-    ['vlmTestResult', 'vlmFbTestResult'].forEach(function (id) {
-      var el = $(id);
-      if (el) { el.textContent = ''; el.className = 'hint'; el.hidden = true; }
-    });
-    var resId = role === 'fallback' ? 'vlmFbTestResult' : 'vlmTestResult';
-    if ($(resId)) { $(resId).hidden = false; }
-    // 用当前系统设置快照回填表单字段（含 placeholder 状态）
-    paintVlm(adminSettings || {});
-    setHint(vlmModelsHint(role), '', '');
-    closeCombo();
+    var view = vlmRoleView(adminSettings || {}, role);
+    vlmEdit = {
+      role: role,
+      provider: vlmProviderByKey(view.provider) ? view.provider : '',
+      base: view.base,
+      model: view.model,
+      timeout: view.timeout,
+      hasKey: view.hasKey,
+      masked: view.masked
+    };
+    vlmModalModels = [];
+    vlmModelsLoaded = false;
+    vlmModelsLoading = false;
+    closeModelPanel();
+    closeProviderPanel();
+    if ($('vlmEditRole')) { $('vlmEditRole').value = role; }
+    if ($('vlmModalTitle')) { $('vlmModalTitle').textContent = role === 'fallback' ? '配置备用模型' : '配置主模型'; }
+    if ($('vlmModalSub')) {
+      $('vlmModalSub').textContent = role === 'fallback'
+        ? '主模型调用失败（超时 / 网络 / 结果为空）时自动切换备用模型'
+        : '仅用于聊天机器人与敏感词审核，游戏业务 100% 本地 OCR';
+    }
+    var p = vlmProviderByKey(vlmEdit.provider);
+    if ($('vlmProviderSearch')) { $('vlmProviderSearch').value = (p && vlmEdit.provider) ? (p.label || '') : ''; }
+    if ($('vlmBaseUrl')) { $('vlmBaseUrl').value = view.base || ''; }
+    if ($('vlmModelInput')) { $('vlmModelInput').value = view.model || ''; }
+    var keyInput = $('vlmApiKey');
+    if (keyInput) {
+      keyInput.value = '';
+      keyInput.placeholder = view.hasKey
+        ? ('已保存 ' + (view.masked || '••••') + '，留空保持不变')
+        : '输入 API Key';
+    }
+    if ($('vlmTimeout')) { $('vlmTimeout').value = view.timeout || 30; }
+    setKeyEye(false);
+    paintProviderMeta();
+    var testResult = $('vlmTestResult');
+    if (testResult) { testResult.textContent = ''; testResult.className = 'hint vlm-test-result'; }
+    vlmModalDefaultModelHint();
+    vlmModalError('');
     modal.hidden = false;
-    // 已有缓存列表时可直接展开；同时后台刷新一次模型列表
-    fetchVlmModels(role);
+    // 不预填任何模型；仅当已有 Base URL 与已保存密钥时后台拉取模型列表供选择
+    if (view.base && view.hasKey) { fetchModalModels(true); }
   }
 
   function closeVlmModal() {
+    closeModelPanel();
+    closeProviderPanel();
     var modal = $('vlmModal');
     if (modal) { modal.hidden = true; }
   }
 
   function saveVlmModal() {
-    var role = vlmModalRole === 'fallback' ? 'fallback' : 'primary';
+    vlmModalError('');
+    var role = vlmEdit.role === 'fallback' ? 'fallback' : 'primary';
     var prefix = role === 'fallback' ? 'vision_fallback_' : 'vlm_';
-    var patch = {};
-    var providerEl = $(vlmFieldId(role, 'provider'));
-    var baseEl = $(vlmFieldId(role, 'base'));
-    var modelEl = $(vlmFieldId(role, 'model'));
-    var keyEl = $(vlmFieldId(role, 'key'));
-    var timeoutEl = $(vlmFieldId(role, 'timeout'));
-    if (providerEl) { patch[prefix + 'provider'] = providerEl.value.trim() || 'zhipu'; }
-    if (baseEl) { patch[prefix + 'base_url'] = baseEl.value.trim(); }
-    if (modelEl) { patch[prefix + 'model'] = modelEl.value.trim(); }
-    if (timeoutEl) {
-      var t = parseInt(timeoutEl.value, 10);
-      if (isNaN(t)) { t = 30; }
-      patch[prefix + 'timeout'] = t;
+    var provider = vlmEdit.provider || '';
+    var base = $('vlmBaseUrl') ? $('vlmBaseUrl').value.trim() : '';
+    var model = $('vlmModelInput') ? $('vlmModelInput').value.trim() : '';
+    var key = $('vlmApiKey') ? $('vlmApiKey').value.trim() : '';
+    var timeout = parseInt($('vlmTimeout') ? $('vlmTimeout').value : '30', 10);
+    if (isNaN(timeout)) { timeout = 30; }
+    timeout = Math.max(5, Math.min(120, timeout));
+    if (!base) {
+      vlmModalError(provider === 'custom' ? '选择自定义供应商时必须填写 Base URL' : '请选择供应商或填写 Base URL');
+      return;
     }
-    // 密钥留空不提交，保持原有已加密保存的 Key 不变
-    if (keyEl && keyEl.value.trim()) { patch[prefix + 'api_key'] = keyEl.value.trim(); }
+    if (!/^https?:\/\//i.test(base)) { vlmModalError('Base URL 必须以 http:// 或 https:// 开头'); return; }
+    if (!key && !vlmEdit.hasKey) { vlmModalError('请填写 API Key'); return; }
+    if (!model) { vlmModalError('请选择或输入模型名称'); return; }
+    var patch = {};
+    patch[prefix + 'enabled'] = true;
+    patch[prefix + 'provider'] = provider || 'custom';
+    patch[prefix + 'base_url'] = base;
+    patch[prefix + 'model'] = model;
+    patch[prefix + 'timeout'] = timeout;
+    if (key) { patch[prefix + 'api_key'] = key; }
     var btn = $('vlmModalSave');
     if (btn) { btn.disabled = true; }
-    paintStatus('保存中…', 'waiting');
     api('/api/v1/admin/settings', { method: 'PATCH', body: patch }).then(function (r) {
       if (btn) { btn.disabled = false; }
       var d = r.body || {};
       if (!d.ok) {
-        paintStatus('保存失败', 'danger');
+        vlmModalError(d.msg || d.detail || ('保存失败（HTTP ' + r.status + '）'));
         return;
       }
-      paintAdminAll(d.settings || {});
+      if (d.settings) {
+        adminSettings = d.settings;
+        paintVlm(d.settings);
+      }
       closeVlmModal();
-      flashStatus('视觉模型配置已保存', 'ok');
-      showToast('视觉模型配置已保存');
+      showToast(role === 'fallback' ? '备用模型已保存并启用' : '主模型已保存并启用');
+      flashStatus('模型配置已保存', 'ok');
     }).catch(function () {
       if (btn) { btn.disabled = false; }
-      paintStatus('网络异常，未保存', 'danger');
+      vlmModalError('网络异常，未保存');
     });
   }
 
-  function bindVlmControls() {
-    Array.prototype.forEach.call(document.querySelectorAll('[data-vlm-edit]'), function (btn) {
-      btn.addEventListener('click', function () {
-        openVlmModal(btn.getAttribute('data-vlm-edit') || 'primary');
-      });
+  function testModalConnection() {
+    var hint = $('vlmTestResult');
+    if (hint) { hint.className = 'hint vlm-test-result'; }
+    var base = $('vlmBaseUrl') ? $('vlmBaseUrl').value.trim() : '';
+    var key = $('vlmApiKey') ? $('vlmApiKey').value.trim() : '';
+    var model = $('vlmModelInput') ? $('vlmModelInput').value.trim() : '';
+    var timeout = parseInt($('vlmTimeout') ? $('vlmTimeout').value : '30', 10);
+    if (isNaN(timeout)) { timeout = 30; }
+    if (!base || !/^https?:\/\//i.test(base)) { setHint(hint, '请先填写有效的 Base URL', 'err'); return; }
+    if (!key && !vlmEdit.hasKey) { setHint(hint, '请先填写 API Key', 'err'); return; }
+    if (!model) { setHint(hint, '请先选择或输入模型名称', 'err'); return; }
+    var btn = $('vlmTestBtn');
+    if (btn) { btn.disabled = true; }
+    setHint(hint, '正在测试连接…', '');
+    var seq = ++vlmTestSeq;
+    api('/api/v1/admin/settings/vlm/test', {
+      method: 'POST',
+      body: { target: vlmEdit.role, base_url: base, api_key: key, model: model, timeout: timeout }
+    }).then(function (r) {
+      if (seq !== vlmTestSeq) { return; }
+      if (btn) { btn.disabled = false; }
+      var d = r.body || {};
+      var latency = parseInt(d.latency_ms, 10);
+      if (isNaN(latency) || latency < 0) { latency = 0; }
+      if (d.ok) {
+        setHint(hint, '连接成功 · ' + (d.model || model) + ' · ' + latency + ' ms', 'ok');
+      } else {
+        setHint(hint, '连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)), 'err');
+      }
+    }).catch(function () {
+      if (seq !== vlmTestSeq) { return; }
+      if (btn) { btn.disabled = false; }
+      setHint(hint, '网络异常，测试未完成', 'err');
     });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-vlm-test]'), function (btn) {
-      btn.addEventListener('click', function () {
-        testVlm(btn.getAttribute('data-vlm-test') || 'primary', false);
-      });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-vlm-refresh]'), function (btn) {
-      btn.addEventListener('click', function () {
-        fetchVlmModels(btn.getAttribute('data-vlm-refresh') || 'primary');
-      });
-    });
-    // Base URL / API Key 失焦后自动拉取模型列表
-    ['primary', 'fallback'].forEach(function (role) {
-      [vlmFieldId(role, 'base'), vlmFieldId(role, 'key')].forEach(function (id) {
-        var el = $(id);
-        if (!el) { return; }
-        el.addEventListener('blur', function () { fetchVlmModels(role); });
-      });
-    });
-    var modal = $('vlmModal');
-    if (modal) {
-      modal.addEventListener('click', function (ev) {
-        if (ev.target === modal) { closeVlmModal(); }
-      });
-      modal.addEventListener('click', function (ev) {
-        var presetBtn = ev.target.closest ? ev.target.closest('[data-vlm-preset],[data-vlm-fb-preset]') : null;
-        if (!presetBtn) { return; }
-        var isFb = presetBtn.hasAttribute('data-vlm-fb-preset');
-        var key = presetBtn.getAttribute(isFb ? 'data-vlm-fb-preset' : 'data-vlm-preset') || 'zhipu';
-        var base = presetBtn.getAttribute('data-base-url') || '';
-        var model = presetBtn.getAttribute('data-model') || '';
-        if (isFb) {
-          if ($('a-vlm-fb-provider')) { $('a-vlm-fb-provider').value = key; }
-          if ($('a-vlm-fb-base')) { $('a-vlm-fb-base').value = base; }
-          if ($('a-vlm-fb-model')) { $('a-vlm-fb-model').value = model; }
-          paintFbPreset(key);
-          fetchVlmModels('fallback');
-        } else {
-          if ($('a-vlm-provider')) { $('a-vlm-provider').value = key; }
-          if ($('a-vlm-base')) { $('a-vlm-base').value = base; }
-          if ($('a-vlm-model')) { $('a-vlm-model').value = model; }
-          paintPreset(key);
-          fetchVlmModels('primary');
-        }
-      });
-    }
-    [['vlmModalClose', closeVlmModal], ['vlmModalCancel', closeVlmModal]].forEach(function (pair) {
-      var b = $(pair[0]);
-      if (b) { b.addEventListener('click', pair[1]); }
-    });
-    if ($('vlmModalSave')) { $('vlmModalSave').addEventListener('click', saveVlmModal); }
-    if ($('btn-vlm-modal-test')) {
-      $('btn-vlm-modal-test').addEventListener('click', function () { testVlm(vlmModalRole, true); });
-    }
-    bindVlmCombos();
   }
 
-  function testVlm(target, inModal) {
+  function testVlm(target) {
     var role = target === 'fallback' ? 'fallback' : 'primary';
-    var result = $(role === 'fallback' ? 'vlmFbTestResult' : 'vlmTestResult');
-    if (inModal && result) {
-      setHint(result, role === 'fallback' ? '正在探测备用模型…' : '正在探测主模型…');
+    var view = vlmRoleView(adminSettings || {}, role);
+    if (!view.configured) {
+      showToast('请先配置模型');
+      return;
     }
     api('/api/v1/admin/settings/vlm/test', { method: 'POST', body: { target: role } }).then(function (r) {
       var d = r.body || {};
       var ok = !!d.ok;
       var latency = parseInt(d.latency_ms, 10);
       if (isNaN(latency) || latency < 0) { latency = 0; }
-      // 立即刷新卡片状态灯（服务端已持久化最近一次测试结果）
       paintVlmStatus(role, ok ? 'ok' : 'error', latency);
       if (adminSettings) {
         if (role === 'fallback') {
@@ -1985,21 +2160,230 @@
         }
       }
       var msg = ok
-        ? ('连接成功 · ' + (d.model || '') + ' · ' + latency + ' ms')
+        ? ('连接成功 · ' + (d.model || view.model || '') + ' · ' + latency + ' ms')
         : ('连接失败：' + (d.msg || d.detail || ('HTTP ' + r.status)));
-      if (inModal && result) {
-        setHint(result, msg, ok ? 'ok' : 'err');
-      } else {
-        showToast(msg);
-        flashStatus(msg, ok ? 'ok' : 'danger');
-      }
+      showToast(msg);
+      flashStatus(msg, ok ? 'ok' : 'danger');
     }).catch(function () {
-      if (inModal) {
-        setHint(result, '网络异常，测试未完成', 'err');
-      } else {
-        showToast('网络异常，测试未完成');
+      showToast('网络异常，测试未完成');
+    });
+  }
+
+  function swapVisionRoles() {
+    var btn = $('btn-vlm-swap');
+    if (btn) { btn.disabled = true; }
+    api('/api/v1/admin/settings/vision/swap', { method: 'POST', body: {} }).then(function (r) {
+      if (btn) { btn.disabled = false; }
+      var d = r.body || {};
+      if (!d.ok) {
+        showToast('互换失败：' + (d.msg || d.detail || ('HTTP ' + r.status)));
+        return;
+      }
+      if (d.settings) {
+        adminSettings = d.settings;
+        paintVlm(d.settings);
+      }
+      showToast('已互换主备模型');
+      flashStatus('主备模型已互换', 'ok');
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      showToast('网络异常，未互换');
+    });
+  }
+
+  function clearVisionRole(role, btn) {
+    role = role === 'fallback' ? 'fallback' : 'primary';
+    if (clearConfirm.role !== role) {
+      clearConfirm.role = role;
+      if (btn) { btn.textContent = '确认清空？'; btn.classList.add('vlm-clear-armed'); }
+      clearTimeout(clearConfirm.timer);
+      clearConfirm.timer = setTimeout(function () {
+        clearConfirm.role = '';
+        if (btn) { btn.textContent = '清空'; btn.classList.remove('vlm-clear-armed'); }
+      }, 3000);
+      return;
+    }
+    clearConfirm.role = '';
+    clearTimeout(clearConfirm.timer);
+    if (btn) { btn.disabled = true; btn.textContent = '清空'; btn.classList.remove('vlm-clear-armed'); }
+    api('/api/v1/admin/settings/vision/clear', { method: 'POST', body: { role: role } }).then(function (r) {
+      var d = r.body || {};
+      if (!d.ok) {
+        if (btn) { btn.disabled = false; }
+        showToast('清空失败：' + (d.msg || d.detail || ('HTTP ' + r.status)));
+        return;
+      }
+      if (d.settings) {
+        adminSettings = d.settings;
+        paintVlm(d.settings);
+      }
+      showToast(role === 'fallback' ? '备用模型已清空' : '主模型已清空');
+      flashStatus('模型配置已清空', 'ok');
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      showToast('网络异常，未清空');
+    });
+  }
+
+  function repositionVlmPanels() {
+    if (vlmOpenPanel === 'provider' && vlmProviderListEl) {
+      var pi = $('vlmProviderSearch');
+      if (pi) { positionFloating(vlmProviderListEl, pi.closest('.picker-control') || pi, 260); }
+    }
+    if (vlmOpenPanel === 'model' && vlmComboListEl) {
+      var mi = $('vlmModelInput');
+      positionFloating(vlmComboListEl, $('vlmModelCombo') || mi, 260);
+    }
+  }
+
+  function bindVlmControls() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-vlm-edit]'), function (btn) {
+      btn.addEventListener('click', function () {
+        openVlmModal(btn.getAttribute('data-vlm-edit') || 'primary');
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-vlm-test]'), function (btn) {
+      btn.addEventListener('click', function () {
+        testVlm(btn.getAttribute('data-vlm-test') || 'primary');
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-vlm-clear]'), function (btn) {
+      btn.addEventListener('click', function () {
+        clearVisionRole(btn.getAttribute('data-vlm-clear') || 'primary', btn);
+      });
+    });
+    if ($('btn-vlm-swap')) { $('btn-vlm-swap').addEventListener('click', swapVisionRoles); }
+
+    var modal = $('vlmModal');
+    if (modal) {
+      modal.addEventListener('click', function (ev) {
+        if (ev.target === modal) { closeVlmModal(); }
+      });
+    }
+    [['vlmModalClose', closeVlmModal], ['vlmModalCancel', closeVlmModal]].forEach(function (pair) {
+      var b = $(pair[0]);
+      if (b) { b.addEventListener('click', pair[1]); }
+    });
+    if ($('vlmModalSave')) { $('vlmModalSave').addEventListener('click', saveVlmModal); }
+    if ($('vlmTestBtn')) { $('vlmTestBtn').addEventListener('click', testModalConnection); }
+    if ($('vlmKeyEye')) {
+      $('vlmKeyEye').addEventListener('click', function () {
+        var input = $('vlmApiKey');
+        setKeyEye(!(input && input.type === 'text'));
+      });
+    }
+    if ($('vlmRefreshModels')) {
+      $('vlmRefreshModels').addEventListener('click', function () { fetchModalModels(false); });
+    }
+
+    // 供应商搜索下拉
+    var pi = $('vlmProviderSearch');
+    if (pi) {
+      pi.addEventListener('click', function () {
+        if (vlmOpenPanel === 'provider') { closeProviderPanel(); } else { openProviderPanel(); }
+      });
+      pi.addEventListener('input', function () {
+        if (vlmOpenPanel !== 'provider') { openProviderPanel(); }
+        paintProviderList(providerQueryValue());
+        positionFloating(vlmProviderListEl, pi.closest('.picker-control') || pi, 260);
+      });
+      pi.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') { ev.preventDefault(); closeProviderPanel(); }
+      });
+      pi.addEventListener('blur', function () {
+        setTimeout(function () {
+          if (vlmOpenPanel === 'provider') { return; }
+          var sel = vlmProviderByKey(vlmEdit.provider);
+          pi.value = sel ? (sel.label || '') : '';
+        }, 140);
+      });
+    }
+    if ($('vlmProviderArrow')) {
+      $('vlmProviderArrow').addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (vlmOpenPanel === 'provider') { closeProviderPanel(); } else { openProviderPanel(); if (pi) { pi.focus(); } }
+      });
+    }
+
+    // 模型名称可搜索下拉（主输入框 + 面板内搜索框）
+    var mi = $('vlmModelInput');
+    if (mi) {
+      mi.addEventListener('click', function () {
+        if (vlmOpenPanel === 'model') { closeModelPanel(); } else { openModelPanel(''); }
+      });
+      mi.addEventListener('input', function () {
+        vlmModalError('');
+        if (vlmOpenPanel !== 'model') { openModelPanel(mi.value); } else { paintModelOptions(mi.value); }
+      });
+      mi.addEventListener('keydown', function (ev) {
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (vlmOpenPanel !== 'model') { openModelPanel(''); }
+          moveModelActive(1);
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (vlmOpenPanel !== 'model') { openModelPanel(''); }
+          moveModelActive(-1);
+        } else if (ev.key === 'Enter') {
+          if (vlmOpenPanel === 'model') {
+            ev.preventDefault();
+            if (vlmActiveIndex >= 0 && vlmVisibleValues[vlmActiveIndex] !== undefined) {
+              pickModel(vlmVisibleValues[vlmActiveIndex]);
+            } else if (mi.value.trim()) {
+              closeModelPanel();
+            }
+          }
+        } else if (ev.key === 'Escape') {
+          if (vlmOpenPanel === 'model') { ev.preventDefault(); closeModelPanel(); }
+        } else if (ev.key === 'Tab') {
+          closeModelPanel();
+        }
+      });
+    }
+    if ($('vlmModelArrow')) {
+      $('vlmModelArrow').addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (vlmOpenPanel === 'model') { closeModelPanel(); } else { openModelPanel(''); }
+        if (mi) { mi.focus(); }
+      });
+    }
+
+    ['vlmBaseUrl', 'vlmApiKey'].forEach(function (id) {
+      var el = $(id);
+      if (!el) { return; }
+      el.addEventListener('blur', function () {
+        var base = $('vlmBaseUrl') ? $('vlmBaseUrl').value.trim() : '';
+        var key = $('vlmApiKey') ? $('vlmApiKey').value.trim() : '';
+        if (/^https?:\/\//i.test(base) && (key || vlmEdit.hasKey)) { fetchModalModels(true); }
+      });
+    });
+
+    document.addEventListener('mousedown', function (ev) {
+      var target = ev.target;
+      if (vlmOpenPanel === 'provider') {
+        var inProvider = (vlmProviderListEl && vlmProviderListEl.contains(target))
+          || (target && target.closest && target.closest('#vlmProviderPicker'));
+        if (!inProvider) { closeProviderPanel(); }
+      }
+      if (vlmOpenPanel === 'model') {
+        var inModel = (vlmComboListEl && vlmComboListEl.contains(target))
+          || (target && target.closest && target.closest('#vlmModelCombo'));
+        if (!inModel) { closeModelPanel(); }
       }
     });
+    var onViewportChange = function (ev) {
+      if (vlmComboListEl && ev && ev.target && (ev.target === vlmComboListEl || vlmComboListEl.contains(ev.target))) {
+        return;
+      }
+      if (vlmProviderListEl && ev && ev.target && (ev.target === vlmProviderListEl || vlmProviderListEl.contains(ev.target))) {
+        return;
+      }
+      repositionVlmPanels();
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
   }
 
   /* ================================================================ Gate 14H：站点页脚 */

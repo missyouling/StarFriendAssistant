@@ -19,6 +19,7 @@ from PIL import Image, ImageOps
 
 from .. import db
 from ..farm_core.page_positions import map_point
+from . import ocr_engine
 
 GAME_TZ = timezone(timedelta(hours=8))
 CHI = "chi_sim+eng"
@@ -481,35 +482,47 @@ def _is_stop_signal(exc: BaseException) -> bool:
         return False
 
 
+def _recognize_detail(runner: Any, image: Image.Image, name: str, *, psm: str = "7",
+                      lang: str = CHI, whitelist: str | None = None) -> dict[str, Any]:
+    """Gate 23A：读取 OCR 文本与置信度（真实 Device 走 RapidOCR 单行识别，假设备回落 recognize）。"""
+    device = getattr(runner, "device", None)
+    if device is None or not (callable(getattr(device, "recognize", None))
+                              or callable(getattr(device, "recognize_detailed", None))):
+        return {"text": "", "confidence": 0.0, "engine": "none"}
+    return ocr_engine.recognize_for_device(
+        device, image, name, lang=lang, psm=psm, whitelist=whitelist, single_line=True)
+
+
 def _recognize(runner: Any, image: Image.Image, name: str, *, psm: str = "7",
                lang: str = CHI, whitelist: str | None = None) -> str:
-    device = getattr(runner, "device", None)
-    fn = getattr(device, "recognize", None)
-    if not callable(fn):
-        return ""
-    try:
-        raw = fn(image, name, lang, psm, whitelist=whitelist)
-    except TypeError:
-        raw = fn(image, name, lang, psm)
-    return str(raw or "")
+    return str(_recognize_detail(runner, image, name, psm=psm, lang=lang,
+                                 whitelist=whitelist).get("text") or "")
 
 
 def _extract(runner: Any, crop: Image.Image, label: str,
              variants: list[tuple[str, Image.Image]],
              parser: Callable[[str], Any], *, psm: str = "7",
              lang: str = CHI, whitelist: str | None = None,
-             default: Any = None) -> Any:
-    """按变体顺序 OCR，直到解析出非空值；单变体失败不影响后续变体。"""
+             default: Any = None, min_confidence: float = 0.0) -> Any:
+    """按变体顺序 OCR，直到解析出非空值；min_confidence>0 时低于阈值的数字读数直接跳过。"""
     for variant_label, variant in variants:
         try:
-            raw = _recognize(runner, variant, f"gp_{label}_{variant_label}",
-                             psm=psm, lang=lang, whitelist=whitelist)
+            detail = _recognize_detail(runner, variant, f"gp_{label}_{variant_label}",
+                                       psm=psm, lang=lang, whitelist=whitelist)
         except Exception as exc:  # noqa: BLE001 - 识别异常按未命中处理
             if _is_stop_signal(exc):
                 raise
             continue
+        raw = str(detail.get("text") or "")
         if not raw.strip():
             continue
+        if min_confidence > 0:
+            try:
+                confidence = float(detail.get("confidence") or 0.0)
+            except (TypeError, ValueError):
+                confidence = 0.0
+            if confidence < float(min_confidence):
+                continue
         value = parser(raw)
         if value not in (None, ""):
             return value
@@ -684,11 +697,13 @@ def _collect_fields(engine: Any, runner: Any, garden: Image.Image,
 
     points_crop = _crop(garden, HOME_POINTS_BOX)
     fields["points"] = _extract(runner, points_crop, "points",
-                                _variants_plain(points_crop), parse_points)
+                                _variants_plain(points_crop), parse_points,
+                                min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     explored_crop = _crop(garden, HOME_EXPLORED_BOX)
     fields["explored_days"] = _extract(runner, explored_crop, "explored",
-                                       _variants_plain(explored_crop), parse_explored_days)
+                                       _variants_plain(explored_crop), parse_explored_days,
+                                       min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     nick_crop = _crop(popup, PROFILE_NICK_BOX)
     fields["game_nickname"] = _extract(runner, nick_crop, "nick",
@@ -699,31 +714,36 @@ def _collect_fields(engine: Any, runner: Any, garden: Image.Image,
     id_variants = [("w190_2x", _mask(id_crop, 190, dark_text=False, scale=2))]
     id_variants += _variants_plain(id_crop)[:2]
     fields["star_id"] = _extract(runner, id_crop, "id", id_variants, parse_star_id,
-                                 default="")
+                                 default="",
+                                 min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     planet_crop = _crop(popup, PROFILE_PLANET_BOX)
     planet_variants = [("raw", planet_crop)]
     planet_variants += _variants_white(planet_crop, scales=(3,), thrs=(175,))
     fields["planets_count"] = _extract(
         runner, planet_crop, "planet", planet_variants,
-        lambda t: parse_metric(t, "颗", allow_plain=False), psm="6")
+        lambda t: parse_metric(t, "颗", allow_plain=False), psm="6",
+        min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     flowers_crop = _crop(popup, PROFILE_FLOWERS_BOX)
     fields["total_flowers"] = _extract(runner, flowers_crop, "flowers",
                                        _variants_plain(flowers_crop),
-                                       lambda t: parse_metric(t, "朵", allow_plain=False))
+                                       lambda t: parse_metric(t, "朵", allow_plain=False),
+                                       min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     badges_crop = _crop(popup, PROFILE_BADGES_BOX)
     badge_variants = [("raw", badges_crop)]
     badge_variants += _variants_white(badges_crop, scales=(3,), thrs=(175,))
     fields["badges_count"] = _extract(
         runner, badges_crop, "badges", badge_variants,
-        lambda t: parse_metric(t, "枚", allow_plain=False), psm="6")
+        lambda t: parse_metric(t, "枚", allow_plain=False), psm="6",
+        min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     energy_crop = _crop(popup, PROFILE_ENERGY_BOX)
     fields["total_energy"] = _extract(
         runner, energy_crop, "energy", _variants_plain(energy_crop)[:1],
-        parse_int_text, psm="7", lang=ENG, whitelist="0123456789")
+        parse_int_text, psm="7", lang=ENG, whitelist="0123456789",
+        min_confidence=ocr_engine.DEFAULT_MIN_CONFIDENCE)
 
     fields["active_badge"] = _extract_badge_name(runner, popup)
     return fields

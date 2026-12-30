@@ -95,35 +95,32 @@ def test_vlm_model_combobox_replaces_native_datalist():
     html = _template("settings.html")
     assert "<datalist" not in html and 'list="vlmModelList"' not in html
     assert 'list="vlmFbModelList"' not in html
-    for token in ('role="combobox"', 'class="combo" data-combo="primary"',
-                  'class="combo" data-combo="fallback"',
-                  'data-combo-toggle="primary"', 'data-combo-toggle="fallback"',
-                  'aria-controls="vlmComboList"', 'class="combo-input"'):
+    # Gate 23A：模型名称为单一可搜索下拉（浮层面板由 JS 挂 body），供应商另带可搜索下拉
+    for token in ('role="combobox"', 'id="vlmModelCombo"', 'id="vlmProviderPicker"',
+                  'aria-controls="vlmComboList"', 'class="combo-input"',
+                  'id="vlmProviderArrow"', 'id="vlmModelArrow"'):
         assert token in html, f"settings.html 缺少 Combobox 结构 {token}"
-    assert html.count('class="combo-arrow"') == 2, "主/备模型槽位都要有矢量下拉箭头按钮"
+    assert html.count('class="combo-arrow"') == 2, "供应商与模型下拉都要有矢量箭头按钮"
 
 
 def test_vlm_model_combobox_js_logic():
     js = _static("settings.js")
-    for token in ("VLM_MODEL_CACHE", "comboValuesFor", "ensureComboList", "paintComboList",
-                  "openCombo", "closeCombo", "moveComboActive", "pickComboValue",
-                  "setVlmModels", "bindVlmCombos", "data-tip", "ArrowDown", "ArrowUp",
-                  "Escape", "vlmComboList", "combo-item"):
+    for token in ("vlmModalModels", "modelOptionsFor", "ensureModelPanel", "paintModelOptions",
+                  "openModelPanel", "closeModelPanel", "moveModelActive", "pickModel",
+                  "fetchModalModels", "bindVlmControls", "ArrowDown", "ArrowUp",
+                  "Escape", "vlmComboList", "combo-item", "combo-search"):
         assert token in js, f"settings.js 缺少 Combobox 逻辑 {token}"
-    # 精确命中已选模型名时不筛选，直接展示全部已获取模型
-    fn = js[js.index("function comboValuesFor"):]
-    fn = fn[:fn.index("function positionComboList")]
-    assert "toLowerCase() === q" in fn
-    assert "return all.slice();" in fn
-    assert "indexOf(q) >= 0" in fn
+    # 手输自定义模型 ID：无精确命中时列表顶部提供「手输模型 ID」选项
+    assert "手输模型 ID" in js and "modelOptionsFor" in js
     # 原生 datalist 回填逻辑已移除
     assert "fillModelOptions" not in js
     # 刷新模型成功后同步缓存并更新下拉
-    assert "setVlmModels(role, d.models)" in js
+    assert "vlmModalModels = d.models.map(" in js
     css = _static("app.css")
     combo = css[css.index(".combo-list {"):]
     combo = combo[:combo.index("}")]
-    assert "position: fixed" in combo and "max-height: 220px" in combo
+    assert "position: fixed" in combo and "max-height: 240px" in combo
+    assert "overflow-y: auto" in combo and "overscroll-behavior: contain" in combo
     assert "z-index: 260" in combo, "下拉浮层需高 z-index 且不被弹窗 overflow 裁切"
     assert ".combo-list[hidden] { display: none; }" in css
 

@@ -384,27 +384,27 @@ def test_settings_page_gate16a_structure_and_copy_cleanup(env, client):
     # ④ 视觉模型双卡片 + 编辑弹窗（Gate 17A：归入「能力接入」Tab，弹窗提升到页面级）
     cap_area = html[html.index('id="panelCapability"'):html.index('id="panelData"')]
     assert 'id="vlmPrimaryCard"' in cap_area and 'id="vlmFallbackCard"' in cap_area
-    assert 'id="vlmModal"' in html and 'data-vlm-form="primary"' in html
+    assert 'id="vlmModal"' in html and 'id="vlmEditRole"' in html
     assert 'id="vlmPrimaryStatus"' in cap_area and 'id="vlmFallbackStatus"' in cap_area
     assert 'data-vlm-edit="primary"' in cap_area and 'data-vlm-edit="fallback"' in cap_area
     assert 'data-vlm-test="primary"' in cap_area and 'data-vlm-test="fallback"' in cap_area
+    assert 'data-vlm-clear="primary"' in cap_area and 'data-vlm-clear="fallback"' in cap_area
     # 手机使用中自动避让已迁至「站点 → 并发与调度」
     site_area = html[html.index('id="panelSite"'):html.index('id="panelCapability"')]
     assert 'id="a-device-busy-defer-enabled"' in site_area and "手机使用中自动避让" in site_area
     # Gate 17A：字段位于页面级「视觉模型配置」弹窗中，卡片内只留摘要与编辑入口
-    for fid in ("a-vlm-base", "a-vlm-model", "a-vlm-key", "a-vlm-timeout",
-                "a-vlm-fb-base", "a-vlm-fb-model", "a-vlm-fb-key", "a-vlm-fb-timeout"):
-        assert f'id="{fid}"' in html, f"缺少视觉模型字段 {fid}"
+    for fid in ("vlmProviderSearch", "vlmBaseUrl", "vlmApiKey", "vlmModelInput", "vlmTimeout"):
+        assert f'id="{fid}"' in html, f"缺少模型配置字段 {fid}"
     for token in ("paintVlmStatus", "paintVlmCard", "openVlmModal", "saveVlmModal",
-                  "fetchVlmModels", "bindVlmControls", "/api/v1/admin/settings/vision/models",
-                  "已连通", "连接失败", "未测试"):
-        assert token in js, f"settings.js 缺少视觉模型逻辑 {token}"
-    assert "if (keyEl && keyEl.value.trim())" in js
+                  "fetchModalModels", "bindVlmControls", "/api/v1/admin/settings/vision/models",
+                  "已连通", "连接失败", "未测试", "swapVisionRoles", "clearVisionRole"):
+        assert token in js, f"settings.js 缺少模型配置逻辑 {token}"
+    assert "if (key) { patch[prefix + 'api_key'] = key; }" in js
     # 无裸原生按钮样式（弹窗内按钮全部带 btn class）
     modal = html[html.index('id="vlmModal"'):html.index('id="maintStartModal"')]
     for btn in re.findall(r"<button[^>]*>", modal):
         assert ('class="btn' in btn or 'class="modal-close"' in btn
-                or 'class="combo-arrow"' in btn), f"弹窗存在无样式按钮：{btn}"
+                or 'class="combo-arrow"' in btn or 'class="vlm-eye' in btn), f"弹窗存在无样式按钮：{btn}"
 
 
 def test_settings_js_invite_auto_copy_and_chat_clear_ui():

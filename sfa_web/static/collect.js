@@ -48,7 +48,7 @@
       setTimeout(function () {
         if (!el.classList.contains('show')) { el.hidden = true; }
       }, 260);
-    }, 2000);
+    }, 2500);
   }
 
   function syncCheck(id, checked) {
@@ -132,7 +132,7 @@
     }).join('');
   }
 
-  function renderConfig(cfg) {
+  function renderConfig(cfg, d) {
     var modeType = String(cfg.mode_type || 'auto');
     Array.prototype.forEach.call(document.querySelectorAll('[data-collect-mode-type]'), function (btn) {
       var on = btn.getAttribute('data-collect-mode-type') === modeType;
@@ -266,7 +266,7 @@
       $('collectKpiKindsHint').title = $('collectKpiKindsHint').textContent;
     }
     renderProfileProgress(d);
-    renderConfig(cfg);
+    renderConfig(cfg, d);
   }
 
   function loadStatus() {

@@ -241,16 +241,18 @@ def test_settings_page_admin_tabs_and_cards(client, helpers):
     assert html.count('class="toggle"') == 28
     # 所有旧原生复选框样式类已清理
     assert "check-line" not in html and "opt-grid" not in html
-    # 2 个预设胶囊
-    presets = re.findall(r'data-vlm-preset="([a-z]+)"', html)
-    assert presets == ["zhipu", "openai"], presets
-    # 字段网格结构：label → input → tip
-    for field_id in ("a-vlm-base", "a-vlm-model", "a-vlm-key", "a-vlm-timeout",
-                     "a-smtp-host", "a-smtp-port", "a-smtp-user", "a-smtp-from",
+    # Gate 23A：无预设胶囊按钮（供应商目录改由接口下发，弹窗内可搜索选择）
+    assert 'data-vlm-preset=' not in html
+    # 字段网格结构：label → input → tip（模型弹窗字段迁至页面级弹窗）
+    for field_id in ("vlmBaseUrl", "vlmModelInput", "vlmApiKey", "vlmTimeout",
+                     "vlmProviderSearch"):
+        assert f'for="{field_id}"' in html and f'id="{field_id}"' in html
+    assert 'id="vlmTestResult"' in html
+    for field_id in ("a-smtp-host", "a-smtp-port", "a-smtp-user", "a-smtp-from",
                      "a-smtp-pass", "a-max-parallel"):
         assert f'for="{field_id}"' in admin_panel and f'id="{field_id}"' in admin_panel
     # 测试按钮与结果同行展示
-    assert 'id="btn-test-vlm"' in admin_panel and 'id="vlmTestResult"' in admin_panel
+    assert 'id="btn-test-vlm"' in admin_panel and 'id="vlmTestResult"' in html
     assert 'id="btn-test-smtp"' in admin_panel and 'id="smtpTestResult"' in admin_panel
     assert 'id="a-smtp-test-to"' in admin_panel
     # Gate 17A：邀请码管理迁至独立页 /app/invites

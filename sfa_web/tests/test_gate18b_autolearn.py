@@ -94,6 +94,10 @@ class _Runner:
     def _cloud_model_endpoint(self):
         return self._cloud
 
+    def live_setting(self, key, default=None):
+        # Gate 23A：游戏业务默认关闭云端 VLM；本文件显式开启以覆盖 VLM 兜底分支
+        return True if key == "cloud_vlm_assist" else default
+
 
 def _seed_user(email="g18b@example.com") -> int:
     return int(db.ex("INSERT INTO users(email, created_at) VALUES (?, ?)", (email, db.now())))

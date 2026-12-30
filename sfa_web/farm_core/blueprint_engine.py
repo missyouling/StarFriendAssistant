@@ -555,7 +555,8 @@ def _vlm_should_run(runner: Any, blueprint: Blueprint, features: dict[int, dict[
     if not _vlm_override_enabled(runner):
         return False
     try:
-        if not runner.live_setting("cloud_vlm_assist", True):
+        # Gate 23A：游戏业务默认不调用云端 VLM（显式开启 cloud_vlm_assist 才生效）
+        if not runner.live_setting("cloud_vlm_assist", False):
             return False
     except Exception:  # noqa: BLE001 - 读取失败按关闭处理
         return False
@@ -1240,6 +1241,10 @@ class BlueprintEngine:
         self._strategy_plan = dict(decision.plot_crop_plan)
         if announce:
             self._say(f"[蓝图引擎] 策略规划（{decision.active_phase}）：{decision.summary_text}")
+            # Gate 23A：低库存保底未接管时必须给出清晰跳过原因
+            skip_reason = planting_strategy.reserve_skip_reason(decision)
+            if skip_reason:
+                self._say(f"[保底] 跳过接管：{skip_reason}")
 
     def _effective_twin_crop_plan(self) -> dict[int, str]:
         """策略计划 + runner 运行期显式覆盖（Gate 21C 测试/扩展接口）合并。"""

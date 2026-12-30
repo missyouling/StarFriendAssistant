@@ -543,17 +543,16 @@ def effective_reserve_actions(policy: Mapping[str, Any] | None,
                               targets: list[dict[str, Any]],
                               *, probe: Mapping[str, Any] | None = None
                               ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
-    """Gate 21H：决定每个低库存作物的实际保底动作。
+    """Gate 21H/23A：决定每个低库存作物的实际保底动作。
 
     优先级：显式 plant / friend_harvest 覆盖全局 low_stock_action；
-    auto 先探测好友采集，不可用时回落补种（兼容既有 low_stock_action：
-    plant_first 补种 / friend_harvest_first 入好友队列 / none 仅提醒）。
+    Gate 23A 修复：``auto`` 在默认/兼容 ``low_stock_action=plant_first`` 下**无条件优先补种接管**
+    （不再因好友采集探测可用而被劫持为仅入好友队列，否则极速冲级模式下永远不触发保底补种）；
+    ``low_stock_action=friend_harvest_first`` 仍入好友队列，``none`` 仅提醒。
     返回 (plant_targets, friend_targets, actions_by_code)。
     """
     data = dict(policy or {})
     legacy = normalize_low_stock_action(data.get("low_stock_action"))
-    probe = dict(probe if probe is not None else friend_harvest_probe())
-    probe_ok = bool(probe.get("available"))
     plant_targets: list[dict[str, Any]] = []
     friend_targets: list[dict[str, Any]] = []
     actions: dict[str, str] = {}
@@ -563,15 +562,13 @@ def effective_reserve_actions(policy: Mapping[str, Any] | None,
             action = "plant"
         elif raw == "friend_harvest":
             action = "friend_harvest"
-        else:
-            if probe_ok:
+        else:  # auto：保底补种优先
+            if legacy == "friend_harvest_first":
                 action = "friend_harvest"
-            elif legacy == "plant_first":
-                action = "plant"
-            elif legacy == "friend_harvest_first":
-                action = "friend_harvest"
-            else:
+            elif legacy == "none":
                 action = "none"
+            else:
+                action = "plant"
         code = str(target.get("crop_code") or "")
         actions[code] = action
         entry = dict(target)
@@ -581,6 +578,40 @@ def effective_reserve_actions(policy: Mapping[str, Any] | None,
         elif action == "friend_harvest":
             friend_targets.append(entry)
     return plant_targets, friend_targets, actions
+
+
+def reserve_skip_reason(decision: Any) -> str:
+    """Gate 23A：存在低库存目标但本轮未接管补种时，返回清晰的跳过原因（否则空串）。"""
+    targets = list(getattr(decision, "low_stock_targets", ()) or ())
+    if not targets:
+        return ""
+    counts = getattr(decision, "reserve_counts", {}) or {}
+    if counts:
+        return ""
+    actions = getattr(decision, "reserve_actions", {}) or {}
+    names = "、".join(
+        f"{item.get('name') or item.get('crop_code')}（库存 {int(item.get('stock_qty') or 0)}/"
+        f"{int(item.get('reserve_min_qty') or 0)}）"
+        for item in targets[:3]
+    )
+    effective: list[str] = []
+    for item in targets:
+        code = str(item.get("crop_code") or "")
+        action = str(actions.get(code) or "")
+        if not action:
+            raw = normalize_reserve_action(item.get("reserve_action"))
+            legacy = normalize_low_stock_action(getattr(decision, "low_stock_action", None))
+            action = ("plant" if raw == "auto" and legacy == "plant_first"
+                      else raw if raw in ("plant", "friend_harvest")
+                      else "none")
+        effective.append(action)
+    if effective and all(action == "friend_harvest" for action in effective):
+        return f"保底方式为仅好友采集（{names}）"
+    if effective and all(action == "none" for action in effective):
+        return f"低库存处理方式为仅提醒，未开启自动补种（{names}）"
+    if not getattr(decision, "empty_plot_nos", ()):
+        return f"当前没有可补种的空地（{names}）"
+    return f"未分配保底补种地块（{names}）"
 
 
 def _allocate_reserve_plots(empty_nos: list[int], targets: list[dict[str, Any]]

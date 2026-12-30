@@ -220,7 +220,13 @@ def reconcile_reserve_override(user_id: int, *, crops: list[dict[str, Any]] | No
             recheck_result = {}
         items = crop_strategy_catalog()
         targets = _plant_reserve_targets(stored, items, user_id=uid)
-    stamp = int(now) if now is not None else _now()
+    if now is None:
+        stamp = _now()
+    else:
+        try:
+            stamp = int(now)
+        except (TypeError, ValueError):
+            stamp = int(planting_strategy.coerce_now_dt(now).timestamp())
     if targets:
         primary = targets[0]
         if not override.get("active"):
