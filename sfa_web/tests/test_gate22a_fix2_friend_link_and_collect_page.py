@@ -139,13 +139,14 @@ def test_gate22afix2_entry_wake_confirm_and_delta_retry(env):
     # 第 4 帧好友列表 → 微调重试后成功打开列表
     logs: list[str] = []
     garden = _own_garden_frame()
-    frames = [_blank(), garden, garden.copy(), _list_frame(), _list_frame(), garden]
+    frames = [_blank(), garden, garden.copy(), _list_frame(), _list_frame(),
+              _list_frame(), _list_frame(), _list_frame(), _list_frame()]
+    # 手动目标清零 & 无剪刀列表结束：列表帧全部无剪刀 → list_end（须在构造 FakeEngine 前赋值）
+    for _idx in range(3, len(frames)):
+        frames[_idx] = _list_frame(with_scissors=False)
     wait_calls: list[float] = []
     engine = _FakeEngine(frames, wait_calls=wait_calls)
     harvester = _harvester(uid, engine, logs)
-    # 手动目标清零 & 无剪刀列表结束：列表帧含剪刀会进入拜访，这里让列表帧无剪刀 → list_end
-    frames[3] = _list_frame(with_scissors=False)
-    frames[4] = _list_frame(with_scissors=False)
     result = harvester.run()
     assert result.stop_reason == "list_end", logs
     # 唤醒确认：入口未命中后等待 2 秒重试

@@ -1059,11 +1059,10 @@ class BlueprintEngine:
         self._twin_active = True
         self._twin_rows = rows
         layout = resolve_layout(self.runner, image)
-        # Gate 21F：每天首次进园在干净花园页自动采集游戏个人资料（异常隔离，不影响收种）
-        self._collect_game_profile_once(image, now)
-        # Gate 21E/21M：进入数字孪生收种前先按用户策略（昼夜/极速/拼积木）规划本盘选种；
-        # 低库存保底接管前先顺路扫背包核对真值，避免基于被污染库存误触发接管
-        self._plan_strategy_for_rows(rows, now, image=image)
+        # Gate 22A-v3：支线任务（个人资料/背包顺路同步）全部后置到本轮核心收种完成之后，
+        # 严禁插队在收货/补种前；此处策略规划不做背包顺路复核。
+        self._plan_strategy_for_rows(rows, now, image=image,
+                                     allow_backpack_recheck=False)
         # Gate 21D：收获/补种前在净帧上自动采集三阶段真值候选（异常隔离）
         self._auto_capture_twin_samples(image, now, layout=layout, rows=rows)
         self._twin_last_image = image
@@ -1075,34 +1074,114 @@ class BlueprintEngine:
                     getattr(self, "_twin_last_image", None) or image)
             finally:
                 self._twin_active = False
+        # Gate 22A-v3：核心「收获 + 补种」完成后，再执行个人资料 / 背包顺路同步，
+        # 并在退出前强制确认弹窗关闭、回到自家花园（成功或失败都清理）
+        self._collect_game_profile_once(self._twin_last_image or image, now)
         return True
 
     def _collect_game_profile_once(self, image: Any, now: float) -> None:
-        """Gate 21F：每日首次进园自动采集游戏个人资料（弹窗 OCR，异常隔离）。"""
+        """Gate 21F/22A-v3：收种完成后采集游戏个人资料与背包真值（异常隔离 + 强制回花园）。
+
+        不论识别成功还是失败，退出前都必须确认弹窗已关闭并回到自家花园：
+        优先点击右上角 ×，未确认再发系统返回键并复查（底部栏/花园画面）。
+        """
         uid = self._twin_uid or self._twin_uid_of(self.runner)
         if uid <= 0:
             return
+        profile_touched = False
         try:
             from ..services import game_profile
 
             result = game_profile.collect_if_due(self, image, now=now)
+            if isinstance(result, dict) and not result.get("skipped"):
+                profile_touched = True
+            if isinstance(result, dict) and result.get("collected"):
+                self._say(f"[个人资料] 顺路同步完成（每 4 小时）：{result.get('summary') or ''}")
         except Exception as exc:  # noqa: BLE001 - 采集失败绝不影响正常收种
+            profile_touched = True  # 可能已打开弹窗，仍需清理回花园
             _reraise_if_stopped(exc)
             self._say(f"[个人资料] 采集失败（忽略，不影响本轮收种）：{type(exc).__name__}: {exc}")
-            return
-        if isinstance(result, dict) and result.get("collected"):
-            self._say(f"[个人资料] 顺路同步完成（每 4 小时）：{result.get('summary') or ''}")
+        finally:
+            if profile_touched:
+                BlueprintEngine._ensure_garden_after_side_task(self, "个人资料")
         # Gate 21L：个人资料完成后同窗口执行背包实时库存每日 1 次自动采集（异常隔离）
+        backpack_touched = False
         try:
             from ..services import backpack_inventory
 
             bp_result = backpack_inventory.collect_if_due(self, image, now=now)
+            if isinstance(bp_result, dict) and not bp_result.get("skipped"):
+                backpack_touched = True
+            if isinstance(bp_result, dict) and bp_result.get("collected"):
+                self._say(f"[背包] 顺路校准完成：{bp_result.get('summary') or ''}")
         except Exception as exc:  # noqa: BLE001 - 背包采集失败绝不影响正常收种
+            backpack_touched = True
             _reraise_if_stopped(exc)
             self._say(f"[背包] 采集失败（忽略，不影响本轮收种）：{type(exc).__name__}: {exc}")
-            return
-        if isinstance(bp_result, dict) and bp_result.get("collected"):
-            self._say(f"[背包] 顺路校准完成：{bp_result.get('summary') or ''}")
+        finally:
+            if backpack_touched:
+                BlueprintEngine._ensure_garden_after_side_task(self, "背包")
+
+    def _ensure_garden_after_side_task(self, label: str = "支线") -> bool:
+        """Gate 22A-v3：支线弹窗结束后强制关闭并确认回到自家花园。
+
+        判定顺序：新一轮截图若已是花园 → 通过；否则优先点右上角 × 并复查；
+        仍未退出则发送系统返回键（keyEvent Back）并再次复查。任何异常只记日志不抛出。
+        """
+        from ..services import game_profile
+
+        def _looks_garden(frame: Any) -> bool:
+            if frame is None:
+                return False
+            checker = getattr(self.runner, "is_garden_frame", None)
+            if callable(checker):
+                try:
+                    if bool(checker(frame)):
+                        return True
+                except Exception:  # noqa: BLE001 - 判定异常按未确认处理
+                    pass
+            return False
+
+        def _shot() -> Any:
+            try:
+                return game_profile._engine_screenshot(self, self.runner)
+            except Exception:  # noqa: BLE001
+                return None
+
+        for attempt in range(3):
+            frame = _shot()
+            if frame is None:
+                return False
+            if _looks_garden(frame):
+                if attempt > 0:
+                    self._say(f"[{label}] 已确认弹窗关闭并回到自家花园。")
+                return True
+            try:
+                if attempt == 0:
+                    # 优先点右上角 ×（个人资料与背包弹窗关闭按钮都在右上角同一区域）
+                    game_profile._engine_click(self, self.runner, game_profile.PROFILE_CLOSE)
+                    self._say(f"[{label}] 支线结束未见花园画面，优先点击右上角 × 尝试关闭弹窗。")
+                else:
+                    device = getattr(self.runner, "device", None)
+                    sender = getattr(device, "_input", None)
+                    if callable(sender):
+                        sender("keyEvent", "Back")
+                    self._say(f"[{label}] 点击 × 后仍未确认花园，发送系统返回键并复查。")
+            except Exception as exc:  # noqa: BLE001 - 清理失败仅记录
+                _reraise_if_stopped(exc)
+                self._say(f"[{label}] 关闭弹窗动作失败（忽略）：{type(exc).__name__}: {exc}")
+            try:
+                waiter = getattr(self.runner, "wait", None)
+                if callable(waiter):
+                    waiter(0.8)
+            except Exception as exc:  # noqa: BLE001
+                _reraise_if_stopped(exc)
+        frame = _shot()
+        if _looks_garden(frame):
+            self._say(f"[{label}] 已确认弹窗关闭并回到自家花园。")
+            return True
+        self._say(f"[{label}] 未能确认回到自家花园（已尽力关闭弹窗，后续主流程继续）。")
+        return False
 
     def _backpack_truth_recheck(self, image: Any, now: float, *, reason: str) -> dict[str, Any]:
         """Gate 21M：保底接管前顺路扫背包刷新真值（异常隔离）。"""
@@ -1119,7 +1198,8 @@ class BlueprintEngine:
         return result if isinstance(result, dict) else {}
 
     def _plan_strategy_for_rows(self, rows: list[twin_scheduler.PlotTwin], now: float,
-                                *, announce: bool = True, image: Any = None) -> None:
+                                *, announce: bool = True, image: Any = None,
+                                allow_backpack_recheck: bool = True) -> None:
         """Gate 21E/21M：读取 user_planting_policy 并生成当前空地的作物分配计划。"""
         uid = self._twin_uid or self._twin_uid_of(self.runner)
         if uid <= 0:
@@ -1131,7 +1211,8 @@ class BlueprintEngine:
 
             # Gate 21M：库存触发低库存保底接管前，必须先顺路扫一次背包刷新真值
             frame = image if image is not None else getattr(self, "_twin_last_image", None)
-            if frame is not None and planting_policy.reserve_recheck_needed(uid):
+            if (allow_backpack_recheck and frame is not None
+                    and planting_policy.reserve_recheck_needed(uid)):
                 self._backpack_truth_recheck(frame, now, reason="reserve_recheck")
             fallback = self._default_twin_crop_code()
             decision = planting_policy.decision_for_cycle(

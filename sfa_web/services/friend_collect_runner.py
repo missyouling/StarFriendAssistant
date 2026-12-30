@@ -293,7 +293,9 @@ class _DirectEngine:
     def _swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
         p1 = self._physical(start)
         p2 = self._physical(end)
-        self.device._input("swipe", f"{p1[0]},{p1[1]},{p2[0]},{p2[1]},600")
+        # Gate 22A-v3：uitest uiInput swipe 参数为空格分隔的 5 个独立参数，
+        # 逗号拼接会被忽略（真机实测列表/底条滑动无位移的根因）
+        self.device._input("swipe", str(p1[0]), str(p1[1]), str(p2[0]), str(p2[1]), "600")
 
 
 def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
@@ -368,13 +370,22 @@ def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
                 pass
 
 
-def request_start(manager: Any, user_id: int) -> dict[str, Any]:
-    """开始采集入口：种植任务运行中→等待窗/排队抢占；空闲→直跑线程。"""
+def request_start(manager: Any, user_id: int, *, auto: bool = False) -> dict[str, Any]:
+    """开始采集入口：种植任务运行中→等待窗/排队抢占；空闲→直跑线程。
+
+    Gate 22A-v3：auto=True（开关打开自动调度）时受执行时段门禁约束；
+    手动触发（auto=False）不受时段限制（night_window 之外、manual 模式均可手动跑）。
+    """
     uid = friend_collect._require_user(user_id)
     config = friend_collect.get_config(uid)
     if not config.get("enabled"):
         return {"started": False, "queued": False, "reason": "disabled",
                 "message": "好友采集已在设置中停用"}
+    if auto:
+        gate = friend_collect.schedule_gate(config)
+        if not gate.get("allowed"):
+            return {"started": False, "queued": False, "reason": gate.get("reason"),
+                    "message": gate.get("message")}
     daily = friend_collect.get_daily(uid)
     remaining = int(daily.get("remaining") or 0)
     if remaining <= 0:

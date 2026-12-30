@@ -163,10 +163,34 @@
     syncValue('collectProfileBuildLimit', cfg.profile_build_limit == null ? 20 : cfg.profile_build_limit);
     syncValue('collectMaxPerFriend', cfg.max_harvest_per_friend == null ? 0 : cfg.max_harvest_per_friend);
     syncValue('collectBottomBarPages', cfg.bottom_bar_max_pages == null ? 8 : cfg.bottom_bar_max_pages);
+    syncValue('collectScheduleMode', cfg.schedule_mode || 'night_window');
+    syncValue('collectWindowStart', cfg.window_start || '00:30');
+    syncValue('collectWindowEnd', cfg.window_end || '06:00');
+    syncScheduleUi(cfg, d);
     syncValue('collectDailyCap', cfg.daily_cap == null ? 200 : cfg.daily_cap);
     syncValue('collectMaxVisits', cfg.max_visits_per_run == null ? 15 : cfg.max_visits_per_run);
     syncValue('collectScrollSpeed', cfg.scroll_speed == null ? 600 : cfg.scroll_speed);
     syncValue('collectClickInterval', cfg.click_interval_ms == null ? 250 : cfg.click_interval_ms);
+  }
+
+  // Gate 22A-v3：执行时段精简配置展示（深夜模式显示起止时间；manual 隐藏时间范围）
+  function syncScheduleUi(cfg, d) {
+    var mode = String((cfg && cfg.schedule_mode) || 'night_window');
+    var range = $('collectScheduleRange');
+    if (range) { range.style.display = mode === 'night_window' ? '' : 'none'; }
+    var state = $('collectScheduleState');
+    if (state) {
+      var inWin = d && d.in_schedule_window != null
+        ? !!d.in_schedule_window : true;
+      if (mode === 'manual') {
+        state.textContent = '仅手动触发';
+      } else if (mode === 'always') {
+        state.textContent = '全天允许';
+      } else {
+        state.textContent = inWin ? '当前在采集时段' : '当前不在采集时段';
+      }
+      state.classList.toggle('is-open', mode === 'always' || (mode === 'night_window' && inWin));
+    }
   }
 
   // Gate 22A-fix4：好友资料库建库进度条（分子=已建库人数，分母=好友列表 OCR 读到的好友总数）
@@ -191,6 +215,16 @@
     var pct = total > 0 ? Math.max(0, Math.min(100, Math.round(roster * 100 / total))) : 0;
     fill.style.width = pct + '%';
     bar.setAttribute('aria-valuenow', String(pct));
+    var phase = $('collectProfilePhase');
+    if (phase) {
+      var phaseText = {
+        building: '列表建库中（不消耗配额），完成后自动定向采集',
+        incremental_ready: '增量建库中（新好友自动补全）',
+        done: '建库完成，当前为定向采集',
+        off: '未开启好友资料采集'
+      };
+      phase.textContent = phaseText[status] || phaseText.building;
+    }
   }
 
   function renderStatus() {
@@ -446,6 +480,33 @@
           renderStatus();
         }
         commitConfig(patch);
+      });
+    });
+    var scheduleMode = $('collectScheduleMode');
+    if (scheduleMode) {
+      scheduleMode.addEventListener('change', function () {
+        var value = String(scheduleMode.value || 'night_window');
+        var cfg = (state.status && state.status.config) || {};
+        cfg.schedule_mode = value;
+        if (state.status) { state.status.config = cfg; }
+        syncScheduleUi(cfg, state.status);
+        commitConfig({ schedule_mode: value });
+      });
+    }
+    [['collectWindowStart', 'window_start'], ['collectWindowEnd', 'window_end']].forEach(function (pair) {
+      var el = $(pair[0]);
+      if (!el) { return; }
+      el.addEventListener('change', function () {
+        var value = String(el.value || '').trim();
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+          var cfg = (state.status && state.status.config) || {};
+          el.value = cfg[pair[1]] || (pair[1] === 'window_start' ? '00:30' : '06:00');
+          showToast('时间格式必须为 HH:MM（如 00:30）');
+          return;
+        }
+        var payload = {};
+        payload[pair[1]] = value;
+        commitConfig(payload);
       });
     });
     var mixed = $('collectMixedStrategy');

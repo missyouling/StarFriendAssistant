@@ -83,7 +83,7 @@ def test_v21_to_v22_migration_idempotent_and_profile_isolation(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 30
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 31
     cols = [row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")]
     assert cols == ["user_id", "game_nickname", "star_id", "explored_days", "points",
                     "planets_count", "total_flowers", "badges_count", "total_energy",
@@ -384,10 +384,12 @@ def test_gate21f_blueprint_engine_hook_isolates_and_logs(env):
           pytest.raises(InterruptedError)):
         be.BlueprintEngine._collect_game_profile_once(hook2, garden, NOW)
 
-    # 源码接线顺序：先采集个人资料，再规划策略
+    # Gate 22A-v3：个人资料/背包支线后置到本轮核心收种完成之后（严禁插队在收种前）
     source = (WEB / "farm_core" / "blueprint_engine.py").read_text(encoding="utf-8")
-    assert source.index("self._collect_game_profile_once(image, now)") < \
-        source.index("self._plan_strategy_for_rows(rows, now, image=image)")
+    assert "self._collect_game_profile_once(self._twin_last_image or image, now)" in source
+    assert source.index("self._run_twin_cycle(image, rows, layout, now)") < \
+        source.index("self._collect_game_profile_once(self._twin_last_image or image, now)")
+    assert "self._collect_game_profile_once(image, now)" not in source
 
 
 # ================================================================ 4) 3 套系统推荐方案

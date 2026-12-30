@@ -145,6 +145,23 @@ def save_friend_profile(user_id: int, fields: dict[str, Any], *,
     stamp = _now_ts(now)
     shared = False
     with db.tx() as conn:
+        # Gate 22A-v3：若此前列表极速初筛已用 list:<昵称> 占位入库，先升级为真实 star_id
+        if profile["nickname"]:
+            placeholder = f"list:{profile['nickname']}"[:64]
+            has_real = conn.execute(
+                "SELECT 1 FROM user_friend_roster WHERE user_id = ? AND star_id = ?",
+                (uid, profile["star_id"])).fetchone()
+            holder = conn.execute(
+                "SELECT id FROM user_friend_roster WHERE user_id = ? AND star_id = ?",
+                (uid, placeholder)).fetchone()
+            if holder is not None:
+                if has_real:
+                    conn.execute("DELETE FROM user_friend_roster WHERE id = ?",
+                                 (int(holder["id"]),))
+                else:
+                    conn.execute(
+                        "UPDATE user_friend_roster SET star_id = ? WHERE id = ?",
+                        (profile["star_id"], int(holder["id"])))
         conn.execute(
             "INSERT INTO user_friend_roster(user_id, star_id, nickname, star_level,"
             " planet_count, flower_count, energy_count, badge_count,"
@@ -210,6 +227,57 @@ def record_friend_visit(user_id: int, *, star_id: str = "", nickname: str = "",
             "total_harvested": int(entry.get("total_harvested") or 0) + gained}
 
 
+def upsert_list_entry(user_id: int, nickname: str, star_domain: str = "",
+                      has_scissors: bool = True, now: Any = None) -> dict[str, Any]:
+    """Gate 22A-v3：列表极速初筛落库（仅昵称 + 📍星域 + 是否有剪刀，不消耗配额）。
+
+    使用 `list:<昵称>` 占位 star_id 便于后续深度资料采集时合并升级为真实 ID。
+    """
+    uid = _require_user(user_id)
+    nick = _clean_text(nickname, 48)
+    if not nick:
+        return {"saved": False, "reason": "no_nickname"}
+    domain = _clean_text(star_domain, 24)
+    scissors = 1 if has_scissors else 0
+    stamp = _now_ts(now)
+    entry = get_roster_entry(uid, nickname=nick)
+    if entry is not None:
+        db.ex(
+            "UPDATE user_friend_roster SET nickname = ?, star_domain = ?,"
+            " has_scissors = MAX(has_scissors, ?), updated_at = ? WHERE id = ?",
+            (nick, domain, scissors, stamp, int(entry["id"])))
+        return {"saved": True, "updated": True, "roster_id": int(entry["id"]),
+                "star_id": str(entry.get("star_id") or "")}
+    placeholder = f"list:{nick}"[:64]
+    db.ex(
+        "INSERT INTO user_friend_roster(user_id, star_id, nickname, star_domain,"
+        " has_scissors, last_profiled_at, last_visited_at, visit_count,"
+        " total_harvested, shared_to_plaza, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, ?)"
+        " ON CONFLICT(user_id, star_id) DO UPDATE SET"
+        " star_domain = excluded.star_domain,"
+        " has_scissors = MAX(user_friend_roster.has_scissors, excluded.has_scissors),"
+        " updated_at = excluded.updated_at",
+        (uid, placeholder, nick, domain, scissors, stamp))
+    row = db.q1("SELECT id FROM user_friend_roster WHERE user_id = ? AND star_id = ?",
+                (uid, placeholder))
+    return {"saved": True, "updated": False, "roster_id": int(row["id"]) if row else 0,
+            "star_id": placeholder}
+
+
+def roster_domains(user_id: int) -> dict[str, str]:
+    """Gate 22A-v3：返回 {昵称: 📍星域} 供定向采集排序（高阶星域优先）。"""
+    uid = _require_user(user_id)
+    rows = db.q("SELECT nickname, star_domain FROM user_friend_roster WHERE user_id = ?",
+                (uid,))
+    out: dict[str, str] = {}
+    for row in rows:
+        nick = str(row.get("nickname") or "").strip()
+        if nick:
+            out[nick] = str(row.get("star_domain") or "").strip()
+    return out
+
+
 def roster_count(user_id: int) -> int:
     uid = _require_user(user_id)
     row = db.q1("SELECT count(*) AS n FROM user_friend_roster WHERE user_id = ?", (uid,))
@@ -268,7 +336,8 @@ def roster_traits_map(user_id: int) -> dict[str, dict[str, Any]]:
     """Gate 22A-fix4：返回 {nickname: {garden_theme, is_pure_garden, star_level}} 供调度排序。"""
     uid = _require_user(user_id)
     rows = db.q(
-        "SELECT nickname, star_level, garden_theme, is_pure_garden, crop_variety_count"
+        "SELECT nickname, star_level, garden_theme, is_pure_garden, crop_variety_count,"
+        " star_domain, has_scissors, last_profiled_at"
         " FROM user_friend_roster WHERE user_id = ?", (uid,))
     out: dict[str, dict[str, Any]] = {}
     for row in rows:

@@ -2089,11 +2089,18 @@ class GardenOrders:
         by_no = {int(row['slot_no']): row for row in rows}
         ready_count = 0
         known = []
+        unreadable_future = []
         unknown = False
         for number in range(1, expected + 1):
             row = by_no.get(number)
             if row is None or row.get('status') in (None, '', 'unknown'):
-                unknown = True
+                # Gate 22A-v3：OCR 未读清槽位写入了 now+600 的复查时间 → 合并唤醒必须用该时间，
+                # 不能被通用 unknown 的 60 秒覆盖（日志说 10 分钟、实际却 60 秒）
+                ready_value = int(row.get('ready_at') or 0) if row is not None else 0
+                if row is not None and row.get('status') == 'unknown' and ready_value > now:
+                    unreadable_future.append(ready_value)
+                else:
+                    unknown = True
                 continue
             if row.get('status') == 'ready':
                 ready_count += 1
@@ -2103,6 +2110,7 @@ class GardenOrders:
             else:
                 unknown = True
         future = [int(row['ready_at']) for row in known if int(row['ready_at']) > now]
+        future.extend(unreadable_future)
         wake_at = digital_twin.merged_wake_at(future, now=now)
         if ready_count:
             defer = MANUAL_READY_DEFER_SECONDS if manual else 5

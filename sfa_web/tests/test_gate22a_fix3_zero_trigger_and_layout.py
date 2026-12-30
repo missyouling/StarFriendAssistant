@@ -162,14 +162,11 @@ def test_gate22afix3_collect_page_html_contract(client):
 
 # ================================================================ 4) 冷启动等待 + VLM 超时
 def test_gate22afix3_cold_start_boot_wait_in_runner_source():
-    """runner.py 内应包含冷启动启动页 OCR 等待逻辑。"""
+    """Gate 22A-v3：冷启动无条件等稳（土壤支持为 0 → 每 3 秒重截，最多 3 次）。"""
     runner_src = (WEB / "adapter" / "runner.py").read_text(encoding="utf-8")
-    assert "_loading_kws" in runner_src, \
-        "runner.py 缺少冷启动启动页 _loading_kws 等待逻辑（22A-fix3）"
-    assert "鸿蒙星空" in runner_src
-    assert "加载中" in runner_src
-    assert "_boot_retries < 3" in runner_src or "_boot_retries" in runner_src
-    # 最多 3 次重试，每次 3 秒
+    assert "_soil_support_count" in runner_src, \
+        "runner.py 缺少冷启动土壤支持判定 _soil_support_count（22A-v3）"
+    assert "_boot_retries < 3" in runner_src
     assert "runner.wait(3.0)" in runner_src
 
 

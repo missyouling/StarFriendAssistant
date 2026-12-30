@@ -156,12 +156,14 @@ def test_gate22afix5_click_and_swipe_use_physical_pixels(env):
     assert 1024 <= px <= 1267 and 2379 <= py <= 2747
     # 旧错误坐标 (759,1738) 不得再出现
     assert (px, py) != (759, 1738)
-    # 滑动坐标同样换算物理像素
+    # 滑动坐标同样换算物理像素（真机 hdc swipe 要求 5 个独立参数：x1 y1 x2 y2 时长）
     engine._swipe((315, 1180), (315, 420))
     assert device.inputs and device.inputs[-1][0] == "swipe"
-    parts = [int(v) for v in device.inputs[-1][1].split(",")]
+    parts = [int(v) for v in device.inputs[-1][1:]]
+    assert len(parts) == 5, device.inputs[-1]
     assert abs(parts[0] - 640) <= 2 and abs(parts[1] - 2350) <= 3, parts
     assert abs(parts[3] - 837) <= 3, parts
+    assert parts[4] == 600
     # 设备屏幕尺寸缺失时回退默认 1280×2832
     device2 = _FakeDevice(None)
     engine2 = fcr._DirectEngine(device2)

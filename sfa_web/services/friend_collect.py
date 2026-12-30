@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -31,7 +32,18 @@ DEFAULT_CONFIG = {
     "max_harvest_per_friend": 0,
     "bottom_bar_max_pages": 8,
     "total_friends_observed": 0,
+    # Gate 22A-v3：执行时段（默认深夜窗口 00:30–06:00；always 全天等待窗；manual 仅手动）
+    "schedule_mode": "night_window",
+    "window_start": "00:30",
+    "window_end": "06:00",
 }
+SCHEDULE_MODES = ("night_window", "always", "manual")
+SCHEDULE_MODE_LABELS = {
+    "night_window": "深夜时段",
+    "always": "全天等待窗",
+    "manual": "仅手动触发",
+}
+_WINDOW_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 # Gate 22A-fix4：混合园处理策略（目标占比≥80%才采 / 仅采纯种跳过混种 / 不挑花整园连剪）
 MIXED_GARDEN_STRATEGIES = ("pct80", "pure_only", "all")
 MIXED_GARDEN_LABELS = {
@@ -84,6 +96,65 @@ def _now_iso(now: Any = None) -> tuple[str, str]:
 
 def biz_date(now: Any = None) -> str:
     return _now_iso(now)[0]
+
+
+def _minutes_of_hhmm(text: Any) -> int | None:
+    value = str(text or "").strip()
+    if not _WINDOW_RE.match(value):
+        return None
+    hours, minutes = value.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def in_schedule_window(config: dict[str, Any] | None, *, now: Any = None) -> bool:
+    """Gate 22A-v3：当前是否处于允许自动执行好友采集的时段。
+
+    night_window：按 window_start–window_end（HH:MM，东八区）判定，支持跨午夜
+    （如 23:00–06:00 表示 >=23:00 或 <06:00）；always：始终允许；manual：自动不允许。
+    """
+    cfg = config or {}
+    mode = str(cfg.get("schedule_mode") or "night_window").strip().lower()
+    if mode == "always":
+        return True
+    if mode == "manual":
+        return False
+    if isinstance(now, datetime):
+        dt = now if now.tzinfo is not None else now.replace(tzinfo=GAME_TZ)
+        dt = dt.astimezone(GAME_TZ)
+    elif isinstance(now, int | float) and not isinstance(now, bool):
+        dt = datetime.fromtimestamp(float(now), GAME_TZ)
+    else:
+        dt = datetime.now(GAME_TZ)
+    current = dt.hour * 60 + dt.minute
+    start = _minutes_of_hhmm(cfg.get("window_start") or "00:30")
+    end = _minutes_of_hhmm(cfg.get("window_end") or "06:00")
+    if start is None:
+        start = 30
+    if end is None:
+        end = 360
+    if start == end:
+        return False
+    if start < end:
+        return start <= current < end
+    return current >= start or current < end
+
+
+def schedule_gate(config: dict[str, Any] | None, *, now: Any = None) -> dict[str, Any]:
+    """Gate 22A-v3：自动好友采集时段门禁（返回 allowed / mode / reason / message）。
+
+    message 用于熄屏前/等待窗跳过日志的统一中文提示（night_window 明确给出起止时段）。
+    """
+    cfg = config or {}
+    mode = str(cfg.get("schedule_mode") or "night_window").strip().lower()
+    window = f"{cfg.get('window_start') or '00:30'}–{cfg.get('window_end') or '06:00'}"
+    if mode == "manual":
+        return {"allowed": False, "mode": mode, "reason": "schedule_manual",
+                "message": "当前为仅手动触发模式，自动等待窗不穿插"}
+    if in_schedule_window(cfg, now=now):
+        return {"allowed": True, "mode": mode, "reason": "schedule_ok",
+                "message": ""}
+    return {"allowed": False, "mode": mode, "reason": "outside_window",
+            "message": f"当前不在设定采集时段（{window}）"}
 
 
 def _require_user(user_id: Any) -> int:
@@ -187,6 +258,10 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
     source = dict(DEFAULT_CONFIG)
     if row:
         source.update({
+            # Gate 22A-v3：执行时段（缺列走默认）
+            "schedule_mode": str(row.get("schedule_mode") or "night_window"),
+            "window_start": str(row.get("window_start") or "00:30"),
+            "window_end": str(row.get("window_end") or "06:00"),
             "enabled": bool(int(row.get("enabled") or 0)),
             "daily_cap": int(row.get("daily_cap") or 200),
             "allow_waiting_window": bool(int(row.get("allow_waiting_window") or 0)),
@@ -217,6 +292,14 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
         source["auto_strategy"] = "high_star"
     if source.get("mixed_garden_strategy") not in MIXED_GARDEN_STRATEGIES:
         source["mixed_garden_strategy"] = "pct80"
+    # Gate 22A-v3：执行时段（缺列/脏值走默认深夜黄金窗 00:30–06:00）
+    if source.get("schedule_mode") not in SCHEDULE_MODES:
+        source["schedule_mode"] = "night_window"
+    for key, default in (("window_start", "00:30"), ("window_end", "06:00")):
+        value = str(source.get(key) or "").strip()
+        if not _WINDOW_RE.match(value):
+            value = default
+        source[key] = value
     if not source.get("record_friend_profile"):
         source["share_friend_to_plaza"] = False
     if "updated_at" not in source:
@@ -229,6 +312,10 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
         str(source.get("auto_strategy")), "高星优先")
     source["mixed_garden_strategy_label"] = MIXED_GARDEN_LABELS.get(
         str(source.get("mixed_garden_strategy")), MIXED_GARDEN_LABELS["pct80"])
+    source["schedule_mode_label"] = SCHEDULE_MODE_LABELS.get(
+        str(source.get("schedule_mode")), SCHEDULE_MODE_LABELS["night_window"])
+    source["schedule_window_text"] = (
+        f"{source['window_start']}–{source['window_end']}")
     return source
 
 
@@ -263,7 +350,9 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
                # Gate 22A-fix4：新增高级设置（total_friends_observed 仅 OCR 写入，不可 PATCH）
                "prefer_pure_easy_theme", "mixed_garden_strategy",
                "profile_refresh_days", "profile_build_limit",
-               "max_harvest_per_friend", "bottom_bar_max_pages"}
+               "max_harvest_per_friend", "bottom_bar_max_pages",
+               # Gate 22A-v3：执行时段配置
+               "schedule_mode", "window_start", "window_end"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"不支持的好友采集配置字段：{', '.join(sorted(unknown))}")
@@ -326,6 +415,22 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
         merged["bottom_bar_max_pages"] = _int_range(
             fields["bottom_bar_max_pages"], "底条最多翻页次数",
             BOTTOM_BAR_MAX_PAGES_MIN, BOTTOM_BAR_MAX_PAGES_MAX)
+    # Gate 22A-v3：执行时段（模式 + 起止 HH:MM，支持跨午夜区间）
+    if "schedule_mode" in fields:
+        mode = str(fields["schedule_mode"] or "").strip().lower()
+        if mode not in SCHEDULE_MODES:
+            raise ValueError(f"执行时段模式只能是 {' / '.join(SCHEDULE_MODES)}")
+        merged["schedule_mode"] = mode
+    for key, label in (("window_start", "执行时段开始时间"),
+                       ("window_end", "执行时段结束时间")):
+        if key in fields:
+            value = str(fields[key] or "").strip()
+            if not _WINDOW_RE.match(value):
+                raise ValueError(f"{label}格式必须为 HH:MM（如 00:30）")
+            merged[key] = value
+    if merged.get("schedule_mode") == "night_window" and \
+            str(merged.get("window_start")) == str(merged.get("window_end")):
+        raise ValueError("执行时段起止时间不能相同")
     # 未开启「记录好友信息」时，分享广场必须同步关闭（严格联动）
     if not merged.get("record_friend_profile"):
         merged["share_friend_to_plaza"] = False
@@ -345,7 +450,8 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
         " updated_at=?, mode_type=?, auto_strategy=?, manual_targets_json=?,"
         " record_friend_profile=?, share_friend_to_plaza=?,"
         " prefer_pure_easy_theme=?, mixed_garden_strategy=?, profile_refresh_days=?,"
-        " profile_build_limit=?, max_harvest_per_friend=?, bottom_bar_max_pages=?"
+        " profile_build_limit=?, max_harvest_per_friend=?, bottom_bar_max_pages=?,"
+        " schedule_mode=?, window_start=?, window_end=?"
         " WHERE user_id=?",
         (int(merged["enabled"]), int(merged["daily_cap"]),
          int(merged["allow_waiting_window"]), merged["priority_mode"],
@@ -360,7 +466,10 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
          int(merged.get("profile_refresh_days") or 7),
          int(merged.get("profile_build_limit") or 20),
          int(merged.get("max_harvest_per_friend") or 0),
-         int(merged.get("bottom_bar_max_pages") or 8), uid))
+         int(merged.get("bottom_bar_max_pages") or 8),
+         str(merged.get("schedule_mode") or "night_window"),
+         str(merged.get("window_start") or "00:30"),
+         str(merged.get("window_end") or "06:00"), uid))
     return get_config(uid, now=now, ensure=False)
 
 
@@ -794,6 +903,13 @@ def status(user_id: int, *, now: Any = None) -> dict[str, Any]:
         "today_crop_kinds": int(crop_stats.get("today_crop_kinds") or 0),
         "today_crops": crop_stats.get("today_crops") or [],
         "roster_count": roster_total,
+        # Gate 22A-v3：执行时段状态（自动等待窗是否允许 + 当前时段说明）
+        "schedule_mode": str(config.get("schedule_mode") or "night_window"),
+        "schedule_mode_label": str(config.get("schedule_mode_label") or "深夜时段"),
+        "window_start": str(config.get("window_start") or "00:30"),
+        "window_end": str(config.get("window_end") or "06:00"),
+        "schedule_window_text": str(config.get("schedule_window_text") or "00:30–06:00"),
+        "in_schedule_window": in_schedule_window(config, now=now),
         # Gate 22A-fix4：好友资料库建库进度（前端进度条分母 N 来自好友列表 OCR）
         "total_friends_observed": int(config.get("total_friends_observed") or 0),
         "profile_build_status": _profile_build_status(

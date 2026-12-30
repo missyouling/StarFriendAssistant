@@ -1060,49 +1060,47 @@ class TaskManager:
                                     vision._cold_start_retake = False
                                 except Exception:  # noqa: BLE001
                                     pass
-                                # Gate 22A-fix3：若 OCR 命中启动页文案（鸿蒙星空/加载中/正在加载），
-                                # 先等 3 秒复检，最多 3 次（≤9 秒），不立刻触发复位和 VLM 自愈。
-                                _loading_kws = ("鸿蒙星空", "加载中", "正在加载")
-                                _boot_retries = 0
-                                _last_image = image
-                                while _boot_retries < 3:
+
+                                def _soil_support_count(img):
+                                    """Gate 22A-v3：未加载完的启动页土壤支持为 0（不依赖 OCR 文案）。"""
                                     try:
-                                        ocr_text = runner.ocr_text(_last_image) or ""
+                                        check = soil_probe_for(img)
                                     except Exception:  # noqa: BLE001
-                                        ocr_text = ""
-                                    if any(kw in ocr_text for kw in _loading_kws):
-                                        _boot_retries += 1
-                                        session.log(
-                                            f"冷启动启动页等待（{_boot_retries}/3）："
-                                            f"OCR 命中启动文案，等待 3 秒重截复检…")
-                                        try:
-                                            runner.wait(3.0)
-                                            _retry_img = runner.screenshot()
-                                        except Exception:  # noqa: BLE001
-                                            break
-                                        if _retry_img is not None:
-                                            _last_image = _retry_img
-                                    else:
-                                        break
-                                if _last_image is not image:
-                                    image = _last_image
-                                session.log(
-                                    f"冷启动首帧定位未稳定（确认 0 格/原生定位出屏），等待 "
-                                    f"{grid_guard.COLD_START_SETTLE_SECONDS} 秒重截 1 帧重新定位网格。")
-                                fresh = None
-                                try:
-                                    runner.wait(grid_guard.COLD_START_SETTLE_SECONDS)
-                                    fresh = runner.screenshot()
-                                except Exception as exc:  # noqa: BLE001
-                                    session.log(f"冷启动重截截图失败（忽略）：{type(exc).__name__}: {exc}")
-                                if fresh is not None and fresh is not image:
+                                        return 0
+                                    if not callable(check):
+                                        return 0
+                                    return sum(1 for row in range(6) for col in range(4)
+                                               if check((row, col)))
+
+                                # Gate 22A-v3：冷启动无条件等稳——首帧土壤支持为 0 时，
+                                # 每隔 3 秒重截复检、最多 3 次（≤9 秒），露土后再进入地块检测，
+                                # 绝不对未加载完的启动页调用 VLM 或触发重启。
+                                _boot_retries = 0
+                                while _boot_retries < 3 and _soil_support_count(image) == 0:
+                                    _boot_retries += 1
+                                    session.log(
+                                        f"冷启动首帧土壤支持为 0（启动页未加载完），"
+                                        f"等待 3 秒重截复检（{_boot_retries}/3）…")
+                                    fresh0 = None
                                     try:
-                                        result = raw_detect_daily(fresh, force=True)
-                                        image = fresh
-                                        retry_grid = getattr(vision, "grid", None) or []
-                                        session.log(f"冷启动重截复检完成：确认 {len(retry_grid)} 格。")
+                                        runner.wait(3.0)
+                                        fresh0 = runner.screenshot()
                                     except Exception as exc:  # noqa: BLE001
-                                        session.log(f"冷启动重截复检失败（忽略）：{type(exc).__name__}: {exc}")
+                                        session.log(
+                                            f"冷启动土壤等待重截失败（忽略）：{type(exc).__name__}: {exc}")
+                                    if fresh0 is None:
+                                        break
+                                    image = fresh0
+                                if _boot_retries:
+                                    try:
+                                        result = raw_detect_daily(image, force=True)
+                                        retry_grid = getattr(vision, "grid", None) or []
+                                        session.log(
+                                            f"冷启动等稳复检完成：等待 {_boot_retries} 次后确认 "
+                                            f"{len(retry_grid)} 格。")
+                                    except Exception as exc:  # noqa: BLE001
+                                        session.log(
+                                            f"冷启动等稳复检失败（忽略）：{type(exc).__name__}: {exc}")
                             # 满作物遮挡会让 vision.grid 少于锚点（实测 9 vs 16）。
                             # 收成/播种循环用的是 vision.grid，不补全就会漏掉地块。
                             # Gate 18C-Hotfix：若缺失的锚点格经严格土面复核全部不成立（幽灵锚点/
@@ -1475,6 +1473,7 @@ class TaskManager:
             def service_orders(*, prepare: bool = False, image: Any = None,
                                started: Any = None, recover_foreground: bool = False) -> None:
                 nonlocal orders, orders_error_logged, round_submitted, order_view_fail_streak
+                nonlocal order_bubble_cooldown_until, order_bubble_cooldown_logged
                 manual = session.order_count_requested.is_set()
                 if manual:
                     session.order_count_requested.clear()
@@ -1503,6 +1502,15 @@ class TaskManager:
                             except Exception:  # noqa: BLE001 - 气泡兜底检测失败不影响按时巡检
                                 forced = False
                     if not forced:
+                        return
+                    # Gate 22A-v3：上一轮订单巡检提交 0 条 → 主页绿勾触发冷却 5 分钟，杜绝 25 秒原地开窗
+                    _now_mono = time.monotonic()
+                    if _now_mono < order_bubble_cooldown_until:
+                        if _now_mono - order_bubble_cooldown_logged >= 60.0:
+                            order_bubble_cooldown_logged = _now_mono
+                            session.log(
+                                "花园订单：主页绿勾触发处于 5 分钟冷却内"
+                                f"（约 {int(order_bubble_cooldown_until - _now_mono)} 秒后解除），暂不重复开窗。")
                         return
                     session.log("花园订单：台账记录全部槽位冷却中，但主页气泡显示绿勾可提交，"
                                 "立即触发一次订单巡检与提交。")
@@ -1549,6 +1557,9 @@ class TaskManager:
                             session.log(f"花园订单巡检恢复正常，连续未确认计数清零"
                                         f"（此前 {order_view_fail_streak} 次）。")
                             order_view_fail_streak = 0
+                        if round_submitted <= 0:
+                            # Gate 22A-v3：本轮订单巡检提交数为 0 → 主页绿勾触发进入 5 分钟冷却
+                            order_bubble_cooldown_until = time.monotonic() + 300.0
                         session.log(f"花园订单巡检耗时 {time.monotonic() - order_started:.1f} 秒"
                                     f"（{'重新进园' if reentered else '复用当前帧' if image is not None else '新截图'}）。")
                         return
@@ -1725,6 +1736,9 @@ class TaskManager:
 
             consecutive_recoveries = 0
             blueprint_failures = 0        # Gate 20G：蓝图引擎连续可恢复异常计数
+            # Gate 22A-v3：订单巡检提交 0 条后，对主页气泡绿勾触发施加 5 分钟冷却
+            order_bubble_cooldown_until = 0.0
+            order_bubble_cooldown_logged = 0.0
             wake_reason = "crop"          # crop | order
             woke_star_closed = False
 
@@ -2066,12 +2080,16 @@ class TaskManager:
                             wake_in=float(next_wait),
                             allow_waiting_window=bool(fc_cfg.get("allow_waiting_window")),
                             remaining=fc_remaining)
+                        _fc_sched = friend_collect.schedule_gate(fc_cfg)
                         if fc_cooldown > 0:
                             session.log(
                                 f"[好友采集] 熄屏前跳过：失败退避冷却中，"
                                 f"剩余 {int(fc_cooldown // 60) + 1} 分钟。")
                         elif not fc_cfg.get("enabled"):
                             session.log("[好友采集] 熄屏前跳过：自动好友采集开关已关闭。")
+                        elif not _fc_sched.get("allowed"):
+                            # Gate 22A-v3：非允许时段直接关星空熄屏，0 秒额外耗时，仅 1 行日志
+                            session.log(f"[好友采集] 熄屏前跳过：{_fc_sched.get('message')}")
                         elif pre_decision.get("should_run"):
                             pre_fc_started = time.monotonic()
                             budget = float(pre_decision.get("budget_seconds") or 0.0)
@@ -2202,6 +2220,11 @@ class TaskManager:
                                     # (冷却期间不再自动重试，避免循环浪费日志)
                                 else:
                                     fc_cfg = friend_collect.get_config(session.user_id)
+                                    _fc_sched = friend_collect.schedule_gate(fc_cfg)
+                                    if not _fc_sched.get("allowed"):
+                                        session.log(
+                                            f"[好友采集] 等待窗跳过：{_fc_sched.get('message')}")
+                                        continue
                                     fc_remaining = friend_collect.remaining_for(session.user_id)
                                     remaining_wake = max(0.0, wake_at - time.monotonic())
                                     decision = friend_collect_runner.decide_insertion(

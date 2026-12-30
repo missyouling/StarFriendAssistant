@@ -75,7 +75,7 @@ def test_gate22a_db_v26_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 30
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 31
     tables = {row[0] for row in check.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"friend_collect_config", "friend_collect_daily", "friend_collect_logs"} <= tables
@@ -480,15 +480,24 @@ def _own_garden_frame() -> np.ndarray:
 
 
 def _list_frame(with_scissors: bool = True) -> np.ndarray:
+    """Gate 22A-v3：合成好友列表页（标题模板 + 右侧橙色「拜访」按钮 + 行内 ✂️ 像素）。"""
     frame = _blank((240, 236, 228))
     _paste(frame, _template("list_title"), 40, 160)
     if with_scissors:
         _paste(frame, _template("list_scissors"), 90, 420)
+        # 橙色「拜访」按钮（x 0.78~0.88W, 中心 y=0.5H）与头像右下角橙色 ✂️ 手柄像素
+        h, w = frame.shape[:2]
+        by = int(h * 0.5)
+        cv2.rectangle(frame, (int(w * 0.78), by - 19), (int(w * 0.88), by + 19),
+                      (60, 140, 240), -1)
+        cv2.circle(frame, (int(w * 0.23), by + int(h * 0.011)), 12, (60, 120, 220), -1)
     return frame
 
 
 def _friend_garden_frame() -> np.ndarray:
     frame = _blank((228, 242, 232))
+    # Gate 22A-v3：先铺饱和花色块（粉紫，让纯种判定识别到明确花种色相），再贴剪刀模板
+    cv2.rectangle(frame, (160, 640), (520, 900), (190, 80, 230), -1)
     _paste(frame, _template("large_scissors"), 200, 600)
     _paste(frame, _template("small_scissors"), 380, 700)
     return frame
@@ -502,7 +511,10 @@ def test_gate22a_harvester_engine_full_flow_and_quota(env):
     frames = [_own_garden_frame(), _list_frame(), _friend_garden_frame(),
               _list_frame(), _own_garden_frame()]
     engine = _FakeEngine(frames, ocr={"friend_header_name": "抹嘴",
-                                      "friend_header_star": "星 12"})
+                                      "friend_header_star": "星 12",
+                                      "friend_list_row_name": "抹嘴",
+                                      "friend_list_row_domain": "凝珀星",
+                                      "friend_total": "好友数量(296/500)"})
     config_data = fc.get_config(uid)
     harvester = fh.FriendHarvester(
         engine, engine.runner, uid, config=config_data,
@@ -516,7 +528,8 @@ def test_gate22a_harvester_engine_full_flow_and_quota(env):
     assert result.stop_reason == "max_visits"
     # 点击：好友入口 + 列表剪刀 + 大/小剪刀各一次
     assert len(engine.clicks) >= 4
-    assert engine.back_calls >= 1
+    # Gate 22A-v3：进入好友花园后不再返回列表（改用底部好友条切换），无需 Back
+    assert any("本次巡采结束" in line for line in logs)
     daily = fc.get_daily(uid)
     assert daily["harvested_count"] == 2 and daily["visits_count"] == 1
     data = fc.list_logs(uid)
@@ -535,7 +548,9 @@ def test_gate22a_harvester_respects_daily_quota_cap(env):
     fc.add_harvest(uid, 0)
     frames = [_own_garden_frame(), _list_frame(), _friend_garden_frame(),
               _list_frame(), _own_garden_frame()]
-    engine = _FakeEngine(frames)
+    engine = _FakeEngine(frames, ocr={"friend_header_name": "抹嘴",
+                                      "friend_list_row_name": "抹嘴",
+                                      "friend_list_row_domain": "凝珀星"})
     harvester = fh.FriendHarvester(
         engine, engine.runner, uid, config=fc.get_config(uid),
         service=SimpleNamespace(remaining_for=fc.remaining_for,

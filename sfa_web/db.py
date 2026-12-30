@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -530,7 +530,11 @@ CREATE TABLE IF NOT EXISTS friend_collect_config (
     profile_build_limit     INTEGER NOT NULL DEFAULT 20,
     max_harvest_per_friend  INTEGER NOT NULL DEFAULT 0,
     bottom_bar_max_pages    INTEGER NOT NULL DEFAULT 8,
-    total_friends_observed  INTEGER NOT NULL DEFAULT 0
+    total_friends_observed  INTEGER NOT NULL DEFAULT 0,
+    -- Gate 22A-v3 v31：执行时段（深夜时段/全天等待窗/仅手动）与起止时间
+    schedule_mode           TEXT    NOT NULL DEFAULT 'night_window',
+    window_start            TEXT    NOT NULL DEFAULT '00:30',
+    window_end              TEXT    NOT NULL DEFAULT '06:00'
 );
 -- Gate 22A-v2 v28：个人好友库（按 user_id + star_id 唯一，7 天节流刷新资料）
 CREATE TABLE IF NOT EXISTS user_friend_roster (
@@ -554,6 +558,9 @@ CREATE TABLE IF NOT EXISTS user_friend_roster (
     crop_variety_count INTEGER NOT NULL DEFAULT 0,
     is_pure_garden     INTEGER NOT NULL DEFAULT 0,
     recent_crop_code   TEXT    NOT NULL DEFAULT '',
+    -- Gate 22A-v3 v31：好友列表极速建库（📍星域 + 是否有剪刀，无需进园）
+    star_domain        TEXT    NOT NULL DEFAULT '',
+    has_scissors       INTEGER NOT NULL DEFAULT 0,
     UNIQUE(user_id, star_id)
 );
 CREATE INDEX IF NOT EXISTS ix_user_friend_roster_user
@@ -991,6 +998,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("max_harvest_per_friend", "INTEGER NOT NULL DEFAULT 0"),
         ("bottom_bar_max_pages", "INTEGER NOT NULL DEFAULT 8"),
         ("total_friends_observed", "INTEGER NOT NULL DEFAULT 0"),
+        # Gate 22A-v3 v31：执行时段配置（幂等 ALTER）
+        ("schedule_mode", "TEXT NOT NULL DEFAULT 'night_window'"),
+        ("window_start", "TEXT NOT NULL DEFAULT '00:30'"),
+        ("window_end", "TEXT NOT NULL DEFAULT '06:00'"),
     ):
         if column not in fc_cols:
             conn.execute(f"ALTER TABLE friend_collect_config ADD COLUMN {column} {ddl}")
@@ -1003,6 +1014,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         ("crop_variety_count", "INTEGER NOT NULL DEFAULT 0"),
         ("is_pure_garden", "INTEGER NOT NULL DEFAULT 0"),
         ("recent_crop_code", "TEXT NOT NULL DEFAULT ''"),
+        # Gate 22A-v3 v31：列表极速建库字段（📍星域、列表是否有剪刀）
+        ("star_domain", "TEXT NOT NULL DEFAULT ''"),
+        ("has_scissors", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in fr_cols:
             conn.execute(f"ALTER TABLE user_friend_roster ADD COLUMN {column} {ddl}")

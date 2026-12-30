@@ -10253,6 +10253,67 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   background: var(--accent);
   transition: width .35s ease;
 }
+.collect-profile-phase {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+/* Gate 22A-v3：执行时段精简配置单行卡片（模式下拉 + 起止时间 + 当前状态） */
+.collect-schedule-card {
+  border-radius: var(--r-card);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  padding: 8px 16px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.collect-schedule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.collect-schedule-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--label);
+  white-space: nowrap;
+}
+.collect-schedule-select,
+.collect-schedule-time {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--label);
+  background-color: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-field);
+  outline: none;
+  box-shadow: none;
+  box-sizing: border-box;
+}
+.collect-schedule-select { min-width: 108px; }
+.collect-schedule-range { display: inline-flex; align-items: center; gap: 6px; }
+.collect-schedule-time { width: 64px; text-align: center; }
+.collect-schedule-sep { color: var(--label-tertiary); font-size: 12px; }
+.collect-schedule-select:focus,
+.collect-schedule-time:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+.collect-schedule-state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--label-secondary);
+  white-space: nowrap;
+}
+.collect-schedule-state.is-open { color: var(--accent); }
 .collect-toast {
   position: sticky;
   top: 10px;
@@ -10929,3 +10990,13 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   .collect-head-actions { margin-left: auto; }
 }
 .collect-strategy-grid[hidden] { display: none; }
+
+/* Gate 22A-v3：执行时段输入框/下拉聚焦态最终兜底——单层 1px 强调色细框（无 outline / 光晕） */
+.collect-page .collect-schedule-card .collect-schedule-select:focus,
+.collect-page .collect-schedule-card .collect-schedule-time:focus,
+.collect-page .collect-schedule-card .collect-schedule-select:focus-visible,
+.collect-page .collect-schedule-card .collect-schedule-time:focus-visible {
+  border: 1px solid var(--accent) !important;
+  outline: none !important;
+  box-shadow: none !important;
+}

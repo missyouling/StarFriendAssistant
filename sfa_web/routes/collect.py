@@ -77,7 +77,7 @@ async def collect_config(request: Request, body: CollectConfigPatch) -> JSONResp
     if new_enabled and not old_enabled:
         manager = _tasks(request)
         try:
-            schedule_result = friend_collect_runner.request_start(manager, uid)
+            schedule_result = friend_collect_runner.request_start(manager, uid, auto=True)
         except Exception:  # noqa: BLE001 - 主动调度失败不影响配置保存响应
             schedule_result = None
     return ok(config=config, schedule=schedule_result)

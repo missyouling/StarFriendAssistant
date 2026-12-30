@@ -72,6 +72,7 @@ LIST_TOTAL_BOX_NORM = (0.20, 0.36, 0.80, 0.40)   # 「好友数量(N/500)」
 LIST_ROW_VISIT_X = 0.825                     # 每行右侧橙色「拜访」按钮 x
 FRIEND_AVATAR_BOX_NORM = (0.05, 0.08, 0.42, 0.17)  # 好友花园左上角头像+昵称胶囊
 FRIEND_QUOTA_BOX_NORM = (0.28, 0.79, 0.72, 0.83)   # 「修剪次数：X/200」
+QUOTA_NUMBER_BOX_NORM = (0.555, 0.790, 0.705, 0.818)  # 真机实测：仅数字区「120/200」（避开剪刀图标）
 HOME_BUTTON_ANCHOR = (0.88, 0.765)           # 右下角圆形「回家」按钮
 BOTTOM_BAR_BOX_NORM = (0.0, 0.84, 1.0, 0.99)      # 底部横向好友条
 BIG_SCISSORS_BOX_NORM = (0.33, 0.85, 0.67, 0.95)  # 居中大剪刀按钮框域
@@ -80,6 +81,17 @@ LIST_TOTAL_CAP = 500
 FRIEND_DIAG_DIR = Path("/tmp/sfa_diag")      # 失败截图目录（仅保留最新 1 张）
 FRIEND_LIST_FAIL_IMAGE = "friend_list_fail.png"
 BIG_SCISSORS_RECHECK_EVERY = 6               # 连点大剪刀每 6 次复检一次是否消失
+# Gate 22A-v3：列表极速建库 / 深夜定向采集
+LIST_VISIT_BOX_NORM = (0.66, 0.32, 0.98, 0.97)    # 好友列表右侧橙色「拜访」按钮区
+LIST_ROW_TEXT_BOX_NORM = (0.03, 0.32, 0.68, 0.97)  # 好友列表左侧信息区（昵称/📍星域/✂️）
+LIST_MAX_PAGES = 12                                # 列表极速初筛最多翻页次数
+STAR_DOMAINS_KNOWN = ("织音茧", "凝珀星", "碎晶山", "枕海星", "棉云星")
+# 底条横向好友卡片槽位（Gate 22A-v3 真机实测：卡片中心 x≈0.275/0.505/0.745W，y≈0.91H；
+# 两端 0.06/0.95 落在半露卡片上，中间 0.505 为当前选中好友，用于向左翻页）
+BOTTOM_BAR_CARD_XS = (0.06, 0.275, 0.505, 0.745, 0.95)
+BOTTOM_BAR_CARD_Y = 0.91
+BOTTOM_BAR_SWIPE_START = (0.86, 0.91)
+BOTTOM_BAR_SWIPE_END = (0.14, 0.91)
 
 
 # ================================================================ 跨主题模板匹配
@@ -348,6 +360,56 @@ def parse_friend_total(text: Any) -> int | None:
     if m:
         return max(0, int(m.group(1)))
     return None
+
+
+def extract_star_domain(text: Any) -> str:
+    """从列表行 OCR 文本提取 📍星域（已知高阶星域名优先，回退通用正则）。"""
+    raw = str(text or "")
+    for domain in STAR_DOMAINS_KNOWN:
+        if domain in raw:
+            return domain
+    # Gate 22A-v3：真机 OCR 常把「茧/星」误读为形近字，按前缀模糊归位已知高阶星域
+    fuzzy = {"织音": "织音茧", "凝珀": "凝珀星", "碎晶": "碎晶山",
+             "枕海": "枕海星", "棉云": "棉云星"}
+    for prefix, canonical in fuzzy.items():
+        if prefix in raw:
+            return canonical
+    m = re.search(r"(?:📍|定位|星域)[^\u4e00-\u9fa5]{0,2}([\u4e00-\u9fa5]{1,4}(?:星|茧|山|海|云))", raw)
+    if m:
+        return m.group(1)
+    m = re.search(r"([\u4e00-\u9fa5]{2,4}(?:星|茧|山))", raw)
+    return m.group(1) if m else ""
+
+
+def parse_list_row_text(text: Any) -> dict[str, Any]:
+    """解析好友列表单行 OCR：真实昵称 + 📍星域 + 是否有剪刀（纯函数，便于单测）。"""
+    raw = str(text or "")
+    domain = extract_star_domain(raw)
+    has_scissors = any(mark in raw for mark in ("✂", "剪刀", "修剪"))
+    lines = [line.strip() for line in re.split(r"[\r\n]+", raw) if line.strip()]
+    nickname = ""
+    noise = ("拜访", "好友", "剪刀", "修剪", "📍", "星域")
+    for line in lines:
+        cleaned = re.sub(r"[^\u4e00-\u9fa5A-Za-z0-9_·]", "", line).strip()
+        if not cleaned or len(cleaned) < 2:
+            continue
+        if any(word in cleaned for word in noise):
+            continue
+        if domain and cleaned == domain:
+            continue
+        if re.fullmatch(r"\d+", cleaned):
+            continue
+        nickname = cleaned[:24]
+        break
+    return {"nickname": nickname, "domain": domain, "has_scissors": has_scissors}
+
+
+def domain_rank(domain: str) -> int:
+    """星域优先级：已知高阶星域按声明顺序 0..N-1，未识别星域靠后。"""
+    value = str(domain or "").strip()
+    if value in STAR_DOMAINS_KNOWN:
+        return STAR_DOMAINS_KNOWN.index(value)
+    return len(STAR_DOMAINS_KNOWN)
 
 
 def parse_prune_quota(text: Any) -> tuple[int, int] | None:
@@ -727,6 +789,8 @@ class FriendHarvester:
         self._last_garden_theme = ""
         self._last_purity: dict[str, Any] = {}
         self._build_mode = "idle"      # idle / full / incremental
+        # Gate 22A-v3：保留原始分辨率帧供 OCR（630 参考帧仅用于模板/几何）
+        self._last_source_frame: np.ndarray | None = None
 
     # ------------------------------------------------------------ 基础接口
     def say(self, text: str) -> None:
@@ -766,6 +830,7 @@ class FriendHarvester:
             if rgb.ndim == 2:
                 rgb = cv2.cvtColor(rgb, cv2.COLOR_GRAY2RGB)
             frame = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        self._last_source_frame = frame.copy()
         if (frame.shape[1], frame.shape[0]) != FRIEND_SIZE:
             frame = cv2.resize(frame, FRIEND_SIZE, interpolation=cv2.INTER_AREA)
         self._last_frame = frame
@@ -866,26 +931,90 @@ class FriendHarvester:
                 size = self._device_screen_size()
                 p1 = map_point((315, 1180), FRIEND_SIZE, size)
                 p2 = map_point((315, 420), FRIEND_SIZE, size)
-                sender("swipe", "%d,%d,%d,%d,%d" % (
-                    p1[0], p1[1], p2[0], p2[1],
-                    int(max(120, int(self.config.get("scroll_speed") or 600)))))
+                sender("swipe", str(p1[0]), str(p1[1]), str(p2[0]), str(p2[1]),
+                       str(int(max(120, int(self.config.get("scroll_speed") or 600)))))
                 return True
             except Exception:  # noqa: BLE001
                 return False
         return False
 
+    def _crop_ref(self, frame: np.ndarray,
+                  box: tuple[int, int, int, int]) -> np.ndarray:
+        """按 630×1422 参考系裁剪框裁剪；非参考尺寸帧按比例映射。"""
+        left, top, right, bottom = box
+        fh, fw = frame.shape[:2]
+        if fw != FRIEND_SIZE[0] or fh != FRIEND_SIZE[1]:
+            sx, sy = fw / float(FRIEND_SIZE[0]), fh / float(FRIEND_SIZE[1])
+            left = int(round(left * sx))
+            top = int(round(top * sy))
+            right = int(round(right * sx))
+            bottom = int(round(bottom * sy))
+        return frame[max(0, top):max(0, bottom), max(0, left):max(0, right)]
+
     def _ocr(self, frame: np.ndarray, box: tuple[int, int, int, int], name: str,
-             lang: str = "chi_sim+eng") -> str:
-        device = getattr(self.runner, "device", None)
+             lang: str = "chi_sim+eng", *, preprocess: str = "") -> str:
+        device = getattr(self.runner, "device", None) or self.runner
         recognize = getattr(device, "recognize", None)
         if not callable(recognize):
             return ""
-        left, top, right, bottom = box
-        crop = frame[max(0, top):max(0, bottom), max(0, left):max(0, right)]
+        crop = self._crop_ref(frame, box)
         if crop.size == 0:
             return ""
         rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        if preprocess in ("bw175", "bw205"):
+            # 真机实测：橙色星域文字在米色卡片上，固定灰度阈值二值化后 4× 近邻放大更易识别
+            thr = 175 if preprocess == "bw175" else 205
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            bw = np.where(gray < thr, 0, 255).astype("uint8")
+            rgb = cv2.resize(bw, None, fx=4, fy=4, interpolation=cv2.INTER_NEAREST)
+            rgb = cv2.cvtColor(rgb, cv2.COLOR_GRAY2RGB)
+        elif preprocess == "clahe":
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
+            rgb = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            rgb = cv2.cvtColor(rgb, cv2.COLOR_GRAY2RGB)
+        else:
+            # Gate 22A-v3 真机实测：630 参考帧裁剪 + 3× 放大比直接 OCR 高清原帧更稳（小字清晰）
+            scale = 3 if crop.shape[0] < 120 else 2
+            rgb = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         image = Image.fromarray(rgb)
+        try:
+            return str(recognize(image, name, lang, "7") or "")
+        except TypeError:
+            try:
+                return str(recognize(image, name, lang, "7", whitelist=None) or "")
+            except Exception:  # noqa: BLE001
+                return ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _ocr_star_domain(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                         name: str) -> str:
+        """📍星域专用 OCR：多预处理变体依次尝试，命中已知星域即返回（真机实测更稳）。"""
+        last = ""
+        for idx, variant in enumerate(("", "bw175", "bw205", "clahe")):
+            raw = self._ocr(frame, box, f"{name}{idx}", preprocess=variant)
+            if raw.strip():
+                last = raw
+            if extract_star_domain(raw):
+                return raw
+        return last
+
+    def _ocr_quota_number(self, frame: np.ndarray, box: tuple[int, int, int, int],
+                          name: str, lang: str = "chi_sim+eng") -> str:
+        """Gate 22A-v3：修剪次数数字专用 OCR（真机实测：白字灰度>185 固定阈值掩码
+        → 黑字白底 3× 近邻放大，对 04/card 等不同背景帧均能稳定读出 120/200）。"""
+        device = getattr(self.runner, "device", None) or self.runner
+        recognize = getattr(device, "recognize", None)
+        if not callable(recognize):
+            return ""
+        crop = self._crop_ref(frame, box)
+        if crop.size == 0:
+            return ""
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        mask = np.where(gray > 185, 0, 255).astype("uint8")
+        up = cv2.resize(mask, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
+        image = Image.fromarray(up).convert("RGB")
         try:
             return str(recognize(image, name, lang, "7") or "")
         except TypeError:
@@ -930,10 +1059,11 @@ class FriendHarvester:
         return hit if hit.get("ok") else None
 
     def _is_list(self, frame: np.ndarray) -> bool:
-        if self._find(frame, "list_title", LIST_TITLE_REGION):
-            return True
-        # Gate 22A-fix4：实机「好友列表」标题区（0.25W~0.75W × 0.23H~0.29H）常规 + 白字掩码 OCR
+        # Gate 22A-v3：真机实测「好友列表」标题模板在 y≈0.26H 居中；旧区域 y<0.17H 已不准
         title_box = _px_box(LIST_TITLE_BOX_NORM)
+        for box in (title_box, LIST_TITLE_REGION):
+            if self._find(frame, "list_title", box):
+                return True
         for box in (LIST_TITLE_REGION, title_box):
             text = self._ocr(frame, box, "friend_list_title")
             if any(k in text for k in FRIEND_LIST_OCR_KEYWORDS):
@@ -1016,13 +1146,25 @@ class FriendHarvester:
             pass
 
     def _read_prune_quota(self, frame: np.ndarray) -> tuple[int, int] | None:
-        """OCR 读取「修剪次数：X/200」，返回 (X, 200) 或 None。"""
+        """OCR 读取「修剪次数：X/200」，返回 (X, 200) 或 None。
+
+        Gate 22A-v3 真机实测：整条文案中夹着剪刀图标，直接 OCR 易把 120 读成 20/420；
+        先用数字专用框白字掩码（>185）识别并清洗非数字字符，失败再回退整条文案
+        彩色 / 白字掩码 OCR。
+        """
+        box_num = _px_box(QUOTA_NUMBER_BOX_NORM)
+        cleaned = re.sub(r"[^0-9/]", "",
+                         self._ocr_quota_number(frame, box_num, "friend_prune_number"))
+        parsed = parse_prune_quota(cleaned)
+        if parsed is not None:
+            return parsed
         box = _px_box(FRIEND_QUOTA_BOX_NORM)
-        parsed = parse_prune_quota(self._ocr(frame, box, "friend_prune_quota"))
-        if parsed is None:
-            parsed = parse_prune_quota(
-                self._ocr_white_mask(frame, box, "friend_prune_quota_mask"))
-        return parsed
+        cleaned = re.sub(r"[^0-9/]", "", self._ocr(frame, box, "friend_prune_quota"))
+        parsed = parse_prune_quota(cleaned)
+        if parsed is not None:
+            return parsed
+        return parse_prune_quota(re.sub(
+            r"[^0-9/]", "", self._ocr_white_mask(frame, box, "friend_prune_quota_mask")))
 
     def _calibrate_quota_delta(self, before: tuple[int, int] | None,
                                after: tuple[int, int] | None) -> int | None:
@@ -1046,8 +1188,7 @@ class FriendHarvester:
     def _ocr_white_mask(self, frame: np.ndarray, box: tuple[int, int, int, int],
                         name: str) -> str:
         """复用背包白字高光掩码（黑字白底 3×）做 OCR，返回识别文本。"""
-        left, top, right, bottom = box
-        crop = frame[max(0, top):max(0, bottom), max(0, left):max(0, right)]
+        crop = self._crop_ref(frame, box)
         if crop.size == 0:
             return ""
         try:
@@ -1056,7 +1197,7 @@ class FriendHarvester:
                 Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)), scale=3)
         except Exception:  # noqa: BLE001 - 掩码生成失败按未命中处理
             return ""
-        device = getattr(self.runner, "device", None)
+        device = getattr(self.runner, "device", None) or self.runner
         recognize = getattr(device, "recognize", None)
         if not callable(recognize):
             return ""
@@ -1205,6 +1346,35 @@ class FriendHarvester:
         device = getattr(self.runner, "device", None) or self.runner
         return callable(getattr(device, "recognize", None))
 
+    def _rank_list_candidates(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Gate 22A-v3 阶段 B 定向排序：高阶星域 & 高星花种 > 纯种整园 > 标准主题，
+        白雪/混种降权；仅保留可见「拜访」按钮且带 ✂️ 的候选行。"""
+        self._load_roster_traits()
+        scored: list[tuple[int, int, dict[str, Any]]] = []
+        for index, row in enumerate(rows):
+            if not row.get("visit_center") or not row.get("has_scissors"):
+                continue
+            nickname = str(row.get("nickname") or "")
+            domain = str(row.get("domain") or "")
+            traits = self._roster_traits.get(nickname) or {}
+            score = domain_rank(domain) * 100
+            if traits:
+                if traits.get("is_pure_garden"):
+                    score -= 15
+                elif "is_pure_garden" in traits:
+                    score += 10
+                theme = str(traits.get("garden_theme") or "")
+                if theme == "standard":
+                    score -= 5
+                elif theme == "snow":
+                    score += 20
+                star_level = traits.get("star_level")
+                if star_level is not None:
+                    score -= min(5, max(0, int(star_level)))
+            scored.append((score, index, row))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return [row for _, _, row in scored]
+
     def _order_list_targets(self, targets: list[dict[str, Any]],
                             frame: np.ndarray) -> list[dict[str, Any]]:
         """高星优先：按好友行 OCR / 个人好友库星级降序排列，其余策略保持列表原序。"""
@@ -1248,12 +1418,14 @@ class FriendHarvester:
                 _frame_to_pil(frame))
             if not fields:
                 self.say(f"[好友采集] 「{friend_name}」资料卡未识别，跳过记录（不影响采花）。")
-                return self._screenshot() or frame
+                shot = self._screenshot()
+                return shot if shot is not None else frame
             star_id = str(fields.get("star_id") or "").strip()
             if star_id and not friend_roster.profile_capture_due(
                     self.user_id, star_id=star_id,
                     refresh_days=self.profile_refresh_days):
-                return self._screenshot() or frame
+                shot = self._screenshot()
+                return shot if shot is not None else frame
             saved = friend_roster.save_friend_profile(
                 self.user_id, fields, share_to_plaza=self.share_friend_to_plaza,
                 star_level=friends_star)
@@ -1263,7 +1435,8 @@ class FriendHarvester:
                 extra = "，已分享到好友广场" if saved.get("shared_to_plaza") else ""
                 self.say(f"[好友采集] 已记录好友「{saved.get('nickname') or friend_name}」"
                          f"资料（ID {saved['star_id']}{extra}）。")
-            return self._screenshot() or frame
+            shot = self._screenshot()
+            return shot if shot is not None else frame
         except Exception as exc:  # noqa: BLE001 - 资料记录失败不影响采花
             self.say(f"[好友采集] 好友资料记录失败（忽略）：{type(exc).__name__}: {exc}")
             return frame
@@ -1317,6 +1490,26 @@ class FriendHarvester:
                 break
             self.say(f"[好友采集] 鸿蒙星空启动页加载中（{splash_try + 1}/3），等待 3 秒复检…")
             self._wait(3.0)
+            frame = self._screenshot()
+            if frame is not None:
+                locate = self.locate_friend_entry(frame)
+        # Gate 22A-v3：若停在残留好友列表弹窗/好友花园（上次巡采被中断），先安全退回自家花园
+        for recover_try in range(3):
+            if locate["found"] or frame is None:
+                break
+            if self._is_list(frame):
+                self.say("[好友采集] 检测到残留好友列表弹窗，先点击右上角 × 关闭并复查。")
+                self._click(_px_point((LIST_CLOSE_ANCHOR[0], LIST_CLOSE_ANCHOR[1])))
+            elif self._read_prune_quota(frame) is not None:
+                self.say("[好友采集] 检测到残留好友花园，先返回并按「回家」按钮回自己花园。")
+                self._back()
+                self._wait(0.7)
+                self._click(_px_point(HOME_BUTTON_ANCHOR))
+            else:
+                self.say("[好友采集] 未在自己花园，发送系统返回键并复查"
+                         f"（{recover_try + 1}/3）。")
+                self._back()
+            self._wait(0.9)
             frame = self._screenshot()
             if frame is not None:
                 locate = self.locate_friend_entry(frame)
@@ -1390,19 +1583,23 @@ class FriendHarvester:
         if self.record_friend_profile:
             self._load_roster_traits()
             roster_total = len(self._roster_traits)
-            if roster_total == 0:
-                self._build_mode = "full"
-                self.say(f"[好友采集] 进入首次全量建库模式（好友总数 {self.total_friends_observed}"
-                         f"，本地已建库 {roster_total}，单次上限 {self.profile_build_limit} 人）。")
-            elif self.total_friends_observed > roster_total:
-                self._build_mode = "incremental"
-                self.say(f"[好友采集] 检测到增量建库需求（好友总数 {self.total_friends_observed}"
-                         f" > 本地已建库 {roster_total}）。")
+            build_needed = roster_total == 0 or (
+                self.total_friends_observed > roster_total)
+            if build_needed:
+                self._build_mode = "full" if roster_total == 0 else "incremental"
+                self.say(
+                    f"[好友采集] 进入{'首次全量' if roster_total == 0 else '增量'}列表建库模式"
+                    f"（好友总数 {self.total_friends_observed}，本地已建库 {roster_total}，"
+                    f"深度补全上限 {self.profile_build_limit} 人）；建库阶段不剪 1 朵花。")
+                self._list_build_phase(list_frame, mode=self._build_mode)
+                self._return_own_garden()
+                return HarvestResult(0, 0, "roster_built", {}, list(self.logs))
 
         max_visits = max(1, int(self.config.get("max_visits_per_run") or 15))
-        scroll_empty_count = 0
         stop_reason = "completed"
         current = list_frame
+        list_pages = 0
+        target: dict[str, Any] | None = None
         while True:
             if self._stopped():
                 stop_reason = "stopped"
@@ -1419,55 +1616,52 @@ class FriendHarvester:
             if self.mode_type == "manual" and self._manual_remaining_total() <= 0:
                 stop_reason = "targets_met"
                 break
-            scissors_list = find_instances(
-                current, self._template("list_scissors"), region=LIST_SCISSORS_REGION,
-                threshold=0.78, max_count=6)
-            if not scissors_list:
-                if scroll_empty_count >= 2 or not self._swipe_list():
-                    stop_reason = "list_end"
-                    break
-                scroll_empty_count += 1
-                self._wait(0.6)
-                next_frame = self._screenshot()
-                if next_frame is None:
-                    stop_reason = "no_frame"
-                    break
-                current = next_frame
-                continue
-            scroll_empty_count = 0
-            scissors_list = self._order_list_targets(scissors_list, current)
-            target = scissors_list[0]
-            if not self._visit_friend(target):
+            # Gate 22A-v3 阶段 B：列表行 OCR（昵称+星域+✂️）+ 策略排序选首位目标
+            rows = self._scan_list_rows(current)
+            candidates = self._rank_list_candidates(rows)
+            if candidates:
+                target = candidates[0]
+                break
+            if list_pages >= LIST_MAX_PAGES or not self._swipe_list():
+                stop_reason = "list_end"
+                break
+            list_pages += 1
+            self._wait(0.6)
+            next_frame = self._screenshot()
+            if next_frame is None:
                 stop_reason = "no_frame"
                 break
-            visit_harvested = self._visit_harvested
-            if visit_harvested > 0:
-                self.harvested += visit_harvested
-            self.visits += 1
-            self._emit_progress()
-            if self._stopped():
-                stop_reason = "stopped"
+            try:
+                delta = self._frame_delta(next_frame, current)
+            except Exception:  # noqa: BLE001
+                delta = 0.0
+            current = next_frame
+            if delta < 2.0 and not self._rank_list_candidates(self._scan_list_rows(current)):
+                stop_reason = "list_end"
                 break
-            if self._remaining_quota() <= 0:
-                stop_reason = "daily_limit"
-                break
-            if self._near_deadline():
-                stop_reason = "near_wake"
-                break
-            if self._last_list_frame is not None:
-                current = self._last_list_frame
+        if target is not None:
+            # Gate 22A-v3：进入首位目标好友花园后，改用园内底部横向好友条逐张切换
+            # 并向左翻页（不再返回列表逐人进出，彻底修复 2 人即 list_end 退出）
+            if not self._visit_friend(target, return_to_list=False):
+                stop_reason = "no_frame"
             else:
-                fresh = self._screenshot()
-                if fresh is None:
-                    stop_reason = "no_frame"
-                    break
-                current = fresh
-            if not self._is_list(current):
-                fresh = self._screenshot()
-                if fresh is None:
-                    stop_reason = "no_frame"
-                    break
-                current = fresh
+                visit_harvested = self._visit_harvested
+                if visit_harvested > 0:
+                    self.harvested += visit_harvested
+                self.visits += 1
+                self._emit_progress()
+                if self._can_continue_harvest(max_visits):
+                    self._bottom_bar_walk(max_visits)
+                if self._stopped():
+                    stop_reason = "stopped"
+                elif self._remaining_quota() <= 0:
+                    stop_reason = "daily_limit"
+                elif self._near_deadline():
+                    stop_reason = "near_wake"
+                elif self.visits >= max_visits:
+                    stop_reason = "max_visits"
+                else:
+                    stop_reason = "bottom_bar_end"
 
         self._return_own_garden()
         if stop_reason == "completed" and self._remaining_quota() <= 0:
@@ -1523,6 +1717,12 @@ class FriendHarvester:
                     break
                 if button is None:
                     break
+        # Gate 22A-v3：循环结束补拍一帧最新画面（大剪刀消失/底条恢复 + 最新修剪次数），
+        # 避免用第 6 次复检时的旧帧读取修剪次数导致差值校准偏小
+        if gained > 0:
+            final_probe = self._screenshot()
+            if final_probe is not None:
+                last_frame = final_probe
         return gained, last_frame
 
     def _update_roster_traits(self, friend_name: str, garden_theme: str,
@@ -1542,8 +1742,259 @@ class FriendHarvester:
         except Exception as exc:  # noqa: BLE001
             self.say(f"[好友采集] 好友地块画像写入失败（忽略）：{type(exc).__name__}: {exc}")
 
-    def _visit_friend(self, list_target: dict[str, Any]) -> bool:
-        """进入好友花园采集并写入流水；返回 False 表示截图失败。"""
+    def _find_list_visit_buttons(self, frame: np.ndarray) -> list[tuple[int, int]]:
+        """Gate 22A-v3：用橙色「拜访」按钮定位好友列表每一行（630×1422 参考系）。
+
+        真机实测：拜访按钮在 x≈0.74~0.91W、y≈0.34~0.90H，宽 0.176W / 高 0.027H；
+        底部「邀请好友 / 添加好友」按钮面积更大且 y>0.90H，必须排除。
+        """
+        try:
+            height, width = frame.shape[:2]
+            y0, y1 = int(height * 0.34), int(height * 0.90)
+            x0, x1 = int(width * 0.70), int(width * 0.96)
+            region = frame[y0:y1, x0:x1]
+            if region.size == 0:
+                return []
+            hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+            mask = (((hsv[:, :, 0] >= 6) & (hsv[:, :, 0] <= 28)
+                     & (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 140)).astype("uint8") * 255)
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            min_area = (width * 0.03) * (height * 0.012)
+            points: list[tuple[int, int]] = []
+            for contour in contours:
+                if cv2.contourArea(contour) < min_area:
+                    continue
+                bx, by, bw, bh = cv2.boundingRect(contour)
+                if bw > width * 0.24 or bh > height * 0.06:
+                    continue
+                points.append((x0 + bx + bw // 2, y0 + by + bh // 2))
+            points.sort(key=lambda item: (item[1], item[0]))
+            merged: list[tuple[int, int]] = []
+            for point in points:
+                if merged and abs(point[1] - merged[-1][1]) < 30:
+                    continue
+                merged.append(point)
+            return merged
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _list_scissors_present(self, frame: np.ndarray, by: int) -> bool:
+        """列表行头像右下角 ✂️ 图标像素检测（真机行布局：x 0.19~0.28W, y by-0.004H~by+0.026H）。"""
+        try:
+            height, width = frame.shape[:2]
+            x1 = max(0, int(width * 0.19))
+            x2 = min(width, int(width * 0.28))
+            y1 = max(0, by - int(height * 0.004))
+            y2 = min(height, by + int(height * 0.026))
+            crop = frame[y1:y2, x1:x2]
+            if crop.size == 0:
+                return False
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            orange = int(((hsv[:, :, 0] <= 24) & (hsv[:, :, 1] >= 60)
+                          & (hsv[:, :, 2] >= 120)).sum())
+            return orange >= 40
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _scan_list_rows(self, frame: np.ndarray) -> list[dict[str, Any]]:
+        """Gate 22A-v3：纯列表 OCR 解析每行「真实昵称 + 📍星域 + ✂️ 状态」。
+
+        真机实测（630×1422 参考系，by=拜访按钮中心）：
+          昵称 x 0.20~0.62W, y by-0.034H~by-0.006H
+          星域 x 0.72~0.97W, y by-0.044H~by-0.014H（📍图标右侧）
+          ✂️  x 0.19~0.28W, y by-0.004H~by+0.026H（橙色手柄像素检测）
+        """
+        rows: list[dict[str, Any]] = []
+        height, width = FRIEND_SIZE[1], FRIEND_SIZE[0]
+        for bx, by in self._find_list_visit_buttons(frame):
+            name_box = (int(width * 0.20), max(0, by - int(height * 0.034)),
+                        int(width * 0.62), max(0, by - int(height * 0.006)))
+            domain_box = (int(width * 0.72), max(0, by - int(height * 0.044)),
+                          int(width * 0.97), max(0, by - int(height * 0.014)))
+            name_text = self._ocr(frame, name_box, "friend_list_row_name")
+            domain_text = self._ocr_star_domain(frame, domain_box, "friend_list_row_domain")
+            parsed = parse_list_row_text(f"{name_text}\n{domain_text}")
+            parsed["domain"] = extract_star_domain(domain_text) or parsed["domain"]
+            parsed["has_scissors"] = bool(parsed["has_scissors"]
+                                          or self._list_scissors_present(frame, by))
+            parsed["visit_center"] = (bx, by)
+            parsed["center"] = (bx, by)
+            parsed["text"] = f"{name_text.strip()[:40]}|{domain_text.strip()[:40]}"
+            if not parsed["nickname"] and not parsed["domain"]:
+                continue
+            rows.append(parsed)
+        if not rows:
+            text = self._ocr(frame, _px_box(LIST_ROW_TEXT_BOX_NORM), "friend_list_rows_all")
+            for line in str(text or "").splitlines():
+                parsed = parse_list_row_text(line)
+                if parsed["nickname"] or parsed["domain"]:
+                    parsed["visit_center"] = None
+                    rows.append(parsed)
+        return rows
+
+    def _enter_and_profile_row(self, list_frame: np.ndarray,
+                               row: dict[str, Any]) -> np.ndarray | None:
+        """建库阶段：进园点左上角头像补全资料，然后返回好友列表（不剪花）。"""
+        center = row.get("visit_center")
+        if not center:
+            return list_frame
+        self._click(center)
+        self._wait(0.8)
+        frame = self._screenshot()
+        if frame is None:
+            return list_frame
+        self._maybe_capture_profile(frame, str(row.get("nickname") or ""), None)
+        after = self._back_to_list_via_ui(frame)
+        return after if after is not None else list_frame
+
+    def _list_build_phase(self, list_frame: np.ndarray, mode: str = "full") -> int:
+        """阶段 A：列表极速全量/增量建库（建库期 0 朵配额消耗）。返回建库后资料库人数。"""
+        from ..services import friend_roster
+
+        pages = 0
+        current = list_frame
+        profiled_names: set[str] = set()
+        while pages < LIST_MAX_PAGES:
+            if self._stopped() or self._near_deadline():
+                break
+            rows = self._scan_list_rows(current)
+            for row in rows:
+                nick = str(row.get("nickname") or "").strip()
+                if not nick:
+                    continue
+                friend_roster.upsert_list_entry(
+                    self.user_id, nick, str(row.get("domain") or ""),
+                    bool(row.get("has_scissors", True)))
+                if (self.record_friend_profile
+                        and self._profiles_captured_this_run < self.profile_build_limit
+                        and nick not in profiled_names
+                        and row.get("visit_center")
+                        and friend_roster.profile_capture_due(
+                            self.user_id, nickname=nick,
+                            refresh_days=self.profile_refresh_days)):
+                    profiled_names.add(nick)
+                    updated = self._enter_and_profile_row(current, row)
+                    if updated is not None:
+                        current = updated
+            pages += 1
+            if pages >= LIST_MAX_PAGES or self._stopped() or self._near_deadline():
+                break
+            before = current
+            if not self._swipe_list():
+                break
+            self._wait(0.8)
+            nxt = self._screenshot()
+            if nxt is None:
+                break
+            try:
+                delta = self._frame_delta(nxt, before)
+            except Exception:  # noqa: BLE001
+                delta = 99.0
+            if delta < 2.0:
+                break
+            current = nxt
+        self._roster_traits = {}
+        self._load_roster_traits()
+        try:
+            total_roster = friend_roster.roster_count(self.user_id)
+        except Exception:  # noqa: BLE001
+            total_roster = len(self._roster_traits)
+        self.say(f"[好友采集] 列表建库完成（{mode}）：资料库 {total_roster} 人 / 好友总数 "
+                 f"{self.total_friends_observed}，深度补全资料 "
+                 f"{self._profiles_captured_this_run} 人，建库阶段消耗 0 朵配额。")
+        return total_roster
+
+    def _swipe_bottom_bar(self) -> bool:
+        """在好友花园底部横向好友条向左滑动翻页。"""
+        swiper = getattr(self.engine, "_swipe", None)
+        start, end = _px_point(BOTTOM_BAR_SWIPE_START), _px_point(BOTTOM_BAR_SWIPE_END)
+        if callable(swiper):
+            try:
+                swiper(start, end)
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        device = getattr(self.runner, "device", None)
+        sender = getattr(device, "_input", None)
+        if callable(sender):
+            try:
+                from .page_positions import map_point
+
+                size = self._device_screen_size()
+                p1 = map_point(start, FRIEND_SIZE, size)
+                p2 = map_point(end, FRIEND_SIZE, size)
+                sender("swipe", str(p1[0]), str(p1[1]), str(p2[0]), str(p2[1]),
+                       str(int(max(120, int(self.config.get("scroll_speed") or 600)))))
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def _can_continue_harvest(self, max_visits: int) -> bool:
+        if self._stopped() or self._near_deadline():
+            return False
+        if self._remaining_quota() <= 0:
+            return False
+        if self.visits >= max_visits:
+            return False
+        if self.mode_type == "manual" and self._manual_remaining_total() <= 0:
+            return False
+        return True
+
+    def _bottom_bar_walk(self, max_visits: int) -> None:
+        """阶段 B：在好友花园内用底部横向好友卡片条逐张切换（带✂️才采）并向左翻页。"""
+        pages = 0
+        while self._can_continue_harvest(max_visits) and pages < self.bottom_bar_max_pages:
+            for nx in BOTTOM_BAR_CARD_XS:
+                if not self._can_continue_harvest(max_visits):
+                    break
+                slot = _px_point((nx, BOTTOM_BAR_CARD_Y))
+                before = self._screenshot()
+                self._click(slot)
+                self._wait(0.8)
+                frame = self._screenshot()
+                if frame is None:
+                    continue
+                if self._is_own_garden(frame):
+                    continue
+                if before is not None:
+                    try:
+                        if self._frame_delta(frame, before) < 3.0:
+                            continue
+                    except Exception:  # noqa: BLE001
+                        pass
+                friend_name = parse_friend_name(
+                    self._ocr(frame, (20, 95, 300, 230), "friend_bar_name")) or parse_friend_name(
+                    self._ocr_white_mask(frame, (20, 95, 300, 230), "friend_bar_name_mask")) or ""
+                if not friend_name:
+                    friend_name = f"好友{self.visits + 1}"
+                if not self._analyze_garden(frame, friend_name, None, self.clock(),
+                                            return_to_list=False):
+                    continue
+                if self._visit_harvested > 0:
+                    self.harvested += self._visit_harvested
+                self.visits += 1
+                self._emit_progress()
+            if not self._can_continue_harvest(max_visits):
+                break
+            before = self._screenshot()
+            if not self._swipe_bottom_bar():
+                break
+            self._wait(0.7)
+            after = self._screenshot()
+            if after is None:
+                break
+            if before is not None:
+                try:
+                    if self._frame_delta(after, before) < 2.0:
+                        break
+                except Exception:  # noqa: BLE001
+                    break
+            pages += 1
+
+    def _visit_friend(self, list_target: dict[str, Any], *,
+                      return_to_list: bool = True) -> bool:
+        """进入好友花园分析并采集；返回 False 表示截图失败。"""
         self._last_list_frame = None
         self._visit_harvested = 0
         self._last_captured_star_id = ""
@@ -1554,9 +2005,17 @@ class FriendHarvester:
         if frame is None:
             return False
         friend_name = parse_friend_name(self._ocr(frame, (20, 130, 320, 260),
-                                                  "friend_header_name")) or f"好友{self.visits + 1}"
+                                                  "friend_header_name")) or parse_friend_name(
+            self._ocr_white_mask(frame, (20, 130, 320, 260), "friend_header_name_mask")
+        ) or f"好友{self.visits + 1}"
         friends_star = parse_friend_star(self._ocr(frame, (20, 180, 320, 280),
                                                    "friend_header_star"))
+        return self._analyze_garden(frame, friend_name, friends_star, started,
+                                    return_to_list=return_to_list)
+
+    def _analyze_garden(self, frame: np.ndarray, friend_name: str,
+                        friends_star: int | None, started: float, *,
+                        return_to_list: bool = True) -> bool:
         # Gate 22A-fix4：入园先读「修剪次数：X/200」基线（采集前后差值校准真实配额）
         quota_before = self._read_prune_quota(frame)
         # Gate 22A-fix4：地块主题判定（标准土色 / 白雪 / 其他）
@@ -1581,8 +2040,9 @@ class FriendHarvester:
             hits.append(hit)
         # Gate 22A-fix4：纯种/混种画像 + 混合园处理策略（仅自动模式启用优先开关时生效）
         purity = evaluate_frame_purity(frame, hits)
-        if int(purity.get("crop_variety_count") or 0) == 0:
-            purity = {"crop_variety_count": 0, "major_ratio": 1.0, "is_pure_garden": True}
+        unknown_crop = int(purity.get("crop_variety_count") or 0) == 0
+        if unknown_crop:
+            purity = {"crop_variety_count": 0, "major_ratio": 0.0, "is_pure_garden": False}
         self._last_purity = purity
         harvest_blocked_reason = ""
         if (self.prefer_pure_easy_theme and targets and self.mode_type == "auto"
@@ -1595,6 +2055,9 @@ class FriendHarvester:
                 f"混种园（{purity.get('crop_variety_count')} 种花，主花种占比 "
                 f"{round(float(purity.get('major_ratio') or 0.0) * 100)}%），"
                 f"按混合园策略「{self.mixed_garden_strategy}」跳过")
+        if targets and unknown_crop:
+            # Gate 22A-v3 硬底线：无法确认花种时绝不盲剪，直接跳过换下一位
+            harvest_blocked_reason = "无法确认目标花种（未识别到明确花种色相），宁缺毋滥跳过不盲剪"
         harvested = 0
         status = "ok" if targets else "empty"
         note = ""
@@ -1710,11 +2173,12 @@ class FriendHarvester:
         self._record_roster_visit(friend_name, friends_star, harvested)
         # Gate 22A-fix4：回写好友地块主题与纯种画像
         self._update_roster_traits(friend_name, garden_theme, purity)
-        # Gate 22A-fix2：返回好友列表优先走界面内按钮（return_home → friends_button），
-        # 全部失败才退回系统返回键（keyEvent Back，白名单内），杜绝带弹窗点地块
-        after = self._back_to_list_via_ui(frame)
-        if after is not None and self._is_list(after):
-            self._last_list_frame = after
+        if return_to_list:
+            # Gate 22A-fix2：返回好友列表优先走界面内按钮（return_home → friends_button），
+            # 全部失败才退回系统返回键（keyEvent Back，白名单内），杜绝带弹窗点地块
+            after = self._back_to_list_via_ui(frame)
+            if after is not None and self._is_list(after):
+                self._last_list_frame = after
         return True
 
     def _return_own_garden(self) -> bool:

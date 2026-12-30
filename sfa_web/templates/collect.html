@@ -61,12 +61,33 @@
     <div class="collect-profile-row">
       <span class="collect-profile-title">好友资料库</span>
       <span class="badge collect-profile-badge" id="collectProfileBadge">建库中</span>
+      <span class="collect-profile-phase" id="collectProfilePhase">先建库后定向，建库期不消耗配额</span>
       <span class="collect-profile-count mono" id="collectProfileCount">资料库 0 人</span>
     </div>
     <span class="collect-profile-bar" role="progressbar" aria-label="好友资料库建库进度"
           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="collectProfileBar">
       <span class="collect-profile-fill" id="collectProfileFill"></span>
     </span>
+  </section>
+
+  {# Gate 22A-v3：执行时段（默认深夜 00:30–06:00；支持切换模式与起止时间） #}
+  <section class="collect-schedule-card" id="collectScheduleCard" aria-label="执行时段">
+    <div class="collect-schedule-row">
+      <span class="collect-schedule-title">执行时段</span>
+      <select class="collect-schedule-select" id="collectScheduleMode" aria-label="执行时段模式">
+        <option value="night_window">深夜时段</option>
+        <option value="always">全天等待窗</option>
+        <option value="manual">仅手动触发</option>
+      </select>
+      <span class="collect-schedule-range" id="collectScheduleRange">
+        <input type="text" class="collect-schedule-time mono" id="collectWindowStart" value="00:30"
+               maxlength="5" inputmode="numeric" aria-label="开始时间" placeholder="HH:MM">
+        <span class="collect-schedule-sep">–</span>
+        <input type="text" class="collect-schedule-time mono" id="collectWindowEnd" value="06:00"
+               maxlength="5" inputmode="numeric" aria-label="结束时间" placeholder="HH:MM">
+      </span>
+      <span class="collect-schedule-state" id="collectScheduleState">非采集时段</span>
+    </div>
   </section>
 
   {# 模式区：自动 | 手动 分段 + 4 张互斥策略卡 / 手动目标清单 #}
