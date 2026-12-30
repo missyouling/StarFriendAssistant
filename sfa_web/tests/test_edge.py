@@ -68,6 +68,10 @@ def test_plugin_accepts_plain_loopback_host(client):
 
 
 def test_register_requires_invite(client, helpers):
+    """Gate 22A-fix5：开放注册关闭（邀请注册模式）下，无邀请码注册仍被拒绝。"""
+    from sfa_web import system_settings
+
+    system_settings.update({"registration_enabled": False})
     code = helpers.code(client, "noinvite@example.com")
     response = client.post("/register",
                            data={"email": "noinvite@example.com", "code": code, "agree": "on"},

@@ -17,6 +17,42 @@ import sys
 from . import channels, config, db, security
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 去掉 I/O/0/1，避免手抄歧义
+# Gate 22A-fix5：开放注册免邀请码的归属标记行（复用 invite_codes 表达上下级，不新增表/列）
+OPEN_REGISTRATION_SOURCE = "open_registration"
+
+
+def initial_admin_id() -> int:
+    """Gate 22A-fix5：初始管理员 ID（is_initial_admin=1 的最早账号，回退最早 admin）。"""
+    row = db.q1("SELECT id FROM users WHERE role = 'admin' AND is_initial_admin = 1"
+                " ORDER BY id ASC LIMIT 1")
+    if not row:
+        row = db.q1("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1")
+    return int(row["id"]) if row else 0
+
+
+def bind_open_registration(conn, user_id: int, stamp: int) -> int:
+    """Gate 22A-fix5：开放注册用户自动归属「初始管理员」下级（裂变树/下游统计数据源）。
+
+    写入一条 source='open_registration' 的已核销 invite_codes 归属标记行：
+    owner_user_id=初始管理员、used_by_user_id=新用户；该行不出现在邀请码管理列表/汇总，
+    也不可被撤销/删除/清除，仅用于表达上下级关系。返回标记行 id（无初始管理员返回 0）。
+    """
+    admin_id = initial_admin_id()
+    if admin_id <= 0:
+        return 0
+    code = f"OPN-{int(user_id):06d}-{int(stamp) % 1000000:06d}"
+    cursor = conn.execute(
+        "INSERT INTO invite_codes(code, max_uses, used_count, expires_at, note, created_by,"
+        " revoked_at, owner_user_id, used_by_user_id, used_at, source, allowed_channel,"
+        " created_at) VALUES (?, 1, 1, 0, ?, ?, 0, ?, ?, ?, ?, 'frp', ?)",
+        (code, "开放注册自动归属初始管理员", admin_id, admin_id, int(user_id),
+         int(stamp), OPEN_REGISTRATION_SOURCE, int(stamp)),
+    )
+    invite_id = int(cursor.lastrowid or 0)
+    if invite_id:
+        conn.execute("INSERT INTO invite_uses(invite_id, user_id, created_at) VALUES (?,?,?)",
+                     (invite_id, int(user_id), int(stamp)))
+    return invite_id
 
 
 def invite_status(row: dict, now: int | None = None) -> tuple[str, str]:
@@ -137,7 +173,10 @@ def create_invites(*, count: int = 1, max_uses: int = 1, days: int = 7,
 
 
 def list_invites(limit: int = 100, *, status: str = "", source: str = "") -> list[dict]:
-    rows = db.q("SELECT * FROM invite_codes ORDER BY id DESC LIMIT ?", (max(1, min(500, limit)),))
+    # Gate 22A-fix5：开放注册归属标记行不是可分发邀请码，不出现在邀请码管理列表
+    rows = db.q(
+        "SELECT * FROM invite_codes WHERE source != ? ORDER BY id DESC LIMIT ?",
+        (OPEN_REGISTRATION_SOURCE, max(1, min(500, limit))))
     now = db.now()
     items = [invite_dict(dict(row), now) for row in rows]
     if source:
@@ -149,7 +188,8 @@ def list_invites(limit: int = 100, *, status: str = "", source: str = "") -> lis
 
 def invite_summary() -> dict:
     """邀请码汇总：总计 / 可用 / 已用 / 已过期 / 已撤销（Gate 14D 增加 KPI 卡所需分项）。"""
-    rows = db.q("SELECT * FROM invite_codes")
+    # Gate 22A-fix5：排除开放注册归属标记行，避免汇总被注册人数污染
+    rows = db.q("SELECT * FROM invite_codes WHERE source != ?", (OPEN_REGISTRATION_SOURCE,))
     now = db.now()
     items = [invite_dict(dict(row), now) for row in rows]
     active = sum(1 for it in items if it["status"] == "active")
@@ -229,7 +269,7 @@ def delete_invite(code: str) -> tuple[bool, str]:
     避免管理员误删仍在流通的可用码。返回 (是否删除, 原因/状态)。
     """
     row = db.q1("SELECT * FROM invite_codes WHERE code = ?", (code,))
-    if not row:
+    if not row or str(row.get("source") or "") == OPEN_REGISTRATION_SOURCE:
         return False, "not_found"
     status, _label = invite_status(dict(row))
     if status == "active":
@@ -243,7 +283,7 @@ def delete_invite(code: str) -> tuple[bool, str]:
 
 def purge_invites() -> dict:
     """Gate 12C：一键清除已过期 / 已撤销 / 已用完的邀请码，返回各类删除数量。"""
-    rows = db.q("SELECT * FROM invite_codes")
+    rows = db.q("SELECT * FROM invite_codes WHERE source != ?", (OPEN_REGISTRATION_SOURCE,))
     now = db.now()
     removable = [dict(row) for row in rows if invite_status(dict(row), now)[0] != "active"]
     if not removable:

@@ -136,8 +136,7 @@ async def register(request: Request):
                          registration_enabled=policy["registration_enabled"],
                          invite_required=policy["invite_required"])
 
-    if not policy["registration_enabled"]:
-        return fail("当前已关闭新用户注册，请联系管理员", 403)
+    # Gate 22A-fix5：开放注册开启 = 免邀请码；开放注册关闭 = 邀请注册（必须有效邀请码）
     if not security.limiter.allow("register-ip", ip or "-", 20, 3600):
         return fail("尝试过于频繁，请稍后再试", 429)
     if not security.throttle("register", ip, email, 20, 3600):
@@ -148,8 +147,11 @@ async def register(request: Request):
         return fail("请先阅读并同意免责声明")
 
     try:
-        if policy["invite_required"]:
+        if invite:
+            # 填了邀请码就必须有效（开放注册与邀请注册一致，避免静默忽略错误邀请码）
             _precheck_invite(invite)
+        elif policy["invite_required"]:
+            raise ValueError("请输入邀请码")
         codes.verify(email, "register", code)
         user_id = _create_user(email, invite, ip, invite_required=policy["invite_required"])
     except (ValueError, codes.CodeError, tunnel.TunnelError) as exc:
@@ -200,7 +202,8 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
         raise tunnel.TunnelError("穿透端口池已用完，请联系管理员扩容")
     with db.tx() as conn:
         invite_id = 0
-        if invite_required:
+        open_registration_path = False
+        if invite:
             row = conn.execute("SELECT * FROM invite_codes WHERE code = ?", (invite,)).fetchone()
             if not row:
                 raise ValueError("邀请码无效")
@@ -211,10 +214,16 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
             if row["used_count"] >= row["max_uses"]:
                 raise ValueError("邀请码已用完")
             invite_id = int(row["id"])
+        elif invite_required:
+            raise ValueError("请输入邀请码")
+        else:
+            # Gate 22A-fix5：开放注册免邀请码路径
+            open_registration_path = True
         if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise ValueError("该邮箱已注册，请直接登录")
-        allowed_channel = "any"
-        if invite_required:
+        # Gate 22A-fix5：开放注册免邀请码用户仅限 FRP 助手渠道；邀请码路径沿用邀请码指定通道
+        allowed_channel = "frp" if open_registration_path else "any"
+        if invite_id:
             conn.execute("UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?",
                          (invite_id,))
             invite_row = conn.execute(
@@ -248,6 +257,9 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
                 "UPDATE invite_codes SET used_by_user_id = ?, used_at = ? WHERE id = ?",
                 (user_id, stamp, invite_id),
             )
+        elif open_registration_path:
+            # Gate 22A-fix5：开放注册用户自动归属初始管理员下级（裂变树/下游统计数据源）
+            admin.bind_open_registration(conn, user_id, stamp)
 
     tunnel.allocate_port(user_id)
     # Gate 10C：新用户注册自动签发 1 枚一次性专属邀请码
@@ -255,8 +267,14 @@ def _create_user(email: str, invite: str, ip: str, *, invite_required: bool = Tr
         admin.personal_invite(user_id)
     except Exception:  # noqa: BLE001 - 签发失败不阻断注册
         pass
+    if invite:
+        audit_detail = f"invite={invite}"
+    elif invite_required:
+        audit_detail = "invite-required"
+    else:
+        audit_detail = f"open-registration:frp:parent={admin.initial_admin_id()}"
     db.audit("user.register", actor_type="user", actor_id=user_id, target=email, ip=ip,
-             detail=f"invite={invite}" if invite_required else "invite-free")
+             detail=audit_detail)
     return user_id
 
 

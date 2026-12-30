@@ -48,7 +48,7 @@
     {# ---------------------------------------------------------------- 登录面板 #}
     <div class="auth-panel" data-auth-panel="login"{% if auth_mode == 'register' %} hidden{% endif %}>
       {% if registration_enabled is defined and not registration_enabled %}
-      <p class="auth-closed-note">新用户注册已关闭，仅已有账号可登录。</p>
+      <p class="auth-closed-note">当前开放注册已关闭，新用户仅限凭邀请码注册（请向邀请人获取）。</p>
       {% endif %}
       <div class="auth-msg{{ ' show' if error and auth_mode != 'register' else '' }}" data-auth-msg="login" role="status">{{ error if error and auth_mode != 'register' else '' }}</div>
       <form class="auth-form" method="post" action="/login" autocomplete="on" data-auth-form="login">
@@ -72,22 +72,20 @@
     </div>
 
     {# ---------------------------------------------------------------- 注册面板 #}
+    {# Gate 22A-fix5：开放注册开启（invite_required=False）隐藏邀请码并提示无需邀请码；
+       开放注册关闭（invite_required=True）恢复邀请码必填（邀请注册模式）。 #}
     <div class="auth-panel" data-auth-panel="register"{% if auth_mode != 'register' %} hidden{% endif %}>
-      {% if registration_enabled is defined and not registration_enabled %}
-      <p class="auth-closed-note">当前已关闭新用户注册，请联系管理员在「设置 → 系统设置 → 注册与安全策略」中开启。</p>
-      <div class="auth-foot">
-        <a class="auth-foot-link" href="/login" data-auth-tab="login">返回登录</a>
-      </div>
-      {% else %}
       <div class="auth-msg{{ ' show' if error and auth_mode == 'register' else '' }}" data-auth-msg="register" role="status">{{ error if error and auth_mode == 'register' else '' }}</div>
       <form class="auth-form" method="post" action="/register" autocomplete="on" id="registerForm" data-auth-form="register">
-        {% if invite_required is not defined or invite_required %}
+        {% if invite_required is defined and invite_required %}
         <div class="auth-field">
           <label class="auth-label" for="invite">邀请码</label>
           <input class="auth-input" id="invite" name="invite" type="text" required maxlength="32"
                  value="{{ invite or '' }}" placeholder="一码一用" autocapitalize="characters"
                  autocomplete="off" spellcheck="false">
         </div>
+        {% else %}
+        <p class="auth-closed-note" id="openRegisterNote">当前开放注册，无需邀请码（新账号仅限 FRP 助手通道）。</p>
         {% endif %}
         <div class="auth-field">
           <label class="auth-label" for="registerEmail">邮箱</label>
@@ -116,7 +114,6 @@
 
         <button class="auth-submit" type="submit" id="btnRegister">注册并进入</button>
       </form>
-      {% endif %}
     </div>
 
     <div class="auth-foot">

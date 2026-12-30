@@ -712,10 +712,21 @@ def agc_verified() -> bool:
 
 
 def registration_policy() -> dict[str, bool]:
+    """Gate 22A-fix5：明确「开放注册」口径。
+
+    - registration_enabled=True（开放注册）→ 免邀请码：invite_required 派生为 False；
+      通过开放注册创建的用户仅限 FRP 助手渠道，自动归属初始管理员下级；
+    - registration_enabled=False（开放注册关闭）→ 邀请注册：invite_required 派生为 True，
+      仍严格要求有效邀请码。
+    `invite_required` 开关保留存储兼容，但不再由管理员独立控制（由开放注册开关派生）。
+    """
     eff = effective()
+    open_registration = bool(eff.get("registration_enabled"))
     return {
-        "registration_enabled": bool(eff.get("registration_enabled")),
-        "invite_required": bool(eff.get("invite_required")),
+        "registration_enabled": open_registration,
+        "invite_required": not open_registration,
+        "open_registration": open_registration,
+        "invite_only": not open_registration,
     }
 
 

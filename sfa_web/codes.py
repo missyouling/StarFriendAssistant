@@ -26,11 +26,8 @@ def issue(email: str, purpose: str, *, ip: str = "") -> None:
     email = security.normalize_email(email)
     if purpose not in PURPOSES:
         raise CodeError("未知的验证码用途")
-    if purpose == "register":
-        from . import system_settings
-
-        if not system_settings.registration_policy()["registration_enabled"]:
-            raise CodeError("当前已关闭新用户注册")
+    # Gate 22A-fix5：开放注册免邀请码 / 关闭开放注册时走邀请码注册，两种模式都需要注册验证码；
+    # 不再因 registration_enabled=False 拒绝发送注册验证码（关闭开放注册 ≠ 完全禁止注册）。
     if not security.valid_email(email):
         raise CodeError("邮箱格式不正确")
     if not mailer.ready():

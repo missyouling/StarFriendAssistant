@@ -796,6 +796,7 @@
   function paintPolicy(s) {
     s = s || {};
     if ($('a-reg-enabled')) { $('a-reg-enabled').checked = s.registration_enabled !== false; }
+    // Gate 22A-fix5：开放注册开启=免邀请码；关闭=邀请码必填（「注册需要邀请码」随开放注册派生，只读）
     if ($('a-invite-required')) { $('a-invite-required').checked = s.invite_required !== false; }
     if ($('a-max-parallel')) { $('a-max-parallel').value = s.max_parallel_tasks || 20; }
     if ($('a-donate-url')) { $('a-donate-url').value = s.donate_qr_url || ''; }
@@ -811,8 +812,7 @@
     var summary = $('policySummary');
     if (summary) {
       var reg = s.registration_enabled !== false;
-      var inv = s.invite_required !== false;
-      summary.textContent = (reg ? '开放注册' : '关闭注册') + ' · ' + (inv ? '需邀请码' : '无需邀请码');
+      summary.textContent = reg ? '开放注册 · 免邀请码 · 仅限 FRP 助手' : '开放注册关闭 · 仅限邀请码注册';
       summary.className = 'drawer-summary';
     }
     var badge = $('policyBadge');
@@ -2247,7 +2247,7 @@
     bindAutoField('a-smtp-pass', 'smtp_password', 'secret');
     // 策略自动保存
     bindAutoField('a-reg-enabled', 'registration_enabled', 'bool');
-    bindAutoField('a-invite-required', 'invite_required', 'bool');
+    // Gate 22A-fix5：invite_required 已由开放注册派生，取消独立绑定（只读展示）
     bindAutoField('a-max-parallel', 'max_parallel_tasks', 'int');
     bindAutoField('a-donate-url', 'donate_qr_url', 'text');
     bindAutoField('a-device-busy-defer', 'device_user_busy_defer_seconds', 'int');

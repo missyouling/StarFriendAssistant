@@ -30,7 +30,11 @@ TEMPLATE_NAMES = (
     "return_home_v2", "large_scissors", "small_scissors",
     "board_rim_1", "board_rim_2", "board_rim_wide_1", "board_rim_wide_2",
 )
-ENTRY_REGION = (300, 1000, 630, 1422)
+# Gate 22A-fix5：好友入口硬 ROI —— 仅底栏右侧 x∈[0.80W,0.99W], y∈[0.84H,0.97H]
+# （1280×2832 实机即 x∈[1024,1267], y∈[2379,2747]），严禁全图匹配；
+# ENTRY_REGION 为上述 ROI 在 630×1422 参考系的像素框 = _px_box(ENTRY_ROI_NORM)
+ENTRY_ROI_NORM = (0.80, 0.84, 0.99, 0.97)
+ENTRY_REGION = (504, 1194, 624, 1379)
 RETURN_HOME_REGION = (475, 950, 630, 1210)
 LIST_TITLE_REGION = (20, 130, 300, 240)
 LIST_SCISSORS_REGION = (0, 250, 630, 1360)
@@ -314,6 +318,24 @@ def _px_box(norm: tuple[float, float, float, float]) -> tuple[int, int, int, int
 def _px_point(norm: tuple[float, float]) -> tuple[int, int]:
     w, h = FRIEND_SIZE
     return (int(round(norm[0] * w)), int(round(norm[1] * h)))
+
+
+def entry_roi_box() -> tuple[int, int, int, int]:
+    """Gate 22A-fix5：底栏右侧「好友」入口硬 ROI（630×1422 参考系像素框）。"""
+    return _px_box(ENTRY_ROI_NORM)
+
+
+def in_entry_roi(point: tuple[int, int] | list[int],
+                 box: tuple[int, int, int, int] | None = None) -> bool:
+    """Gate 22A-fix5：坐标是否落在「好友」入口硬 ROI 内（ROI 外一律判误匹配丢弃）。"""
+    if not point or len(point) != 2:
+        return False
+    left, top, right, bottom = box or entry_roi_box()
+    try:
+        x, y = float(point[0]), float(point[1])
+    except (TypeError, ValueError):
+        return False
+    return left <= x <= right and top <= y <= bottom
 
 
 def parse_friend_total(text: Any) -> int | None:
@@ -749,6 +771,19 @@ class FriendHarvester:
         self._last_frame = frame
         return frame
 
+    def _device_screen_size(self) -> tuple[int, int]:
+        """Gate 22A-fix5：设备物理屏幕尺寸（hdc click/swipe 必须使用物理像素）。"""
+        device = getattr(self.runner, "device", None)
+        size = getattr(device, "screen_size", None)
+        if isinstance(size, tuple | list) and len(size) == 2:
+            try:
+                width, height = int(size[0]), int(size[1])
+                if width > 0 and height > 0:
+                    return width, height
+            except (TypeError, ValueError):
+                pass
+        return 1280, 2832
+
     def _click(self, point: tuple[int, int]) -> None:
         clicker = getattr(self.engine, "_click", None)
         if callable(clicker):
@@ -760,8 +795,10 @@ class FriendHarvester:
         from .page_positions import map_point
 
         try:
-            virtual = map_point((int(point[0]), int(point[1])), FRIEND_SIZE, (852, 1920))
-            device.click(virtual[0], virtual[1])
+            # Gate 22A-fix5：630×1422 帧坐标 → 设备物理像素（不再直接下发 852×1920 虚拟坐标）
+            physical = map_point((int(point[0]), int(point[1])), FRIEND_SIZE,
+                                 self._device_screen_size())
+            device.click(physical[0], physical[1])
         except Exception as exc:  # noqa: BLE001
             self.say(f"[好友采集] 点击失败：{type(exc).__name__}: {exc}")
 
@@ -824,8 +861,14 @@ class FriendHarvester:
         sender = getattr(device, "_input", None)
         if callable(sender):
             try:
-                sender("swipe", "315,1180,315,420,%d" % int(
-                    max(120, int(self.config.get("scroll_speed") or 600))))
+                from .page_positions import map_point
+
+                size = self._device_screen_size()
+                p1 = map_point((315, 1180), FRIEND_SIZE, size)
+                p2 = map_point((315, 420), FRIEND_SIZE, size)
+                sender("swipe", "%d,%d,%d,%d,%d" % (
+                    p1[0], p1[1], p2[0], p2[1],
+                    int(max(120, int(self.config.get("scroll_speed") or 600)))))
                 return True
             except Exception:  # noqa: BLE001
                 return False
@@ -1030,6 +1073,46 @@ class FriendHarvester:
     def _is_own_garden(self, frame: np.ndarray) -> bool:
         return self._find(frame, "friends_button", ENTRY_REGION) is not None
 
+    def locate_friend_entry(self, frame: np.ndarray) -> dict[str, Any]:
+        """Gate 22A-fix5：仅在底栏右侧硬 ROI 内定位「好友」入口（禁止全图匹配）。
+
+        返回 {found, center(630×1422 参考系), method(template/ocr/anchor_fallback),
+        score, rejected_out_of_roi}。任何落在 ROI 之外的模板命中一律判误匹配丢弃并
+        回退到标定锚点（0.89W/0.905H → 物理像素约 (1139, 2563)）。
+        """
+        roi = entry_roi_box()
+        hit = match_template_cross_theme(
+            frame, self._template("friends_button"), assets_dir=self.assets_dir,
+            region=roi, threshold=DEFAULT_THRESHOLDS["friends_button"])
+        rejected = False
+        if hit.get("ok") and hit.get("center") is not None:
+            if in_entry_roi(hit["center"], roi):
+                return {"found": True, "center": tuple(hit["center"]), "method": "template",
+                        "score": float(hit.get("score") or 0.0),
+                        "rejected_out_of_roi": False}
+            rejected = True  # ROI 之外的高分命中：判为误匹配丢弃
+        # 诊断：全图若出现 ROI 之外的越界「好友」高分命中（如屏幕中央干扰），仅记录并丢弃
+        if not rejected:
+            wide = match_template_cross_theme(
+                frame, self._template("friends_button"), assets_dir=self.assets_dir,
+                region=(0, 0, FRIEND_SIZE[0], FRIEND_SIZE[1]),
+                threshold=DEFAULT_THRESHOLDS["friends_button"])
+            if (wide.get("ok") and wide.get("center") is not None
+                    and not in_entry_roi(wide["center"], roi)):
+                rejected = True
+        text = self._ocr(frame, roi, "friend_entry_text")
+        if "好友" in text:
+            return {"found": True, "center": _px_point(FRIEND_ENTRY_ANCHOR),
+                    "method": "ocr", "score": 0.0,
+                    "rejected_out_of_roi": bool(rejected)}
+        if rejected:
+            return {"found": True, "center": _px_point(FRIEND_ENTRY_ANCHOR),
+                    "method": "anchor_fallback", "score": 0.0,
+                    "rejected_out_of_roi": True}
+        return {"found": False, "center": _px_point(FRIEND_ENTRY_ANCHOR),
+                "method": "anchor_fallback", "score": 0.0,
+                "rejected_out_of_roi": False}
+
     @staticmethod
     def _frame_delta(current: np.ndarray, reference: np.ndarray) -> float:
         """两帧平均绝对差（0~255），用于判断点击后画面是否变化。"""
@@ -1215,17 +1298,18 @@ class FriendHarvester:
         frame = self._screenshot()
         if frame is None:
             return HarvestResult(0, 0, "no_frame", {}, self.logs)
-        entry = self._find(frame, "friends_button", ENTRY_REGION)
-        if entry is None:
+        # Gate 22A-fix5：仅在底栏右侧硬 ROI 内定位「好友」入口（严禁全图匹配）
+        locate = self.locate_friend_entry(frame)
+        if not locate["found"]:
             # Gate 22A-fix2：等待窗穿插刚唤醒时星空可能仍在加载动画，
             # 先等 2 秒再确认一次自己花园，避免误判 entry_not_found
             self._wait(2.0)
             frame = self._screenshot()
             if frame is not None:
-                entry = self._find(frame, "friends_button", ENTRY_REGION)
+                locate = self.locate_friend_entry(frame)
         # Gate 22A-fix4：冷启动/拉起后启动页等待（OCR 命中启动文案 → 等 3 秒复检，最多 3 次）
         for splash_try in range(3):
-            if entry is not None or frame is None:
+            if locate["found"] or frame is None:
                 break
             splash_text = self._ocr(frame, (0, 0, FRIEND_SIZE[0], FRIEND_SIZE[1]),
                                     "friend_garden_splash")
@@ -1235,22 +1319,25 @@ class FriendHarvester:
             self._wait(3.0)
             frame = self._screenshot()
             if frame is not None:
-                entry = self._find(frame, "friends_button", ENTRY_REGION)
-        if entry is None and frame is not None:
-            text = self._ocr(frame, ENTRY_REGION, "friend_entry_text")
-            if "好友" not in text:
-                # Gate 22A-fix4：失败诊断——前台包名/坐标/帧差/OCR 摘要 + 最新失败截图落盘
-                diag_shot = self._write_fail_diag(frame, tag="entry_not_found")
-                self.say(
-                    "[好友采集] 未在自己花园确认「好友」入口，停止本次巡采（不影响收种）。"
-                    f"诊断：pkg={self._foreground_package() or '未知'}，"
-                    f"入口锚点={_px_point(FRIEND_ENTRY_ANCHOR)}，"
-                    f"OCR摘要={text.strip()[:30]!r}"
-                    + (f"，失败截图已保存 {diag_shot}" if diag_shot else ""))
-                return HarvestResult(0, 0, "entry_not_found", {}, self.logs)
-            # Gate 22A-fix4：对齐实机底栏最右「好友」入口 x≈0.89W, y≈0.905H
-            entry = {"center": _px_point(FRIEND_ENTRY_ANCHOR)}
-        if frame is not None and entry is not None:
+                locate = self.locate_friend_entry(frame)
+        if not locate["found"]:
+            # Gate 22A-fix4：失败诊断——前台包名/坐标/帧差/OCR 摘要 + 最新失败截图落盘
+            text = self._ocr(frame, ENTRY_REGION, "friend_entry_text") if frame is not None else ""
+            diag_shot = self._write_fail_diag(frame, tag="entry_not_found")
+            self.say(
+                "[好友采集] 未在自己花园确认「好友」入口，停止本次巡采（不影响收种）。"
+                f"诊断：pkg={self._foreground_package() or '未知'}，"
+                f"命中方式={locate['method']}，"
+                f"入口锚点={locate['center']}，"
+                f"OCR摘要={text.strip()[:30]!r}"
+                + (f"，失败截图已保存 {diag_shot}" if diag_shot else ""))
+            return HarvestResult(0, 0, "entry_not_found", {}, self.logs)
+        # Gate 22A-fix5：二次校验——任何落点必须在硬 ROI 内，否则强制回退标定锚点
+        if not in_entry_roi(locate["center"]):
+            locate = {**locate, "center": _px_point(FRIEND_ENTRY_ANCHOR),
+                      "method": "anchor_fallback", "rejected_out_of_roi": True}
+        entry = {"center": locate["center"], "method": locate["method"]}
+        if frame is not None:
             self._last_own_garden_frame = frame
         self._click(entry["center"])
         self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
@@ -1279,10 +1366,19 @@ class FriendHarvester:
                 list_frame = retry
         if list_frame is None or not self._is_list(list_frame):
             diag_shot = self._write_fail_diag(list_frame, tag="list_not_found")
+            title_ocr = (self._ocr(list_frame, _px_box(LIST_TITLE_BOX_NORM), "friend_diag_title")
+                         if list_frame is not None else "")
+            list_ocr = (self._ocr(list_frame, (0, int(FRIEND_SIZE[1] * 0.30),
+                                               FRIEND_SIZE[0], FRIEND_SIZE[1]),
+                                  "friend_diag_list")
+                        if list_frame is not None else "")
             self.say("[好友采集] 打开好友列表失败（标题/列表模板与 OCR 均未命中），安全退出。"
                      f"诊断：pkg={self._foreground_package() or '未知'}，"
+                     f"命中方式={entry.get('method', 'template')}，"
                      f"点击={entry['center']}，"
                      f"帧差={self._frame_delta(list_frame, frame) if list_frame is not None and frame is not None else -1:.1f}，"
+                     f"标题OCR={title_ocr.strip()[:60]!r}，"
+                     f"列表OCR={list_ocr.strip()[:60]!r}，"
                      + (f"失败截图已保存 {diag_shot}" if diag_shot else "无截图。"))
             self._return_own_garden()
             return HarvestResult(0, 0, "list_not_found", {}, self.logs)

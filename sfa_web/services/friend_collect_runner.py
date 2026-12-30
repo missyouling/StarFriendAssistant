@@ -244,8 +244,29 @@ def run_once(user_id: int, engine: Any, runner: Any, *,
     return summary
 
 
+def physical_screen_size(device: Any) -> tuple[int, int]:
+    """Gate 22A-fix5：设备物理屏幕尺寸（hdc click/swipe 必须使用物理像素）。
+
+    优先 device.screen_size（截图实测 1280×2832 等）；缺失时回退 Mate 80 默认 1280×2832。
+    """
+    size = getattr(device, "screen_size", None)
+    if isinstance(size, tuple | list) and len(size) == 2:
+        try:
+            width, height = int(size[0]), int(size[1])
+            if width > 0 and height > 0:
+                return width, height
+        except (TypeError, ValueError):
+            pass
+    return 1280, 2832
+
+
 class _DirectEngine:
-    """把设备接口适配成 FriendHarvester 需要的 engine 契约（坐标 630×1422 参考系）。"""
+    """把设备接口适配成 FriendHarvester 需要的 engine 契约（坐标 630×1422 参考系）。
+
+    Gate 22A-fix5：所有进入 hdc 的点击/滑动坐标都必须从 630×1422 帧坐标换算到
+    设备物理像素（screen_size）。旧实现只换算到 852×1920 虚拟坐标就交给 device.click，
+    实机 1280×2832 下整点按比例缩到屏幕中央（误点 (561,1286) 的根因之一）。
+    """
 
     def __init__(self, device: Any):
         self.device = device
@@ -253,10 +274,13 @@ class _DirectEngine:
     def _screenshot(self) -> Any:
         return self.device.screenshot("friend_collect")
 
+    def _physical(self, point: tuple[int, int]) -> tuple[int, int]:
+        return map_point((int(point[0]), int(point[1])),
+                         friend_harvest.FRIEND_SIZE, physical_screen_size(self.device))
+
     def _click(self, point: tuple[int, int]) -> None:
-        virtual = map_point((int(point[0]), int(point[1])),
-                            friend_harvest.FRIEND_SIZE, (852, 1920))
-        self.device.click(virtual[0], virtual[1])
+        physical = self._physical(point)
+        self.device.click(physical[0], physical[1])
 
     def _wait(self, seconds: float) -> None:
         time.sleep(min(max(0.0, float(seconds)), 3.0))
@@ -267,10 +291,9 @@ class _DirectEngine:
         self.device._input("keyEvent", "Back")
 
     def _swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
-        virtual_start = map_point(start, friend_harvest.FRIEND_SIZE, (852, 1920))
-        virtual_end = map_point(end, friend_harvest.FRIEND_SIZE, (852, 1920))
-        self.device._input("swipe", f"{virtual_start[0]},{virtual_start[1]},"
-                                    f"{virtual_end[0]},{virtual_end[1]},600")
+        p1 = self._physical(start)
+        p2 = self._physical(end)
+        self.device._input("swipe", f"{p1[0]},{p1[1]},{p2[0]},{p2[1]},600")
 
 
 def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:

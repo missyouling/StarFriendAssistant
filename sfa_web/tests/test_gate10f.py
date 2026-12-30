@@ -90,8 +90,16 @@ def test_register_page_renders_same_style_shell(client):
     assert "/static/cosmos.js?v=" in html and "/static/auth.js?v=" in html
     assert 'class="auth-tab" href="/login"' in html
     assert 'class="auth-tab on" href="/register"' in html
-    # 注册字段：邀请码 + 邮箱 + 验证码内嵌按钮 + 强同意 + 全宽主按钮
-    assert 'name="invite"' in html
+    # 注册字段（Gate 22A-fix5：默认开放注册 → 隐藏邀请码并提示无需邀请码）
+    assert 'id="openRegisterNote"' in html and "无需邀请码" in html
+    assert 'name="invite"' not in html
+    # 开放注册关闭 → 邀请注册模式恢复邀请码必填
+    from sfa_web import system_settings
+
+    system_settings.update({"registration_enabled": False})
+    invite_html = client.get("/register").text
+    assert 'name="invite"' in invite_html and 'id="openRegisterNote"' not in invite_html
+    system_settings.update({"registration_enabled": True})
     assert 'name="email"' in html and 'name="code"' in html
     assert 'class="auth-code-btn"' in html and "获取验证码" in html
     assert 'name="agree"' in html and 'id="agreeBox"' in html
@@ -244,6 +252,10 @@ def test_disclaimer_modal_content_seven_points_and_repo_link(client):
 
 
 def test_invite_query_prefill_on_register(client):
+    # Gate 22A-fix5：邀请码输入框仅在邀请注册模式（开放注册关闭）展示并预填
+    from sfa_web import system_settings
+
+    system_settings.update({"registration_enabled": False})
     html = client.get("/register?invite=abcd1234").text
     assert 'id="invite"' in html
     assert 'value="ABCD1234"' in html, "?invite= 应服务端预填（统一大写）"
@@ -284,11 +296,12 @@ def test_login_get_returns_200_and_post_flow_unchanged(client, helpers):
 
 
 def test_registration_disabled_copy_on_new_shell(client):
+    """Gate 22A-fix5：开放注册关闭 → 仅限邀请码注册（注册页恢复邀请码必填）。"""
     from sfa_web import system_settings
 
     system_settings.update({"registration_enabled": False})
     login_html = client.get("/login").text
-    assert "新用户注册已关闭" in login_html
+    assert "开放注册已关闭" in login_html
     reg_html = client.get("/register").text
-    assert "当前已关闭新用户注册" in reg_html
-    assert 'name="invite"' not in reg_html
+    assert 'name="invite"' in reg_html
+    assert 'id="openRegisterNote"' not in reg_html

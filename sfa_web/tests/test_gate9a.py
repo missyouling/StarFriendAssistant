@@ -432,24 +432,33 @@ def test_cloud_model_endpoint_db_priority_and_env_fallback(env, monkeypatch):
 
 # ================================================================ 5) 注册策略与邀请码
 def test_registration_disabled_rejects_register(client, helpers):
+    """Gate 22A-fix5：开放注册关闭 → 邀请注册模式（仍严格要求有效邀请码）。"""
     system_settings.update({"registration_enabled": False})
     page = client.get("/register").text
-    assert "当前已关闭新用户注册" in page
-    assert 'name="invite"' not in page
+    assert 'name="invite"' in page and "一码一用" in page
+    assert 'id="openRegisterNote"' not in page
     login = client.get("/login").text
-    assert "新用户注册已关闭" in login
+    assert "开放注册已关闭" in login and "邀请码" in login
 
-    # 验证码接口也应直接拒绝 register 用途
+    # 邀请注册模式仍需要邮箱验证码
     resp = client.post("/api/v1/email-code",
                        json={"email": "g9a-closed@example.com", "purpose": "register"})
-    assert resp.status_code == 400
-    assert "关闭" in resp.json()["msg"]
-    invite = admin.new_invite()
+    assert resp.status_code == 200
+    # 无邀请码注册被拒绝
+    code = helpers.code(client, "g9a-closed@example.com", "register")
     direct = client.post("/register", data={
-        "email": "g9a-closed@example.com", "code": "123456", "invite": invite, "agree": "on"},
+        "email": "g9a-closed@example.com", "code": code, "agree": "on"},
         follow_redirects=False)
-    assert direct.status_code == 403
+    assert direct.status_code == 400 and "请输入邀请码" in direct.text
     assert db.q1("SELECT 1 FROM users WHERE email = 'g9a-closed@example.com'") is None
+    # 有效邀请码可正常注册
+    invite = admin.new_invite()
+    code2 = helpers.code(client, "g9a-closed2@example.com", "register")
+    ok_resp = client.post("/register", data={
+        "email": "g9a-closed2@example.com", "code": code2, "invite": invite, "agree": "on"},
+        follow_redirects=False)
+    assert ok_resp.status_code == 303, ok_resp.text
+    assert db.q1("SELECT 1 FROM users WHERE email = 'g9a-closed2@example.com'") is not None
 
 
 def test_invite_not_required_allows_open_registration(client, helpers):
