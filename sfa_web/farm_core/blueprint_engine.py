@@ -1133,6 +1133,18 @@ class BlueprintEngine:
         def _looks_garden(frame: Any) -> bool:
             if frame is None:
                 return False
+            # 真机 FarmRunner：花园判定在 vision.is_garden_frame（需先归一化到 852×1920 BGR）
+            vision = getattr(self.runner, "vision", None)
+            checker = getattr(vision, "is_garden_frame", None)
+            if callable(checker):
+                try:
+                    normalizer = getattr(vision, "bgr", None)
+                    probe = normalizer(frame) if callable(normalizer) else frame
+                    if bool(checker(probe)):
+                        return True
+                except Exception:  # noqa: BLE001 - 判定异常按未确认处理
+                    pass
+            # 兼容直接提供 is_garden_frame 的 runner / 测试替身
             checker = getattr(self.runner, "is_garden_frame", None)
             if callable(checker):
                 try:

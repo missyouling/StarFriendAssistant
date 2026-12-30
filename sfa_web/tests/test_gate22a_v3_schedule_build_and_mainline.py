@@ -320,3 +320,46 @@ def test_gate22av3_big_scissors_loop_takes_final_probe_after_cap():
     gained2, last2 = h2._harvest_with_big_scissors(button, 100, None, 0, 0)
     assert gained2 == 6 and last2 is not None and engine2.i == 2
     assert fh.BOTTOM_BAR_CARD_Y == 0.91 and fh.BOTTOM_BAR_CARD_XS[0] < 0.1
+
+
+def test_gate22av3_side_task_cleanup_uses_runner_vision_garden_check(env):
+    _insert_user("g22av3-sideclean@example.com")
+
+    class _Vision:
+        def __init__(self):
+            self.calls = 0
+
+        def bgr(self, frame):
+            return frame
+
+        def is_garden_frame(self, frame):
+            self.calls += 1
+            return True
+
+    class _Runner:
+        def __init__(self):
+            self.vision = _Vision()
+            self.clicks: list = []
+            self.sends: list = []
+            self.phase = ""
+            self.device = SimpleNamespace(_input=lambda *a: self.sends.append(a))
+
+        def transition_screenshot(self):
+            return "FRAME"
+
+        def click(self, point):
+            self.clicks.append(point)
+
+        def wait(self, seconds):
+            return None
+
+        def log(self, text):
+            return None
+
+    from sfa_web.farm_core import blueprint_engine as be
+
+    runner = _Runner()
+    engine = be.BlueprintEngine(runner, clock=lambda: 100.0)
+    # 生产 FarmRunner 的 vision.is_garden_frame 判定为花园 → 不得再点 × / 发送 Back
+    assert engine._ensure_garden_after_side_task("个人资料") is True
+    assert runner.vision.calls == 1 and runner.clicks == [] and runner.sends == []
