@@ -86,7 +86,7 @@ def test_db_v19_to_v20_migration_idempotent_and_crop_catalog(env, client):
 
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 29
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 30
     for table in ("crop_catalog", "plot_twin_state", "order_slot_twin", "ui_theme_assets",
                   "user_planting_policy", "user_game_profile"):
         exists = check.execute(

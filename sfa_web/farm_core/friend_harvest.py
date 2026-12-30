@@ -60,6 +60,22 @@ FRIEND_COLLECT_FAILURE_COOLDOWN_SECONDS = 600.0
 MODE_TYPES = ("auto", "manual")
 AUTO_STRATEGIES = ("high_star", "low_stock", "long_cycle", "fast_cap")
 LONG_CYCLE_MIN_MINUTES = 120
+# Gate 22A-fix4：实机 1280×2832 四页面视觉锚点（归一化坐标，换算到 630×1422 参考系）
+FRIEND_ENTRY_ANCHOR = (0.89, 0.905)          # 主界面底栏最右「好友」入口
+LIST_TITLE_BOX_NORM = (0.25, 0.23, 0.75, 0.29)   # 「好友列表」标题区
+LIST_CLOSE_ANCHOR = (0.895, 0.29)            # 弹窗右上角关闭 ×
+LIST_TOTAL_BOX_NORM = (0.20, 0.36, 0.80, 0.40)   # 「好友数量(N/500)」
+LIST_ROW_VISIT_X = 0.825                     # 每行右侧橙色「拜访」按钮 x
+FRIEND_AVATAR_BOX_NORM = (0.05, 0.08, 0.42, 0.17)  # 好友花园左上角头像+昵称胶囊
+FRIEND_QUOTA_BOX_NORM = (0.28, 0.79, 0.72, 0.83)   # 「修剪次数：X/200」
+HOME_BUTTON_ANCHOR = (0.88, 0.765)           # 右下角圆形「回家」按钮
+BOTTOM_BAR_BOX_NORM = (0.0, 0.84, 1.0, 0.99)      # 底部横向好友条
+BIG_SCISSORS_BOX_NORM = (0.33, 0.85, 0.67, 0.95)  # 居中大剪刀按钮框域
+BIG_SCISSORS_ANCHOR = (0.50, 0.90)           # 居中大剪刀按钮中心
+LIST_TOTAL_CAP = 500
+FRIEND_DIAG_DIR = Path("/tmp/sfa_diag")      # 失败截图目录（仅保留最新 1 张）
+FRIEND_LIST_FAIL_IMAGE = "friend_list_fail.png"
+BIG_SCISSORS_RECHECK_EVERY = 6               # 连点大剪刀每 6 次复检一次是否消失
 
 
 # ================================================================ 跨主题模板匹配
@@ -287,6 +303,161 @@ def parse_friend_star(text: Any) -> int | None:
     return int(m.group(1)) if m else None
 
 
+# ---------------------------------------------------------------- Gate 22A-fix4：实机 OCR 解析与画像纯函数
+def _px_box(norm: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+    """把归一化框（0~1）换算为 630×1422 参考系的像素框。"""
+    w, h = FRIEND_SIZE
+    return (int(round(norm[0] * w)), int(round(norm[1] * h)),
+            int(round(norm[2] * w)), int(round(norm[3] * h)))
+
+
+def _px_point(norm: tuple[float, float]) -> tuple[int, int]:
+    w, h = FRIEND_SIZE
+    return (int(round(norm[0] * w)), int(round(norm[1] * h)))
+
+
+def parse_friend_total(text: Any) -> int | None:
+    """解析好友列表「好友数量(296/500)」→ 296；解析失败返回 None。"""
+    raw = str(text or "")
+    m = re.search(r"好友数量[^\d]{0,6}(\d{1,4})", raw)
+    if m:
+        return max(0, int(m.group(1)))
+    m = re.search(r"(\d{1,4})\s*/\s*500", raw)
+    if m:
+        return max(0, int(m.group(1)))
+    return None
+
+
+def parse_prune_quota(text: Any) -> tuple[int, int] | None:
+    """解析「修剪次数：77/200」→ (77, 200)；解析失败返回 None。"""
+    raw = str(text or "")
+    m = re.search(r"修剪次数[^\d]{0,6}(\d{1,3})\s*/\s*(\d{1,3})", raw)
+    if not m:
+        m = re.search(r"(\d{1,3})\s*/\s*(\d{1,3})", raw)
+    if not m:
+        return None
+    used, cap = int(m.group(1)), int(m.group(2))
+    if cap <= 0 or used > cap:
+        return None
+    return used, cap
+
+
+def evaluate_garden_purity(crop_names: Any) -> dict[str, Any]:
+    """纯种/混种判定：统计带✂️地块花种种类数与主花种占比（≥80% 视为纯种）。"""
+    names = [str(name).strip() for name in (crop_names or []) if str(name or "").strip()]
+    if not names:
+        return {"crop_variety_count": 0, "major_ratio": 0.0,
+                "is_pure_garden": False, "major_crop": ""}
+    counts: dict[str, int] = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    major_name = max(counts, key=lambda key: counts[key])
+    major_ratio = counts[major_name] / len(names)
+    return {
+        "crop_variety_count": len(counts),
+        "major_ratio": round(major_ratio, 3),
+        "is_pure_garden": bool(major_ratio >= 0.8),
+        "major_crop": major_name,
+    }
+
+
+def mixed_garden_harvest_allowed(is_pure_garden: bool, major_ratio: float,
+                                 strategy: str) -> bool:
+    """混合园处理策略：pct80（默认，主占比≥80%才整园连剪）/ pure_only（仅纯种）/ all（不挑花）。"""
+    if is_pure_garden:
+        return True
+    mode = str(strategy or "pct80").strip().lower()
+    if mode == "all":
+        return True
+    if mode == "pure_only":
+        return False
+    return float(major_ratio or 0.0) >= 0.8
+
+
+def classify_garden_theme(frame_bgr: np.ndarray | None) -> str:
+    """地块主题判定：snow（白雪高亮低饱和）/ standard（常规土色）/ other。"""
+    if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0 or frame_bgr.ndim != 3:
+        return "other"
+    try:
+        height, width = frame_bgr.shape[:2]
+        board = frame_bgr[int(height * 0.45):int(height * 0.78),
+                          int(width * 0.05):int(width * 0.95)]
+        if board.size == 0:
+            return "other"
+        hsv = cv2.cvtColor(board, cv2.COLOR_BGR2HSV)
+        sat = hsv[:, :, 1]
+        val = hsv[:, :, 2]
+        total = float(board.shape[0] * board.shape[1])
+        white_ratio = float(((val >= 210) & (sat <= 45)).sum()) / total
+        soil_ratio = float(((hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 30)
+                            & (sat >= 60) & (val >= 80)).sum()) / total
+        if white_ratio >= 0.35 and soil_ratio < 0.18:
+            return "snow"
+        if soil_ratio >= 0.15:
+            return "standard"
+        return "other"
+    except Exception:  # noqa: BLE001 - 主题判定失败按 other 处理
+        return "other"
+
+
+def evaluate_frame_purity(frame_bgr: np.ndarray | None,
+                          hits: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """按带✂️气泡附近主色聚簇估算花种种类数与主花种占比（纯函数，便于单测）。"""
+    empty = {"crop_variety_count": 0, "major_ratio": 0.0, "is_pure_garden": False}
+    if frame_bgr is None or not hits:
+        return empty
+    try:
+        height, width = frame_bgr.shape[:2]
+        hues: list[float] = []
+        for hit in hits:
+            center = hit.get("center") if isinstance(hit, dict) else None
+            if not center:
+                continue
+            cx, cy = int(center[0]), int(center[1])
+            x1 = max(0, int(cx - width * 0.09))
+            x2 = min(width, int(cx + width * 0.09))
+            y1 = max(0, int(cy - height * 0.02))
+            y2 = min(height, int(cy + height * 0.09))
+            patch = frame_bgr[y1:y2, x1:x2]
+            if patch.size == 0:
+                continue
+            hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+            mask = (hsv[:, :, 1] > 55) & (hsv[:, :, 2] > 60)
+            if not mask.any():
+                continue
+            hues.append(float(np.median(hsv[:, :, 0][mask])))
+        if not hues:
+            return empty
+        clusters: list[list[float]] = []
+        for hue in hues:
+            for cluster in clusters:
+                if min(abs(hue - cluster[0]), 180 - abs(hue - cluster[0])) <= 8:
+                    cluster[1] += 1
+                    break
+            else:
+                clusters.append([hue, 1])
+        major = max(cluster[1] for cluster in clusters) / len(hues)
+        return {"crop_variety_count": len(clusters),
+                "major_ratio": round(float(major), 3),
+                "is_pure_garden": bool(major >= 0.8)}
+    except Exception:  # noqa: BLE001
+        return empty
+
+
+def garden_theme_rank(theme: str, is_pure: bool, prefer: bool = True) -> int:
+    """调度排序权重：标准土色纯种园最优先；混种/白雪/其他靠后（prefer=False 时全部同权）。"""
+    if not prefer:
+        return 0
+    normalized = str(theme or "other").strip().lower()
+    if normalized == "standard" and is_pure:
+        return 0
+    if normalized == "standard":
+        return 1
+    if normalized == "snow":
+        return 3
+    return 2
+
+
 # ================================================================ Gate 22A-v2：策略纯函数（离线单测）
 def normalize_manual_targets(value: Any) -> list[dict[str, Any]]:
     """归一化手动目标清单（支持单种与多作物混合）。"""
@@ -498,6 +669,42 @@ class FriendHarvester:
         self.share_friend_to_plaza = bool(
             self.config.get("share_friend_to_plaza")
             and self.record_friend_profile)
+        # Gate 22A-fix4：纯种/易识别主题优先、建库节奏、单好友上限、底条翻页、好友总数
+        self.prefer_pure_easy_theme = bool(self.config.get("prefer_pure_easy_theme", True))
+        self.mixed_garden_strategy = str(
+            self.config.get("mixed_garden_strategy") or "pct80").strip().lower()
+        try:
+            self.profile_refresh_days = max(1, min(90, int(
+                self.config.get("profile_refresh_days") or 7)))
+        except (TypeError, ValueError):
+            self.profile_refresh_days = 7
+        try:
+            self.profile_build_limit = max(5, min(100, int(
+                self.config.get("profile_build_limit") or 20)))
+        except (TypeError, ValueError):
+            self.profile_build_limit = 20
+        try:
+            self.max_harvest_per_friend = max(0, min(200, int(
+                self.config.get("max_harvest_per_friend") or 0)))
+        except (TypeError, ValueError):
+            self.max_harvest_per_friend = 0
+        try:
+            self.bottom_bar_max_pages = max(1, min(30, int(
+                self.config.get("bottom_bar_max_pages") or 8)))
+        except (TypeError, ValueError):
+            self.bottom_bar_max_pages = 8
+        try:
+            self.total_friends_observed = max(0, int(
+                self.config.get("total_friends_observed") or 0))
+        except (TypeError, ValueError):
+            self.total_friends_observed = 0
+        self._last_own_garden_frame: np.ndarray | None = None
+        self._roster_traits: dict[str, dict[str, Any]] = {}
+        self._profiles_captured_this_run = 0
+        self._quota_mode = ""          # "" 未知 / "used" 已用口径 / "remaining" 剩余口径
+        self._last_garden_theme = ""
+        self._last_purity: dict[str, Any] = {}
+        self._build_mode = "idle"      # idle / full / incremental
 
     # ------------------------------------------------------------ 基础接口
     def say(self, text: str) -> None:
@@ -682,11 +889,116 @@ class FriendHarvester:
     def _is_list(self, frame: np.ndarray) -> bool:
         if self._find(frame, "list_title", LIST_TITLE_REGION):
             return True
-        text = self._ocr(frame, LIST_TITLE_REGION, "friend_list_title")
-        if any(k in text for k in FRIEND_LIST_OCR_KEYWORDS):
-            return True
-        # Gate 22A-fix2：列表标题浅底白字，模板/常规 OCR 未命中时用纯白高光掩码兜底
-        return bool(self._ocr_white_mask(frame, LIST_TITLE_REGION, "friend_list_title_mask"))
+        # Gate 22A-fix4：实机「好友列表」标题区（0.25W~0.75W × 0.23H~0.29H）常规 + 白字掩码 OCR
+        title_box = _px_box(LIST_TITLE_BOX_NORM)
+        for box in (LIST_TITLE_REGION, title_box):
+            text = self._ocr(frame, box, "friend_list_title")
+            if any(k in text for k in FRIEND_LIST_OCR_KEYWORDS):
+                return True
+            masked = self._ocr_white_mask(frame, box, "friend_list_title_mask")
+            if any(k in masked for k in FRIEND_LIST_OCR_KEYWORDS):
+                return True
+        # Gate 22A-fix4：结构兜底——帧差≥20 且命中关闭×/多个橙色「拜访」按钮
+        if self._last_own_garden_frame is not None:
+            try:
+                delta = self._frame_delta(frame, self._last_own_garden_frame)
+            except Exception:  # noqa: BLE001
+                delta = 0.0
+            if delta >= 20.0 and self._has_list_structure(frame):
+                return True
+        return False
+
+    def _has_list_structure(self, frame: np.ndarray) -> bool:
+        """结构兜底：右侧一列出现 ≥2 个橙色「拜访」按钮（好友列表卡片特征）。"""
+        try:
+            height, width = frame.shape[:2]
+            region = frame[int(height * 0.34):int(height * 0.97),
+                           int(width * 0.68):int(width * 0.97)]
+            if region.size == 0:
+                return False
+            hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+            mask = (((hsv[:, :, 0] >= 6) & (hsv[:, :, 0] <= 28)
+                     & (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 140)).astype("uint8") * 255)
+            if int(mask.sum()) == 0:
+                return False
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            min_area = (width * 0.03) * (height * 0.012)
+            hits = sum(1 for contour in contours if cv2.contourArea(contour) >= min_area)
+            return hits >= 2
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _foreground_package(self) -> str:
+        """尽力读取当前前台包名（诊断用，失败返回空串）。"""
+        device = getattr(self.runner, "device", None)
+        for attr in ("foreground_package", "current_package", "top_package"):
+            value = getattr(device, attr, "")
+            if closer := (value() if callable(value) else value):
+                return str(closer)
+        return ""
+
+    def _write_fail_diag(self, frame: np.ndarray | None, *, tag: str = "friend_list_fail") -> str:
+        """Gate 22A-fix4：失败截图落盘 /tmp/sfa_diag/friend_list_fail.png（仅保留最新 1 张）。"""
+        if frame is None:
+            return ""
+        try:
+            target_dir = Path(FRIEND_DIAG_DIR)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            path = target_dir / FRIEND_LIST_FAIL_IMAGE
+            cv2.imwrite(str(path), frame)
+            return str(path)
+        except Exception:  # noqa: BLE001 - 落盘失败不影响主流程
+            return ""
+
+    def _read_friend_total(self, frame: np.ndarray) -> int | None:
+        """OCR 读取好友列表「好友数量(N/500)」，失败返回 None。"""
+        box = _px_box(LIST_TOTAL_BOX_NORM)
+        text = self._ocr(frame, box, "friend_total")
+        total = parse_friend_total(text)
+        if total is None:
+            masked = self._ocr_white_mask(frame, box, "friend_total_mask")
+            total = parse_friend_total(masked)
+        return total
+
+    def _persist_friend_total(self, total: int) -> None:
+        """持久化好友总数（作为建库进度分母与增量触发器），失败忽略。"""
+        self.total_friends_observed = max(self.total_friends_observed, int(total))
+        try:
+            from ..services import friend_collect
+
+            value = friend_collect.set_total_friends_observed(self.user_id, int(total))
+            if value:
+                self.total_friends_observed = max(self.total_friends_observed, int(value))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _read_prune_quota(self, frame: np.ndarray) -> tuple[int, int] | None:
+        """OCR 读取「修剪次数：X/200」，返回 (X, 200) 或 None。"""
+        box = _px_box(FRIEND_QUOTA_BOX_NORM)
+        parsed = parse_prune_quota(self._ocr(frame, box, "friend_prune_quota"))
+        if parsed is None:
+            parsed = parse_prune_quota(
+                self._ocr_white_mask(frame, box, "friend_prune_quota_mask"))
+        return parsed
+
+    def _calibrate_quota_delta(self, before: tuple[int, int] | None,
+                               after: tuple[int, int] | None) -> int | None:
+        """前后「修剪次数」对比推算真实采集朵数，并自动锁死是已用还是剩余口径。"""
+        if before is None or after is None:
+            return None
+        if after[0] > before[0]:
+            self._quota_mode = "used"
+            return int(after[0] - before[0])
+        if after[0] < before[0]:
+            self._quota_mode = "remaining"
+            return int(before[0] - after[0])
+        return 0 if self._quota_mode else None
+
+    def _find_big_scissors_button(self, frame: np.ndarray | None) -> dict[str, Any] | None:
+        """在底部居中框域（0.33W~0.67W × 0.85H~0.95H）内寻找大剪刀按钮。"""
+        if frame is None:
+            return None
+        return self._find(frame, "large_scissors", _px_box(BIG_SCISSORS_BOX_NORM))
 
     def _ocr_white_mask(self, frame: np.ndarray, box: tuple[int, int, int, int],
                         name: str) -> str:
@@ -764,6 +1076,17 @@ class FriendHarvester:
         except Exception:  # noqa: BLE001
             pass
 
+    def _load_roster_traits(self) -> None:
+        """Gate 22A-fix4：加载已有好友画像（主题/纯种/星级），供排序与建库模式判定。"""
+        if self._roster_traits:
+            return
+        try:
+            from ..services import friend_roster
+
+            self._roster_traits = friend_roster.roster_traits_map(self.user_id)
+        except Exception:  # noqa: BLE001
+            self._roster_traits = {}
+
     def _prepare_plan(self) -> None:
         """进入巡采前准备目标计划：手动清单进度或自动策略花种优先表。"""
         if self.mode_type == "manual":
@@ -824,13 +1147,18 @@ class FriendHarvester:
 
     def _maybe_capture_profile(self, frame: np.ndarray, friend_name: str,
                                friends_star: int | None) -> np.ndarray:
-        """记录好友资料卡（7 天节流，分享开关同步写入广场）；任何失败不阻塞采花。"""
+        """记录好友资料卡（刷新周期节流，分享开关同步写入广场）；任何失败不阻塞采花。"""
         if not self.record_friend_profile or not self._ocr_available():
+            return frame
+        # Gate 22A-fix4：单次巡采建库上限（默认 20 人），超出则断点留待下次等待窗续建
+        if self._profiles_captured_this_run >= self.profile_build_limit:
             return frame
         try:
             from ..services import friend_roster, game_profile
 
-            if not friend_roster.profile_capture_due(self.user_id, nickname=friend_name):
+            if not friend_roster.profile_capture_due(
+                    self.user_id, nickname=friend_name,
+                    refresh_days=self.profile_refresh_days):
                 return frame
             fields = game_profile.capture_profile_card(
                 _FriendProfileAdapter(self), _FriendProfileRunnerShim(self),
@@ -839,13 +1167,16 @@ class FriendHarvester:
                 self.say(f"[好友采集] 「{friend_name}」资料卡未识别，跳过记录（不影响采花）。")
                 return self._screenshot() or frame
             star_id = str(fields.get("star_id") or "").strip()
-            if star_id and not friend_roster.profile_capture_due(self.user_id, star_id=star_id):
+            if star_id and not friend_roster.profile_capture_due(
+                    self.user_id, star_id=star_id,
+                    refresh_days=self.profile_refresh_days):
                 return self._screenshot() or frame
             saved = friend_roster.save_friend_profile(
                 self.user_id, fields, share_to_plaza=self.share_friend_to_plaza,
                 star_level=friends_star)
             if saved.get("saved"):
                 self._last_captured_star_id = str(saved.get("star_id") or "")
+                self._profiles_captured_this_run += 1
                 extra = "，已分享到好友广场" if saved.get("shared_to_plaza") else ""
                 self.say(f"[好友采集] 已记录好友「{saved.get('nickname') or friend_name}」"
                          f"资料（ID {saved['star_id']}{extra}）。")
@@ -892,12 +1223,35 @@ class FriendHarvester:
             frame = self._screenshot()
             if frame is not None:
                 entry = self._find(frame, "friends_button", ENTRY_REGION)
+        # Gate 22A-fix4：冷启动/拉起后启动页等待（OCR 命中启动文案 → 等 3 秒复检，最多 3 次）
+        for splash_try in range(3):
+            if entry is not None or frame is None:
+                break
+            splash_text = self._ocr(frame, (0, 0, FRIEND_SIZE[0], FRIEND_SIZE[1]),
+                                    "friend_garden_splash")
+            if not any(k in splash_text for k in ("鸿蒙星空", "加载中", "正在加载")):
+                break
+            self.say(f"[好友采集] 鸿蒙星空启动页加载中（{splash_try + 1}/3），等待 3 秒复检…")
+            self._wait(3.0)
+            frame = self._screenshot()
+            if frame is not None:
+                entry = self._find(frame, "friends_button", ENTRY_REGION)
         if entry is None and frame is not None:
             text = self._ocr(frame, ENTRY_REGION, "friend_entry_text")
             if "好友" not in text:
-                self.say("[好友采集] 未在自己花园确认「好友」入口，停止本次巡采（不影响收种）。")
+                # Gate 22A-fix4：失败诊断——前台包名/坐标/帧差/OCR 摘要 + 最新失败截图落盘
+                diag_shot = self._write_fail_diag(frame, tag="entry_not_found")
+                self.say(
+                    "[好友采集] 未在自己花园确认「好友」入口，停止本次巡采（不影响收种）。"
+                    f"诊断：pkg={self._foreground_package() or '未知'}，"
+                    f"入口锚点={_px_point(FRIEND_ENTRY_ANCHOR)}，"
+                    f"OCR摘要={text.strip()[:30]!r}"
+                    + (f"，失败截图已保存 {diag_shot}" if diag_shot else ""))
                 return HarvestResult(0, 0, "entry_not_found", {}, self.logs)
-            entry = {"center": (520, 1280)}
+            # Gate 22A-fix4：对齐实机底栏最右「好友」入口 x≈0.89W, y≈0.905H
+            entry = {"center": _px_point(FRIEND_ENTRY_ANCHOR)}
+        if frame is not None and entry is not None:
+            self._last_own_garden_frame = frame
         self._click(entry["center"])
         self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
         list_frame = self._screenshot()
@@ -924,9 +1278,30 @@ class FriendHarvester:
             if retry is not None and self._is_list(retry):
                 list_frame = retry
         if list_frame is None or not self._is_list(list_frame):
-            self.say("[好友采集] 打开好友列表失败（标题/列表模板与 OCR 均未命中），安全退出。")
+            diag_shot = self._write_fail_diag(list_frame, tag="list_not_found")
+            self.say("[好友采集] 打开好友列表失败（标题/列表模板与 OCR 均未命中），安全退出。"
+                     f"诊断：pkg={self._foreground_package() or '未知'}，"
+                     f"点击={entry['center']}，"
+                     f"帧差={self._frame_delta(list_frame, frame) if list_frame is not None and frame is not None else -1:.1f}，"
+                     + (f"失败截图已保存 {diag_shot}" if diag_shot else "无截图。"))
             self._return_own_garden()
             return HarvestResult(0, 0, "list_not_found", {}, self.logs)
+
+        # Gate 22A-fix4：读「好友数量(N/500)」持久化，作为建库进度分母与增量触发器
+        total_observed = self._read_friend_total(list_frame)
+        if total_observed is not None:
+            self._persist_friend_total(total_observed)
+        if self.record_friend_profile:
+            self._load_roster_traits()
+            roster_total = len(self._roster_traits)
+            if roster_total == 0:
+                self._build_mode = "full"
+                self.say(f"[好友采集] 进入首次全量建库模式（好友总数 {self.total_friends_observed}"
+                         f"，本地已建库 {roster_total}，单次上限 {self.profile_build_limit} 人）。")
+            elif self.total_friends_observed > roster_total:
+                self._build_mode = "incremental"
+                self.say(f"[好友采集] 检测到增量建库需求（好友总数 {self.total_friends_observed}"
+                         f" > 本地已建库 {roster_total}）。")
 
         max_visits = max(1, int(self.config.get("max_visits_per_run") or 15))
         scroll_empty_count = 0
@@ -1018,6 +1393,59 @@ class FriendHarvester:
         except Exception:  # noqa: BLE001
             pass
 
+    def _harvest_with_big_scissors(self, button: dict[str, Any], remaining: int,
+                                   max_clicks: int | None, per_friend_cap: int,
+                                   already: int) -> tuple[int, "np.ndarray | None"]:
+        """Gate 22A-fix4：连点居中大剪刀收获闭环（每 6 次复检消失/修剪次数触底）。"""
+        interval = max(0.05, int(self.config.get("click_interval_ms") or 250) / 1000.0)
+        gained = 0
+        clicks = 0
+        last_frame = None
+        while True:
+            if self._stopped() or self._near_deadline():
+                break
+            if remaining - gained <= 0:
+                break
+            if max_clicks is not None and already + gained >= max_clicks:
+                break
+            if per_friend_cap and already + gained >= per_friend_cap:
+                break
+            if button is None:
+                break
+            self._click(button["center"])
+            gained += 1
+            clicks += 1
+            self._wait(interval)
+            if clicks % BIG_SCISSORS_RECHECK_EVERY == 0:
+                probe = self._screenshot()
+                if probe is None:
+                    break
+                last_frame = probe
+                button = self._find_big_scissors_button(probe)
+                quota = self._read_prune_quota(probe)
+                if quota is not None and quota[0] >= quota[1]:
+                    break
+                if button is None:
+                    break
+        return gained, last_frame
+
+    def _update_roster_traits(self, friend_name: str, garden_theme: str,
+                              purity: dict[str, Any]) -> None:
+        """Gate 22A-fix4：回写好友地块主题（standard/snow）与纯种画像。"""
+        if not self.record_friend_profile:
+            return
+        try:
+            from ..services import friend_roster
+
+            friend_roster.update_garden_traits(
+                self.user_id, star_id=self._last_captured_star_id,
+                nickname=friend_name, garden_theme=garden_theme,
+                crop_variety_count=int(purity.get("crop_variety_count") or 0),
+                is_pure_garden=bool(purity.get("is_pure_garden")),
+                recent_crop_code="")
+        except Exception as exc:  # noqa: BLE001
+            self.say(f"[好友采集] 好友地块画像写入失败（忽略）：{type(exc).__name__}: {exc}")
+
     def _visit_friend(self, list_target: dict[str, Any]) -> bool:
         """进入好友花园采集并写入流水；返回 False 表示截图失败。"""
         self._last_list_frame = None
@@ -1033,36 +1461,91 @@ class FriendHarvester:
                                                   "friend_header_name")) or f"好友{self.visits + 1}"
         friends_star = parse_friend_star(self._ocr(frame, (20, 180, 320, 280),
                                                    "friend_header_star"))
-        # Gate 22A-v2：按需点击左上角头像记录好友资料卡（7 天节流），完成后回到好友花园
+        # Gate 22A-fix4：入园先读「修剪次数：X/200」基线（采集前后差值校准真实配额）
+        quota_before = self._read_prune_quota(frame)
+        # Gate 22A-fix4：地块主题判定（标准土色 / 白雪 / 其他）
+        garden_theme = classify_garden_theme(frame)
+        self._last_garden_theme = garden_theme
+        # Gate 22A-v2：按需点击左上角头像记录好友资料卡（刷新周期节流），完成后回到好友花园
         frame = self._maybe_capture_profile(frame, friend_name, friends_star)
         large = find_instances(frame, self._template("large_scissors"),
                                region=SCISSORS_REGION, threshold=0.84, max_count=8)
         small = find_instances(frame, self._template("small_scissors"),
                                region=SCISSORS_REGION, threshold=0.84, max_count=12)
+        raw_hits = sorted(large + small, key=lambda item: (item["center"][1], item["center"][0]))
         targets: list[tuple[int, int]] = []
         seen: list[tuple[int, int]] = []
-        for hit in sorted(large + small, key=lambda item: (item["center"][1], item["center"][0])):
+        hits: list[dict[str, Any]] = []
+        for hit in raw_hits:
             cx, cy = hit["center"]
             if any(abs(cx - sx) <= 28 and abs(cy - sy) <= 28 for sx, sy in seen):
                 continue
             seen.append((cx, cy))
             targets.append((cx, cy))
+            hits.append(hit)
+        # Gate 22A-fix4：纯种/混种画像 + 混合园处理策略（仅自动模式启用优先开关时生效）
+        purity = evaluate_frame_purity(frame, hits)
+        if int(purity.get("crop_variety_count") or 0) == 0:
+            purity = {"crop_variety_count": 0, "major_ratio": 1.0, "is_pure_garden": True}
+        self._last_purity = purity
+        harvest_blocked_reason = ""
+        if (self.prefer_pure_easy_theme and targets and self.mode_type == "auto"
+                and not purity.get("is_pure_garden")
+                and not mixed_garden_harvest_allowed(
+                    bool(purity.get("is_pure_garden")),
+                    float(purity.get("major_ratio") or 0.0),
+                    self.mixed_garden_strategy)):
+            harvest_blocked_reason = (
+                f"混种园（{purity.get('crop_variety_count')} 种花，主花种占比 "
+                f"{round(float(purity.get('major_ratio') or 0.0) * 100)}%），"
+                f"按混合园策略「{self.mixed_garden_strategy}」跳过")
         harvested = 0
         status = "ok" if targets else "empty"
         note = ""
         remaining = self._remaining_quota()
         # 手动模式：仅采清单内未达标花种，点击次数不超过剩余目标朵数
         max_clicks = self._manual_remaining_total() if self.mode_type == "manual" else None
+        per_friend_cap = max(0, int(self.max_harvest_per_friend or 0))
+        last_probe: np.ndarray | None = frame
+        if harvest_blocked_reason:
+            targets = []
+            status = "skipped"
+            note = harvest_blocked_reason
         for (cx, cy) in targets:
             if self._stopped() or self._near_deadline() or remaining <= 0:
                 break
             if max_clicks is not None and harvested >= max_clicks:
                 break
+            if per_friend_cap and harvested >= per_friend_cap:
+                break
             self._click((cx, cy))
-            harvested += 1
-            remaining -= 1
             interval = max(0.05, int(self.config.get("click_interval_ms") or 250) / 1000.0)
             self._wait(interval)
+            # Gate 22A-fix4：点选带✂️气泡的成熟地块后，底部好友条隐藏并弹出居中大剪刀按钮
+            probe = self._screenshot()
+            if probe is not None:
+                last_probe = probe
+            big = self._find_big_scissors_button(probe)
+            if big is not None:
+                gained, big_last = self._harvest_with_big_scissors(
+                    big, remaining, max_clicks, per_friend_cap, harvested)
+                harvested += gained
+                remaining -= gained
+                if big_last is not None:
+                    last_probe = big_last
+                break
+            harvested += 1
+            remaining -= 1
+        # Gate 22A-fix4：采集后比对前后「修剪次数」差值校准真实朵数（自动锁定已用/剩余口径）
+        quota_after = self._read_prune_quota(last_probe) if last_probe is not None else None
+        if quota_before is None and quota_after is not None:
+            quota_before = quota_after
+        delta = self._calibrate_quota_delta(quota_before, quota_after)
+        if delta is not None and delta > 0 and status != "skipped":
+            if delta != harvested:
+                self.say(f"[好友采集] 「{friend_name}」修剪次数差值 {delta} 与点击计数 "
+                         f"{harvested} 不一致，以修剪次数差值校准。")
+            harvested = delta
         self._visit_harvested = harvested
         # 花种归因：手动按清单未达标项顺序分配；自动按策略优先花种轮流记入；极速满额记 mixed
         if self.mode_type == "manual":
@@ -1081,7 +1564,9 @@ class FriendHarvester:
         crops_list = crops_list[:400]
         alloc_text = "、".join(f"{name} +{count}" for name, count in alloc.items()
                               if int(count) > 0)
-        if targets:
+        if harvest_blocked_reason:
+            detail = harvest_blocked_reason
+        elif targets:
             detail = f"点击剪刀 {harvested} 次（发现 {len(targets)} 处可采）"
             if alloc_text:
                 detail += f"，{alloc_text}"
@@ -1127,6 +1612,8 @@ class FriendHarvester:
                 self.say(f"[好友采集] 实时库存回写失败（忽略）：{type(exc).__name__}: {exc}")
         # Gate 22A-v2：累加好友拜访统计（仅开启「采集同时记录好友信息」时）
         self._record_roster_visit(friend_name, friends_star, harvested)
+        # Gate 22A-fix4：回写好友地块主题与纯种画像
+        self._update_roster_traits(friend_name, garden_theme, purity)
         # Gate 22A-fix2：返回好友列表优先走界面内按钮（return_home → friends_button），
         # 全部失败才退回系统返回键（keyEvent Back，白名单内），杜绝带弹窗点地块
         after = self._back_to_list_via_ui(frame)
@@ -1147,6 +1634,9 @@ class FriendHarvester:
                 self._find(frame, "return_home_v2", RETURN_HOME_REGION)
             if home is not None:
                 self._click(home["center"])
+            elif self._read_prune_quota(frame) is not None:
+                # Gate 22A-fix4：好友花园右下角「回家」圆形按钮（x≈0.88W, y≈0.765H）
+                self._click(_px_point(HOME_BUTTON_ANCHOR))
             else:
                 # Gate 22A-fix2：无界面内按钮时才用系统返回键（keyEvent Back）
                 self._back()

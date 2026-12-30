@@ -1,4 +1,4 @@
-/* Gate 22A-fix2：好友采集独立工作台（顶栏仅开关 / 单行 4 格 KPI / 模式区 / 流水 / 底部高级设置）。
+/* Gate 22A-fix4：好友采集独立工作台（新增资料库进度条与高级设置变量）（顶栏仅开关 / 单行 4 格 KPI / 模式区 / 流水 / 底部高级设置）。
    自动保存 + 吸顶 Toast；「开始采集」按钮已移除，Web 端开启开关即按策略在等待窗/空闲自动运行。 */
 (function () {
   'use strict';
@@ -150,6 +150,7 @@
     if (manual) { manual.hidden = modeType !== 'manual'; }
     renderManual(cfg);
     syncCheck('collectEnabled', !!cfg.enabled);
+    syncCheck('collectPreferPure', cfg.prefer_pure_easy_theme !== false);
     syncCheck('collectAllowWindow', !!cfg.allow_waiting_window);
     syncCheck('collectRecordProfile', !!cfg.record_friend_profile);
     syncCheck('collectSharePlaza', !!cfg.share_friend_to_plaza);
@@ -157,10 +158,39 @@
     if (shareInput) { shareInput.disabled = !cfg.record_friend_profile; }
     var shareRow = $('collectShareRow');
     if (shareRow) { shareRow.classList.toggle('collect-share-disabled', !cfg.record_friend_profile); }
+    syncValue('collectMixedStrategy', cfg.mixed_garden_strategy || 'pct80');
+    syncValue('collectProfileRefreshDays', cfg.profile_refresh_days == null ? 7 : cfg.profile_refresh_days);
+    syncValue('collectProfileBuildLimit', cfg.profile_build_limit == null ? 20 : cfg.profile_build_limit);
+    syncValue('collectMaxPerFriend', cfg.max_harvest_per_friend == null ? 0 : cfg.max_harvest_per_friend);
+    syncValue('collectBottomBarPages', cfg.bottom_bar_max_pages == null ? 8 : cfg.bottom_bar_max_pages);
     syncValue('collectDailyCap', cfg.daily_cap == null ? 200 : cfg.daily_cap);
     syncValue('collectMaxVisits', cfg.max_visits_per_run == null ? 15 : cfg.max_visits_per_run);
     syncValue('collectScrollSpeed', cfg.scroll_speed == null ? 600 : cfg.scroll_speed);
     syncValue('collectClickInterval', cfg.click_interval_ms == null ? 250 : cfg.click_interval_ms);
+  }
+
+  // Gate 22A-fix4：好友资料库建库进度条（分子=已建库人数，分母=好友列表 OCR 读到的好友总数）
+  function renderProfileProgress(d) {
+    var badge = $('collectProfileBadge');
+    var count = $('collectProfileCount');
+    var fill = $('collectProfileFill');
+    var bar = $('collectProfileBar');
+    if (!badge || !count || !fill || !bar) { return; }
+    var roster = Math.max(0, Number(d.roster_count || 0));
+    var total = Math.max(0, Number(d.total_friends_observed || 0));
+    var status = String(d.profile_build_status || 'off');
+    var labels = { building: '建库中', incremental_ready: '增量就绪', done: '已完成', off: '未开启' };
+    badge.textContent = labels[status] || '建库中';
+    var cls = 'badge collect-profile-badge';
+    if (status === 'done') { cls += ' online'; }
+    else if (status === 'building') { cls += ' waiting'; }
+    badge.className = cls;
+    count.textContent = total > 0
+      ? ('资料库 ' + roster + ' / ' + total + ' 人')
+      : ('资料库 ' + roster + ' 人');
+    var pct = total > 0 ? Math.max(0, Math.min(100, Math.round(roster * 100 / total))) : 0;
+    fill.style.width = pct + '%';
+    bar.setAttribute('aria-valuenow', String(pct));
   }
 
   function renderStatus() {
@@ -201,6 +231,7 @@
       }).filter(function (text) { return text.trim(); }).join(' · ');
       $('collectKpiKindsHint').title = $('collectKpiKindsHint').textContent;
     }
+    renderProfileProgress(d);
     renderConfig(cfg);
   }
 
@@ -398,7 +429,8 @@
         commitConfig({ manual_targets: targets });
       });
     }
-    [['collectEnabled', 'enabled'], ['collectAllowWindow', 'allow_waiting_window'],
+    [['collectEnabled', 'enabled'], ['collectPreferPure', 'prefer_pure_easy_theme'],
+     ['collectAllowWindow', 'allow_waiting_window'],
      ['collectRecordProfile', 'record_friend_profile'], ['collectSharePlaza', 'share_friend_to_plaza']
     ].forEach(function (pair) {
       var el = $(pair[0]);
@@ -416,10 +448,24 @@
         commitConfig(patch);
       });
     });
+    var mixed = $('collectMixedStrategy');
+    if (mixed) {
+      mixed.addEventListener('change', function () {
+        var value = String(mixed.value || 'pct80');
+        var cfg = (state.status && state.status.config) || {};
+        cfg.mixed_garden_strategy = value;
+        if (state.status) { state.status.config = cfg; }
+        commitConfig({ mixed_garden_strategy: value });
+      });
+    }
     [['collectDailyCap', 'daily_cap', 1, 200, 200],
      ['collectMaxVisits', 'max_visits_per_run', 1, 100, 15],
      ['collectScrollSpeed', 'scroll_speed', 100, 2000, 600],
-     ['collectClickInterval', 'click_interval_ms', 50, 3000, 250]
+     ['collectClickInterval', 'click_interval_ms', 50, 3000, 250],
+     ['collectProfileRefreshDays', 'profile_refresh_days', 1, 90, 7],
+     ['collectProfileBuildLimit', 'profile_build_limit', 5, 100, 20],
+     ['collectMaxPerFriend', 'max_harvest_per_friend', 0, 200, 0],
+     ['collectBottomBarPages', 'bottom_bar_max_pages', 1, 30, 8]
     ].forEach(function (spec) {
       var el = $(spec[0]);
       if (!el) { return; }

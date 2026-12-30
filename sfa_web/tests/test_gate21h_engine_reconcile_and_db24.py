@@ -738,7 +738,7 @@ def test_gate21h_v23_to_v24_migration_idempotent_and_compatible(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 29
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 30
     crop_cols = [row[1] for row in check.execute("PRAGMA table_info(crop_catalog)")]
     assert "reserve_action" in crop_cols and "stock_qty" in crop_cols and "reserve_min_qty" in crop_cols
     profile_cols = [row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")]

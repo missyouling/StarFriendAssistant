@@ -97,18 +97,23 @@ def test_gate22a_v2_db_v28_migration_idempotent(env):
     db.init()  # 幂等
     check = sqlite3.connect(config.get().db_path)
     check.row_factory = sqlite3.Row
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 29
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 30
     tables = {row[0] for row in check.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"friend_collect_config", "user_friend_roster", "plaza_friends"} <= tables
     fc_cols = {row[1] for row in check.execute("PRAGMA table_info(friend_collect_config)")}
     assert {"mode_type", "auto_strategy", "manual_targets_json",
-            "record_friend_profile", "share_friend_to_plaza"} <= fc_cols
+            "record_friend_profile", "share_friend_to_plaza",
+            "prefer_pure_easy_theme", "mixed_garden_strategy", "profile_refresh_days",
+            "profile_build_limit", "max_harvest_per_friend", "bottom_bar_max_pages",
+            "total_friends_observed"} <= fc_cols
     roster_cols = {row[1] for row in check.execute("PRAGMA table_info(user_friend_roster)")}
+    # Gate 22A-fix4 v30：好友库新增地块主题与纯种画像 4 列
     assert {"id", "user_id", "star_id", "nickname", "star_level", "planet_count",
             "flower_count", "energy_count", "badge_count", "last_profiled_at",
             "last_visited_at", "visit_count", "total_harvested", "shared_to_plaza",
-            "updated_at"} == roster_cols
+            "updated_at", "garden_theme", "crop_variety_count", "is_pure_garden",
+            "recent_crop_code"} == roster_cols
     plaza_cols = {row[1] for row in check.execute("PRAGMA table_info(plaza_friends)")}
     assert {"id", "star_id", "nickname", "star_level", "planet_count", "flower_count",
             "energy_count", "badge_count", "source", "contributor_user_id",

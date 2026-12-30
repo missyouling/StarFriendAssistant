@@ -23,7 +23,27 @@ DEFAULT_CONFIG = {
     "manual_targets": [],
     "record_friend_profile": False,
     "share_friend_to_plaza": False,
+    # Gate 22A-fix4：纯种与易识别主题优先（白雪/混种降权）、混合园策略、建库节奏与底条翻页
+    "prefer_pure_easy_theme": True,
+    "mixed_garden_strategy": "pct80",
+    "profile_refresh_days": 7,
+    "profile_build_limit": 20,
+    "max_harvest_per_friend": 0,
+    "bottom_bar_max_pages": 8,
+    "total_friends_observed": 0,
 }
+# Gate 22A-fix4：混合园处理策略（目标占比≥80%才采 / 仅采纯种跳过混种 / 不挑花整园连剪）
+MIXED_GARDEN_STRATEGIES = ("pct80", "pure_only", "all")
+MIXED_GARDEN_LABELS = {
+    "pct80": "目标占比 ≥ 80% 才采",
+    "pure_only": "仅采纯种（跳过混种）",
+    "all": "不挑花整园连剪",
+}
+PURE_MAJOR_RATIO = 0.80
+PROFILE_REFRESH_MIN, PROFILE_REFRESH_MAX = 1, 90
+PROFILE_BUILD_LIMIT_MIN, PROFILE_BUILD_LIMIT_MAX = 5, 100
+MAX_HARVEST_PER_FRIEND_MIN, MAX_HARVEST_PER_FRIEND_MAX = 0, 200
+BOTTOM_BAR_MAX_PAGES_MIN, BOTTOM_BAR_MAX_PAGES_MAX = 1, 30
 PRIORITY_MODES = ("balanced", "high_star", "low_stock_only")
 PRIORITY_LABELS = {
     "balanced": "常规巡采",
@@ -179,6 +199,14 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
             "manual_targets": _manual_targets_from_row(row),
             "record_friend_profile": bool(int(row.get("record_friend_profile") or 0)),
             "share_friend_to_plaza": bool(int(row.get("share_friend_to_plaza") or 0)),
+            # Gate 22A-fix4：新增配置项（缺列/空值走默认）
+            "prefer_pure_easy_theme": bool(int(row.get("prefer_pure_easy_theme", 1) if row.get("prefer_pure_easy_theme") is not None else 1)),
+            "mixed_garden_strategy": str(row.get("mixed_garden_strategy") or "pct80"),
+            "profile_refresh_days": int(row.get("profile_refresh_days") or 7),
+            "profile_build_limit": int(row.get("profile_build_limit") or 20),
+            "max_harvest_per_friend": int(row.get("max_harvest_per_friend") or 0),
+            "bottom_bar_max_pages": int(row.get("bottom_bar_max_pages") or 8),
+            "total_friends_observed": int(row.get("total_friends_observed") or 0),
             "updated_at": str(row.get("updated_at") or ""),
         })
     if source.get("priority_mode") not in PRIORITY_MODES:
@@ -187,6 +215,8 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
         source["mode_type"] = "auto"
     if source.get("auto_strategy") not in AUTO_STRATEGIES:
         source["auto_strategy"] = "high_star"
+    if source.get("mixed_garden_strategy") not in MIXED_GARDEN_STRATEGIES:
+        source["mixed_garden_strategy"] = "pct80"
     if not source.get("record_friend_profile"):
         source["share_friend_to_plaza"] = False
     if "updated_at" not in source:
@@ -197,6 +227,8 @@ def _config_from_row(row: dict[str, Any] | None) -> dict[str, Any]:
     source["mode_type_label"] = MODE_LABELS.get(str(source.get("mode_type")), "自动模式")
     source["auto_strategy_label"] = AUTO_STRATEGY_LABELS.get(
         str(source.get("auto_strategy")), "高星优先")
+    source["mixed_garden_strategy_label"] = MIXED_GARDEN_LABELS.get(
+        str(source.get("mixed_garden_strategy")), MIXED_GARDEN_LABELS["pct80"])
     return source
 
 
@@ -227,7 +259,11 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
     allowed = {"enabled", "daily_cap", "allow_waiting_window", "priority_mode",
                "max_visits_per_run", "scroll_speed", "click_interval_ms",
                "mode_type", "auto_strategy", "manual_targets",
-               "record_friend_profile", "share_friend_to_plaza"}
+               "record_friend_profile", "share_friend_to_plaza",
+               # Gate 22A-fix4：新增高级设置（total_friends_observed 仅 OCR 写入，不可 PATCH）
+               "prefer_pure_easy_theme", "mixed_garden_strategy",
+               "profile_refresh_days", "profile_build_limit",
+               "max_harvest_per_friend", "bottom_bar_max_pages"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"不支持的好友采集配置字段：{', '.join(sorted(unknown))}")
@@ -264,6 +300,32 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
     if "share_friend_to_plaza" in fields:
         merged["share_friend_to_plaza"] = bool(
             _flag(fields["share_friend_to_plaza"], "分享好友信息到好友广场开关"))
+    # Gate 22A-fix4：纯种/主题优先与建库节奏等高级设置
+    if "prefer_pure_easy_theme" in fields:
+        merged["prefer_pure_easy_theme"] = bool(
+            _flag(fields["prefer_pure_easy_theme"], "纯种与易识别主题优先开关"))
+    if "mixed_garden_strategy" in fields:
+        strategy = str(fields["mixed_garden_strategy"] or "").strip().lower()
+        if strategy not in MIXED_GARDEN_STRATEGIES:
+            raise ValueError(
+                f"混合园处理策略只能是 {' / '.join(MIXED_GARDEN_STRATEGIES)}")
+        merged["mixed_garden_strategy"] = strategy
+    if "profile_refresh_days" in fields:
+        merged["profile_refresh_days"] = _int_range(
+            fields["profile_refresh_days"], "资料刷新周期",
+            PROFILE_REFRESH_MIN, PROFILE_REFRESH_MAX)
+    if "profile_build_limit" in fields:
+        merged["profile_build_limit"] = _int_range(
+            fields["profile_build_limit"], "单次建库上限",
+            PROFILE_BUILD_LIMIT_MIN, PROFILE_BUILD_LIMIT_MAX)
+    if "max_harvest_per_friend" in fields:
+        merged["max_harvest_per_friend"] = _int_range(
+            fields["max_harvest_per_friend"], "单好友最多采集",
+            MAX_HARVEST_PER_FRIEND_MIN, MAX_HARVEST_PER_FRIEND_MAX)
+    if "bottom_bar_max_pages" in fields:
+        merged["bottom_bar_max_pages"] = _int_range(
+            fields["bottom_bar_max_pages"], "底条最多翻页次数",
+            BOTTOM_BAR_MAX_PAGES_MIN, BOTTOM_BAR_MAX_PAGES_MAX)
     # 未开启「记录好友信息」时，分享广场必须同步关闭（严格联动）
     if not merged.get("record_friend_profile"):
         merged["share_friend_to_plaza"] = False
@@ -281,7 +343,10 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
         "UPDATE friend_collect_config SET enabled=?, daily_cap=?, allow_waiting_window=?,"
         " priority_mode=?, max_visits_per_run=?, scroll_speed=?, click_interval_ms=?,"
         " updated_at=?, mode_type=?, auto_strategy=?, manual_targets_json=?,"
-        " record_friend_profile=?, share_friend_to_plaza=? WHERE user_id=?",
+        " record_friend_profile=?, share_friend_to_plaza=?,"
+        " prefer_pure_easy_theme=?, mixed_garden_strategy=?, profile_refresh_days=?,"
+        " profile_build_limit=?, max_harvest_per_friend=?, bottom_bar_max_pages=?"
+        " WHERE user_id=?",
         (int(merged["enabled"]), int(merged["daily_cap"]),
          int(merged["allow_waiting_window"]), merged["priority_mode"],
          int(merged["max_visits_per_run"]), int(merged["scroll_speed"]),
@@ -289,8 +354,34 @@ def update_config(user_id: int, fields: dict[str, Any], *, now: Any = None) -> d
          merged["auto_strategy"],
          json.dumps(merged.get("manual_targets") or [], ensure_ascii=False),
          int(bool(merged.get("record_friend_profile"))),
-         int(bool(merged.get("share_friend_to_plaza"))), uid))
+         int(bool(merged.get("share_friend_to_plaza"))),
+         int(bool(merged.get("prefer_pure_easy_theme", True))),
+         str(merged.get("mixed_garden_strategy") or "pct80"),
+         int(merged.get("profile_refresh_days") or 7),
+         int(merged.get("profile_build_limit") or 20),
+         int(merged.get("max_harvest_per_friend") or 0),
+         int(merged.get("bottom_bar_max_pages") or 8), uid))
     return get_config(uid, now=now, ensure=False)
+
+
+def set_total_friends_observed(user_id: int, total: int) -> int:
+    """Gate 22A-fix4：持久化好友列表 OCR 读到的「好友数量(N/500)」总数（只增不减）。"""
+    uid = _require_user(user_id)
+    try:
+        value = max(0, int(total or 0))
+    except (TypeError, ValueError):
+        return 0
+    row = db.q1("SELECT total_friends_observed FROM friend_collect_config WHERE user_id = ?", (uid,))
+    if row is None:
+        get_config(uid, ensure=True)
+        row = db.q1("SELECT total_friends_observed FROM friend_collect_config WHERE user_id = ?",
+                    (uid,))
+    current = int((row or {}).get("total_friends_observed") or 0)
+    value = max(current, value)
+    if value != current:
+        db.ex("UPDATE friend_collect_config SET total_friends_observed = ? WHERE user_id = ?",
+              (value, uid))
+    return value
 
 
 # ================================================================ 每日配额台账
@@ -644,6 +735,17 @@ def manual_remaining_targets(targets: list[dict[str, Any]], user_id: int, *,
     return out
 
 
+def _profile_build_status(record_enabled: bool, roster_total: int, observed_total: int) -> str:
+    """Gate 22A-fix4：好友资料库建库状态（building / incremental_ready / done / off）。"""
+    if not record_enabled:
+        return "off"
+    if observed_total <= 0:
+        return "building" if roster_total == 0 else "incremental_ready"
+    if roster_total >= observed_total:
+        return "done"
+    return "building" if roster_total == 0 else "incremental_ready"
+
+
 # ================================================================ API 聚合视图
 def status(user_id: int, *, now: Any = None) -> dict[str, Any]:
     uid = _require_user(user_id)
@@ -692,6 +794,11 @@ def status(user_id: int, *, now: Any = None) -> dict[str, Any]:
         "today_crop_kinds": int(crop_stats.get("today_crop_kinds") or 0),
         "today_crops": crop_stats.get("today_crops") or [],
         "roster_count": roster_total,
+        # Gate 22A-fix4：好友资料库建库进度（前端进度条分母 N 来自好友列表 OCR）
+        "total_friends_observed": int(config.get("total_friends_observed") or 0),
+        "profile_build_status": _profile_build_status(
+            bool(config.get("record_friend_profile")), roster_total,
+            int(config.get("total_friends_observed") or 0)),
         "mode_type": str(config.get("mode_type") or "auto"),
         "mode_type_label": str(config.get("mode_type_label") or "自动模式"),
         "auto_strategy": str(config.get("auto_strategy") or "high_star"),

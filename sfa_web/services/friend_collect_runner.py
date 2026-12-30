@@ -299,6 +299,15 @@ def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
             stop=stop_event)
         device.connect()
         connected = True
+        # Gate 22A-fix4：独立直跑（开关即时触发 / 无种植任务）若鸿蒙星空不在前台，
+        # 先调用常规拉起流程并等待花园画面稳定（引擎首帧失败会复用 3s×3 启动页等待）
+        try:
+            device.command("shell", "aa", "start", "-a", "EntryAbility",
+                           "-b", STAR_BUNDLE, timeout=20)
+            log("[好友采集] 独立直跑：已拉起鸿蒙星空并等待花园画面稳定（3 秒）。")
+            time.sleep(3.0)
+        except Exception as exc:  # noqa: BLE001 - 拉起失败交由引擎首帧确认兜底
+            log(f"[好友采集] 独立直跑拉起星空失败（忽略）：{type(exc).__name__}: {exc}")
         remaining = friend_collect.remaining_for(uid)
         if remaining <= 0:
             _runtime_update(uid, state="done", message="今日已达上限",

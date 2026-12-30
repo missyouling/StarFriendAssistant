@@ -2047,8 +2047,91 @@ class TaskManager:
 
                 # ---- 等待 > 60 秒：按「等待时关闭星空」开关进入等待（熄屏或亮屏） ----
                 if delay >= 30:
+                    # Gate 22A-fix4：先执行好友采集再关星空熄屏（核心修复）。
+                    # 一轮收种+订单完成后、执行 close_star_after_planting 和熄屏之前，
+                    # 只要距下次唤醒 > 180s 且好友采集开启、配额未满、不在冷却中，
+                    # 直接复用当前前台花园执行好友采集（此时鸿蒙星空在自己花园前台）；
+                    # 采集结束点「回家」回到自己花园后，再统一关星空熄屏。
+                    # 杜绝「关星空熄屏 2 秒后又解锁唤醒」的无效折腾。
+                    pre_fc_checked = False
+                    try:
+                        from ..services import friend_collect, friend_collect_runner
+
+                        pre_fc_checked = True
+                        fc_cooldown = friend_collect_runner.cooldown_remaining(session.user_id)
+                        fc_cfg = friend_collect.get_config(session.user_id)
+                        fc_remaining = friend_collect.remaining_for(session.user_id)
+                        pre_decision = friend_collect_runner.decide_insertion(
+                            farm_running=True, waiting=True,
+                            wake_in=float(next_wait),
+                            allow_waiting_window=bool(fc_cfg.get("allow_waiting_window")),
+                            remaining=fc_remaining)
+                        if fc_cooldown > 0:
+                            session.log(
+                                f"[好友采集] 熄屏前跳过：失败退避冷却中，"
+                                f"剩余 {int(fc_cooldown // 60) + 1} 分钟。")
+                        elif not fc_cfg.get("enabled"):
+                            session.log("[好友采集] 熄屏前跳过：自动好友采集开关已关闭。")
+                        elif pre_decision.get("should_run"):
+                            pre_fc_started = time.monotonic()
+                            budget = float(pre_decision.get("budget_seconds") or 0.0)
+                            session.log(
+                                f"好友采集：熄屏前穿插开始（复用当前花园，距下次唤醒 "
+                                f"{int(next_wait)} 秒，预算 {int(budget)} 秒，"
+                                f"今日剩余 {fc_remaining} 朵）。")
+                            pre_fc_lost = False
+                            if (not device_guard.wait_for_turn(
+                                    device, session.user_id, star_bundle,
+                                    session, logger=session.log)
+                                    or not acquire_slot()):
+                                pre_fc_lost = True
+                            else:
+                                fc_engine = friend_collect_runner._DirectEngine(device)
+                                fc_result = friend_collect_runner.run_once(
+                                    session.user_id, fc_engine, device,
+                                    stop_event=session.stop,
+                                    should_stop=session.stop.is_set,
+                                    time_budget_seconds=budget,
+                                    mode="waiting_window", log=session.log)
+                                if friend_collect_runner.classify_result_cooldown(fc_result):
+                                    friend_collect_runner.set_failure_cooldown(session.user_id)
+                                    session.log(
+                                        "[好友采集] 熄屏前穿插失败（"
+                                        f"{fc_result.get('stop_reason')}），"
+                                        "已进入 10 分钟退避冷却，冷却结束前不再唤醒重试。")
+                                session.log(
+                                    f"好友采集：熄屏前穿插结束（拜访 "
+                                    f"{int(fc_result.get('visits') or 0)} 位，采集 "
+                                    f"{int(fc_result.get('harvested') or 0)} 朵，原因 "
+                                    f"{fc_result.get('stop_reason')}）。")
+                                spent = time.monotonic() - pre_fc_started
+                                next_wait = max(0.0, float(next_wait) - spent)
+                            if pre_fc_lost:
+                                break
+                        else:
+                            _skip_reason = pre_decision.get("reason", "unknown")
+                            _skip_msgs = {
+                                "daily_limit": "今日配额已满（0 朵剩余）",
+                                "near_wake": f"距唤醒 {int(next_wait)} 秒 < 90 秒，主动让出",
+                                "window_too_short": f"等待窗 {int(next_wait)} 秒 < 180 秒，不启动",
+                                "waiting_window_disabled": "高级设置中「等待窗穿插」已关闭",
+                                "wake_unknown": "无法确定唤醒时间",
+                            }
+                            session.log(
+                                f"[好友采集] 熄屏前跳过：{_skip_msgs.get(_skip_reason, _skip_reason)}"
+                                f"（today_remaining={fc_remaining}，wake_in={int(next_wait)}s）。")
+                        if session.stop.is_set():
+                            break
+                        if pre_fc_checked and float(next_wait) <= STAY_AWAKE_SECONDS:
+                            # 穿插耗时后已临近唤醒：不熄屏，回到主循环立即收割
+                            session.wake_at = 0
+                            continue
+                    except Exception as exc:  # noqa: BLE001 - 穿插失败绝不影响主种植
+                        session.log(f"好友采集：熄屏前穿插失败（已忽略）："
+                                    f"{type(exc).__name__}: {exc}")
                     star_closed = close_star_enabled()
                     woke_star_closed = star_closed
+                    next_wait = float(next_wait)
                     try:
                         session.waiting_star_closed = bool(star_closed)
                         session.waiting_star_dirty_noted = False
@@ -2086,7 +2169,9 @@ class TaskManager:
                     # Gate 22A-fix3：进入等待窗时若 enabled+allow_waiting_window+配额充足+无冷却，
                     # 主动请求一次好友采集穿插（不依赖外部 HTTP 触发 collect_requested.set()）。
                     # 旧机制仅在外部 set() 后才执行，导致种植后直接进入等待时永远不触发。
-                    _fc_enter_wait_checked = False
+                    # Gate 22A-fix4：熄屏前已执行过穿插（pre_fc_checked）则不再重复自动触发，
+                    # 仅保留用户手动 collect_requested 触发路径。
+                    _fc_enter_wait_checked = bool(pre_fc_checked)
                     while not session.stop.is_set():
                         manual_order = session.order_count_requested.is_set()
                         collect_event = getattr(session, "collect_requested", None)

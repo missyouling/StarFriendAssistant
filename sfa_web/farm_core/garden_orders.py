@@ -33,6 +33,8 @@ TIMER_SETTLE_SECONDS = 5
 # Gate 21B：多槽位订单弹窗数字孪生
 PENDING_CROP_BACKOFF_SECONDS = 900   # 背包作物不足无法提交 → 等待作物退避 15 分钟
 ORDER_UNKNOWN_RETRY_SECONDS = 60     # 槽位状态未识别/待同步 → 60 秒后补扫
+# Gate 22A-fix4：已确认面板内个别槽位倒计时 OCR 未读清 → 保守 10 分钟复查（绝不视为不在前台）
+SLOT_UNREADABLE_RETRY_SECONDS = 600
 MANUAL_READY_DEFER_SECONDS = 10      # 手动清点不提交时，可提交槽位延后 10 秒再自动提交
 SLOT_OCR_PSM = '7'
 SLOT_OCR_WHITELIST = '0123456789:'
@@ -1817,6 +1819,7 @@ class GardenOrders:
                 whitelist=SLOT_OCR_WHITELIST)
 
         first_text = ''
+        second_text = ''
         match = None
         try:
             image, _mask = prepare_slot_timer_image(crop)
@@ -1837,18 +1840,51 @@ class GardenOrders:
                     border=24, fill=255)
                 second_text = str(recognize(fallback) or '')
                 match = parse_order_timer(second_text)
-                if match is None:
-                    first_text = second_text or first_text
             except FarmStopped:
                 raise
             except Exception:  # noqa: BLE001 - 兜底也失败则按未确认处理
                 match = None
         self._timer_telemetry(bool(match))
         if match is None:
+            # Gate 22A-fix4：打印槽位裁剪区坐标与原始/增强 OCR 摘要（至少 1 行诊断）
+            self.runner.log(
+                f'订单倒计时 OCR 未读清：裁剪框 [{left},{top},{right},{bottom}]，'
+                f'原始 OCR {first_text.strip()[:40]!r}，增强 OCR {second_text.strip()[:40]!r}。')
             raise OrderViewUnavailable(
-                f'花园订单槽位倒计时未能读清（OCR：{first_text.strip()[:40]!r}）。')
+                f'花园订单槽位倒计时未能读清（OCR：{(first_text or second_text).strip()[:40]!r}）。')
         hours, minutes, seconds = match
         return hours * 3600 + minutes * 60 + seconds, f'{hours:02d}:{minutes:02d}:{seconds:02d}'
+
+    def _twin_slot_unreadable(self, uid, digital_twin, slot_no, observation, exc):
+        """Gate 22A-fix4：已确认面板内单个槽位倒计时 OCR 未读清 → 保留原台账或 10 分钟复查。
+
+        绝不向上抛出 OrderViewUnavailable（那会被误判为鸿蒙星空不在前台 → 900s 死退避）。
+        """
+        now = int(time.time())
+        previous = None
+        try:
+            for row in digital_twin.list_order_slots(uid):
+                if int(row.get('slot_no') or 0) == int(slot_no):
+                    previous = row
+                    break
+        except Exception:  # noqa: BLE001
+            previous = None
+        if (previous is not None and str(previous.get('status') or '') == 'refreshing'
+                and int(previous.get('ready_at') or 0) > now):
+            clock = datetime.fromtimestamp(int(previous['ready_at'])).strftime('%H:%M:%S')
+            self.runner.log(
+                f'订单槽位 {slot_no}：倒计时 OCR 未读清（{exc}），保留原台账（原到期 {clock}），'
+                '其余槽位照常更新。')
+            return
+        timer_box = observation.get('timer_box') if isinstance(observation, dict) else None
+        slot_box = {'timer_box': [int(value) for value in timer_box] if timer_box else None,
+                    'unreadable': True}
+        digital_twin.upsert_order_slot(uid, slot_no, {
+            'status': 'unknown', 'ready_at': now + SLOT_UNREADABLE_RETRY_SECONDS,
+            'slot_box_json': slot_box, 'last_synced_at': now})
+        self.runner.log(
+            f'订单槽位 {slot_no}：倒计时 OCR 未读清（{type(exc).__name__}: {exc}），'
+            f'不视为不在前台，{SLOT_UNREADABLE_RETRY_SECONDS // 60} 分钟后保守复查。')
 
     def _twin_process_slot(self, uid, digital_twin, slot_no, observation, frame, *,
                            allow_submit, submitted_ys=None, submitted_count=0):
@@ -2373,10 +2409,15 @@ class GardenOrders:
                                             observation, reason=reason,
                                             submitted=was_clicked)
                     continue
-                _rec, current, submitted = self._twin_process_slot(
-                    uid, digital_twin, slot_no, observation, current,
-                    allow_submit=False, submitted_ys=clicked_ys,
-                    submitted_count=submitted_total)
+                try:
+                    _rec, current, submitted = self._twin_process_slot(
+                        uid, digital_twin, slot_no, observation, current,
+                        allow_submit=False, submitted_ys=clicked_ys,
+                        submitted_count=submitted_total)
+                except OrderViewUnavailable as exc:
+                    # Gate 22A-fix4：面板已确认打开时，个别槽位 OCR:'' 不再误判为「不在前台」
+                    self._twin_slot_unreadable(uid, digital_twin, slot_no, observation, exc)
+                    submitted = 0
                 submitted_total += int(submitted or 0)
             if expected >= 6:
                 slot_no = 6

@@ -10202,6 +10202,57 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   min-width: 0;
 }
 .collect-page .panel { margin: 0; width: 100%; box-sizing: border-box; min-width: 0; }
+/* Gate 22A-fix4：好友资料库建库进度卡片（KPI 下方、模式区上方；单行紧凑，桌面高度 ≤ 56px） */
+.collect-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 16px 10px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  min-width: 0;
+  box-sizing: border-box;
+}
+.collect-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.collect-profile-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--label);
+  white-space: nowrap;
+}
+.collect-profile-badge { flex: none; }
+.collect-profile-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.collect-profile-bar {
+  display: block;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--twin-progress-track);
+  overflow: hidden;
+}
+.collect-profile-fill {
+  display: block;
+  height: 4px;
+  width: 0;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  transition: width .35s ease;
+}
 .collect-toast {
   position: sticky;
   top: 10px;

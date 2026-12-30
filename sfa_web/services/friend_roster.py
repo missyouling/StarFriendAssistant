@@ -94,15 +94,22 @@ def get_roster_entry(user_id: int, *, star_id: str = "", nickname: str = "") -> 
 
 
 def profile_capture_due(user_id: int, *, star_id: str = "", nickname: str = "",
-                        now: Any = None) -> bool:
-    """距上次记录资料是否已超过 7 天（从未记录 → True）。"""
+                        now: Any = None, refresh_days: int | None = None) -> bool:
+    """距上次记录资料是否已超过刷新周期（默认 7 天；从未记录 → True）。"""
     entry = get_roster_entry(user_id, star_id=star_id, nickname=nickname)
     if entry is None:
         return True
     last = int(entry.get("last_profiled_at") or 0)
     if last <= 0:
         return True
-    return _now_ts(now) - last >= PROFILE_REFRESH_SECONDS
+    window = PROFILE_REFRESH_SECONDS
+    if refresh_days is not None:
+        try:
+            days = max(1, min(90, int(refresh_days)))
+            window = days * 24 * 3600
+        except (TypeError, ValueError):
+            window = PROFILE_REFRESH_SECONDS
+    return _now_ts(now) - last >= window
 
 
 def _upsert_plaza(conn: Any, profile: dict[str, Any], user_id: int, stamp: int) -> None:
@@ -207,6 +214,68 @@ def roster_count(user_id: int) -> int:
     uid = _require_user(user_id)
     row = db.q1("SELECT count(*) AS n FROM user_friend_roster WHERE user_id = ?", (uid,))
     return int((row or {}).get("n") or 0)
+
+
+def roster_nicknames(user_id: int) -> set[str]:
+    """Gate 22A-fix4：已建库好友昵称集合（断点续建时跳过已入库，不重复扫）。"""
+    uid = _require_user(user_id)
+    rows = db.q("SELECT nickname FROM user_friend_roster WHERE user_id = ?", (uid,))
+    return {str(row.get("nickname") or "").strip() for row in rows if str(row.get("nickname") or "").strip()}
+
+
+def update_garden_traits(user_id: int, *, star_id: str = "", nickname: str = "",
+                         garden_theme: str = "", crop_variety_count: int = 0,
+                         is_pure_garden: bool = False, recent_crop_code: str = "",
+                         now: Any = None) -> bool:
+    """Gate 22A-fix4：写入好友地块主题与纯种画像（已入库按 star_id/nickname 更新；
+    未入库但有 star_id 时插入轻量存根，供后续断点续传）。"""
+    uid = _require_user(user_id)
+    theme = _clean_text(garden_theme, 16) or "standard"
+    code = _clean_text(recent_crop_code, 64)
+    try:
+        variety = max(0, int(crop_variety_count or 0))
+    except (TypeError, ValueError):
+        variety = 0
+    pure = 1 if is_pure_garden else 0
+    stamp = _now_ts(now)
+    entry = get_roster_entry(uid, star_id=star_id, nickname=nickname)
+    if entry is not None:
+        db.ex(
+            "UPDATE user_friend_roster SET garden_theme = ?, crop_variety_count = ?,"
+            " is_pure_garden = ?, recent_crop_code = ?, updated_at = ? WHERE id = ?",
+            (theme, variety, pure, code, stamp, int(entry["id"])))
+        return True
+    sid = _clean_text(star_id, 32)
+    if not sid:
+        return False
+    db.ex(
+        "INSERT INTO user_friend_roster(user_id, star_id, nickname, garden_theme,"
+        " crop_variety_count, is_pure_garden, recent_crop_code, last_profiled_at,"
+        " last_visited_at, visit_count, total_harvested, shared_to_plaza, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 1, 0, 0, ?)"
+        " ON CONFLICT(user_id, star_id) DO UPDATE SET"
+        " nickname = COALESCE(NULLIF(excluded.nickname, ''), user_friend_roster.nickname),"
+        " garden_theme = excluded.garden_theme,"
+        " crop_variety_count = excluded.crop_variety_count,"
+        " is_pure_garden = excluded.is_pure_garden,"
+        " recent_crop_code = excluded.recent_crop_code,"
+        " updated_at = excluded.updated_at",
+        (uid, sid, _clean_text(nickname, 48), theme, variety, pure, code, stamp, stamp))
+    return True
+
+
+def roster_traits_map(user_id: int) -> dict[str, dict[str, Any]]:
+    """Gate 22A-fix4：返回 {nickname: {garden_theme, is_pure_garden, star_level}} 供调度排序。"""
+    uid = _require_user(user_id)
+    rows = db.q(
+        "SELECT nickname, star_level, garden_theme, is_pure_garden, crop_variety_count"
+        " FROM user_friend_roster WHERE user_id = ?", (uid,))
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        nick = str(row.get("nickname") or "").strip()
+        if nick:
+            out[nick] = dict(row)
+    return out
 
 
 def list_roster(user_id: int, *, limit: int = 100) -> list[dict[str, Any]]:

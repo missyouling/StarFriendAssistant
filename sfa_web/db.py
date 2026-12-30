@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -522,7 +522,15 @@ CREATE TABLE IF NOT EXISTS friend_collect_config (
     auto_strategy          TEXT    NOT NULL DEFAULT 'high_star',
     manual_targets_json    TEXT    NOT NULL DEFAULT '[]',
     record_friend_profile  INTEGER NOT NULL DEFAULT 0,
-    share_friend_to_plaza  INTEGER NOT NULL DEFAULT 0
+    share_friend_to_plaza  INTEGER NOT NULL DEFAULT 0,
+    -- Gate 22A-fix4 v30：纯种与易识别主题优先、混合园策略、建库节奏、单好友上限、底条翻页、好友总数
+    prefer_pure_easy_theme  INTEGER NOT NULL DEFAULT 1,
+    mixed_garden_strategy   TEXT    NOT NULL DEFAULT 'pct80',
+    profile_refresh_days    INTEGER NOT NULL DEFAULT 7,
+    profile_build_limit     INTEGER NOT NULL DEFAULT 20,
+    max_harvest_per_friend  INTEGER NOT NULL DEFAULT 0,
+    bottom_bar_max_pages    INTEGER NOT NULL DEFAULT 8,
+    total_friends_observed  INTEGER NOT NULL DEFAULT 0
 );
 -- Gate 22A-v2 v28：个人好友库（按 user_id + star_id 唯一，7 天节流刷新资料）
 CREATE TABLE IF NOT EXISTS user_friend_roster (
@@ -541,6 +549,11 @@ CREATE TABLE IF NOT EXISTS user_friend_roster (
     total_harvested  INTEGER NOT NULL DEFAULT 0,
     shared_to_plaza  INTEGER NOT NULL DEFAULT 0,
     updated_at       INTEGER NOT NULL DEFAULT 0,
+    -- Gate 22A-fix4 v30：地块主题难度与纯种画像
+    garden_theme       TEXT    NOT NULL DEFAULT '',
+    crop_variety_count INTEGER NOT NULL DEFAULT 0,
+    is_pure_garden     INTEGER NOT NULL DEFAULT 0,
+    recent_crop_code   TEXT    NOT NULL DEFAULT '',
     UNIQUE(user_id, star_id)
 );
 CREATE INDEX IF NOT EXISTS ix_user_friend_roster_user
@@ -966,6 +979,33 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE plot_twin_state ADD COLUMN needs_sync INTEGER NOT NULL DEFAULT 0"
         )
+    # Gate 22A-fix4 v30：好友采集新增配置项（纯种/主题优先、混合园策略、建库节奏、单好友上限、底条翻页、好友总数）
+    fc_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(friend_collect_config)").fetchall()
+    }
+    for column, ddl in (
+        ("prefer_pure_easy_theme", "INTEGER NOT NULL DEFAULT 1"),
+        ("mixed_garden_strategy", "TEXT NOT NULL DEFAULT 'pct80'"),
+        ("profile_refresh_days", "INTEGER NOT NULL DEFAULT 7"),
+        ("profile_build_limit", "INTEGER NOT NULL DEFAULT 20"),
+        ("max_harvest_per_friend", "INTEGER NOT NULL DEFAULT 0"),
+        ("bottom_bar_max_pages", "INTEGER NOT NULL DEFAULT 8"),
+        ("total_friends_observed", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in fc_cols:
+            conn.execute(f"ALTER TABLE friend_collect_config ADD COLUMN {column} {ddl}")
+    # Gate 22A-fix4 v30：好友库新增地块主题与纯种画像字段（幂等 ALTER）
+    fr_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(user_friend_roster)").fetchall()
+    }
+    for column, ddl in (
+        ("garden_theme", "TEXT NOT NULL DEFAULT ''"),
+        ("crop_variety_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("is_pure_garden", "INTEGER NOT NULL DEFAULT 0"),
+        ("recent_crop_code", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in fr_cols:
+            conn.execute(f"ALTER TABLE user_friend_roster ADD COLUMN {column} {ddl}")
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

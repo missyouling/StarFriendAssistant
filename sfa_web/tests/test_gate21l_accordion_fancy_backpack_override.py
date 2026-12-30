@@ -368,7 +368,7 @@ def test_gate21l_db_v25_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 29
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 30
     policy_cols = {row[1] for row in check.execute("PRAGMA table_info(user_planting_policy)")}
     profile_cols = {row[1] for row in check.execute("PRAGMA table_info(user_game_profile)")}
     tables = {row[0] for row in check.execute(
