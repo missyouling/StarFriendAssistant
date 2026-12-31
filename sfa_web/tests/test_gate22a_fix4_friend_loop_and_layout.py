@@ -342,7 +342,7 @@ def test_gate22afix4_db_v30_migration_idempotent(env):
     db.init()
     db.init()
     conn = sqlite3.connect(config.get().db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 31
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 32
     fc_cols = {row[1] for row in conn.execute("PRAGMA table_info(friend_collect_config)")}
     assert {"prefer_pure_easy_theme", "mixed_garden_strategy", "profile_refresh_days",
             "profile_build_limit", "max_harvest_per_friend", "bottom_bar_max_pages",

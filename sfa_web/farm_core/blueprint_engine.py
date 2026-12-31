@@ -895,24 +895,50 @@ class BlueprintEngine:
         return result
 
     def _twin_autounlock_crop(self, crop_code: str, *, source: str, now: float) -> bool:
-        """Gate 23B：识别到未解锁作物时自动标记录入图鉴并立即重算推荐方案。"""
+        """Gate 23B/23C：识别到未解锁作物时自动标记录入图鉴并立即重算推荐方案。
+
+        Gate 23C：自动解锁受来源白名单（地块弹窗 / 作物栏扫描）与星球上限
+        （个人资料 planets>0 → 最多 planets*2 种）约束；受限时仅打印 1 行诊断，保持未解锁。
+        """
         code = str(crop_code or "").strip().upper()
         if not code:
             return False
         try:
             from ..services import digital_twin
 
-            result = digital_twin.ensure_crop_unlocked(code, source=source, now=int(now))
+            uid = self._twin_uid or self._twin_uid_of(self.runner)
+            result = digital_twin.ensure_crop_unlocked(
+                code, source=source, now=int(now), user_id=uid or None)
         except Exception as exc:  # noqa: BLE001 - 自动解锁失败不影响主流程
             _reraise_if_stopped(exc)
             self._say(f"[数字孪生] 新作物自动解锁失败（忽略）：{type(exc).__name__}: {exc}")
+            return False
+        if result.get("blocked"):
+            blocked = str(result.get("blocked") or "")
+            seen = getattr(self, "_twin_blocked_unlock_logged", None)
+            if not isinstance(seen, set):
+                seen = set()
+                self._twin_blocked_unlock_logged = seen
+            key = f"{code}:{blocked}"
+            if key not in seen:
+                seen.add(key)
+                if blocked == "planet_limit":
+                    self._say(
+                        f"[数字孪生] 自动解锁受阻：{result.get('crop_code')} "
+                        f"{result.get('name')} 已达星球上限（已解锁 "
+                        f"{result.get('unlocked_count')} / 上限 {result.get('planet_limit')} 种），"
+                        "保持未解锁。")
+                else:
+                    self._say(
+                        f"[数字孪生] 自动解锁受阻：{result.get('crop_code')} "
+                        f"{result.get('name')} 来源「{source}」不允许自动解锁，保持未解锁。")
             return False
         if not result.get("newly_unlocked"):
             return False
         self._say(f"[数字孪生] 新作物自动解锁：{result.get('crop_code')} "
                   f"{result.get('name')}（来源：{source}），已纳入策略实时排行并立即重算推荐方案。")
         try:
-            uid = self._twin_uid or self._twin_uid_of(self.runner)
+            uid = uid or self._twin_uid_of(self.runner)
             rows = digital_twin.plot_twins(uid) if uid > 0 else []
             self._plan_strategy_for_rows(rows, now, announce=False,
                                          allow_backpack_recheck=False)

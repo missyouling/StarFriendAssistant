@@ -1252,47 +1252,15 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
         if not stocks:
             gp._log(runner, "[背包] 已打开背包但未解析到实时库存数字，本次跳过写回（不影响收种）。")
             return {"collected": False, "reason": "ocr_empty", "returned_home": returned}
-        # Gate 23B：超出当前已解锁数量的有效占有格（正库存、置信度 >=0.85）自动解锁；
-        # 空白格 / 低置信拒读 / 0 库存格绝不解锁。
-        newly_unlocked: list[dict[str, Any]] = []
-        for candidate in newly_occupied_locked_slots(slot_codes, unlocked_count, stocks):
-            code = str(candidate["crop_code"])
-            try:
-                from . import digital_twin
-
-                res = digital_twin.ensure_crop_unlocked(
-                    code, source="背包同步", now=now_ts)
-            except Exception as exc:  # noqa: BLE001 - 单个自动解锁失败不影响库存写回
-                if gp._is_stop_signal(exc):
-                    raise
-                gp._log(runner, f"[背包] 新作物自动解锁失败（忽略）：{type(exc).__name__}: {exc}")
-                continue
-            if res.get("newly_unlocked"):
-                newly_unlocked.append({
-                    **res, "slot": int(candidate["slot"]), "qty": int(candidate["qty"])})
-        for item in newly_unlocked:
+        # Gate 23C：背包仅同步全部有效格实时库存，严禁因 stock>0 自动解锁未解锁作物
+        # （高阶花可由好友采集持有但不能种；仅记录诊断日志，锁定状态保持不变）。
+        locked_occupied = newly_occupied_locked_slots(slot_codes, unlocked_count, stocks)
+        if locked_occupied:
+            locked_text = "、".join(
+                f"{item['crop_code']}={item['qty']}" for item in locked_occupied)
             gp._log(
                 runner,
-                f"[背包] 新解锁作物自动入库：{item['crop_code']} {item['name']}"
-                f"（第 {item['slot']} 格有效占有，实时库存 {item['qty']}），"
-                "已纳入图鉴与策略实时排行。")
-        if newly_unlocked:
-            try:
-                from . import planting_policy
-
-                snapshot = planting_policy.recompute_strategy_after_crop_change(
-                    uid, trigger="backpack_unlock", now=now)
-                rank_text = "、".join(
-                    f"{entry['name']} {entry['total_minutes']} 分钟"
-                    for entry in snapshot.get("fast_rank") or []) or "无"
-                gp._log(
-                    runner,
-                    f"[背包] 新作物解锁后策略已立即重算：已解锁作物 "
-                    f"{int(snapshot.get('unlocked_count') or 0)} 种，极速升阶排行 {rank_text}。")
-            except Exception as exc:  # noqa: BLE001
-                if gp._is_stop_signal(exc):
-                    raise
-                gp._log(runner, f"[背包] 解锁后策略重算失败（忽略）：{type(exc).__name__}: {exc}")
+                f"[背包] 检测到未解锁作物有库存（仅同步库存，不自动解锁）：{locked_text}。")
         total_cells = min(len(slot_codes), MAX_SLOTS)
         skipped = max(0, total_cells - len(stocks))
         saved = save_backpack_stock(uid, stocks, day=today, now=now_ts, skipped=skipped)
@@ -1340,7 +1308,8 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
         return {"collected": True, "returned_home": returned, "stocks": stocks,
                 "updated": saved.get("updated") or stocks,
                 "skipped": skipped, "max_diff": saved.get("max_diff", 0),
-                "newly_unlocked": [str(item["crop_code"]) for item in newly_unlocked],
+                "newly_unlocked": [],
+                "locked_occupied": locked_occupied,
                 "slot_diag": slot_diag, "summary": detail}
     except Exception as exc:  # noqa: BLE001 - 任何识别/流程失败都不影响主收种
         if gp._is_stop_signal(exc):

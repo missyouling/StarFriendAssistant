@@ -186,7 +186,7 @@ def test_gate22av3_db_v31_migration(env):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     assert {"schedule_mode", "window_start", "window_end"} <= fc_cols
     assert {"star_domain", "has_scissors"} <= fr_cols
-    assert int(version) == db.SCHEMA_VERSION == 31
+    assert int(version) == db.SCHEMA_VERSION == 32
 
 
 # ================================================================ 4) 真机实测固化的 ROI / 解析

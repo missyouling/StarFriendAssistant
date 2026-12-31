@@ -948,12 +948,50 @@ def _popup_observation_provided(popup: Any) -> bool:
     return isinstance(popup, dict) and bool(popup)
 
 
-def ensure_crop_unlocked(crop_code: str, *, source: str = "",
-                         now: int | None = None) -> dict[str, Any]:
-    """Gate 23B：把新识别到的已种/已拥有作物自动标记为已解锁（幂等，保留已有进度）。
+# Gate 23C：自动解锁仅允许来自自家花园地块弹窗 / 作物栏扫描；背包同步只更新库存
+AUTO_UNLOCK_SOURCE_ALLOW_PREFIXES = ("地块弹窗", "作物栏", "crop_bar", "plot_popup")
 
-    默认 1 阶、初始培育数 0：仅更新 is_unlocked 标记，不覆盖 current_tier /
-    harvested_qty / stock_qty / reserve_min_qty 等已有进度字段。
+
+def _auto_unlock_source_allowed(source: Any) -> bool:
+    text = str(source or "").strip().lower()
+    if not text:
+        return False
+    return any(text.startswith(prefix.lower()) or prefix.lower() in text
+               for prefix in AUTO_UNLOCK_SOURCE_ALLOW_PREFIXES)
+
+
+def _auto_unlock_planet_limit(user_id: Any) -> int | None:
+    """个人资料已同步星球数 planets>0 → 自动解锁总数上限 planets*2；未知返回 None。"""
+    try:
+        uid = int(user_id or 0)
+    except (TypeError, ValueError):
+        return None
+    if uid <= 0:
+        return None
+    try:
+        row = db.q1("SELECT planets_count FROM user_game_profile WHERE user_id = ?", (uid,))
+    except Exception:  # noqa: BLE001 - 资料表缺失/读取失败按无上限
+        return None
+    if not row or row.get("planets_count") is None:
+        return None
+    try:
+        planets = int(row.get("planets_count") or 0)
+    except (TypeError, ValueError):
+        return None
+    return planets * 2 if planets > 0 else None
+
+
+def ensure_crop_unlocked(crop_code: str, *, source: str = "",
+                         now: int | None = None,
+                         user_id: int | None = None) -> dict[str, Any]:
+    """Gate 23B/23C：把识别到的已种/已拥有作物自动标记为已解锁（幂等，保留已有进度）。
+
+    Gate 23C 收紧：
+      · 仅允许自动解锁来源为「自家花园地块弹窗」或「作物栏扫描」；背包同步等其它来源
+        不得自动解锁（返回 blocked=source_not_allowed）；
+      · 个人资料已同步 planets_count>0 时，已解锁总数不得超过 planets*2（返回
+        blocked=planet_limit），手动勾选走 update_crop_progress 不受此限；
+      · 默认 1 阶、初始培育数 0，仅更新 is_unlocked，不覆盖已有进度字段。
     """
     code = str(crop_code or "").strip().upper()
     if not code:
@@ -967,7 +1005,26 @@ def ensure_crop_unlocked(crop_code: str, *, source: str = "",
                 "newly_unlocked": False, "source": str(source or ""),
                 "current_tier": int(row.get("current_tier") or 1),
                 "harvested_qty": int(row.get("harvested_qty") or 0),
-                "stock_qty": int(row.get("stock_qty") or 0)}
+                "stock_qty": int(row.get("stock_qty") or 0),
+                "blocked": ""}
+    if not _auto_unlock_source_allowed(source):
+        return {"crop_code": code, "name": name, "is_unlocked": False,
+                "newly_unlocked": False, "source": str(source or ""),
+                "current_tier": int(row.get("current_tier") or 1),
+                "harvested_qty": int(row.get("harvested_qty") or 0),
+                "stock_qty": int(row.get("stock_qty") or 0),
+                "blocked": "source_not_allowed"}
+    limit = _auto_unlock_planet_limit(user_id)
+    unlocked_count = int(db.q1(
+        "SELECT count(*) AS n FROM crop_catalog WHERE is_unlocked = 1")["n"] or 0)
+    if limit is not None and unlocked_count >= limit:
+        return {"crop_code": code, "name": name, "is_unlocked": False,
+                "newly_unlocked": False, "source": str(source or ""),
+                "current_tier": int(row.get("current_tier") or 1),
+                "harvested_qty": int(row.get("harvested_qty") or 0),
+                "stock_qty": int(row.get("stock_qty") or 0),
+                "blocked": "planet_limit", "unlocked_count": unlocked_count,
+                "planet_limit": limit}
     stamp = int(now if now is not None else _now())
     db.ex(
         "UPDATE crop_catalog SET is_unlocked = 1,"
@@ -980,7 +1037,9 @@ def ensure_crop_unlocked(crop_code: str, *, source: str = "",
             "newly_unlocked": True, "source": str(source or ""),
             "current_tier": int(fresh.get("current_tier") or 1),
             "harvested_qty": int(fresh.get("harvested_qty") or 0),
-            "stock_qty": int(fresh.get("stock_qty") or 0)}
+            "stock_qty": int(fresh.get("stock_qty") or 0),
+            "blocked": "", "unlocked_count": unlocked_count + 1,
+            "planet_limit": limit}
 
 
 def reconcile_batch_replant(user_id: int, items: Any, *, mature_at: Any,
@@ -1821,6 +1880,26 @@ def ensure_order_slots(user_id: int, count: int = 8) -> int:
     return total
 
 
+def prune_excess_order_slots(user_id: int, keep: int | None = None) -> dict[str, Any]:
+    """Gate 23C：清理超出当前已解锁槽位上限的残留幽灵槽位（如 5 槽上限时的槽位 6）。
+
+    幂等：仅删除 ``slot_no > keep`` 的台账行；keep 缺省按当前已解锁作物数换算的
+    ``unlocked_order_slot_count``。返回 ``{"keep": keep, "deleted": n, "slot_nos": [...]}``。
+    """
+    uid = _require_user(user_id)
+    if keep is None:
+        limit = unlocked_order_slot_count(unlocked_crop_count())
+    else:
+        limit = _int_range(keep, "保留槽位数", 0, 64)
+    rows = db.q(
+        "SELECT slot_no FROM order_slot_twin WHERE user_id = ? AND slot_no > ?"
+        " ORDER BY slot_no", (uid, limit))
+    slot_nos = [int(row["slot_no"]) for row in rows]
+    if slot_nos:
+        db.ex("DELETE FROM order_slot_twin WHERE user_id = ? AND slot_no > ?", (uid, limit))
+    return {"keep": int(limit), "deleted": len(slot_nos), "slot_nos": slot_nos}
+
+
 def list_order_slots(user_id: int) -> list[dict[str, Any]]:
     uid = _require_user(user_id)
     rows = db.q(
@@ -1884,6 +1963,7 @@ def order_slot_board(user_id: int, *, now: int | None = None) -> dict[str, Any]:
     now_ts = int(time.time() if now is None else now)
     unlocked = unlocked_crop_count()
     expected = unlocked_order_slot_count(unlocked)
+    prune_excess_order_slots(uid, expected)
     if expected > 0:
         ensure_order_slots(uid, expected)
     rows = [row for row in list_order_slots(uid) if int(row["slot_no"]) <= expected]

@@ -249,7 +249,12 @@
       badge.className = cls;
     }
     if ($('collectSummary')) { $('collectSummary').textContent = statusSummary(cfg, quota); }
-    if ($('collectKpiQuota')) { $('collectKpiQuota').textContent = used + ' / ' + cap; }
+    if ($('collectKpiQuota')) {
+      $('collectKpiQuota').textContent = used + ' / ' + cap;
+      var qsrc = String(d.quota_source || (d.daily && d.daily.quota_source) || 'local');
+      $('collectKpiQuota').setAttribute('data-quota-source', qsrc);
+      $('collectKpiQuota').title = qsrc === 'game' ? '已按游戏内修剪次数校准' : '';
+    }
     if ($('collectQuotaFill')) { $('collectQuotaFill').style.width = pct + '%'; }
     if ($('collectKpiQuotaBar')) {
       $('collectKpiQuotaBar').setAttribute('aria-valuemax', String(cap));

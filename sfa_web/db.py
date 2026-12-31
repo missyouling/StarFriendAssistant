@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -587,6 +587,12 @@ CREATE TABLE IF NOT EXISTS friend_collect_daily (
     visits_count    INTEGER NOT NULL DEFAULT 0,
     last_run_at     TEXT,
     status          TEXT    NOT NULL DEFAULT 'idle',
+    -- Gate 23C v32：真机游戏内「修剪次数：X/200」配额校准快照（按日持久化）
+    game_quota_used INTEGER,
+    game_quota_cap  INTEGER,
+    game_quota_raw  INTEGER,
+    game_quota_mode TEXT    NOT NULL DEFAULT '',
+    game_quota_at   TEXT    NOT NULL DEFAULT '',
     UNIQUE(user_id, biz_date)
 );
 CREATE INDEX IF NOT EXISTS ix_friend_collect_daily_user_date
@@ -1020,6 +1026,19 @@ def _migrate(conn: sqlite3.Connection) -> None:
     ):
         if column not in fr_cols:
             conn.execute(f"ALTER TABLE user_friend_roster ADD COLUMN {column} {ddl}")
+    # Gate 23C v32：每日好友配额增加游戏内「修剪次数」校准快照（幂等 ALTER）
+    fcd_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(friend_collect_daily)").fetchall()
+    }
+    for column, ddl in (
+        ("game_quota_used", "INTEGER"),
+        ("game_quota_cap", "INTEGER"),
+        ("game_quota_raw", "INTEGER"),
+        ("game_quota_mode", "TEXT NOT NULL DEFAULT ''"),
+        ("game_quota_at", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in fcd_cols:
+            conn.execute(f"ALTER TABLE friend_collect_daily ADD COLUMN {column} {ddl}")
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

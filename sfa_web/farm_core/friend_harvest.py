@@ -833,6 +833,7 @@ class FriendHarvester:
         self._roster_traits: dict[str, dict[str, Any]] = {}
         self._profiles_captured_this_run = 0
         self._quota_mode = ""          # "" 未知 / "used" 已用口径 / "remaining" 剩余口径
+        self._last_game_quota_log: tuple[int, int, str] | None = None
         self._last_garden_theme = ""
         self._last_purity: dict[str, Any] = {}
         self._build_mode = "idle"      # idle / full / incremental
@@ -1300,6 +1301,45 @@ class FriendHarvester:
         if float(masked.get("confidence") or 0.0) >= min_conf:
             return parse_prune_quota(re.sub(r"[^0-9/]", "", str(masked.get("text") or "")))
         return None
+
+    def _persist_game_quota(self, quota: tuple[int, int] | None, *,
+                            mode: str = "") -> dict[str, Any] | None:
+        """Gate 23C：把真机 OCR 读到的「修剪次数：X/200」校准持久化到今日配额台账。"""
+        if quota is None:
+            return None
+        try:
+            raw, cap = int(quota[0]), int(quota[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        mode_text = mode if mode in ("used", "remaining") else ""
+        result: dict[str, Any] | None = None
+        try:
+            method = getattr(self.service, "record_game_quota", None) \
+                if self.service is not None else None
+            if callable(method):
+                result = method(self.user_id, raw, cap, mode=mode_text)
+            else:
+                from ..services import friend_collect
+
+                result = friend_collect.set_game_quota(
+                    self.user_id, raw, cap, mode=mode_text)
+        except Exception as exc:  # noqa: BLE001 - 配额校准落库失败不影响采花
+            self.say(f"[好友采集] 游戏内修剪次数落库失败（忽略）：{type(exc).__name__}: {exc}")
+            return None
+        log_key = (raw, cap, mode_text)
+        if log_key != self._last_game_quota_log:
+            self._last_game_quota_log = log_key
+            used = (result or {}).get("used")
+            if used is None:
+                self.say(
+                    f"[好友采集] 游戏内修剪次数 {raw}/{cap} 已读取（口径待差分校准，"
+                    "已记录原始读数）。")
+            else:
+                label = "已用" if mode_text == "used" else "剩余"
+                self.say(
+                    f"[好友采集] 游戏内修剪次数 {raw}/{cap} 已校准今日配额"
+                    f"（口径：{label}，折算已用 {used} 朵）。")
+        return result
 
     def _calibrate_quota_delta(self, before: tuple[int, int] | None,
                                after: tuple[int, int] | None) -> int | None:
@@ -2300,6 +2340,8 @@ class FriendHarvester:
                         return_to_list: bool = True) -> bool:
         # Gate 22A-fix4：入园先读「修剪次数：X/200」基线（采集前后差值校准真实配额）
         quota_before = self._read_prune_quota(frame)
+        if quota_before is not None and self._quota_mode:
+            self._persist_game_quota(quota_before, mode=self._quota_mode)
         # Gate 22A-fix4：地块主题判定（标准土色 / 白雪 / 其他）
         garden_theme = classify_garden_theme(frame)
         self._last_garden_theme = garden_theme
@@ -2382,6 +2424,10 @@ class FriendHarvester:
         if quota_before is None and quota_after is not None:
             quota_before = quota_after
         delta = self._calibrate_quota_delta(quota_before, quota_after)
+        if quota_after is not None:
+            # Gate 23C：把读数与校准后的口径落库；口径未明时只记原始读数不参与配额计算
+            self._persist_game_quota(
+                quota_after, mode=self._quota_mode if self._quota_mode else "")
         if delta is not None and delta > 0 and status != "skipped":
             if delta != harvested:
                 self.say(f"[好友采集] 「{friend_name}」修剪次数差值 {delta} 与点击计数 "

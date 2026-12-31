@@ -177,6 +177,11 @@ class _ServiceAdapter:
     def record_visit(self, user_id: int, **kwargs: Any) -> dict[str, Any]:
         return friend_collect.record_visit(user_id, **kwargs)
 
+    def record_game_quota(self, user_id: int, raw_value: int, cap: int, *,
+                          mode: str = "", now: Any = None) -> dict[str, Any]:
+        return friend_collect.set_game_quota(
+            user_id, raw_value, cap, mode=mode, now=now)
+
     def today_crop_counts(self, user_id: int) -> dict[str, int]:
         return friend_collect.today_crop_counts(user_id)
 

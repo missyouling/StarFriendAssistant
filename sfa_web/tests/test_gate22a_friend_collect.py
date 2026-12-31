@@ -75,7 +75,7 @@ def test_gate22a_db_v26_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 31
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 32
     tables = {row[0] for row in check.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"friend_collect_config", "friend_collect_daily", "friend_collect_logs"} <= tables
@@ -91,7 +91,8 @@ def test_gate22a_db_v26_migration_idempotent(env):
             "record_friend_profile", "share_friend_to_plaza"} <= config_cols
     daily_cols = {row[1] for row in check.execute("PRAGMA table_info(friend_collect_daily)")}
     assert {"id", "user_id", "biz_date", "harvested_count", "visits_count",
-            "last_run_at", "status"} == daily_cols
+            "last_run_at", "status", "game_quota_used", "game_quota_cap",
+            "game_quota_raw", "game_quota_mode", "game_quota_at"} == daily_cols
     log_cols = {row[1] for row in check.execute("PRAGMA table_info(friend_collect_logs)")}
     assert {"id", "user_id", "biz_date", "friend_name", "friend_star", "harvested_count",
             "crops_json", "duration_sec", "status", "note", "created_at"} == log_cols

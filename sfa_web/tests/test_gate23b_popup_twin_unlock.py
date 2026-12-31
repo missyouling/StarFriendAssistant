@@ -301,11 +301,11 @@ class _BackpackEngine:
         return None
 
 
-def test_gate23b_backpack_dynamic_scan_unlocks_12th_slot_only_when_occupied(env, monkeypatch):
-    uid = _insert_user("g23b-backpack@example.com")
+def test_gate23c_backpack_dynamic_scan_syncs_locked_stock_without_unlocking(env, monkeypatch):
+    uid = _insert_user("g23c-backpack@example.com")
     panel = Image.new("RGB", (1280, 2832), (235, 240, 248))
-    # 第 12 格（index 11 → row2 col3 → slot_codes[11] = C12）有 466 朵；
-    # 第 13 格（row3 col0）OCR 读成 "0"（非有效正库存）不得解锁 C13；第 14 格空白不得解锁 C14
+    # 第 12 格（index 11 → slot_codes[11] = C12）有 466 朵；第 13 格读 "0"；第 14 格空白
+    # Gate 23C：背包只同步库存，C12 仍未解锁也不得自动解锁（保留 stock_qty）
     dev = _BackpackDevice({
         "bp_stock_2_3": "466",
         "bp_stock_3_0": "0",
@@ -319,19 +319,22 @@ def test_gate23b_backpack_dynamic_scan_unlocks_12th_slot_only_when_occupied(env,
     garden = Image.new("RGB", (1280, 2832), (30, 60, 40))
     result = bp.collect_if_due(engine, garden, now=NOW)
     assert result is not None and result["collected"] is True, result
-    assert result["newly_unlocked"] == ["C12"]
+    assert result["newly_unlocked"] == []
+    assert result["stocks"]["C12"] == 466
+    assert any("仅同步库存，不自动解锁" in line for line in engine.logs)
+    assert not any("新解锁作物自动入库" in line for line in engine.logs)
     c12 = db.q1("SELECT is_unlocked, stock_qty, current_tier, harvested_qty"
                 " FROM crop_catalog WHERE crop_code = 'C12'")
-    assert int(c12["is_unlocked"]) == 1 and int(c12["stock_qty"]) == 466
+    assert int(c12["is_unlocked"]) == 0 and int(c12["stock_qty"]) == 466
     assert int(c12["current_tier"]) == 1 and int(c12["harvested_qty"]) == 0
     c13 = db.q1("SELECT is_unlocked FROM crop_catalog WHERE crop_code = 'C13'")
     c14 = db.q1("SELECT is_unlocked FROM crop_catalog WHERE crop_code = 'C14'")
     assert int(c13["is_unlocked"]) == 0 and int(c14["is_unlocked"]) == 0
-    # 策略立即重算：可用作物 12 种且包含 C12
+    # 策略可用作物保持 11 种且 C12 仍在 locked_crops
     state = planting_policy.policy_state(uid, now=NOW)
     codes = [c["crop_code"] for c in state["available_crops"]]
-    assert "C12" in codes and len(codes) == 12
-    assert all(c["crop_code"] != "C12" for c in state["locked_crops"])
+    locked_codes = [c["crop_code"] for c in state["locked_crops"]]
+    assert len(codes) == 11 and "C12" not in codes and "C12" in locked_codes
 
 
 def test_gate23b_backpack_slot_order_and_occupied_pure_functions(env):

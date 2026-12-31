@@ -508,9 +508,25 @@ def _daily_row(uid: int, day: str, now: Any = None, *, create: bool = True) -> d
 
 
 def _daily_view(uid: int, row: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
-    cap = int(config.get("daily_cap") or 200)
-    used = max(0, int(row.get("harvested_count") or 0))
+    config_cap = int(config.get("daily_cap") or 200)
+    recorded = max(0, int(row.get("harvested_count") or 0))
     visits = max(0, int(row.get("visits_count") or 0))
+    game_used: int | None = None
+    game_cap = 0
+    try:
+        raw_used = row.get("game_quota_used")
+        raw_cap = row.get("game_quota_cap")
+        if raw_used is not None:
+            game_used = max(0, int(raw_used))
+        if raw_cap is not None:
+            game_cap = max(0, int(raw_cap))
+    except (TypeError, ValueError):
+        game_used, game_cap = None, 0
+    has_game = game_used is not None and game_cap > 0
+    used = min(game_used, game_cap) if has_game and game_used is not None else recorded
+    cap = game_cap if has_game else config_cap
+    if not has_game and recorded > cap:
+        used = recorded
     remaining = max(0, cap - used)
     if remaining <= 0:
         label = "今日已达上限"
@@ -525,13 +541,63 @@ def _daily_view(uid: int, row: dict[str, Any], config: dict[str, Any]) -> dict[s
         "user_id": uid,
         "biz_date": str(row.get("biz_date") or ""),
         "harvested_count": used,
+        "recorded_harvested_count": recorded,
         "daily_cap": cap,
         "remaining": remaining,
         "visits_count": visits,
         "last_run_at": row.get("last_run_at") or "",
         "status": str(row.get("status") or status),
         "status_label": label,
+        # Gate 23C：今日配额优先采用真机「修剪次数：X/200」校准持久化快照
+        "quota_source": "game" if has_game else "local",
+        "game_quota": ({
+            "raw": row.get("game_quota_raw"),
+            "used": game_used,
+            "cap": game_cap,
+            "mode": str(row.get("game_quota_mode") or ""),
+            "observed_at": str(row.get("game_quota_at") or ""),
+        } if has_game else None),
     }
+
+
+def set_game_quota(user_id: int, raw_value: Any, cap: Any, *, mode: str = "",
+                   now: Any = None) -> dict[str, Any]:
+    """Gate 23C：持久化真机读取的游戏内「修剪次数：X/200」并校准今日配额。
+
+    mode=used 表示 X 为已用次数；mode=remaining 表示 X 为剩余次数；空字符串表示
+    口径尚未由差值校准（只记录原始读数，不参与配额计算）。写入当前 Asia/Shanghai 日行。
+    """
+    uid = _require_user(user_id)
+    if isinstance(raw_value, bool) or isinstance(cap, bool):
+        raise ValueError("修剪次数必须是整数")
+    try:
+        raw = int(raw_value)
+        limit = int(cap)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("修剪次数必须是整数") from exc
+    if raw < 0 or raw > 100_000 or limit < 1 or limit > 100_000:
+        raise ValueError("修剪次数超出允许范围")
+    mode_text = str(mode or "").strip().lower()
+    if mode_text not in ("used", "remaining"):
+        mode_text = ""
+    if mode_text == "used":
+        used: int | None = max(0, min(raw, limit))
+    elif mode_text == "remaining":
+        used = max(0, limit - raw)
+    else:
+        used = None
+    day, stamp = _now_iso(now)
+    with db.tx() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO friend_collect_daily(user_id, biz_date, harvested_count,"
+            " visits_count, status) VALUES (?, ?, 0, 0, 'idle')", (uid, day))
+        conn.execute(
+            "UPDATE friend_collect_daily SET game_quota_used = ?, game_quota_cap = ?,"
+            " game_quota_raw = ?, game_quota_mode = ?, game_quota_at = ?"
+            " WHERE user_id = ? AND biz_date = ?",
+            (used, limit, raw, mode_text, stamp, uid, day))
+    return {"user_id": uid, "biz_date": day, "raw": raw, "cap": limit,
+            "mode": mode_text, "used": used, "observed_at": stamp}
 
 
 def get_daily(user_id: int, *, now: Any = None) -> dict[str, Any]:
@@ -672,12 +738,13 @@ def list_logs(user_id: int, *, page: Any = 1, page_size: Any = 24,
         size = 24
     size = max(1, min(100, size))
     today = biz_date(now)
-    chosen_date = str(date or "").strip()
-    where = "user_id = ?"
-    params: list[Any] = [uid]
-    if chosen_date:
-        where += " AND biz_date = ?"
-        params.append(chosen_date)
+    chosen_date = str(date or "").strip() or today
+    where = "user_id = ? AND biz_date = ?"
+    params: list[Any] = [uid, chosen_date]
+    # Gate 23C：今日流水严格按 Asia/Shanghai 当日 00:00:00 起过滤，杜绝昨日记录串日
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", chosen_date):
+        where += " AND created_at >= ?"
+        params.append(f"{chosen_date}T00:00:00+08:00")
     total_row = db.q1(f"SELECT count(*) AS n FROM friend_collect_logs WHERE {where}", params) or {}
     total = int(total_row.get("n") or 0)
     total_pages = max(1, math.ceil(total / size)) if total else 0
@@ -899,6 +966,8 @@ def status(user_id: int, *, now: Any = None) -> dict[str, Any]:
         # Gate 22A-v2：单行 4 格 KPI（今日配额 / 拜访好友 / 采集花朵 / 采集种类）
         "today_harvested": harvested_today,
         "daily_cap": cap,
+        "quota_source": str(daily.get("quota_source") or "local"),
+        "game_quota": daily.get("game_quota"),
         "today_visits": visits_today,
         "today_crop_kinds": int(crop_stats.get("today_crop_kinds") or 0),
         "today_crops": crop_stats.get("today_crops") or [],

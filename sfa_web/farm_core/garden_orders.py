@@ -1700,6 +1700,16 @@ class GardenOrders:
             self._twin_apply_wake(now + 1800)
             self.runner.log('花园订单时钟：当前未解锁任何槽位（需先解锁 2 种花），跳过开窗。')
             return True
+        pruner = getattr(digital_twin, 'prune_excess_order_slots', None)
+        if callable(pruner):
+            try:
+                pruned = pruner(uid, expected)
+                if pruned.get('deleted'):
+                    self.runner.log(
+                        f"订单槽位台账清理：当前仅解锁 {expected} 个槽位，"
+                        f"已删除残留幽灵槽位 {pruned.get('slot_nos')}。")
+            except Exception:  # noqa: BLE001 - 清理失败不阻断订单巡检
+                pass
         digital_twin.ensure_order_slots(uid, expected)
         rows = [row for row in digital_twin.list_order_slots(uid)
                 if int(row['slot_no']) <= expected]
@@ -2268,38 +2278,58 @@ class GardenOrders:
         except (TypeError, ValueError):
             return 1
 
-    def _twin_submit_loop(self, frame, *, cap, uid=None):
-        """Gate 21M：顶格循环排空提交可提交订单（每次重扫全视口、优先最上方、灰态跳过继续）。
+    def _twin_submit_loop(self, frame, *, cap, uid=None, max_slots=None):
+        """Gate 21M/23C：顶页全量重扫循环排空可提交订单。
 
-        成功判据 = 刷新中倒计时行数净增（可提交 → 倒计时），列表上移补位后继续检测新冒出的
-        顶部可提交按钮；点击后仍为灰态/缺货的行记录坐标跳过并继续检查下方；单轮安全上限 10 次。
+        · 每次点击最上方绿态提交按钮后等待 1.5s 动画稳定，再整页重扫全部可见槽位；
+        · 不按旧索引 i+=1 跳过槽位 1，允许补位上移后的新订单再次命中同一顶部坐标；
+        · 灰态/缺货误判行记录坐标后跳过往下方继续检查；连续同位置两次无变化/整页无绿态/
+          达到安全上限（10 次）才退出提交阶段。
         返回 (最新画面, 成功提交数, 是否出现缺货/未消失行, 点击过的 y 列表, 首个缺货观测)。
         """
         submitted = 0
         stalled_obs = None
         stalled_list: list[dict] = []
         self._twin_stalled_observations = stalled_list
-        tried: set[tuple[int, int]] = set()
+        stalled_sigs: set[tuple[int, int]] = set()
+        failed_sigs: set[tuple[int, int]] = set()
         clicked_ys: list[float] = []
         current = frame
         limit = max(1, min(ORDER_SUBMIT_SAFETY_CAP, int(cap) if int(cap or 0) > 0
                            else ORDER_SUBMIT_SAFETY_CAP))
+
+        def _state_key(observations):
+            ready_ys = tuple(sorted(
+                round(float(item.get('y') or 0), 1) for item in observations
+                if item.get('status') == 'ready'))
+            refreshing = sum(1 for item in observations
+                             if item.get('status') == 'refreshing')
+            return (ready_ys, refreshing)
+
+        last_fail_sig: tuple[int, int] | None = None
+        last_fail_state: tuple = ()
+        stall_streak = 0
         while submitted < limit:
             observations = self._twin_slot_observations(current)
-            ready = [item for item in observations if item.get('status') == 'ready']
-            # 严格优先最上方未跳过按钮（列表上移补位后的顶部按钮优先提交）
-            ready.sort(key=lambda item: float(item.get('y') or 0))
+            ready = sorted(
+                [item for item in observations if item.get('status') == 'ready'],
+                key=lambda item: float(item.get('y') or 0))
             pick = None
             for item in ready:
+                if max_slots is not None:
+                    try:
+                        if self._slot_no_for_row(item.get('y')) > int(max_slots):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
                 signature = self._twin_obs_center(item)
-                if signature is None or signature in tried:
+                if signature is None or signature in failed_sigs:
                     continue
                 pick = (item, signature)
                 break
             if pick is None:
                 break
             item, signature = pick
-            tried.add(signature)
             requirement = self._recognize_order_requirements(current, item.get('y'))
             before_refreshing = sum(1 for entry in observations
                                     if entry.get('status') == 'refreshing')
@@ -2318,42 +2348,59 @@ class GardenOrders:
             except Exception as exc:  # noqa: BLE001
                 raise OrderPanelBlocked('订单提交后无法取得画面，请检查手机。') from exc
             panel_lost = not self.vision.panel(current)
-            new_refreshing = before_refreshing
-            if not panel_lost:
-                new_obs = self._twin_slot_observations(current)
-                new_refreshing = sum(1 for entry in new_obs
-                                     if entry.get('status') == 'refreshing')
-            if panel_lost or new_refreshing <= before_refreshing:
+            new_obs = [] if panel_lost else self._twin_slot_observations(current)
+            new_refreshing = sum(1 for entry in new_obs
+                                 if entry.get('status') == 'refreshing')
+            if not panel_lost and new_refreshing <= before_refreshing:
                 # 复扫一次确认：可能是积分动画延迟，或真正灰态/缺货提示
-                if not panel_lost:
-                    try:
-                        self.runner.wait(.5)
-                        confirm, _ = self.capture(stabilize=False)
-                        if self.vision.panel(confirm):
-                            current = confirm
-                            new_obs = self._twin_slot_observations(current)
-                            new_refreshing = sum(1 for entry in new_obs
-                                                 if entry.get('status') == 'refreshing')
-                    except FarmStopped:
-                        raise
-                    except Exception:  # noqa: BLE001
-                        pass
+                try:
+                    self.runner.wait(.5)
+                    confirm, _ = self.capture(stabilize=False)
+                    if self.vision.panel(confirm):
+                        current = confirm
+                        new_obs = self._twin_slot_observations(current)
+                        new_refreshing = sum(1 for entry in new_obs
+                                             if entry.get('status') == 'refreshing')
+                except FarmStopped:
+                    raise
+                except Exception:  # noqa: BLE001
+                    pass
+            if not panel_lost and new_refreshing > before_refreshing:
+                submitted += 1
+                clicked_ys.append(float(signature[1]))
+                self._apply_order_stock_deduction(
+                    uid, self._slot_no_for_row(signature[1]), requirement)
+                # 提交成功列表已变化：清空灰态跳过表，补位到同一顶部坐标的新订单可再次提交
+                failed_sigs.clear()
+                last_fail_sig = None
+                last_fail_state = ()
+                stall_streak = 0
+                continue
             clicked_ys.append(float(signature[1]))
-            if panel_lost or new_refreshing <= before_refreshing:
+            if not panel_lost:
+                failed_sigs.add(signature)
+            if signature not in stalled_sigs:
+                stalled_sigs.add(signature)
                 stalled = dict(item)
                 stalled_list.append(stalled)
                 if stalled_obs is None:
                     stalled_obs = stalled
+            self.runner.log(
+                f'订单槽位：点击坐标 ({signature[0]}, {signature[1]}) 后未出现新倒计时'
+                f'（灰态/缺货提示），跳过该行继续检查下方其他可提交订单。')
+            now_state = _state_key(new_obs) if not panel_lost else ()
+            if last_fail_sig == signature and last_fail_state == now_state:
+                stall_streak += 1
+            else:
+                stall_streak = 1
+                last_fail_sig = signature
+                last_fail_state = now_state
+            if panel_lost:
+                break
+            if stall_streak >= 2:
                 self.runner.log(
-                    f'订单槽位：点击坐标 ({signature[0]}, {signature[1]}) 后未出现新倒计时'
-                    f'（灰态/缺货提示），跳过该行继续检查下方其他可提交订单。')
-                # 列表可能已上移补位：继续 while 循环重新识别未尝试的可提交行
-                if panel_lost:
-                    break
-                continue
-            self._apply_order_stock_deduction(
-                uid, self._slot_no_for_row(signature[1]), requirement)
-            submitted += 1
+                    '花园订单：同一位置连续 2 次点击后画面与按钮状态无变化，退出本轮提交阶段。')
+                break
         return current, submitted, bool(stalled_list), clicked_ys, stalled_obs
 
     def _step_twin(self, image, started, *, manual, can_submit):
@@ -2378,6 +2425,16 @@ class GardenOrders:
         if frame is None:
             frame, started = self.capture()
         expected = max(0, min(int(digital_twin.order_slot_capacity()), MAX_DEVICE_BATCH))
+        pruner = getattr(digital_twin, 'prune_excess_order_slots', None)
+        if callable(pruner):
+            try:
+                pruned = pruner(uid, expected)
+                if pruned.get('deleted'):
+                    self.runner.log(
+                        f"订单槽位台账清理：当前仅解锁 {expected} 个槽位，"
+                        f"已删除残留幽灵槽位 {pruned.get('slot_nos')}。")
+            except Exception:  # noqa: BLE001 - 清理失败不阻断订单巡检
+                pass
         if expected > 0:
             digital_twin.ensure_order_slots(uid, expected)
         if not self.vision.panel(frame):
@@ -2404,7 +2461,7 @@ class GardenOrders:
             if allow_submit:
                 (current, submitted_total, stalled_ready,
                  clicked_ys, stalled_obs) = self._twin_submit_loop(
-                    current, cap=cap, uid=uid)
+                    current, cap=cap, uid=uid, max_slots=expected)
                 if stalled_ready:
                     self.runner.log(
                         '花园订单：点击可提交按钮后未出现新倒计时（真正灰态/缺货提示），'
