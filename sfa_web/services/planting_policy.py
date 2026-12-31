@@ -555,12 +555,13 @@ def update_policy(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]:
-    """Gate 21F：快捷校准任意已解锁花的当前阶数 / 已培育朵数（用于对齐图鉴进度）。"""
+    """Gate 21F/23B：快捷校准任意已解锁花的当前阶数 / 已培育朵数；也支持手动切换解锁状态。"""
     _require_user(user_id)
     if not isinstance(fields, dict):
         raise ValueError("作物进度校准参数必须是对象")
     unknown = set(fields) - {"crop_code", "current_tier", "harvested_qty",
-                             "stock_qty", "reserve_min_qty", "reserve_action"}
+                             "stock_qty", "reserve_min_qty", "reserve_action",
+                             "is_unlocked"}
     if unknown:
         raise ValueError(f"不支持的进度字段：{', '.join(sorted(unknown))}")
     code = str(fields.get("crop_code") or "").strip().upper()
@@ -569,7 +570,23 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
     row = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
     if row is None:
         raise LookupError(f"作物不存在：{code}")
-    if not int(row.get("is_unlocked") or 0):
+    unlocked_before = bool(int(row.get("is_unlocked") or 0))
+    unlock_request: bool | None = None
+    if "is_unlocked" in fields:
+        raw_flag = fields.get("is_unlocked")
+        if isinstance(raw_flag, bool):
+            unlock_request = raw_flag
+        elif isinstance(raw_flag, int) and raw_flag in (0, 1):
+            unlock_request = bool(raw_flag)
+        else:
+            text = str(raw_flag).strip().lower()
+            if text in ("1", "true", "yes", "on"):
+                unlock_request = True
+            elif text in ("0", "false", "no", "off"):
+                unlock_request = False
+            else:
+                raise ValueError("解锁状态必须是布尔值或 0/1")
+    if not unlocked_before and unlock_request is not True:
         raise ValueError(f"作物尚未解锁，无法校准进度：{code}")
     try:
         tiers = json.loads(row.get("stage_tiers_json") or "[]")
@@ -590,6 +607,8 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
             raise ValueError(f"{label}必须是整数") from exc
 
     updates: dict[str, int] = {}
+    if unlock_request is not None:
+        updates["is_unlocked"] = 1 if unlock_request else 0
     if "current_tier" in fields:
         tier = _as_int(fields.get("current_tier"), "当前阶数")
         if not 1 <= tier <= max_tier:
@@ -620,9 +639,10 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
             raise ValueError(f"低库存保底动作只能是 {' / '.join(RESERVE_ACTIONS)}")
         updates["reserve_action"] = reserve_action_value
     if not updates:
-        raise ValueError("至少需要提供 current_tier / harvested_qty / stock_qty / reserve_min_qty / reserve_action")
+        raise ValueError("至少需要提供 current_tier / harvested_qty / stock_qty / reserve_min_qty / reserve_action / is_unlocked")
     tier_value = updates.get("current_tier", int(row.get("current_tier") or 1))
     harvested_value = updates.get("harvested_qty", int(row.get("harvested_qty") or 0))
+    unlocked_value = updates.get("is_unlocked", 1 if unlocked_before else 0)
     # Gate 21K：手动校准后同样执行满档自动进阶（如 6 阶 600 朵 → 7 阶 0 朵）
     raw_crop = dict(row)
     raw_crop["current_tier"] = tier_value
@@ -633,9 +653,10 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
         updates["current_tier"] = tier_value
         updates["harvested_qty"] = harvested_value
     db.ex(
-        "UPDATE crop_catalog SET current_tier = ?, harvested_qty = ?, stock_qty = ?,"
-        " reserve_min_qty = ?, reserve_action = ?, updated_at = ? WHERE crop_code = ?",
-        (tier_value, harvested_value,
+        "UPDATE crop_catalog SET is_unlocked = ?, current_tier = ?, harvested_qty = ?,"
+        " stock_qty = ?, reserve_min_qty = ?, reserve_action = ?, updated_at = ?"
+        " WHERE crop_code = ?",
+        (int(unlocked_value), tier_value, harvested_value,
          updates.get("stock_qty", int(row.get("stock_qty") or 0)),
          updates.get("reserve_min_qty", int(row.get("reserve_min_qty") or 0)),
          updates.get("reserve_action",
@@ -654,6 +675,8 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
         "name": str(updated.get("name") or row.get("name") or code),
         "grow_minutes": int(updated.get("grow_minutes") or 0),
         "is_unlocked": bool(int(updated.get("is_unlocked") or 0)),
+        "unlocked_changed": bool(
+            unlock_request is not None and unlock_request != unlocked_before),
         "current_tier": int(updated.get("current_tier") or 1),
         "harvested_qty": int(updated.get("harvested_qty") or 0),
         "stock_qty": int(updated.get("stock_qty") or 0),
@@ -662,6 +685,42 @@ def update_crop_progress(user_id: int, fields: dict[str, Any]) -> dict[str, Any]
             updated.get("reserve_action")),
         "max_tier": max_tier,
         "updated_at": int(updated.get("updated_at") or 0),
+    }
+
+
+def recompute_strategy_after_crop_change(user_id: int, *, trigger: str = "",
+                                         now: Any = None) -> dict[str, Any]:
+    """Gate 23B：新作物自动解锁或进度变化后立即重算推荐方案与实时排行（轻量摘要）。"""
+    uid = _require_user(user_id)
+    try:
+        state = policy_state(uid, now=now)
+    except Exception:  # noqa: BLE001 - 重算失败不阻断主流程
+        return {"ok": False, "trigger": str(trigger or ""), "plans": [],
+                "fast_rank": [], "unlocked_count": 0}
+    plans = state.get("recommended_plans") or []
+    available = state.get("available_crops") or []
+    ranked_rows = [item for item in available if not item.get("is_maxed")]
+    ranked_rows.sort(key=lambda item: (
+        int(item.get("total_minutes") or 0), int(item.get("remaining_qty") or 0),
+        int(item.get("grow_minutes") or 0), str(item.get("crop_code") or "")))
+    return {
+        "ok": True,
+        "trigger": str(trigger or ""),
+        "unlocked_count": len(available),
+        "plans": [{
+            "key": str(plan.get("key") or ""),
+            "title": str(plan.get("title") or ""),
+            "primary_crop_code": str(plan.get("primary_crop_code") or ""),
+            "primary_crop_name": str(plan.get("primary_crop_name") or ""),
+            "total_minutes": int(plan.get("total_minutes") or 0),
+        } for plan in plans if isinstance(plan, dict)],
+        "fast_rank": [{
+            "crop_code": str(item.get("crop_code") or ""),
+            "name": str(item.get("name") or ""),
+            "total_minutes": int(item.get("total_minutes") or 0),
+            "rounds": int(item.get("rounds") or 0),
+            "remaining_qty": int(item.get("remaining_qty") or 0),
+        } for item in ranked_rows[:3]],
     }
 
 
@@ -938,6 +997,14 @@ def policy_state(user_id: int, *, now: Any = None,
         "active_strategy": active_strategy,
         "fancy_estimate": fancy_estimate,
         "available_crops": available,
+        "locked_crops": [{
+            "crop_code": crop["crop_code"],
+            "name": crop["name"],
+            "grow_minutes": int(crop["grow_minutes"]),
+            "planet": crop.get("planet") or "",
+            "unlock_method": crop.get("unlock_method") or "",
+            "sort_order": int(crop.get("sort_order") or 0),
+        } for crop in crops if not crop.get("is_unlocked")],
         "recommended_plans": [asdict(plan) for plan in recommended],
         "preview": preview,
         "plots": preview_plots,

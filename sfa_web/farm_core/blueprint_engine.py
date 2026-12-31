@@ -866,6 +866,88 @@ class BlueprintEngine:
         value = getattr(self.runner, "_last_probe_remaining", None)
         return float(value) if isinstance(value, (int, float)) else None
 
+    # ---------------------------------------------------------------- Gate 23B：弹窗花名与自动解锁
+    def _twin_read_popup_crop(self, frame: Any) -> dict[str, Any]:
+        """本地 RapidOCR 读取地块弹窗顶部花名并匹配 18 种标准作物。
+
+        设备不支持 OCR（无 recognize/recognize_detailed）或画面为空时返回 {} 表示
+        「未做观测」，保持旧逻辑；只有真正尝试识别后才返回含 reason 的结果，供
+        reconcile_* 判断命中/置信度/诊断。
+        """
+        if frame is None:
+            return {}
+        try:
+            from ..farm_core import plot_popup
+            from ..services import digital_twin
+
+            catalog = [(code, str(info.get("name") or ""))
+                       for code, info in digital_twin.crop_catalog_map().items()]
+            result = plot_popup.read_popup_crop_name(self.runner, frame, catalog=catalog)
+        except Exception as exc:  # noqa: BLE001 - 花名识别失败不阻断主流程
+            _reraise_if_stopped(exc)
+            return {"text": "", "confidence": 0.0, "name": "", "crop_code": "",
+                    "score": 0.0, "exact": False, "accepted": False,
+                    "reason": f"error:{type(exc).__name__}"}
+        if not isinstance(result, dict):
+            return {}
+        if str(result.get("reason") or "") in ("no_device", "no_frame"):
+            return {}
+        return result
+
+    def _twin_autounlock_crop(self, crop_code: str, *, source: str, now: float) -> bool:
+        """Gate 23B：识别到未解锁作物时自动标记录入图鉴并立即重算推荐方案。"""
+        code = str(crop_code or "").strip().upper()
+        if not code:
+            return False
+        try:
+            from ..services import digital_twin
+
+            result = digital_twin.ensure_crop_unlocked(code, source=source, now=int(now))
+        except Exception as exc:  # noqa: BLE001 - 自动解锁失败不影响主流程
+            _reraise_if_stopped(exc)
+            self._say(f"[数字孪生] 新作物自动解锁失败（忽略）：{type(exc).__name__}: {exc}")
+            return False
+        if not result.get("newly_unlocked"):
+            return False
+        self._say(f"[数字孪生] 新作物自动解锁：{result.get('crop_code')} "
+                  f"{result.get('name')}（来源：{source}），已纳入策略实时排行并立即重算推荐方案。")
+        try:
+            uid = self._twin_uid or self._twin_uid_of(self.runner)
+            rows = digital_twin.plot_twins(uid) if uid > 0 else []
+            self._plan_strategy_for_rows(rows, now, announce=False,
+                                         allow_backpack_recheck=False)
+            if uid > 0:
+                from ..services import planting_policy
+
+                snap = planting_policy.recompute_strategy_after_crop_change(
+                    uid, trigger="plot_popup", now=now)
+                rank_text = "、".join(
+                    f"{item['name']} {item['total_minutes']} 分钟"
+                    for item in snap.get("fast_rank") or []) or "无"
+                self._say(
+                    f"[数字孪生] 策略已立即重算：已解锁作物 "
+                    f"{int(snap.get('unlocked_count') or 0)} 种，极速升阶排行 {rank_text}。")
+        except Exception as exc:  # noqa: BLE001 - 策略重算失败仅记录
+            _reraise_if_stopped(exc)
+            self._say(f"[数字孪生] 新作物解锁后策略重算失败（忽略）：{type(exc).__name__}: {exc}")
+        return True
+
+    def _twin_log_popup_diagnostics(self, result: Any) -> None:
+        if not isinstance(result, dict):
+            return
+        for line in result.get("popup_diagnostics") or []:
+            if str(line or "").strip():
+                self._say(str(line))
+        for item in result.get("crop_updates") or []:
+            if not isinstance(item, dict):
+                continue
+            old_code = str(item.get("from") or "空")
+            new_code = str(item.get("to") or "")
+            if not new_code or new_code == old_code:
+                continue
+            self._say(f"[数字孪生] 弹窗花名识别 {new_code} 与台账 {old_code} 不一致，"
+                      f"已原子更新第 {item.get('plot_no')} 号地块 crop_code 与成熟时刻。")
+
     def _default_minutes(self) -> float:
         try:
             return max(0.0, float(getattr(self.runner, "minutes", 0) or 0))
@@ -1692,23 +1774,56 @@ class BlueprintEngine:
             row = next((item for item in rows if item.plot_no == anchor_no), None)
             remaining = self._last_remaining()
             frame = response if response is not None else image
+            popup = self._twin_read_popup_crop(frame)
             if len(due_nos) >= 3:
                 # Gate 21N：同批 ≥3 格到期且首格实际未成熟 → 首中尾探针 + 必要时同轮全盘核对
                 return self._twin_two_level_reconcile(
                     frame, blueprint, alive, rows, anchor_no, state="growing",
-                    remaining=remaining, frame=frame, now=now)
+                    remaining=remaining, frame=frame, now=now,
+                    anchor_popup=popup)
             grow = int(row.grow_minutes) if row is not None and row.grow_minutes else 0
             fallback = max(1, grow or int(self._default_minutes() or 0))
             mature_at = (now + remaining if remaining is not None
                          else now + fallback * 60)
-            digital_twin.mark_plot_drift(
-                uid, anchor_no, state="growing",
-                crop_code=(row.crop_code if row is not None else None),
-                mature_at=int(round(mature_at)), data_source="ocr_synced",
-                now=int(now))
+            row_code = str(getattr(row, "crop_code", "") or "") if row is not None else ""
+            final_code = row_code
+            if popup:
+                popup_code = (str(popup.get("crop_code") or "")
+                              if popup.get("accepted") else "")
+                if popup_code:
+                    self._twin_autounlock_crop(popup_code, source="地块弹窗", now=now)
+                    final_code = popup_code
+                drift_result: dict[str, Any] = {}
+                try:
+                    drift_result = digital_twin.reconcile_plot_scan(
+                        uid, [{"plot_no": anchor_no, "state": "growing",
+                               "crop_code": final_code,
+                               "mature_at": int(round(mature_at)),
+                               "popup_crop": popup}],
+                        now=int(now), data_source="ocr_synced",
+                        dirty_reason="plot_drift_popup") or {}
+                except Exception as exc:  # noqa: BLE001 - 写库失败退回旧自愈入口
+                    _reraise_if_stopped(exc)
+                    self._say(f"[数字孪生] 弹窗花名同步台账失败（回退旧自愈）："
+                              f"{type(exc).__name__}: {exc}")
+                    drift_result = {}
+                self._twin_log_popup_diagnostics(drift_result)
+                final_code = str((drift_result.get("crop_codes") or {}).get(anchor_no)
+                                 or final_code)
+                if not drift_result:
+                    digital_twin.mark_plot_drift(
+                        uid, anchor_no, state="growing",
+                        crop_code=(row_code or None),
+                        mature_at=int(round(mature_at)), data_source="ocr_synced",
+                        now=int(now))
+            else:
+                digital_twin.mark_plot_drift(
+                    uid, anchor_no, state="growing",
+                    crop_code=(row.crop_code if row is not None else None),
+                    mature_at=int(round(mature_at)), data_source="ocr_synced",
+                    now=int(now))
             self._set_blueprint_plot(
-                blueprint, anchor_no, "growing",
-                row.crop_code if row is not None else "", mature_at)
+                blueprint, anchor_no, "growing", final_code, mature_at)
             remaining_text = "未知（按作物周期估算）" if remaining is None else f"{int(remaining)} 秒"
             self._say(f"[数字孪生] 漂移自愈：第 {anchor_no} 号地块实际未成熟（剩余 {remaining_text}），"
                       "修正该格台账为 growing。")
@@ -1766,22 +1881,30 @@ class BlueprintEngine:
         mature_at = (self._twin_mature_from_remaining(number, row, remaining, now=now)
                      if state == "growing" else None)
         frame = response if response is not None else self._fresh()
+        popup: dict[str, Any] = {}
+        if state in ("growing", "mature") and frame is not None:
+            popup = self._twin_read_popup_crop(frame)
+            if popup.get("accepted") and popup.get("crop_code"):
+                crop_code = str(popup["crop_code"])
+                self._twin_autounlock_crop(crop_code, source="地块弹窗", now=now)
         if state == "empty":
             crop_code = ""
         return {"state": state, "plot_no": number, "remaining": remaining,
                 "mature_at": mature_at, "crop_code": crop_code, "frame": frame,
-                "basket": basket, "now": now}
+                "basket": basket, "now": now, "popup": popup}
 
     def _twin_two_level_reconcile(self, image: Any, blueprint: Blueprint,
                                   alive: list[int], rows: list[twin_scheduler.PlotTwin],
                                   anchor_no: int, *, state: str,
                                   remaining: float | None, frame: Any,
-                                  now: float) -> Any:
-        """Gate 21N 两级人为介入自愈。
+                                  now: float,
+                                  anchor_popup: dict[str, Any] | None = None) -> Any:
+        """Gate 21N/23B 两级人为介入自愈。
 
         第一级：同批 >=3 格到期且首格未成熟 → 同轮抽查首/尾/中 2~3 个探针格；
         探针全为 growing 且成熟时刻极差 <=90 秒 → 判定整批人为重种，一次性原子更新
-        该批全部剩余地块并置位 stock_dirty=manual_batch_replant。
+        该批全部剩余地块并置位 stock_dirty=manual_batch_replant（Gate 23B：同步套用
+        弹窗识别的合法花名，一致时整批原子更新 crop_code + maturity_at）。
         第二级：探针差异 >90 秒 / 出现成熟或空地 → 同轮保持前台顺序遍历全部待确认格，
         逐格写回真实状态后原子落库，再执行成熟收获与空地补种。
         """
@@ -1798,6 +1921,7 @@ class BlueprintEngine:
             "state": state, "plot_no": int(anchor_no), "remaining": remaining,
             "mature_at": anchor_mature, "crop_code": anchor_crop,
             "frame": cur_frame, "basket": None, "now": now,
+            "popup": dict(anchor_popup or {}),
         }
         # 首格实际未成熟 / 空地：先关闭当前面板，再同轮抽查同批最后一格（>=6 格补中间格）
         self._close_panel(cur_frame)
@@ -1837,32 +1961,67 @@ class BlueprintEngine:
             spread = max(maturities) - min(maturities)
             if spread <= 90.0:
                 batch_mature = max(maturities)
+                # Gate 23B：汇总弹窗花名（锚点优先）；探针识别结果不一致视为混种，不批量套用
+                popup_obs = [(no, known[no].get("popup")) for no in probe_nos
+                             if isinstance(known[no].get("popup"), dict)
+                             and known[no].get("popup")]
+                accepted_popups = [(no, popup) for no, popup in popup_obs
+                                   if popup.get("accepted") and popup.get("crop_code")]
+                batch_popup: dict[str, Any] = {}
+                if accepted_popups:
+                    codes = {str(popup.get("crop_code") or "").upper()
+                             for _no, popup in accepted_popups}
+                    anchor_popup = known[int(anchor_no)].get("popup") or {}
+                    if len(codes) == 1:
+                        if (anchor_popup.get("accepted")
+                                and str(anchor_popup.get("crop_code") or "").upper() in codes):
+                            batch_popup = dict(anchor_popup)
+                        else:
+                            batch_popup = dict(accepted_popups[0][1])
+                    else:
+                        batch_popup = {
+                            "accepted": False, "reason": "mixed_crops",
+                            "text": "、".join(sorted(codes)), "name": "",
+                            "crop_code": "", "confidence": 0.0,
+                        }
+                elif popup_obs:
+                    batch_popup = dict(popup_obs[0][1])
+                batch_popup_code = (
+                    str(batch_popup.get("crop_code") or "").upper()
+                    if batch_popup.get("accepted") else "")
+                if batch_popup_code:
+                    self._twin_autounlock_crop(batch_popup_code, source="地块弹窗",
+                                               now=self._now())
                 items = []
                 for number in alive:
                     row = rows_by_no.get(int(number))
-                    code = str(getattr(row, "crop_code", "") or anchor_crop)
+                    code = batch_popup_code or str(getattr(row, "crop_code", "") or anchor_crop)
                     items.append({"plot_no": int(number), "crop_code": code})
+                result: dict[str, Any] = {}
                 try:
                     result = digital_twin.reconcile_batch_replant(
                         uid, items, mature_at=int(round(batch_mature)),
-                        now=int(self._now()), dirty_reason="manual_batch_replant")
+                        now=int(self._now()), dirty_reason="manual_batch_replant",
+                        popup_crop=batch_popup or None) or {}
                     total = int(result.get("total", len(items)))
                 except Exception as exc:  # noqa: BLE001 - 写库失败不中断本轮，如实记录
                     _reraise_if_stopped(exc)
                     self._say(f"[数字孪生] 整批人为重种台账写回失败：{type(exc).__name__}: {exc}")
                     total = 0
+                self._twin_log_popup_diagnostics(result)
+                final_batch_code = (str(result.get("crop_code") or "")
+                                    or batch_popup_code or anchor_crop)
                 for number in alive:
-                    row = rows_by_no.get(int(number))
-                    code = str(getattr(row, "crop_code", "") or anchor_crop)
                     self._set_blueprint_plot(
-                        blueprint, int(number), "growing", code, batch_mature)
+                        blueprint, int(number), "growing", final_batch_code, batch_mature)
                 self._note_twin_drift(False)
                 probe_text = "、".join(str(no) for no in probe_nos)
                 batch_text = "、".join(str(no) for no in alive)
                 self._say(
                     f"[数字孪生] 同批整批人为重种自愈：探针格 {probe_text} 均为未成熟，"
                     f"推算成熟时刻极差 {spread:.0f} 秒（≤90 秒），一次性将同批剩余 {total} 格"
-                    f"（{batch_text}）原子更新为 growing，统一成熟时刻 {int(round(batch_mature))}，"
+                    f"（{batch_text}）原子更新为 growing（作物 {final_batch_code or '未识别'}），"
+                    f"统一成熟时刻 {int(round(batch_mature))}，"
                     "已置位库存待校准（manual_batch_replant）。")
                 return cur_frame
         # 第二级：同轮全盘逐格核对（复用 probe 已知结果，不重复点击）
@@ -1939,26 +2098,30 @@ class BlueprintEngine:
                 "plot_no": number, "state": res["state"],
                 "crop_code": res.get("crop_code") or "",
             }
+            if isinstance(res.get("popup"), dict) and res.get("popup"):
+                entry["popup_crop"] = res["popup"]
             if res.get("mature_at") is not None:
                 entry["mature_at"] = int(round(float(res["mature_at"])))
             updates.append(entry)
+        scan_result: dict[str, Any] = {}
         if updates:
             try:
-                digital_twin.reconcile_plot_scan(
-                    uid, updates, now=int(self._now()), dirty_reason=dirty_reason)
+                scan_result = digital_twin.reconcile_plot_scan(
+                    uid, updates, now=int(self._now()), dirty_reason=dirty_reason) or {}
             except Exception as exc:  # noqa: BLE001 - 写库失败仅记录，不阻塞后续
                 _reraise_if_stopped(exc)
                 self._say(f"[数字孪生] 全盘核对结果写回台账失败：{type(exc).__name__}: {exc}")
+        self._twin_log_popup_diagnostics(scan_result)
+        final_codes = scan_result.get("crop_codes") or {}
         for number in sorted(results):
             res = results[number]
+            code_for_plot = str(final_codes.get(number) or res.get("crop_code") or "")
             if res["state"] == "growing":
                 self._set_blueprint_plot(
-                    blueprint, number, "growing",
-                    res.get("crop_code") or "", res.get("mature_at"))
+                    blueprint, number, "growing", code_for_plot, res.get("mature_at"))
             elif res["state"] == "mature":
                 self._set_blueprint_plot(
-                    blueprint, number, "mature",
-                    res.get("crop_code") or "", res.get("mature_at"))
+                    blueprint, number, "mature", code_for_plot, res.get("mature_at"))
             elif res["state"] == "empty":
                 self._set_blueprint_plot(blueprint, number, "empty", "", None)
         grown_n = sum(1 for item in results.values() if item["state"] == "growing")
@@ -2201,6 +2364,10 @@ class BlueprintEngine:
                 self._say(f"[数字孪生] 漂移补种抽查第 {probe_no} 号地块点击回执异常"
                           f"（{type(exc).__name__}: {str(exc)[:80]}），不写回整盘落种。")
             probe_image = probe_response if probe_response is not None else self._fresh(image)
+            # Gate 23B：抽查弹窗花名（仅 growing / mature 气泡有花名；未支持 OCR 时为空 dict）
+            probe_popup = (self._twin_read_popup_crop(
+                probe_response if probe_response is not None else probe_image)
+                if probe_state in ("growing", "mature") else {})
             if probe_state == "mature":
                 self._harvest_confirmed = True
                 point = self.runner.safe_batch_harvest_point(probe_response, probe_basket)
@@ -2266,7 +2433,7 @@ class BlueprintEngine:
                               "立即触发本轮 reconcile_plot_scan 核对台账。")
                     self._reconcile_drift_spot_mismatch(
                         uid, digital_twin, blueprint, probe_no, "growing",
-                        remaining=remaining, now=self._now())
+                        remaining=remaining, now=self._now(), popup=probe_popup)
                     self._preset_seedbar_image = None
                     self._seedbar_retained = False
                     return probe_image
@@ -2278,7 +2445,8 @@ class BlueprintEngine:
                           "无法确认整盘落种，不谎报播种格数；立即触发本轮 reconcile_plot_scan 核对台账。")
                 self._reconcile_drift_spot_mismatch(
                     uid, digital_twin, blueprint, probe_no, probe_state,
-                    remaining=self._last_remaining(), now=self._now())
+                    remaining=self._last_remaining(), now=self._now(),
+                    popup=probe_popup if probe_state in ("growing", "mature") else {})
                 self._preset_seedbar_image = None
                 self._seedbar_retained = False
                 return probe_image
@@ -2322,24 +2490,35 @@ class BlueprintEngine:
     def _reconcile_drift_spot_mismatch(self, uid: int, digital_twin: Any,
                                        blueprint: Blueprint, probe_no: int,
                                        probe_state: str, *, remaining: float | None,
-                                       now: float) -> None:
-        """Gate 23A-fix：漂移补种抽查不一致 → 本轮 reconcile_plot_scan 对账 + 短退避，不谎报整盘落种。"""
+                                       now: float,
+                                       popup: dict[str, Any] | None = None) -> None:
+        """Gate 23A-fix/23B：漂移补种抽查不一致 → 本轮 reconcile_plot_scan 对账 + 短退避，不谎报整盘落种。"""
         item: dict[str, Any] = {}
+        popup_obs = popup if isinstance(popup, dict) else {}
         if probe_state in ("growing", "mature", "empty"):
             item = {"plot_no": int(probe_no), "state": probe_state}
             if probe_state == "empty":
                 item["crop_code"] = ""
-            elif probe_state == "growing" and remaining is not None:
+            else:
+                if popup_obs.get("accepted") and popup_obs.get("crop_code"):
+                    item["crop_code"] = str(popup_obs["crop_code"])
+                    self._twin_autounlock_crop(item["crop_code"], source="地块弹窗", now=now)
+                if popup_obs:
+                    item["popup_crop"] = popup_obs
+            if probe_state == "growing" and remaining is not None:
                 item["mature_at"] = int(round(float(now) + float(remaining)))
         try:
             if item:
-                digital_twin.reconcile_plot_scan(
+                scan_result = digital_twin.reconcile_plot_scan(
                     uid, [item], now=int(now), data_source="ocr_synced",
-                    dirty_reason="twin_drift_spot_mismatch")
+                    dirty_reason="twin_drift_spot_mismatch") or {}
+                self._twin_log_popup_diagnostics(scan_result)
+                final_code = str((scan_result.get("crop_codes") or {}).get(int(probe_no))
+                                 or "")
                 self._set_blueprint_plot(
                     blueprint, int(probe_no), probe_state,
-                    "" if probe_state != "growing" else
-                    str(blueprint.cells[int(probe_no) - 1].crop or ""),
+                    "" if probe_state != "growing" else (
+                        final_code or str(blueprint.cells[int(probe_no) - 1].crop or "")),
                     float(item["mature_at"]) if item.get("mature_at") is not None else None)
             else:
                 digital_twin.mark_stock_dirty(
@@ -2457,14 +2636,47 @@ class BlueprintEngine:
                 fallback = max(1, grow or int(self._default_minutes() or 0))
                 mature_at = (now + remaining_sec if remaining_sec is not None
                              else now + fallback * 60)
-                digital_twin.mark_plot_drift(
-                    uid, anchor_no, state="growing",
-                    crop_code=(row.crop_code if row is not None else None),
-                    mature_at=int(round(mature_at)), data_source="ocr_synced",
-                    now=int(now))
+                popup = self._twin_read_popup_crop(
+                    response if response is not None else image)
+                row_code = str(getattr(row, "crop_code", "") or "") if row is not None else ""
+                final_code = row_code
+                if popup:
+                    popup_code = (str(popup.get("crop_code") or "")
+                                  if popup.get("accepted") else "")
+                    if popup_code:
+                        self._twin_autounlock_crop(popup_code, source="地块弹窗", now=now)
+                        final_code = popup_code
+                    drift_result: dict[str, Any] = {}
+                    try:
+                        drift_result = digital_twin.reconcile_plot_scan(
+                            uid, [{"plot_no": anchor_no, "state": "growing",
+                                   "crop_code": final_code,
+                                   "mature_at": int(round(mature_at)),
+                                   "popup_crop": popup}],
+                            now=int(now), data_source="ocr_synced",
+                            dirty_reason="plot_drift_popup") or {}
+                    except Exception as exc:  # noqa: BLE001
+                        _reraise_if_stopped(exc)
+                        self._say(f"[数字孪生] 空地选点弹窗花名同步台账失败（回退旧自愈）："
+                                  f"{type(exc).__name__}: {exc}")
+                        drift_result = {}
+                    self._twin_log_popup_diagnostics(drift_result)
+                    final_code = str((drift_result.get("crop_codes") or {}).get(anchor_no)
+                                     or final_code)
+                    if not drift_result:
+                        digital_twin.mark_plot_drift(
+                            uid, anchor_no, state="growing",
+                            crop_code=(row_code or None),
+                            mature_at=int(round(mature_at)), data_source="ocr_synced",
+                            now=int(now))
+                else:
+                    digital_twin.mark_plot_drift(
+                        uid, anchor_no, state="growing",
+                        crop_code=(row.crop_code if row is not None else None),
+                        mature_at=int(round(mature_at)), data_source="ocr_synced",
+                        now=int(now))
                 self._set_blueprint_plot(
-                    blueprint, anchor_no, "growing",
-                    row.crop_code if row is not None else "", mature_at)
+                    blueprint, anchor_no, "growing", final_code, mature_at)
                 remaining_text = ("未知（按作物周期估算）" if remaining_sec is None
                                   else f"{int(remaining_sec)} 秒")
                 self._say(f"[数字孪生] 漂移自愈：空地选点第 {anchor_no} 号地块实际未成熟"

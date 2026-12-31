@@ -106,15 +106,17 @@ def clean_stock_text(text: Any) -> str:
 def parse_stock_number(text: Any) -> int | None:
     """清洗 OCR 库存文本：`2,409` → 2409，`1,039` → 1039，`13,317朵` → 13317。
 
+    Gate 23B：RapidOCR 偶发把千分位逗号识别成句点（实机 `1,024` → `1.024`），
+    库存均为整数，`\\d{1,3}[.,]\\d{3}` 一律按千分位解析为 1024，避免误读成 1。
     仅接受 0~10,000,000 的整数；解析不到或明显噪声返回 None。
     """
     raw = clean_stock_text(text)
     if not raw:
         return None
-    m = re.search(r"\d{1,3}(?:,\d{3})+", raw)
+    m = re.search(r"\d{1,3}(?:[.,]\d{3})+", raw)
     value: int | None = None
     if m:
-        value = int(m.group(0).replace(",", ""))
+        value = int(m.group(0).replace(",", "").replace(".", ""))
     else:
         m = re.search(r"\d+", raw)
         if m:
@@ -154,6 +156,59 @@ def unlocked_crop_codes() -> list[str]:
         "SELECT crop_code FROM crop_catalog WHERE is_unlocked = 1"
         " ORDER BY sort_order, crop_code")
     return [str(row["crop_code"]) for row in rows]
+
+
+def crop_slot_catalog() -> list[dict[str, Any]]:
+    """Gate 23B：18 种作物图鉴完整顺序（背包格子排序权威来源）。"""
+    rows = db.q(
+        "SELECT crop_code, name, grow_minutes, sort_order, is_unlocked FROM crop_catalog"
+        " ORDER BY sort_order, crop_code")
+    return [{
+        "crop_code": str(row["crop_code"]),
+        "name": str(row.get("name") or ""),
+        "grow_minutes": int(row.get("grow_minutes") or 0),
+        "sort_order": int(row.get("sort_order") or 0),
+        "is_unlocked": bool(int(row.get("is_unlocked") or 0)),
+    } for row in rows]
+
+
+def backpack_slot_order(catalog: list[dict[str, Any]],
+                        unlocked_codes: list[str]) -> list[str]:
+    """Gate 23B：背包格位顺序 = 已解锁作物（图鉴序）在前，未解锁作物（图鉴序）在后。
+
+    未解锁候选优先排在图鉴中"当前最大已解锁序号之后"的作物（正常即 C12 紧接
+    C01~C11 的第 12 格），再回绕到前面被手动取消解锁的作物，避免手动锁定中间
+    作物时第 12 格被误解锁成那个旧作物。
+    """
+    codes_in_order = [str(item["crop_code"]) for item in catalog]
+    by_code = {str(item["crop_code"]): item for item in catalog}
+    unlocked_set = {str(code) for code in unlocked_codes if str(code) in by_code}
+    unlocked_part = [code for code in codes_in_order if code in unlocked_set]
+    locked_part = [code for code in codes_in_order if code not in unlocked_set]
+    orders = [int((by_code.get(code) or {}).get("sort_order") or 0) for code in unlocked_part]
+    max_unlocked = max(orders) if orders else 0
+    locked_part.sort(key=lambda code: (
+        0 if int((by_code.get(code) or {}).get("sort_order") or 0) > max_unlocked else 1,
+        int((by_code.get(code) or {}).get("sort_order") or 0)))
+    return unlocked_part + locked_part
+
+
+def newly_occupied_locked_slots(slot_codes: list[str], unlocked_count: int,
+                                stocks: dict[str, int]) -> list[dict[str, Any]]:
+    """Gate 23B：超出当前已解锁数量的占有格（有效正库存）→ 待自动解锁候选。
+
+    空白格 / 低置信拒读（不在 stocks） / 库存为 0 的格一律不算占有格，
+    绝不误解锁。
+    """
+    out: list[dict[str, Any]] = []
+    for index, code in enumerate(slot_codes):
+        if index < max(0, int(unlocked_count)):
+            continue
+        qty = stocks.get(code)
+        if qty is None or int(qty) <= 0:
+            continue
+        out.append({"slot": index + 1, "crop_code": code, "qty": int(qty)})
+    return out
 
 
 def backpack_synced_day(user_id: int) -> str:
@@ -1028,9 +1083,35 @@ def _collect_grid(engine: Any, runner: Any, frame: Image.Image,
          "confidence": float(item.get("confidence") or 0.0),
          "accepted": bool(item.get("accepted")),
          "reason": str(item.get("reason") or "")}
-        for i, item in enumerate(details[:4])
+        for i, item in enumerate(details)
     ]
     return stocks, raw_diag, cell_frames
+
+
+def _collect_extra_slots(engine: Any, runner: Any, slot_codes: list[str],
+                         start_index: int) -> tuple[dict[str, int],
+                                                    dict[int, tuple[Any, int, int]]]:
+    """Gate 23B：4×4 可见格全部占满时上滑补采剩余行（按 slot_codes 续接映射）。"""
+    shot = gp._engine_screenshot(engine, runner)
+    if shot is None:
+        return {}, {}
+    next_frame = gp._normalize_frame(shot)
+    grid = locate_backpack_grid(next_frame)
+    codes = slot_codes[start_index:]
+    if not codes:
+        return {}, {}
+    rows_needed = max(1, (len(codes) + GRID_COLS - 1) // GRID_COLS)
+    details = _read_rows(runner, next_frame, range(rows_needed), grid=grid)
+    stocks: dict[str, int] = {}
+    cell_frames: dict[int, tuple[Any, int, int]] = {}
+    for offset, item in enumerate(details):
+        index = start_index + offset
+        if index >= len(slot_codes):
+            break
+        cell_frames[index] = (next_frame, offset // GRID_COLS, offset % GRID_COLS)
+        if item.get("accepted") and item.get("value") is not None:
+            stocks[slot_codes[index]] = int(item["value"])
+    return stocks, cell_frames
 
 
 # ================================================================ 4 小时顺路校准入口
@@ -1061,7 +1142,9 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
         uid = 0
     if uid <= 0 or image is None:
         return None
-    if not callable(getattr(getattr(runner, "device", None), "recognize", None)):
+    device = ocr_engine.resolve_device(runner)
+    if not (callable(getattr(device, "recognize", None))
+            or callable(getattr(device, "recognize_detailed", None))):
         return None
     now_ts = _now_timestamp(now)
     today = gp.game_day(now)
@@ -1077,7 +1160,14 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
                     "stock_dirty": state["dirty"]}
     try:
         garden = gp._normalize_frame(image)
-        crop_codes = unlocked_crop_codes()
+        # Gate 23B：按 18 种作物图鉴顺序动态扫描 4×4 背包网格（不再只读前 N=已解锁 格），
+        # 超出当前已解锁数量的有效占有格按图鉴顺序自动解锁并同步实时库存。
+        unlocked_before = unlocked_crop_codes()
+        catalog = crop_slot_catalog()
+        slot_codes = backpack_slot_order(catalog, unlocked_before)
+        if not slot_codes:
+            slot_codes = list(unlocked_before)
+        unlocked_count = len(unlocked_before)
         # 进入采集流程即记录一次尝试时间（失败 15 分钟内不重复打扰；成功再写 calibrated_at）
         _mark_attempt(uid, day=today, stamp=now_ts)
         # Gate 21N-fix：先自适应定位底栏「背包」图标中心（模板匹配 → OCR → 归一化兜底）
@@ -1137,18 +1227,73 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
                     "click_source": click_source,
                     "ocr_summary": inspect.get("texts") or [],
                     "white_ocr": inspect.get("white_texts") or []}
-        # Gate 21N-fix3：超 16 格先上滑，再按校准/检测网格一次读全（含第二页）
-        if len(crop_codes) > GRID_COLS * VISIBLE_ROWS:
+        # Gate 23B：按 4×4 可见网格动态扫描全部格子（前 16 格），已解锁超 16 种时
+        # 先上滑再读全第二页；若 16 格全部有效占满且图鉴还有后续作物，同样上滑补采。
+        visible_slots = GRID_COLS * VISIBLE_ROWS
+        need_second_page = unlocked_count > visible_slots
+        if need_second_page:
             _swipe_up(engine, runner)
             gp._wait(runner, 0.8)
-        stocks, raw_diag, cell_frames = _collect_grid(engine, runner, panel, crop_codes)
+            stocks, raw_diag, cell_frames = _collect_grid(engine, runner, panel, slot_codes)
+        else:
+            visible_codes = slot_codes[:visible_slots]
+            stocks, raw_diag, cell_frames = _collect_grid(engine, runner, panel, visible_codes)
+            accepted_visible = sum(1 for code in visible_codes if code in stocks)
+            if accepted_visible >= visible_slots and len(slot_codes) > visible_slots:
+                _swipe_up(engine, runner)
+                gp._wait(runner, 0.8)
+                extra_stocks, extra_frames = _collect_extra_slots(
+                    engine, runner, slot_codes, visible_slots)
+                stocks.update(extra_stocks)
+                cell_frames.update(extra_frames)
         # Gate 21N-fix3：疑似截断暴跌先扩宽复读，仍异常保留原值，绝不覆写
-        stocks = _guard_stock_plunge(runner, stocks, crop_codes, cell_frames)
+        stocks = _guard_stock_plunge(runner, stocks, slot_codes, cell_frames)
         returned = _close_backpack(engine, runner, garden, panel=panel)
         if not stocks:
             gp._log(runner, "[背包] 已打开背包但未解析到实时库存数字，本次跳过写回（不影响收种）。")
             return {"collected": False, "reason": "ocr_empty", "returned_home": returned}
-        total_cells = min(len(crop_codes), MAX_SLOTS)
+        # Gate 23B：超出当前已解锁数量的有效占有格（正库存、置信度 >=0.85）自动解锁；
+        # 空白格 / 低置信拒读 / 0 库存格绝不解锁。
+        newly_unlocked: list[dict[str, Any]] = []
+        for candidate in newly_occupied_locked_slots(slot_codes, unlocked_count, stocks):
+            code = str(candidate["crop_code"])
+            try:
+                from . import digital_twin
+
+                res = digital_twin.ensure_crop_unlocked(
+                    code, source="背包同步", now=now_ts)
+            except Exception as exc:  # noqa: BLE001 - 单个自动解锁失败不影响库存写回
+                if gp._is_stop_signal(exc):
+                    raise
+                gp._log(runner, f"[背包] 新作物自动解锁失败（忽略）：{type(exc).__name__}: {exc}")
+                continue
+            if res.get("newly_unlocked"):
+                newly_unlocked.append({
+                    **res, "slot": int(candidate["slot"]), "qty": int(candidate["qty"])})
+        for item in newly_unlocked:
+            gp._log(
+                runner,
+                f"[背包] 新解锁作物自动入库：{item['crop_code']} {item['name']}"
+                f"（第 {item['slot']} 格有效占有，实时库存 {item['qty']}），"
+                "已纳入图鉴与策略实时排行。")
+        if newly_unlocked:
+            try:
+                from . import planting_policy
+
+                snapshot = planting_policy.recompute_strategy_after_crop_change(
+                    uid, trigger="backpack_unlock", now=now)
+                rank_text = "、".join(
+                    f"{entry['name']} {entry['total_minutes']} 分钟"
+                    for entry in snapshot.get("fast_rank") or []) or "无"
+                gp._log(
+                    runner,
+                    f"[背包] 新作物解锁后策略已立即重算：已解锁作物 "
+                    f"{int(snapshot.get('unlocked_count') or 0)} 种，极速升阶排行 {rank_text}。")
+            except Exception as exc:  # noqa: BLE001
+                if gp._is_stop_signal(exc):
+                    raise
+                gp._log(runner, f"[背包] 解锁后策略重算失败（忽略）：{type(exc).__name__}: {exc}")
+        total_cells = min(len(slot_codes), MAX_SLOTS)
         skipped = max(0, total_cells - len(stocks))
         saved = save_backpack_stock(uid, stocks, day=today, now=now_ts, skipped=skipped)
         detail = "、".join(f"{code}={qty}" for code, qty in sorted(stocks.items()))
@@ -1179,12 +1324,24 @@ def collect_if_due(engine: Any, image: Any, *, now: Any = None,
                         f"置信度={item.get('confidence', 0):.2f}"
                         for item in rejected)
                     + "（保留原值，防误触发低库存保底接管）。")
+        slot_diag = []
+        for item in raw_diag:
+            idx = int(item.get("index") or 0)
+            code = slot_codes[idx] if 0 <= idx < len(slot_codes) else ""
+            slot_diag.append({
+                "slot": idx + 1, "crop_code": code, "raw": item.get("raw") or "",
+                "confidence": float(item.get("confidence") or 0.0),
+                "accepted": bool(item.get("accepted")),
+                "reason": item.get("reason") or "",
+                "qty": stocks.get(code),
+            })
         if not returned:
             gp._log(runner, "[背包] 关闭背包后未能确认回到花园。")
         return {"collected": True, "returned_home": returned, "stocks": stocks,
                 "updated": saved.get("updated") or stocks,
                 "skipped": skipped, "max_diff": saved.get("max_diff", 0),
-                "summary": detail}
+                "newly_unlocked": [str(item["crop_code"]) for item in newly_unlocked],
+                "slot_diag": slot_diag, "summary": detail}
     except Exception as exc:  # noqa: BLE001 - 任何识别/流程失败都不影响主收种
         if gp._is_stop_signal(exc):
             raise

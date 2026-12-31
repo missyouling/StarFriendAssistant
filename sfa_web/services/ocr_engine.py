@@ -350,6 +350,30 @@ def recognize_detailed(image: Any, *, name: str = "ocr", lang: str = "chi_sim", 
 
 
 # ---------------------------------------------------------------- 业务侧统一读取（兼容假设备）
+def resolve_device(runner: Any) -> Any:
+    """解析 runner 上真正提供 OCR 能力的设备对象（Gate 23B）。
+
+    真实生产链路 ``run_once(uid, engine, device)`` 传入的 runner 就是 ``Device`` 本身，
+    而 ``Device.device`` 是一个返回 TCP 目标字符串（``host:port``）的 property。
+    旧写法 ``getattr(runner, "device", None) or runner`` 会拿到字符串，导致
+    ``recognize_for_device`` 判定不可调用而静默返回 ``engine=none`` 空文本
+    （好友数量 0 / 列表 0 行的根因）。这里优先返回自身具备 OCR 能力的对象，
+    其次才是非字符串的 ``.device`` 属性；两者都没有时原样返回 runner 供调用方降级。
+    """
+    if runner is None:
+        return None
+    if (callable(getattr(runner, "recognize_detailed", None))
+            or callable(getattr(runner, "recognize", None))):
+        return runner
+    candidate = getattr(runner, "device", None)
+    if (candidate is not None and candidate is not runner
+            and not isinstance(candidate, str)
+            and (callable(getattr(candidate, "recognize_detailed", None))
+                 or callable(getattr(candidate, "recognize", None)))):
+        return candidate
+    return runner
+
+
 def _call_recognize(device: Any, image: Any, name: str, lang: str, psm: str,
                     whitelist: str | None) -> str:
     fn = getattr(device, "recognize", None)
@@ -451,4 +475,5 @@ __all__ = [
     "recognize_detailed",
     "recognize_for_device",
     "reset_engine_cache",
+    "resolve_device",
 ]

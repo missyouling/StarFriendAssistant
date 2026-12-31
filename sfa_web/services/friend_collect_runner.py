@@ -17,7 +17,7 @@ STAR_BUNDLE = "com.atomicservice.6917586830203553346"
 # no_frame 结束后 ≥10 分钟内不再自动穿插，杜绝熄屏 1 秒后立刻重醒重试）
 FAILURE_COOLDOWN_SECONDS = 600.0
 FAILURE_STOP_REASONS = frozenset({
-    "error", "entry_not_found", "list_not_found", "no_frame"})
+    "error", "entry_not_found", "list_not_found", "no_frame", "roster_empty"})
 
 _LOCK = threading.Lock()
 _RUNTIME: dict[int, dict[str, Any]] = {}

@@ -75,6 +75,7 @@ class CropProgressIn(BaseModel):
     stock_qty: Any = None
     reserve_min_qty: Any = None
     reserve_action: Any = None
+    is_unlocked: Any = None
 
 
 class ProfileSettingsIn(BaseModel):

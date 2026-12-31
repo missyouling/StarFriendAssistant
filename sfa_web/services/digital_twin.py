@@ -908,14 +908,96 @@ def clear_plots_needs_sync(user_id: int, plot_nos: Any = None, *,
     return {"cleared": len(numbers), "plot_nos": numbers, "marked_at": stamp}
 
 
+# ================================================================ Gate 23B：弹窗花名同步与自动解锁
+POPUP_CROP_MIN_CONFIDENCE = 0.85
+
+
+def _evaluate_popup_crop(conn: Any, popup: Any, *, prefix: str = "地块"
+                         ) -> tuple[str, str]:
+    """校验弹窗花名识别结果，返回 (crop_code, 诊断日志)。
+
+    · 合法且置信度足够 → (code, "")；
+    · 未命中 / 置信度不足 / 图鉴不存在 → ("", 1 行诊断)，调用方必须保持原 crop_code，
+      绝不写入空值或乱码。
+    """
+    if not isinstance(popup, dict) or not popup:
+        return "", ""
+    text = str(popup.get("text") or "").strip()
+    name = str(popup.get("name") or "").strip()
+    code = str(popup.get("crop_code") or "").strip().upper()
+    try:
+        confidence = float(popup.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    reason = str(popup.get("reason") or "")
+    accepted = popup.get("accepted")
+    if (accepted is False or reason or not code
+            or confidence < POPUP_CROP_MIN_CONFIDENCE):
+        return "", (
+            f"[数字孪生] {prefix}弹窗花名未命中或置信度不足（文本={text[:16]!r}，"
+            f"置信度={confidence:.2f}，原因={reason or 'rejected'}），保持原 crop_code")
+    row = conn.execute("SELECT name FROM crop_catalog WHERE crop_code = ?", (code,)).fetchone()
+    if row is None:
+        return "", (
+            f"[数字孪生] {prefix}弹窗花名未命中作物图鉴（{name or code}，"
+            f"置信度={confidence:.2f}），保持原 crop_code")
+    return code, ""
+
+
+def _popup_observation_provided(popup: Any) -> bool:
+    return isinstance(popup, dict) and bool(popup)
+
+
+def ensure_crop_unlocked(crop_code: str, *, source: str = "",
+                         now: int | None = None) -> dict[str, Any]:
+    """Gate 23B：把新识别到的已种/已拥有作物自动标记为已解锁（幂等，保留已有进度）。
+
+    默认 1 阶、初始培育数 0：仅更新 is_unlocked 标记，不覆盖 current_tier /
+    harvested_qty / stock_qty / reserve_min_qty 等已有进度字段。
+    """
+    code = str(crop_code or "").strip().upper()
+    if not code:
+        raise ValueError("缺少作物编码 crop_code")
+    row = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,))
+    if row is None:
+        raise LookupError(f"作物不存在：{code}")
+    name = str(row.get("name") or code)
+    if int(row.get("is_unlocked") or 0):
+        return {"crop_code": code, "name": name, "is_unlocked": True,
+                "newly_unlocked": False, "source": str(source or ""),
+                "current_tier": int(row.get("current_tier") or 1),
+                "harvested_qty": int(row.get("harvested_qty") or 0),
+                "stock_qty": int(row.get("stock_qty") or 0)}
+    stamp = int(now if now is not None else _now())
+    db.ex(
+        "UPDATE crop_catalog SET is_unlocked = 1,"
+        " current_tier = CASE WHEN current_tier IS NULL OR current_tier < 1"
+        " THEN 1 ELSE current_tier END,"
+        " harvested_qty = COALESCE(harvested_qty, 0), updated_at = ?"
+        " WHERE crop_code = ? AND is_unlocked = 0", (stamp, code))
+    fresh = db.q1("SELECT * FROM crop_catalog WHERE crop_code = ?", (code,)) or {}
+    return {"crop_code": code, "name": name, "is_unlocked": True,
+            "newly_unlocked": True, "source": str(source or ""),
+            "current_tier": int(fresh.get("current_tier") or 1),
+            "harvested_qty": int(fresh.get("harvested_qty") or 0),
+            "stock_qty": int(fresh.get("stock_qty") or 0)}
+
+
 def reconcile_batch_replant(user_id: int, items: Any, *, mature_at: Any,
                             now: int | None = None,
                             data_source: str = "ocr_synced",
-                            dirty_reason: str = "manual_batch_replant") -> dict[str, Any]:
-    """Gate 21N：整批人为重种一次性原子自愈（全部剩余地块统一 growing + 最晚成熟时刻）。
+                            dirty_reason: str = "manual_batch_replant",
+                            popup_crop: Any = None) -> dict[str, Any]:
+    """Gate 21N/23B：整批人为重种一次性原子自愈（全部剩余地块统一 growing + 最晚成熟时刻）。
 
     单个事务内完成所有地块写回并清除待同步标记，随后置位库存待校准脏标记
     （reason 默认 ``manual_batch_replant``），返回批量自愈摘要供引擎写运行日志。
+
+    Gate 23B：``popup_crop`` 为弹窗花名识别结果（``{"text","name","crop_code",
+    "confidence","accepted","reason"}``）。识别到合法花名且与当前
+    ``plot_twin_state.crop_code`` 不一致时，同步把本批所有受影响已解锁地块的
+    ``crop_code`` 与 ``maturity_at`` 在同一事务内原子更新；未命中或置信度不足则
+    保持原 crop_code，并在 ``popup_diagnostics`` 返回 1 行诊断日志。
     """
     uid = _require_user(user_id)
     stamp = int(now if now is not None else _now())
@@ -929,7 +1011,16 @@ def reconcile_batch_replant(user_id: int, items: Any, *, mature_at: Any,
         raise ValueError("成熟时间必须是时间戳")
     ensure_plots(uid)
     plots: list[int] = []
+    crop_updates: list[dict[str, Any]] = []
+    popup_diagnostics: list[str] = []
+    popup_observed = _popup_observation_provided(popup_crop)
+    popup_code = ""
+    final_code = ""
     with db.tx() as conn:
+        if popup_observed:
+            popup_code, popup_diag = _evaluate_popup_crop(conn, popup_crop)
+            if popup_diag:
+                popup_diagnostics.append(popup_diag)
         for item in items or ():
             if isinstance(item, dict):
                 raw_no = item.get("plot_no")
@@ -941,14 +1032,25 @@ def reconcile_batch_replant(user_id: int, items: Any, *, mature_at: Any,
                 raw_planted = None
             number = _int_range(raw_no, "地块编号", 1, plot_numbering.PLOT_COUNT)
             existing = conn.execute(
-                "SELECT crop_code, planted_at FROM plot_twin_state"
+                "SELECT crop_code, planted_at, is_unlocked FROM plot_twin_state"
                 " WHERE user_id = ? AND plot_no = ?", (uid, number)).fetchone()
             if existing is None:
                 continue
             if raw_code and conn.execute(
                     "SELECT 1 FROM crop_catalog WHERE crop_code = ?", (raw_code,)).fetchone() is None:
                 raw_code = ""
-            crop_code = raw_code or str(existing["crop_code"] or "")
+            existing_code = str(existing["crop_code"] or "")
+            unlocked = bool(int(existing["is_unlocked"] or 0))
+            if popup_observed:
+                # 有弹窗观测：合法花名覆盖；未命中/低置信保持原 crop_code（绝不写空值/乱码）
+                crop_code = popup_code if (popup_code and unlocked) else existing_code
+            else:
+                crop_code = raw_code or existing_code
+            if crop_code and crop_code != existing_code:
+                crop_updates.append({"plot_no": number, "from": existing_code,
+                                     "to": crop_code})
+            if crop_code:
+                final_code = crop_code
             planted = raw_planted if raw_planted is not None else existing["planted_at"]
             planted_ts = int(planted) if planted is not None else stamp
             conn.execute(
@@ -965,16 +1067,27 @@ def reconcile_batch_replant(user_id: int, items: Any, *, mature_at: Any,
         "data_source": data_source,
         "stock_dirty": True,
         "reason": dirty_reason,
+        "crop_code": final_code,
+        "crop_updates": crop_updates,
+        "popup_crop_code": popup_code,
+        "popup_applied": bool(popup_code),
+        "popup_diagnostics": popup_diagnostics,
     }
 
 
 def reconcile_plot_scan(user_id: int, items: Any, *, now: int | None = None,
                         data_source: str = "ocr_synced",
                         dirty_reason: str = "manual_full_scan") -> dict[str, Any]:
-    """Gate 21N：同轮全盘逐格核对结果一次性原子写回台账并置位库存脏标记。
+    """Gate 21N/23B：同轮全盘逐格核对结果一次性原子写回台账并置位库存脏标记。
 
-    items 每项：``{"plot_no", "state", "crop_code"?, "mature_at"?, "planted_at"?}``，
-    state 仅接受 growing / mature / empty；全部写回在同一事务内完成并清除待同步标记。
+    items 每项：``{"plot_no", "state", "crop_code"?, "mature_at"?, "planted_at"?,
+    "popup_crop"?}``，state 仅接受 growing / mature / empty；全部写回在同一事务内
+    完成并清除待同步标记。
+
+    Gate 23B：``popup_crop`` 为该地块弹窗花名识别结果。合法花名与当前
+    ``plot_twin_state.crop_code`` 不一致时，在同一 UPDATE 中原子更新 ``crop_code``
+    与 ``maturity_at``；未命中或置信度不足保持原 crop_code，并在
+    ``popup_diagnostics`` 返回每格 1 行诊断日志。
     """
     uid = _require_user(user_id)
     stamp = int(now if now is not None else _now())
@@ -983,6 +1096,9 @@ def reconcile_plot_scan(user_id: int, items: Any, *, now: int | None = None,
     ensure_plots(uid)
     updated: list[int] = []
     by_state: dict[str, int] = {"growing": 0, "mature": 0, "empty": 0}
+    crop_updates: list[dict[str, Any]] = []
+    popup_diagnostics: list[str] = []
+    crop_codes: dict[int, str] = {}
     with db.tx() as conn:
         for item in items or ():
             if not isinstance(item, dict):
@@ -992,22 +1108,41 @@ def reconcile_plot_scan(user_id: int, items: Any, *, now: int | None = None,
             if target not in by_state:
                 continue
             existing = conn.execute(
-                "SELECT crop_code, planted_at, mature_at FROM plot_twin_state"
+                "SELECT crop_code, planted_at, mature_at, is_unlocked FROM plot_twin_state"
                 " WHERE user_id = ? AND plot_no = ?", (uid, number)).fetchone()
             if existing is None:
                 continue
+            existing_code = str(existing["crop_code"] or "")
+            unlocked = bool(int(existing["is_unlocked"] or 0))
             raw_code = str(item.get("crop_code") or "").strip().upper()
             if raw_code and conn.execute(
                     "SELECT 1 FROM crop_catalog WHERE crop_code = ?", (raw_code,)).fetchone() is None:
                 raw_code = ""
+            popup = item.get("popup_crop")
+            popup_observed = _popup_observation_provided(popup)
+            popup_code = ""
+            if popup_observed:
+                popup_code, popup_diag = _evaluate_popup_crop(
+                    conn, popup, prefix=f"第 {number} 号地块")
+                if popup_diag:
+                    popup_diagnostics.append(popup_diag)
             if target == "empty":
                 conn.execute(
                     "UPDATE plot_twin_state SET state = 'empty', crop_code = '',"
                     " planted_at = NULL, mature_at = NULL, data_source = ?, needs_sync = 0,"
                     " last_verified_at = ?, updated_at = ? WHERE user_id = ? AND plot_no = ?",
                     (data_source, stamp, stamp, uid, number))
+                crop_codes[number] = ""
             else:
-                crop_code = raw_code or str(existing["crop_code"] or "")
+                if popup_observed:
+                    # 有弹窗观测：合法花名覆盖（仅已解锁地块）；未命中/低置信保持原 crop_code
+                    crop_code = popup_code if (popup_code and unlocked) else existing_code
+                else:
+                    crop_code = raw_code or existing_code
+                if crop_code and crop_code != existing_code:
+                    crop_updates.append({"plot_no": number, "from": existing_code,
+                                         "to": crop_code})
+                crop_codes[number] = crop_code
                 planted = item.get("planted_at")
                 planted_ts = (int(planted) if planted is not None
                               else existing["planted_at"])
@@ -1030,6 +1165,9 @@ def reconcile_plot_scan(user_id: int, items: Any, *, now: int | None = None,
         "by_state": by_state,
         "stock_dirty": bool(updated),
         "reason": dirty_reason if updated else "",
+        "crop_updates": crop_updates,
+        "crop_codes": crop_codes,
+        "popup_diagnostics": popup_diagnostics,
     }
 
 

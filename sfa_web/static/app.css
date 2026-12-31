@@ -8865,6 +8865,58 @@ textarea:focus, textarea:focus-visible,
   white-space: nowrap;
 }
 .strategy-progress-maxed[hidden] { display: none; }
+/* Gate 23B：已解锁切换与补充解锁（单强调色胶囊，零硬编码色值） */
+.strategy-progress-lock {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.strategy-progress-lock:hover { background: var(--accent-soft); filter: brightness(0.96); }
+.strategy-progress-lock:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.strategy-progress-lock.is-saving { opacity: 0.6; }
+.strategy-locked-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.strategy-locked-list[hidden] { display: none; }
+.strategy-locked-label {
+  font-size: 10.5px;
+  color: var(--label-tertiary);
+  white-space: nowrap;
+}
+.strategy-locked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--surface-subtle);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.strategy-locked-chip:hover { color: var(--accent); }
+.strategy-locked-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.strategy-locked-chip.is-saving { opacity: 0.6; pointer-events: none; }
+.strategy-locked-plus { color: var(--accent); font-weight: 700; line-height: 1; }
+.strategy-locked-min { color: var(--label-tertiary); font-size: 10px; }
 .strategy-plan-metric b {
   white-space: normal;
   overflow-wrap: anywhere;

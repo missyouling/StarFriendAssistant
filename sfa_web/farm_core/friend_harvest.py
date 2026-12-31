@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -353,14 +354,56 @@ def in_entry_roi(point: tuple[int, int] | list[int],
 
 
 def parse_friend_total(text: Any) -> int | None:
-    """解析好友列表「好友数量(296/500)」→ 296；解析失败返回 None。"""
-    raw = str(text or "")
-    m = re.search(r"好友数量[^\d]{0,6}(\d{1,4})", raw)
+    """解析好友列表「好友数量(296/500)」→ 296；解析失败返回 None。
+
+    Gate 23B：先做 NFKC 归一化（全角括号/数字/斜杠/空格 → 半角）并去除全部空白，
+    兼容 RapidOCR 输出的 `好友数量（296/500）`、`好友数量 ( 296 / 500 )` 等变体。
+    """
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    raw = re.sub(r"\s+", "", raw)
+    m = re.search(r"好友数量[^\d]{0,8}(\d{1,4})", raw)
     if m:
         return max(0, int(m.group(1)))
-    m = re.search(r"(\d{1,4})\s*/\s*500", raw)
+    m = re.search(r"好友数[量]?[:：]?[^\d]{0,6}(\d{1,4})", raw)
     if m:
         return max(0, int(m.group(1)))
+    m = re.search(r"(\d{1,4})[/|]500", raw)
+    if m:
+        return max(0, int(m.group(1)))
+    return None
+
+
+def parse_detail_text(detail: Any, parser: Callable[[Any], Any],
+                      min_conf: float) -> Any:
+    """Gate 23B：从 OCR 明细中按置信度解析结果。
+
+    旧逻辑只看整块 ROI 的 ``confidence``（= 所有识别行的最小值），一旦裁剪框里
+    混入低置信噪声行，即使「好友数量(296/500)」整行 0.98 也会被整体拒绝。
+    现在：整体文本或任意单行文本置信度 >= ``min_conf`` 且解析成功即返回。
+    """
+    if not isinstance(detail, dict):
+        return None
+    text = str(detail.get("text") or "")
+    try:
+        confidence = float(detail.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if text and confidence >= min_conf:
+        parsed = parser(text)
+        if parsed is not None:
+            return parsed
+    for line in detail.get("lines") or []:
+        if not isinstance(line, dict):
+            continue
+        line_text = str(line.get("text") or "")
+        try:
+            line_conf = float(line.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            line_conf = 0.0
+        if line_text and line_conf >= min_conf:
+            parsed = parser(line_text)
+            if parsed is not None:
+                return parsed
     return None
 
 
@@ -695,7 +738,9 @@ class _FriendProfileRunnerShim:
 
     def __init__(self, harvester: "FriendHarvester"):
         self.harvester = harvester
-        self.device = getattr(harvester.runner, "device", None) or harvester.runner
+        # Gate 23B：runner 可能直接是 Device（其 .device property 返回 host:port 字符串），
+        # 统一走真实设备解析，避免把字符串交给 game_profile 当设备使用。
+        self.device = harvester._runner_device()
 
     def log(self, text: str) -> None:
         self.harvester.say(text)
@@ -793,6 +838,8 @@ class FriendHarvester:
         self._build_mode = "idle"      # idle / full / incremental
         # Gate 22A-v3：保留原始分辨率帧供 OCR（630 参考帧仅用于模板/几何）
         self._last_source_frame: np.ndarray | None = None
+        # Gate 23B：最近一次列表页扫描诊断（0 行时输出结构化单行日志）
+        self._last_list_scan: dict[str, Any] = {}
 
     # ------------------------------------------------------------ 基础接口
     def say(self, text: str) -> None:
@@ -814,7 +861,7 @@ class FriendHarvester:
                 self.say(f"[好友采集] 截图失败：{type(exc).__name__}: {exc}")
                 return None
         if image is None:
-            device = getattr(self.runner, "device", None)
+            device = self._runner_device()
             shot = getattr(device, "screenshot", None)
             if callable(shot):
                 try:
@@ -838,9 +885,26 @@ class FriendHarvester:
         self._last_frame = frame
         return frame
 
+    def _runner_device(self) -> Any:
+        """Gate 23B：解析 runner 对应的真实设备对象。
+
+        生产链路 runner 就是 ``Device`` 本身，而 ``Device.device`` 是返回 TCP 目标
+        字符串（``host:port``）的 property；旧写法 ``getattr(runner, "device", None)``
+        取到字符串后点击/OCR 全部静默失效。非字符串的 ``.device`` 优先，否则用 runner。
+        """
+        candidate = getattr(self.runner, "device", None)
+        if candidate is not None and candidate is not self.runner \
+                and not isinstance(candidate, str):
+            return candidate
+        return self.runner
+
+    def _ocr_device(self) -> Any:
+        """Gate 23B：OCR 专用设备解析（优先自身具备 recognize/recognize_detailed 的对象）。"""
+        return ocr_engine.resolve_device(self.runner)
+
     def _device_screen_size(self) -> tuple[int, int]:
         """Gate 22A-fix5：设备物理屏幕尺寸（hdc click/swipe 必须使用物理像素）。"""
-        device = getattr(self.runner, "device", None)
+        device = self._runner_device()
         size = getattr(device, "screen_size", None)
         if isinstance(size, tuple | list) and len(size) == 2:
             try:
@@ -856,8 +920,8 @@ class FriendHarvester:
         if callable(clicker):
             clicker((int(point[0]), int(point[1])))
             return
-        device = getattr(self.runner, "device", None)
-        if device is None:
+        device = self._runner_device()
+        if device is None or not callable(getattr(device, "click", None)):
             return
         from .page_positions import map_point
 
@@ -884,7 +948,7 @@ class FriendHarvester:
         if callable(backer):
             backer()
             return
-        device = getattr(self.runner, "device", None)
+        device = self._runner_device()
         sender = getattr(device, "_input", None)
         if callable(sender):
             try:
@@ -893,28 +957,51 @@ class FriendHarvester:
                 self.say(f"[好友采集] 返回键失败：{type(exc).__name__}: {exc}")
 
     def _back_to_list_via_ui(self, frame: np.ndarray) -> np.ndarray | None:
-        """Gate 22A-fix2：对照 main 用界面内按钮从好友花园返回好友列表。
+        """Gate 22A-fix2/23B：用界面内「回家」+ 重开好友列表从好友花园返回名单。
 
-        优先级：右上/右下 return_home 回自己花园 → friends_button 重开好友列表；
-        均失败时才退回系统返回键（keyEvent Back，白名单内）。返回最新帧或 None。
+        Gate 23B 实测：系统返回键（keyEvent Back）在好友花园会把鸿蒙星空直接退到桌面
+        （并非回到好友列表），导致后续翻页/阶段 B 帧落在桌面空转（delta=0、list_end）。
+        因此这里始终优先点击花园内「回家」按钮（模板或固定锚点 0.88W/0.765H），
+        确认回到自家花园后用 locate_friend_entry 重新点开好友列表并以标题强判定确认。
         """
+        if frame is not None and self._is_list_strong(frame):
+            return frame
         home = self._find(frame, "return_home", RETURN_HOME_REGION) or \
             self._find(frame, "return_home_v2", RETURN_HOME_REGION)
-        if home is not None:
-            self._click(home["center"])
-            self._wait(1.0)
+        point = tuple(home["center"]) if home is not None else _px_point(HOME_BUTTON_ANCHOR)
+        garden = None
+        for attempt in range(2):
+            self._click(point)
+            self._wait(1.0 if attempt == 0 else 0.8)
             garden = self._screenshot()
-            if garden is not None:
-                entry = self._find(garden, "friends_button", ENTRY_REGION)
-                if entry is not None:
-                    self._click(entry["center"])
-                    self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
-                    list_frame = self._screenshot()
-                    if list_frame is not None and self._is_list(list_frame):
-                        return list_frame
-        self._back()
-        self._wait(0.8)
-        return self._screenshot()
+            if garden is not None and self._is_own_garden(garden):
+                break
+            if garden is not None and self._is_list_strong(garden):
+                return garden
+        if garden is None or not self._is_own_garden(garden):
+            self._return_own_garden()
+            garden = self._screenshot()
+        if garden is None:
+            return None
+        locate = self.locate_friend_entry(garden)
+        if not locate.get("found"):
+            self._wait(1.5)
+            garden = self._screenshot()
+            locate = (self.locate_friend_entry(garden) if garden is not None
+                      else {"found": False})
+        if locate.get("found"):
+            center = tuple(locate.get("center") or _px_point(FRIEND_ENTRY_ANCHOR))
+            if not in_entry_roi(center):
+                center = _px_point(FRIEND_ENTRY_ANCHOR)
+            self._click(center)
+            self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
+            for delay in (0.0, 0.6):
+                if delay:
+                    self._wait(delay)
+                fresh = self._screenshot()
+                if fresh is not None and self._is_list_strong(fresh):
+                    return fresh
+        return self._ensure_list_frame_for_phase_b(None)
 
     def _swipe_list(self) -> bool:
         swiper = getattr(self.engine, "_swipe", None)
@@ -924,7 +1011,7 @@ class FriendHarvester:
                 return True
             except Exception:  # noqa: BLE001
                 return False
-        device = getattr(self.runner, "device", None)
+        device = self._runner_device()
         sender = getattr(device, "_input", None)
         if callable(sender):
             try:
@@ -957,7 +1044,7 @@ class FriendHarvester:
                     lang: str = "chi_sim", *, preprocess: str = "",
                     single_line: bool = True) -> dict[str, Any]:
         """Gate 23A：单行 ROI OCR 明细（RapidOCR 单行识别 + 置信度）。"""
-        device = getattr(self.runner, "device", None) or self.runner
+        device = self._ocr_device()
         if not callable(getattr(device, "recognize", None)) and not callable(
                 getattr(device, "recognize_detailed", None)):
             return {"text": "", "confidence": 0.0, "engine": "none"}
@@ -1009,7 +1096,7 @@ class FriendHarvester:
     def _ocr_quota_detail(self, frame: np.ndarray, box: tuple[int, int, int, int],
                           name: str, lang: str = "chi_sim") -> dict[str, Any]:
         """Gate 22A-v3/23A：修剪次数数字专用 OCR（白字灰度>185 固定阈值掩码 → 黑字白底 3× 近邻放大）。"""
-        device = getattr(self.runner, "device", None) or self.runner
+        device = self._ocr_device()
         if not callable(getattr(device, "recognize", None)) and not callable(
                 getattr(device, "recognize_detailed", None)):
             return {"text": "", "confidence": 0.0, "engine": "none"}
@@ -1065,6 +1152,26 @@ class FriendHarvester:
 
     def _is_list(self, frame: np.ndarray) -> bool:
         # Gate 22A-v3：真机实测「好友列表」标题模板在 y≈0.26H 居中；旧区域 y<0.17H 已不准
+        if self._is_list_strong(frame):
+            return True
+        # Gate 22A-fix4：结构兜底——帧差≥20 且命中关闭×/多个橙色「拜访」按钮
+        if self._last_own_garden_frame is not None:
+            try:
+                delta = self._frame_delta(frame, self._last_own_garden_frame)
+            except Exception:  # noqa: BLE001
+                delta = 0.0
+            if delta >= 20.0 and self._has_list_structure(frame):
+                return True
+        return False
+
+    def _is_list_strong(self, frame: np.ndarray) -> bool:
+        """Gate 23B：仅凭「好友列表」标题模板或标题 OCR 确认列表（不含结构兜底）。
+
+        用于资料卡/返回路径：结构兜底在自家/好友花园出现橙色元素时可能误判，
+        导致把非列表帧当成 current 继续翻页或进入阶段 B（实测 list_end）。
+        """
+        if frame is None:
+            return False
         title_box = _px_box(LIST_TITLE_BOX_NORM)
         for box in (title_box, LIST_TITLE_REGION):
             if self._find(frame, "list_title", box):
@@ -1075,14 +1182,6 @@ class FriendHarvester:
                 return True
             masked = self._ocr_white_mask(frame, box, "friend_list_title_mask")
             if any(k in masked for k in FRIEND_LIST_OCR_KEYWORDS):
-                return True
-        # Gate 22A-fix4：结构兜底——帧差≥20 且命中关闭×/多个橙色「拜访」按钮
-        if self._last_own_garden_frame is not None:
-            try:
-                delta = self._frame_delta(frame, self._last_own_garden_frame)
-            except Exception:  # noqa: BLE001
-                delta = 0.0
-            if delta >= 20.0 and self._has_list_structure(frame):
                 return True
         return False
 
@@ -1108,7 +1207,7 @@ class FriendHarvester:
 
     def _foreground_package(self) -> str:
         """尽力读取当前前台包名（诊断用，失败返回空串）。"""
-        device = getattr(self.runner, "device", None)
+        device = self._runner_device()
         for attr in ("foreground_package", "current_package", "top_package"):
             value = getattr(device, attr, "")
             if closer := (value() if callable(value) else value):
@@ -1129,17 +1228,22 @@ class FriendHarvester:
             return ""
 
     def _read_friend_total(self, frame: np.ndarray) -> int | None:
-        """OCR 读取好友列表「好友数量(N/500)」，数字需置信度 >= 0.85；低置信扩宽 ROI 复读。"""
+        """OCR 读取好友列表「好友数量(N/500)」，数字需置信度 >= 0.85；低置信扩宽 ROI 复读。
+
+        Gate 23B：逐行判定置信度（整块 ROI 最小值被噪声拉低时不再误拒），并兼容
+        全角/半角括号与空格（解析统一走 NFKC 归一的 parse_friend_total）。
+        """
         box = _px_box(LIST_TOTAL_BOX_NORM)
         min_conf = ocr_engine.DEFAULT_MIN_CONFIDENCE
-        detail = self._ocr_detail(frame, box, "friend_total")
-        if float(detail.get("confidence") or 0.0) >= min_conf:
-            total = parse_friend_total(detail.get("text"))
-            if total is not None:
-                return total
-        masked = self._ocr_white_mask_detail(frame, box, "friend_total_mask")
-        if float(masked.get("confidence") or 0.0) >= min_conf:
-            total = parse_friend_total(masked.get("text"))
+
+        def _parse(detail: dict[str, Any]) -> int | None:
+            value = parse_detail_text(detail, parse_friend_total, min_conf)
+            return int(value) if value is not None else None
+
+        for detail in (
+                self._ocr_detail(frame, box, "friend_total"),
+                self._ocr_white_mask_detail(frame, box, "friend_total_mask")):
+            total = _parse(detail)
             if total is not None:
                 return total
         left, top, right, bottom = box
@@ -1148,9 +1252,7 @@ class FriendHarvester:
         wide = (max(0, left - pad_x), max(0, top - pad_y),
                 min(FRIEND_SIZE[0], right + pad_x), min(FRIEND_SIZE[1], bottom + pad_y))
         detail = self._ocr_detail(frame, wide, "friend_total_wide")
-        if float(detail.get("confidence") or 0.0) >= min_conf:
-            return parse_friend_total(detail.get("text"))
-        return None
+        return _parse(detail)
 
     def _persist_friend_total(self, total: int) -> None:
         """持久化好友总数（作为建库进度分母与增量触发器），失败忽略。"""
@@ -1230,7 +1332,7 @@ class FriendHarvester:
                 Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)), scale=3)
         except Exception:  # noqa: BLE001 - 掩码生成失败按未命中处理
             return {"text": "", "confidence": 0.0, "engine": "none"}
-        device = getattr(self.runner, "device", None) or self.runner
+        device = self._ocr_device()
         if not callable(getattr(device, "recognize", None)) and not callable(
                 getattr(device, "recognize_detailed", None)):
             return {"text": "", "confidence": 0.0, "engine": "none"}
@@ -1376,8 +1478,9 @@ class FriendHarvester:
         return sum(int(item["remaining"]) for item in self._manual_pending())
 
     def _ocr_available(self) -> bool:
-        device = getattr(self.runner, "device", None) or self.runner
-        return callable(getattr(device, "recognize", None))
+        device = self._ocr_device()
+        return (callable(getattr(device, "recognize", None))
+                or callable(getattr(device, "recognize_detailed", None)))
 
     def _rank_list_candidates(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Gate 22A-v3 阶段 B 定向排序：高阶星域 & 高星花种 > 纯种整园 > 标准主题，
@@ -1624,15 +1727,33 @@ class FriendHarvester:
                     f"[好友采集] 进入{'首次全量' if roster_total == 0 else '增量'}列表建库模式"
                     f"（好友总数 {self.total_friends_observed}，本地已建库 {roster_total}，"
                     f"深度补全上限 {self.profile_build_limit} 人）；建库阶段不剪 1 朵花。")
-                self._list_build_phase(list_frame, mode=self._build_mode)
-                self._return_own_garden()
-                return HarvestResult(0, 0, "roster_built", {}, list(self.logs))
+                built, list_after = self._list_build_phase(list_frame, mode=self._build_mode)
+                if built <= 0:
+                    self.say("[好友采集] 列表建库写入 0 名好友，不视为有效建库完成，"
+                             "本轮不进入定向采集（保留至下一可调度窗重试）。")
+                    self._return_own_garden()
+                    return HarvestResult(0, 0, "roster_empty", {}, list(self.logs))
+                self._load_roster_traits()
+                if not self._can_start_phase_b():
+                    self.say(f"[好友采集] 列表建库写入 {built} 名好友，但当前剩余时间或配额不足，"
+                             "转入下一可调度窗定向采集。")
+                    self._return_own_garden()
+                    return HarvestResult(0, 0, "roster_built", {}, list(self.logs))
+                phase_b_frame = self._ensure_list_frame_for_phase_b(list_after)
+                if phase_b_frame is None:
+                    self.say(f"[好友采集] 列表建库写入 {built} 名好友，但未能确认好友列表，"
+                             "转入下一可调度窗定向采集。")
+                    self._return_own_garden()
+                    return HarvestResult(0, 0, "roster_built", {}, list(self.logs))
+                list_frame = phase_b_frame
+                self.say(f"[好友采集] 列表建库写入 {built} 名好友，同一轮无缝进入阶段 B 定向采集。")
 
         max_visits = max(1, int(self.config.get("max_visits_per_run") or 15))
         stop_reason = "completed"
         current = list_frame
         list_pages = 0
         target: dict[str, Any] | None = None
+        phase_b_diag_logged = False
         while True:
             if self._stopped():
                 stop_reason = "stopped"
@@ -1649,9 +1770,31 @@ class FriendHarvester:
             if self.mode_type == "manual" and self._manual_remaining_total() <= 0:
                 stop_reason = "targets_met"
                 break
+            if not self._is_list_strong(current):
+                # Gate 23B：当前帧不是好友列表（桌面/花园/残影）→ 重建列表后再扫
+                fixed = self._ensure_list_frame_for_phase_b(current)
+                if fixed is None:
+                    stop_reason = "list_not_found"
+                    break
+                current = fixed
             # Gate 22A-v3 阶段 B：列表行 OCR（昵称+星域+✂️）+ 策略排序选首位目标
             rows = self._scan_list_rows(current)
+            if not rows and list_pages == 0:
+                self.say(self._list_zero_row_diag("阶段 B 首屏"))
             candidates = self._rank_list_candidates(rows)
+            if not candidates and rows and not phase_b_diag_logged:
+                phase_b_diag_logged = True
+                info = self._last_list_scan or {}
+                with_visit = sum(1 for r in rows if r.get("visit_center"))
+                with_scissors = sum(1 for r in rows if r.get("has_scissors"))
+                self.say(
+                    f"[好友采集] 阶段 B 列表无候选诊断（第 {list_pages + 1} 页）："
+                    f"解析行={len(rows)}，有拜访坐标={with_visit}，带✂️={with_scissors}，"
+                    f"拜访按钮={int(info.get('buttons') or 0)}，"
+                    f"整块兜底={bool(info.get('fallback_used'))}，"
+                    f"列表确认={self._is_list_strong(current)}，"
+                    f"丢弃原因={info.get('discard_reason') or 'none'}，"
+                    f"原始OCR前5段=[{' | '.join(info.get('raw_segments') or [])}]")
             if candidates:
                 target = candidates[0]
                 break
@@ -1838,14 +1981,21 @@ class FriendHarvester:
           ✂️  x 0.19~0.28W, y by-0.004H~by+0.026H（橙色手柄像素检测）
         """
         rows: list[dict[str, Any]] = []
+        raw_segments: list[str] = []
         height, width = FRIEND_SIZE[1], FRIEND_SIZE[0]
-        for bx, by in self._find_list_visit_buttons(frame):
+        buttons = self._find_list_visit_buttons(frame)
+        discarded = 0
+        for bx, by in buttons:
             name_box = (int(width * 0.20), max(0, by - int(height * 0.034)),
                         int(width * 0.62), max(0, by - int(height * 0.006)))
             domain_box = (int(width * 0.72), max(0, by - int(height * 0.044)),
                           int(width * 0.97), max(0, by - int(height * 0.014)))
             name_text = self._ocr(frame, name_box, "friend_list_row_name")
             domain_text = self._ocr_star_domain(frame, domain_box, "friend_list_row_domain")
+            if str(name_text or "").strip():
+                raw_segments.append(str(name_text).strip())
+            if str(domain_text or "").strip():
+                raw_segments.append(str(domain_text).strip())
             parsed = parse_list_row_text(f"{name_text}\n{domain_text}")
             parsed["domain"] = extract_star_domain(domain_text) or parsed["domain"]
             parsed["has_scissors"] = bool(parsed["has_scissors"]
@@ -1854,16 +2004,51 @@ class FriendHarvester:
             parsed["center"] = (bx, by)
             parsed["text"] = f"{name_text.strip()[:40]}|{domain_text.strip()[:40]}"
             if not parsed["nickname"] and not parsed["domain"]:
+                discarded += 1
                 continue
             rows.append(parsed)
+        fallback_used = False
         if not rows:
+            fallback_used = True
             text = self._ocr(frame, _px_box(LIST_ROW_TEXT_BOX_NORM), "friend_list_rows_all")
             for line in str(text or "").splitlines():
+                if line.strip():
+                    raw_segments.append(line.strip())
                 parsed = parse_list_row_text(line)
                 if parsed["nickname"] or parsed["domain"]:
                     parsed["visit_center"] = None
                     rows.append(parsed)
+        discard_reason = ""
+        if not rows:
+            if not buttons:
+                discard_reason = "no_visit_button"
+            elif not raw_segments:
+                discard_reason = "row_ocr_empty"
+            elif fallback_used and discarded == len(buttons):
+                discard_reason = "row_parse_rejected"
+            else:
+                discard_reason = "row_ocr_low_confidence_or_rejected"
+        # Gate 23B：保存最近一次列表页解析诊断（0 行时由调用方打印单行结构化诊断）
+        self._last_list_scan = {
+            "buttons": len(buttons),
+            "rows": len(rows),
+            "discarded": discarded,
+            "fallback_used": fallback_used,
+            "raw_segments": raw_segments[:5],
+            "discard_reason": discard_reason,
+        }
         return rows
+
+    def _list_zero_row_diag(self, stage: str = "建库") -> str:
+        """Gate 23B：列表页解析 0 行时的结构化单行诊断（原始 OCR 前 5 段 + 按钮数 + 丢弃原因）。"""
+        info = getattr(self, "_last_list_scan", None) or {}
+        segments = "、".join(
+            repr(str(text)[:24]) for text in (info.get("raw_segments") or [])[:5]) or "无"
+        return (f"[好友采集] 列表页解析 0 行诊断（{stage}）："
+                f"拜访按钮={int(info.get('buttons') or 0)}，"
+                f"丢弃={int(info.get('discarded') or 0)}，"
+                f"原因={info.get('discard_reason') or 'unknown'}，"
+                f"原始OCR前5段=[{segments}]")
 
     def _enter_and_profile_row(self, list_frame: np.ndarray,
                                row: dict[str, Any]) -> np.ndarray | None:
@@ -1878,10 +2063,17 @@ class FriendHarvester:
             return list_frame
         self._maybe_capture_profile(frame, str(row.get("nickname") or ""), None)
         after = self._back_to_list_via_ui(frame)
-        return after if after is not None else list_frame
+        if after is not None and self._is_list_strong(after):
+            return after
+        # Gate 23B：返回结果不是好友列表 → 回自家花园重开列表，绝不把非列表帧交给后续流程
+        return self._ensure_list_frame_for_phase_b(None)
 
-    def _list_build_phase(self, list_frame: np.ndarray, mode: str = "full") -> int:
-        """阶段 A：列表极速全量/增量建库（建库期 0 朵配额消耗）。返回建库后资料库人数。"""
+    def _list_build_phase(self, list_frame: np.ndarray, mode: str = "full"
+                          ) -> tuple[int, np.ndarray]:
+        """阶段 A：列表极速全量/增量建库（建库期 0 朵配额消耗）。
+
+        返回 (建库后资料库人数, 最新列表帧)；资料库仍为 0 人时明确记为无效建库完成。
+        """
         from ..services import friend_roster
 
         pages = 0
@@ -1891,6 +2083,9 @@ class FriendHarvester:
             if self._stopped() or self._near_deadline():
                 break
             rows = self._scan_list_rows(current)
+            if not rows:
+                # Gate 23B：0 行必须打印结构化单行诊断，严禁静默返回 0 人
+                self.say(self._list_zero_row_diag(f"建库第 {pages + 1} 页"))
             for row in rows:
                 nick = str(row.get("nickname") or "").strip()
                 if not nick:
@@ -1912,8 +2107,16 @@ class FriendHarvester:
             pages += 1
             if pages >= LIST_MAX_PAGES or self._stopped() or self._near_deadline():
                 break
+            if current is None or not self._is_list_strong(current):
+                # Gate 23B：资料卡/返回异常导致当前帧不是好友列表 → 先回花园重开列表再翻页
+                recovered = self._ensure_list_frame_for_phase_b(current)
+                if recovered is None:
+                    self.say("[好友采集] 建库翻页前未能恢复好友列表，建库提前结束（已入库数据保留）。")
+                    break
+                current = recovered
             before = current
             if not self._swipe_list():
+                self.say("[好友采集] 列表翻页滑动未发出，建库提前结束（已入库数据保留）。")
                 break
             self._wait(0.8)
             nxt = self._screenshot()
@@ -1924,6 +2127,9 @@ class FriendHarvester:
             except Exception:  # noqa: BLE001
                 delta = 99.0
             if delta < 2.0:
+                self.say(f"[好友采集] 列表翻页无位移（delta={delta:.1f}，"
+                         f"当前帧为列表={self._is_list_strong(before)}），"
+                         "建库提前结束（已入库数据保留）。")
                 break
             current = nxt
         self._roster_traits = {}
@@ -1932,10 +2138,53 @@ class FriendHarvester:
             total_roster = friend_roster.roster_count(self.user_id)
         except Exception:  # noqa: BLE001
             total_roster = len(self._roster_traits)
-        self.say(f"[好友采集] 列表建库完成（{mode}）：资料库 {total_roster} 人 / 好友总数 "
-                 f"{self.total_friends_observed}，深度补全资料 "
-                 f"{self._profiles_captured_this_run} 人，建库阶段消耗 0 朵配额。")
-        return total_roster
+        if total_roster <= 0:
+            self.say(f"[好友采集] 列表建库未写入任何好友（{mode}，资料库 0 人 / 好友总数 "
+                     f"{self.total_friends_observed}），不视为有效建库完成。")
+        else:
+            self.say(f"[好友采集] 列表建库完成（{mode}）：资料库 {total_roster} 人 / 好友总数 "
+                     f"{self.total_friends_observed}，深度补全资料 "
+                     f"{self._profiles_captured_this_run} 人，建库阶段消耗 0 朵配额。")
+        return total_roster, current
+
+    def _can_start_phase_b(self) -> bool:
+        """Gate 23B：建库成功后是否仍具备阶段 B 定向采集条件（时间 / 配额 / 手动目标）。"""
+        if self._stopped() or self._near_deadline():
+            return False
+        if self._remaining_quota() <= 0:
+            return False
+        if self.mode_type == "manual" and self._manual_remaining_total() <= 0:
+            return False
+        return True
+
+    def _ensure_list_frame_for_phase_b(self, frame: np.ndarray | None) -> np.ndarray | None:
+        """Gate 23B：建库结束后确认好友列表仍在前台；不在则回花园重新点开好友列表。"""
+        if frame is not None and self._is_list_strong(frame):
+            return frame
+        self._return_own_garden()
+        shot = self._screenshot()
+        if shot is None:
+            return None
+        locate = self.locate_friend_entry(shot)
+        if not locate.get("found"):
+            self._wait(2.0)
+            shot = self._screenshot()
+            if shot is None:
+                return None
+            locate = self.locate_friend_entry(shot)
+        if not locate.get("found"):
+            return None
+        center = tuple(locate.get("center") or _px_point(FRIEND_ENTRY_ANCHOR))
+        if not in_entry_roi(center):
+            center = _px_point(FRIEND_ENTRY_ANCHOR)
+        self._click(center)
+        self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
+        fresh = self._screenshot()
+        if fresh is not None and self._is_list_strong(fresh):
+            return fresh
+        self._wait(0.6)
+        fresh = self._screenshot()
+        return fresh if fresh is not None and self._is_list_strong(fresh) else None
 
     def _swipe_bottom_bar(self) -> bool:
         """在好友花园底部横向好友条向左滑动翻页。"""
@@ -1947,7 +2196,7 @@ class FriendHarvester:
                 return True
             except Exception:  # noqa: BLE001
                 return False
-        device = getattr(self.runner, "device", None)
+        device = self._runner_device()
         sender = getattr(device, "_input", None)
         if callable(sender):
             try:
@@ -2210,7 +2459,7 @@ class FriendHarvester:
             # Gate 22A-fix2：返回好友列表优先走界面内按钮（return_home → friends_button），
             # 全部失败才退回系统返回键（keyEvent Back，白名单内），杜绝带弹窗点地块
             after = self._back_to_list_via_ui(frame)
-            if after is not None and self._is_list(after):
+            if after is not None and self._is_list_strong(after):
                 self._last_list_frame = after
         return True
 

@@ -1401,6 +1401,9 @@
         '<span class="strategy-progress-name" data-col="name">' + strategyIconHtml(code, 18) +
           '<span class="strategy-progress-title"><b>' + escHtml(crop.name || code) + '</b>' +
           '<span class="strategy-progress-gap">' + escHtml(meta) + '</span></span></span>' +
+        '<button type="button" class="strategy-progress-lock" data-progress-lock="' + escHtml(code) +
+          '" title="标记为未解锁（移出推荐方案，不再自动补种）" aria-label="' +
+          escHtml((crop.name || code) + ' 已解锁，点击切换为未解锁') + '">已解锁</button>' +
         '<label class="strategy-progress-field" data-col="tier"><span>当前阶数</span>' +
           '<select data-progress-tier aria-label="' + escHtml((crop.name || code) + ' 当前阶数') + '">' +
           options + '</select></label>' +
@@ -1425,7 +1428,59 @@
     }).join('');
   }
 
-  /* ---------------------------------------------------------------- Gate 21I：拼积木像素画模板与效果预览 */
+  /* ---------------------------------------------------------------- Gate 23B：补充解锁（未解锁作物轻量入口） */
+  function renderStrategyLockedList() {
+    var host = $('strategyLockedList');
+    if (!host) { return; }
+    var d = strategyState.data || {};
+    var locked = d.locked_crops || [];
+    if (!locked.length) {
+      host.innerHTML = '';
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+    host.innerHTML = '<span class="strategy-locked-label">补充解锁</span>' + locked.map(function (crop) {
+      var code = String(crop.crop_code || '');
+      var busy = !!strategyState.progressBusy[code];
+      return '<button type="button" class="strategy-locked-chip' + (busy ? ' is-saving' : '') +
+        '" data-unlock-crop="' + escHtml(code) + '" aria-label="标记 ' +
+        escHtml((crop.name || code) + ' 为已解锁，纳入推荐方案与实时排行') + '" title="' +
+        escHtml('标记 ' + (crop.name || code) + ' 为已解锁，纳入推荐方案与实时排行') + '">' +
+        '<span class="strategy-locked-plus" aria-hidden="true">+</span>' +
+        strategyIconHtml(code, 16) +
+        '<span>' + escHtml(crop.name || code) + '</span>' +
+        '<span class="strategy-locked-min mono">' + Number(crop.grow_minutes || 0) + 'm</span>' +
+      '</button>';
+    }).join('');
+  }
+
+  function setCropUnlocked(code, unlock) {
+    code = String(code || '').toUpperCase();
+    if (!code || strategyState.progressBusy[code]) { return; }
+    strategyState.progressBusy[code] = true;
+    renderStrategyProgressList();
+    renderStrategyLockedList();
+    api('/api/v1/twin/crop-progress', {
+      method: 'PUT', body: { crop_code: code, is_unlocked: !!unlock }
+    }).then(function (r) {
+      strategyState.progressBusy[code] = false;
+      var d = r.body || {};
+      if (!d.ok) {
+        setStrategySaveHint('切换失败：' + (d.msg || d.error || ('HTTP ' + r.status)), 'err');
+        renderStrategyProgressList();
+        renderStrategyLockedList();
+        return;
+      }
+      setStrategySaveHint((unlock ? '已解锁 ' : '已取消解锁 ') + code + '，推荐方案与实时排行已重算', '');
+      loadStrategy(true, true);
+    }).catch(function () {
+      strategyState.progressBusy[code] = false;
+      setStrategySaveHint('网络异常，解锁状态未保存', 'err');
+      renderStrategyProgressList();
+      renderStrategyLockedList();
+    });
+  }
   function strategyPalette() {
     var d = strategyState.data || {};
     var list = [];
@@ -1941,6 +1996,7 @@
     if (dayEditor) { dayEditor.hidden = adopted !== 'day_night'; }
     renderStrategyPlans();
     renderStrategyProgressList();
+    renderStrategyLockedList();
     renderStrategyFast();
     renderStrategyBrush();
     renderStrategyBoard();
@@ -2388,6 +2444,19 @@
         var row = ev.target && ev.target.closest ? ev.target.closest('.strategy-progress-row') : null;
         if (!row) { return; }
         scheduleProgressSave(row, 0);
+      });
+      $('strategyProgressList').addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-progress-lock]') : null;
+        if (!btn) { return; }
+        ev.preventDefault();
+        setCropUnlocked(btn.getAttribute('data-progress-lock'), false);
+      });
+    }
+    if ($('strategyLockedList')) {
+      $('strategyLockedList').addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-unlock-crop]') : null;
+        if (!btn) { return; }
+        setCropUnlocked(btn.getAttribute('data-unlock-crop'), true);
       });
     }
     if ($('strategyBatchAlign')) {
