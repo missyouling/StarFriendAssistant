@@ -258,7 +258,7 @@ async def my_crop_icon(request: Request, crop_code: str) -> Response:
 
 @orders_router.get("/policy")
 async def get_planting_policy(request: Request) -> JSONResponse:
-    user = deps.require_user(request)
+    user = deps.actor_user(request)
     try:
         state = planting_policy.policy_state(int(user["id"]))
     except LookupError as exc:
@@ -270,7 +270,7 @@ async def get_planting_policy(request: Request) -> JSONResponse:
 
 @orders_router.put("/policy")
 async def update_planting_policy(request: Request, body: PlantingPolicyIn) -> JSONResponse:
-    user = deps.require_user(request)
+    user = deps.actor_user(request)
     deps.browser_guard(request)
     fields = body.model_dump(exclude_unset=True)
     try:
@@ -290,7 +290,7 @@ async def update_planting_policy(request: Request, body: PlantingPolicyIn) -> JS
 
 @orders_router.post("/policy/preview")
 async def preview_planting_policy(request: Request, body: PlantingPolicyIn) -> JSONResponse:
-    user = deps.require_user(request)
+    user = deps.actor_user(request)
     fields = body.model_dump(exclude_unset=True)
     try:
         state = planting_policy.preview_policy_state(int(user["id"]), fields)

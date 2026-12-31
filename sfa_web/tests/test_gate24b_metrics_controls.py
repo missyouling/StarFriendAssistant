@@ -93,3 +93,24 @@ def test_gate24b_farm_schema_crops_carry_unlocked_flag(client, helpers):
     db.ex("UPDATE crop_catalog SET is_unlocked = 1 WHERE name = ?", (candidate,))
     unlocked = client.get("/api/v1/farm/schema", headers=headers).json()["crops"]
     assert next(c for c in unlocked if c["name"] == candidate)["unlocked"] is True
+
+
+def test_gate24b_app_bearer_token_can_write_policy_and_collect_config(client, helpers):
+    """Gate 24B：App 用设备令牌（Bearer）即可切换策略 / 开关采集（无需 Web Cookie）。"""
+    token = _bind_token(client, helpers, "g24b-bearer@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    uid = int(db.q1("SELECT id FROM users WHERE email = 'g24b-bearer@example.com'")["id"])
+
+    got = client.get("/api/v1/twin/policy", headers=headers)
+    assert got.status_code == 200 and got.json()["policy"]["mode"] == "single_crop"
+    resp = client.put("/api/v1/twin/policy", headers=headers, json={"mode": "day_night"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["policy"]["mode"] == "day_night"
+    assert planting_policy.get_policy(uid)["mode"] == "day_night"
+
+    resp = client.patch("/api/v1/collect/config", headers=headers, json={"enabled": False})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["config"]["enabled"] is False
+    assert friend_collect.get_config(uid)["enabled"] is False
+    status = client.get("/api/v1/collect/status", headers=headers)
+    assert status.status_code == 200 and status.json()["config"]["enabled"] is False

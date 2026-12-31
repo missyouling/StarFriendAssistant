@@ -39,7 +39,7 @@ def _tasks(request: Request):
 
 @router.get("/status")
 async def collect_status(request: Request) -> JSONResponse:
-    user = deps.require_user(request)
+    user = deps.actor_user(request)
     try:
         state = friend_collect.status(int(user["id"]))
     except LookupError as exc:
@@ -54,7 +54,7 @@ async def collect_status(request: Request) -> JSONResponse:
 
 @router.patch("/config")
 async def collect_config(request: Request, body: CollectConfigPatch) -> JSONResponse:
-    user = deps.require_user(request)
+    user = deps.actor_user(request)
     deps.browser_guard(request)
     fields = body.model_dump(exclude_unset=True)
     uid = int(user["id"])
