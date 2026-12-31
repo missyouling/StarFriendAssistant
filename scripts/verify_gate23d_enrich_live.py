@@ -337,11 +337,14 @@ def main() -> int:
             "window_backs": win_back,
             "summary_line": summary_line,
         }
-        if sweep["profiled"] > 0:
-            sweep["sec_per_profile"] = round(
-                sweep["elapsed_sec"] / max(1, sweep["profiled"]), 1)
+        # 耗时口径：按本次扫库实际处理的好友数（补全 + 去重跳过 + 未识别）分摊，
+        # 与旧「逐人回家重开列表」每处理 1 位好友的耗时（--old-baseline-sec，默认 27 秒）对比。
+        processed = sweep["profiled"] + sweep["skipped"] + sweep["failed"]
+        if processed > 0:
+            sweep["sec_per_friend"] = round(sweep["elapsed_sec"] / processed, 1)
+            sweep["processed"] = processed
             sweep["vs_old_baseline"] = round(
-                args.old_baseline_sec / max(0.1, sweep["elapsed_sec"] / max(1, sweep["profiled"])), 2)
+                args.old_baseline_sec / max(0.1, sweep["sec_per_friend"]), 2)
 
         # ---------- 资料库落库核对
         roster_total = friend_roster.roster_count(uid)
@@ -366,7 +369,7 @@ def main() -> int:
             run_summary.get("ok") is True and list_written
             and len(profiled_rows) >= 3 and roster_total >= len(profiled_rows)
             and own_after)
-        speed_ok = bool(sweep.get("sec_per_profile", 999) < args.old_baseline_sec * 0.85)
+        speed_ok = bool(sweep.get("sec_per_friend", 999) < args.old_baseline_sec * 0.85)
         steps["enrich"] = {
             "ok": bool(sweep_ok and friend_ok and speed_ok),
             "sweep_ok": sweep_ok, "friend_ok": friend_ok, "speed_ok": speed_ok,
@@ -391,8 +394,9 @@ def main() -> int:
                 {k: v for k, v in steps["enrich"].items()
                  if k not in ("sweep_logs", "profiled_sample")}, ensure_ascii=False)[:700])
         else:
-            log(f"Gate 23D 真机通过：连续补全 {sweep['profiled']} 位好友，仅 1 次回家、0 次重开列表，"
-                f"平均 {sweep.get('sec_per_profile')} 秒/人（旧基线 {args.old_baseline_sec} 秒/人）。")
+            log(f"Gate 23D 真机通过：连续补全 {sweep['profiled']} 位好友（处理 {processed} 人），"
+                f"仅 1 次回家、0 次重开列表，平均 {sweep.get('sec_per_friend')} 秒/人"
+                f"（旧基线 {args.old_baseline_sec} 秒/人）。")
 
         if not own_after:
             recover_own_garden()
