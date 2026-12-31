@@ -262,10 +262,9 @@ def test_harmony_light_theme_rebuild_and_window_background():
     assert "await this.syncWindowChrome();" in index
     connect = _text(ETS / "view" / "ConnectTab.ets")
     assert ".backgroundColor(Color2.canvas)" in connect
-    # 顶部实时任务状态条（Gate 10D 上移）：浅色语义底 + hairline 描边
-    strip_start = connect.index("顶部任务状态条（与 Web 状态页 task-strip 对齐）")
-    strip = connect[strip_start:connect.index("// 状态卡：surface + hairline", strip_start)]
-    assert "Color2.accentSoft" in strip and "Color2.hairline" in strip
+    # Gate 24B：连接页移除顶部任务状态条，直接从「连接正常（保活）」状态卡起（surface + hairline）
+    assert "taskStrip" not in connect
+    assert "surface + hairline" in connect and "Color2.hairline" in connect
     settings = _text(ETS / "view" / "SettingsPage.ets")
     assert "backgroundColor(Color2.canvas)" in settings
 
