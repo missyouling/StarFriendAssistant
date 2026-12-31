@@ -331,6 +331,47 @@ def parse_friend_star(text: Any) -> int | None:
     return int(m.group(1)) if m else None
 
 
+# ---------------------------------------------------------------- Gate 23E：昵称/花种纯函数
+_PLACEHOLDER_NAME_RE = re.compile(r"^好友\s*\d*$")
+_NAME_STOPWORDS = frozenset({
+    "好友", "好友列表", "我的花园", "返回", "拜访", "邀请好友", "添加好友",
+    "未知好友", "未命名好友", "星友"})
+
+
+def is_placeholder_name(name: str) -> bool:
+    """Gate 23E：花园顶部 OCR 残字/占位名判定（单字、好友N、界面词）。"""
+    text = str(name or "").strip()
+    if not text or len(text) < 2:
+        return True
+    if text in _NAME_STOPWORDS:
+        return True
+    return bool(_PLACEHOLDER_NAME_RE.fullmatch(text))
+
+
+def resolve_visit_name(ocr_name: str, roster_name: str = "") -> str:
+    """Gate 23E：拜访名解析——资料库真实昵称优先，OCR 残字（O/个）与好友N 一律拒绝。"""
+    roster_text = str(roster_name or "").strip()
+    if roster_text and not is_placeholder_name(roster_text):
+        return roster_text
+    ocr_text = str(ocr_name or "").strip()
+    if ocr_text and not is_placeholder_name(ocr_text):
+        return ocr_text
+    return ""
+
+
+def primary_crop_name(alloc: dict[str, int] | None) -> str:
+    """Gate 23E：取本次采集流水的主花种名（mixed/未识别返回空串，前端展示 —）。"""
+    for name, count in (alloc or {}).items():
+        text = str(name or "").strip()
+        try:
+            positive = int(count or 0) > 0
+        except (TypeError, ValueError):
+            positive = False
+        if text and text != "mixed" and positive:
+            return text
+    return ""
+
+
 # ---------------------------------------------------------------- Gate 22A-fix4：实机 OCR 解析与画像纯函数
 def _px_box(norm: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
     """把归一化框（0~1）换算为 630×1422 参考系的像素框。"""
@@ -842,7 +883,9 @@ class FriendHarvester:
         self._roster_traits: dict[str, dict[str, Any]] = {}
         self._profiles_captured_this_run = 0
         self._quota_mode = ""          # "" 未知 / "used" 已用口径 / "remaining" 剩余口径
-        self._last_game_quota_log: tuple[int, int, str] | None = None
+        self._last_game_quota_log: tuple[int, int] | None = None
+        # Gate 23E：游戏内「修剪次数：X/200」= 已用口径（已证实）；满额立即停机
+        self._quota_full = False
         self._last_garden_theme = ""
         self._last_purity: dict[str, Any] = {}
         self._build_mode = "idle"      # idle / full / incremental
@@ -1424,41 +1467,41 @@ class FriendHarvester:
 
     def _persist_game_quota(self, quota: tuple[int, int] | None, *,
                             mode: str = "") -> dict[str, Any] | None:
-        """Gate 23C：把真机 OCR 读到的「修剪次数：X/200」校准持久化到今日配额台账。"""
+        """Gate 23E：真机「修剪次数：X/200」已证实为已用口径——立即按已用原子落库。
+
+        today_used = max(本地今日累计, X)（绝不回退）；used >= cap 时置位
+        :attr:`_quota_full` 并打印满额熔断日志（本轮立即停机回家）。
+        """
         if quota is None:
             return None
         try:
             raw, cap = int(quota[0]), int(quota[1])
         except (TypeError, ValueError, IndexError):
             return None
-        mode_text = mode if mode in ("used", "remaining") else ""
         result: dict[str, Any] | None = None
         try:
             method = getattr(self.service, "record_game_quota", None) \
                 if self.service is not None else None
             if callable(method):
-                result = method(self.user_id, raw, cap, mode=mode_text)
+                result = method(self.user_id, raw, cap, mode="used")
             else:
                 from ..services import friend_collect
 
-                result = friend_collect.set_game_quota(
-                    self.user_id, raw, cap, mode=mode_text)
+                result = friend_collect.set_game_quota(self.user_id, raw, cap, mode="used")
         except Exception as exc:  # noqa: BLE001 - 配额校准落库失败不影响采花
             self.say(f"[好友采集] 游戏内修剪次数落库失败（忽略）：{type(exc).__name__}: {exc}")
             return None
-        log_key = (raw, cap, mode_text)
+        used = int((result or {}).get("used") or 0)
+        cap_value = int((result or {}).get("cap") or cap)
+        if used >= cap_value > 0 and not self._quota_full:
+            self._quota_full = True
+            self.say(f"[好友采集] 今日配额已满（{cap_value}/{cap_value}），"
+                     "立即结束本轮并回家。")
+        log_key = (raw, cap)
         if log_key != self._last_game_quota_log:
             self._last_game_quota_log = log_key
-            used = (result or {}).get("used")
-            if used is None:
-                self.say(
-                    f"[好友采集] 游戏内修剪次数 {raw}/{cap} 已读取（口径待差分校准，"
-                    "已记录原始读数）。")
-            else:
-                label = "已用" if mode_text == "used" else "剩余"
-                self.say(
-                    f"[好友采集] 游戏内修剪次数 {raw}/{cap} 已校准今日配额"
-                    f"（口径：{label}，折算已用 {used} 朵）。")
+            self.say(f"[好友采集] 游戏内修剪次数 {raw}/{cap_value} 已按已用口径"
+                     f"写入今日配额（当前已用 {used} 朵）。")
         return result
 
     def _calibrate_quota_delta(self, before: tuple[int, int] | None,
@@ -1757,9 +1800,10 @@ class FriendHarvester:
         if self._stopped():
             return HarvestResult(0, 0, "stopped", {}, self.logs)
         remaining = self._remaining_quota()
-        if remaining <= 0:
-            self.say("[好友采集] 今日配额已达上限，跳过本次巡采。")
-            return HarvestResult(0, 0, "daily_limit", {}, self.logs)
+        if self._quota_full or remaining <= 0:
+            cap_text = max(0, int(self.config.get("daily_cap") or 200))
+            self.say(f"[好友采集] 今日配额已满（{cap_text}/{cap_text}），跳过本次巡采。")
+            return HarvestResult(0, 0, "quota_full", {}, self.logs)
         if self._near_deadline():
             return HarvestResult(0, 0, "near_wake", {}, self.logs)
         self._prepare_plan()
@@ -1922,8 +1966,8 @@ class FriendHarvester:
             if self._stopped():
                 stop_reason = "stopped"
                 break
-            if self._remaining_quota() <= 0:
-                stop_reason = "daily_limit"
+            if self._quota_full or self._remaining_quota() <= 0:
+                stop_reason = "quota_full"
                 break
             if self._near_deadline():
                 stop_reason = "near_wake"
@@ -1994,8 +2038,8 @@ class FriendHarvester:
                     self._bottom_bar_walk(max_visits)
                 if self._stopped():
                     stop_reason = "stopped"
-                elif self._remaining_quota() <= 0:
-                    stop_reason = "daily_limit"
+                elif self._quota_full or self._remaining_quota() <= 0:
+                    stop_reason = "quota_full"
                 elif self._near_deadline():
                     stop_reason = "near_wake"
                 elif self.visits >= max_visits:
@@ -2004,8 +2048,9 @@ class FriendHarvester:
                     stop_reason = "bottom_bar_end"
 
         self._return_own_garden()
-        if stop_reason == "completed" and self._remaining_quota() <= 0:
-            stop_reason = "daily_limit"
+        if stop_reason == "completed" and (self._quota_full
+                                           or self._remaining_quota() <= 0):
+            stop_reason = "quota_full"
         if (stop_reason == "completed" and self.mode_type == "manual"
                 and self._manual_remaining_total() <= 0):
             stop_reason = "targets_met"
@@ -2056,6 +2101,8 @@ class FriendHarvester:
                 button = self._find_big_scissors_button(probe)
                 quota = self._read_prune_quota(probe)
                 if quota is not None and quota[0] >= quota[1]:
+                    # Gate 23E：满额立即停机——已用口径落库（置位 _quota_full）后 break
+                    self._persist_game_quota(quota, mode="used")
                     break
                 if button is None:
                     break
@@ -2726,6 +2773,9 @@ class FriendHarvester:
         return False
 
     def _can_continue_harvest(self, max_visits: int) -> bool:
+        # Gate 23E：满额熔断立即停机（优先于一切继续条件）
+        if self._quota_full:
+            return False
         if self._stopped() or self._near_deadline():
             return False
         if self._remaining_quota() <= 0:
@@ -2817,13 +2867,31 @@ class FriendHarvester:
                         return_to_list: bool = True) -> bool:
         # Gate 22A-fix4：入园先读「修剪次数：X/200」基线（采集前后差值校准真实配额）
         quota_before = self._read_prune_quota(frame)
-        if quota_before is not None and self._quota_mode:
-            self._persist_game_quota(quota_before, mode=self._quota_mode)
+        if quota_before is not None:
+            self._persist_game_quota(quota_before, mode="used")
         # Gate 22A-fix4：地块主题判定（标准土色 / 白雪 / 其他）
         garden_theme = classify_garden_theme(frame)
         self._last_garden_theme = garden_theme
         # Gate 22A-v2：按需点击左上角头像记录好友资料卡（刷新周期节流），完成后回到好友花园
         frame = self._maybe_capture_profile(frame, friend_name, friends_star)
+        # Gate 23E：流水昵称以资料库为准——花园顶部残字（O/个）与「好友N」严禁入库；
+        # 刚才的资料卡顺路采集若命中，roster 已有真实昵称/星空 ID/星球/花朵/能量
+        roster_entry: dict[str, Any] = {}
+        try:
+            from ..services import friend_roster
+
+            roster_entry = friend_roster.get_roster_entry(
+                self.user_id, star_id=self._last_captured_star_id or "",
+                nickname=friend_name) or {}
+        except Exception:  # noqa: BLE001 - 资料库不可用时回退 OCR 名
+            roster_entry = {}
+        final_name = resolve_visit_name(
+            friend_name, str(roster_entry.get("nickname") or ""))
+        if not final_name:
+            final_name = "未知好友"
+        elif final_name != friend_name:
+            self.say(f"[好友采集] 拜访名修正：花园顶部 OCR「{friend_name}」"
+                     f"→ 资料库「{final_name}」。")
         large = find_instances(frame, self._template("large_scissors"),
                                region=SCISSORS_REGION, threshold=0.84, max_count=8)
         small = find_instances(frame, self._template("small_scissors"),
@@ -2875,7 +2943,8 @@ class FriendHarvester:
             # Gate 23D P0：剪花点击前必须确认前台仍是鸿蒙星空
             self._require_star_foreground("剪花采集")
         for (cx, cy) in targets:
-            if self._stopped() or self._near_deadline() or remaining <= 0:
+            if self._stopped() or self._near_deadline() or self._quota_full \
+                    or remaining <= 0:
                 break
             if max_clicks is not None and harvested >= max_clicks:
                 break
@@ -2905,9 +2974,8 @@ class FriendHarvester:
             quota_before = quota_after
         delta = self._calibrate_quota_delta(quota_before, quota_after)
         if quota_after is not None:
-            # Gate 23C：把读数与校准后的口径落库；口径未明时只记原始读数不参与配额计算
-            self._persist_game_quota(
-                quota_after, mode=self._quota_mode if self._quota_mode else "")
+            # Gate 23E：已用口径立即原子落库；满额时 _quota_full 置位（本轮立即停机）
+            self._persist_game_quota(quota_after, mode="used")
         if delta is not None and delta > 0 and status != "skipped":
             if delta != harvested:
                 self.say(f"[好友采集] 「{friend_name}」修剪次数差值 {delta} 与点击计数 "
@@ -2939,15 +3007,23 @@ class FriendHarvester:
                 detail += f"，{alloc_text}"
         else:
             detail = "未发现可采剪刀"
-        self.say(f"[好友采集] 拜访「{friend_name}」：{detail}。")
+        self.say(f"[好友采集] 拜访「{final_name}」：{detail}。")
         recorded = None
         if self.service is not None:
             try:
                 recorded = self.service.record_visit(
-                    self.user_id, friend_name=friend_name, friend_star=friends_star,
+                    self.user_id, friend_name=final_name, friend_star=friends_star,
                     harvested=harvested, crops=crops_list,
                     duration_sec=round(max(0.0, self.clock() - started), 2),
-                    status=status, note=note)
+                    status=status, note=note,
+                    # Gate 23E：流水携带资料库真实昵称与完整资料字段
+                    nickname=str(roster_entry.get("nickname") or "") or final_name,
+                    star_id=str(roster_entry.get("star_id") or "")
+                    or str(self._last_captured_star_id or ""),
+                    planets=roster_entry.get("planet_count"),
+                    total_flowers=roster_entry.get("flower_count"),
+                    energy=roster_entry.get("energy_count"),
+                    harvested_crop_name=primary_crop_name(alloc))
             except Exception as exc:  # noqa: BLE001
                 self.say(f"[好友采集] 写入拜访流水失败（忽略）：{type(exc).__name__}: {exc}")
         # Gate 21M：好友采集入库——识别到花种则原子增加 stock_qty，否则置位库存待校准
@@ -2978,9 +3054,9 @@ class FriendHarvester:
             except Exception as exc:  # noqa: BLE001 - 库存回写失败不影响采集
                 self.say(f"[好友采集] 实时库存回写失败（忽略）：{type(exc).__name__}: {exc}")
         # Gate 22A-v2：累加好友拜访统计（仅开启「采集同时记录好友信息」时）
-        self._record_roster_visit(friend_name, friends_star, harvested)
-        # Gate 22A-fix4：回写好友地块主题与纯种画像
-        self._update_roster_traits(friend_name, garden_theme, purity)
+        self._record_roster_visit(final_name, friends_star, harvested)
+        # Gate 22A-fix4：回写好友地块主题与纯种画像（Gate 23E：统一用修正后的昵称）
+        self._update_roster_traits(final_name, garden_theme, purity)
         if return_to_list:
             # Gate 22A-fix2：返回好友列表优先走界面内按钮（return_home → friends_button），
             # 全部失败才退回系统返回键（keyEvent Back，白名单内），杜绝带弹窗点地块

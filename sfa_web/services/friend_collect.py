@@ -562,10 +562,11 @@ def _daily_view(uid: int, row: dict[str, Any], config: dict[str, Any]) -> dict[s
 
 def set_game_quota(user_id: int, raw_value: Any, cap: Any, *, mode: str = "",
                    now: Any = None) -> dict[str, Any]:
-    """Gate 23C：持久化真机读取的游戏内「修剪次数：X/200」并校准今日配额。
+    """Gate 23E：真机「修剪次数：X/200」= 已采数量/每日上限（已用口径，已证实）。
 
-    mode=used 表示 X 为已用次数；mode=remaining 表示 X 为剩余次数；空字符串表示
-    口径尚未由差值校准（只记录原始读数，不参与配额计算）。写入当前 Asia/Shanghai 日行。
+    读到合法读数立即原子落库：``today_used = max(本地今日累计, min(X, cap))``，
+    绝不因读数小于本地累计而回退（Gate 23C 语义升级）；mode 仅保留 remaining
+    历史兼容换算，存储口径统一为 used。返回 dict 额外携带 ``quota_full``。
     """
     uid = _require_user(user_id)
     if isinstance(raw_value, bool) or isinstance(cap, bool):
@@ -579,25 +580,28 @@ def set_game_quota(user_id: int, raw_value: Any, cap: Any, *, mode: str = "",
         raise ValueError("修剪次数超出允许范围")
     mode_text = str(mode or "").strip().lower()
     if mode_text not in ("used", "remaining"):
-        mode_text = ""
-    if mode_text == "used":
-        used: int | None = max(0, min(raw, limit))
-    elif mode_text == "remaining":
-        used = max(0, limit - raw)
-    else:
-        used = None
+        mode_text = "used"
+    game_used = max(0, min(raw, limit)) if mode_text == "used" else max(0, limit - raw)
     day, stamp = _now_iso(now)
     with db.tx() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO friend_collect_daily(user_id, biz_date, harvested_count,"
             " visits_count, status) VALUES (?, ?, 0, 0, 'idle')", (uid, day))
+        row = conn.execute(
+            "SELECT harvested_count FROM friend_collect_daily"
+            " WHERE user_id = ? AND biz_date = ?", (uid, day)).fetchone()
+        local_used = max(0, int(row["harvested_count"] or 0)) if row is not None else 0
+        used = max(local_used, game_used)
+        status_after = "done" if used >= limit else None
         conn.execute(
             "UPDATE friend_collect_daily SET game_quota_used = ?, game_quota_cap = ?,"
-            " game_quota_raw = ?, game_quota_mode = ?, game_quota_at = ?"
+            " game_quota_raw = ?, game_quota_mode = 'used', game_quota_at = ?,"
+            " harvested_count = ?, status = COALESCE(?, status)"
             " WHERE user_id = ? AND biz_date = ?",
-            (used, limit, raw, mode_text, stamp, uid, day))
+            (used, limit, raw, stamp, used, status_after, uid, day))
     return {"user_id": uid, "biz_date": day, "raw": raw, "cap": limit,
-            "mode": mode_text, "used": used, "observed_at": stamp}
+            "mode": "used", "used": used, "observed_at": stamp,
+            "quota_full": used >= limit}
 
 
 def get_daily(user_id: int, *, now: Any = None) -> dict[str, Any]:
@@ -651,8 +655,16 @@ def add_harvest(user_id: int, count: int, *, visits: int = 0, now: Any = None) -
 def record_visit(user_id: int, *, friend_name: str = "", friend_star: int | None = None,
                  harvested: int = 0, crops: list[str] | None = None,
                  duration_sec: float = 0.0, status: str = "ok", note: str = "",
+                 nickname: str = "", star_id: str = "",
+                 planets: int | None = None, total_flowers: int | None = None,
+                 energy: int | None = None, harvested_crop_name: str = "",
                  now: Any = None) -> dict[str, Any]:
-    """写入单次拜访流水并原子累加配额（超过每日上限截断）。"""
+    """写入单次拜访流水并原子累加配额（超过每日上限截断）。
+
+    Gate 23E：流水携带个人资料真实昵称/星空 ID/星球/花朵/能量与采集花种名称；
+    ``nickname`` 为 friend_roster 真实昵称（与 friend_name 不同时以 nickname 为准展示），
+    历史旧行由 list_logs 按昵称 JOIN 补全。
+    """
     uid = _require_user(user_id)
     state = str(status or "ok").strip().lower()
     if state not in LOG_STATUSES:
@@ -665,6 +677,24 @@ def record_visit(user_id: int, *, friend_name: str = "", friend_star: int | None
     config = get_config(uid, now=now)
     cap = int(config.get("daily_cap") or 200)
     name = str(friend_name or "").strip()[:64]
+    profile_nick = str(nickname or "").strip()[:48]
+    if profile_nick and _is_placeholder_name(profile_nick):
+        profile_nick = ""
+    display_name = profile_nick or name
+    profile_sid = str(star_id or "").strip()[:32]
+    crop_name_text = str(harvested_crop_name or "").strip()[:64]
+
+    def _clean_int_field(value: Any) -> int | None:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return None
+
+    planets_value = _clean_int_field(planets)
+    flowers_value = _clean_int_field(total_flowers)
+    energy_value = _clean_int_field(energy)
     star_value: int | None
     if friend_star is None or isinstance(friend_star, bool):
         star_value = None
@@ -691,30 +721,85 @@ def record_visit(user_id: int, *, friend_name: str = "", friend_star: int | None
             (after, stamp, status_after, uid, day))
         cursor = conn.execute(
             "INSERT INTO friend_collect_logs(user_id, biz_date, friend_name, friend_star,"
-            " harvested_count, crops_json, duration_sec, status, note, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " harvested_count, crops_json, duration_sec, status, note, created_at,"
+            " star_id, nickname, planets, total_flowers, energy, harvested_crop_name)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (uid, day, name, star_value, applied,
              json.dumps(crops_list, ensure_ascii=False),
              round(max(0.0, float(duration_sec or 0.0)), 3), state, str(note or "")[:500],
-             stamp))
+             stamp, profile_sid, profile_nick, planets_value, flowers_value,
+             energy_value, crop_name_text))
         log_id = int(cursor.lastrowid or 0)
     return {"id": log_id, "biz_date": day, "harvested": applied,
             "capped": wanted - applied, "harvested_count": after,
             "daily_cap": cap, "remaining": max(0, cap - after),
             "visits_count": int(row["visits_count"] or 0) + 1,
+            "display_name": display_name,
             "created_at": stamp}
 
 
 # ================================================================ 流水与低库存目标
-def _log_view(row: dict[str, Any]) -> dict[str, Any]:
+def _is_placeholder_name(name: str) -> bool:
+    """Gate 23E：花园顶部 OCR 残字/占位名判定（复用 farm_core 纯函数）。"""
+    try:
+        from ..farm_core.friend_harvest import is_placeholder_name
+
+        return bool(is_placeholder_name(name))
+    except Exception:  # noqa: BLE001 - 判定失败按可用名处理
+        return False
+
+
+def _roster_profile_map(uid: int, nicknames: list[str]) -> dict[str, dict[str, Any]]:
+    """Gate 23E：按昵称批量取 friend_roster 最新资料行（流水 JOIN 补全用）。"""
+    wanted = {str(name or "").strip() for name in nicknames if str(name or "").strip()}
+    if not wanted:
+        return {}
+    try:
+        rows = db.q(
+            "SELECT nickname, star_id, star_level, planet_count, flower_count,"
+            " energy_count FROM user_friend_roster WHERE user_id = ?", (uid,))
+    except Exception:  # noqa: BLE001 - 资料库不可用时流水字段留空
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        nick = str(row.get("nickname") or "").strip()
+        if nick in wanted and nick not in out:
+            out[nick] = dict(row)
+    return out
+
+
+def _log_view(row: dict[str, Any], profile: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
         crops = json.loads(row.get("crops_json") or "[]")
     except (TypeError, ValueError):
         crops = []
+    # Gate 23E：历史旧行按昵称 JOIN friend_roster 补全资料字段（行内已有值优先）
+    joined = dict(profile or {})
+
+    def _pick(key: str, fallback_keys: tuple[str, ...] = ()) -> Any:
+        value = row.get(key)
+        if value is not None and str(value) != "":
+            return value
+        for fallback in fallback_keys:
+            value = joined.get(fallback)
+            if value is not None and str(value) != "":
+                return value
+        return joined.get(key)
+
+    nickname = str(_pick("nickname") or "")
+    if not nickname or _is_placeholder_name(nickname):
+        nickname = ""
+    star_id = str(_pick("star_id") or "")
+    planets = _pick("planets", ("planet_count",))
+    flowers = _pick("total_flowers", ("flower_count",))
+    energy = _pick("energy", ("energy_count",))
+    # Gate 23E：展示昵称——资料昵称 > 非占位 friend_name > 未知好友（残字 O/个 严禁展示）
+    raw_name = str(row.get("friend_name") or "")
+    display_name = nickname or ("" if _is_placeholder_name(raw_name) else raw_name)
     return {
         "id": int(row.get("id") or 0),
         "biz_date": str(row.get("biz_date") or ""),
-        "friend_name": str(row.get("friend_name") or ""),
+        "friend_name": display_name or raw_name,
         "friend_star": (int(row["friend_star"]) if row.get("friend_star") is not None else None),
         "harvested_count": int(row.get("harvested_count") or 0),
         "crops": crops if isinstance(crops, list) else [],
@@ -722,6 +807,14 @@ def _log_view(row: dict[str, Any]) -> dict[str, Any]:
         "status": str(row.get("status") or "ok"),
         "note": str(row.get("note") or ""),
         "created_at": str(row.get("created_at") or ""),
+        # Gate 23E：资料字段（collected_at 与 created_at 同源，供前端统一命名）
+        "collected_at": str(row.get("created_at") or ""),
+        "nickname": display_name or "未知好友",
+        "star_id": star_id,
+        "planets": (int(planets) if planets is not None else None),
+        "total_flowers": (int(flowers) if flowers is not None else None),
+        "energy": (int(energy) if energy is not None else None),
+        "harvested_crop_name": str(row.get("harvested_crop_name") or ""),
     }
 
 
@@ -753,13 +846,16 @@ def list_logs(user_id: int, *, page: Any = 1, page_size: Any = 24,
     rows = db.q(
         f"SELECT * FROM friend_collect_logs WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
         [*params, size, offset])
+    # Gate 23E：页内行按昵称关联 friend_roster 补全资料字段（历史旧行 JOIN 补全）
+    profile_map = _roster_profile_map(uid, [str(row.get("friend_name") or "") for row in rows])
     summary_rows = db.q(
         f"SELECT friend_name, count(*) AS visits, COALESCE(sum(harvested_count), 0) AS harvested,"
         f" max(created_at) AS last_at FROM friend_collect_logs WHERE {where}"
         f" GROUP BY friend_name ORDER BY harvested DESC, visits DESC, friend_name LIMIT 20",
         params)
     return {
-        "logs": [_log_view(row) for row in rows],
+        "logs": [_log_view(row, profile_map.get(str(row.get("friend_name") or "")))
+                 for row in rows],
         "total": total,
         "page": page_no,
         "page_size": size,

@@ -167,11 +167,15 @@
       <span class="hint" id="collectLogsMeta">共 0 条</span>
     </div>
     <div class="panel-body">
-      <div class="collect-logs-head" aria-hidden="true">
-        <span>时间</span><span>好友名称</span><span>收获朵数</span><span>耗时</span><span>状态</span>
-      </div>
-      <div class="collect-logs" id="collectLogsBody" role="list">
-        <p class="hint collect-logs-empty">正在读取今日采集流水…</p>
+      {# Gate 23E：固定高度纵向滚动容器 + 表头吸顶；移动端横向平滑滚动 #}
+      <div class="collect-logs-scroll" id="collectLogsScroll">
+        <div class="collect-logs-head" aria-hidden="true">
+          <span>时间</span><span>昵称</span><span>ID</span><span>星球</span><span>花朵</span>
+          <span>能量</span><span>采集花朵</span><span>数量</span><span>状态</span>
+        </div>
+        <div class="collect-logs" id="collectLogsBody" role="list">
+          <p class="hint collect-logs-empty">正在读取今日采集流水…</p>
+        </div>
       </div>
       <div class="collect-pager" id="collectPager" hidden>
         <button class="btn ghost sm" type="button" id="collectPagePrev">上一页</button>

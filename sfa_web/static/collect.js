@@ -242,10 +242,17 @@
     var badge = $('collectBadge');
     if (badge) {
       var label = String(d.status_label || '空闲');
-      badge.textContent = label;
       var cls = 'badge';
-      if (label === '采集中') { cls += ' online'; }
-      else if (label === '等待种植窗' || label === '今日已达上限') { cls += ' waiting'; }
+      // Gate 23E：满额即停联动——达到 200/200 时头部徽标显示「今日已满额」
+      if (cap > 0 && used >= cap) {
+        label = '今日已满额';
+        cls += ' waiting';
+      } else if (label === '采集中') {
+        cls += ' online';
+      } else if (label === '等待种植窗' || label === '今日已达上限') {
+        cls += ' waiting';
+      }
+      badge.textContent = label;
       badge.className = cls;
     }
     if ($('collectSummary')) { $('collectSummary').textContent = statusSummary(cfg, quota); }
@@ -353,17 +360,33 @@
         '<p class="hint">开启自动好友采集后，每次拜访的收获、耗时与状态会展示在这里。</p></div>';
     } else {
       host.innerHTML = logs.map(function (item) {
+        // Gate 23E：资料库真实昵称优先，旧数据回退 friend_name；空值统一显示 —
+        var name = String(item.nickname || item.friend_name || '').trim() || '未知好友';
         var star = item.friend_star == null ? '' :
-          '<span class="collect-star-badge mono">★ ' + escHtml(item.friend_star) + '</span>';
+          '<span class="collect-star-badge mono" title="好友星级">★ ' +
+          escHtml(item.friend_star) + '</span>';
+        var sid = String(item.star_id || '').trim();
+        var planet = item.planets == null ? '—' : Number(item.planets);
+        var flowers = item.total_flowers == null ? '—' : Number(item.total_flowers);
+        var energy = item.energy == null ? '—' : Number(item.energy);
+        var cropName = String(item.harvested_crop_name || '').trim() || '—';
         var statusText = STATUS_TEXT[item.status] || item.status || '成功';
         var statusCls = 'collect-log-status status-' + escHtml(item.status || 'ok');
         return '<div class="collect-log-row" role="listitem">' +
           '<span class="collect-log-time mono">' + escHtml(fmtTime(item.created_at)) + '</span>' +
           '<span class="collect-log-friend"><span class="collect-log-name">' +
-            escHtml(item.friend_name || '未命名好友') + '</span>' + star + '</span>' +
-          '<span class="collect-log-count mono">' + Number(item.harvested_count || 0) + ' 朵</span>' +
-          '<span class="collect-log-duration mono">' + escHtml(fmtDuration(item.duration_sec)) + '</span>' +
-          '<span class="' + statusCls + '">' + escHtml(statusText) + '</span>' +
+            escHtml(name) + '</span>' + star + '</span>' +
+          '<span class="collect-log-id mono" title="' + escHtml(sid || '未建档') + '">' +
+            escHtml(sid || '—') + '</span>' +
+          '<span class="collect-log-num mono">' + escHtml(String(planet)) + '</span>' +
+          '<span class="collect-log-num mono">' + escHtml(String(flowers)) + '</span>' +
+          '<span class="collect-log-num mono">' + escHtml(String(energy)) + '</span>' +
+          '<span class="collect-log-crop">' + escHtml(cropName) + '</span>' +
+          '<span class="collect-log-count mono">' + Number(item.harvested_count || 0) + '</span>' +
+          '<span class="collect-log-state"><span class="' + statusCls + '">' +
+            escHtml(statusText) + '</span>' +
+            '<span class="collect-log-duration mono">' +
+              escHtml(fmtDuration(item.duration_sec)) + '</span></span>' +
         '</div>';
       }).join('');
     }

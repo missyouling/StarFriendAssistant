@@ -17,7 +17,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 DEVICES_COLUMNS = (
     "id", "user_id", "name", "platform", "token_hash", "secret_hash", "frp_user",
@@ -608,7 +608,14 @@ CREATE TABLE IF NOT EXISTS friend_collect_logs (
     duration_sec    REAL    NOT NULL DEFAULT 0,
     status          TEXT    NOT NULL DEFAULT 'ok',
     note            TEXT    NOT NULL DEFAULT '',
-    created_at      TEXT    NOT NULL DEFAULT ''
+    created_at      TEXT    NOT NULL DEFAULT '',
+    -- Gate 23E v33：流水关联个人资料真实昵称与完整字段（历史行按昵称 JOIN 补全）
+    star_id              TEXT    NOT NULL DEFAULT '',
+    nickname             TEXT    NOT NULL DEFAULT '',
+    planets              INTEGER,
+    total_flowers        INTEGER,
+    energy               INTEGER,
+    harvested_crop_name  TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_friend_collect_logs_user_date
     ON friend_collect_logs(user_id, biz_date, id);
@@ -1039,6 +1046,20 @@ def _migrate(conn: sqlite3.Connection) -> None:
     ):
         if column not in fcd_cols:
             conn.execute(f"ALTER TABLE friend_collect_daily ADD COLUMN {column} {ddl}")
+    # Gate 23E v33：流水关联个人资料真实昵称与完整字段（幂等 ALTER，历史行按昵称 JOIN 补全）
+    fcl_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(friend_collect_logs)").fetchall()
+    }
+    for column, ddl in (
+        ("star_id", "TEXT NOT NULL DEFAULT ''"),
+        ("nickname", "TEXT NOT NULL DEFAULT ''"),
+        ("planets", "INTEGER"),
+        ("total_flowers", "INTEGER"),
+        ("energy", "INTEGER"),
+        ("harvested_crop_name", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in fcl_cols:
+            conn.execute(f"ALTER TABLE friend_collect_logs ADD COLUMN {column} {ddl}")
     from .services import digital_twin as _digital_twin
 
     _digital_twin.seed_defaults(conn)

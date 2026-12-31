@@ -435,15 +435,16 @@ def test_gate23c_collect_today_filter_and_game_quota_sync(env, client):
     assert status_game["today_harvested"] == 77
     assert status_game["game_quota"]["raw"] == 77
     assert status_game["game_quota"]["used"] == 77 and status_game["game_quota"]["mode"] == "used"
-    # remaining 口径：30/200 → 已用 170，剩余 30
+    # remaining 口径（历史兼容换算）：30/200 → 已用 170，剩余 30（max 本地 77 不回退）
     fc.set_game_quota(uid, 30, 200, mode="remaining", now=today_dt.timestamp())
     daily = fc.get_daily(uid, now=today_dt.timestamp())
     assert daily["harvested_count"] == 170 and daily["remaining"] == 30
     assert daily["quota_source"] == "game"
-    # 未校准口径（mode 空）只记录原始读数，不参与今日配额计算（回落本地记录 3 朵）
+    # Gate 23E：mode 空（差值未校准）不再悬置——游戏读数已证实为已用口径，
+    # 立即按已用参与计算：max(本地 170, 30) = 170，quota_source=game
     fc.set_game_quota(uid, 30, 200, mode="", now=today_dt.timestamp())
     daily_raw = fc.get_daily(uid, now=today_dt.timestamp())
-    assert daily_raw["quota_source"] == "local" and daily_raw["harvested_count"] == 3
+    assert daily_raw["quota_source"] == "game" and daily_raw["harvested_count"] == 170
     # 跨日隔离：昨日配额不会被今日使用
     assert fc.get_daily(uid, now=yest_ts)["harvested_count"] == 5
 
@@ -467,11 +468,12 @@ def test_gate23c_harvester_persists_game_quota_with_mode(env):
     h._persist_game_quota((70, 200), mode="used")
     h._persist_game_quota((30, 200), mode="remaining")
     h._persist_game_quota((30, 200), mode="")
+    # Gate 23E：游戏读数已证实为已用口径——无论传入什么 mode，统一按 used 落库
     assert svc.calls == [
         (7, 70, 200, "used"),
-        (7, 30, 200, "remaining"),
-        (7, 30, 200, ""),
+        (7, 30, 200, "used"),
+        (7, 30, 200, "used"),
     ]
     joined = "\n".join(logs)
-    assert "已校准今日配额" in joined and "口径：已用" in joined and "口径：剩余" in joined
-    assert "口径待差分校准" in joined
+    assert "已按已用口径" in joined and "70/200" in joined and "30/200" in joined
+    assert "口径待差分校准" not in joined

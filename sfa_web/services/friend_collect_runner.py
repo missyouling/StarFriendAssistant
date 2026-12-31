@@ -238,12 +238,12 @@ def run_once(user_id: int, engine: Any, runner: Any, *,
         set_failure_cooldown(uid)
         binary_log(f"[好友采集] 本轮以 {summary.get('stop_reason')} 结束，"
                    f"{int(FAILURE_COOLDOWN_SECONDS // 60)} 分钟内不再自动穿插重试。")
-    elif remaining > 0 and str(summary.get("stop_reason") or "") not in ("daily_limit",):
+    elif remaining > 0 and str(summary.get("stop_reason") or "") not in ("daily_limit", "quota_full"):
         # 正常完成 / 到达上限之外的成功轮次清除冷却，恢复自动穿插资格
         clear_failure_cooldown(uid)
     final_state = "idle" if remaining > 0 else "done"
     _runtime_update(uid, state=final_state, ended_at=int(time.time()),
-                    message=("今日已达上限" if remaining <= 0 else "最近一轮已完成"),
+                    message=("今日已满额" if remaining <= 0 else "最近一轮已完成"),
                     visits=summary.get("visits", 0), harvested=summary.get("harvested", 0),
                     stop_reason=summary.get("stop_reason", ""), mode=mode)
     return summary
@@ -340,8 +340,9 @@ def _direct_worker(manager: Any, uid: int, stop_event: threading.Event) -> None:
             log(f"[好友采集] 独立直跑拉起星空失败（忽略）：{type(exc).__name__}: {exc}")
         remaining = friend_collect.remaining_for(uid)
         if remaining <= 0:
-            _runtime_update(uid, state="done", message="今日已达上限",
-                            ended_at=int(time.time()), stop_reason="daily_limit")
+            _runtime_update(uid, state="done", message="今日已满额",
+                            ended_at=int(time.time()), stop_reason="quota_full")
+            log("[好友采集] 今日配额已满 200/200，跳过采集。")
             return
         run_once(uid, _DirectEngine(device), device, stop_event=stop_event,
                  mode="direct", log=log)
@@ -394,8 +395,11 @@ def request_start(manager: Any, user_id: int, *, auto: bool = False) -> dict[str
     daily = friend_collect.get_daily(uid)
     remaining = int(daily.get("remaining") or 0)
     if remaining <= 0:
-        return {"started": False, "queued": False, "reason": "daily_limit",
-                "message": "今日采集已达上限，明日 00:00 自动重置"}
+        # Gate 23E：满额即停——调度入口直接拒绝（手动/自动一致），单行提示
+        return {"started": False, "queued": False, "reason": "quota_full",
+                "message": f"今日配额已满 {int(daily.get('harvested_count') or 0)}"
+                           f"/{int(daily.get('daily_cap') or 200)}，跳过采集，"
+                           "明日 00:00 自动重置"}
     cooldown = cooldown_remaining(uid)
     if cooldown > 0:
         return {"started": False, "queued": False, "reason": "failure_cooldown",

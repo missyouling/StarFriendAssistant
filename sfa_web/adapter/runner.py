@@ -2132,15 +2132,26 @@ class TaskManager:
                         else:
                             _skip_reason = pre_decision.get("reason", "unknown")
                             _skip_msgs = {
-                                "daily_limit": "今日配额已满（0 朵剩余）",
                                 "near_wake": f"距唤醒 {int(next_wait)} 秒 < 90 秒，主动让出",
                                 "window_too_short": f"等待窗 {int(next_wait)} 秒 < 180 秒，不启动",
                                 "waiting_window_disabled": "高级设置中「等待窗穿插」已关闭",
                                 "wake_unknown": "无法确定唤醒时间",
                             }
-                            session.log(
-                                f"[好友采集] 熄屏前跳过：{_skip_msgs.get(_skip_reason, _skip_reason)}"
-                                f"（today_remaining={fc_remaining}，wake_in={int(next_wait)}s）。")
+                            if _skip_reason == "daily_limit":
+                                # Gate 23E：满额即停——单行提示今日已满 X/cap，跳过采集
+                                _fc_daily = friend_collect.get_daily(session.user_id)
+                                session.log(
+                                    "[好友采集] 熄屏前跳过：今日配额已满 "
+                                    f"{int(_fc_daily.get('harvested_count') or 0)}/"
+                                    f"{int(_fc_daily.get('daily_cap') or 200)}，跳过采集"
+                                    f"（today_remaining={fc_remaining}，"
+                                    f"wake_in={int(next_wait)}s）。")
+                            else:
+                                session.log(
+                                    f"[好友采集] 熄屏前跳过："
+                                    f"{_skip_msgs.get(_skip_reason, _skip_reason)}"
+                                    f"（today_remaining={fc_remaining}，"
+                                    f"wake_in={int(next_wait)}s）。")
                         if session.stop.is_set():
                             break
                         if pre_fc_checked and float(next_wait) <= STAY_AWAKE_SECONDS:
@@ -2288,7 +2299,6 @@ class TaskManager:
                                     # Gate 22A-fix3：任何跳过原因均打印决策日志（禁止静默跳过）
                                     _skip_reason = decision.get("reason", "unknown")
                                     _skip_msgs = {
-                                        "daily_limit": "今日配额已满（0 朵剩余）",
                                         "near_wake": f"距唤醒 {int(remaining_wake)} 秒 < 90 秒，主动让出",
                                         "window_too_short": f"等待窗 {int(remaining_wake)} 秒 < 180 秒，不启动",
                                         "waiting_window_disabled": "高级设置中「等待窗穿插」已关闭",
@@ -2297,6 +2307,14 @@ class TaskManager:
                                     }
                                     if not fc_cfg.get("enabled"):
                                         session.log("[好友采集] 跳过本次穿插：自动好友采集开关已关闭。")
+                                    elif _skip_reason == "daily_limit":
+                                        # Gate 23E：满额即停——单行提示今日已满 X/cap，跳过采集
+                                        _fc_daily = friend_collect.get_daily(session.user_id)
+                                        session.log(
+                                            "[好友采集] 跳过本次穿插：今日配额已满 "
+                                            f"{int(_fc_daily.get('harvested_count') or 0)}/"
+                                            f"{int(_fc_daily.get('daily_cap') or 200)}，"
+                                            "跳过采集，明日 00:00 自动重置。")
                                     else:
                                         session.log(
                                             f"[好友采集] 跳过本次穿插：{_skip_msgs.get(_skip_reason, _skip_reason)}"

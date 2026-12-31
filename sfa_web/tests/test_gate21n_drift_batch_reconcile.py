@@ -514,7 +514,7 @@ def test_gate21n_mark_sync_api_db29_and_ui_contract(env, client):
     # DB v29：plot_twin_state 已含 needs_sync 列
     cols = {row["name"] for row in db.q("PRAGMA table_info(plot_twin_state)")}
     assert "needs_sync" in cols
-    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION == 32
+    assert db.q1("PRAGMA user_version")["user_version"] == db.SCHEMA_VERSION == 33
 
     login = _client_as(client.app, uid)
     resp = login.post("/api/v1/twin/plots/mark_sync")

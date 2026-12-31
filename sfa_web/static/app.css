@@ -10595,19 +10595,30 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
 }
 
 /* 今日采集流水 */
+/* Gate 23E：固定高度纵向滚动容器（440px）+ 表头吸顶；记录增多卡片内顺滑滚动 */
+.collect-logs-scroll {
+  max-height: 440px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+}
 .collect-logs-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .collect-logs-head,
 .collect-log-row {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1.5fr) 96px 96px 80px;
+  grid-template-columns: 64px minmax(0, 1.5fr) minmax(72px, 1fr) 44px 52px 52px minmax(0, 1fr) 52px 92px;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
 .collect-logs-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   padding: 4px 10px 8px;
   font-size: 11px;
   color: var(--label-tertiary);
+  background: var(--surface);
   border-bottom: 1px solid var(--divider-subtle);
 }
 .collect-log-row {
@@ -10621,6 +10632,22 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
 .collect-log-time { font-size: 12px; color: var(--label-secondary); font-variant-numeric: tabular-nums; }
 .collect-log-friend { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .collect-log-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--label); font-weight: 550; }
+.collect-log-id,
+.collect-log-num,
+.collect-log-count {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.collect-log-crop {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--label-secondary);
+}
 .collect-star-badge {
   flex: none;
   padding: 1px 6px;
@@ -10630,8 +10657,15 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   font-size: 10px;
   font-weight: 600;
 }
-.collect-log-count { font-weight: 600; color: var(--label); font-variant-numeric: tabular-nums; }
-.collect-log-duration { color: var(--label-tertiary); font-variant-numeric: tabular-nums; }
+.collect-log-count { font-weight: 600; color: var(--label); }
+.collect-log-state {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.collect-log-duration { color: var(--label-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .collect-log-status {
   display: inline-flex;
   align-items: center;
@@ -10682,15 +10716,13 @@ body.strategy-dragging { user-select: none; cursor: grabbing; }
   .collect-target-body { padding: 10px 14px; }
   .collect-config-row { grid-template-columns: minmax(0, 1fr); }
   .collect-adv-grid { grid-template-columns: minmax(0, 1fr); }
-  .collect-logs-head { display: none; }
+  /* Gate 23E：移动端 390px 保持 9 列完整信息，容器内平滑横向滚动 */
+  .collect-logs-scroll { overflow-x: auto; overflow-y: auto; }
+  .collect-logs-head,
   .collect-log-row {
-    grid-template-columns: 70px minmax(0, 1fr) auto;
-    row-gap: 4px;
-    padding: 9px 8px;
+    min-width: 760px;
+    grid-template-columns: 64px minmax(0, 1.4fr) 110px 44px 52px 52px minmax(0, 1fr) 52px 88px;
   }
-  .collect-log-duration { grid-column: 1 / 2; font-size: 11px; }
-  .collect-log-status { grid-column: 3 / 4; justify-self: end; }
-  .collect-log-count { grid-column: 2 / 3; justify-self: end; font-size: 12px; }
 }
 
 /* ==========================================================================

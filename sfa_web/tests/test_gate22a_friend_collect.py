@@ -75,7 +75,7 @@ def test_gate22a_db_v26_migration_idempotent(env):
     db.init()
     db.init()
     check = sqlite3.connect(config.get().db_path)
-    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 32
+    assert check.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 33
     tables = {row[0] for row in check.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"friend_collect_config", "friend_collect_daily", "friend_collect_logs"} <= tables
@@ -94,8 +94,11 @@ def test_gate22a_db_v26_migration_idempotent(env):
             "last_run_at", "status", "game_quota_used", "game_quota_cap",
             "game_quota_raw", "game_quota_mode", "game_quota_at"} == daily_cols
     log_cols = {row[1] for row in check.execute("PRAGMA table_info(friend_collect_logs)")}
+    # Gate 23E v33：流水新增资料关联 6 列（star_id/nickname/planets/total_flowers/energy/harvested_crop_name）
     assert {"id", "user_id", "biz_date", "friend_name", "friend_star", "harvested_count",
-            "crops_json", "duration_sec", "status", "note", "created_at"} == log_cols
+            "crops_json", "duration_sec", "status", "note", "created_at",
+            "star_id", "nickname", "planets", "total_flowers", "energy",
+            "harvested_crop_name"} == log_cols
     # 默认配置
     cfg = fc.get_config(uid)
     assert cfg["enabled"] is True and cfg["daily_cap"] == 200
@@ -559,10 +562,10 @@ def test_gate22a_harvester_respects_daily_quota_cap(env):
                                 record_visit=fc.record_visit),
         assets_dir=ASSETS, log=lambda text: None)
     result = harvester.run()
-    # 每日上限 1 朵：只点击一次并截断，不再进入第二位好友
+    # 每日上限 1 朵：只点击一次并截断，不再进入第二位好友（Gate 23E：满额即停 quota_full）
     assert result.harvested == 1
     assert result.visits == 1
-    assert result.stop_reason == "daily_limit"
+    assert result.stop_reason == "quota_full"
     daily = fc.get_daily(uid)
     assert daily["harvested_count"] == 1 and daily["remaining"] == 0
     assert fc.list_logs(uid)["logs"][0]["harvested_count"] == 1
