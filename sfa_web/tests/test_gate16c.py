@@ -450,10 +450,13 @@ def test_farm_defaults_persist_across_rebind_and_empty_crop_guard(client, helper
     assert "请先选择循环作物后再启动" in _text(STATIC / "farm.js")
     farm_ets = _text(ETS / "view" / "FarmTab.ets")
     models_ets = _text(ETS / "model" / "Models.ets")
-    assert "请先选择循环作物后再启动" in farm_ets
-    assert "safe.close_star_after_planting !== false" in farm_ets
+    # Gate 24：种植参数表单移交 Web 端，App 轻量种植 Tab 只保留概览 + 一键启停；
+    # 空作物由服务端 400「请先选择循环作物后再启动」兜底并经 friendlyError 展示
+    assert "friendlyError(" in farm_ets and "启动失败" in farm_ets
+    assert "核心状态概览" in farm_ets and "核心状态概览" in farm_ets
+    assert "开始种植" in farm_ets and "停止种植" in farm_ets
+    assert "safe.close_star_after_planting" not in farm_ets
     assert "close_star_after_planting: boolean = true" in models_ets
-    assert "sfa_farm_sync_ts" in farm_ets
     connect_ets = _text(ETS / "view" / "ConnectTab.ets")
     assert "sfa_farm_sync_ts" in connect_ets
 
@@ -499,8 +502,8 @@ def test_upgrade_tconn_transient_failure_retries_and_harmony_v025_static(monkeyp
 
     # 鸿蒙 v0.2.25 / 1000029 与升级体验静态约束
     app_json = json.loads((HARMONY / "AppScope" / "app.json5").read_text(encoding="utf-8"))
-    assert app_json["app"]["versionName"] == "0.2.28"
-    assert app_json["app"]["versionCode"] == 1000029
+    assert app_json["app"]["versionName"] == "0.2.29"
+    assert app_json["app"]["versionCode"] == 1000030
     connect_ets = _text(ETS / "view" / "ConnectTab.ets")
     assert "private upgradeBannerVisible(): boolean" in connect_ets
     assert "bundleManager.getBundleInfoForSelfSync" in connect_ets

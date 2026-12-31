@@ -350,9 +350,10 @@ def test_harmony_uses_long_poll_client_id_and_kicked_out():
     assert "events/poll" in api and "client_id" in api
     assert "KICKED_OUT" in api or "kicked" in api.lower()
     tab = (ets / "view" / "FarmTab.ets").read_text(encoding="utf-8")
-    assert "events/poll" in tab or "pollEvents" in tab
+    # Gate 24：App 种植 Tab 轻量化——取消 events 长轮询（改消费共享快照），顶号熔断保留
+    assert "pollEvents(" not in tab and "events/poll" not in tab
     assert "AppLifecycle" in tab
-    assert "已同步网页端最新设置" in tab
+    assert "TunnelWatchdog.onDetectedRevoke(code)" in tab
     connect = (ets / "view" / "ConnectTab.ets").read_text(encoding="utf-8")
     assert "KICKED_OUT" in connect or "kicked" in connect.lower()
     models = (ets / "model" / "Models.ets").read_text(encoding="utf-8")

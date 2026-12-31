@@ -3,8 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import { Credential } from './Credential';
 import {
-  CfPayload, ClaimResult, CollectActionResult, CollectConfig, CollectConfigResponse,
-  CollectLogsResponse, CollectStatusResponse, EventPollResponse, FarmConfig, FarmSchema,
+  CfPayload, ClaimResult, EventPollResponse, FarmConfig, FarmSchema,
   LinkStatus, LogsResponse, Metrics, ModuleConfig, ModuleConfigResponse, PingBody,
   ResetTokenResponse, TaskResponse, TunnelParams, UpgradePushResponse, UserSettingsView,
 } from '../model/Models';
@@ -425,42 +424,6 @@ export class ApiClient {
       http.RequestMethod.POST, '{}');
     const parsed: ResetTokenResponse = JSON.parse(text) as ResetTokenResponse;
     return parsed.tunnel_token;
-  }
-
-  /** Gate 22A-fix / v0.2.27：好友采集工作台（与 Web /api/v1/collect/* 同一接口）。 */
-  async collectStatus(): Promise<CollectStatusResponse> {
-    const text: string = await this.request('/api/v1/collect/status', http.RequestMethod.GET);
-    return CollectStatusResponse.normalize(JSON.parse(text) as CollectStatusResponse);
-  }
-
-  async patchCollectConfig(config: CollectConfig): Promise<CollectConfig> {
-    const body: string = JSON.stringify(config);
-    const text: string = await this.request('/api/v1/collect/config',
-      http.RequestMethod.PATCH, body);
-    const parsed: CollectConfigResponse =
-      CollectConfigResponse.normalize(JSON.parse(text) as CollectConfigResponse);
-    return parsed.config;
-  }
-
-  async collectStart(): Promise<CollectActionResult> {
-    const text: string = await this.request('/api/v1/collect/start',
-      http.RequestMethod.POST, '{}');
-    return CollectActionResult.normalize(JSON.parse(text) as CollectActionResult);
-  }
-
-  async collectStop(): Promise<CollectActionResult> {
-    const text: string = await this.request('/api/v1/collect/stop',
-      http.RequestMethod.POST, '{}');
-    return CollectActionResult.normalize(JSON.parse(text) as CollectActionResult);
-  }
-
-  async collectLogs(page: number, pageSize: number = 24): Promise<CollectLogsResponse> {
-    const safePage: number = Math.max(1, Math.round(page));
-    const safeSize: number = Math.max(1, Math.min(100, Math.round(pageSize)));
-    const text: string = await this.request(
-      '/api/v1/collect/logs?page=' + safePage + '&page_size=' + safeSize,
-      http.RequestMethod.GET);
-    return CollectLogsResponse.normalize(JSON.parse(text) as CollectLogsResponse);
   }
 
   sseUrl(cursor: number): string {

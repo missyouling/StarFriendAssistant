@@ -98,7 +98,7 @@ def test_watchdog_persists_desired_state_and_backoff():
                   "SettingsStore.put(DESIRED_TUNNEL_KEY, false)",
                   "export const OFFLINE_THRESHOLD_SECONDS: number = 35;",
                   "export const HEARTBEAT_FAIL_LIMIT: number = 3;",
-                  "export const BACKOFF_STEPS: number[] = [5, 15, 30, 60];",
+                  "export const BACKOFF_STEPS: number[] = [3, 6, 12, 30, 60];",
                   "export const NETWORK_DEBOUNCE_MS: number = 2000;",
                   "static backoffSecondsAt(index: number): number",
                   "static shouldRestart(offlineSeconds: number, failCount: number): boolean",
@@ -244,13 +244,13 @@ def test_connect_tab_metrics_aligned_with_web():
 
 
 def test_farm_tab_task_strip_resume_waiting_and_countdown():
+    # Gate 24：种植 Tab 轻量化重写——共享快照投影 + 唤醒倒计时 + 顶号熔断保持不变
     src = _text(ETS / "view" / "FarmTab.ets")
-    for token in ("@State private taskStripText: string = '';",
-                  "if (m.resume_waiting) {", "等待隧道恢复后自动续种…",
-                  "formatFarmCountdown(this.taskStripBase, this.metrics.wake_at)",
-                  "this.startCountdown();", "this.stopCountdown();",
+    for token in ("@State private countdownText: string = '';",
+                  "this.metrics.resume_waiting", "等待隧道恢复后自动继续…",
+                  "wakeLeftSeconds(", "startCountdownIfNeeded();", "stopCountdown();",
                   "TunnelWatchdog.onDetectedRevoke(code);",
-                  "this.updateTaskStrip();"):
+                  "syncFromShared();", "this.wakeLeftSeconds() < 0"):
         assert token in src, f"FarmTab.ets 缺少 {token}"
     assert "TunnelWatchdog.authRevokeCode(text)" in src
 

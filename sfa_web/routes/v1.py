@@ -565,6 +565,35 @@ async def metrics(request: Request):
         pass
     upgrade_info = upgrade.upgrade_snapshot(user["id"], device, task)
     hb_info = heartbeat.snapshot(int((device or {}).get("id") or 0))
+    # Gate 24：App 种植 Tab 轻量概览的只读兼容字段（增量字段，严格兜底不阻断 metrics）
+    app_today: dict[str, int] = {"harvested": 0, "planted": 0}
+    try:
+        app_today = notifier.today_totals(int(user["id"]))
+    except Exception:  # noqa: BLE001
+        app_today = {"harvested": 0, "planted": 0}
+    app_strategy = ""
+    try:
+        from ..services import planting_policy as _planting_policy
+
+        app_strategy = str(
+            _planting_policy.get_policy(int(user["id"])).get("mode_label") or "")
+    except Exception:  # noqa: BLE001
+        app_strategy = ""
+    app_orders_ready = 0
+    app_orders_total = 0
+    try:
+        from ..services import digital_twin as _digital_twin
+
+        _expected_slots = _digital_twin.unlocked_order_slot_count(
+            _digital_twin.unlocked_crop_count())
+        _slot_rows = [row for row in _digital_twin.list_order_slots(int(user["id"]))
+                      if int(row.get("slot_no") or 0) <= _expected_slots]
+        app_orders_total = len(_slot_rows)
+        app_orders_ready = sum(
+            1 for row in _slot_rows if str(row.get("status") or "") == "ready")
+    except Exception:  # noqa: BLE001
+        app_orders_ready = 0
+        app_orders_total = 0
     # Gate 13A：任务在线时长唯一真相源（Web 与 App 共用同源字段，不再各自计时）
     try:
         from .. import task_duration
@@ -619,6 +648,13 @@ async def metrics(request: Request):
         task_session_seconds=int(duration_info.get("task_session_seconds", 0) or 0),
         task_total_seconds=int(duration_info.get("task_total_seconds", 0) or 0),
         task_session_started_at=int(duration_info.get("task_session_started_at", 0) or 0),
+        # Gate 24：App 种植 Tab 轻量概览只读字段（旧客户端忽略）
+        farm_strategy=app_strategy,
+        farm_crop=_farm_crop_name(device),
+        today_harvested=int(app_today.get("harvested") or 0),
+        today_planted=int(app_today.get("planted") or 0),
+        order_ready=app_orders_ready,
+        order_slots=app_orders_total,
         **sysinfo,
         **upgrade_info,
         **hb_info,

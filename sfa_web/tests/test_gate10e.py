@@ -247,9 +247,9 @@ def test_farm_tab_removed_three_buttons_web_keeps_them():
     app = _code(ETS / "view" / "FarmTab.ets")
     for gone in ("重新检测地块", "按当前花园状态继续", "清点订单", "countOrders", "restartTask"):
         assert gone not in app, f"FarmTab 仍含已移除项 {gone}"
-    # 开始/停止仍保留
+    # 开始/停止仍保留（Gate 24：一键启停主控 toggleTask + 离线防护）
     assert "await this.api.startTask();" in app and "await this.api.stopTask();" in app
-    assert "onToggleRunning" in app
+    assert "private async toggleTask(): Promise<void>" in app
     # Gate 12A/12B：Web 端 /app/farm 顶栏瘦身 —— 删除「按当前花园状态继续」与「清点订单」，
     # 「重新检测地块」迁至识别管理页
     web = _template("farm.html")

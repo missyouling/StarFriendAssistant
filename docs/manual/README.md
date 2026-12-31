@@ -193,10 +193,12 @@
 
 ---
 
-## 四、鸿蒙 App 五大 Tab 操作说明
+## 四、鸿蒙 App 操作说明（Gate 24 / v0.2.29 起固定 4 Tab：连接 / 种植 / 聊天 / 日志）
 
-> Gate 22A-fix / App v0.2.27 起底部导航为 5 个 Tab：**连接 / 种植 / 采集 / 聊天 / 日志**
-> （Gate 6B 最初为 4 Tab 且「采集」为 P2 占位；Gate 15A 第 3 位替换为「聊天」；v0.2.27 好友采集上线后重新挂载为第 3 位，聊天顺延为第 4 位，日志为第 5 位）。
+> 历史：Gate 22A-fix / App v0.2.27 曾为 5 个 Tab（**连接 / 种植 / 采集 / 聊天 / 日志**）；
+> **Gate 24 / v0.2.29 起重新精简回 4 个 Tab：连接 / 种植 / 聊天 / 日志**——「采集」Tab、
+> 4.2 的种植参数表单与 4.3 的采集工作台已从 App 端彻底移除（移交 Web 端 `/app/farm`、`/app/collect`）。
+> 当前布局、4 态主控与省电策略以 **4.7 Gate 24** 为准，下方 4.1~4.6 为历史详细说明。
 
 ### 4.1 连接（底部第 1 个 Tab）
 
@@ -256,6 +258,20 @@
 - 当前稳定版：**v0.2.28 (1000029)**；v0.2.27 (1000028) 因原生库 `libfrpcbridge.so` 误编已撤回（VPS 版本库回滚 v0.2.26），已安装 v0.2.27 的设备需本地直连安装 v0.2.28 恢复隧道。
 - 构建前执行 `bash sfa_harmony/native/build_frpcbridge.sh`（默认复制 `native/prebuilt/arm64-v8a/libfrpcbridge.so` 已验证版本，SHA256 `c34986df…`）。
 - 签名后必须执行 `bash sfa_harmony/scripts/verify_frpcbridge_elf.sh <sfa-harmony-signed.hap>`，强制校验 `NEEDED` 含 `libace_napi.z.so` + `libc.so`、`FLAGS_1` 含 `NODELETE`、零 `PT_TLS`、零 TLS 类重定位、AArch64 DYN；任一不满足立即中止发版。
+
+### 4.7 Gate 24 · 4 Tab 瘦身 + 4 态主控 + 后台省电优化（v0.2.29 / 1000030）
+
+- **4 Tab 固定架构**：底部导航精简为 **连接 / 种植 / 聊天 / 日志**。「采集」Tab 与好友采集原生工作台已从 App 彻底移除；游戏个人资料卡片、24 格花园数字孪生、花式种植画板、18 种作物保底明细表、底层高级参数配置（滑速 / 点击间隔 / 网格模型 / VLM 等）全部由 Web 端 `/app/farm` 与 `/app/collect` 承载。`CollectTab.ets`、`Collect*` 模型与 `/api/v1/collect/*` 客户端方法一并删除。
+- **种植 Tab 轻量化**：只保留核心状态概览（运行状态、当前生效策略与循环作物、下次唤醒倒计时、今日收获/播种、花园订单待提交数）+ 一键「开始种植 / 停止种植」主控；底部一行轻量提示引导前往 Web 端管理（无弹窗打扰）。数据来自 `/api/v1/metrics` 新增只读字段 `farm_strategy / farm_crop / today_harvested / today_planted / order_ready / order_slots`（服务端增量字段，旧版 App 忽略）。
+- **连接 Tab 4 态主控按钮**：未连接「立即连接」/ 连接中（禁用防连点 + 加载指示 + **15 秒超时兜底**）/ 已连接（展示隧道在线与已连接时长，按钮「断开连接」带原生确认）/ 异常·重连中（展示失败原因 + 「立即重试」+ 指数退避 3→6→12→30→60 秒封顶，成功后清零）。
+- **省电优化（改前 → 改后）**：
+  - 共享 metrics 轮询：改前 5 秒全局常驻 → 改后 5 秒**仅在「连接 / 种植」Tab 激活且前台运行**，切到聊天 / 日志立即停止，回前台立即增量同步一次；
+  - ConnectTab 轮询：改前每 10 秒 `/link/status` + `/metrics`（与 Index 重复）→ 改后仅 `/link/status`，metrics 消费 AppState 共享快照；监测采样 1 秒 → 2 秒且仅隧道运行时重绘 Canvas；任务条 1 秒倒计时改为「有任务且存在 `wake_at`」才启动；
+  - FarmTab：改前 6 秒 metrics 轮询 + 25 秒长轮询 `/events/poll` + 1 秒倒计时 → 改后 0 独立轮询（消费共享快照），倒计时仅 `wake_at>0` 时 1 秒刷新；
+  - LogsTab：上限 500→300 条环形缓冲 + 300ms 批量防抖合并刷新 + 轮询 2 秒→3 秒（仅日志 Tab 激活时运行）；
+  - 自动主题 60 秒检测仅在前台运行；退后台/熄屏全部 UI 定时器冻结，仅保留隧道与保活通道（7 个保活核心文件零改动）；
+  - TunnelWatchdog 退避阶梯 5→15→30→60 调整为 3→6→12→30→60；网络恢复即时重连保持不变。
+- **构建与发版门禁**：构建前 `bash sfa_harmony/native/build_frpcbridge.sh`（已验证预编译库 SHA256 `c34986df…`），VM `hvigorw --mode module -p product=default -p buildMode=release assembleHap --no-daemon` Release 构建 → `hap-sign-tool` 签名 → `bash sfa_harmony/scripts/verify_frpcbridge_elf.sh <signed.hap>`（NEEDED 含 `libace_napi.z.so` + `libc.so`、`FLAGS_1 NODELETE`、零 PT_TLS/TLS 重定位、AArch64 DYN）；签名 HAP 与 SHA256 随 GitHub Release v0.2.29 发布，**不自动强制推送设备升级**。
 
 ---
 

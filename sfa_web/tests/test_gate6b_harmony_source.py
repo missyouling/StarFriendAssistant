@@ -41,27 +41,28 @@ def test_keepalive_audio_and_location_modes():
 
 
 # ---------------------------------------------------------------- Tab 导航
-def test_index_has_five_tabs_with_collect_and_chat():
-    # Gate 22A-fix / v0.2.27：好友采集上线，底部 5 Tab 连接 / 种植 / 采集 / 聊天 / 日志
+def test_index_has_four_tabs_connect_farm_chat_logs():
+    # Gate 24 / v0.2.29：底部导航固定 4 Tab 连接 / 种植 / 聊天 / 日志（采集等重型模块移交 Web）
     src = _text(ETS / "pages" / "Index.ets")
-    assert "this.TabItem(0, 'link', '连接')" in src
-    assert "this.TabItem(1, 'play', '种植')" in src
-    assert "this.TabItem(2, 'collect', '采集')" in src
-    assert "this.TabItem(3, 'chat', '聊天')" in src
-    assert "this.TabItem(4, 'logs', '日志')" in src
+    assert "this.TabItem(this.TAB_CONNECT, 'link', '连接')" in src
+    assert "this.TabItem(this.TAB_FARM, 'play', '种植')" in src
+    assert "this.TabItem(this.TAB_CHAT, 'chat', '聊天')" in src
+    assert "this.TabItem(this.TAB_LOGS, 'logs', '日志')" in src
     assert "'功能'" not in src
-    assert "CollectTab()" in src
-    assert "import { CollectTab } from '../view/CollectTab';" in src
+    assert "'collect'" not in src
+    assert "CollectTab" not in src
     assert "ChatTab()" in src
     assert "import { ChatTab, KEY_CHAT_ACTIVE_ROOM } from '../view/ChatTab';" in src
-    assert "if (index === 3 && this.chatUnread > 0)" in src, "聊天 Tab 需展示总未读红点角标"
+    assert "if (index === this.TAB_CHAT && this.chatUnread > 0)" in src, "聊天 Tab 需展示总未读红点角标"
 
 
-def test_collect_tab_exists_and_has_no_big_title():
-    src = _text(ETS / "view" / "CollectTab.ets")
-    assert "好友采集" in src
-    assert "P2 启用" not in src and "暂未开放" not in src
-    assert "Type.display" not in src, "采集页不应有顶部大标题"
+def test_collect_tab_removed_from_app_after_gate24():
+    # Gate 24：App 端彻底移除原生采集工作台（由 Web /app/collect 承载）
+    assert not (ETS / "view" / "CollectTab.ets").exists()
+    api = _text(ETS / "service" / "ApiClient.ets")
+    assert "/api/v1/collect/" not in api
+    models = _text(ETS / "model" / "Models.ets")
+    assert "export class CollectStatusResponse" not in models
 
 
 def test_collect_icon_is_pure_fill():
@@ -127,19 +128,22 @@ def test_connect_monitor_has_server_curves_and_kpis():
 
 
 # ---------------------------------------------------------------- 种植页
-def test_farm_tab_no_big_title_no_friend_add():
+def test_farm_tab_slim_no_heavy_modules_after_gate24():
+    # Gate 24：App 种植 Tab 轻量化——重型参数表单/长轮询/作物明细全部移交 Web 端
     src = _text(ETS / "view" / "FarmTab.ets")
-    assert "Type.display" not in src, "种植页不应有顶部大标题"
     assert "'功能'" not in src
     assert "好友添加" not in src
-    assert "好友采集" not in src
+    for gone in ("click_interval_ms", "order_scroll_speed", "seedbar_scroll_speed",
+                 "moduleConfigFull(", "pollEvents(", "DEFAULT_CROP_MINUTES",
+                 "订单滑动速度", "作物栏滑动速度"):
+        assert gone not in src, f"FarmTab 不应再包含重型模块/参数 {gone}"
+    for token in ("核心状态概览", "开始种植", "停止种植", "生效策略", "下次唤醒",
+                  "/app/farm · /app/collect"):
+        assert token in src, f"FarmTab 缺少轻量概览要素 {token}"
 
 
-def test_farm_tab_crop_minutes_autoload_and_toast_errors():
+def test_farm_tab_toast_errors_parse_json_msg():
     src = _text(ETS / "view" / "FarmTab.ets")
-    assert "DEFAULT_CROP_MINUTES" in src
-    assert "moduleConfigFull('farm')" in src
-    assert "defaultMinutesFor(" in src
     assert "friendlyError(" in src
     assert "obj.msg" in src
     # 不再堆叠底部报错文本

@@ -9,7 +9,9 @@ import { AppLifecycle } from '../service/AppLifecycle';
 import { LogCard } from './LogCard';
 import { AppIcon } from './Icons';
 
-const MAX_LINES: number = 500;
+/** Gate 24：固定上限环形缓冲（最近 300 条）+ 批量防抖刷新，避免高频 UI 重绘。 */
+const MAX_LINES: number = 300;
+const FLUSH_DEBOUNCE_MS: number = 300;
 
 @Component
 export struct LogsTab {
@@ -21,6 +23,8 @@ export struct LogsTab {
   private cursor: number = 0;
   private timer: number = -1;
   private alive: boolean = true;
+  private pending: LogLine[] = [];
+  private flushTimer: number = -1;
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.startPolling();
@@ -41,6 +45,11 @@ export struct LogsTab {
     this.alive = false;
     AppLifecycle.off(this.lifecycle);
     this.stopPolling();
+    if (this.flushTimer >= 0) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = -1;
+    }
+    this.pending = [];
   }
 
   private stopPolling(): void {
@@ -52,9 +61,10 @@ export struct LogsTab {
 
   private startPolling(): void {
     this.stopPolling();
+    // Gate 24：仅在日志 Tab 激活时轮询（切走即销毁停表）；2s → 3s 降低唤醒频次
     this.timer = setInterval(() => {
       this.pollIncrement();
-    }, 2000);
+    }, 3000);
   }
 
   private async bootstrap(): Promise<void> {
@@ -185,21 +195,38 @@ export struct LogsTab {
     }
   }
 
+  /** Gate 24：增量先入待刷缓冲，300ms 防抖后一次性合并到 300 条环形上限。 */
   private append(batch: LogLine[]): void {
-    const cleaned: LogLine[] = [];
     for (const item of batch) {
       const line: LogLine = new LogLine();
       line.ts = item.ts;
       line.time = item.time;
       line.level = item.level;
       line.text = Redactor.clean(item.text);
-      cleaned.push(line);
+      this.pending.push(line);
     }
-    let merged: LogLine[] = this.lines.concat(cleaned);
-    if (merged.length > MAX_LINES) {
-      merged = merged.slice(merged.length - MAX_LINES);
+    if (this.pending.length > 0) {
+      this.scheduleFlush();
     }
-    this.lines = merged;
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer >= 0) {
+      return;
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = -1;
+      if (!this.alive || this.pending.length === 0) {
+        this.pending = [];
+        return;
+      }
+      let merged: LogLine[] = this.lines.concat(this.pending);
+      this.pending = [];
+      if (merged.length > MAX_LINES) {
+        merged = merged.slice(merged.length - MAX_LINES);
+      }
+      this.lines = merged;
+    }, FLUSH_DEBOUNCE_MS);
   }
 
   /** Gate 14G：真正清空日志 —— 调用服务端权威接口，清空后切页 / 刷新 / Web 与 App 均为空。 */
@@ -217,6 +244,7 @@ export struct LogsTab {
         return;
       }
       this.lines = [];
+      this.pending = [];
       this.cursor = LogsTab.safeCursor(body);
       promptAction.showToast({ message: '已清空全部运行日志', duration: 1600, bottom: '18vp' });
     } catch (error) {

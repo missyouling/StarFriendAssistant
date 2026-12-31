@@ -13,7 +13,7 @@
 native/frpcbridge    Go 隧道封装（从安卓版原样迁移，逻辑未改）
 native/frpcabi       C ABI 导出层（package main + //export）
 native/napibridge    N-API 桥接层（C++，把 C ABI 包成 ArkTS 可 import 的模块）
-entry/               ArkTS 应用（五 Tab：连接 / 种植 / 采集 / 聊天 / 日志）
+entry/               ArkTS 应用（四 Tab：连接 / 种植 / 聊天 / 日志；采集等重型模块由 Web 端承载）
 ```
 
 ## 编译链路（CI 自动执行，本机无需 DevEco）
@@ -95,4 +95,4 @@ java -jar "$SIGNTOOL" verify-app -inFile /root/sfa_harmony/sfa-harmony-signed.ha
 bash /root/sfa_harmony/scripts/verify_frpcbridge_elf.sh /root/sfa_harmony/sfa-harmony-signed.hap
 ```
 
-> 当前版本：`v0.2.28 (1000029)`。
+> 当前版本：`v0.2.29 (1000030)`（上一稳定版 `v0.2.28 (1000029)` 恢复验证版原生库并固化 ELF 发版门禁）。

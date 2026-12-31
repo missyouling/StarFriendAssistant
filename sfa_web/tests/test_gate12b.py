@@ -205,18 +205,19 @@ def test_app_state_shared_source_and_farm_tab_no_flicker():
     ):
         assert token in state, f"AppState.ets 缺少共享状态字段 {token}"
     farm = _text(ETS / "view" / "FarmTab.ets")
+    # Gate 24：种植 Tab 轻量化后仍以 AppState 共享快照为唯一真相源（@StorageProp + 乐观更新防抖锁）
     for token in (
-        "@StorageProp('sfa_tunnel_online') private sharedTunnelOnline: boolean = false;",
-        "@StorageProp('sfa_task_running') private sharedTaskRunning: boolean = false;",
-        "@StorageProp('sfa_desired_running') private sharedDesiredRunning: boolean = false;",
-        "@StorageProp('sfa_resume_waiting') private sharedResumeWaiting: boolean = false;",
+        "@StorageProp(KEY_TUNNEL_ONLINE) private sharedTunnelOnline: boolean = false;",
+        "@StorageProp(KEY_TASK_RUNNING) private sharedTaskRunning: boolean = false;",
+        "@StorageProp(KEY_METRICS_REV) @Watch('onMetricsChanged') private metricsRev: number = 0;",
         "private tunnelOnline(): boolean",
         "private toggleLockUntil: number = 0;",
         "this.toggleLockUntil = Date.now() + 4000;",
-        "AppState.optimisticRunning(value);",
+        "AppState.optimisticRunning(wantRun);",
         "if (Date.now() >= this.toggleLockUntil) {",
         "AppState.publishMetrics(m);",
         "this.running = this.sharedTaskRunning;",
+        "AppState.latestMetrics()",
     ):
         assert token in farm, f"FarmTab.ets 缺少共享状态绑定 {token}"
     connect = _text(ETS / "view" / "ConnectTab.ets")

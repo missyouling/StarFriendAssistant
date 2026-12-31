@@ -481,7 +481,7 @@ def test_file_send_empty_stdout_reconnects_and_resends_once(env, monkeypatch):
 # ================================================================ 8) 鸿蒙 v0.2.28 静态约束
 def test_harmony_v0_2_26_chat_and_upgrade_fixes():
     app_json = _text(ROOT / "sfa_harmony" / "AppScope" / "app.json5")
-    assert '"versionName": "0.2.28"' in app_json and '"versionCode": 1000029' in app_json
+    assert '"versionName": "0.2.29"' in app_json and '"versionCode": 1000030' in app_json
 
     room = _text(ETS / "view" / "ChatRoomPage.ets")
     # 撤回无痕：从列表直接移除节点，不保留「该消息已撤回」占位（仅兼容保留的旧分支）

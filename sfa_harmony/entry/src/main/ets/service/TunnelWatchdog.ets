@@ -20,8 +20,8 @@ export const DESIRED_TUNNEL_SCHEMA_KEY: string = 'desired_tunnel_schema';
 export const OFFLINE_THRESHOLD_SECONDS: number = 35;
 /** 心跳/状态探测连续失败达到该次数即重启 frpc。 */
 export const HEARTBEAT_FAIL_LIMIT: number = 3;
-/** 重连退避阶梯（秒）：5 → 15 → 30 → 60（60 封顶，永不放弃）。 */
-export const BACKOFF_STEPS: number[] = [5, 15, 30, 60];
+/** 重连退避阶梯（秒）：Gate 24 定为 3 → 6 → 12 → 30 → 60（60 封顶，永不放弃）。 */
+export const BACKOFF_STEPS: number[] = [3, 6, 12, 30, 60];
 /** 网络切换（Wi-Fi ↔ 5G）静默重连防抖（毫秒）。 */
 export const NETWORK_DEBOUNCE_MS: number = 2000;
 /** 看门狗巡检周期（毫秒）。 */

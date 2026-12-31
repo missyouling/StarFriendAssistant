@@ -72,43 +72,37 @@ def test_hap_manifest_still_has_audio_playback():
 
 # ================================================================ 2) FarmTab 同步
 def test_farm_tab_uses_independent_state_not_value_builders():
+    # Gate 24：种植 Tab 轻量化重写——12 项参数表单已移交 Web 端，App 仅保留只读概览与一键启停
     src = _text(ETS / "view" / "FarmTab.ets")
-    # 旧的按值传参 @Builder 已删除
     assert "@Builder\n  NumberRow(" not in src
     assert "@Builder\n  ToggleRow(" not in src
     assert "@Builder\n  FieldRow(" not in src
-    # 12 项字段全部为独立 @State 原始值
-    for field in ("@State private crop: string", "@State private customName: string",
-                  "@State private minutes: number", "@State private clickIntervalMs: number",
-                  "@State private seedbarScrollSpeed: number",
-                  "@State private orderScrollSpeed: number",
-                  "@State private orderIntervalMs: number",
-                  "@State private orderAutoSubmit: boolean",
-                  "@State private deviceBatch: boolean",
-                  "@State private autoOpen: boolean",
-                  "@State private autoRecover: boolean",
-                  "@State private closeStarAfterPlanting: boolean",
-                  "@State private slowMode: boolean"):
+    for field in ("@State private metrics: Metrics = new Metrics();",
+                  "@State private running: boolean = false;",
+                  "@State private busy: boolean = false;",
+                  "@State private countdownText: string = '';"):
         assert field in src, f"FarmTab 缺少独立状态 {field}"
-    # 统一投影入口：首次加载/事件/409/保存回包都走 applyConfig
-    assert "private applyConfig(value: FarmConfig): void" in src
-    assert "this.applyConfig(full.config.value)" in src
-    assert "this.applyConfig(resp.value)" in src
-    assert "this.applyConfig(saved.value)" in src
-    # build() 内直接读取 @State 原始值驱动输入框与开关
-    assert "TextInput({ text: String(this.clickIntervalMs) })" in src
-    assert "Toggle({ type: ToggleType.Switch, isOn: this.closeStarAfterPlanting })" in src
-    assert "isOn: this.orderAutoSubmit" in src
-    # 离线门控：自动种植开关必须隧道在线才能开启
-    assert ".enabled(this.tunnelOnline() && !this.busy)" in src
+    for token in ("private syncFromShared(): void",
+                  "private async toggleTask(): Promise<void>",
+                  "private paintCountdown(): void",
+                  "核心状态概览", "开始种植", "停止种植",
+                  "/app/farm · /app/collect"):
+        assert token in src, f"FarmTab 缺少轻量契约 {token}"
+    for gone in ("TextInput(", "moduleConfigFull(", "pollEvents(", "applyConfig(",
+                 "orderAutoSubmit"):
+        assert gone not in src, f"FarmTab 不应再含重型表单/长轮询 {gone}"
+    # 离线门控：一键启停主控必须隧道在线才允许开启
+    assert ".enabled(!this.busy && (this.running || this.tunnelOnline()))" in src
     assert "请先在「连接」页启动隧道，在线后才能开始种植" in src
 
 
 def test_farm_tab_toggle_guards_offline():
+    # Gate 24：一键启停主控——离线拦截 + 防连点 + 失败回滚乐观更新
     src = _text(ETS / "view" / "FarmTab.ets")
-    assert "private onToggleRunning(value: boolean): void" in src
-    assert "if (value && !this.tunnelOnline())" in src
-    assert "this.running = false;" in src
+    assert "private async toggleTask(): Promise<void>" in src
+    assert "if (wantRun && !this.tunnelOnline()) {" in src
+    assert "if (this.busy) {" in src
+    assert "AppState.optimisticRunning(!wantRun);" in src
 
 
 # ================================================================ 3) 设置页与主题

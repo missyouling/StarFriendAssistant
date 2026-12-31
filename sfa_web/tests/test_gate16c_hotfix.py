@@ -245,7 +245,7 @@ def test_harmony_anti_stale_auth_and_version():
     assert "if (epochBefore !== Credential.currentAuthEpoch()) {" in connect
 
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
-    assert app["versionName"] == "0.2.28" and app["versionCode"] == 1000029
+    assert app["versionName"] == "0.2.29" and app["versionCode"] == 1000030
 
     # 保活 7 核心文件仍不耦合聊天逻辑（隔离红线）
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets", "NetworkWatcher.ets",

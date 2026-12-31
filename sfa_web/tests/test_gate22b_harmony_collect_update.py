@@ -1,11 +1,15 @@
-"""Gate 22A-fix / App v0.2.27：鸿蒙端好友采集原生工作台 + 5 Tab 导航 + 版本文档同步。
+"""Gate 22B → Gate 24 演进回归：App 4 Tab 瘦身（移除原生采集工作台）+ 版本与文档同步。
+
+历史（v0.2.27 / 0.2.28）曾将底栏扩为 5 Tab 并挂载原生好友采集工作台 CollectTab；
+Gate 24 / v0.2.29 起明确分工：App 只保留「连接 / 种植 / 聊天 / 日志」4 Tab，
+采集工作台、数字孪生、花式种植与保底明细全部移交 Web 端（/app/farm · /app/collect）。
 
 覆盖：
-  1. AppScope/app.json5 递增为 0.2.27 / 1000028；
-  2. Index.ets 底部 5 Tab（连接 / 种植 / 采集 / 聊天 / 日志），CollectTab 挂载且聊天索引顺延为 3；
-  3. CollectTab 从 P2 占位升级为真实好友采集工作台（状态/配额/策略参数/流水/分页/自动保存）；
-  4. ApiClient / Models 对齐 /api/v1/collect/* 字段；
-  5. 文档同步（README / 07-好友采集 / 01-连接与保活）。
+  1. AppScope/app.json5 递增为 0.2.29 / 1000030；
+  2. Index.ets 底部 4 Tab（连接 / 种植 / 聊天 / 日志），CollectTab 及采集模型/客户端方法彻底移除；
+  3. FarmTab 轻量概览 + 一键启停；ConnectTab 4 态主控（idle/connecting/connected/error）；
+  4. 7 个冻结保活文件不耦合采集页；省电参数（日志 300 环形+防抖、监测 2s、退避 [3,6,12,30,60]）；
+  5. 文档同步（manual README 4.7 / 01-连接与保活 Gate 24 / 07-好友采集 Gate 24）。
 """
 from __future__ import annotations
 
@@ -22,85 +26,72 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def test_gate22b_harmony_version_and_manifest():
+def test_gate24_harmony_version_and_manifest():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    assert app["versionName"] == "0.2.28"
-    assert app["versionCode"] == 1000029
-    # 7 个冻结保活文件未被本次改动（不包含新增采集页引用）
+    assert app["versionName"] == "0.2.29"
+    assert app["versionCode"] == 1000030
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets",
                  "NetworkWatcher.ets", "PortProbe.ets", "AppLifecycle.ets", "RuntimeState.ets"):
         src = _text(ETS / "service" / name)
         assert "CollectTab" not in src and "/api/v1/collect" not in src, f"{name} 不应耦合采集页"
 
 
-def test_gate22b_five_tabs_and_chat_indices_shifted():
+def test_gate24_four_tabs_and_collect_removed():
     src = _text(ETS / "pages" / "Index.ets")
-    assert "import { CollectTab } from '../view/CollectTab';" in src
-    for line in ("this.TabItem(0, 'link', '连接')", "this.TabItem(1, 'play', '种植')",
-                 "this.TabItem(2, 'collect', '采集')", "this.TabItem(3, 'chat', '聊天')",
-                 "this.TabItem(4, 'logs', '日志')"):
+    assert "CollectTab" not in src
+    for line in ("this.TabItem(this.TAB_CONNECT, 'link', '连接')",
+                 "this.TabItem(this.TAB_FARM, 'play', '种植')",
+                 "this.TabItem(this.TAB_CHAT, 'chat', '聊天')",
+                 "this.TabItem(this.TAB_LOGS, 'logs', '日志')"):
         assert line in src, f"底部导航缺少 {line}"
-    assert "CollectTab()" in src
-    # 聊天相关索引从 2 顺延到 3（返回键 / 通知跳转 / 沉浸式 / 未读角标）
-    assert "if (this.tab === 3) {\n      const active: string" in src
-    assert "this.tab = 3;" in src
-    assert "return this.tab === 3 && this.chatActiveRoom.length > 0;" in src
-    assert "if (index === 3 && this.chatUnread > 0)" in src
-    assert "tab === 2 && this.chatActiveRoom" not in src
-
-
-def test_gate22b_collect_tab_native_workbench_contract():
-    src = _text(ETS / "view" / "CollectTab.ets")
-    assert "Type.display" not in src, "采集页不应有顶部大标题"
-    # 旧占位文案彻底移除
-    for gone in ("P2 启用", "暂未开放", "将在这里提供", "空状态卡片"):
-        assert gone not in src, f"采集页仍有旧占位内容 {gone}"
-    # 核心工作台元素
-    for token in ("好友采集", "今日采集配额", "开始采集", "停止采集",
-                  "低库存优先目标", "采集策略与运行参数", "巡采策略",
-                  "常规巡采", "高星优先", "仅采低库存",
-                  "启用好友采集", "允许在自动种植等待窗自动穿插",
-                  "每日采集上限", "单次最多拜访", "列表滑动速度", "点击间隔",
-                  "今日采集流水", "上一页", "下一页", "暂无采集流水",
-                  "今日已采 ", "已拜访 ", "已自动保存"):
-        assert token in src, f"CollectTab 缺少 {token}"
-    # 调用与 Web 同一套接口 + 防抖自动保存 + 前后台停启轮询
-    for token in ("collectStatus(", "patchCollectConfig(", "collectStart(", "collectStop(",
-                  "collectLogs(", "setTimeout", "configDirty", "AppLifecycle.on(",
-                  "AppLifecycle.off(", "clearInterval", "alive", "CollectStatusResponse",
-                  "CollectActionResult", "CollectLogsResponse"):
-        assert token in src, f"CollectTab 缺少能力 {token}"
-    assert "JSON.stringify(" not in src
-    assert "WebView" not in src
-
-
-def test_gate22b_api_and_models_collect_contract():
+    assert "'collect'" not in src
+    assert "private readonly TAB_CONNECT: number = 0;" in src
+    assert "private readonly TAB_FARM: number = 1;" in src
+    assert "private readonly TAB_CHAT: number = 2;" in src
+    assert "private readonly TAB_LOGS: number = 3;" in src
+    assert "if (this.tab === this.TAB_CHAT) {" in src
+    assert "return this.tab === this.TAB_CHAT && this.chatActiveRoom.length > 0;" in src
+    assert "if (index === this.TAB_CHAT && this.chatUnread > 0)" in src
+    assert not (ETS / "view" / "CollectTab.ets").exists(), "Gate 24 已彻底移除 App 原生采集工作台"
     api = _text(ETS / "service" / "ApiClient.ets")
-    for path in ("/api/v1/collect/status", "/api/v1/collect/config",
-                 "/api/v1/collect/start", "/api/v1/collect/stop", "/api/v1/collect/logs"):
-        assert path in api, f"ApiClient 缺少 {path}"
-    for method in ("async collectStatus(", "async patchCollectConfig(",
-                   "async collectStart(", "async collectStop(", "async collectLogs("):
-        assert method in api, f"ApiClient 缺少 {method}"
+    assert "/api/v1/collect/" not in api
     models = _text(ETS / "model" / "Models.ets")
-    for cls in ("export class CollectConfig", "export class CollectQuota",
-                "export class CollectRuntime", "export class CollectTarget",
-                "export class CollectStatusResponse", "export class CollectActionResult",
-                "export class CollectLogItem", "export class CollectLogsResponse"):
-        assert cls in models, f"Models 缺少 {cls}"
-    for field in ("harvested_count", "daily_cap", "remaining", "visits_count",
-                  "allow_waiting_window", "priority_mode", "max_visits_per_run",
-                  "scroll_speed", "click_interval_ms", "low_stock_targets"):
-        assert field in models, f"Models 缺少采集字段 {field}"
+    for gone in ("export class CollectConfig", "export class CollectQuota",
+                 "export class CollectStatusResponse", "export class CollectLogsResponse"):
+        assert gone not in models, f"Models 仍保留采集模型 {gone}"
 
 
-def test_gate22b_docs_synced_for_harmony_collect():
+def test_gate24_farm_tab_slim_and_connect_fsm():
+    farm = _text(ETS / "view" / "FarmTab.ets")
+    for token in ("核心状态概览", "一键启停主控", "开始种植", "停止种植", "生效策略", "循环作物",
+                  "下次唤醒", "今日收获 / 播种", "花园订单", "/app/farm · /app/collect"):
+        assert token in farm, f"FarmTab 缺少 {token}"
+    for gone in ("click_interval_ms", "order_scroll_speed", "seedbar_scroll_speed",
+                 "pollEvents(", "slow_mode", "auto_submit"):
+        assert gone not in farm, f"FarmTab 仍残留重型参数/长轮询 {gone}"
+    conn = _text(ETS / "view" / "ConnectTab.ets")
+    for token in ("CTRL_IDLE", "CTRL_CONNECTING", "CTRL_CONNECTED", "CTRL_ERROR",
+                  "CONNECT_TIMEOUT_MS: number = 15000",
+                  "CTRL_BACKOFF_SECONDS: number[] = [3, 6, 12, 30, 60]",
+                  "立即连接", "连接中…", "断开连接", "立即重试"):
+        assert token in conn, f"ConnectTab 缺少 {token}"
+    # 省电：日志环形上限 300 + 防抖；监测 2s；倒计时按需；退避 [3,6,12,30,60]
+    logs = _text(ETS / "view" / "LogsTab.ets")
+    assert "const MAX_LINES: number = 300;" in logs
+    assert "FLUSH_DEBOUNCE_MS" in logs
+    assert "}, 3000);" in logs
+    assert "}, 2000);" in conn
+    wd = _text(ETS / "service" / "TunnelWatchdog.ets")
+    assert "export const BACKOFF_STEPS: number[] = [3, 6, 12, 30, 60];" in wd
+
+
+def test_gate24_docs_synced():
     readme = _text(DOCS / "README.md")
-    assert "五大 Tab" in readme and "连接 / 种植 / 采集 / 聊天 / 日志" in readme
-    assert "P2 占位" not in readme.split("### 4.3 采集")[1].split("### 4.4")[0]
-    collect_doc = _text(DOCS / "07-好友采集.md")
-    assert "鸿蒙 App 端（v0.2.27+）" in collect_doc
-    assert "原生好友采集工作台" in collect_doc and "v0.2.27（1000028）" in collect_doc
+    assert "Gate 24" in readme and "连接 / 种植 / 聊天 / 日志" in readme
+    assert "v0.2.29" in readme
     conn_doc = _text(DOCS / "01-连接与保活.md")
-    assert "v0.2.27 起接入原生「采集」Tab" in conn_doc
+    assert "Gate 24" in conn_doc and "v0.2.29 (1000030)" in conn_doc
+    collect_doc = _text(DOCS / "07-好友采集.md")
+    assert "Gate 24" in collect_doc and "移除原生采集工作台" in collect_doc
+    assert "v0.2.28（1000029）" in collect_doc and "v0.2.27 已撤回" in collect_doc

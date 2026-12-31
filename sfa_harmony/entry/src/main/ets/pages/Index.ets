@@ -15,7 +15,6 @@ import { AppLifecycle } from '../service/AppLifecycle';
 import { Metrics, TunnelParams, TunnelPhase } from '../model/Models';
 import { ConnectTab } from '../view/ConnectTab';
 import { FarmTab } from '../view/FarmTab';
-import { CollectTab } from '../view/CollectTab';
 import { ChatTab, KEY_CHAT_ACTIVE_ROOM } from '../view/ChatTab';
 import { LogsTab } from '../view/LogsTab';
 import { SettingsPage } from '../view/SettingsPage';
@@ -75,6 +74,12 @@ struct Index {
   /** Gate 15B：当前打开的聊天会话（非空时进入沉浸式详情页，隐藏底部主导航栏）。 */
   @StorageProp(KEY_CHAT_ACTIVE_ROOM) private chatActiveRoom: string = '';
 
+  /** Gate 24：4 Tab 固定架构 —— 0 连接 / 1 种植 / 2 聊天 / 3 日志（采集等重型模块已移交 Web 端）。 */
+  private readonly TAB_CONNECT: number = 0;
+  private readonly TAB_FARM: number = 1;
+  private readonly TAB_CHAT: number = 2;
+  private readonly TAB_LOGS: number = 3;
+
   private authRevokedListener: (code: string, message: string) => void =
     (code: string, message: string) => {
       this.onAuthRevoked(code, message);
@@ -82,9 +87,12 @@ struct Index {
 
   private lifecycleListener: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
-      this.pollSharedState();
-      this.startStatePolling();
+      // Gate 24：回前台才恢复自动主题检测与共享状态轮询（且仅当激活 Tab 需要）
+      this.startAutoThemeTick();
+      this.syncStatePolling(true);
     } else {
+      // Gate 24：退后台/熄屏立即冻结全部 UI 定时刷新（仅保留隧道 + 保活通道）
+      this.stopAutoThemeTick();
       this.stopStatePolling();
     }
   };
@@ -102,7 +110,8 @@ struct Index {
     });
     AppLifecycle.on(this.lifecycleListener);
     this.startAutoThemeTick();
-    this.startStatePolling();
+    // Gate 24：共享状态轮询按激活 Tab 按需启动（初始 Tab=连接，需要）
+    this.syncStatePolling(false);
   }
 
   aboutToDisappear(): void {
@@ -130,6 +139,29 @@ struct Index {
       clearInterval(this.autoThemeTimer);
       this.autoThemeTimer = -1;
     }
+  }
+
+  /**
+   * Gate 24：共享状态轮询仅在需要它的激活 Tab（连接/种植）且前台时运行；
+   * 聊天/日志 Tab 立即停止，退后台由 lifecycle 冻结（仅保留隧道 + 保活）。
+   */
+  private tabNeedsSharedPolling(): boolean {
+    return this.tab === this.TAB_CONNECT || this.tab === this.TAB_FARM;
+  }
+
+  private syncStatePolling(immediate: boolean): void {
+    if (AppLifecycle.isForeground() && this.tabNeedsSharedPolling()) {
+      if (immediate) {
+        this.pollSharedState();
+      }
+      this.startStatePolling();
+    } else {
+      this.stopStatePolling();
+    }
+  }
+
+  private onTabChanged(): void {
+    this.syncStatePolling(true);
   }
 
   /** Gate 12B：唯一轮询者 —— 每 5 秒拉一次 metrics 写入 AppStorage，所有页面共享。 */
@@ -206,7 +238,7 @@ struct Index {
       return true;
     }
     // Gate 15A：聊天详情页打开时，系统返回键先回到会话列表
-    if (this.tab === 3) {
+    if (this.tab === this.TAB_CHAT) {
       const active: string = AppStorage.get<string>(KEY_CHAT_ACTIVE_ROOM) ?? '';
       if (active.length > 0) {
         ChatService.setActiveRoom('');
@@ -266,7 +298,8 @@ struct Index {
   /** Gate 15A：通知点击 → 切到「聊天」Tab（会话打开由 ChatTab 消费 sfa_chat_open_room）。 */
   private onChatOpenRequested(): void {
     if (this.chatOpenRoom !== undefined && this.chatOpenRoom !== null && this.chatOpenRoom.length > 0) {
-      this.tab = 3;
+      this.tab = this.TAB_CHAT;
+      this.onTabChanged();
     }
   }
 
@@ -458,9 +491,9 @@ struct Index {
     }
   }
 
-  /** Gate 15B：聊天详情页打开时进入沉浸式（隐藏底部 5-Tab 主导航栏）。 */
+  /** Gate 15B：聊天详情页打开时进入沉浸式（隐藏底部 4-Tab 主导航栏）。 */
   private chatDetailOpen(): boolean {
-    return this.tab === 3 && this.chatActiveRoom.length > 0;
+    return this.tab === this.TAB_CHAT && this.chatActiveRoom.length > 0;
   }
 
   /**
@@ -594,11 +627,9 @@ struct Index {
                   this.bound = bound;
                 },
               })
-            } else if (this.tab === 1) {
+            } else if (this.tab === this.TAB_FARM) {
               FarmTab()
-            } else if (this.tab === 2) {
-              CollectTab()
-            } else if (this.tab === 3) {
+            } else if (this.tab === this.TAB_CHAT) {
               ChatTab()
             } else {
               LogsTab()
@@ -612,11 +643,10 @@ struct Index {
           // 聊天详情页打开时隐藏底部主导航栏，详情页占满全屏高度。
           if (!this.chatDetailOpen()) {
             Row() {
-              this.TabItem(0, 'link', '连接')
-              this.TabItem(1, 'play', '种植')
-              this.TabItem(2, 'collect', '采集')
-              this.TabItem(3, 'chat', '聊天')
-              this.TabItem(4, 'logs', '日志')
+              this.TabItem(this.TAB_CONNECT, 'link', '连接')
+              this.TabItem(this.TAB_FARM, 'play', '种植')
+              this.TabItem(this.TAB_CHAT, 'chat', '聊天')
+              this.TabItem(this.TAB_LOGS, 'logs', '日志')
             }
             .width('100%')
             .height(56)
@@ -727,7 +757,7 @@ struct Index {
 
   @Builder
   TabItem(index: number, kind: string, label: string) {
-    // Gate 16B / v0.2.27：5 个 Tab 等宽 layoutWeight(1)，内部严格水平 + 垂直居中；
+    // Gate 24：4 个 Tab（连接/种植/聊天/日志）等宽 layoutWeight(1)，内部严格水平 + 垂直居中；
     // 图标固定 24vp×24vp 居中，红点角标叠层定位在右上角，绝不挤偏图标位置。
     Column({ space: 4 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
@@ -743,7 +773,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
 
-        if (index === 3 && this.chatUnread > 0) {
+        if (index === this.TAB_CHAT && this.chatUnread > 0) {
           Text(this.chatUnread > 99 ? '99+' : this.chatUnread.toString())
             .fontSize(9)
             .fontWeight(FontWeight.Medium)
@@ -773,6 +803,7 @@ struct Index {
     .onClick(() => {
       if (this.tab !== index) {
         this.tab = index;
+        this.onTabChanged();
       }
     })
   }
