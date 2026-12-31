@@ -19,6 +19,10 @@ import {
  *    好友采集与底层高级参数一律由 Web 端 /app/farm 与 /app/collect 承载（底部一行引导提示）。
  * 省电：本页不再自建 metrics 轮询与 events 长轮询，只消费 Index 共享轮询写入 AppState 的快照；
  * 倒计时 ticker 仅在「有任务且存在 wake_at」时运行，退后台立即停止。
+ *
+ * 注意（Gate 24 真机回归）：状态卡 5 行必须内联直写 Row/Text —— ArkUI 按值传参的
+ * @Builder 不会随状态变量变化刷新（曾导致生效策略/倒计时停留在切页首帧旧值），
+ * 与 Gate 8A「禁止按值传参 Builder」结论一致。
  */
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');
@@ -258,26 +262,6 @@ export struct FarmTab {
     return this.metrics.farm_crop.length > 0 ? this.metrics.farm_crop : '未设置';
   }
 
-  @Builder
-  InfoRow(label: string, value: string, emphasize: boolean) {
-    Row() {
-      Text(label)
-        .fontSize(Type.caption)
-        .fontColor(Color2.labelTertiary)
-      Blank()
-      Text(value)
-        .fontSize(Type.caption)
-        .fontWeight(emphasize ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(emphasize ? Color2.label : Color2.labelSecondary)
-        .fontFeature('"tnum" on')
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ maxWidth: '62%' })
-    }
-    .width('100%')
-    .padding({ top: 6, bottom: 6 })
-  }
-
   build() {
     Column() {
       Scroll() {
@@ -379,17 +363,91 @@ export struct FarmTab {
               .width('100%')
               .padding({ bottom: 2 })
 
-            this.InfoRow('生效策略', this.strategyText(), true)
+            Row() {
+              Text('生效策略')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+              Blank()
+              Text(this.strategyText())
+                .fontSize(Type.caption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Color2.label)
+                .fontFeature('"tnum" on')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '62%' })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
             Divider().color(Color2.separator)
-            this.InfoRow('循环作物', this.cropText(), true)
+            Row() {
+              Text('循环作物')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+              Blank()
+              Text(this.cropText())
+                .fontSize(Type.caption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Color2.label)
+                .fontFeature('"tnum" on')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '62%' })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
             Divider().color(Color2.separator)
-            this.InfoRow('下次唤醒', this.countdownText.length > 0 ? this.countdownText : '—', false)
+            Row() {
+              Text('下次唤醒')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+              Blank()
+              Text(this.countdownText.length > 0 ? this.countdownText : '—')
+                .fontSize(Type.caption)
+                .fontWeight(FontWeight.Normal)
+                .fontColor(Color2.labelSecondary)
+                .fontFeature('"tnum" on')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '62%' })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
             Divider().color(Color2.separator)
-            this.InfoRow('今日收获 / 播种',
-              Number(this.metrics.today_harvested || 0) + ' 朵 · '
-                + Number(this.metrics.today_planted || 0) + ' 块', true)
+            Row() {
+              Text('今日收获 / 播种')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+              Blank()
+              Text(Number(this.metrics.today_harvested || 0) + ' 朵 · '
+                + Number(this.metrics.today_planted || 0) + ' 块')
+                .fontSize(Type.caption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Color2.label)
+                .fontFeature('"tnum" on')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '62%' })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
             Divider().color(Color2.separator)
-            this.InfoRow('花园订单', this.orderSummaryText(), false)
+            Row() {
+              Text('花园订单')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelTertiary)
+              Blank()
+              Text(this.orderSummaryText())
+                .fontSize(Type.caption)
+                .fontWeight(FontWeight.Normal)
+                .fontColor(Color2.labelSecondary)
+                .fontFeature('"tnum" on')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '62%' })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
           }
           .width('100%')
           .padding(Space.x4)

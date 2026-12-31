@@ -42,7 +42,7 @@ def test_keepalive_audio_and_location_modes():
 
 # ---------------------------------------------------------------- Tab 导航
 def test_index_has_four_tabs_connect_farm_chat_logs():
-    # Gate 24 / v0.2.29：底部导航固定 4 Tab 连接 / 种植 / 聊天 / 日志（采集等重型模块移交 Web）
+    # Gate 24 / v0.2.30：底部导航固定 4 Tab 连接 / 种植 / 聊天 / 日志（采集等重型模块移交 Web）
     src = _text(ETS / "pages" / "Index.ets")
     assert "this.TabItem(this.TAB_CONNECT, 'link', '连接')" in src
     assert "this.TabItem(this.TAB_FARM, 'play', '种植')" in src

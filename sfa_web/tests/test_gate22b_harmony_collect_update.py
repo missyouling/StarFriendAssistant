@@ -1,11 +1,11 @@
 """Gate 22B → Gate 24 演进回归：App 4 Tab 瘦身（移除原生采集工作台）+ 版本与文档同步。
 
 历史（v0.2.27 / 0.2.28）曾将底栏扩为 5 Tab 并挂载原生好友采集工作台 CollectTab；
-Gate 24 / v0.2.29 起明确分工：App 只保留「连接 / 种植 / 聊天 / 日志」4 Tab，
+Gate 24 / v0.2.30 起明确分工：App 只保留「连接 / 种植 / 聊天 / 日志」4 Tab，
 采集工作台、数字孪生、花式种植与保底明细全部移交 Web 端（/app/farm · /app/collect）。
 
 覆盖：
-  1. AppScope/app.json5 递增为 0.2.29 / 1000030；
+  1. AppScope/app.json5 递增为 0.2.30 / 1000031；
   2. Index.ets 底部 4 Tab（连接 / 种植 / 聊天 / 日志），CollectTab 及采集模型/客户端方法彻底移除；
   3. FarmTab 轻量概览 + 一键启停；ConnectTab 4 态主控（idle/connecting/connected/error）；
   4. 7 个冻结保活文件不耦合采集页；省电参数（日志 300 环形+防抖、监测 2s、退避 [3,6,12,30,60]）；
@@ -29,8 +29,8 @@ def _text(path: Path) -> str:
 def test_gate24_harmony_version_and_manifest():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    assert app["versionName"] == "0.2.29"
-    assert app["versionCode"] == 1000030
+    assert app["versionName"] == "0.2.30"
+    assert app["versionCode"] == 1000031
     for name in ("KeepAlive.ets", "TunnelWatchdog.ets", "TunnelBridge.ets",
                  "NetworkWatcher.ets", "PortProbe.ets", "AppLifecycle.ets", "RuntimeState.ets"):
         src = _text(ETS / "service" / name)
@@ -70,6 +70,12 @@ def test_gate24_farm_tab_slim_and_connect_fsm():
     for gone in ("click_interval_ms", "order_scroll_speed", "seedbar_scroll_speed",
                  "pollEvents(", "slow_mode", "auto_submit"):
         assert gone not in farm, f"FarmTab 仍残留重型参数/长轮询 {gone}"
+    # v0.2.30 真机回归：状态卡 5 行必须内联直写，禁止按值传参 @Builder（不随状态刷新）
+    assert "InfoRow(" not in farm, "禁止按值传参 @Builder 渲染状态行（ArkUI 不响应状态更新）"
+    for token in ("Text(this.strategyText())", "Text(this.cropText())",
+                  "Text(this.orderSummaryText())",
+                  "Number(this.metrics.today_harvested || 0) + ' 朵 · '"):
+        assert token in farm, f"FarmTab 状态卡缺内联直写 {token}"
     conn = _text(ETS / "view" / "ConnectTab.ets")
     for token in ("CTRL_IDLE", "CTRL_CONNECTING", "CTRL_CONNECTED", "CTRL_ERROR",
                   "CONNECT_TIMEOUT_MS: number = 15000",
@@ -89,9 +95,9 @@ def test_gate24_farm_tab_slim_and_connect_fsm():
 def test_gate24_docs_synced():
     readme = _text(DOCS / "README.md")
     assert "Gate 24" in readme and "连接 / 种植 / 聊天 / 日志" in readme
-    assert "v0.2.29" in readme
+    assert "v0.2.30" in readme
     conn_doc = _text(DOCS / "01-连接与保活.md")
-    assert "Gate 24" in conn_doc and "v0.2.29 (1000030)" in conn_doc
+    assert "Gate 24" in conn_doc and "v0.2.30 (1000031)" in conn_doc
     collect_doc = _text(DOCS / "07-好友采集.md")
     assert "Gate 24" in collect_doc and "移除原生采集工作台" in collect_doc
     assert "v0.2.28（1000029）" in collect_doc and "v0.2.27 已撤回" in collect_doc

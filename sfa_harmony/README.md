@@ -95,4 +95,4 @@ java -jar "$SIGNTOOL" verify-app -inFile /root/sfa_harmony/sfa-harmony-signed.ha
 bash /root/sfa_harmony/scripts/verify_frpcbridge_elf.sh /root/sfa_harmony/sfa-harmony-signed.hap
 ```
 
-> 当前版本：`v0.2.29 (1000030)`（上一稳定版 `v0.2.28 (1000029)` 恢复验证版原生库并固化 ELF 发版门禁）。
+> 当前版本：`v0.2.30 (1000031)`（上一稳定版 `v0.2.28 (1000029)` 恢复验证版原生库并固化 ELF 发版门禁）。
