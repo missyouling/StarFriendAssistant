@@ -304,10 +304,11 @@ def test_app_connect_tab_breaks_deadlock_and_offers_quick_actions():
                   "if (await TunnelWatchdog.healTunnelParams()) {",
                   "this.tunnelReady = false;",
                   "本机没有有效的隧道参数，请刷新配置或重新扫码绑定",
-                  "private async refreshTunnelConfig(): Promise<void>",
-                  "Text('刷新配置')", "Text('重新扫码')",
                   "this.tunnelReady = Credential.isValidTunnel(result.tunnel);"):
         assert token in src, f"ConnectTab.ets 缺少 {token}"
+    # Gate 24B：手动隧道主控卡片已移除（自动建连 + 看门狗退避），对应底部快捷入口一并移除
+    assert "Text('刷新配置')" not in src and "Text('重新扫码')" not in src
+    assert "refreshTunnelConfig" not in src
     # 扫码按钮仍在右上角、设置与电源之前
     i_scan = src.index("kind: 'scan'")
     assert i_scan < src.index("kind: 'settings'") < src.index("kind: 'power'")

@@ -20,6 +20,10 @@ export struct AppIcon {
     if (this.kind === 'play') {
       return $r('app.media.ic_play');
     }
+    // Gate 24B：底部「种植」Tab 图标（SF Symbols 线性嫩芽，统一 1.8 线宽 / 圆角端点）
+    if (this.kind === 'sprout') {
+      return $r('app.media.ic_sprout');
+    }
     if (this.kind === 'logs') {
       return $r('app.media.ic_logs');
     }

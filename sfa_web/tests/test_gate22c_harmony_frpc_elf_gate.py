@@ -40,8 +40,8 @@ def _run_verify(target: Path) -> subprocess.CompletedProcess:
 def test_gate22c_version_bumped_and_docs_synced():
     app = json.loads(_text(HARMONY / "AppScope" / "app.json5"))["app"]
     assert app["bundleName"] == "com.mozuiapp.sfa"
-    assert app["versionName"] == "0.2.30"
-    assert app["versionCode"] == 1000031
+    assert app["versionName"] == "0.2.31"
+    assert app["versionCode"] == 1000032
 
     readme = _text(HARMONY / "README.md")
     for token in ("native/prebuilt/arm64-v8a/libfrpcbridge.so", "build_frpcbridge.sh",

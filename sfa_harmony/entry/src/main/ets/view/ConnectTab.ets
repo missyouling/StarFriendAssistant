@@ -4,7 +4,7 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
 import {
-  CfPayload, CfSample, CfSnapshot, Metrics, ServerMetricPoint, TunnelParams,
+  CfPayload, CfSample, CfSnapshot, ErrorBody, Metrics, ServerMetricPoint, TunnelParams,
   TunnelPhase, TunnelSnapshot, cfSamplesOf, cfValue,
 } from '../model/Models';
 import { ApiClient, ApiGuard } from '../service/ApiClient';
@@ -16,7 +16,7 @@ import { AppLifecycle } from '../service/AppLifecycle';
 import { RuntimeState } from '../service/RuntimeState';
 import { TunnelWatchdog } from '../service/TunnelWatchdog';
 import { ChatService } from '../service/ChatService';
-import { AppState } from '../service/AppState';
+import { AppState, KEY_TASK_RUNNING } from '../service/AppState';
 import { AppIcon } from './Icons';
 
 /**
@@ -43,14 +43,13 @@ import { AppIcon } from './Icons';
  *  - linkPing 附带上报本机 app_version_code / app_version_name（bundleManager 读取真实安装包版本）；
  *  - metrics.has_update 为 true 时展示柔和的新版本提醒条，点击弹确认框后调用
  *    POST /api/v1/app/upgrade/push 由服务端两段式推送安装。
+ *
+ * Gate 24B（体验精修）：
+ *  - 隧道随 App 启动自动建立并维持（desired_tunnel_on 恒开 + 看门狗指数退避），
+ *    页面移除顶部主控大卡片（手动连接/断开状态机）与任务状态横幅，直接从「连接正常（保活）」状态卡起展示；
+ *  - 右上角 ⏻ 开关机图标改绑「自动种植启停」总开关（与 Web / 种植 Tab 双向实时同步）：
+ *    运行中亮绿 / 启动停止中主色过渡 / 已停止柔和中性 / 异常警示红，带防连点与轻提示。
  */
-/** Gate 24：连接主控四态有限状态机常量。 */
-const CONNECT_TIMEOUT_MS: number = 15000;
-const CTRL_BACKOFF_SECONDS: number[] = [3, 6, 12, 30, 60];
-const CTRL_IDLE: string = 'idle';
-const CTRL_CONNECTING: string = 'connecting';
-const CTRL_CONNECTED: string = 'connected';
-const CTRL_ERROR: string = 'error';
 
 /** Gate 13D：CF 监控时间窗分段（与 Web 端白名单一致）。 */
 class CfHourChip {
@@ -74,38 +73,6 @@ function pad2(n: number): string {
   return n.toString().padStart(2, '0');
 }
 
-/** 剩余秒数（按绝对时间戳 wake_at，秒级）；wake_at 无效返回 -1。 */
-function remainingSeconds(wakeAt: number): number {
-  if (!Number.isFinite(wakeAt) || wakeAt <= 0) {
-    return -1;
-  }
-  return Math.max(0, Math.floor(wakeAt) - Math.floor(Date.now() / 1000));
-}
-
-/** 把「约 N 秒后」替换为「约 HH:MM:SS 后」；到点显示「即将开始」（与 Web task-countdown.js 同口径）。 */
-function formatTaskCountdown(text: string, wakeAt: number): string {
-  if (text.length === 0) {
-    return text;
-  }
-  const left: number = remainingSeconds(wakeAt);
-  if (left < 0) {
-    return text;
-  }
-  if (left <= 0) {
-    return text.replace(/约\s*\d+\s*秒后/, '即将开始');
-  }
-  const sec: number = Math.floor(left);
-  const hhmmss: string = pad2(Math.floor(sec / 3600)) + ':'
-    + pad2(Math.floor((sec % 3600) / 60)) + ':' + pad2(sec % 60);
-  if (/约\s*\d+\s*秒后/.test(text)) {
-    return text.replace(/约\s*\d+\s*秒后/, '约 ' + hhmmss + ' 后');
-  }
-  if (/约\s*\d{2}:\d{2}:\d{2}\s*后/.test(text)) {
-    return text.replace(/约\s*\d{2}:\d{2}:\d{2}\s*后/, '约 ' + hhmmss + ' 后');
-  }
-  return text;
-}
-
 @Component
 export struct ConnectTab {
   @Prop hostIp: string;
@@ -126,6 +93,11 @@ export struct ConnectTab {
   @State private paired: boolean = false;
   @State private detail: string = '';
   @State private stepError: string = '';
+  /** Gate 24B：右上角 ⏻ 自动种植启停状态（共享自 AppState，与种植 Tab / Web 同步）。 */
+  @StorageProp(KEY_TASK_RUNNING) @Watch('onSharedRunningChanged') private sharedTaskRunning: boolean = false;
+  @State private plantBusy: boolean = false;
+  @State private plantError: string = '';
+  private plantLockUntil: number = 0;
   /** Gate 10H：本地隧道参数是否有效（无效时恢复扫码图标，打破已绑定无参数死锁）。 */
   @State private tunnelReady: boolean = true;
   @State private busy: boolean = false;
@@ -148,9 +120,6 @@ export struct ConnectTab {
   private api: ApiClient = new ApiClient();
   private timer: number = -1;
   private monTimer: number = -1;
-  /** Gate 10D：顶部状态条倒计时（每秒按 wake_at 绝对时间戳重算）。 */
-  private countdownTimer: number = -1;
-  private taskStripBase: string = '';
   /** 绑定/启动后的快速建连追踪剩余次数（每 1.2s 查一次 link/status，直到服务端确认在线）。 */
   private fastRetries: number = 0;
 
@@ -171,9 +140,6 @@ export struct ConnectTab {
   private reportedDown: number = 0;
   private reportedOnlineSec: number = 0;
   private cpuHist: number[] = [];
-  /** Gate 10D：顶部任务状态条每秒倒计时文案（resume_waiting / wake_at 驱动）。 */
-  @State private taskStripText: string = '';
-  @State private taskStripWarn: boolean = false;
   /** 上一次 linkPing 实测往返耗时（毫秒），随下一次心跳上报。 */
   private lastPingRtt: number = 0;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
@@ -196,35 +162,17 @@ export struct ConnectTab {
   private cfTimer: number = -1;
   private cfLoading: boolean = false;
 
-  /** Gate 24：连接主控四态（idle / connecting / connected / error）。 */
-  @State private ctrlState: string = CTRL_IDLE;
-  @State private ctrlMessage: string = '';
-  @State private ctrlRetryIn: number = 0;
-  private ctrlBusy: boolean = false;
-  private connectTimeoutTimer: number = -1;
-  private retryCountdownTimer: number = -1;
-  private backoffIndex: number = 0;
-  private retryAt: number = 0;
-
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.startPolling();
       this.startMonitor();
-      this.startCountdown();
       this.startCf();
-      this.refreshCtrlState();
-      if (this.ctrlState === CTRL_ERROR && this.backoffIndex > 0) {
-        // Gate 24：回前台恢复退避倒计时（不额外升级退避档位）
-        this.scheduleRetry(false);
-      }
       this.tick();
     } else {
-      // Gate 24：退后台/熄屏冻结全部 UI 定时器与主控退避计时（隧道与保活不受影响）
+      // Gate 24：退后台/熄屏冻结全部 UI 定时器（隧道与保活不受影响）
       this.stopPolling();
       this.stopMonitor();
-      this.stopCountdown();
       this.stopCf();
-      this.clearCtrlTimers();
     }
   };
 
@@ -244,7 +192,6 @@ export struct ConnectTab {
     AppLifecycle.on(this.lifecycle);
     this.bootstrap();
     this.startMonitor();
-    this.startCountdown();
     this.startCf();
   }
 
@@ -253,212 +200,113 @@ export struct ConnectTab {
     this.stopUpgradeWatch();
     this.stopPolling();
     this.stopMonitor();
-    this.stopCountdown();
     this.stopCf();
-    this.clearCtrlTimers();
   }
 
-  /* ---------------------------------------------------------------- Gate 24：连接主控四态 FSM */
+  /* ---------------------------------------------------------------- Gate 24B：⏻ 自动种植启停总开关 */
 
-  private ctrlBackoffSeconds(index: number): number {
-    const safe: number = Math.max(0, Math.min(index, CTRL_BACKOFF_SECONDS.length - 1));
-    return CTRL_BACKOFF_SECONDS[safe];
-  }
-
-  private clearConnectTimeout(): void {
-    if (this.connectTimeoutTimer >= 0) {
-      clearTimeout(this.connectTimeoutTimer);
-      this.connectTimeoutTimer = -1;
+  private onSharedRunningChanged(): void {
+    if (Date.now() >= this.plantLockUntil && this.sharedTaskRunning) {
+      this.plantError = '';
     }
   }
 
-  private clearRetryCountdown(): void {
-    if (this.retryCountdownTimer >= 0) {
-      clearInterval(this.retryCountdownTimer);
-      this.retryCountdownTimer = -1;
+  private plantIconColor(): string {
+    if (this.plantBusy) {
+      return Color2.accent;
     }
-    this.ctrlRetryIn = 0;
-    this.retryAt = 0;
+    if (this.sharedTaskRunning) {
+      return Color2.ok;
+    }
+    if (this.plantError.length > 0) {
+      return Color2.danger;
+    }
+    return Color2.labelSecondary;
   }
 
-  private clearCtrlTimers(): void {
-    this.clearConnectTimeout();
-    this.clearRetryCountdown();
+  private plantIconBg(): string {
+    if (this.plantBusy) {
+      return Color2.accentSoft;
+    }
+    if (this.sharedTaskRunning) {
+      return Color2.okSoft;
+    }
+    if (this.plantError.length > 0) {
+      return Color2.dangerSoft;
+    }
+    return Color2.raised;
   }
 
-  /** 根据真实相位与服务端在线态投影主控按钮状态（唯一状态投影点）。 */
-  private refreshCtrlState(): void {
-    if (this.ctrlBusy) {
-      this.ctrlState = CTRL_CONNECTING;
-      return;
+  private plantIconTip(): string {
+    if (this.plantBusy) {
+      return this.sharedTaskRunning ? '正在停止自动种植…' : '正在启动自动种植…';
     }
-    if (this.phase === TunnelPhase.RUNNING && this.serverOnline) {
-      this.ctrlState = CTRL_CONNECTED;
-      this.ctrlMessage = '';
-      this.backoffIndex = 0;
-      this.clearConnectTimeout();
-      this.clearRetryCountdown();
-      return;
+    if (this.plantError.length > 0) {
+      return '自动种植异常：' + this.plantError + '，点击重试';
     }
-    if (this.phase === TunnelPhase.RUNNING || this.phase === TunnelPhase.STARTING) {
-      // 本地隧道已拉起，等待服务端确认在线（tick 快速追踪）
-      this.ctrlState = CTRL_CONNECTING;
-      return;
-    }
-    if (this.phase === TunnelPhase.FAILED) {
-      this.ctrlState = CTRL_ERROR;
-      if (this.stepError.length > 0) {
-        this.ctrlMessage = this.stepError;
-      } else if (this.ctrlMessage.length === 0) {
-        this.ctrlMessage = '隧道连接失败，请检查网络后重试';
-      }
-      return;
-    }
-    // STOPPED：期望在线（看门狗托管）→ 重连中；否则空闲
-    if (this.paired && TunnelWatchdog.desired() && this.tunnelReady) {
-      this.ctrlState = CTRL_ERROR;
-      if (this.ctrlMessage.length === 0) {
-        this.ctrlMessage = '连接已断开，正在自动重连…';
-      }
-      return;
-    }
-    this.ctrlState = CTRL_IDLE;
+    return this.sharedTaskRunning ? '自动种植运行中，点击停止' : '自动种植已停止，点击启动';
   }
 
-  /** 指数退避重连：3s → 6s → 12s → 30s → 60s 封顶（成功清零，绝无高频死循环）。 */
-  private scheduleRetry(escalate: boolean): void {
-    this.clearRetryCountdown();
-    const wait: number = this.ctrlBackoffSeconds(this.backoffIndex);
-    if (escalate && this.backoffIndex < CTRL_BACKOFF_SECONDS.length - 1) {
-      this.backoffIndex += 1;
-    }
-    this.retryAt = Date.now() + wait * 1000;
-    this.ctrlRetryIn = wait;
-    this.retryCountdownTimer = setInterval(() => {
-      if (this.retryAt <= 0) {
-        return;
-      }
-      const left: number = Math.max(0, Math.ceil((this.retryAt - Date.now()) / 1000));
-      this.ctrlRetryIn = left;
-      if (left <= 0) {
-        this.clearRetryCountdown();
-        this.attemptConnect();
-      }
-    }, 1000);
-  }
-
-  /** 15 秒内未确认在线 → 异常态并进入指数退避重连。 */
-  private onConnectTimeout(): void {
-    if (this.ctrlState !== CTRL_CONNECTING) {
-      return;
-    }
-    this.ctrlBusy = false;
-    this.ctrlState = CTRL_ERROR;
-    this.ctrlMessage = '连接超时（15 秒），请检查网络后重试';
-    this.scheduleRetry(true);
-  }
-
-  /** 主控：立即连接 / 立即重试（单飞防连点 + 15 秒超时兜底 + 失败退避）。 */
-  private async attemptConnect(): Promise<void> {
-    if (this.ctrlBusy) {
-      return;
-    }
-    if (!this.paired) {
-      this.ctrlState = CTRL_ERROR;
-      this.ctrlMessage = '尚未绑定设备，请先点击右上角扫码完成绑定';
-      return;
-    }
-    this.ctrlBusy = true;
-    this.ctrlState = CTRL_CONNECTING;
-    this.ctrlMessage = '';
-    this.stepError = '';
-    this.clearRetryCountdown();
-    this.armConnectTimeout();
+  private plantErrorText(raw: string): string {
     try {
-      await this.startTunnel();
-    } finally {
-      this.ctrlBusy = false;
+      const start: number = raw.indexOf('{');
+      if (start >= 0) {
+        const obj: ErrorBody = JSON.parse(raw.substring(start)) as ErrorBody;
+        if (obj.msg !== undefined && obj.msg.length > 0) {
+          return obj.msg;
+        }
+        if (obj.detail !== undefined && obj.detail.length > 0) {
+          return obj.detail;
+        }
+      }
+    } catch (error) {
+      // 非 JSON，退回清理后的原文
     }
-    this.refreshCtrlState();
-    if (this.ctrlState === CTRL_CONNECTING && this.connectTimeoutTimer < 0) {
-      // 超时先于 startTunnel 返回：仍处于连接中 → 重新武装 15 秒兜底，绝不悬死
-      this.armConnectTimeout();
-    }
-    if (this.ctrlState === CTRL_ERROR) {
-      this.clearConnectTimeout();
-      this.scheduleRetry(true);
-    }
+    return Redactor.clean(raw).slice(0, 120);
   }
 
-  /** 武装 15 秒连接超时兜底（仅 connecting 态有效）。 */
-  private armConnectTimeout(): void {
-    this.clearConnectTimeout();
-    this.connectTimeoutTimer = setTimeout(() => {
-      this.connectTimeoutTimer = -1;
-      this.onConnectTimeout();
-    }, CONNECT_TIMEOUT_MS);
-  }
-
-  /** 主控：断开连接（确认后干净释放连接并复位状态机）。 */
-  private onCtrlDisconnect(): void {
-    if (this.busy || this.ctrlBusy) {
+  /** 右上角 ⏻：直接启动/停止服务端自动种植（与 Web /app/farm 同一启停 API，防连点 + 轻提示）。 */
+  private async onPlantPowerTap(): Promise<void> {
+    if (this.plantBusy) {
       return;
     }
-    AlertDialog.show({
-      title: '断开连接',
-      message: '将断开隧道与服务端的连接，确认断开吗？',
-      autoCancel: true,
-      alignment: DialogAlignment.Center,
-      primaryButton: {
-        value: '取消',
-        fontColor: Color2.labelSecondary,
-        action: () => {},
-      },
-      secondaryButton: {
-        value: '确认断开',
-        fontColor: Color2.danger,
-        action: () => {
-          this.disconnectClean();
-        },
-      },
-    });
-  }
-
-  private async disconnectClean(): Promise<void> {
-    this.clearCtrlTimers();
-    this.backoffIndex = 0;
-    this.ctrlMessage = '';
-    await this.stopTunnel();
-    this.ctrlState = CTRL_IDLE;
+    const wantRun: boolean = !this.sharedTaskRunning;
+    this.plantBusy = true;
+    this.plantError = '';
+    this.plantLockUntil = Date.now() + 4000;
+    AppState.optimisticRunning(wantRun);
+    try {
+      const token: string | null = await Credential.token();
+      if (token !== null && token.length > 0) {
+        this.api.setToken(token);
+      }
+      if (wantRun) {
+        await this.api.startTask();
+      } else {
+        await this.api.stopTask();
+      }
+      promptAction.showToast({
+        message: wantRun ? '已启动自动种植' : '已停止自动种植',
+        duration: 1400, bottom: '18vp',
+      });
+      await this.refreshMetrics();
+    } catch (error) {
+      const text: string = Redactor.clean((error as Error).message);
+      if (TunnelWatchdog.authRevokeCode(text).length > 0) {
+        this.handleKickedOut(error);
+      } else {
+        this.plantError = this.plantErrorText(text);
+        promptAction.showToast({
+          message: (wantRun ? '启动失败：' : '停止失败：') + this.plantError,
+          duration: 2000, bottom: '18vp',
+        });
+      }
+      AppState.optimisticRunning(!wantRun);
+      await this.refreshMetrics();
+    }
+    this.plantLockUntil = 0;
+    this.plantBusy = false;
     this.refreshTick += 1;
-  }
-
-  private ctrlHeadline(): string {
-    if (this.ctrlState === CTRL_CONNECTED) {
-      return '已连接';
-    }
-    if (this.ctrlState === CTRL_CONNECTING) {
-      return '连接中…';
-    }
-    if (this.ctrlState === CTRL_ERROR) {
-      return '连接异常';
-    }
-    return this.paired ? '未连接' : '未绑定设备';
-  }
-
-  private ctrlSubText(): string {
-    if (this.ctrlState === CTRL_CONNECTED) {
-      return this.durationSec > 0
-        ? ('隧道在线 · 已连接 ' + this.sessionDurationText()) : '隧道在线';
-    }
-    if (this.ctrlState === CTRL_CONNECTING) {
-      return '正在建立隧道连接，最长等待 15 秒…';
-    }
-    if (this.ctrlState === CTRL_ERROR) {
-      const base: string = this.ctrlMessage.length > 0 ? this.ctrlMessage : '连接失败';
-      return this.ctrlRetryIn > 0 ? (base + ' · ' + this.ctrlRetryIn + ' 秒后自动重试') : base;
-    }
-    return this.paired ? '点击下方按钮建立隧道连接' : '请先点击右上角扫码图标完成设备绑定';
   }
 
   /* ---------------------------------------------------------------- Gate 13D：CF 监控 */
@@ -874,51 +722,6 @@ export struct ConnectTab {
     return '电信 ' + f(s.ct) + ' · 联通 ' + f(s.cu) + ' · 移动 ' + f(s.cm) + ' · BGP ' + f(s.bd);
   }
 
-  /** Gate 10D：顶部任务状态条每秒刷新（与 Web task-countdown.js 同口径）。 */
-  private startCountdown(): void {
-    // Gate 24：仅在有任务条且存在 wake_at 倒计时时运行 1s ticker（空闲 0 定时器）
-    const need: boolean = this.taskStripBase.length > 0 && this.metrics.wake_at > 0;
-    if (need && AppLifecycle.isForeground()) {
-      if (this.countdownTimer < 0) {
-        this.countdownTimer = setInterval(() => {
-          this.paintTaskStrip();
-        }, 1000);
-      }
-    } else {
-      this.stopCountdown();
-    }
-  }
-
-  private stopCountdown(): void {
-    if (this.countdownTimer >= 0) {
-      clearInterval(this.countdownTimer);
-      this.countdownTimer = -1;
-    }
-  }
-
-  /** 顶部任务状态条：resume_waiting 优先，其次 current_action；wake_at 驱动倒计时。 */
-  private updateTaskStrip(): void {
-    const m: Metrics = this.metrics;
-    if (m.resume_waiting) {
-      this.taskStripBase = '等待隧道恢复后自动续种…';
-      this.taskStripWarn = true;
-    } else {
-      const action: string = m.current_action.length > 0 ? m.current_action : '空闲';
-      this.taskStripWarn = false;
-      this.taskStripBase = action === '空闲' ? '' : action;
-    }
-    this.startCountdown();
-    this.paintTaskStrip();
-  }
-
-  private paintTaskStrip(): void {
-    if (this.taskStripBase.length === 0) {
-      this.taskStripText = '';
-      return;
-    }
-    this.taskStripText = formatTaskCountdown(this.taskStripBase, this.metrics.wake_at);
-  }
-
   private stopPolling(): void {
     if (this.timer >= 0) {
       clearInterval(this.timer);
@@ -1185,7 +988,6 @@ export struct ConnectTab {
       this.runtime.serverOnline = true;
     }
     this.applyServerMetrics(shared);
-    this.updateTaskStrip();
   }
 
   private async tick(): Promise<void> {
@@ -1196,7 +998,6 @@ export struct ConnectTab {
       this.applySharedMetrics();
       // 仅前台轮询时按增量上报在线秒数与下行字节（切后台 stopPolling 即停止）
       await this.reportDelta();
-      this.refreshCtrlState();
       if (this.fastRetries > 0) {
         if (this.serverOnline) {
           this.fastRetries = 0;
@@ -1265,7 +1066,6 @@ export struct ConnectTab {
     this.serverOnline = this.runtime.serverOnline;
     this.keepAliveActive = this.runtime.keepAlive === KeepAliveState.ACTIVE;
     this.keepAliveError = this.runtime.keepAliveDetail;
-    this.refreshCtrlState();
     this.refreshTick += 1;
   }
 
@@ -1281,7 +1081,6 @@ export struct ConnectTab {
         this.runtime.serverOnline = true;
       }
       this.applyServerMetrics(m);
-      this.updateTaskStrip();
     } catch (error) {
       // Gate 13D：系统维护 / 账号封禁 → 停止本页轮询，交由 Index 门禁卡片统一展示
       const text: string = (error as Error).message;
@@ -1298,7 +1097,6 @@ export struct ConnectTab {
   private onGateHit(): void {
     this.stopPolling();
     this.stopMonitor();
-    this.stopCountdown();
     this.stopCf();
     this.refreshTick += 1;
   }
@@ -1324,7 +1122,6 @@ export struct ConnectTab {
     }
     this.kickedNotified = true;
     this.stopPolling();
-    this.stopCountdown();
     TunnelWatchdog.onDetectedRevoke(code);
     this.runtime.bound = false;
     this.runtime.localPhase = TunnelPhase.STOPPED;
@@ -1333,7 +1130,6 @@ export struct ConnectTab {
     this.paired = false;
     this.phase = TunnelPhase.STOPPED;
     this.serverOnline = false;
-    this.detail = TunnelWatchdog.revokeMessage(code);
     this.onBoundChange(false);
   }
 
@@ -1503,76 +1299,6 @@ export struct ConnectTab {
     this.stepError = '[' + step + '] ' + Redactor.clean(error.message);
   }
 
-  private async stopTunnel(): Promise<void> {
-    this.busy = true;
-    TunnelBridge.stop();
-    await KeepAlive.stop(this.ctx());
-    // Gate 10D：仅用户手动关闭隧道才把 desired_tunnel_on 置 false
-    await TunnelWatchdog.onManualStop();
-    this.phase = TunnelPhase.STOPPED;
-    this.runtime.localPhase = TunnelPhase.STOPPED;
-    this.runtime.serverOnline = false;
-    this.runtime.keepAlive = KeepAliveState.OFF;
-    this.runtime.keepAliveDetail = '';
-    this.serverOnline = false;
-    this.keepAliveActive = false;
-    this.detail = '隧道已停止';
-    // 本次连接计数复位（累计值保留，来自服务端持久化）
-    this.connectedSince = 0;
-    this.durationSec = 0;
-    this.downTotal = 0;
-    this.reportedDown = 0;
-    this.reportedOnlineSec = 0;
-    this.lastSampleAt = 0;
-    this.recomputeTotals();
-    this.startPolling();
-    this.busy = false;
-  }
-
-  /** 右上角电源图标：运行中先弹原生确认框；未启动时一键启动。 */
-  private onPowerTap(): void {
-    if (this.busy) {
-      return;
-    }
-    if (this.phase === TunnelPhase.RUNNING || this.phase === TunnelPhase.STARTING) {
-      AlertDialog.show({
-        title: '断开隧道',
-        message: '将会断开隧道与服务端的连接，确认断开吗？',
-        autoCancel: true,
-        alignment: DialogAlignment.Center,
-        primaryButton: {
-          value: '取消',
-          fontColor: Color2.labelSecondary,
-          action: () => {},
-        },
-        secondaryButton: {
-          value: '确认断开',
-          fontColor: Color2.danger,
-          action: () => {
-            this.stopTunnel();
-          },
-        },
-      });
-    } else {
-      this.startTunnel();
-    }
-  }
-
-  /** Gate 10H：手动点击「刷新配置」→ 向服务端拉取明文隧道参数并重启隧道。 */
-  private async refreshTunnelConfig(): Promise<void> {
-    this.busy = true;
-    this.stepError = '';
-    const healed: boolean = await TunnelWatchdog.healTunnelParams();
-    this.tunnelReady = healed;
-    this.busy = false;
-    if (!healed) {
-      this.stepError = '刷新隧道配置失败，请重新扫码绑定';
-      return;
-    }
-    this.detail = '隧道配置已刷新';
-    await this.startTunnel();
-  }
-
   private async bindFromTicket(ticket: string): Promise<void> {
     // Gate 8C 热修（0.2.5）：发起 claim 前先停止旧轮询并推进鉴权世代，
     // 扫码前已发出的 metrics/poll/ping 稍后返回 401 KICKED_OUT 时会被 ApiClient
@@ -1583,7 +1309,6 @@ export struct ConnectTab {
     ChatService.stop();
     this.api.beginRebind();
     this.kickedNotified = false;
-    this.detail = '正在兑换配对凭据…';
     try {
       const result = await this.api.claim(ticket);
       await Credential.save(result.device_token, result.tunnel);
@@ -1602,7 +1327,7 @@ export struct ConnectTab {
       this.serverOnline = false;
       this.applyRuntime();
       this.onBoundChange(true);
-      this.detail = '绑定成功';
+      promptAction.showToast({ message: '绑定成功', duration: 1600, bottom: '18vp' });
       await this.refreshMetrics();
       await this.startTunnel();
       // startTunnel 内部已写全局态；这里再投影一次并强制刷新，确保三栏与主卡片一致
@@ -1616,7 +1341,10 @@ export struct ConnectTab {
       // Gate 16C：绑定成功立即通知种植页拉取服务端最新种植参数（换绑不丢循环作物/开关）
       AppStorage.setOrCreate('sfa_farm_sync_ts', Date.now());
     } catch (error) {
-      this.detail = '绑定失败：' + Redactor.clean((error as Error).message);
+      promptAction.showToast({
+        message: '绑定失败：' + Redactor.clean((error as Error).message),
+        duration: 3000, bottom: '18vp',
+      });
       if (this.paired) {
         // claim 失败时旧凭据仍有效：从加密存储恢复内存 token 后恢复轮询
         const token: string | null = await Credential.token();
@@ -1644,7 +1372,7 @@ export struct ConnectTab {
         await this.bindFromTicket(result.originalValue);
       }
     } catch (error) {
-      this.detail = '扫码已取消';
+      // 扫码取消：静默返回
     }
   }
 
@@ -1772,13 +1500,9 @@ export struct ConnectTab {
     return this.hmsText(this.totalOnlineSec);
   }
 
-  private tunnelRunning(): boolean {
-    return this.phase === TunnelPhase.RUNNING || this.phase === TunnelPhase.STARTING;
-  }
-
   build() {
     Column() {
-      // 顶栏：不放大标题，右侧扫码 → 设置 → 电源（开机/关机）
+      // 顶栏：不放大标题，右侧扫码 → 主题 → 设置 → ⏻（Gate 24B 改绑自动种植启停总开关）
       // Gate 10D：已绑定后隐藏扫码图标，防止误触覆盖凭证；未绑定（首次/解绑/吊销）自动重新显示
       Row() {
         Blank()
@@ -1822,14 +1546,15 @@ export struct ConnectTab {
             AppIcon({
               kind: 'power',
               iconSize: 19,
-              color: this.tunnelRunning() ? Color2.danger : Color2.accent,
+              color: this.plantIconColor(),
             })
           }
           .width(36)
           .height(36)
-          .backgroundColor(this.tunnelRunning() ? Color2.dangerSoft : Color2.accentSoft)
-          .enabled(!this.busy)
-          .onClick(() => { this.onPowerTap(); })
+          .backgroundColor(this.plantIconBg())
+          .enabled(!this.plantBusy)
+          .accessibilityText(this.plantIconTip())
+          .onClick(() => { this.onPlantPowerTap(); })
         }
       }
       .width('100%')
@@ -1837,114 +1562,8 @@ export struct ConnectTab {
 
       Scroll() {
         Column({ space: Space.x3 }) {
-          // Gate 24：连接主控四态按钮（未连接 / 连接中 / 已连接 / 异常-重连中）
-          Column({ space: Space.x3 }) {
-            Row({ space: Space.x2 }) {
-              Circle()
-                .width(8)
-                .height(8)
-                .fill(this.ctrlState === CTRL_CONNECTED ? Color2.ok
-                  : (this.ctrlState === CTRL_ERROR ? Color2.danger
-                    : (this.ctrlState === CTRL_CONNECTING ? Color2.accent : Color2.labelTertiary)))
-              Text(this.ctrlHeadline())
-                .fontSize(Type.body)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Color2.label)
-                .layoutWeight(1)
-            }
-            .width('100%')
-
-            Text(this.ctrlSubText())
-              .fontSize(Type.micro)
-              .fontColor(this.ctrlState === CTRL_ERROR ? Color2.danger : Color2.labelTertiary)
-              .width('100%')
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-            if (this.ctrlState === CTRL_IDLE) {
-              Button({ type: ButtonType.Capsule }) {
-                Text('立即连接')
-                  .fontSize(Type.body)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-              }
-              .width('100%')
-              .height(48)
-              .backgroundColor(Color2.accentFill)
-              .accessibilityText('立即连接隧道')
-              .onClick(() => { this.attemptConnect(); })
-            } else if (this.ctrlState === CTRL_CONNECTING) {
-              Row({ space: Space.x2 }) {
-                LoadingProgress()
-                  .width(18)
-                  .height(18)
-                  .color(Color2.accent)
-                Text('连接中…')
-                  .fontSize(Type.body)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.labelSecondary)
-              }
-              .width('100%')
-              .height(48)
-              .justifyContent(FlexAlign.Center)
-              .borderRadius(Radius.pill)
-              .backgroundColor(Color2.raised)
-              .enabled(false)
-              .accessibilityText('连接中，请稍候')
-            } else if (this.ctrlState === CTRL_CONNECTED) {
-              Button({ type: ButtonType.Capsule }) {
-                Text('断开连接')
-                  .fontSize(Type.body)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Color2.danger)
-              }
-              .width('100%')
-              .height(48)
-              .backgroundColor(Color2.dangerSoft)
-              .accessibilityText('断开隧道连接')
-              .onClick(() => { this.onCtrlDisconnect(); })
-            } else {
-              Button({ type: ButtonType.Capsule }) {
-                Text('立即重试')
-                  .fontSize(Type.body)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-              }
-              .width('100%')
-              .height(48)
-              .backgroundColor(Color2.accentFill)
-              .accessibilityText('立即重试连接')
-              .onClick(() => { this.attemptConnect(); })
-            }
-          }
-          .width('100%')
-          .padding(Space.x4)
-          .borderRadius(Radius.card)
-          .backgroundColor(Color2.surface)
-          .border({ width: 1, color: Color2.hairline })
-
-          // Gate 10D：顶部任务状态条（与 Web 状态页 task-strip 对齐）
-          // resume_waiting 时显示「等待隧道恢复后自动续种…」，wake_at 每秒倒计时刷新
-          if (this.taskStripText.length > 0) {
-            Row({ space: Space.x2 }) {
-              Circle()
-                .width(7)
-                .height(7)
-                .fill(this.taskStripWarn ? Color2.warn : Color2.accent)
-              Text(this.taskStripText)
-                .fontSize(Type.caption)
-                .fontColor(this.taskStripWarn ? Color2.warn : Color2.accent)
-                .layoutWeight(1)
-                .fontFeature('"tnum" on')
-            }
-            .width('100%')
-            .padding(Space.x3)
-            .borderRadius(Radius.field)
-            .backgroundColor(this.taskStripWarn ? Color2.dangerSoft : Color2.accentSoft)
-            .border({ width: 1, color: Color2.hairline })
-          }
-
-          // 状态卡：surface + hairline，无渐变
+          // 状态卡（Gate 24B：页面直接从「连接正常（保活）」状态卡起承接实时监测）：
+          // surface + hairline，无渐变
           Column({ space: Space.x3 }) {
             Row({ space: Space.x2 }) {
               Circle()
@@ -2397,56 +2016,6 @@ export struct ConnectTab {
           .borderRadius(Radius.card)
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
-
-          if (this.busy) {
-            Row({ space: Space.x2 }) {
-              LoadingProgress().width(14).height(14).color(Color2.accent)
-              Text(this.phase === TunnelPhase.RUNNING ? '正在停止…' : '正在启动…')
-                .fontSize(Type.caption).fontColor(Color2.labelSecondary)
-            }
-            .width('100%')
-          } else if (!this.tunnelRunning()) {
-            Text(this.paired
-              ? '也可点击右上角电源图标快速启停隧道'
-              : '点右上角扫码图标完成设备绑定')
-              .fontSize(Type.micro)
-              .fontColor(Color2.labelTertiary)
-              .width('100%')
-          }
-
-          if (this.stepError.length > 0) {
-            Row({ space: Space.x2 }) {
-              Text(this.stepError)
-                .fontSize(Type.caption)
-                .fontColor(Color2.danger)
-                .layoutWeight(1)
-              // Gate 10H：无隧道参数时提供「刷新配置」与「重新扫码」快捷入口
-              if (!this.tunnelReady) {
-                Text('刷新配置')
-                  .fontSize(Type.caption)
-                  .fontColor(Color2.accent)
-                  .onClick(() => { this.refreshTunnelConfig(); })
-                Text('重新扫码')
-                  .fontSize(Type.caption)
-                  .fontColor(Color2.accent)
-                  .onClick(() => { this.scan(); })
-              } else {
-                Text('查看诊断')
-                  .fontSize(Type.caption)
-                  .fontColor(Color2.accent)
-                  .onClick(() => { this.onOpenSettings(); })
-              }
-            }
-            .width('100%')
-            .padding(Space.x3)
-            .borderRadius(Radius.field)
-            .backgroundColor(Color2.dangerSoft)
-          } else if (this.detail.length > 0) {
-            Text(this.detail)
-              .fontSize(Type.caption)
-              .fontColor(Color2.labelSecondary)
-              .width('100%')
-          }
 
           if (this.keepAliveError.length > 0) {
             Text('后台保活异常：' + this.keepAliveError)

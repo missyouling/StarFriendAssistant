@@ -644,7 +644,7 @@ struct Index {
           if (!this.chatDetailOpen()) {
             Row() {
               this.TabItem(this.TAB_CONNECT, 'link', '连接')
-              this.TabItem(this.TAB_FARM, 'play', '种植')
+              this.TabItem(this.TAB_FARM, 'sprout', '种植')
               this.TabItem(this.TAB_CHAT, 'chat', '聊天')
               this.TabItem(this.TAB_LOGS, 'logs', '日志')
             }

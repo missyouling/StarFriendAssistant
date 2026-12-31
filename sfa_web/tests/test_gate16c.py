@@ -502,8 +502,8 @@ def test_upgrade_tconn_transient_failure_retries_and_harmony_v025_static(monkeyp
 
     # 鸿蒙 v0.2.25 / 1000029 与升级体验静态约束
     app_json = json.loads((HARMONY / "AppScope" / "app.json5").read_text(encoding="utf-8"))
-    assert app_json["app"]["versionName"] == "0.2.30"
-    assert app_json["app"]["versionCode"] == 1000031
+    assert app_json["app"]["versionName"] == "0.2.31"
+    assert app_json["app"]["versionCode"] == 1000032
     connect_ets = _text(ETS / "view" / "ConnectTab.ets")
     assert "private upgradeBannerVisible(): boolean" in connect_ets
     assert "bundleManager.getBundleInfoForSelfSync" in connect_ets

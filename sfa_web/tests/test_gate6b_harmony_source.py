@@ -42,10 +42,16 @@ def test_keepalive_audio_and_location_modes():
 
 # ---------------------------------------------------------------- Tab 导航
 def test_index_has_four_tabs_connect_farm_chat_logs():
-    # Gate 24 / v0.2.30：底部导航固定 4 Tab 连接 / 种植 / 聊天 / 日志（采集等重型模块移交 Web）
+    # Gate 24 / v0.2.31：底部导航固定 4 Tab 连接 / 种植 / 聊天 / 日志（采集等重型模块移交 Web）
     src = _text(ETS / "pages" / "Index.ets")
     assert "this.TabItem(this.TAB_CONNECT, 'link', '连接')" in src
-    assert "this.TabItem(this.TAB_FARM, 'play', '种植')" in src
+    # Gate 24B：种植 Tab 换为 SF Symbols 线性嫩芽图标（sprout）
+    assert "this.TabItem(this.TAB_FARM, 'sprout', '种植')" in src
+    assert "this.TabItem(this.TAB_FARM, 'play', '种植')" not in src
+    icons = _text(ETS / "view" / "Icons.ets")
+    assert "if (this.kind === 'sprout')" in icons
+    sprout = _text(MEDIA / "ic_sprout.svg")
+    assert "fill=" in sprout and "stroke=" not in sprout
     assert "this.TabItem(this.TAB_CHAT, 'chat', '聊天')" in src
     assert "this.TabItem(this.TAB_LOGS, 'logs', '日志')" in src
     assert "'功能'" not in src
@@ -60,9 +66,15 @@ def test_collect_tab_removed_from_app_after_gate24():
     # Gate 24：App 端彻底移除原生采集工作台（由 Web /app/collect 承载）
     assert not (ETS / "view" / "CollectTab.ets").exists()
     api = _text(ETS / "service" / "ApiClient.ets")
-    assert "/api/v1/collect/" not in api
+    for gone in ("/api/v1/collect/status", "/api/v1/collect/start",
+                 "/api/v1/collect/stop", "/api/v1/collect/logs"):
+        assert gone not in api, f"ApiClient 不应保留采集工作台接口 {gone}"
+    # Gate 24B：仅保留自动好友采集开关（与 Web /app/collect 同接口）与策略/订单配置保存
+    assert "/api/v1/collect/config" in api
+    assert "/api/v1/twin/policy" in api
     models = _text(ETS / "model" / "Models.ets")
     assert "export class CollectStatusResponse" not in models
+    assert "export class CollectLogsResponse" not in models
 
 
 def test_collect_icon_is_pure_fill():
@@ -104,13 +116,15 @@ def test_connect_three_metric_labels_and_business_status():
     assert "Text('并行')" not in src
 
 
-def test_connect_monitor_after_metrics_and_task_status_above_hero():
+def test_connect_monitor_after_status_card_without_task_strip():
     src = _text(ETS / "view" / "ConnectTab.ets")
-    i_strip = src.index("this.taskStripText")
+    # Gate 24B：移除顶部主控大卡片与任务状态横幅，页面直接从「连接正常（保活）」状态卡起
+    assert "taskStrip" not in src and "ctrlState" not in src
+    assert "立即连接" not in src and "断开连接" not in src
+    i_status = src.index("this.headline()")
     i_metrics = src.index("Text('在线人数')")
     i_monitor = src.index("Text('实时监测')")
-    # Gate 10D：任务状态条移至最顶部（对齐 Web status.html 的 task-strip），指标卡在监测面板之前
-    assert i_strip < i_metrics < i_monitor
+    assert i_status < i_metrics < i_monitor
 
 
 def test_connect_monitor_has_server_curves_and_kpis():

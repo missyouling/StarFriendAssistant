@@ -273,6 +273,21 @@
   - TunnelWatchdog 退避阶梯 5→15→30→60 调整为 3→6→12→30→60；网络恢复即时重连保持不变。
 - **构建与发版门禁**：构建前 `bash sfa_harmony/native/build_frpcbridge.sh`（已验证预编译库 SHA256 `c34986df…`），VM `hvigorw --mode module -p product=default -p buildMode=release assembleHap --no-daemon` Release 构建 → `hap-sign-tool` 签名 → `bash sfa_harmony/scripts/verify_frpcbridge_elf.sh <signed.hap>`（NEEDED 含 `libace_napi.z.so` + `libc.so`、`FLAGS_1 NODELETE`、零 PT_TLS/TLS 重定位、AArch64 DYN）；签名 HAP 与 SHA256 随 GitHub Release v0.2.30 发布，**不自动强制推送设备升级**。
 
+### 4.8 Gate 24B · 自动建连隧道 + ⏻ 电源键控种植 + 种植 Tab 简化控制（v0.2.31 / 1000032）
+
+> 本节为 **v0.2.31 (1000032)** 起的 App 最新交互；4.7 描述的 4 态主控卡片/任务横幅已在本版移除。
+
+- **连接 Tab 瘦身 + 自动建连**：移除顶部「已连接 / 断开连接」主控大卡片与蓝色「已熄屏，约 XX 后自动唤醒收获」任务横幅，页面直接从「连接正常（保活）」状态卡起承接实时监测。隧道改为**随 App 启动自动建立并持续维持**（冷启动 / 进程恢复 / 断网恢复均自动拉起，`desired_tunnel_on` 恒开 + 看门狗指数退避 3→6→12→30→60 秒重连），界面不再提供手动开关隧道按钮（仅解绑/吊销会停止）。
+- **右上角 ⏻ 改绑自动种植启停总开关**：点击直接启动/停止服务端自动种植（与 Web `/app/farm` 相同启停 API），带防连点禁用态与轻提示；图标 4 态联动：运行中亮绿、启动/停止中主色过渡、已停止柔和中性、异常警示红，与种植 Tab 及 Web 端双向实时同步。
+- **底栏「种植」图标**：三角形播放图标（`▷`）替换为 SF Symbols 风格线性**嫩芽**图标（`ic_sprout.svg`，1.8 线宽/圆角端点/纯填充路径，`fillColor` 统一着色，未选中灰 / 选中强调色与其余 3 个 Tab 完全一致）。
+- **种植 Tab 简化控制区（双端实时同步）**：
+  - **核心状态概览**：运行状态、生效策略与循环作物、下次唤醒倒计时、今日收获/播种、花园订单摘要（全部内联直写，实时刷新）；
+  - **种植策略切换**：极速冲级 / 昼夜分时 / 长效省电 / 单作物循环 一键切换（`PUT /api/v1/twin/policy`，与 Web 同源持久化）；单作物循环时展示**已解锁花种**胶囊列表（`/api/v1/farm/schema` 的 `unlocked` 标记过滤），点选即保存（`PUT /api/v1/config/farm` 局部字段 `crop/minutes`，字段级合并不覆盖其他参数）；
+  - **快捷开关**：`自动提交花园订单`（`order_auto_submit` 局部补丁）、`自动好友采集`（`PATCH /api/v1/collect/config`）+ 一行只读摘要（采集时段 + 今日配额 `X / 200`）；
+  - **边界**：不放入 24 格数字孪生画板、花式种植编辑、18 种保底明细大表、底层滑速/网格参数；底部仅保留一行克制引导。
+- **服务端只读兼容字段**：`/api/v1/metrics` 追加 `farm_policy_mode / order_auto_submit / collect_enabled / collect_schedule_label / collect_window / collect_quota_used / collect_quota_cap`；`/api/v1/farm/schema` 作物项追加 `unlocked` 布尔标记（旧客户端忽略）。
+- **构建与发布**：`versionName 0.2.31 / versionCode 1000032`；签名 HAP 过 `verify_frpcbridge_elf.sh` ELF 硬闸门后发布 GitHub Release **v0.2.31**，并同步更新 VPS 版本库（`/app/status` 服务端最新包 = `v0.2.31 (1000032)`，与手机当前版本严格一致）；不强制推送设备升级。
+
 ---
 
 ## 五、常见问题入口

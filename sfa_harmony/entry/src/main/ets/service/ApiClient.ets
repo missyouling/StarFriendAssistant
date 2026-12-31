@@ -3,7 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Redactor } from '../common/Redactor';
 import { Credential } from './Credential';
 import {
-  CfPayload, ClaimResult, EventPollResponse, FarmConfig, FarmSchema,
+  CfPayload, ClaimResult, CropChoice, EventPollResponse, FarmConfig, FarmPatchOptions, FarmSchema,
   LinkStatus, LogsResponse, Metrics, ModuleConfig, ModuleConfigResponse, PingBody,
   ResetTokenResponse, TaskResponse, TunnelParams, UpgradePushResponse, UserSettingsView,
 } from '../model/Models';
@@ -344,7 +344,19 @@ export class ApiClient {
   async farmSchema(): Promise<FarmSchema> {
     const text: string = await this.request('/api/v1/farm/schema', http.RequestMethod.GET);
     const parsed: FarmSchema = JSON.parse(text) as FarmSchema;
-    return parsed;
+    const safe: FarmSchema = new FarmSchema();
+    const crops = parsed.crops === undefined || parsed.crops === null ? [] : parsed.crops;
+    for (const item of crops) {
+      const choice: CropChoice = new CropChoice();
+      choice.name = item.name === undefined || item.name === null ? '' : String(item.name);
+      choice.minutes = Number(item.minutes || 0);
+      choice.template = item.template === undefined || item.template === null ? '' : String(item.template);
+      choice.crop_code = item.crop_code === undefined || item.crop_code === null ? '' : String(item.crop_code);
+      choice.unlocked = item.unlocked === true;
+      safe.crops.push(choice);
+    }
+    safe.custom = parsed.custom === undefined || parsed.custom === null ? '自定义作物' : String(parsed.custom);
+    return safe;
   }
 
   /** 读模块配置。 */
@@ -406,6 +418,32 @@ export class ApiClient {
     const parsed: ModuleConfigResponse = JSON.parse(text) as ModuleConfigResponse;
     return parsed.config;
   }
+
+  /** Gate 24B：切换种植策略（与 Web /app/farm 同一接口 PUT /api/v1/twin/policy）。 */
+  async updatePolicyMode(mode: string): Promise<void> {
+    const body: string = JSON.stringify({ mode: mode });
+    await this.request('/api/v1/twin/policy', http.RequestMethod.PUT, body);
+  }
+
+  /** Gate 24B：farm 模块局部字段保存（服务端字段级合并，不覆盖其他种植参数）。 */
+  async patchFarmFields(options: FarmPatchOptions): Promise<ModuleConfig> {
+    const body: string = JSON.stringify({
+      value: options,
+      source: 'app',
+      client_id: this.clientId,
+    });
+    const text: string = await this.request('/api/v1/config/farm', http.RequestMethod.PUT, body);
+    const parsed: ModuleConfigResponse = JSON.parse(text) as ModuleConfigResponse;
+    return parsed.config;
+  }
+
+  /** Gate 24B：自动好友采集开关（与 Web /app/collect 同一接口 PATCH /api/v1/collect/config）。 */
+  async patchCollectEnabled(enabled: boolean): Promise<void> {
+    const body: string = JSON.stringify({ enabled: enabled });
+    await this.request('/api/v1/collect/config', http.RequestMethod.PATCH, body);
+  }
+
+  /** Gate 24B：单作物循环候选（仅返回 tag=unlocked 的由 FarmTab 过滤使用）。 */
 
   /**
    * 前台长轮询事件（Gate 7B）：有变更立即返回，否则服务端挂起至多 timeout 秒。

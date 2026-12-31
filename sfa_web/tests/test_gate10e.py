@@ -196,8 +196,9 @@ def test_connect_tab_topbar_sun_moon_left_of_settings_and_online_duration():
     i_down = src.index("Text('隧道流量')")
     assert i_online < i_total < i_down
     assert "Text(this.sessionDurationText())" in src
-    # 实时刷新：倒计时与监控定时器驱动，无截断布局约束
-    assert "startCountdown()" in src and "startMonitor()" in src
+    # 实时刷新：监控定时器驱动；Gate 24B 起连接页不再有任务状态倒计时 ticker
+    assert "startMonitor()" in src
+    assert "startCountdown()" not in src
 
 
 def test_icons_registry_and_new_fill_only_svgs():

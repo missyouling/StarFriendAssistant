@@ -1,7 +1,9 @@
 import { promptAction } from '@kit.ArkUI';
 import { Color2, Type, Radius, Space } from '../common/Theme';
 import { Redactor } from '../common/Redactor';
-import { ErrorBody, Metrics } from '../model/Models';
+import {
+  CropChoice, ErrorBody, FarmPatchOptions, FarmSchema, Metrics,
+} from '../model/Models';
 import { ApiClient } from '../service/ApiClient';
 import { Credential } from '../service/Credential';
 import { AppLifecycle } from '../service/AppLifecycle';
@@ -11,19 +13,38 @@ import {
 } from '../service/AppState';
 
 /**
- * Gate 24：种植 Tab 轻量概览（4 Tab 瘦身后的 App 端职责）。
+ * Gate 24B：种植 Tab —— 轻量概览 + 简化版种植控制区（App ↔ Web 双向实时同步）。
  *
- * App 只保留「核心状态概览 + 一键启停主控」：
- *  - 运行状态 / 当前生效策略与作物 / 下次唤醒倒计时 / 今日收获 · 订单简要汇总；
- *  - 复杂策略配置、24 格数字孪生、花式种植画板、18 种作物保底明细、
- *    好友采集与底层高级参数一律由 Web 端 /app/farm 与 /app/collect 承载（底部一行引导提示）。
- * 省电：本页不再自建 metrics 轮询与 events 长轮询，只消费 Index 共享轮询写入 AppState 的快照；
- * 倒计时 ticker 仅在「有任务且存在 wake_at」时运行，退后台立即停止。
+ * App 只保留高频核心控制：
+ *  - 核心状态概览：运行状态 / 生效策略与循环作物 / 下次唤醒倒计时 / 今日收获·播种 / 花园订单；
+ *  - 种植策略切换（极速冲级 / 昼夜分时 / 长效省电 / 单作物循环 + 已解锁花种选择）；
+ *  - 快捷开关：自动提交花园订单（farm.order_auto_submit）、自动好友采集（collect.enabled）
+ *    与好友采集只读摘要（时段 + 今日配额 X/200）；
+ *  - 数字孪生画板 / 保底明细大表 / 底层滑速等重型模块仍由 Web 端 /app/farm · /app/collect 承载。
  *
- * 注意（Gate 24 真机回归）：状态卡 5 行必须内联直写 Row/Text —— ArkUI 按值传参的
- * @Builder 不会随状态变量变化刷新（曾导致生效策略/倒计时停留在切页首帧旧值），
- * 与 Gate 8A「禁止按值传参 Builder」结论一致。
+ * 数据来源：Index 共享轮询写入 AppState 的 metrics 快照（5s，仅本 Tab 激活且前台时运行）；
+ * 写操作全部走与 Web 同一接口（PUT /api/v1/twin/policy、PUT /api/v1/config/farm 字段级合并、
+ * PATCH /api/v1/collect/config），保存后立即 refreshOnce 拉最新快照，双端互不覆盖。
+ *
+ * ArkUI 铁律（Gate 8A / 24 / 24B）：动态文案一律内联直写 Row/Text，严禁使用按值传参的 Builder 渲染动态状态。
  */
+class StrategyOption {
+  mode: string = '';
+  label: string = '';
+
+  constructor(mode: string, label: string) {
+    this.mode = mode;
+    this.label = label;
+  }
+}
+
+const STRATEGY_OPTIONS: StrategyOption[] = [
+  new StrategyOption('fast_leveling', '极速冲级'),
+  new StrategyOption('day_night', '昼夜分时'),
+  new StrategyOption('long_cycle', '长效省电'),
+  new StrategyOption('single_crop', '单作物循环'),
+];
+
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');
 }
@@ -34,10 +55,20 @@ export struct FarmTab {
   @State private running: boolean = false;
   @State private busy: boolean = false;
   @State private countdownText: string = '';
-  /** Gate 24：共享快照版本号（Index 每 5 秒前台轮询写入）触发本页重算；本页零独立轮询。 */
+  /** 简化控制区：策略 / 订单自动提交 / 自动好友采集 / 已解锁花种列表。 */
+  @State private policyMode: string = '';
+  @State private policyBusy: boolean = false;
+  @State private orderAutoOn: boolean = false;
+  @State private orderBusy: boolean = false;
+  @State private collectOn: boolean = false;
+  @State private collectBusy: boolean = false;
+  @State private cropBusy: boolean = false;
+  @State private cropChoices: CropChoice[] = [];
+  @State private cropChoicesLoaded: boolean = false;
+  /** Gate 24B：共享快照版本号（Index 每 5 秒前台轮询写入）触发本页重算；本页零独立轮询。 */
   @StorageProp(KEY_METRICS_REV) @Watch('onMetricsChanged') private metricsRev: number = 0;
   @StorageProp(KEY_TUNNEL_ONLINE) private sharedTunnelOnline: boolean = false;
-  @StorageProp(KEY_TASK_RUNNING) private sharedTaskRunning: boolean = false;
+  @StorageProp(KEY_TASK_RUNNING) @Watch('onSharedRunningChanged') private sharedTaskRunning: boolean = false;
 
   private api: ApiClient = new ApiClient();
   private countdownTimer: number = -1;
@@ -48,6 +79,7 @@ export struct FarmTab {
   private lifecycle: (foreground: boolean) => void = (foreground: boolean) => {
     if (foreground) {
       this.syncFromShared();
+      this.loadCropChoices();
       this.startCountdownIfNeeded();
     } else {
       // 退后台/熄屏：停止倒计时 UI 刷新（任务本身由服务端与隧道保活托管）
@@ -61,6 +93,7 @@ export struct FarmTab {
     AppState.ensureDefaults();
     this.refreshToken();
     this.syncFromShared();
+    this.loadCropChoices();
   }
 
   aboutToDisappear(): void {
@@ -71,6 +104,13 @@ export struct FarmTab {
 
   private onMetricsChanged(): void {
     this.syncFromShared();
+  }
+
+  /** 连接 Tab 顶栏 ⏻ 切换自动种植后立即联动本页运行态徽标/主控按钮。 */
+  private onSharedRunningChanged(): void {
+    if (Date.now() >= this.toggleLockUntil) {
+      this.running = this.sharedTaskRunning;
+    }
   }
 
   private async refreshToken(): Promise<void> {
@@ -89,6 +129,15 @@ export struct FarmTab {
     const latest: Metrics | null = AppState.latestMetrics();
     if (latest !== null) {
       this.metrics = latest;
+      if (!this.policyBusy) {
+        this.policyMode = latest.farm_policy_mode;
+      }
+      if (!this.orderBusy) {
+        this.orderAutoOn = latest.order_auto_submit;
+      }
+      if (!this.collectBusy) {
+        this.collectOn = latest.collect_enabled;
+      }
     }
     if (Date.now() >= this.toggleLockUntil) {
       this.running = this.sharedTaskRunning;
@@ -190,7 +239,7 @@ export struct FarmTab {
     return true;
   }
 
-  /** 一次性拉取最新指标（仅启停动作后调用，不构成周期轮询）。 */
+  /** 一次性拉取最新指标（仅启停/保存动作后调用，不构成周期轮询）。 */
   private async refreshOnce(): Promise<void> {
     try {
       await this.refreshToken();
@@ -201,6 +250,29 @@ export struct FarmTab {
       }
     } catch (error) {
       // 保留上次快照，下一次共享轮询自动校正
+    }
+  }
+
+  /** 拉取已解锁作物列表（单作物循环选择器数据源；失败静默，下次进出本页再试）。 */
+  private async loadCropChoices(): Promise<void> {
+    if (this.cropChoicesLoaded) {
+      return;
+    }
+    try {
+      await this.refreshToken();
+      const schema: FarmSchema = await this.api.farmSchema();
+      const unlocked: CropChoice[] = [];
+      for (const item of schema.crops) {
+        if (item.unlocked) {
+          unlocked.push(item);
+        }
+      }
+      if (this.alive) {
+        this.cropChoices = unlocked;
+        this.cropChoicesLoaded = true;
+      }
+    } catch (error) {
+      // 未绑定/网络异常：保留空列表，下次进入种植 Tab 再试
     }
   }
 
@@ -246,6 +318,119 @@ export struct FarmTab {
     this.busy = false;
   }
 
+  private strategyLabel(mode: string): string {
+    for (const opt of STRATEGY_OPTIONS) {
+      if (opt.mode === mode) {
+        return opt.label;
+      }
+    }
+    return mode;
+  }
+
+  /** 切换种植策略（PUT /api/v1/twin/policy，与 Web /app/farm 同一持久化接口）。 */
+  private async selectStrategy(mode: string): Promise<void> {
+    if (this.policyBusy || this.policyMode === mode) {
+      return;
+    }
+    this.policyBusy = true;
+    const previous: string = this.policyMode;
+    this.policyMode = mode;
+    try {
+      await this.refreshToken();
+      await this.api.updatePolicyMode(mode);
+      promptAction.showToast({ message: '策略已切换为「' + this.strategyLabel(mode) + '」',
+        duration: 1400, bottom: '18vp' });
+      await this.refreshOnce();
+    } catch (error) {
+      this.policyMode = previous;
+      if (!this.handleKickedOut(error)) {
+        const text: string = Redactor.clean((error as Error).message);
+        promptAction.showToast({ message: '策略切换失败：' + this.friendlyError(text),
+          duration: 2000, bottom: '18vp' });
+      }
+      await this.refreshOnce();
+    }
+    this.policyBusy = false;
+  }
+
+  /** 单作物循环：选择目标花种（局部字段补丁仅提交 crop/minutes，不覆盖其他种植参数）。 */
+  private async selectCrop(choice: CropChoice): Promise<void> {
+    if (this.cropBusy || this.metrics.farm_crop === choice.name) {
+      return;
+    }
+    this.cropBusy = true;
+    try {
+      await this.refreshToken();
+      const patch: FarmPatchOptions = new FarmPatchOptions();
+      patch.crop = choice.name;
+      patch.minutes = Math.max(1, Math.round(choice.minutes));
+      await this.api.patchFarmFields(patch);
+      promptAction.showToast({ message: '循环作物已设为「' + choice.name + '」',
+        duration: 1400, bottom: '18vp' });
+      await this.refreshOnce();
+    } catch (error) {
+      if (!this.handleKickedOut(error)) {
+        const text: string = Redactor.clean((error as Error).message);
+        promptAction.showToast({ message: '保存作物失败：' + this.friendlyError(text),
+          duration: 2000, bottom: '18vp' });
+      }
+      await this.refreshOnce();
+    }
+    this.cropBusy = false;
+  }
+
+  /** 自动提交花园订单开关（farm.order_auto_submit，局部补丁字段级合并）。 */
+  private async onOrderAutoChange(next: boolean): Promise<void> {
+    if (this.orderBusy || this.orderAutoOn === next) {
+      return;
+    }
+    this.orderBusy = true;
+    this.orderAutoOn = next;
+    try {
+      await this.refreshToken();
+      const patch: FarmPatchOptions = new FarmPatchOptions();
+      patch.order_auto_submit = next;
+      await this.api.patchFarmFields(patch);
+      promptAction.showToast({ message: next ? '已开启自动提交花园订单' : '已关闭自动提交花园订单',
+        duration: 1400, bottom: '18vp' });
+      await this.refreshOnce();
+    } catch (error) {
+      this.orderAutoOn = !next;
+      if (!this.handleKickedOut(error)) {
+        const text: string = Redactor.clean((error as Error).message);
+        promptAction.showToast({ message: '设置失败：' + this.friendlyError(text),
+          duration: 2000, bottom: '18vp' });
+      }
+      await this.refreshOnce();
+    }
+    this.orderBusy = false;
+  }
+
+  /** 自动好友采集开关（PATCH /api/v1/collect/config，与 Web /app/collect 同一接口）。 */
+  private async onCollectEnabledChange(next: boolean): Promise<void> {
+    if (this.collectBusy || this.collectOn === next) {
+      return;
+    }
+    this.collectBusy = true;
+    this.collectOn = next;
+    try {
+      await this.refreshToken();
+      await this.api.patchCollectEnabled(next);
+      promptAction.showToast({ message: next ? '已开启自动好友采集' : '已关闭自动好友采集',
+        duration: 1400, bottom: '18vp' });
+      await this.refreshOnce();
+    } catch (error) {
+      this.collectOn = !next;
+      if (!this.handleKickedOut(error)) {
+        const text: string = Redactor.clean((error as Error).message);
+        promptAction.showToast({ message: '设置失败：' + this.friendlyError(text),
+          duration: 2000, bottom: '18vp' });
+      }
+      await this.refreshOnce();
+    }
+    this.collectBusy = false;
+  }
+
   private orderSummaryText(): string {
     const slots: number = Number(this.metrics.order_slots || 0);
     if (slots <= 0) {
@@ -260,6 +445,16 @@ export struct FarmTab {
 
   private cropText(): string {
     return this.metrics.farm_crop.length > 0 ? this.metrics.farm_crop : '未设置';
+  }
+
+  private collectSummaryText(): string {
+    const windowText: string = this.metrics.collect_window.length > 0
+      ? this.metrics.collect_window
+      : (this.metrics.collect_schedule_label.length > 0 ? this.metrics.collect_schedule_label : '—');
+    const used: number = Number(this.metrics.collect_quota_used || 0);
+    const cap: number = Number(this.metrics.collect_quota_cap || 0) > 0
+      ? Number(this.metrics.collect_quota_cap) : 200;
+    return '时段 ' + windowText + ' · 今日配额 ' + used + ' / ' + cap;
   }
 
   build() {
@@ -355,9 +550,9 @@ export struct FarmTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 核心状态概览（只读）
+          // 核心状态概览（只读；全部内联直写保证实时刷新）
           Column({ space: 2 }) {
-            Text('当前状态')
+            Text('核心状态概览')
               .fontSize(Type.caption)
               .fontColor(Color2.labelSecondary)
               .width('100%')
@@ -379,7 +574,9 @@ export struct FarmTab {
             }
             .width('100%')
             .padding({ top: 6, bottom: 6 })
+
             Divider().color(Color2.separator)
+
             Row() {
               Text('循环作物')
                 .fontSize(Type.caption)
@@ -396,7 +593,9 @@ export struct FarmTab {
             }
             .width('100%')
             .padding({ top: 6, bottom: 6 })
+
             Divider().color(Color2.separator)
+
             Row() {
               Text('下次唤醒')
                 .fontSize(Type.caption)
@@ -413,7 +612,9 @@ export struct FarmTab {
             }
             .width('100%')
             .padding({ top: 6, bottom: 6 })
+
             Divider().color(Color2.separator)
+
             Row() {
               Text('今日收获 / 播种')
                 .fontSize(Type.caption)
@@ -431,7 +632,9 @@ export struct FarmTab {
             }
             .width('100%')
             .padding({ top: 6, bottom: 6 })
+
             Divider().color(Color2.separator)
+
             Row() {
               Text('花园订单')
                 .fontSize(Type.caption)
@@ -455,8 +658,193 @@ export struct FarmTab {
           .backgroundColor(Color2.surface)
           .border({ width: 1, color: Color2.hairline })
 
-          // 轻量引导：App 只做概览与启停，复杂管理交给 Web（无弹窗打扰）
-          Text('策略配置、数字孪生、好友采集与保底明细请在网页端 /app/farm · /app/collect 管理。')
+          // 简化版种植控制 · 策略切换（与 Web /app/farm 同源持久化）
+          Column({ space: Space.x2 }) {
+            Row() {
+              Text('种植策略')
+                .fontSize(Type.caption)
+                .fontColor(Color2.labelSecondary)
+              Blank()
+              if (this.policyBusy) {
+                LoadingProgress()
+                  .width(14)
+                  .height(14)
+                  .color(Color2.accent)
+              }
+            }
+            .width('100%')
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(STRATEGY_OPTIONS, (opt: StrategyOption) => {
+                Text(opt.label)
+                  .fontSize(Type.caption)
+                  .fontWeight(this.policyMode === opt.mode ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.policyMode === opt.mode ? Color2.accent : Color2.labelSecondary)
+                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                  .borderRadius(Radius.badge)
+                  .backgroundColor(this.policyMode === opt.mode ? Color2.accentSoft : Color2.raised)
+                  .margin({ right: 8, bottom: 8 })
+                  .opacity(this.policyBusy ? 0.55 : 1)
+                  .onClick(() => { this.selectStrategy(opt.mode); })
+              }, (opt: StrategyOption) => opt.mode)
+            }
+            .width('100%')
+
+            Text(this.policyMode === 'single_crop'
+              ? '单作物循环：只种下方选中的一种花（每日按成熟时间循环）。'
+              : (this.policyMode === 'fast_leveling'
+                ? '极速冲级：优先高星高经验作物，集中资源快速升阶。'
+                : (this.policyMode === 'day_night'
+                  ? '昼夜分时：白天种高价值短周期作物，夜间切长周期省电。'
+                  : (this.policyMode === 'long_cycle'
+                    ? '长效省电：只用长周期作物，减少上线次数与电量消耗。'
+                    : '策略由 Web 端自定义配田，App 端仅可切换到预设策略。'))))
+              .fontSize(Type.micro)
+              .fontColor(Color2.labelTertiary)
+              .width('100%')
+              .lineHeight(18)
+
+            if (this.policyMode === 'single_crop') {
+              Divider().color(Color2.separator).margin({ top: 4, bottom: 4 })
+              Row() {
+                Text('循环花种')
+                  .fontSize(Type.caption)
+                  .fontColor(Color2.labelSecondary)
+                Blank()
+                if (this.cropBusy) {
+                  LoadingProgress()
+                    .width(14)
+                    .height(14)
+                    .color(Color2.accent)
+                }
+              }
+              .width('100%')
+
+              if (!this.cropChoicesLoaded) {
+                Text('正在读取已解锁作物…')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+                  .width('100%')
+              } else if (this.cropChoices.length === 0) {
+                Text('暂无已解锁作物，请在网页端 /app/farm 解锁或校准。')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+                  .width('100%')
+              } else {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.cropChoices, (item: CropChoice) => {
+                    Text(item.name)
+                      .fontSize(Type.caption)
+                      .fontWeight(this.metrics.farm_crop === item.name ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.metrics.farm_crop === item.name ? Color2.accent : Color2.labelSecondary)
+                      .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                      .borderRadius(Radius.badge)
+                      .backgroundColor(this.metrics.farm_crop === item.name ? Color2.accentSoft : Color2.raised)
+                      .margin({ right: 8, bottom: 8 })
+                      .opacity(this.cropBusy ? 0.55 : 1)
+                      .onClick(() => { this.selectCrop(item); })
+                  }, (item: CropChoice) => item.crop_code + ':' + item.name)
+                }
+                .width('100%')
+              }
+            }
+          }
+          .width('100%')
+          .padding(Space.x4)
+          .borderRadius(Radius.card)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
+
+          // 简化版种植控制 · 快捷开关（订单自动提交 / 自动好友采集）
+          Column({ space: Space.x2 }) {
+            Text('快捷开关')
+              .fontSize(Type.caption)
+              .fontColor(Color2.labelSecondary)
+              .width('100%')
+
+            Row({ space: Space.x2 }) {
+              Column({ space: 2 }) {
+                Text('自动提交花园订单')
+                  .fontSize(Type.body)
+                  .fontColor(Color2.label)
+                Text('订单气泡出现绿勾时自动提交')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              if (this.orderBusy) {
+                LoadingProgress()
+                  .width(16)
+                  .height(16)
+                  .color(Color2.accent)
+              }
+              Toggle({ type: ToggleType.Switch, isOn: this.orderAutoOn })
+                .selectedColor(Color2.accent)
+                .enabled(!this.orderBusy)
+                .onChange((isOn: boolean) => { this.onOrderAutoChange(isOn); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+
+            Divider().color(Color2.separator)
+
+            Row({ space: Space.x2 }) {
+              Column({ space: 2 }) {
+                Text('自动好友采集')
+                  .fontSize(Type.body)
+                  .fontColor(Color2.label)
+                Text(this.collectSummaryText())
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+                  .fontFeature('"tnum" on')
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              if (this.collectBusy) {
+                LoadingProgress()
+                  .width(16)
+                  .height(16)
+                  .color(Color2.accent)
+              }
+              Toggle({ type: ToggleType.Switch, isOn: this.collectOn })
+                .selectedColor(Color2.accent)
+                .enabled(!this.collectBusy)
+                .onChange((isOn: boolean) => { this.onCollectEnabledChange(isOn); })
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+
+            if (this.collectOn) {
+              Row({ space: Space.x2 }) {
+                Text('模式')
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelTertiary)
+                Blank()
+                Text((this.metrics.collect_schedule_label.length > 0
+                  ? this.metrics.collect_schedule_label : '定时') + ' · ' + this.collectSummaryText())
+                  .fontSize(Type.micro)
+                  .fontColor(Color2.labelSecondary)
+                  .fontFeature('"tnum" on')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .padding({ top: 2 })
+            }
+          }
+          .width('100%')
+          .padding(Space.x4)
+          .borderRadius(Radius.card)
+          .backgroundColor(Color2.surface)
+          .border({ width: 1, color: Color2.hairline })
+
+          // 轻量引导：重型配置与明细留给 Web 端（无弹窗打扰）
+          Text('数字孪生、保底明细与底层参数请在网页端 /app/farm · /app/collect 管理。')
             .fontSize(Type.micro)
             .fontColor(Color2.labelTertiary)
             .lineHeight(18)

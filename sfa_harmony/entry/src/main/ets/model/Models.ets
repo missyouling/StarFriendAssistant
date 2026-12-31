@@ -277,6 +277,14 @@ export class Metrics {
   today_planted: number = 0;
   order_ready: number = 0;
   order_slots: number = 0;
+  /** Gate 24B：策略模式（single_crop/fast_leveling/...）、订单自动提交、好友采集只读摘要。 */
+  farm_policy_mode: string = '';
+  order_auto_submit: boolean = false;
+  collect_enabled: boolean = false;
+  collect_schedule_label: string = '';
+  collect_window: string = '';
+  collect_quota_used: number = 0;
+  collect_quota_cap: number = 0;
 
   /**
    * Gate 10D：队列负载颜色语义（与 Web monitor.js 1:1）。
@@ -387,6 +395,14 @@ export class Metrics {
     out.today_planted = asNumber(raw.today_planted, 0);
     out.order_ready = asNumber(raw.order_ready, 0);
     out.order_slots = asNumber(raw.order_slots, 0);
+    // Gate 24B：简化控制区只读状态
+    out.farm_policy_mode = asString(raw.farm_policy_mode);
+    out.order_auto_submit = asBool(raw.order_auto_submit);
+    out.collect_enabled = asBool(raw.collect_enabled);
+    out.collect_schedule_label = asString(raw.collect_schedule_label);
+    out.collect_window = asString(raw.collect_window);
+    out.collect_quota_used = asNumber(raw.collect_quota_used, 0);
+    out.collect_quota_cap = asNumber(raw.collect_quota_cap, 0);
     return out;
   }
 }
@@ -497,6 +513,16 @@ export class CropChoice {
   name: string = '';
   minutes: number = 0;
   template: string = '';
+  /** Gate 24B：crop_code 与解锁标记（单作物循环选择器只展示 unlocked=true 的花种）。 */
+  crop_code: string = '';
+  unlocked: boolean = false;
+}
+
+/** Gate 24B：farm 模块局部字段补丁（仅序列化非 undefined 字段，避免覆盖其他配置）。 */
+export class FarmPatchOptions {
+  order_auto_submit: boolean | undefined = undefined;
+  crop: string | undefined = undefined;
+  minutes: number | undefined = undefined;
 }
 
 export class FarmSchema {

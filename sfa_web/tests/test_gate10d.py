@@ -93,7 +93,6 @@ def test_link_status_exposes_active_channel(client, helpers):
 def test_watchdog_persists_desired_state_and_backoff():
     src = _text(ETS / "service" / "TunnelWatchdog.ets")
     for token in ("export const DESIRED_TUNNEL_KEY: string = 'desired_tunnel_on';",
-                  "SettingsStore.getBool(DESIRED_TUNNEL_KEY, false)",
                   "SettingsStore.put(DESIRED_TUNNEL_KEY, true)",
                   "SettingsStore.put(DESIRED_TUNNEL_KEY, false)",
                   "export const OFFLINE_THRESHOLD_SECONDS: number = 35;",
@@ -200,7 +199,8 @@ def test_connect_tab_hides_scan_when_bound():
     # 绑定态变化回传 Index；手动启停写 desired
     assert "this.onBoundChange(true);" in src and "this.onBoundChange(false);" in src
     assert "await TunnelWatchdog.onManualStart();" in src
-    assert "await TunnelWatchdog.onManualStop();" in src
+    # Gate 24B：页面不再提供手动关闭隧道入口（隧道随启动自动建立并维持）
+    assert "await TunnelWatchdog.onManualStop();" not in src
     assert "if (status.channel === 'frp') {" in src
     # 顶号/解绑统一交给看门狗，不再重复弹窗
     assert "TunnelWatchdog.onDetectedRevoke(code);" in src
@@ -211,12 +211,11 @@ def test_connect_tab_metrics_aligned_with_web():
     src = _text(ETS / "view" / "ConnectTab.ets")
     for token in ("this.activeTasksText()", "this.queueColor()",
                   "this.metrics.queueSubText()", "this.sessionDownText()",
-                  "this.metrics.active_tasks + ' / ' + this.metrics.max_parallel_tasks",
-                  "this.metrics.session_down_bytes",
-                  "this.taskStripText", "等待隧道恢复后自动续种…",
-                  "formatTaskCountdown", "startCountdown()", "stopCountdown()",
-                  "private updateTaskStrip(): void"):
+                  "this.metrics.session_down_bytes"):
         assert token in src, f"ConnectTab 缺少 {token}"
+    # Gate 24B：任务状态条/倒计时已移除（倒计时只在种植 Tab 保留），连接页不再有按秒 ticker
+    for gone in ("taskStrip", "this.ctrlState", "立即连接", "断开连接", "尝试重连"):
+        assert gone not in src, f"ConnectTab 仍残留旧主控/横幅 {gone}"
     # 旧版「水位限流」文案彻底清除
     for gone in ("水位", "限流", "WatermarkScheduler"):
         assert gone not in src, f"ConnectTab 仍残留旧版文案 {gone}"

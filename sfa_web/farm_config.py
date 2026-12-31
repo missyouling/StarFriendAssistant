@@ -65,15 +65,17 @@ def all_crop_choices() -> list[dict[str, Any]]:
     preset_templates = {name: preset[1] for name, preset in crops_mod.PRESETS.items()}
     # Gate 22A-v2：好友采集手动目标清单需要 crop_code，按作物名从 crop_catalog 补齐
     code_by_name: dict[str, str] = {}
+    unlocked_by_name: dict[str, bool] = {}
     try:
         from . import db as _db
 
-        code_by_name = {
-            str(row.get("name") or ""): str(row.get("crop_code") or "")
-            for row in _db.q("SELECT crop_code, name FROM crop_catalog")
-        }
+        for row in _db.q("SELECT crop_code, name, is_unlocked FROM crop_catalog"):
+            name_key = str(row.get("name") or "")
+            code_by_name[name_key] = str(row.get("crop_code") or "")
+            unlocked_by_name[name_key] = bool(int(row.get("is_unlocked") or 0))
     except Exception:  # noqa: BLE001 - 未初始化 DB 时保持空映射
         code_by_name = {}
+        unlocked_by_name = {}
     out: list[dict[str, Any]] = []
     for item in items:
         name = str(item.get("name") or "").strip()
@@ -86,6 +88,8 @@ def all_crop_choices() -> list[dict[str, Any]]:
             "source": str(item.get("source") or "builtin"),
             "sample_id": item.get("sample_id"),
             "crop_code": code_by_name.get(name, ""),
+            # Gate 24B：App 单作物循环选择器据此只展示「已解锁」作物
+            "unlocked": bool(unlocked_by_name.get(name, False)),
         }
         # Gate 18D-Hotfix 兼容：样本字典新增的作物（非 13 预设）标 extra
         if name not in preset_templates:

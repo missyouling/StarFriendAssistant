@@ -141,18 +141,24 @@ export class TunnelWatchdog {
     return '设备已解绑或已切换至其他通道，请重新扫码绑定';
   }
 
-  /** 读取持久化的期望状态并启动看门狗；若期望在线且已绑定则自动拉起。 */
+  /**
+   * Gate 24B：隧道随 App 启动自动连接（desired_tunnel_on 默认恒开）。
+   *
+   * 冷启动 / 进程恢复 / 断网恢复后，只要本机仍处于已绑定态即自动拉起隧道并交给看门狗
+   * 指数退避维持；界面不再提供手动开关隧道入口（仅解绑/吊销才会清凭据停止）。
+   */
   static async ensureStarted(): Promise<void> {
-    TunnelWatchdog.desiredOn = SettingsStore.getBool(DESIRED_TUNNEL_KEY, false);
-    TunnelWatchdog.started = true;
-    TunnelWatchdog.ensureTimer();
-    if (!TunnelWatchdog.desiredOn) {
-      return;
-    }
     const paired: boolean = await Credential.paired();
     if (!paired) {
+      TunnelWatchdog.desiredOn = false;
+      TunnelWatchdog.started = true;
+      TunnelWatchdog.ensureTimer();
       return;
     }
+    TunnelWatchdog.desiredOn = true;
+    await SettingsStore.put(DESIRED_TUNNEL_KEY, true);
+    TunnelWatchdog.started = true;
+    TunnelWatchdog.ensureTimer();
     if (TunnelBridge.status().phase === TunnelPhase.RUNNING) {
       return;
     }

@@ -28,12 +28,17 @@ def test_connect_tab_metrics_read_state_directly():
     assert "business_active || this.metrics.farm_enabled" in src
 
 
-def test_connect_tab_power_icon_and_confirm_dialog():
+def test_connect_tab_power_icon_binds_plant_toggle_after_gate24b():
     src = _text(ETS / "view" / "ConnectTab.ets")
     assert "kind: 'power'" in src
-    assert "AlertDialog.show" in src
-    assert "将会断开隧道与服务端的连接，确认断开吗？" in src
-    # 取消页面底部「停止隧道」大按钮
+    # Gate 24B：⏻ 改绑自动种植启停总开关（见 onPlantPowerTap）；隧道随 App 启动自动建立，
+    # 页面不再保留手动断开/连接隧道按钮与确认弹窗
+    assert "this.onPlantPowerTap()" in src
+    assert "private async onPlantPowerTap(): Promise<void>" in src
+    assert "将会断开隧道与服务端的连接，确认断开吗？" not in src
+    assert "onCtrlDisconnect" not in src and "attemptConnect" not in src
+    assert "stopTunnel" not in src
+    # 取消页面底部「停止隧道 / 启动隧道」大按钮
     assert "'停止隧道'" not in src
     assert "'启动隧道'" not in src
 

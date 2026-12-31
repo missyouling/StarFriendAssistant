@@ -208,7 +208,7 @@ def test_app_state_shared_source_and_farm_tab_no_flicker():
     # Gate 24：种植 Tab 轻量化后仍以 AppState 共享快照为唯一真相源（@StorageProp + 乐观更新防抖锁）
     for token in (
         "@StorageProp(KEY_TUNNEL_ONLINE) private sharedTunnelOnline: boolean = false;",
-        "@StorageProp(KEY_TASK_RUNNING) private sharedTaskRunning: boolean = false;",
+        "@StorageProp(KEY_TASK_RUNNING) @Watch('onSharedRunningChanged') private sharedTaskRunning: boolean = false;",
         "@StorageProp(KEY_METRICS_REV) @Watch('onMetricsChanged') private metricsRev: number = 0;",
         "private tunnelOnline(): boolean",
         "private toggleLockUntil: number = 0;",

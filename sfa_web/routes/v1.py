@@ -572,13 +572,42 @@ async def metrics(request: Request):
     except Exception:  # noqa: BLE001
         app_today = {"harvested": 0, "planted": 0}
     app_strategy = ""
+    app_policy_mode = ""
     try:
         from ..services import planting_policy as _planting_policy
 
-        app_strategy = str(
-            _planting_policy.get_policy(int(user["id"])).get("mode_label") or "")
+        _policy_view = _planting_policy.get_policy(int(user["id"])) or {}
+        app_strategy = str(_policy_view.get("mode_label") or "")
+        app_policy_mode = str(_policy_view.get("mode") or "")
     except Exception:  # noqa: BLE001
         app_strategy = ""
+        app_policy_mode = ""
+    # Gate 24B：App 种植 Tab 简化控制区只读状态（订单自动提交 / 好友采集开关与摘要）
+    app_order_auto_submit = False
+    app_collect_enabled = False
+    app_collect_schedule_label = ""
+    app_collect_window = ""
+    app_collect_quota_used = 0
+    app_collect_quota_cap = 200
+    try:
+        if device is not None:
+            _farm_cfg = config_store.get(
+                int(device["id"]), "farm", farm_config.DEFAULTS).value
+            app_order_auto_submit = bool(_farm_cfg.get("order_auto_submit", True))
+    except Exception:  # noqa: BLE001
+        app_order_auto_submit = False
+    try:
+        from ..services import friend_collect as _friend_collect
+
+        _collect_cfg = _friend_collect.get_config(int(user["id"]), ensure=False) or {}
+        app_collect_enabled = bool(_collect_cfg.get("enabled"))
+        app_collect_schedule_label = str(_collect_cfg.get("schedule_mode_label") or "")
+        app_collect_window = str(_collect_cfg.get("schedule_window_text") or "")
+        _collect_daily = _friend_collect.get_daily(int(user["id"])) or {}
+        app_collect_quota_used = int(_collect_daily.get("harvested_count") or 0)
+        app_collect_quota_cap = int(_collect_daily.get("daily_cap") or 200)
+    except Exception:  # noqa: BLE001
+        app_collect_enabled = False
     app_orders_ready = 0
     app_orders_total = 0
     try:
@@ -650,11 +679,18 @@ async def metrics(request: Request):
         task_session_started_at=int(duration_info.get("task_session_started_at", 0) or 0),
         # Gate 24：App 种植 Tab 轻量概览只读字段（旧客户端忽略）
         farm_strategy=app_strategy,
+        farm_policy_mode=app_policy_mode,
         farm_crop=_farm_crop_name(device),
         today_harvested=int(app_today.get("harvested") or 0),
         today_planted=int(app_today.get("planted") or 0),
         order_ready=app_orders_ready,
         order_slots=app_orders_total,
+        order_auto_submit=app_order_auto_submit,
+        collect_enabled=app_collect_enabled,
+        collect_schedule_label=app_collect_schedule_label,
+        collect_window=app_collect_window,
+        collect_quota_used=app_collect_quota_used,
+        collect_quota_cap=app_collect_quota_cap,
         **sysinfo,
         **upgrade_info,
         **hb_info,
