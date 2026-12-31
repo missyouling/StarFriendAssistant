@@ -224,6 +224,19 @@ def main() -> int:
         probe_h = fh.FriendHarvester(fcr._DirectEngine(device), device, uid,
                                      config=fc.get_config(uid), log=lambda *_: None)
 
+        def require_star(action: str) -> None:
+            """Gate 23D P0：实测脚本自身的每次点击/返回/滑动前也必须硬校验前台是鸿蒙星空。"""
+            try:
+                bundles = device.foreground_bundles()
+            except Exception as exc:  # noqa: BLE001
+                log(f"[安全熔断] {action}前无法确认前台应用（{type(exc).__name__}: {exc}），"
+                    "立即中止全部真机输入。")
+                raise SystemExit(3)
+            if STAR_BUNDLE not in set(bundles or ()):
+                log(f"[安全熔断] {action}前前台不是鸿蒙星空（{sorted(bundles or ())}），"
+                    "立即中止全部真机输入，严禁盲点！")
+                raise SystemExit(3)
+
         def _f630():
             raw = capture(device)
             if raw is None:
@@ -248,13 +261,17 @@ def main() -> int:
                     recovered = True
                     break
                 if probe_h._is_list(fr):
+                    require_star("关闭残留好友列表（Back）")
                     device._input("keyEvent", "Back")
                 elif probe_h._read_prune_quota(fr) is not None:
+                    require_star("退出残留好友花园（Back）")
                     device._input("keyEvent", "Back")
                     time.sleep(0.8)
+                    require_star("点击「回家」回自家花园")
                     device.click(*_map_point_lite((554, 1088), (630, 1422),
                                                   (int(size[0]), int(size[1]))))
                 else:
+                    require_star("未知界面退出（Back）")
                     device._input("keyEvent", "Back")
                 time.sleep(0.9)
             if not recovered:
@@ -273,6 +290,8 @@ def main() -> int:
 
         report["pre_garden_recovered"] = recover_own_garden()
         log(f"入口前自家花园恢复：{report['pre_garden_recovered']}")
+        # Gate 23D P0：启动订单/好友采集前最后确认前台仍是鸿蒙星空
+        require_star("启动真机验证前")
 
         # ================================================================ 1) 订单巡检（生产 GardenOrders）
         if not args.skip_orders:

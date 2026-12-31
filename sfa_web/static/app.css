@@ -9790,8 +9790,9 @@ textarea:focus, textarea:focus-visible,
 }
 .farm-j .strategy-progress-row {
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) 104px 128px 96px 96px 104px;
-  align-items: end;
+  /* Gate 23D：新增「已解锁/未解锁」胶囊列（auto），杜绝 7 列内容被挤到第二行 */
+  grid-template-columns: minmax(150px, 1fr) auto 104px 128px 96px 96px 104px;
+  align-items: center;
   gap: 6px 10px;
   padding: 8px 10px;
   border: 0;

@@ -325,7 +325,7 @@ def test_gate22a_v2_engine_captures_friend_profile_and_throttles(env, monkeypatc
     fc.update_config(uid, {"record_friend_profile": True, "share_friend_to_plaza": True})
     calls: list[str] = []
 
-    def fake_capture(engine, runner, frame):
+    def fake_capture(engine, runner, frame, *, allow_back_fallback=True):
         calls.append("capture")
         return {"star_id": "2223334445", "game_nickname": "阿星", "planets_count": 4,
                 "total_flowers": 520, "total_energy": 60, "badges_count": 2}

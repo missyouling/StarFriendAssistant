@@ -665,8 +665,13 @@ def _open_profile_popup(engine: Any, runner: Any, frame: Image.Image) -> Image.I
 
 
 def _close_profile_popup(engine: Any, runner: Any, popup: Image.Image,
-                         garden: Image.Image) -> bool:
-    """点击右上角 × 关闭弹窗并复核回到花园；失败时退回系统返回键。"""
+                         garden: Image.Image, *,
+                         allow_back_fallback: bool = True) -> bool:
+    """点击右上角 × 关闭弹窗并复核回到花园。
+
+    Gate 23D P0：好友花园内严禁在未确认弹窗仍存在时发送 keyEvent Back（会把元服务
+    直接退回桌面）——``allow_back_fallback=False`` 时仅点 × 并复核，绝不发送返回键。
+    """
     _engine_click(engine, runner, PROFILE_CLOSE)
     _wait(runner, 0.8)
     shot = _engine_screenshot(engine, runner)
@@ -674,7 +679,9 @@ def _close_profile_popup(engine: Any, runner: Any, popup: Image.Image,
         frame = _normalize_frame(shot)
         if _frame_delta(frame, garden) <= 14.0:
             return True
-    # 退回系统返回键（Harmony KeyCode Back = 2）
+    if not allow_back_fallback:
+        return False
+    # 退回系统返回键（Harmony KeyCode Back = 2；仅在允许回退键的场景使用）
     device = getattr(runner, "device", None)
     sender = getattr(device, "_input", None)
     if callable(sender):
@@ -757,11 +764,14 @@ def _has_identity(fields: dict[str, Any]) -> bool:
     return any(fields.get(key) is not None for key in INT_FIELDS)
 
 
-def capture_profile_card(engine: Any, runner: Any, garden_frame: Any) -> dict[str, Any] | None:
+def capture_profile_card(engine: Any, runner: Any, garden_frame: Any, *,
+                         allow_back_fallback: bool = True) -> dict[str, Any] | None:
     """Gate 22A-v2：在好友花园帧上点左上角头像 → OCR 好友资料卡 → 安全关闭。
 
     garden_frame 可为 PIL.Image 或 RGB ndarray；返回解析出的字段 dict，
     未识别到弹窗或身份字段为空时返回 None（绝不抛错阻塞采集）。
+    Gate 23D P0：``allow_back_fallback=False`` 时关闭弹窗只点右上角 ×，
+    绝不发送 keyEvent Back（好友花园内 Back 会退出鸿蒙星空元服务）。
     """
     try:
         if isinstance(garden_frame, Image.Image):
@@ -781,7 +791,8 @@ def capture_profile_card(engine: Any, runner: Any, garden_frame: Any) -> dict[st
         if popup is None:
             return None
         fields = _collect_fields(engine, runner, garden, popup)
-        _close_profile_popup(engine, runner, popup, garden)
+        _close_profile_popup(engine, runner, popup, garden,
+                             allow_back_fallback=allow_back_fallback)
         if not _has_identity(fields):
             return None
         return fields

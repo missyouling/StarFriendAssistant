@@ -185,7 +185,8 @@ def test_gate21k_farm_page_single_crop_card_autosave_and_run_options_layout(clie
     row_css = gate21k_css[gate21k_css.index(".farm-j .strategy-progress-row {"):]
     row_css = row_css[:row_css.index("}")]
     assert "display: grid" in row_css
-    assert "grid-template-columns: minmax(170px, 1fr) 104px 128px 96px 96px 104px" in row_css
+    # Gate 23D：新增「已解锁/未解锁」胶囊列（auto），7 列内容严格同行不换行
+    assert "grid-template-columns: minmax(150px, 1fr) auto 104px 128px 96px 96px 104px" in row_css
     assert "data-col=\"tier\"" in js and "data-col=\"qty\"" in js
     assert "data-progress-reserve-action" in js
     assert "@media (max-width: 520px)" in css and "repeat(2, minmax(0, 1fr))" in css

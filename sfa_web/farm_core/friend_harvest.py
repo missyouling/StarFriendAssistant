@@ -26,6 +26,15 @@ from PIL import Image
 
 from ..services import ocr_engine
 
+
+class ForegroundLostError(RuntimeError):
+    """Gate 23D P0 安全硬闸门：前台不是鸿蒙星空（桌面/天气/微信等其它 App）。
+
+    一旦触发，好友采集必须立即中止所有点击与滑动（严禁盲点），由调用方按
+    停止信号处理（计入失败退避冷却），绝不继续任何真机输入。
+    """
+
+
 FRIEND_SIZE = (630, 1422)
 DEFAULT_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "friend"
 TEMPLATE_NAMES = (
@@ -841,11 +850,30 @@ class FriendHarvester:
         self._last_source_frame: np.ndarray | None = None
         # Gate 23B：最近一次列表页扫描诊断（0 行时输出结构化单行日志）
         self._last_list_scan: dict[str, Any] = {}
+        # Gate 23D：最近一次「底部卡片条连续扫库」统计（深度补全上限/耗时/回家点击次数等）
+        self._enrich_sweep_stats: dict[str, Any] = {}
 
     # ------------------------------------------------------------ 基础接口
     def say(self, text: str) -> None:
         self.logs.append(text)
         self._log(text)
+
+    @property
+    def roster_enrich_limit(self) -> int:
+        """Gate 23D：本次深度补全（底部卡片条连续扫库）上限，沿用 profile_build_limit（5~100）。"""
+        try:
+            return max(0, int(self.profile_build_limit or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def is_garden_frame(self, frame: Any) -> bool:
+        """Gate 23D：确认画面为自家花园（好友采集口径：底栏右侧「好友」入口模板命中）。"""
+        if frame is None:
+            return False
+        try:
+            return bool(self._is_own_garden(frame))
+        except Exception:  # noqa: BLE001 - 识别异常按未确认处理
+            return False
 
     def _template(self, name: str) -> np.ndarray:
         if name not in self._templates:
@@ -898,6 +926,69 @@ class FriendHarvester:
                 and not isinstance(candidate, str):
             return candidate
         return self.runner
+
+    # ------------------------------------------------------ Gate 23D P0：前台硬校验闸门
+    @staticmethod
+    def _is_stop_signal(exc: BaseException) -> bool:
+        """停止信号判定：InterruptedError / FarmStopped / ForegroundLostError。"""
+        if isinstance(exc, (InterruptedError, ForegroundLostError)):
+            return True
+        try:
+            from . import farm as farm_mod
+
+            return isinstance(exc, farm_mod.FarmStopped)
+        except Exception:  # noqa: BLE001 - 无 farm 模块时按普通异常处理
+            return False
+
+    @staticmethod
+    def _star_bundle_name(device: Any) -> str:
+        """鸿蒙星空元服务包名（优先设备自带 bundle，回退 adapter 常量）。"""
+        bundle = str(getattr(device, "bundle", "") or "").strip()
+        if bundle:
+            return bundle
+        try:
+            from ..adapter.device import STAR_BUNDLE
+
+            return str(STAR_BUNDLE)
+        except Exception:  # noqa: BLE001 - 导入失败按空串处理
+            return ""
+
+    def _star_foreground(self) -> bool:
+        """当前前台是否为鸿蒙星空；无前台检测能力的测试假设备视为通过（单测显式注入）。"""
+        device = self._runner_device()
+        reader = getattr(device, "foreground_bundles", None)
+        if not callable(reader):
+            return True
+        try:
+            bundles = reader()
+        except Exception:  # noqa: BLE001 - 前台不可确认按失败处理（锁屏/系统弹窗）
+            return False
+        return self._star_bundle_name(device) in set(bundles or ())
+
+    def _require_star_foreground(self, action: str) -> None:
+        """Gate 23D P0：任何点击/滑动前必须确认前台是鸿蒙星空，否则立即熔断。
+
+        检测到桌面/天气/微信等其它应用（或前台未知）时：打印 1 行清晰告警并抛出
+        :class:`ForegroundLostError`，上层按停止信号处理——绝不执行本次点击、
+        绝不继续任何真机输入。只读一次前台包名（失败也只读一次）。
+        """
+        device = self._runner_device()
+        reader = getattr(device, "foreground_bundles", None)
+        if not callable(reader):
+            return
+        try:
+            bundles = reader()
+        except Exception as exc:  # noqa: BLE001 - 读不到前台按不可确认处理
+            self.say(f"[好友采集] [安全熔断] {action}前无法确认前台应用"
+                     f"（{type(exc).__name__}: {exc}），立即中止所有点击与滑动。")
+            raise ForegroundLostError(f"{action}前无法确认前台应用") from exc
+        if self._star_bundle_name(device) in set(bundles or ()):
+            return
+        shown = "、".join(sorted(bundles)) or "未知"
+        self.say(f"[好友采集] [安全熔断] {action}前检测到前台不是鸿蒙星空"
+                 f"（当前前台：{shown}），立即中止所有点击与滑动，严禁盲点！")
+        raise ForegroundLostError(f"{action}前前台不是鸿蒙星空（{shown}）")
+
 
     def _ocr_device(self) -> Any:
         """Gate 23B：OCR 专用设备解析（优先自身具备 recognize/recognize_detailed 的对象）。"""
@@ -1005,6 +1096,8 @@ class FriendHarvester:
         return self._ensure_list_frame_for_phase_b(None)
 
     def _swipe_list(self) -> bool:
+        # Gate 23D P0：好友列表翻页滑动前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("好友列表翻页滑动")
         swiper = getattr(self.engine, "_swipe", None)
         if callable(swiper):
             try:
@@ -1021,6 +1114,33 @@ class FriendHarvester:
                 size = self._device_screen_size()
                 p1 = map_point((315, 1180), FRIEND_SIZE, size)
                 p2 = map_point((315, 420), FRIEND_SIZE, size)
+                sender("swipe", str(p1[0]), str(p1[1]), str(p2[0]), str(p2[1]),
+                       str(int(max(120, int(self.config.get("scroll_speed") or 600)))))
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    def _swipe_list_back(self) -> bool:
+        """Gate 23D：好友列表向下回滑一页（回找待补全候选的兜底，方向与 _swipe_list 相反）。"""
+        # Gate 23D P0：回滑前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("好友列表回滑")
+        swiper = getattr(self.engine, "_swipe", None)
+        if callable(swiper):
+            try:
+                swiper((315, 420), (315, 1180))
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        device = self._runner_device()
+        sender = getattr(device, "_input", None)
+        if callable(sender):
+            try:
+                from .page_positions import map_point
+
+                size = self._device_screen_size()
+                p1 = map_point((315, 420), FRIEND_SIZE, size)
+                p2 = map_point((315, 1180), FRIEND_SIZE, size)
                 sender("swipe", str(p1[0]), str(p1[1]), str(p2[0]), str(p2[1]),
                        str(int(max(120, int(self.config.get("scroll_speed") or 600)))))
                 return True
@@ -1579,6 +1699,8 @@ class FriendHarvester:
         """记录好友资料卡（刷新周期节流，分享开关同步写入广场）；任何失败不阻塞采花。"""
         if not self.record_friend_profile or not self._ocr_available():
             return frame
+        # Gate 23D P0：打开个人资料（点头像）前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("打开个人资料")
         # Gate 22A-fix4：单次巡采建库上限（默认 20 人），超出则断点留待下次等待窗续建
         if self._profiles_captured_this_run >= self.profile_build_limit:
             return frame
@@ -1591,7 +1713,7 @@ class FriendHarvester:
                 return frame
             fields = game_profile.capture_profile_card(
                 _FriendProfileAdapter(self), _FriendProfileRunnerShim(self),
-                _frame_to_pil(frame))
+                _frame_to_pil(frame), allow_back_fallback=False)
             if not fields:
                 self.say(f"[好友采集] 「{friend_name}」资料卡未识别，跳过记录（不影响采花）。")
                 shot = self._screenshot()
@@ -1708,6 +1830,8 @@ class FriendHarvester:
         entry = {"center": locate["center"], "method": locate["method"]}
         if frame is not None:
             self._last_own_garden_frame = frame
+        # Gate 23D P0：点击「好友」入口前必须确认前台仍是鸿蒙星空（防误退桌面后盲点）
+        self._require_star_foreground("点击「好友」入口")
         self._click(entry["center"])
         self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
         list_frame = self._screenshot()
@@ -1918,6 +2042,8 @@ class FriendHarvester:
                 break
             if button is None:
                 break
+            # Gate 23D P0：剪花连点前必须确认前台仍是鸿蒙星空
+            self._require_star_foreground("剪花连点")
             self._click(button["center"])
             gained += 1
             clicks += 1
@@ -2090,23 +2216,337 @@ class FriendHarvester:
                 f"原因={info.get('discard_reason') or 'unknown'}，"
                 f"原始OCR前5段=[{segments}]")
 
-    def _enter_and_profile_row(self, list_frame: np.ndarray,
-                               row: dict[str, Any]) -> np.ndarray | None:
-        """建库阶段：进园点左上角头像补全资料，然后返回好友列表（不剪花）。"""
-        center = row.get("visit_center")
-        if not center:
-            return list_frame
-        self._click(center)
+    # ------------------------------------------------------------ Gate 23D：深度补全「底部卡片条连续扫库」
+    def _read_garden_friend_name(self, frame: np.ndarray) -> str:
+        """读取当前好友花园左上角昵称（去重判定用，失败返回空串）。"""
+        if not self._ocr_available():
+            return ""
+        for box, tag in (((20, 130, 320, 260), "friend_header_name"),
+                         ((20, 95, 300, 230), "friend_bar_name")):
+            try:
+                name = parse_friend_name(self._ocr(frame, box, tag))
+            except Exception:  # noqa: BLE001 - 昵称 OCR 失败按未知处理
+                name = ""
+            if name:
+                return name
+        try:
+            return parse_friend_name(
+                self._ocr_white_mask(frame, (20, 130, 320, 260), "friend_header_name_mask")) or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _due_enrich_row(self, row: dict[str, Any], seen: set[str]) -> bool:
+        """该列表行是否仍需深度补全资料（开启开关 / 未达上限 / 有拜访坐标 / 刷新周期内未补全）。"""
+        if not self.record_friend_profile:
+            return False
+        nick = str(row.get("nickname") or "").strip()
+        if not nick or not row.get("visit_center") or nick in seen:
+            return False
+        if self._profiles_captured_this_run >= self.roster_enrich_limit:
+            return False
+        try:
+            from ..services import friend_roster
+
+            return bool(friend_roster.profile_capture_due(
+                self.user_id, nickname=nick, refresh_days=self.profile_refresh_days))
+        except Exception:  # noqa: BLE001 - 查询异常按可补全处理
+            return True
+
+    def _recover_after_profile_failure(self, frame: np.ndarray | None) -> np.ndarray | None:
+        """Gate 23D：资料卡打开/识别失败后取回真实画面；疑似残留资料弹窗时点 × 兜底关闭。
+
+        不能复用打开前的旧花园帧（真机实测：某好友头像点击未命中或弹窗未识别时，旧帧会让后续
+        底条卡片点击落到错误界面）；先取一张真实截图，与旧帧差异较大时按资料弹窗右上角 ×
+        关闭（不发送系统返回键，避免在好友花园把元服务退回桌面）。
+        """
+        current = self._screenshot()
+        if current is None:
+            return frame
+        if frame is None:
+            return current
+        try:
+            delta = self._frame_delta(current, frame)
+        except Exception:  # noqa: BLE001
+            delta = 0.0
+        if delta <= 6.0:
+            return current
+        # Gate 23D P0：点弹窗 × 前必须确认前台仍是鸿蒙星空（严禁发送 Back 退出元服务）
+        self._require_star_foreground("关闭残留资料弹窗")
+        self._click(_px_point((0.857, 0.202)))
+        self._wait(0.8)
+        closed = self._screenshot()
+        return closed if closed is not None else current
+
+    def _sweep_profile_one(self, frame: np.ndarray | None,
+                           stats: dict[str, Any]) -> np.ndarray | None:
+        """Gate 23D：对当前好友花园帧补全 1 位好友资料（刷新周期内去重跳过），返回最新花园帧。"""
+        from ..services import friend_roster, game_profile
+
+        if frame is None or not self.record_friend_profile or not self._ocr_available():
+            return frame
+        if self._profiles_captured_this_run >= self.roster_enrich_limit:
+            return frame
+        # Gate 23D P0：打开个人资料（点头像）前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("打开个人资料（连续扫库）")
+        name = self._read_garden_friend_name(frame)
+        try:
+            if name and not friend_roster.profile_capture_due(
+                    self.user_id, nickname=name, refresh_days=self.profile_refresh_days):
+                stats["skipped"] += 1
+                self.say(
+                    f"[好友采集] 连续扫库去重：「{name}」仍在资料刷新周期"
+                    f"（{self.profile_refresh_days} 天）内，跳过并切下一张卡片。")
+                return frame
+        except Exception:  # noqa: BLE001 - 去重判定失败按需要补全处理
+            pass
+        try:
+            fields = game_profile.capture_profile_card(
+                _FriendProfileAdapter(self), _FriendProfileRunnerShim(self),
+                _frame_to_pil(frame), allow_back_fallback=False)
+        except Exception as exc:  # noqa: BLE001 - 单次资料卡异常不影响连续扫库
+            if self._is_stop_signal(exc):
+                raise
+            stats["failed"] += 1
+            self.say(f"[好友采集] 连续扫库：「{name or '未知好友'}」资料卡采集失败"
+                     f"（{type(exc).__name__}: {exc}），切下一张卡片。")
+            return self._recover_after_profile_failure(frame)
+        # capture_profile_card 内部已确认关闭弹窗并回到同一好友花园；成功/去重分支直接复用
+        # 入参花园帧，省去 1 次 3 秒级真机截图；失败分支必须重新取真实画面（见上）。
+        after = frame
+        if not fields:
+            stats["failed"] += 1
+            self.say(f"[好友采集] 连续扫库：「{name or '未知好友'}」资料卡未识别，切下一张卡片。")
+            return self._recover_after_profile_failure(frame)
+        star_id = str(fields.get("star_id") or "").strip()
+        if not star_id:
+            stats["failed"] += 1
+            self.say(f"[好友采集] 连续扫库：「{name or '未知好友'}」资料未解析到星空 ID，切下一张卡片。")
+            return after
+        try:
+            if not friend_roster.profile_capture_due(
+                    self.user_id, star_id=star_id, refresh_days=self.profile_refresh_days):
+                stats["skipped"] += 1
+                shown = fields.get("game_nickname") or name or star_id
+                self.say(
+                    f"[好友采集] 连续扫库去重：「{shown}」（ID {star_id}）仍在资料刷新周期"
+                    f"（{self.profile_refresh_days} 天）内，跳过写入并切下一张卡片。")
+                return after
+            saved = friend_roster.save_friend_profile(
+                self.user_id, fields, share_to_plaza=self.share_friend_to_plaza,
+                star_level=None)
+        except Exception as exc:  # noqa: BLE001 - 写入失败不中断连续扫库
+            stats["failed"] += 1
+            self.say(f"[好友采集] 连续扫库写入资料失败（忽略）：{type(exc).__name__}: {exc}")
+            return after
+        if saved.get("saved"):
+            self._last_captured_star_id = str(saved.get("star_id") or "")
+            self._profiles_captured_this_run += 1
+            stats["profiled"] += 1
+            extra = "，已分享到好友广场" if saved.get("shared_to_plaza") else ""
+            self.say(f"[好友采集] 已记录好友「{saved.get('nickname') or name or '未知好友'}」"
+                     f"资料（ID {saved.get('star_id')}{extra}）。")
+        else:
+            stats["failed"] += 1
+        return after
+
+    def _finish_enrich_sweep(self, frame: np.ndarray | None, stats: dict[str, Any]
+                             ) -> tuple[bool, np.ndarray | None]:
+        """Gate 23D：扫库循环结束后仅在最后统一点击一次「回家」(0.88W, 0.765H) 并确认自家花园。"""
+        if frame is not None and self.is_garden_frame(frame):
+            self.say("[好友采集] 连续扫库结束：已在自家花园（异常安全退出，无需点击「回家」）。")
+            return True, frame
+        if frame is not None and self._is_list_strong(frame):
+            self.say("[好友采集] 连续扫库结束时停留在好友列表，先点右上角 × 关闭回自家花园。")
+            # Gate 23D P0：点击关闭前必须确认前台仍是鸿蒙星空
+            self._require_star_foreground("关闭好友列表")
+            self._click(_px_point((LIST_CLOSE_ANCHOR[0], LIST_CLOSE_ANCHOR[1])))
+            self._wait(0.8)
+            closed = self._screenshot()
+            if closed is not None:
+                frame = closed
+                if self.is_garden_frame(closed):
+                    return True, closed
+        # Gate 23D P0：统一点击「回家」前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("点击「回家」")
+        self._click(_px_point(HOME_BUTTON_ANCHOR))
+        stats["home_clicks"] = int(stats.get("home_clicks") or 0) + 1
+        self._wait(1.0)
+        after = self._screenshot()
+        if after is not None and self.is_garden_frame(after):
+            self.say("[好友采集] 连续扫库结束：已统一点击一次「回家」回到自家花园。")
+            return True, after
+        self.say("[好友采集] 连续扫库结束：点击「回家」后未确认到自家花园，转入回家兜底恢复。")
+        stats["fallback_recovery"] = True
+        ok = self._return_own_garden()
+        final = self._screenshot()
+        return bool(ok), final if final is not None else after
+
+    def _enrich_roster_via_bottom_bar(self, list_frame: np.ndarray | None,
+                                      rows: list[dict[str, Any]], *,
+                                      first_row: dict[str, Any] | None = None
+                                      ) -> tuple[bool, np.ndarray | None]:
+        """Gate 23D：好友资料库深度补全「底部卡片条连续扫库」。
+
+        仅在开始时从好友列表点击第 1 位待补全好友的「拜访」进入好友花园 1 次；随后全程留在
+        好友花园内：点左上角头像打开个人资料 → RapidOCR 读取并持久化 → 关闭（× / Back 兜底）
+        → 点击底部好友卡片条 X=(0.06/0.275/0.505/0.745/0.95)、Y=0.91 切换下一位；当前屏 5 张
+        卡片扫完左滑底条翻页，直至达到 roster_enrich_limit、时间预算用尽或底条滑到底无变化；
+        中途误回自家花园/好友列表立即安全退出。循环结束后仅最后统一点击一次「回家」
+        (0.88W, 0.765H) 并确认 is_garden_frame。
+        """
+        started = self.clock()
+        limit = self.roster_enrich_limit
+        stats: dict[str, Any] = {
+            "profiled": 0, "skipped": 0, "failed": 0, "card_clicks": 0, "switches": 0,
+            "swipes": 0, "home_clicks": 0, "elapsed": 0.0, "limit": limit,
+            "stop_reason": "", "entered": False,
+        }
+        self._enrich_sweep_stats = stats
+        if not self.record_friend_profile or not self._ocr_available():
+            stats["stop_reason"] = "disabled"
+            stats["elapsed"] = round(max(0.0, self.clock() - started), 1)
+            return True, list_frame
+        if limit <= 0 or self._profiles_captured_this_run >= limit:
+            stats["stop_reason"] = "limit_reached"
+            stats["elapsed"] = round(max(0.0, self.clock() - started), 1)
+            return True, list_frame
+        target = first_row
+        if target is None or not target.get("visit_center"):
+            target = next((row for row in rows or [] if self._due_enrich_row(row, set())), None)
+        if target is None or not target.get("visit_center"):
+            stats["stop_reason"] = "no_candidate"
+            stats["elapsed"] = round(max(0.0, self.clock() - started), 1)
+            return True, list_frame
+        target_name = str(target.get("nickname") or "").strip() or "未知好友"
+        self.say(
+            f"[好友采集] 深度补全连续扫库开始：进入第 1 位待补全好友「{target_name}」花园，"
+            f"本次上限 {limit} 人；全程不中途回家重开列表。")
+        stats["entered"] = True
+        # Gate 23D P0：点击「拜访」进入好友花园前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("点击「拜访」进入好友花园（连续扫库）")
+        self._click(tuple(target["visit_center"]))
         self._wait(0.8)
         frame = self._screenshot()
-        if frame is None:
-            return list_frame
-        self._maybe_capture_profile(frame, str(row.get("nickname") or ""), None)
-        after = self._back_to_list_via_ui(frame)
-        if after is not None and self._is_list_strong(after):
-            return after
-        # Gate 23B：返回结果不是好友列表 → 回自家花园重开列表，绝不把非列表帧交给后续流程
-        return self._ensure_list_frame_for_phase_b(None)
+        stop_reason = ""
+        try:
+            if frame is None:
+                stop_reason = "no_frame"
+            else:
+                # 1) 先补全进入的第 1 位好友
+                frame = self._sweep_profile_one(frame, stats)
+                pages = 0
+                max_pages = max(1, int(self.bottom_bar_max_pages or 8))
+                while not stop_reason:
+                    if self._stopped():
+                        stop_reason = "stopped"
+                        break
+                    if self._near_deadline():
+                        stop_reason = "near_deadline"
+                        break
+                    if self._profiles_captured_this_run >= limit:
+                        stop_reason = "limit_reached"
+                        break
+                    if frame is None:
+                        stop_reason = "no_frame"
+                        break
+                    if self.is_garden_frame(frame):
+                        self.say("[好友采集] 连续扫库中检测到已回到自家花园，立即安全退出循环。")
+                        stop_reason = "own_garden"
+                        break
+                    if self._is_list_strong(frame):
+                        self.say("[好友采集] 连续扫库中检测到好友列表页（脱离好友花园），立即安全退出循环。")
+                        stop_reason = "list_frame"
+                        break
+                    if pages >= max_pages:
+                        stop_reason = "max_pages"
+                        break
+                    page_switches = 0
+                    for nx in BOTTOM_BAR_CARD_XS:
+                        if self._stopped():
+                            stop_reason = "stopped"
+                            break
+                        if self._near_deadline():
+                            stop_reason = "near_deadline"
+                            break
+                        if self._profiles_captured_this_run >= limit:
+                            stop_reason = "limit_reached"
+                            break
+                        # Gate 23D P0：点击底部卡片条前必须确认前台仍是鸿蒙星空
+                        self._require_star_foreground("点击底部卡片条")
+                        self._click(_px_point((nx, BOTTOM_BAR_CARD_Y)))
+                        stats["card_clicks"] += 1
+                        self._wait(0.8)
+                        nxt = self._screenshot()
+                        if nxt is None:
+                            continue
+                        try:
+                            delta = self._frame_delta(nxt, frame)
+                        except Exception:  # noqa: BLE001
+                            delta = 99.0
+                        if delta < 2.5:
+                            # 同一好友花园（点到当前选中好友或卡片未切换）→ 不重复补全
+                            continue
+                        frame = nxt
+                        page_switches += 1
+                        stats["switches"] += 1
+                        self.say(
+                            f"[好友采集] 连续扫库：底条卡片 X={nx:.3f} 切换到新好友花园"
+                            f"（帧差 {delta:.1f}）。")
+                        if self.is_garden_frame(frame):
+                            self.say("[好友采集] 连续扫库中检测到已回到自家花园，立即安全退出循环。")
+                            stop_reason = "own_garden"
+                            break
+                        if self._is_list_strong(frame):
+                            self.say("[好友采集] 连续扫库中检测到好友列表页（脱离好友花园），立即安全退出循环。")
+                            stop_reason = "list_frame"
+                            break
+                        frame = self._sweep_profile_one(frame, stats)
+                    if stop_reason:
+                        break
+                    if page_switches <= 0:
+                        stop_reason = "bottom_bar_stuck"
+                        break
+                    if pages + 1 >= max_pages:
+                        stop_reason = "max_pages"
+                        break
+                    # 当前屏 5 张卡片扫完 → 左滑底条翻页继续切换（滑动方法内含前台硬闸门）
+                    before_swipe = frame
+                    if not self._swipe_bottom_bar():
+                        stop_reason = "swipe_failed"
+                        break
+                    stats["swipes"] += 1
+                    self._wait(0.7)
+                    after_swipe = self._screenshot()
+                    if after_swipe is None:
+                        pages += 1
+                        continue
+                    try:
+                        bar_left, bar_top, bar_right, bar_bottom = _px_box(BOTTOM_BAR_BOX_NORM)
+                        bar_delta = self._frame_delta(
+                            after_swipe[bar_top:bar_bottom, bar_left:bar_right],
+                            before_swipe[bar_top:bar_bottom, bar_left:bar_right])
+                    except Exception:  # noqa: BLE001
+                        bar_delta = 99.0
+                    if bar_delta < 1.5:
+                        self.say("[好友采集] 连续扫库：底条左滑无新卡片变化，结束扫库。")
+                        stop_reason = "bottom_bar_end"
+                        break
+                    frame = after_swipe
+                    pages += 1
+        except Exception as exc:  # noqa: BLE001 - 扫库异常仍需安全回家收尾
+            if self._is_stop_signal(exc):
+                raise
+            self.say(f"[好友采集] 连续扫库异常（已安全收尾）：{type(exc).__name__}: {exc}")
+            stop_reason = "error"
+        ok, frame = self._finish_enrich_sweep(frame, stats)
+        stats["elapsed"] = round(max(0.0, self.clock() - started), 1)
+        stats["stop_reason"] = stop_reason or "completed"
+        self.say(
+            f"[好友采集] 连续扫库结束：补全 {stats['profiled']} 人、去重跳过 {stats['skipped']} 人、"
+            f"未识别 {stats['failed']} 人，点击底条卡片 {stats['card_clicks']} 次、"
+            f"左滑翻页 {stats['swipes']} 次，耗时 {stats['elapsed']:.1f} 秒；"
+            f"回家点击 {stats['home_clicks']} 次。")
+        return ok, frame
 
     def _list_build_phase(self, list_frame: np.ndarray, mode: str = "full"
                           ) -> tuple[int, np.ndarray]:
@@ -2119,6 +2559,9 @@ class FriendHarvester:
         pages = 0
         current = list_frame
         profiled_names: set[str] = set()
+        last_page_due: list[dict[str, Any]] = []
+        due_anywhere = False
+        enriched = False
         while pages < LIST_MAX_PAGES:
             if self._stopped() or self._near_deadline():
                 break
@@ -2126,6 +2569,7 @@ class FriendHarvester:
             if not rows:
                 # Gate 23B：0 行必须打印结构化单行诊断，严禁静默返回 0 人
                 self.say(self._list_zero_row_diag(f"建库第 {pages + 1} 页"))
+            page_due: list[dict[str, Any]] = []
             for row in rows:
                 nick = str(row.get("nickname") or "").strip()
                 if not nick:
@@ -2133,17 +2577,15 @@ class FriendHarvester:
                 friend_roster.upsert_list_entry(
                     self.user_id, nick, str(row.get("domain") or ""),
                     bool(row.get("has_scissors", True)))
-                if (self.record_friend_profile
-                        and self._profiles_captured_this_run < self.profile_build_limit
-                        and nick not in profiled_names
-                        and row.get("visit_center")
-                        and friend_roster.profile_capture_due(
-                            self.user_id, nickname=nick,
-                            refresh_days=self.profile_refresh_days)):
+                # Gate 23D：建库分页只做列表占位入库，不再逐人「拜访→资料→回家→重开列表」；
+                # 待补全候选留到分页结束后在好友花园内用底部卡片条连续补全（见下方扫库循环）。
+                if (not enriched and nick not in profiled_names
+                        and self._due_enrich_row(row, profiled_names)):
                     profiled_names.add(nick)
-                    updated = self._enter_and_profile_row(current, row)
-                    if updated is not None:
-                        current = updated
+                    page_due.append(row)
+            last_page_due = page_due
+            if page_due:
+                due_anywhere = True
             pages += 1
             if pages >= LIST_MAX_PAGES or self._stopped() or self._near_deadline():
                 break
@@ -2172,6 +2614,33 @@ class FriendHarvester:
                          "建库提前结束（已入库数据保留）。")
                 break
             current = nxt
+        # Gate 23D：分页建库结束后仍停留在好友列表当前页 → 若本次有待补全好友，则点击当前页
+        # 第 1 位待补全好友的「拜访」进入好友花园 1 次，走底部卡片条连续扫库（全程不中途回家），
+        # 循环结束后仅最后统一点击一次「回家」返回自家花园。
+        if (not enriched and self.record_friend_profile
+                and self._profiles_captured_this_run < self.roster_enrich_limit
+                and not self._stopped() and not self._near_deadline()):
+            if not last_page_due and due_anywhere and pages > 1:
+                # 当前页无待补全（其余页仍有）→ 最多回滑 3 页寻找待补全候选
+                for _ in range(min(3, pages - 1)):
+                    if not self._swipe_list_back():
+                        break
+                    self._wait(0.6)
+                    scan = self._screenshot()
+                    if scan is None or not self._is_list_strong(scan):
+                        break
+                    cand = [row for row in self._scan_list_rows(scan)
+                            if self._due_enrich_row(row, set())]
+                    if cand:
+                        current = scan
+                        last_page_due = cand
+                        break
+            if last_page_due:
+                enriched = True
+                _ok, after_sweep = self._enrich_roster_via_bottom_bar(
+                    current, last_page_due, first_row=last_page_due[0])
+                if after_sweep is not None:
+                    current = after_sweep
         self._roster_traits = {}
         self._load_roster_traits()
         try:
@@ -2217,6 +2686,8 @@ class FriendHarvester:
         center = tuple(locate.get("center") or _px_point(FRIEND_ENTRY_ANCHOR))
         if not in_entry_roi(center):
             center = _px_point(FRIEND_ENTRY_ANCHOR)
+        # Gate 23D P0：重开好友列表前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("重开好友列表")
         self._click(center)
         self._wait(FRIEND_ENTRY_SETTLE_SECONDS)
         fresh = self._screenshot()
@@ -2228,6 +2699,8 @@ class FriendHarvester:
 
     def _swipe_bottom_bar(self) -> bool:
         """在好友花园底部横向好友条向左滑动翻页。"""
+        # Gate 23D P0：底条左滑前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("底条左滑")
         swiper = getattr(self.engine, "_swipe", None)
         start, end = _px_point(BOTTOM_BAR_SWIPE_START), _px_point(BOTTOM_BAR_SWIPE_END)
         if callable(swiper):
@@ -2272,6 +2745,8 @@ class FriendHarvester:
                     break
                 slot = _px_point((nx, BOTTOM_BAR_CARD_Y))
                 before = self._screenshot()
+                # Gate 23D P0：点击底部卡片条前必须确认前台仍是鸿蒙星空
+                self._require_star_foreground("点击底部卡片条（阶段 B）")
                 self._click(slot)
                 self._wait(0.8)
                 frame = self._screenshot()
@@ -2321,6 +2796,8 @@ class FriendHarvester:
         self._visit_harvested = 0
         self._last_captured_star_id = ""
         started = self.clock()
+        # Gate 23D P0：点击「拜访」前必须确认前台仍是鸿蒙星空
+        self._require_star_foreground("点击「拜访」进入好友花园")
         self._click(list_target["center"])
         self._wait(0.8)
         frame = self._screenshot()
@@ -2394,6 +2871,9 @@ class FriendHarvester:
             targets = []
             status = "skipped"
             note = harvest_blocked_reason
+        if targets:
+            # Gate 23D P0：剪花点击前必须确认前台仍是鸿蒙星空
+            self._require_star_foreground("剪花采集")
         for (cx, cy) in targets:
             if self._stopped() or self._near_deadline() or remaining <= 0:
                 break
@@ -2521,12 +3001,16 @@ class FriendHarvester:
             home = self._find(frame, "return_home", RETURN_HOME_REGION) or \
                 self._find(frame, "return_home_v2", RETURN_HOME_REGION)
             if home is not None:
+                # Gate 23D P0：点「回家」前必须确认前台仍是鸿蒙星空
+                self._require_star_foreground("点击「回家」返回自家花园")
                 self._click(home["center"])
             elif self._read_prune_quota(frame) is not None:
                 # Gate 22A-fix4：好友花园右下角「回家」圆形按钮（x≈0.88W, y≈0.765H）
+                self._require_star_foreground("点击「回家」返回自家花园")
                 self._click(_px_point(HOME_BUTTON_ANCHOR))
             else:
                 # Gate 22A-fix2：无界面内按钮时才用系统返回键（keyEvent Back）
+                self._require_star_foreground("发送系统返回键")
                 self._back()
             self._wait(0.8)
         frame = self._screenshot()
